@@ -95,7 +95,7 @@ export async function waits(t: Train, change: Change, pull: Pull, note: string):
       : note === HELD
         ? `${at}, and held by its \`hold\` label. If a person merges it, tell them it is ready, this once`
         : `${at}, and waiting for a person's approval on GitHub, which its base requires: tell them, this once. The train merges it by itself once it is approved`;
-  await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+  await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
 }
 
 /**

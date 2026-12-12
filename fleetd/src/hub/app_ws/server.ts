@@ -23,7 +23,7 @@ import { newRid } from "../../shared/timing.ts";
 import { register as registerLive } from "./live/index.ts";
 import { events } from "../store/events.ts";
 import type { Updates } from "../update/index.ts";
-import { visible } from "./visible.ts";
+import { eventFor } from "./visible.ts";
 
 /** Close code for a connection whose key was refused. */
 export const CLOSE_UNAUTHORIZED = 4401;
@@ -587,7 +587,8 @@ export class AppWs {
       const caller = conn.caller;
       if (!stream?.live || !caller || conn.closed || event.seq <= stream.cursor) continue;
       stream.cursor = event.seq;
-      if (!visible(caller, event)) continue;
+      const shown = eventFor(this.hub, caller, event);
+      if (!shown) continue;
       if (conn.buffered() > MAX_QUEUED_BYTES) {
         // Behind: off the push, and back to its backlog once the socket drains.
         stream.cursor = event.seq - 1;
@@ -595,8 +596,8 @@ export class AppWs {
         void this.catchUp(conn, stream.generation);
         continue;
       }
-      text ??= eventFrame(event);
-      this.write(conn, text);
+      // Only an unchanged frame is safe to reuse across connections.
+      this.write(conn, shown === event ? (text ??= eventFrame(event)) : eventFrame(shown));
     }
   }
 
@@ -614,7 +615,8 @@ export class AppWs {
       const page = log.page(stream.cursor);
       if (page.events.length > 0) {
         for (const event of page.events) {
-          if (visible(caller, event)) this.write(conn, eventFrame(event));
+          const shown = eventFor(this.hub, caller, event);
+          if (shown) this.write(conn, eventFrame(shown));
         }
       }
       stream.cursor = page.cursor;

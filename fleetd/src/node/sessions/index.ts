@@ -29,7 +29,8 @@ import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
 import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
 import { ensureGh, ghMissing, githubCheckout } from "../runner/gh_first.ts";
-import * as fx from "../runner/fx.ts";
+import * as codex from "../runner/codex_spec.ts";
+import * as installation from "../runner/codex_install.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
@@ -248,7 +249,7 @@ export const RETRY_MESSAGE = "Continue where you left off.";
 
 /** The provider a session's model runs on, as SessionSummary.keyFallback names it. */
 const providerOfModel = (model: string): "claude" | "google" | "openai" =>
-  antigravity.agyModel(model) !== undefined ? "google" : fx.fxModel(model) !== undefined ? "openai" : "claude";
+  antigravity.agyModel(model) !== undefined ? "google" : codex.codexModel(model) !== undefined ? "openai" : "claude";
 
 /** What a session whose person's sign-in is gone says, by provider: what happened, and what brings it back. */
 const SIGNED_OUT_WORDS: Record<"claude" | "google" | "openai", { gone: string; fix: string }> = {
@@ -404,8 +405,8 @@ export const holdHook = (fleetd: string[], home: string) => {
   return `test -e ${hold} || exit 0; exec ${fleetd.map(quote).join(" ")} update-hold ${hold}`;
 };
 
-/** Whether a profile's model runs over ACP (Antigravity's `agy acp`, fx's `fx acp`), with no Claude transcript. */
-const overAcp = (model: string) => antigravity.agyModel(model) !== undefined || fx.fxModel(model) !== undefined;
+/** Whether a profile's model runs on Antigravity or Codex, with no Claude transcript. */
+const offClaudeModel = (model: string) => antigravity.agyModel(model) !== undefined || codex.codexModel(model) !== undefined;
 
 /** Which of fleetd's tools a session's agent-mcp lists; none for a plain thread. */
 const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant" ? "lead" : role === "worker" ? "worker" : undefined);
@@ -499,6 +500,7 @@ type Change = {
   row: SessionRow;
   runs: RunInfo[];
   events: ThreadEvent[];
+  steers: Steers;
   at: string;
   announce: boolean;
 };
@@ -548,15 +550,15 @@ export class SessionService {
   #settingUp = new Map<string, Promise<boolean>>();
   /** Ends a session's running setup (its command killed), and the run it is for: only that run's interrupt ends it. */
   #setupCancel = new Map<string, { runId: string; abort: AbortController }>();
-  /** Node retries done per run; a run in here outlives an exit nobody asked for. */
+  /** Node retries done per run. */
   #retries = new Map<string, number>();
+  /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
+  #dispatching = new Set<string>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
    * standing rules at the head of the message it starts with instead. */
   #noPromptFile = false;
-  /** Tagged sends (steers), until their receipt is final; each receipt goes on the machine stream. */
-  readonly #steers = new Steers((receipt) => this.#machine(this.store.appendEvent({ type: "steer", ...receipt })));
   /** Mode-`now` sends waiting on claude's answer to their stop, by run id. */
   #sendNowWaiters = new Map<string, (outcome: string) => void>();
   /** Withdraws waiting on claude's answer, by run id. */
@@ -680,7 +682,13 @@ export class SessionService {
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
-    void this.#pump(id, live, row.summary.activeRunId);
+    // A previous run may still be in backoff. It is active in the summary, but it does not own
+    // the host's next text. Resume each delayed retry only if it hasn't been dispatched yet.
+    for (const wait of row.local.retryWaits ?? []) {
+      this.#retries.set(wait.runId, wait.attempt);
+      this.#resend(id, wait.runId, Math.max(0, wait.atMs - Date.now()), wait.unread);
+    }
+    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId);
     this.update(id, () => {});
   }
 
@@ -700,10 +708,19 @@ export class SessionService {
     return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set() };
   }
 
+  /** The original user message stays unchanged for deduplication. A known-unread retry also
+   * needs every input the node attached to it, with the original tags still bound to that run. */
+  #unreadInput(id: string, runId: string): string | undefined {
+    return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
+  }
+
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
-    const text = this.store.message(id, run.id)?.text;
-    if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+    const text = this.#unreadInput(id, run.id);
+    if (text) {
+      c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+      c.steers.hold(run.id);
+    }
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -820,7 +837,7 @@ export class SessionService {
       out.push(...geminiVars(this.home).filter(([n]) => n === antigravity.KEY_ENV));
     } catch {}
     try {
-      out.push(...openaiVars(this.home).filter(([n]) => n === fx.KEY_ENV));
+      out.push(...openaiVars(this.home).filter(([n]) => n === codex.KEY_ENV));
     } catch {}
     return out;
   }
@@ -899,11 +916,14 @@ export class SessionService {
   update<R>(id: string, f: (c: Change) => R): R {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
+    const receipts: MachineEventFrame[] = [];
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
       const runs = this.store.runs(id);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
-      const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
+      // The receipt log and the pending tags advance together. An adopting node sees both or neither.
+      const steers = new Steers((r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), row.local.steerTracks);
+      const c: Change = { row, runs, events: [], steers, at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
       // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
@@ -927,8 +947,20 @@ export class SessionService {
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
-      if (changed.length && (row.local.queuedSteers || row.local.retryAliases)) {
+      for (const r of changed) if (!isActive(r.status)) steers.ended(r.id, r.status === "completed", r.failure?.message);
+      if (steers.tracks.length) row.local.steerTracks = steers.tracks;
+      else delete row.local.steerTracks;
+      if (changed.length && row.local.carriedInputs) {
+        row.local.carriedInputs = row.local.carriedInputs.filter((input) => !changed.some((r) => r.id === input.runId && r.status !== "queued" && r.status !== "starting"));
+        if (!row.local.carriedInputs.length) delete row.local.carriedInputs;
+      }
+      if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        if (row.local.pumpRunId && !active.has(row.local.pumpRunId)) delete row.local.pumpRunId;
+        if (row.local.retryWaits) row.local.retryWaits = row.local.retryWaits.filter((w) => active.has(w.runId));
+        if (!row.local.retryWaits?.length) delete row.local.retryWaits;
+        const stop = row.local.stoppedFor;
+        if (stop && (!active.has(stop.run) || !active.has(stop.next))) delete row.local.stoppedFor;
         if (row.local.queuedSteers) row.local.queuedSteers = row.local.queuedSteers.filter((id) => active.has(id));
         if (row.local.retryAliases) row.local.retryAliases = row.local.retryAliases.filter(([, id]) => active.has(id));
         if (!row.local.queuedSteers?.length) delete row.local.queuedSteers;
@@ -942,6 +974,7 @@ export class SessionService {
       const held = progress && !quiet && Date.now() - (this.#announced.get(id) ?? 0) < PROGRESS_EVERY_MS;
       return { c, out, changed, frame: this.store.commit(c.row, changed, !quiet && !held) };
     });
+    for (const receipt of receipts) this.#machine(receipt);
     for (const e of c.events) this.#thread(id, e);
     for (const r of changed) this.#thread(id, { type: "run", ...r });
     if (frame) this.#machine(frame);
@@ -1633,6 +1666,7 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
+      if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       return { queued };
     });
@@ -1643,7 +1677,6 @@ export class SessionService {
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
-    if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) this.#steers.track(id, runId, steerId, recorded.queued);
     // The worktree is still being set up: the message goes once that has ended and the brief has gone.
     const settingUp = this.#settingUp.get(id);
     if (settingUp) {
@@ -1652,7 +1685,6 @@ export class SessionService {
         else {
           const why = "the session did not start: its worktree setup failed or was stopped";
           this.#failRun(id, runId, "other", why);
-          this.#steers.failed(runId, why);
         }
       });
       return recorded.queued;
@@ -1665,8 +1697,8 @@ export class SessionService {
     }
     const row = this.store.session(id);
     // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
-    // stop in their place: claude reads a note that it was fleetd's. Antigravity's and fx's turns skip nothing.
-    const handed = mode === "boundary" && recorded.queued && !overAcp(row?.summary.model ?? "");
+    // stop in their place: claude reads a note that it was fleetd's. Antigravity's and Codex's turns skip nothing.
+    const handed = mode === "boundary" && recorded.queued && !offClaudeModel(row?.summary.model ?? "");
     const sent = handed ? claude.handedOver(text) : text;
     const send = async () => {
       try {
@@ -1674,7 +1706,6 @@ export class SessionService {
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
         this.#failRun(id, runId, failureOf(error), message);
-        this.#steers.failed(runId, message);
         throw error;
       }
     };
@@ -1714,9 +1745,9 @@ export class SessionService {
         ? antigravity.found() === undefined
           ? "Antigravity"
           : undefined
-        : model !== undefined && fx.fxModel(model) !== undefined
-          ? fx.found() === undefined
-            ? "fx for OpenAI's models"
+        : model !== undefined && codex.codexModel(model) !== undefined
+          ? installation.foundCodex() === undefined
+            ? "Codex for OpenAI's models"
             : undefined
           : claudeAt(this.config.claudeBin) === undefined && installsItself()
             ? "Claude Code"
@@ -1797,7 +1828,7 @@ export class SessionService {
   /** `unsent`: what a `sandbox` failure kept for claude's next start, else the run's own message. */
   #failRun(id: string, runId: string, cls: FailureClass, message: string, unsent?: string): void {
     try {
-      const text = cls === "sandbox" ? (unsent ?? this.store.message(id, runId)?.text) : undefined;
+      const text = cls === "sandbox" ? (unsent ?? this.#unreadInput(id, runId)) : undefined;
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
@@ -1808,26 +1839,41 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls !== "sandbox") return;
-        if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+        if (text) {
+          c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+          c.steers.hold(run.id);
+        }
         if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
   }
 
-  async #dispatch(id: string, command: SessionCommand, alias?: [uuid: string, runId: string]): Promise<void> {
-    const [live, note] = await this.#ensureLive(id);
+  async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string]): Promise<void> {
+    const runId = alias?.[1] ?? command.Send.run_id;
+    this.#dispatching.add(runId);
+    const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
     live.lastActive = Date.now();
     if (alias) {
       live.aliases.set(alias[0], alias[1]);
-      this.update(id, (c) => void (c.row.local.retryAliases ??= []).push(alias));
+      this.update(id, (c) => {
+        (c.row.local.retryAliases ??= []).push(alias);
+        if (c.row.local.retryWaits) c.row.local.retryWaits = c.row.local.retryWaits.filter((w) => w.runId !== alias[1]);
+      });
     }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
-    const unsent = typeof command === "object" && "Send" in command ? (this.store.session(id)?.local.unsent ?? []) : [];
+    const unsent = this.store.session(id)?.local.unsent ?? [];
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
-    const sent = ahead.length && typeof command === "object" && "Send" in command ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
+    const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
-    if (unsent.length) this.update(id, (c) => void delete c.row.local.unsent);
+    if (unsent.length) {
+      this.update(id, (c) => {
+        c.steers.carry(runId);
+        const text = [...unsent, command.Send.text].join("\n\n");
+        c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
+        delete c.row.local.unsent;
+      });
+    }
   }
 
   /** The fleetd run id of claude's user-message uuid. */
@@ -1864,25 +1910,22 @@ export class SessionService {
     const signedOut = this.#signedOut(this.#session(id));
     const row = this.#session(id);
     const env = runnerEnv(this.config);
-    // A profile on an Antigravity model runs `agy acp`, one on an OpenAI model `fx acp`; its conversation resumes from
+    // A profile on an Antigravity model runs `agy acp`, one on an OpenAI model `codex app-server`; its conversation resumes from
     // the id its host keeps.
     const agy = antigravity.agyModel(row.summary.model) !== undefined;
-    const onFx = !agy && fx.fxModel(row.summary.model) !== undefined;
-    const acp = agy || onFx;
+    const onCodex = !agy && codex.codexModel(row.summary.model) !== undefined;
+    const offClaude = agy || onCodex;
     const tools = toolsRole(row.local.role ?? "plain");
-    const fresh = !tools || this.#freshTools(id, row, acp, current);
+    const fresh = !tools || this.#freshTools(id, row, offClaude, current);
     let resume = false;
     try {
-      if (!acp) resume = state.startMode(row.local, claude.configDir(env), id, existsSync);
+      if (!offClaude) resume = state.startMode(row.local, claude.configDir(env), id, existsSync);
     } catch (error) {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     // A worktree that is gone (a crash, a stop that removed it, a person) comes back first, at the same path.
     const [recreated, rebuilt] = await this.#restoreWorktree(id, row);
-    if (recreated) {
-      const frame = this.store.commit(row, [], true);
-      if (frame) this.#machine(frame);
-    }
+    if (recreated) this.#saveWorktree(row);
     stages.done("worktree");
     if (!existsSync(row.local.cwd)) throw invalid(`the session's workspace ${row.local.cwd} is missing`);
     // A GitHub repo added after this machine joined without gh: the agent's gh (order_token.ts) needs one to run, so its
@@ -1900,19 +1943,19 @@ export class SessionService {
     const skipped = this.#mcpSkipped.get(id);
     this.#mcpSkipped.delete(id);
     let note = [signedOut, rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
-    // Antigravity and fx take the system prompt in their session/new, never in a note.
-    if (this.#noPromptFile && row.local.systemPrompt && !acp) {
+    // Antigravity and Codex take the system prompt at startup, never in a note.
+    if (this.#noPromptFile && row.local.systemPrompt && !offClaude) {
       delete spec.systemPrompt;
       note = note ? `${row.local.systemPrompt.trimEnd()}\n\n${note}` : row.local.systemPrompt.trimEnd();
     }
-    const file = acp ? undefined : claude.sessionFile(claude.configDir(spec.env), spec.cwd, id);
+    const file = offClaude ? undefined : claude.sessionFile(claude.configDir(spec.env), spec.cwd, id);
     if (file) spec.resume = existsSync(file);
     stages.done("spec");
     const mark = marker(id);
     const provider = hostedOf(row.local.hosted);
     if (agy && provider !== undefined) throw new Refusal("runner_unavailable", "Antigravity agents run on this workspace's own machines, not in hosted sandboxes yet");
-    if (onFx && provider !== undefined) throw new Refusal("runner_unavailable", "OpenAI agents run on this workspace's own machines, not in hosted sandboxes yet");
-    const agent = agy ? await this.#antigravity(row, spec, mark) : onFx ? await this.#fx(row, spec, mark) : undefined;
+    if (onCodex && provider !== undefined) throw new Refusal("runner_unavailable", "OpenAI agents run on this workspace's own machines, not in hosted sandboxes yet");
+    const agent = agy ? await this.#antigravity(row, spec, mark) : onCodex ? await this.#codex(row, spec, mark) : undefined;
     // A machine that joined with only what its workspace's models needed has no Claude Code: its first Claude session
     // installs it (the chat shows it, #send), never a command for the person to copy.
     if (!agent && provider === undefined) {
@@ -1967,12 +2010,19 @@ export class SessionService {
       throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`);
     }
     stages.done("session host");
-    row.local.started = true;
-    row.local.pid = link.pid;
+    // A send may have queued during startup. Commit only this spawn's fields onto the current row.
+    const latest = this.#session(id);
+    latest.local.started = true;
+    latest.local.pid = link.pid;
     const start = startOf(link.pid);
-    if (start !== undefined) row.local.pidStart = String(start);
-    this.store.commit(row, [], false);
-    const live = this.#newLive(link, this.#secrets(row));
+    if (start !== undefined) latest.local.pidStart = String(start);
+    else delete latest.local.pidStart;
+    for (const key of ["mcpSkipped", "mcpChange", "mcpSkippedAt"] as const) {
+      if (row.summary[key] === undefined) delete latest.summary[key];
+      else Object.assign(latest.summary, { [key]: row.summary[key] });
+    }
+    this.store.commit(latest, [], false);
+    const live = this.#newLive(link, this.#secrets(latest));
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
@@ -2078,62 +2128,61 @@ export class SessionService {
     return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
   }
 
-  /** An OpenAI session's launch: fx (installed first when the machine has none), on the account the workspace chose
-   * (a person's ChatGPT sign-in or the workspace's OpenAI key), else the workspace's OpenAI key (`openai_key`) unless
-   * an endpoint the machine set would get it, else signed in as the machine's own fx is (`fx login codex`), and the
-   * ACP spec its host drives it with (runner/host/acp.ts). A key session keeps its conversations in an fx home of its
-   * own, whose settings read the workspace key from `FLEETD_FX_API_KEY` so the bot's own `OPENAI_API_KEY` and
-   * `OPENAI_BASE_URL` reach shell commands without hijacking fx. The session host takes that variable out of fx's
-   * environment and relays fx's model calls with it (runner/host/fx_relay.ts), so no shell command of fx's sees it. */
-  async #fx(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
+  /** A node keeps the chat independently of the harness. Carry the original brief and recent settled messages
+   * into the first Codex turn only. Don't resend any pending messages, or interpret old tool calls as actions. */
+  #conversation(id: string): string | undefined {
+    const runs = this.store.runs(id);
+    const done = new Set(runs.filter((r) => !isActive(r.status) && r.startedAt).map((r) => r.id));
+    if (!done.size) return undefined;
+    const [messages] = this.store.newestMessages(id, 500);
+    const brief = runs[0] && done.has(runs[0].id) ? this.store.message(id, runs[0].id) : undefined;
+    const parts: string[] = [];
+    let left = 120_000;
+    for (const m of messages.reverse()) {
+      if (m.id === brief?.id || !m.runId || !done.has(m.runId)) continue;
+      const part = `${m.role}: ${m.text}`.slice(-left);
+      parts.unshift(part);
+      left -= part.length;
+      if (!left) break;
+    }
+    if (brief) parts.unshift(`user: ${brief.text.slice(0, 40_000)}`);
+    return parts.length ? parts.join("\n\n") : undefined;
+  }
+
+  /** A fresh private home even for a subscription. Only the session host reads the chosen credential. */
+  async #codex(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
+    const id = row.summary.sessionId;
+    const dir = join(this.home, "sessions", id);
+    const chosen = row.local.modelAccount as ModelAccount | undefined;
+    let signinDir: string | undefined;
+    let auth: codex.Auth;
+    if (chosen?.account.kind === "person") {
+      try {
+        signinDir = signinDirFor(this.home, "openai", chosen.account.personId);
+      } catch {
+        throw new Refusal("runner_unavailable", codex.SIGNIN_MISSING_TEXT, undefined, "auth");
+      }
+      auth = { kind: "signin" };
+    } else {
+      // A key only goes to the endpoint saved alongside it. Neither the machine's nor a bot's shell variables
+      // can redirect workspace requests or override a person's choice.
+      auth = codex.authOf(Object.fromEntries(openaiVars(this.home)));
+      if (auth.kind !== "key") throw new Refusal("runner_unavailable", codex.KEY_MISSING_TEXT, undefined, "auth");
+      const problem = auth.endpoint ? codex.endpointProblem(auth.endpoint) : undefined;
+      if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${problem}`);
+    }
     let program: string;
     try {
-      program = await fx.ensure();
+      program = await installation.ensureCodex();
     } catch (error) {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
-    const dir = join(this.home, "sessions", row.summary.sessionId);
-    // The account the workspace chose for it (the person's own ChatGPT sign-in, or the workspace's key); none: the
-    // workspace's key where this machine holds one, else the machine's fx. A bot's own OPENAI_API_KEY /
-    // OPENAI_BASE_URL reaches its shell commands only, never fx's login.
-    const chosen = row.local.modelAccount as ModelAccount | undefined;
-    const authEnv: Env = { ...spec.env };
-    if (chosen !== undefined) for (const k of [fx.KEY_ENV, fx.ENDPOINT_ENV]) delete authEnv[k];
-    let home: string | undefined;
-    if (chosen?.account.kind === "person") {
-      try {
-        home = signinDirFor(this.home, chosen.provider, chosen.account.personId);
-      } catch {
-        throw new Refusal("runner_unavailable", fx.SIGNIN_MISSING_TEXT, undefined, "auth");
-      }
-    } else if (!authEnv[fx.KEY_ENV] && !authEnv[fx.ENDPOINT_ENV]) {
-      // The workspace's key goes only to OpenAI or the endpoint its admins saved with it: never to an endpoint the
-      // machine's environment set.
-      let team: [string, string][];
-      try {
-        team = openaiVars(this.home);
-      } catch (error) {
-        throw new Refusal("runner_unavailable", (error as Error).message);
-      }
-      if (chosen?.account.kind === "hub" && team.length === 0) {
-        throw new Refusal("runner_unavailable", fx.KEY_MISSING_TEXT, undefined, "auth");
-      }
-      for (const [k, v] of team) authEnv[k] = v;
-    }
-    const auth = fx.authOf(authEnv);
-    const asked: fx.Speed | undefined = row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined;
-    const speed = fx.speedOn(auth, asked);
-    if (speed !== asked) {
-      console.warn(`${nowIso()} WARN Ultrafast runs only on an OpenAI API key; this ChatGPT sign-in runs it at Fast {"sessionId":"${row.summary.sessionId}"}`);
-    }
-    if (auth.kind === "key") {
-      const problem = auth.endpoint ? fx.endpointProblem(auth.endpoint) : undefined;
-      if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${auth.endpoint} ${problem}`);
-      home = join(dir, "fx");
-      mkdirPrivate(home);
-      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, row.summary.sessionId, speed)));
-    }
-    const acpSpec = fx.spec({
+    const home = join(dir, "codex");
+    mkdirPrivate(home);
+    const stateFile = join(dir, "codex-thread");
+    const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
+    const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
+    const launch = codex.spec({
       exactReview: row.local.exactReview,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
@@ -2142,34 +2191,28 @@ export class SessionService {
       model: spec.model,
       effort: spec.effort,
       approval: spec.runtimeMode === "approval-required" || !!row.local.allowedOnly,
+      allowedOnly: spec.allowedOnly,
       deny: spec.disallowedTools,
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
-      stateFile: join(dir, "fx-session"),
+      stateFile,
       apiKey: auth.kind === "key",
+      ...(auth.kind === "key" && auth.endpoint ? { endpoint: auth.endpoint } : {}),
+      ...(signinDir ? { signinDir } : {}),
+      ...(speed ? { speed } : {}),
+      ...(history ? { history } : {}),
     });
-    // fx starts a stdio MCP server only from an absolute path.
-    acpSpec.mcpServers = acpSpec.mcpServers.map((s) => {
-      const server = s as { command?: string };
-      if (typeof server.command !== "string" || isAbsolute(server.command)) return s;
-      const found = Bun.which(server.command, { PATH: spec.env.PATH ?? process.env.PATH ?? "" });
-      return found ? { ...server, command: found } : s;
-    });
-    // It holds the MCP servers' secrets, as mcp.json does.
-    writeAtomic(join(dir, "acp.json"), JSON.stringify(acpSpec));
+    const config = join(dir, "codex.json");
+    writeAtomic(config, JSON.stringify(launch));
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const project = projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n));
-    const env = fx.spawnEnv(spec.env, auth, home, [...project, ...order]);
-    // fx runs commands under `zsh -f`, which ignores BASH_ENV; setting BASH_ENV here would leak into the first
-    // child `bash` process or `#!/bin/bash` script and clobber per-command overrides. Bot and order variables are
-    // already in fx's spawn env above.
+    const project = projectVars(this.home, row.summary.projectId);
+    const env = codex.spawnEnv(spec.env, auth, home, [...project, ...order]);
+    // The local host opens the credential itself on each request. No key even in the host's starting environment.
+    delete env[codex.AUTH_ENV];
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
-    env[antigravity.ACP_ENV] = join(dir, "acp.json");
-    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
-    env.FLEETD_MASK_PROJECT = row.summary.projectId;
-    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
-    return { program, args: fx.args(spec.model, speed, auth), env };
+    env[codex.SPEC_ENV] = config;
+    return { program, args: codex.args(), env };
   }
 
   /** The text of the session's first run: an agent's brief. */
@@ -2206,7 +2249,7 @@ export class SessionService {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
     }
-    // Bot and order variables go to shell commands only (through `env.sh` via CLAUDE_ENV_FILE / BASH_ENV, or fx's
+    // Bot and order variables go to shell commands only (through `env.sh` via CLAUDE_ENV_FILE / BASH_ENV, or Codex's
     // shell env), never into Claude's own process env, so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can
     // never hijack the harness's model login. Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
@@ -2226,8 +2269,7 @@ export class SessionService {
     // inheritance, and empty-string `""` clears. Gated ACP sessions route configured servers through `fleetd mcp-gateway`,
     // which strips HARNESS_AUTH_VARS at the OS level, does not expand `${VAR}`, and masks their values on error.
     const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id);
-    const acp = antigravity.agyModel(row.summary.model) !== undefined || fx.fxModel(row.summary.model) !== undefined;
-    const stdio: mcp.StdioLaunch = acp && fleetdEntry !== undefined
+    const stdio: mcp.StdioLaunch = offClaudeModel(row.summary.model) && fleetdEntry !== undefined
       ? { kind: "env", vars: botEnv }
       : { kind: "wrap", dir: join(dir, mcp.MCP_RUN_DIR), envFile };
     // The configured servers of the session's role, their secrets resolved here, then fleetd's own. The file holds
@@ -2307,7 +2349,7 @@ export class SessionService {
     for (const [k, v] of jobsEnv(env, buildJobsHere())) env[k] = v;
     addToPath(this.home, selfArgv(), env);
     bunCopies.addToPath(this.home, env);
-    // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them: fx's shell
+    // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them: Codex's shell
     // keeps the environment of its spawn, where a token renewed since never reaches.
     const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
     if (orderToken) orderTokens.addToPath(this.home, env, orderToken, selfArgv());
@@ -2417,8 +2459,9 @@ export class SessionService {
             secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
             live.ending = undefined;
-            this.#steers.delivered(started, false);
             this.update(id, (c) => {
+              c.row.local.pumpRunId = started;
+              c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
               // A turn claude started by itself (a Monitor's notice): a run of the session's from here.
               if (!run) {
@@ -2444,19 +2487,19 @@ export class SessionService {
           case "Joined":
             this.update(id, (c) => {
               const joined = this.#resolve(live, body.run_id);
+              c.steers.started(joined, runId ?? joined, false);
               const run = c.runs.find((r) => r.id === joined);
               if (run && (run.status === "queued" || run.status === "starting")) {
                 run.status = "running";
                 run.startedAt ??= c.at;
               }
             });
-            this.#steers.delivered(this.#resolve(live, body.run_id), true);
             break;
           case "AssistantText":
             if (delta?.messageId === body.message_id) delta = undefined;
-            this.#steers.text(id, body.message_id, body.text);
             this.update(id, (c) => {
               const prior = this.store.message(id, body.message_id);
+              if (!prior || prior.runId === runId) c.steers.text(runId, body.message_id, body.text);
               const message: ThreadMessage = prior
                 ? { ...prior, text: `${prior.text}\n\n${body.text}` }
                 : { id: body.message_id, ...(runId ? { runId } : {}), role: "assistant", text: body.text, createdAt: c.at };
@@ -2512,19 +2555,21 @@ export class SessionService {
             // A call cut off with its run never reports its end.
             live.tools.clear();
             this.#runEnded(id, live, ended, body.outcome, body.usage, body.untold_watches ?? [], body.tool_calls);
-            // A run the node retries stays active: its steers wait for the retry.
-            if (!this.store.runs(id).some((r) => r.id === ended && isActive(r.status)))
-              this.#steers.ended(ended, typeof body.outcome === "object" && "Failed" in body.outcome ? body.outcome.Failed.message : undefined);
             break;
           }
           case "Seen":
-            this.#steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r)));
+            if (this.store.session(id)?.local.steerTracks) this.update(id, (c) => c.steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r))));
             break;
           case "SendNow": {
             const run = this.#resolve(live, body.run_id);
+            // Commit before acknowledging the receipt: a replacement node may see only RunEnded.
+            if (body.outcome === "stopped" && runId) {
+              const stop = { run: runId, next: run };
+              this.update(id, (c) => void (c.row.local.stoppedFor = stop));
+            }
             this.#sendNowWaiters.get(run)?.(body.outcome);
             this.#sendNowWaiters.delete(run);
-            this.#steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined);
+            this.update(id, (c) => c.steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined));
             break;
           }
           case "Usage":
@@ -2554,7 +2599,7 @@ export class SessionService {
             if (body.cancelled && !body.by_stop) live.withdrawn.add(run);
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
-            this.#steers.withdrawn(run, !!body.cancelled, !!body.by_stop);
+            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, !!body.by_stop));
             break;
           }
           default:
@@ -2650,9 +2695,9 @@ export class SessionService {
     }
     this.#retries.delete(runId);
     const model = this.store.session(id)?.summary.model;
-    const offClaude = model !== undefined && (antigravity.agyModel(model) !== undefined || fx.fxModel(model) !== undefined);
+    const offClaude = model !== undefined && (antigravity.agyModel(model) !== undefined || codex.codexModel(model) !== undefined);
     if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "auth" && offClaude) {
-      // Antigravity or fx refused its own sign-in or key: the machine's Claude login is fine. The turn fails in the
+      // Antigravity or Codex refused its own sign-in or key: the machine's Claude login is fine. The turn fails in the
       // agent's words; the agent goes once no other turn is under way, so the next one starts on the account as it is
       // then (a key saved again, a sign-in renewed), and a message already sent fails in the same words, not lost.
       const others = this.store.runs(id).some((r) => r.id !== runId && isActive(r.status));
@@ -2703,7 +2748,9 @@ export class SessionService {
           if (cause) run.failure = state.endedBy(state.causeMessage(cause));
         } else if (typeof outcome === "object" && "Superseded" in outcome) {
           run.status = "interrupted";
-          run.supersededBy = outcome.Superseded.by;
+          run.supersededBy = this.#resolve(live, outcome.Superseded.by);
+          const stop = c.row.local.stoppedFor;
+          if (stop?.run === run.id && stop.next === run.supersededBy) run.supersededByStop = true;
         } else {
           run.status = "failed";
           run.failure = { ...(outcome as { Failed: NonNullable<RunInfo["failure"]> }).Failed, retries };
@@ -2732,7 +2779,6 @@ export class SessionService {
     this.#scrubTranscript(id, this.screens?.filledSince(id, 0) ?? []);
     // Its agent-browser and its tools went with the process: so do its screens, here or elsewhere.
     this.launch?.ended(id);
-    this.#steers.exited(id, exit.code, (run) => this.#retries.has(run) || !!live.between);
     const cause: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
     // A run the node is retrying outlives an exit nobody asked for: the retry resumes the session.
     const requested = state.asked(cause);
@@ -2754,10 +2800,12 @@ export class SessionService {
           if (lost.length) c.row.local.monitors = lost.map((m) => ({ ...m, ended: true as const }));
           else delete c.row.local.monitors;
         }
-        const retried = c.runs.some((r) => isActive(r.status) && this.#retries.has(r.id));
-        if (!live.between && (requested || !retried)) {
-          this.#preserveQueuedRuns(id, c, cause, live.withdrawn);
-          closed = state.closeOut(c.runs, cause, c.at).map((i) => c.runs[i]!.id);
+        if (!live.between) {
+          // A pending retry or send outlives the host. A different turn still working in the dead
+          // process has no timer to bring it back, even if it had previously retried itself.
+          const lostRuns = requested ? c.runs : c.runs.filter((r) => !this.#retryWaits.has(r.id) && !this.#dispatching.has(r.id));
+          this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
+          closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
         this.#cancelPending(c);
         if (c.row.local.pid === live.pid) {
@@ -2779,7 +2827,7 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) throw notFound(`no session ${id} on this machine`);
     if (!COPIED_ROLES.includes(row.local.role ?? "plain")) throw invalid(`session ${id} is no lead's: only a lead's session is copied`);
-    if (overAcp(row.summary.model)) throw notFound(`session ${id} runs on ${fx.fxModel(row.summary.model) !== undefined ? "OpenAI" : "Antigravity"}, which keeps no Claude transcript`);
+    if (offClaudeModel(row.summary.model)) throw notFound(`session ${id} runs on ${codex.codexModel(row.summary.model) !== undefined ? "OpenAI" : "Antigravity"}, which keeps no Claude transcript`);
     const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
     const copy = copyOf(
       {
@@ -2802,7 +2850,7 @@ export class SessionService {
       const row = this.store.session(id);
       if (!row) return;
       const secrets = this.#secrets(row);
-      if (!overAcp(row.summary.model)) {
+      if (!offClaudeModel(row.summary.model)) {
         const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
         if (file) scrubTranscript(file, secrets, filled);
         return;
@@ -2846,19 +2894,8 @@ export class SessionService {
           }
         }
       }
-      // fx: per-session dir, person sign-in dir, or machine `~/.fx` (including content-addressed `blobs/*`).
-      const fxConv = readConv(join(dir, "fx-session"));
-      const fxRoots = [join(dir, "fx")];
-      if (chosen?.account.kind === "person" && chosen.provider === "openai") {
-        try {
-          fxRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
-        } catch {}
-      }
-      if (fxConv) fxRoots.push(join(homeDir(), ".fx"));
-      for (const root of fxRoots) {
-        if (fxConv) walk(join(root, "sessions", "v2", fxConv), () => true);
-        else if (root === join(dir, "fx")) walk(root, (name) => name.endsWith(".jsonl") || !name.includes("."));
-      }
+      // A Codex session has a home of its own regardless of account. Never walk a user's Codex home.
+      walk(join(dir, "codex", "sessions"), (name) => name.endsWith(".jsonl"));
     } catch (error) {
       console.warn(`${nowIso()} WARN couldn't scrub a session's transcript {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
     }
@@ -2935,13 +2972,17 @@ export class SessionService {
     const row = this.store.session(id);
     if (!live || live.closing || !row || hostedOf(row.local.hosted) !== undefined) return;
     const tools = toolsRole(row.local.role ?? "plain");
-    if (!tools) return;
+    const openai = codex.codexModel(row.summary.model) !== undefined;
+    // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
+    // before delivering the next message. Its runner's conversation ID is never a Codex thread ID.
+    const upgrade = openai && !existsSync(join(this.home, "sessions", id, "codex.json"));
+    if (!tools && !upgrade) return;
     // None: started by a node from before the marks, with tools unknown, so it starts again once.
     let started: Record<string, string> | undefined;
     try {
       started = JSON.parse(readFileSync(join(this.home, "sessions", id, TOOLS_FILE), "utf8")) as Record<string, string>;
     } catch {}
-    if (started && !toolsChanged(started, toolMarks(tools))) return;
+    if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
     if ([...live.watching.values()].some((until) => until > this.#now())) return;
     if ((row.local.monitors ?? []).some((m) => m.untilMs > this.#now())) return;
     if (this.screens?.holdsScreen(id)) return;
@@ -2949,13 +2990,13 @@ export class SessionService {
     // quietly stopped.
     const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
     const missing = file ? savedRequestMissing(file) : "it has no conversation file";
-    if (missing !== undefined) {
+    if (!openai && missing !== undefined) {
       if (!live.declined)
         console.warn(`${nowIso()} WARN a session's claude isn't resumed for fleetd's updated tools: its conversation doesn't hold claude's saved request as expected {"sessionId":"${id}","why":${JSON.stringify(missing)}}`);
       live.declined = true;
       return;
     }
-    console.log(`${nowIso()} INFO resuming a session's claude for fleetd's updated tools {"sessionId":"${id}"}`);
+    console.log(`${nowIso()} INFO resuming a session for fleetd's updated tools {"sessionId":"${id}"}`);
     this.update(id, (c) =>
       this.#putItem(c, {
         id: `tools-${runId}`,
@@ -3074,6 +3115,16 @@ export class SessionService {
     return [recreated, note];
   }
 
+  /** A worktree restore can run concurrently with incoming sends, just like a host start. */
+  #saveWorktree(row: SessionRow): void {
+    this.update(row.summary.sessionId, (c) => {
+      const { worktreePath, recreatedFrom, recreatedAt, branch } = row.summary;
+      Object.assign(c.row.summary, { worktreePath, recreatedFrom, recreatedAt, branch });
+      if (row.local.setupPending) c.row.local.setupPending = true;
+      c.announce = true;
+    });
+  }
+
   /** Ends the session's running setup (only `runId`'s, when given); what to wait on for it to have ended. */
   #cancelSetup(id: string, runId?: string): Promise<boolean> | undefined {
     const running = this.#setupCancel.get(id);
@@ -3115,8 +3166,7 @@ export class SessionService {
     try {
       const [recreated, note] = await this.#restoreWorktree(id, row);
       if (recreated) {
-        const frame = this.store.commit(row, [], true);
-        if (frame) this.#machine(frame);
+        this.#saveWorktree(row);
         rebuilt = note;
       }
     } catch (error) {
@@ -3227,6 +3277,7 @@ export class SessionService {
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
     if (!row) return false;
+    if (codex.codexModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     if (!refused || !row.local.profile || row.local.exactReview) return false;
     const own = claude.profileModel(row.local.profile);
@@ -3247,7 +3298,7 @@ export class SessionService {
    * A turn on a person's own plan hit the plan's usage limit, and the workspace's key for that provider is theirs to use
    * and held here (SessionLaunch.keyFallback): the session goes on on the key from now on, in a new process, and its
    * summary says so (`keyFallback`), which the hub records for Usage. Claude resumes the same conversation on the key.
-   * Antigravity and fx keep their conversations with the sign-in, so there the turn goes again in a new conversation,
+   * Antigravity and Codex keep their conversations with the sign-in, so there the turn goes again in a new conversation,
    * with the agent's brief first.
    */
   #keyFallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
@@ -3274,7 +3325,7 @@ export class SessionService {
     }
     // The conversation stays with the sign-in: a new one starts on the key, told what it is doing.
     const dir = join(this.home, "sessions", id);
-    for (const f of ["agy-session", "fx-session"]) rmSync(join(dir, f), { force: true });
+    for (const f of ["agy-session", "codex-thread"]) rmSync(join(dir, f), { force: true });
     this.#resend(id, runId, 0, unread, keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
     return true;
   }
@@ -3320,7 +3371,7 @@ export class SessionService {
    * removed it, or it never came here. Where the workspace's key for that provider is theirs to use and held here
    * (SessionLaunch.keyFallback, the leave a plan at its limit goes on with), the session moves to the key for good and
    * its summary says so (`keyFallback`, `why: signed_out`), which the hub records for Usage: Claude resumes the same
-   * conversation; Antigravity and fx start a new one, which opens with the note this answers, the brief and then the
+   * conversation; Antigravity and Codex start a new one, which opens with the note this answers, the brief and then the
    * message under way. Else its start is refused as `signed_out`, in plain words, never run on the key or the machine's
    * own sign-in: the hub restarts it once a sign-in or the key is there for it.
    */
@@ -3343,13 +3394,15 @@ export class SessionService {
     if (provider === "claude") return undefined;
     // The conversation stayed with the sign-in: a new one starts on the key, told what it is doing.
     const dir = join(this.home, "sessions", id);
-    for (const f of ["agy-session", "fx-session"]) rmSync(join(dir, f), { force: true });
+    for (const f of ["agy-session", "codex-thread"]) rmSync(join(dir, f), { force: true });
     return signedOutNote(this.#firstMessage(id));
   }
 
   /** The run stays active while the node waits, with a `node_retry` item saying why it is slow. */
   #scheduleRetry(id: string, runId: string, attempt: number, delayMs: number, failure: NonNullable<RunInfo["failure"]>, unread: boolean): void {
-    this.update(id, (c) =>
+    this.update(id, (c) => {
+      const atMs = Date.parse(c.at) + delayMs;
+      (c.row.local.retryWaits ??= []).push({ runId, atMs, attempt, unread });
       this.#putItem(c, {
         id: `node-retry-${runId}-${attempt}`,
         runId,
@@ -3358,9 +3411,9 @@ export class SessionService {
         startedAt: c.at,
         completedAt: c.at,
         updatedAt: c.at,
-        kind: { type: "node_retry", attempt, of: this.#retrySchedule.length, delayMs, retryAt: new Date(Date.parse(c.at) + delayMs).toISOString(), reason: failure },
-      }),
-    );
+        kind: { type: "node_retry", attempt, of: this.#retrySchedule.length, delayMs, retryAt: new Date(atMs).toISOString(), reason: failure },
+      });
+    });
     this.#resend(id, runId, delayMs, unread);
   }
 
@@ -3369,13 +3422,13 @@ export class SessionService {
   #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
-      if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) {
-        if (unread) this.#steers.failed(runId, "the run ended before claude took it in");
-        return;
-      }
-      const text = instead ?? (unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE);
+      if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
+      const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
+        // A continuation is not the original input. Neither its Seen nor its answer can confirm
+        // that input; leave already-observed delivery intact, and do not replay uncertain work.
+        if (!unread && instead === undefined) this.update(id, (c) => c.steers.ended(runId, false));
         const uuid = crypto.randomUUID();
         // Unstarted sends from a closed host keep their place against new steers. Never replay a stop.
         const steer = uncounted && this.store.session(id)?.local.queuedSteers?.includes(runId);
@@ -3385,7 +3438,6 @@ export class SessionService {
       } catch (error) {
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
-        if (unread) this.#steers.failed(runId, (error as Error).message);
       }
     };
     this.#retryWaits.set(runId, { sessionId: id, timer: setTimeout(() => void fire(), delayMs), fire: () => void fire() });

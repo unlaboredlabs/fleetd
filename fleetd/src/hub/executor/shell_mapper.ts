@@ -125,6 +125,8 @@ export type TrackedThread = {
   /** The session's latest run: undefined is unknown (after a hub restart), null is the node saying it has none. */
   runId: string | null | undefined;
   activeRunId?: string;
+  /** Inputs the node reports as running together, never a queued or completed run. */
+  turnRunIds?: string[];
   /** The active run is still queued or starting, so a message sent now is queued behind it. */
   activeRunStarting: boolean;
   /** The permission prompt the run waits on. */
@@ -135,7 +137,8 @@ export type TrackedThread = {
   mcpSkipped?: { change: McpStartChange; at: string | undefined };
   /** The steer's run that cut the latest run, if one did. */
   supersededBy?: string;
-  /** Number of tool calls made during the latest run (reported by ACP runners). */
+  keptTurn?: boolean;
+  /** Number of tool calls made during the latest run, if reported. */
   toolCalls?: number;
 };
 
@@ -398,10 +401,15 @@ class Applier {
       runId: currentRun ?? null,
       ...(activeRunId !== undefined ? { activeRunId } : {}),
       activeRunStarting: starting,
+      // Older nodes can't distinguish queued from joined inputs. Trust only a lone running input there.
+      ...(activeRunId && (activeStatus === "running" || activeStatus === "waiting")
+        ? { turnRunIds: session.turnRunIds ?? (latestRun === activeRunId ? [activeRunId] : []) }
+        : {}),
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),
       ...(session.latestRun?.supersededBy !== undefined ? { supersededBy: session.latestRun.supersededBy } : {}),
+      ...(session.latestRun?.failure?.keptTurn ? { keptTurn: true } : {}),
       ...(session.latestRun?.toolCalls !== undefined ? { toolCalls: session.latestRun.toolCalls } : {}),
     };
     this.state.threads.set(id, next);
@@ -566,6 +574,7 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
     if (s.endCause === "superseded" && thread.supersededBy !== undefined) data.supersededBy = thread.supersededBy;
   }
   if ((t.kind === "completed" || (t.kind === "failed" && s.lastError?.class === "content_safety")) && thread.toolCalls !== undefined) data.toolCalls = thread.toolCalls;
+  if (t.kind === "failed" && s.lastError?.class === "content_safety" && thread.keptTurn) data.keptTurn = true;
   // What the approvals area opens an approval request from.
   if (t.kind === "waiting" && thread.pending) {
     putPermission(data, thread.pending);

@@ -8,7 +8,7 @@
 //      OpenAI, one row each, Connect on each: sign in with your plan, or (an owner or admin) add the workspace's key.
 //      The step ticks once one really reaches the agents (a key only once its Test worked), and by itself where one
 //      already does; Change opens it again, Continue goes on. On the cloud before paying, a plan's sign-in comes after
-//      Start's checkout. Claude runs only inside Claude Code, Antigravity only in its own CLI, OpenAI only in fx.sh.
+//      Start's checkout. Claude runs only inside Claude Code, Antigravity only in its own CLI, OpenAI only in Codex.
 //   3. Start: what happens next, in one line (the lead reads the repo and replies with what it would do first), who
 //      merges its PRs (You, and how to switch), and where it runs. On the cloud that is fleetd's computers on a plan,
 //      bought here with Stripe's checkout coming back to this page, which then starts the bot by itself; a computer of

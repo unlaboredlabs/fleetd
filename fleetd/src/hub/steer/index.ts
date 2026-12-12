@@ -13,6 +13,9 @@ import { jsTake } from "../chat/index.ts";
 import { uuidFrom } from "../executor/index.ts";
 import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
+import type { CallerAgent } from "../lead_calls/types.ts";
+import { requireOrderAccount } from "../leads/order_account.ts";
+import { bindInput } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
 import { threadOf } from "../leads/stored.ts";
@@ -33,7 +36,7 @@ export const RECEIPT_GRACE_MS = 120_000;
 
 /** Who sends a steer: a person's key, a lead for a task of its own project, or a task's agent for another agent of its
  * project (one recipient of its agent message, `dm.ts`). */
-export type By = { kind: "human"; caller: Caller } | { kind: "lead"; project: ProjectRef } | { kind: "agent"; from: Task; message: string };
+export type By = { kind: "human"; caller: Caller } | { kind: "lead"; project: ProjectRef; agent: CallerAgent } | { kind: "agent"; from: Task; message: string };
 
 const stored = (by: By) => (by.kind === "human" ? `key:${by.caller.keyId}` : by.kind === "lead" ? "lead" : `agent:${by.from.taskId}`);
 const steerBy = (by: By): SteerBy =>
@@ -91,14 +94,14 @@ export const steerTasks = (hub: Hub) =>
     closedOrder: () => undefined,
   }));
 
-type Resolved = { workstreamId: string; title: string; task?: Task; thread: ThreadRef };
+type Resolved = { projectRef: ProjectRef; workstreamId: string; title: string; task?: Task; thread: ThreadRef };
 
 const invalid = (message: string, fix?: string) => new ToolError("invalid", message, fix);
 const notFound = (what: string) => new ToolError("not_found", `No ${what}.`, "Call orders_board to see open orders and their agents.");
 
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
-function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
+export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
   const records = leads(hub).records;
   if ("workstreamId" in target) {
     const w = records.workstreamGet(target.workstreamId);
@@ -119,7 +122,7 @@ function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
     }
     const lead = records.leadGet(r);
     if (!lead) throw invalid(`${target.workstreamId}'s bot has no lead running yet.`, "Start it with lead_start, then steer it.");
-    return { workstreamId: w.workstreamId, title: w.title, thread: threadOf(lead) };
+    return { projectRef: r, workstreamId: w.workstreamId, title: w.title, thread: threadOf(lead) };
   }
   const task = TaskRecords.get(hub.db.conn, target.taskId)?.task;
   if (!task) throw notFound(`task ${target.taskId}`);
@@ -134,9 +137,10 @@ function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
   } else if (by.from.taskId === target.taskId) {
     throw invalid(`${target.taskId} is you.`, "Call `agents` to find the agent you mean, or ask your lead with ask_lead.");
   }
+  requireOrderAccount(hub, r, task.workstreamId, by.kind === "lead" ? by.agent : by);
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
-  return { workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef };
+  return { projectRef: r, workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef };
 }
 
 function oneLine(text: string, max: number): string {
@@ -185,7 +189,7 @@ export const steersSince = (hub: Hub): number => hub.area("steer_since", (h) => 
  * this process stored was sent, or is being sent, by the call that stored it.
  */
 function cut(hub: Hub, steer: Steer, crid: string): boolean {
-  if (steer.stage !== "queued" || steer.runId !== sendRunId(steer.thread, crid)) return false;
+  if (steer.stage !== "queued" || steer.held || steer.runId !== sendRunId(steer.thread, crid)) return false;
   const stored = hub.db.all<{ queued_ms: number }>("SELECT queued_ms FROM steers WHERE n = ?", [steers.steerN(steer.id) ?? 0])[0]?.queued_ms;
   return stored !== undefined && stored < steersSince(hub) && !steers.isHeld(hub.db, steer.id) && !writeQueue(hub).hasSteer(steer.id);
 }
@@ -195,7 +199,7 @@ function cut(hub: Hub, steer: Steer, crid: string): boolean {
  * same key and clientRequestId) returns the stored steer and sends nothing.
  */
 export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> {
-  const to = resolve(hub, by, req.target);
+  const to = resolveSteer(hub, by, req.target);
   // An ended task of a closed order never runs again, so nothing would ever carry this to it.
   const closed = to.task && (to.task.state === "done" || to.task.state === "failed") ? steerTasks(hub).closedOrder(to.task.taskId) : undefined;
   if (closed) throw invalid(...closed);
@@ -267,6 +271,9 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     }
   }
   try {
+    if (!to.task && by.kind === "human" && by.caller.person && steer.runId) {
+      bindInput(hub, to.projectRef, to.thread, steer.runId, { kind: "steer", personId: by.caller.person.personId });
+    }
     const sent = await writeQueue(hub).send(to.thread, body, crid, undefined, { mode: req.mode === "now" ? "now" : "boundary", steer: steer.id, riders: [] });
     if (sent.queued) {
       // As it stands now: a send that got no answer in time may have reached the node, whose receipts came meanwhile.
@@ -286,7 +293,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
 /** A person steered a task directly: its lead hears it at its next wake, so its plan doesn't fork from it. */
 function tellLead(hub: Hub, steer: Steer, task: Task): void {
   const line = renderEvent({ kind: "agent_steered", task: task.taskId, steerKind: task.kind, steer: steer.id, text: steer.text });
-  leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", text: line });
+  leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", workstreamId: task.workstreamId, text: line });
 }
 
 /** The lead digest's line under an order: the human's latest direct steers to its tasks, and how each landed. */
@@ -335,7 +342,7 @@ export function takeHeld(hub: Hub, taskId: string, thread: ThreadRef, clientRequ
 export function holdUnrun(hub: Hub, taskId: string, runId: string): string[] {
   const out: string[] = [];
   for (const { steer, message: m } of steers.ofRun(hub.db, taskId, runId)) {
-    if (steer.deliveredAt !== undefined || (steer.stage !== "queued" && steer.stage !== "failed")) continue;
+    if (steer.held || steer.deliveredAt !== undefined || (steer.stage !== "queued" && steer.stage !== "failed")) continue;
     const text = m ?? steer.text;
     const again: Steer = { ...steer, stage: "queued", held: true, detail: `its run never began; it goes again with ${taskId}'s resumed run` };
     try {
@@ -407,9 +414,17 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   const got = steers.get(hub.db, r.steerId);
   if (!got) return void console.warn(`a receipt for an unknown steer ${r.steerId}`);
   const steer = { ...got.steer };
-  if (steer.thread.machineId !== machineId || steer.runId !== r.runId) return void console.warn(`a receipt for ${r.steerId} from another thread`);
+  if (steer.thread.machineId !== machineId || steer.thread.threadId !== r.sessionId || steer.runId !== r.runId) return void console.warn(`a receipt for ${r.steerId} from another thread`);
   // Held again for its task's resumed run: what its earlier run says of it is over.
-  if (isFinal(steer.stage) || rankOf(r.stage) <= rankOf(steer.stage) || steers.isHeld(hub.db, steer.id)) return;
+  if (isFinal(steer.stage) || steers.isHeld(hub.db, steer.id)) return;
+  // The node kept this input for recovery. Record the hold on the displayed steer only: unlike
+  // the hub's held queue it must neither resend the input nor ignore this run's later receipts.
+  if (r.stage === "queued" && r.heldForRecovery && steer.stage === "queued" && !steer.held) {
+    steers.put(hub.db, { ...steer, held: true });
+    return;
+  }
+  if (rankOf(r.stage) <= rankOf(steer.stage)) return;
+  delete steer.held;
   // When the hub heard it, so the sweep's grace runs on the hub's own clock.
   const at = nowMs(hub.clock);
   let delivered: number | undefined;
@@ -567,7 +582,7 @@ export function sweep(hub: Hub): number {
     return 0;
   }
   for (const { steer, at } of list) {
-    if (now - at < RECEIPT_GRACE_MS || writeQueue(hub).hasSteer(steer.id)) continue;
+    if (steer.held || now - at < RECEIPT_GRACE_MS || writeQueue(hub).hasSteer(steer.id)) continue;
     const status = store(hub).threadGet(steer.thread)?.thread.status;
     if (status === "running" || status === "waiting") continue;
     const m = steer.thread.machineId;

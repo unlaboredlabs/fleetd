@@ -60,7 +60,7 @@ test("without the hub's leave, the limit ends the turn on the plan", async () =>
   expect(envOf("s-stays").CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-alice");
 });
 
-test("Antigravity's and fx's new conversation on the key opens with the note, the brief, then the message under way", () => {
+test("Antigravity's and codex's new conversation on the key opens with the note, the brief, then the message under way", () => {
   expect(keyFallbackPrompt("the brief", "fix the test")).toBe(`${KEY_FALLBACK_NOTE}\n\n---\n\nthe brief\n\n---\n\nfix the test`);
   // The brief's own turn: once.
   expect(keyFallbackPrompt("the brief", "the brief")).toBe(`${KEY_FALLBACK_NOTE}\n\n---\n\nthe brief`);

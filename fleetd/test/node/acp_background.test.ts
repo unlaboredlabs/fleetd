@@ -11,9 +11,9 @@ const T0 = Date.parse("2026-12-10T12:00:00.000Z");
 const at = (s: number) => ({ ms: T0 + s * 1000, at: new Date(T0 + s * 1000).toISOString() });
 
 /** A driver of an agy session that is up, a turn's prompt out: its events from then on. */
-function session(agent: "agy" | "fx" = "agy") {
+function session() {
   const driver = new AcpDriver(
-    { ...(agent === "fx" ? { agent } : {}), cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
+    { cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
     undefined,
     () => undefined,
   );
@@ -124,18 +124,6 @@ test("a command still waiting for its permission isn't taken for one in the back
   expect(items(s.events)).toEqual([[CALL, "run-1", "running", false, null]]);
 });
 
-test("fx's commands are never taken for ones in the background: a turn's end cuts an open one off as before", () => {
-  const s = session("fx");
-  s.update(0.2, call("new"));
-  s.update(0.2, call("in_progress"));
-  s.update(1.2, said("Working on it."));
-  s.promptEnds(1.2);
-  expect(items(s.events)).toEqual([
-    [CALL, "run-1", "running", false, null],
-    [CALL, "run-1", "cancelled", false, null],
-  ]);
-});
-
 /** A session whose benchmark agy ran on past the turn has just exited, at 900.2 s: the agent's own turn is open. */
 function woken() {
   const s = session();
@@ -230,10 +218,10 @@ test("a second command exiting while the agent's own turn for the first is endin
   expect([ended(s.events), started(s.events), s.driver.hasOpenRun()]).toEqual([[{ Completed: { text: "Suite 2 passed." } }], 1, false]);
 });
 
-test("late cancelled tool_call_update after a watchdog stop never wakes a zombie turn on agy or fx", () => {
-  for (const agent of ["agy", "fx"] as const) {
+test("late cancelled tool_call_update after a watchdog stop never wakes a zombie turn on agy", () => {
+  {
     const driver = new AcpDriver(
-      { ...(agent === "fx" ? { agent } : {}), cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
+      { cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
       undefined,
       () => undefined,
     );
@@ -264,7 +252,7 @@ test("late cancelled tool_call_update after a watchdog stop never wakes a zombie
         at(601.003),
       ),
     );
-    expect([agent, names(ev), driver.hasOpenRun()]).toEqual([agent, [], false]);
+    expect([names(ev), driver.hasOpenRun()]).toEqual([[], false]);
   }
 
   // Tracked background command terminated by a watchdog stop on a subsequent turn: closes its watch/item without waking a zombie turn.
@@ -324,14 +312,12 @@ test("agy compacting its context, which ACP tells only as the context's fall, is
   expect(COMPACTED_FROM).toBeLessThan(250_000);
 });
 
-test("agy or fx ending mid-turn is named as itself in the failure, never as claude", () => {
-  for (const [agent, name] of [["agy", "Antigravity"], ["fx", "fx"]] as const) {
-    // As the node makes it (runner/host/session.ts), with failure.ts's classify.
-    const driver = new AcpDriver({ ...(agent === "fx" ? { agent } : {}), cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, classify);
-    for (const r of (driver.start().replies ?? []) as { id?: number; method?: string }[]) if (r.id !== undefined) driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0));
-    driver.send("run-1", "Go.", "plain", at(0));
-    const ended = driver.exited({ code: 3, signal: null, stderr_tail: "" }, at(9));
-    const failed = ended.flatMap((e) => ("RunEnded" in (e as object) ? [(e as { RunEnded: { outcome: { Failed?: { message: string } } } }).RunEnded.outcome.Failed?.message] : []));
-    expect(failed).toEqual([`${name} exited with code 3 before the run finished`]);
-  }
+test("agy ending mid-turn is named as itself in the failure, never as claude", () => {
+  // As the node makes it (runner/host/session.ts), with failure.ts's classify.
+  const driver = new AcpDriver({ cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, classify);
+  for (const r of (driver.start().replies ?? []) as { id?: number; method?: string }[]) if (r.id !== undefined) driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0));
+  driver.send("run-1", "Go.", "plain", at(0));
+  const ended = driver.exited({ code: 3, signal: null, stderr_tail: "" }, at(9));
+  const failed = ended.flatMap((e) => ("RunEnded" in (e as object) ? [(e as { RunEnded: { outcome: { Failed?: { message: string } } } }).RunEnded.outcome.Failed?.message] : []));
+  expect(failed).toEqual(["Antigravity exited with code 3 before the run finished"]);
 });

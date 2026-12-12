@@ -11,7 +11,7 @@ import { automations } from "./index.ts";
  * Starts automations (Rust: automations.start): the lead calls, the scheduler and the followers of removed projects,
  * closed orders and leads' turns, until `hub.shutdown`. Fills approvals' automation hooks (D348): the card
  * `automation_confirm` brings shows the automation as the hub has it, and its approval marks it confirmed. Gives the
- * approval checker the project's automations with a run open now, whose confirmed prompts are the person's standing word.
+ * approval checker the automation with a run open for its specific order.
  */
 export function start(hub: Hub): void {
   registerLeadCalls(hub);
@@ -27,7 +27,7 @@ export function start(hub: Hub): void {
       const id = shown !== null && typeof shown === "object" ? (shown as { automationId?: unknown }).automationId : undefined;
       if (typeof id !== "string") return false;
       // A member's approval lets this one run but leaves it unconfirmed: its later runs still ask (W926).
-      if (person !== undefined && !isAdminPerson(hub, person.personId)) return false;
+      if (person === undefined || !isAdminPerson(hub, person.personId)) return false;
       try {
         automations(hub).own(project, id);
       } catch {
@@ -41,7 +41,7 @@ export function start(hub: Hub): void {
       }
     },
   });
-  checkerSeams(hub).running = (r) => automations(hub).running(r);
+  checkerSeams(hub).running = (r, order) => automations(hub).running(r, order);
   automations(hub).start();
   watchers(hub).start();
 }

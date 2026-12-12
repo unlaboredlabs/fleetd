@@ -5,6 +5,9 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { onReceipt, RECEIPT_GRACE_MS, sweep } from "../src/hub/steer/index.ts";
+import { Steers } from "../src/node/sessions/steers.ts";
+import { get, insert } from "../src/hub/steer/store.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -89,4 +92,38 @@ test("a steer to an offline machine waits in the write queue, and withdrawing it
   const back = (await tools.call(hub, person, "steer_withdraw", { steerId: out.output.id })) as { output: any };
   expect(back.output.stage).toBe("withdrawn");
   done();
+});
+
+test("the sweep leaves a queued input the node kept through host loss for its recovery receipt", () => {
+  const { hub, clock, done } = testHub();
+  const thread = { machineId: PROJECT.machineId, threadId: "linked" };
+  try {
+    const { steer } = insert(hub.db, {
+      steer: { id: "S1", target: { taskId: "T1" }, by: { kind: "lead" }, workstreamId: "W1", text: "answer 42", thread, runId: "queued", stage: "queued", mode: "queue", queuedAt: new Date(clock.ms).toISOString() },
+      taskId: "T1", by: "lead", queuedMs: clock.ms, request: "example",
+    });
+    const status = (status: string) => store(hub).threadUpsert({ thread: { ...thread, projectId: PROJECT.projectId, status, lastProgressAt: new Date(clock.ms).toISOString() } as never });
+    const node = new Steers((r) => onReceipt(hub, thread.machineId, r));
+    node.track(thread.threadId, steer.runId, steer.id, true);
+    status("waiting");
+    clock.ms += RECEIPT_GRACE_MS + 5000;
+    expect(sweep(hub)).toBe(0);
+    node.hold(steer.runId);
+    node.ended(steer.runId, false);
+    status("failed");
+    clock.ms += RECEIPT_GRACE_MS + 5000;
+    expect(sweep(hub)).toBe(0);
+    expect(get(hub.db, steer.id)?.steer).toMatchObject({ stage: "queued", held: true });
+    status("running");
+    node.carry("recover");
+    node.started("recover", "recover", true);
+    node.seen(["recover"]);
+    node.text("recover", "m", "ok: answer 42");
+    node.ended("recover", true);
+    const final = get(hub.db, steer.id)?.steer;
+    expect(final).toMatchObject({ stage: "acknowledged", runId: "queued", ackExcerpt: "ok: answer 42" });
+    expect(final?.held).toBeUndefined();
+  } finally {
+    done();
+  }
 });

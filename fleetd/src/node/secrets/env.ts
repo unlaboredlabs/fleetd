@@ -234,7 +234,7 @@ export const HARNESS_AUTH_VARS = [
   "GEMINI_HOME",
   "OPENAI_API_KEY",
   "OPENAI_BASE_URL",
-  "FLEETD_FX_API_KEY",
+  "FLEETD_CODEX_API_KEY",
 ] as const;
 
 /** The sibling 0600 script holding a session's bot variable exports, sourced by path from `env.sh`. */

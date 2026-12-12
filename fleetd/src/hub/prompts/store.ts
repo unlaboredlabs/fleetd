@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type {
+  PersonId,
   PromptDetail,
   PromptOverride,
   PromptScope,
@@ -18,6 +19,7 @@ import type {
   SessionPromptRef,
   StalePrompt,
 } from "../../shared/contracts.ts";
+import type { Injection } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { type Audience, ENTRIES, getEntry, INSTRUCTIONS, perProject, placeholdersOf, type RegistryEntry, safetyRules } from "./entry.ts";
 import { gitBlobSha, merge, refOf, rulePresent, sameWords, warnings } from "./render.ts";
@@ -261,32 +263,47 @@ export class Prompts {
     this.keep(ENTRIES.map((e) => [refOf(e.id, e.default), e.default]));
   }
 
-  /** Records what a session started with: `text`, its exact first message, and the ref of every prompt it may receive. */
-  pin(set: PromptSet, audience: Audience, project: ProjectRef, threadId: string, at: string, text: string): string {
+  /** Separate the private section at launch, while its scope and exact position are known. */
+  pin(set: PromptSet, audience: Audience, project: ProjectRef, threadId: string, at: string, text: string, system: string, memory: Injection): string {
     const refs = set.refs(audience);
     this.keep(refs.map(([r, t]) => [r.ref, t]));
+    let view = "{}";
+    if (memory.personal) {
+      const { personId, text: section, trailing } = memory.personal;
+      // Both renderers append memory last in the system prompt. Never search for headings or quoted words.
+      const offset = system.length - trailing - section.length;
+      if (offset < 0 || text.slice(offset, offset + section.length) !== section) throw new Error("Unexpected memory position in session prompt");
+      view = JSON.stringify({ personId, section, offset });
+      text = text.slice(0, offset) + text.slice(offset + section.length);
+    }
     const sha = gitBlobSha(text);
     this.db.conn
       .query(
-        "INSERT OR REPLACE INTO session_prompts (machine_id, thread_id, project_id, started_at, refs, text_sha, text) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO session_prompts (machine_id, thread_id, project_id, started_at, refs, text_sha, text, memory_view) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(project.machineId, threadId, project.projectId, at, JSON.stringify(refs.map(([r]) => r)), sha, text);
+      .run(project.machineId, threadId, project.projectId, at, JSON.stringify(refs.map(([r]) => r)), sha, text, view);
     return sha;
   }
 
-  session(machineId: string, threadId: string): SessionPrompt | undefined {
-    const row = this.db.all<{ project_id: string | null; started_at: string; refs: string; text_sha: string; text: string }>(
-      "SELECT project_id, started_at, refs, text_sha, text FROM session_prompts WHERE machine_id = ? AND thread_id = ?",
+  session(machineId: string, threadId: string, viewer?: PersonId): SessionPrompt | undefined {
+    const row = this.db.all<{ project_id: string | null; started_at: string; refs: string; text_sha: string; text: string; memory_view: string | null }>(
+      "SELECT project_id, started_at, refs, text_sha, text, memory_view FROM session_prompts WHERE machine_id = ? AND thread_id = ?",
       [machineId, threadId],
     )[0];
     if (!row) return undefined;
+    // Older pins can contain personal memory in the system prompt or the recap. Neither has reliable boundaries.
+    let text = row.memory_view === null ? "This older prompt may contain personal memory, so its text is hidden." : row.text;
+    if (viewer && row.memory_view) {
+      const { personId, section, offset } = JSON.parse(row.memory_view);
+      if (personId === viewer) text = text.slice(0, offset) + section + text.slice(offset);
+    }
     return {
       machineId,
       threadId,
       ...(row.project_id ? { projectRef: { machineId, projectId: row.project_id } } : {}),
       startedAt: row.started_at,
-      text: row.text,
-      textSha: row.text_sha,
+      text,
+      textSha: text === row.text ? row.text_sha : gitBlobSha(text),
       refs: JSON.parse(row.refs),
       disallowedTools: ALWAYS_DISALLOWED,
     } as SessionPrompt;

@@ -7,6 +7,7 @@
 // pass so the reads stay small next to the train's own. A merge whose findings' files can't be read three passes in a
 // row is folded without outcomes.
 import type { Database } from "bun:sqlite";
+import { companyOf } from "../../shared/ai_models.ts";
 import type { MetricsReviews } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { numberOf } from "../train/seams.ts";
@@ -173,7 +174,10 @@ function tasksOf(c: Database, changeId: string): TaskFold[] {
       const n = (k: string) => (typeof e[k] === "number" ? (e[k] as number) : 0);
       if (s.kind === KIND_MESSAGE) outputTokens += n("outputTokens");
       else if (typeof e.inputTokens === "number" || typeof e.cacheReadTokens === "number") {
-        tokens = (tokens ?? 0) + n("inputTokens") + n("cacheReadTokens") + n("cacheWriteTokens") + n("runOutputTokens");
+        // OpenAI reports the cached prefix inside inputTokens, not alongside it.
+        const cached = n("cacheReadTokens") + n("cacheWriteTokens");
+        const inclusive = typeof e.model === "string" && companyOf(e.model) === "openai";
+        tokens = (tokens ?? 0) + n("inputTokens") + (inclusive ? 0 : cached) + n("runOutputTokens");
       }
     }
     const refuted = new Set(

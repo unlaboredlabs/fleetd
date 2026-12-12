@@ -27,6 +27,9 @@ import { notesForTarget } from "./changes_store.ts";
 import type { Snapshot } from "./tidy_rules.ts";
 import { askTidy, noteOutsideWrite } from "./tidy_store.ts";
 
+/** The memory appended to a system prompt, with the exact personal section relative to its end. */
+export type Injection = { text: string; personal?: { personId: PersonId; text: string; trailing: number } };
+
 const MIGRATED_KEY = "user_migrated";
 
 export { CAP_MIN, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
@@ -411,22 +414,20 @@ export class Memory {
   }
 
   /** What a session of project `r` starts with: the memory of `you`, then the project's `MEMORY.md`. */
-  injected(r: ProjectRef, lead: boolean, you: You): string {
+  injected(r: ProjectRef, lead: boolean, you: You): Injection {
     const target = youTarget(you);
     const user = target ? this.read(target) : "";
     const project = this.read(projectTarget(r));
-    if (!user.trim() && !project.trim()) return "";
+    if (!user.trim() && !project.trim()) return { text: "" };
     let out = "## Memory\n";
     out += lead
       ? "What you remembered in earlier sessions, with `remember`. Open a topic with `memory_read` when its work comes up: scope user for one listed under how the human works."
       : "What fleetd remembers about the human and this bot. Follow it.";
-    for (const [title, text] of [
-      ["How the human works (user.md)", user],
-      ["This bot (MEMORY.md)", project],
-    ] as const) {
-      if (text.trim()) out += `\n\n### ${title}\n${text.trimEnd()}`;
-    }
-    return out;
+    const human = user.trim() ? `\n\n### How the human works (user.md)\n${user.trimEnd()}` : "";
+    const bot = project.trim() ? `\n\n### This bot (MEMORY.md)\n${project.trimEnd()}` : "";
+    const text = out + human + bot;
+    if (!human || you.kind !== "person") return { text };
+    return { text, personal: { personId: you.person, text: bot ? human : text, trailing: bot.length } };
   }
 
   /** `person`'s own memory, every file by name: `user.md` (the core, when there is one) and each `<topic>.md`. */

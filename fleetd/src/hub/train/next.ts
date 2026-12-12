@@ -359,7 +359,7 @@ export async function afterPass(t: Train, repo: string): Promise<void> {
     t.afterTold.add(key);
     const why = waiting.note.startsWith("held: ") ? waiting.note.slice(6) : waiting.note;
     const text = `held, ${why}. It merges only after that PR does: get it fixed and back on the train, or close this one.`;
-    await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+    await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
   }
 }
 

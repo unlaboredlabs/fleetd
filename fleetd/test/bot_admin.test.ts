@@ -1,6 +1,7 @@
 // A bot's safety settings are its workspace's owners' and admins' (W926, api/bot_admin.ts): a member is refused its
 // approval mode, who merges and how, its max agents, its card, its automations and deleting it; an admin changes each.
 // A lead's automation calls go by the person it acts for, and a member's go-ahead on a card confirms nothing.
+import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import { Registry } from "../src/hub/api/registry.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
@@ -140,35 +141,20 @@ test("only an admin deletes a bot, and its other people are told who did", async
 const lead: LeadCaller = { projectRef: PROJECT, by: `lead:${PROJECT.machineId}/${PROJECT.projectId}`, agent: { kind: "lead" } };
 const leadCall = (hub: ReturnType<typeof setup>["hub"], op: string, args: Record<string, unknown>) => answer(hub, lead, { op, ...args } as LeadCall);
 
-test("a lead changes automations only for an owner or admin, or when it acts for no one", async () => {
-  const { hub, clock } = setup();
+test("a lead changes automations only for an owner or admin", async () => {
+  const { hub } = setup();
   const make = { name: "Nightly", prompt: "Check the deps.", schedule: { cron: "0 3 * * *", tz: "UTC" } };
-  // No one asked (an automation's run, a wake): it acts for the owner.
+  await expect(leadCall(hub, "automation_create", make)).rejects.toThrow("owners and admins");
+  chatTurn(hub, PROJECT, OLA);
   await leadCall(hub, "automation_create", make);
-  // Bea's message started the lead's turn: it acts for her.
-  hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES (?1, ?2, 'th-lead', '', 1)", [
-    PROJECT.machineId,
-    PROJECT.projectId,
-  ]);
-  const say = (person: typeof BEA) =>
-    hub.db.conn.run("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, held, data) VALUES (?1, ?2, ?3, ?4, 0, ?5)", [
-      PROJECT.machineId,
-      PROJECT.projectId,
-      clock.ms,
-      clock.ms - 1,
-      JSON.stringify({ author: "human", text: "make one", person, delivery: "queue" }),
-    ]);
-  say(BEA);
+  chatTurn(hub, PROJECT, BEA);
   await expect(leadCall(hub, "automation_create", make)).rejects.toThrow("Only the workspace's owners and admins can change a bot's automations.");
   const [kept] = automations(hub).list(PROJECT);
   await expect(leadCall(hub, "automation_delete", { automationId: kept!.automationId })).rejects.toThrow("owners and admins");
   // Listing and Run now stay hers.
   expect(((await leadCall(hub, "automation_list", {})).automations as unknown[]).length).toBe(1);
   // Bea's turn ends; Ada's next one is allowed.
-  clock.ms += 10;
-  events(hub).append({ at: new Date(clock.ms).toISOString(), type: "thread.completed", machineId: PROJECT.machineId, summary: "done", threadId: "th-lead" });
-  clock.ms += 10;
-  say(ADA);
+  chatTurn(hub, PROJECT, ADA);
   await leadCall(hub, "automation_delete", { automationId: kept!.automationId });
   expect(automations(hub).list(PROJECT)).toEqual([]);
 });
@@ -176,6 +162,7 @@ test("a lead changes automations only for an owner or admin, or when it acts for
 test("a member's go-ahead on an automation's card leaves it unconfirmed; an admin's confirms it", async () => {
   const { hub } = setup();
   start(hub);
+  chatTurn(hub, PROJECT, ADA);
   const made = await leadCall(hub, "automation_create", { name: "Report", prompt: "Write the report.", clientRequestId: "req-r" });
   const a = made.automation as { automationId: string; name: string; prompt: string };
   const card = { automationId: a.automationId, name: a.name, prompt: a.prompt, what: "…" };

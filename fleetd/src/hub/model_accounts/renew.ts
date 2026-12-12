@@ -1,11 +1,6 @@
-// One ChatGPT sign-in per person on every machine that runs their work. fx renews a sign-in every few days, and each
-// renewal spends the renewal token it used: a machine renewing a copy another machine renewed already would sign the
-// person out. So the workspace renews it, at each sweep, a day before its access ends, through one machine (the one
-// holding the newest copy), and brings the renewed one to the others at once (../claude_accounts/spread.ts). fx there
-// takes the file it finds renewed under it rather than renew its own, and well before its own renewal, which fx makes
-// only in the last minute. A machine that missed a renewal (offline) holds it no more until it is brought the new one,
-// so no work runs on its spent copy; a node never trades a newer copy for an older one (node/actions/model_signin.ts).
-// Should fx renew a copy by itself (the workspace was away that day), the newest copy any machine reports wins.
+// Only the workspace elects a ChatGPT refresh owner. Codex sessions, including long-running
+// ones, ask their host for current access tokens and cannot themselves spend a refresh grant.
+// A machine that misses a rotation is not a holder until it's brought the current copy again.
 import type { ClaudeSealedOn } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { spread } from "../claude_accounts/spread.ts";
@@ -19,9 +14,20 @@ export const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 
 type Copy = { machineId: string; fingerprint: string; expiresAtMs: number };
 
+const renewing = new WeakMap<Hub, Promise<void>>();
+
+// A second sweep while one is awaiting a node must not elect a second holder of the same grant.
+export function renewSignins(hub: Hub): Promise<void> {
+  const ongoing = renewing.get(hub);
+  if (ongoing) return ongoing;
+  const pass = renewAll(hub).finally(() => renewing.delete(hub));
+  renewing.set(hub, pass);
+  return pass;
+}
+
 /** Renews each person's sign-in that is due, on each provider whose sign-ins the workspace renews; one person's
  * failure never stops the others'. */
-export async function renewSignins(hub: Hub): Promise<void> {
+async function renewAll(hub: Hub): Promise<void> {
   let changed = false;
   for (const provider of PROVIDERS) {
     if (!provider.renews) continue;
@@ -50,21 +56,30 @@ async function copyOn(hub: Hub, provider: Provider, personId: string, machineId:
 async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promise<boolean> {
   const before = s.subscription(personId);
   if (!before) return false;
-  // Each online machine's copy, recorded as holding it or not (one that missed a renewal, or kept a newer copy than it
-  // was brought): the newest wins, one fx renewed by itself included.
-  const machines = [...new Set([...before.sealedOn.map((x) => x.machineId), ...store(hub).machinesList().filter((m) => m.agentsMac !== true).map((m) => m.machineId)])];
+  // Only current holders vote. A machine offline during logout might still hold the previous
+  // account, even one whose expiry is later. Rejoining machines get the current copy via spread.
+  const machines = before.sealedOn.map((x) => x.machineId);
   const online = machines.filter((m) => ready(hub, m, s.provider));
-  if (!before.sealedOn.some((x) => online.includes(x.machineId))) return false;
+  // The chosen holder may have spent the single-use grant just before losing its link. Do not
+  // elect another copy until that same holder reports the result, even after a hub restart.
+  const pending = s.pendingRenewal(personId);
+  if (!online.length || (pending && !online.includes(pending.machineId))) return false;
   const copies: Copy[] = [];
   const gone: string[] = [];
   for (const m of online) {
     const copy = await copyOn(hub, s.provider, personId, m, false);
     if (copy) copies.push(copy);
-    else if (before.sealedOn.some((x) => x.machineId === m)) gone.push(m);
+    else gone.push(m);
   }
-  let newest = copies.reduce<Copy | undefined>((a, b) => (a === undefined || b.expiresAtMs > a.expiresAtMs ? b : a), undefined);
-  if (newest && newest.expiresAtMs - hub.clock.now() <= RENEW_BEFORE_MS) {
-    newest = (await copyOn(hub, s.provider, personId, newest.machineId, true)) ?? newest;
+  if (s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
+  const owner = pending && copies.find((c) => c.machineId === pending.machineId);
+  if (pending && !owner) return false;
+  let newest = owner ?? copies.reduce<Copy | undefined>((a, b) => (a === undefined || b.expiresAtMs > a.expiresAtMs ? b : a), undefined);
+  // A changed fingerprint reconciles the previous rotation; spread it before another renewal.
+  if (newest && (!pending || newest.fingerprint === pending.fingerprint) && newest.expiresAtMs - hub.clock.now() <= RENEW_BEFORE_MS) {
+    if (!pending) s.beginRenewal(personId, newest);
+    newest = await copyOn(hub, s.provider, personId, newest.machineId, true);
+    if (!newest || s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
   }
   if (!newest) {
     if (gone.length === 0) return false;
@@ -72,26 +87,25 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
     if (now && now.connectedAt === before.connectedAt) s.putSubscription(personId, { ...now, sealedOn: now.sealedOn.filter((x) => !gone.includes(x.machineId)) });
     return false;
   }
-  // The newest to each other online holder with an older copy, before it is no longer the one held: its fx takes it
-  // long before its own renewal would. Those it couldn't be brought to, and those offline, hold it no more until it is.
+  // Bring the newest to each other online holder. Drop outdated copies that are unreachable.
   const held: ClaudeSealedOn[] = [{ machineId: newest.machineId, fingerprint: newest.fingerprint }];
   for (const c of copies) {
     if (c.machineId === newest.machineId) continue;
+    if (s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
     if (c.fingerprint === newest.fingerprint || (await bring(hub, s.provider, personId, newest.machineId, c.machineId)) === newest.fingerprint) {
       held.push({ machineId: c.machineId, fingerprint: newest.fingerprint });
     }
   }
   const now = s.subscription(personId);
   if (!now || now.connectedAt !== before.connectedAt) return false; // signed in anew meanwhile: that one stands
-  // One offline keeps holding it while its copy is the newest; a node too old to leave renewals to the workspace keeps
-  // its own sign-in, made there, as before.
+  // Never count a spent copy on an offline or pre-Codex node as a holder after it upgrades.
   for (const x of now.sealedOn) {
     if (online.includes(x.machineId)) continue;
-    if (x.fingerprint === newest.fingerprint || (linked(hub, x.machineId) && !nodeCan(hub, x.machineId, s.provider.spreadsWith))) held.push(x);
+    if (x.fingerprint === newest.fingerprint) held.push(x);
   }
   const sealedOn = held.sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0));
   const same = sealedOn.length === now.sealedOn.length && sealedOn.every((x, i) => x.machineId === now.sealedOn[i]!.machineId && x.fingerprint === now.sealedOn[i]!.fingerprint);
-  if (same) return false;
+  if (same && !s.pendingRenewal(personId)) return false;
   s.putSubscription(personId, { ...now, sealedOn });
   return now.sealedOn.some((x) => !held.some((h) => h.machineId === x.machineId));
 }

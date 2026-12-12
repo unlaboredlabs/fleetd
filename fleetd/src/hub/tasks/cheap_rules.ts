@@ -8,6 +8,9 @@ import { jsPrefix } from "../../shared/text.ts";
 /** The ladder's first step. */
 export const LADDER_MODEL = "claude-sonnet-5-5";
 
+/** The ladder's one step up from Sonnet, whatever the bot's Agents pick: never down to Haiku or along on Sonnet. */
+export const CLIMB_MODEL = "claude-opus-5-5";
+
 /** The helpers' model (tasks/helpers.ts). */
 export const HELPER_MODEL = "claude-haiku-5-5";
 
@@ -25,6 +28,9 @@ export function modelOff(models: readonly AiModel[], model: string, forWhat: str
 /** Why the ladder can't start a job on Sonnet (`modelOff`). */
 export const ladderOff = (models: readonly AiModel[]) => modelOff(models, LADDER_MODEL, "cheap helpers start routine jobs on it");
 
+/** Why the ladder can't move a failed routine job up to Opus (`modelOff`). */
+export const climbOff = (models: readonly AiModel[]) => modelOff(models, CLIMB_MODEL, "the ladder moves a failed routine job up to it");
+
 /**
  * Why a bot's cheap-helpers switch can't go on: Sonnet (the ladder) or Haiku (the helpers) can't run. Turning it on is
  * refused with it, so nobody turns on helpers that would never run.
@@ -34,7 +40,7 @@ export const cheapOff = (models: readonly AiModel[]) => ladderOff(models) ?? mod
 /** What a lead with its bot's cheap helpers on is told of the routine ladder (tasks/ladder.ts `ledRoutine`), in its
  * Models text, as the lead's tools have no room left in Antigravity's budget for it. */
 export const ROUTINE_LINE =
-  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to the Agents pick.";
+  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to claude-opus-5-5.";
 
 /** A helper's only tools: it looks and runs commands in its own worktree, and edits nothing. */
 export const HELPER_TOOLS = ["Read", "Grep", "Glob", "Bash"];

@@ -3,6 +3,7 @@
 // the link. Box side (docs/CONTRIBUTING.md "The package"): a service with no node settles a box's session as the node
 // does.
 import { join } from "node:path";
+import { companyOf } from "../../shared/ai_models.ts";
 import { gatewayModel } from "../../shared/limit_text.ts";
 import { headUtf16, tailUtf16 } from "../text.ts";
 import { ALWAYS_DISALLOWED } from "../runner/claude_spec.ts";
@@ -15,6 +16,24 @@ export const ASSISTANT_TAIL = 2000;
 /** The summary's copy of the last assistant text: its last ASSISTANT_TAIL units, starting with "…" when cut, so a cut never reads as a whole reply. */
 export const assistantTail = (text: string) => (text.length <= ASSISTANT_TAIL ? text : `…${tailUtf16(text, ASSISTANT_TAIL - 1)}`);
 
+/** Codex closes each accounting run when it accepts a steer, but keeps the same provider turn.
+ * Follow only explicit supersession links into a running input, never a queued or merely adjacent run. */
+function turnInputs(model: string, runs: RunInfo[], pending: RunInfo[]): string[] {
+  const running = pending.filter((r) => r.status === "running" || r.status === "waiting").map((r) => r.id);
+  if (!running.length || companyOf(model) !== "openai" || !runs.some((r) => r.supersededBy && running.includes(r.supersededBy))) return running;
+  const previous = new Map<string, string[]>();
+  for (const r of runs) {
+    if (!r.supersededBy || r.supersededByStop) continue;
+    const inputs = previous.get(r.supersededBy) ?? [];
+    inputs.push(r.id);
+    previous.set(r.supersededBy, inputs);
+  }
+  const included = new Set(running);
+  // Set iteration visits new entries, so this also follows a chain of successive steers.
+  for (const id of included) for (const earlier of previous.get(id) ?? []) included.add(earlier);
+  return runs.filter((r) => included.has(r.id)).sort((a, b) => a.ordinal - b.ordinal).map((r) => r.id);
+}
+
 /** Recomputes what a summary derives from its runs: the latest run, the active one, and the status. */
 export function settle(summary: SessionSummary, runs: RunInfo[], at: string): void {
   const neverRan = (r: RunInfo) => r.status === "interrupted" && r.startedAt === undefined;
@@ -22,7 +41,11 @@ export function settle(summary: SessionSummary, runs: RunInfo[], at: string): vo
   const latest = byOrdinal(runs.filter((r) => !neverRan(r))) ?? byOrdinal(runs);
   if (latest) summary.latestRun = { ...latest };
   else delete summary.latestRun;
-  const active = runs.filter((r) => isActive(r.status)).reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal < m.ordinal ? r : m), undefined);
+  const pending = runs.filter((r) => isActive(r.status));
+  const active = pending.reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal < m.ordinal ? r : m), undefined);
+  const inputs = turnInputs(summary.model, runs, pending);
+  if (active && (inputs.length > 1 || pending.length > 1 || latest?.id !== active.id)) summary.turnRunIds = inputs;
+  else delete summary.turnRunIds;
   if (active) {
     summary.activeRunId = active.id;
     if (summary.latestRun?.id !== active.id) summary.activeRunStatus = active.status;

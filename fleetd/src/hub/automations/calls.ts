@@ -5,14 +5,12 @@
 // No lead call marks an automation `confirmed` (the person's go-ahead on its runs): only the person does, in the app or
 // on the card `automation_confirm` brings them, which approvals files and settles. A lead's change to what it runs or
 // when unsets the mark.
-import type { AutomationWatch, ProjectRef } from "../../shared/contracts.ts";
+import type { AutomationWatch, PersonRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
-import { hubZone, POLICY_TZ_KEY, zone } from "../attention/index.ts";
-import { decisions } from "../ledger/decisions.ts";
+import { ofPerson } from "../leads/zone.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../leads/seams.ts";
-import { requireLeadForAdmin } from "../api/bot_admin.ts";
-import { ownerOn } from "../people/store.ts";
+import { botAdminRefusal, requireLeadForAdmin } from "../api/bot_admin.ts";
 import { isCheckIn } from "../watchers/checkin.ts";
 import { automations, type Edit, fromCall, WEBHOOK_BODY_MAX } from "./index.ts";
 import { botSettingsPath } from "../../shared/settings_path.ts";
@@ -36,37 +34,6 @@ const RUNS_LISTED = 20;
 const pauseNext = (paused: boolean) =>
   paused ? "Paused: its schedule and webhook start nothing until you resume it." : "Resumed: its schedule goes on from now.";
 
-/**
- * The zone of the person who last wrote in `r`'s chat (none yet: the hub's owner), for what its lead schedules
- * (people/zone.rs `of_chat`): their device's, else `policy.tz`, else the hub machine's.
- */
-export function zoneOfChat(hub: Hub, r: ProjectRef): string {
-  const c = hub.db.conn;
-  let person: string | undefined;
-  try {
-    const row = c
-      .query<{ data: string }, [string, string]>(
-        `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-           AND json_valid(data) AND json_extract(data, '$.author') = 'human'
-         ORDER BY seq DESC LIMIT 1`,
-      )
-      .get(r.machineId, r.projectId);
-    const m = row ? (JSON.parse(row.data) as { author?: string; person?: { personId?: string } }) : undefined;
-    person = m?.author === "human" ? m.person?.personId : undefined;
-    person ??= ownerOn(c)?.personId;
-    const own =
-      person === undefined
-        ? undefined
-        : c.query<{ tz: string | null }, [string]>("SELECT tz FROM people WHERE person_id = ?").get(person)?.tz;
-    const mine = own == null ? undefined : zone(own);
-    if (mine) return mine;
-    const policy = decisions(hub).globalValue(POLICY_TZ_KEY);
-    const decided = policy === undefined ? undefined : zone(policy);
-    if (decided) return decided;
-  } catch {}
-  return hubZone();
-}
-
 export function registerLeadCalls(hub: Hub): void {
   for (const op of OPS) leadCalls(hub).register(op, (caller, call) => answer(hub, caller, call));
 }
@@ -78,11 +45,13 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
   const r = caller.projectRef;
   const by = caller.by;
   // A schedule without a zone runs in the person's (D288).
-  const personZone = () => zoneOfChat(hub, r);
+  let person: PersonRef | undefined;
+  const personZone = () => ofPerson(hub.db, person?.personId).tz;
   const id = str(call.automationId) ?? "";
   // A lead changes them only for an owner or admin, as the app does (W926).
   if (call.op === "automation_create" || call.op === "automation_update" || call.op === "automation_delete") {
-    requireLeadForAdmin(hub, r, "automations");
+    if (caller.agent.kind !== "lead") throw botAdminRefusal("automations");
+    person = requireLeadForAdmin(hub, r, "automations");
   }
   switch (call.op) {
     case "automation_create": {

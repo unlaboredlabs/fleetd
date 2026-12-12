@@ -32,7 +32,7 @@ test("a fresh workspace, nothing connected: Claude Code and its login, as Get st
   expect(joinUses(db)).toEqual({ models: ["claude"], gh: false, claudeLogin: true });
 });
 
-test("only OpenAI connected: fx alone, no Claude Code, no login, no gh", () => {
+test("only OpenAI connected: codex alone, no Claude Code, no login, no gh", () => {
   const db = HubDb.memory();
   new ClaudeAccountStore(db).putOpenaiKey(key);
   expect(joinUses(db)).toEqual({ models: ["openai"], gh: false });
