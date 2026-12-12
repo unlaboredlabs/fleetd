@@ -101,6 +101,19 @@ test("an older node can identify a lone input but cannot vouch for overlapping r
   expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(member);
 });
 
+test("a local shell can open a brief without borrowing the lead's active chat requester", async () => {
+  const { hub, say } = setup();
+  registerLeadCalls(hub);
+  const local = () => leadCalls(hub).answer(bot.machineId, {
+    id: "local", cwd: "/srv/shop",
+    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+  });
+  expect(await local()).toMatchObject({ result: { workstreamId: "W1" } });
+  nodeTurn(hub, thread, [await say(admin)]);
+  expect(await local()).toMatchObject({ result: { workstreamId: "W2" } });
+  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toBeUndefined();
+});
+
 test("unknown or removed senders cannot open personal orders or write another person's memory", async () => {
   const { hub, say, guard } = setup();
   registerLeadCalls(hub);

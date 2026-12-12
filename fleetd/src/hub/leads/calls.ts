@@ -19,10 +19,11 @@ export function registerLeadCalls(hub: Hub): void {
     if (c.workstreamId !== undefined) return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked);
     // Steps it would refuse are refused before the order opens, so a lead's retry leaves no orphan draft behind.
     briefSteps(c.brief, proofOn(hub, caller.projectRef));
-    if (caller.agent.kind !== "lead") throw new ToolError("forbidden", "Only the bot's lead can open an order for its requester.");
+    if (caller.agent.kind !== "lead" && caller.agent.kind !== "person") throw new ToolError("forbidden", "Only a lead or a person can open an order.");
     const { workstreamId } = ws.open(
       { projectRef: caller.projectRef, text: c.text ?? "", clientRequestId: requestId(), channel: "lead", by: caller.by },
       c.asked,
+      caller.agent.kind,
     );
     return ws.briefCreate(caller.projectRef, workstreamId, c.brief);
   });
