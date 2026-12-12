@@ -102,7 +102,7 @@ async function check(hub: Hub, r: ProjectRef, threadId: string, action: Paramete
     } catch {}
     let fromRelays: Awaited<ReturnType<typeof reads>> = [];
     try {
-      fromRelays = relayed(hub, r);
+      fromRelays = relayed(hub, r, threadId);
     } catch {}
     const runMachine =
       c

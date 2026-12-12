@@ -33,7 +33,7 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   const lead = new LeadRecords(hub.db).leadGet(r);
   if (!lead || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
   const thread = threadOf(lead);
-  const active = executors(hub).tracked(thread);
+  const active = executors(hub).synchronizedThread(thread);
   const runs = active?.turnRunIds;
   if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return unknown;
   const inputs: LeadInput[] = [];

@@ -19,6 +19,7 @@ export type IntakeInput = {
   text: string;
   clientRequestId: string;
   channel: IntakeChannel;
+  automationRevision?: string;
   /** An agent keyId, "human" or "lead:<machineId>/<projectId>". */
   by: string;
 };
@@ -94,6 +95,7 @@ export class Workstreams {
       by: input.by,
       at: this.nowIso(),
       clientRequestId: input.clientRequestId,
+      ...(input.automationRevision ? { automationRevision: input.automationRevision } : {}),
       ...(origin && "person" in origin ? { startedBy: origin.person } : {}),
     });
     const id = workstream.workstreamId;

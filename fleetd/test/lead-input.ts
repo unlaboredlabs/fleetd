@@ -17,6 +17,7 @@ export function nodeTurn(hub: Hub, thread: ThreadRef, running: string[], queued:
   settle(session, runs, now);
   if (legacy) delete session.turnRunIds;
   applyMachineEvent(state, 1, { type: "session_updated", ...session }, { machineId: thread.machineId, now, stored: new Map(), baseline: false });
+  executors(hub).caughtUp = () => ({ atMs: hub.clock.now(), head: 1 });
   executors(hub).tracked = (r) => r.machineId === thread.machineId ? state.threads.get(r.threadId) : undefined;
 }
 

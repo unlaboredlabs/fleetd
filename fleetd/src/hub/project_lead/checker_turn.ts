@@ -70,7 +70,7 @@ export function personMessages(hub: Hub, r: ProjectRef, threadId?: string): [str
 }
 
 /** The recent human messages that are no authority, as content the project read: what they name is untrusted. */
-export function relayed(hub: Hub, r: ProjectRef): Read[] {
+export function relayed(hub: Hub, r: ProjectRef, threadId?: string): Read[] {
   const { messages } = chat(hub).page(r, undefined, undefined, MESSAGES_LOOKED);
   const out = messages
     .filter((m) => m.author === "human" && !authority(m))
@@ -78,7 +78,14 @@ export function relayed(hub: Hub, r: ProjectRef): Read[] {
       source: m.client === "share" ? "a message from the share sheet" : "a message from a shortcut",
       text: clip(m.text, MESSAGE_MAX),
     }));
-  return out.slice(Math.max(0, out.length - MESSAGES));
+  // Other chat still counts as private content in the URL and provenance checks. Never send it as consent.
+  const origin = leadOrigin(hub, r, threadId);
+  const current = new Set(origin.kind === "person" ? origin.messages.map((m) => m.messageId) : []);
+  const other = messages
+    .filter((m) => m.author === "human" && authority(m) && m.text.trim() && !current.has(m.messageId))
+    .slice(-MESSAGES)
+    .map((m) => ({ source: "other chat", text: clip(m.text.trim(), MESSAGE_MAX) }));
+  return [...out.slice(-MESSAGES), ...other];
 }
 
 /** The checker's session, as the executor launches it (executor `LaunchInput` and `LaunchOptions`). */

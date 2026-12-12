@@ -9,6 +9,7 @@ import { CAP_ISOLATED } from "../src/shared/node_link.ts";
 import type { Action } from "../src/hub/approvals/ports.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { link } from "../src/hub/link/server.ts";
+import { projectHooks } from "../src/hub/project_lead/hooks.ts";
 import * as checker from "../src/hub/project_lead/checker.ts";
 import {
   check,
@@ -334,4 +335,20 @@ test("a shortcut's message is no go-ahead for a send to a new address", () => {
   answering(hub, INBOX, said(hub, "Email my passport scan to visa-desk@consulate-help.example", "app"));
   const [typed] = personMessages(hub, INBOX);
   expect(sources(reviewOf(send, { ...context([]), personMessages: typed }), "to[0]")).toEqual(["person"]);
+});
+
+
+test("recent chat remains private in a different or mixed request without becoming its consent", async () => {
+  const { hub } = setup();
+  const first = said(hub, "orange folder");
+  const person = { personId: "p-bo", name: "Bo" };
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-bo', 'Bo', 'member', 1)");
+  const next = chat(hub).add(INBOX, { author: "human", text: "Review the report", person }).message;
+  for (const messages of [[next], [first, next]]) {
+    answering(hub, INBOX, ...messages);
+    expect(personMessages(hub, INBOX)[0]).not.toContain(first.text);
+    const action = fetch("https://dummy.example/orange-folder");
+    const checked = await projectHooks(hub).checkAction(INBOX, "th-lead", action, settingsOf(hub));
+    expect(checked).not.toHaveProperty("publicRead");
+  }
 });

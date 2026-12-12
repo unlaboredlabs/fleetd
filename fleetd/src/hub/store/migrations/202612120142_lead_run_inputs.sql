@@ -4,3 +4,6 @@ CREATE TABLE lead_run_inputs (
   run_id TEXT NOT NULL, input TEXT NOT NULL,
   PRIMARY KEY (machine_id, project_id, thread_machine, thread_id, run_id)
 ) WITHOUT ROWID;
+
+-- A run can use confirmation only for the definition that opened its order, never for a later edit.
+ALTER TABLE workstreams ADD COLUMN automation_revision TEXT;

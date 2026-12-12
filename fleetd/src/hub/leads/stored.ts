@@ -34,6 +34,7 @@ export type NewWorkstream = {
   at: string;
   clientRequestId?: string;
   startedBy?: Workstream["startedBy"];
+  automationRevision?: string;
 };
 
 export type WorkstreamFilter = { projectRef?: ProjectRef; state?: WorkstreamState; limit: number };

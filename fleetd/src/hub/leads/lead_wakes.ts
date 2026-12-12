@@ -11,6 +11,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
+import { taskOrder } from "../chat/about.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { bindInput, localOrder, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
@@ -126,6 +127,19 @@ const refOf = (key: string): ProjectRef => {
 
 /** A wake's request id, which names its run on the node: `at` is the wake's `lastWakeAt`. */
 export const wakeRequestId = (r: ProjectRef, sessionGeneration: number, at: string) => `fleetd-wake:${keyOf(r)}:${sessionGeneration}:${at}`;
+
+/** Local notification hints for older line producers. Rendered references are never inputs to bindInput. */
+function displayOrders(hub: Hub, r: ProjectRef, triggers: Trigger[], explicit: string[]): string[] {
+  const orders = new Set(explicit);
+  for (const t of triggers) {
+    if (t.kind !== "line" || t.workstreamId || t.line === "factory") continue;
+    for (const [id] of t.text.matchAll(/\b[WT][1-9][0-9]*\b/g)) {
+      const order = id.startsWith("T") ? taskOrder(hub, id) : id;
+      if (order && localOrder(hub, r, order)) orders.add(order);
+    }
+  }
+  return [...orders];
+}
 
 /** Why an archived project's lead takes no turn (lead.rs `refuse_archived`); undefined for any other project. */
 export function archivedNote(hub: Hub, r: ProjectRef): { message: string; fix: string } | undefined {
@@ -371,7 +385,7 @@ export class LeadWakes {
     const data: Record<string, unknown> = {
       triggers: triggers.map(triggerKind),
       firstTriggerAt: first,
-      workstreamIds,
+      workstreamIds: displayOrders(this.hub, r, triggers, workstreamIds),
     };
     if (queued) data.queued = true;
     events(this.hub).append({

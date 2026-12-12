@@ -3,9 +3,9 @@ import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
 import { send } from "../src/hub/chat/flow.ts";
-import { touched, turnOrders } from "../src/hub/chat/about.ts";
+import { aboutFor, touched, turnOrders } from "../src/hub/chat/about.ts";
 import { ClaudeAccountStore, whoseForTask } from "../src/hub/claude_accounts/index.ts";
-import { uuidFrom } from "../src/hub/executor/index.ts";
+import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
@@ -20,6 +20,7 @@ import { send as steer } from "../src/hub/steer/index.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import type { SessionSummary } from "../src/shared/sessions.ts";
 import { nodeTurn } from "./lead-input.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
@@ -216,4 +217,65 @@ test("relayed and agent inputs never confer personal approval; same-person follo
   expect(open).toThrow("no clear requester");
   store(hub).machineProjectForget(bot);
   expect(hub.db.all("SELECT 1 FROM lead_run_inputs")).toHaveLength(0);
+});
+
+
+test("a replacement link must replay its inputs before the lead can use them", async () => {
+  const { hub, say, guard, clock } = setup();
+  const a = await say(admin);
+  const b = await say(member);
+  const ex = executors(hub);
+  const machine = thread.machineId;
+  const connect = (linkId: number) => ex.attach(machine, {
+    linkId,
+    send: (frame) => queueMicrotask(() => ex.handleFrame(machine, { t: "session_reply", id: frame.id, result: { ok: { kind: "done" } } })),
+  });
+  const now = new Date(clock.ms).toISOString();
+  const session: SessionSummary = {
+    sessionId: thread.threadId, projectId: bot.projectId, title: "Lead", status: "running", model: "test", effort: "low",
+    runtimeMode: "full-access", createdAt: now, updatedAt: now, activeRunId: a, activeRunStatus: "running",
+    latestRun: { id: b, status: "queued", ordinal: 2 }, turnRunIds: [a],
+  };
+  connect(1);
+  await ex.awaitLive(machine);
+  await ex.handleMachineEvent(machine, 1, { type: "session_updated", ...session }, false);
+  await ex.handleMachineEvent(machine, 2, { type: "caught_up" }, false);
+  expect(guard).not.toThrow();
+  ex.detach(machine);
+  connect(2);
+  expect(guard).toThrow("admins");
+  await ex.awaitLive(machine);
+  expect(guard).toThrow("admins");
+  await ex.handleMachineEvent(machine, 3, { type: "session_updated", ...session, turnRunIds: [a, b], latestRun: { id: b, status: "running", ordinal: 2 } }, false);
+  await ex.handleMachineEvent(machine, 4, { type: "caught_up" }, false);
+  expect(guard).toThrow("admins");
+  ex.detach(machine);
+});
+
+test("a train notification still reaches its local order's starter without granting their role", async () => {
+  const { hub, say, guard, clock, open } = setup();
+  nodeTurn(hub, thread, [await say(admin)]);
+  const order = open();
+  const wakes = new LeadWakes(hub);
+  leadWiring(hub).ports.send = async (target, _message, id) => {
+    nodeTurn(hub, target, [sendRunId(target, id)]);
+    return false;
+  };
+  clock.ms++;
+  await wakes["flushInner"](bot, [{ kind: "line", line: "train", text: `Report (${order}): merged` }]);
+  expect(aboutFor(hub, bot, clock.ms)).toEqual({ workstreamId: order, for: admin });
+  expect(guard).toThrow("admins");
+  expect(standing(hub, bot)).toEqual([]);
+});
+
+test("confirmation of an edited automation is not permission for its previous run", async () => {
+  const { hub, clock, runs } = setup();
+  startAutomations(hub);
+  const a = automations(hub);
+  const [report] = a.create({ projectRef: bot, name: "Report", prompt: "First report", by: "human", webhook: false, confirmed: false });
+  await a.run(report.automationId, { kind: "schedule", dueMs: clock.ms });
+  nodeTurn(hub, thread, [runs[0]!]);
+  expect(standing(hub, bot)).toEqual([]);
+  a.update(report.automationId, { prompt: "Second report", confirmed: true }, "human");
+  expect(standing(hub, bot)).toEqual([]);
 });
