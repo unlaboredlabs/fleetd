@@ -1,5 +1,5 @@
 // Renderer hot updates' wiring to Electron (renderer-hot.ts says what they do): which builds take them, the checks,
-// each window's page, and reloading open windows at a quiet moment.
+// each window's page, and moving open windows off a page the windows went back from at a quiet moment.
 import { join } from "node:path";
 import { app, BrowserWindow, type WebContents } from "electron";
 import { asError } from "../shared/scrub";
@@ -99,27 +99,30 @@ export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
     if (asking.has(page.id)) return;
     asking.add(page.id);
     try {
-      // Going back to the built-in page (a rollback or a pull) moves a page that never came up; else no hook holds.
-      const goingBack = hot.goingBack();
+      // Only a page on a bundle the windows went back from is moved, and it may never have come up far enough to hook.
       const answer = page.executeJavaScript(HELD_QUESTION).then(
-        (said: unknown) => heldBy(said, goingBack),
+        (said: unknown) => heldBy(said, true),
         () => false,
       );
       const late = new Promise<boolean>((resolve) => void setTimeout(() => resolve(true), HELD_ASK_MS).unref());
-      if (!(await Promise.race([answer, late])) && !page.isDestroyed() && hot.stale(page.id)) page.reload();
+      if (!(await Promise.race([answer, late])) && !page.isDestroyed() && hot.leaving(page.id)) page.reload();
     } finally {
       asking.delete(page.id);
     }
   };
 
   let settling: ReturnType<typeof setInterval> | undefined;
-  /** Reloads each window whose page isn't the new one, when it can without disturbing anyone (quietNow). */
+  /**
+   * Reloads each window whose page is on a bundle the windows went back from (failed, pulled or withdrawn), when it can
+   * without disturbing anyone (quietNow). A window on any other page, an older good one included, is never reloaded:
+   * a newer page reaches it when it is next opened or the app next launches.
+   */
   const settle = () => {
     const windows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
     const { focused, idleSeconds } = use();
     let waiting = false;
     for (const win of windows) {
-      if (!hot.stale(win.webContents.id)) continue;
+      if (!hot.leaving(win.webContents.id)) continue;
       if (quietNow({ visible: win.isVisible(), minimized: win.isMinimized() }, focused, idleSeconds)) void reloadUnlessHeld(win.webContents);
       waiting = true;
     }

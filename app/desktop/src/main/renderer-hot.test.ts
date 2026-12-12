@@ -102,12 +102,12 @@ describe("renderer hot updates", () => {
     await hot.check();
     expect(hot.version()).toBe(b.payload.version);
     expect(await text(await hot.serve("app://fleetd/index.html#/chat"))).toBe("<html>new</html>");
-    // The window opened before still has its page: stale until a quiet moment reloads it.
-    expect(hot.stale(1)).toBe(true);
+    // The window opened before keeps its page, and isn't asked to move; once it loads again it runs the new one.
+    expect(hot.leaving(1)).toBe(false);
     expect(hot.onBundle(1)).toBe(false);
     hot.pageStarted(1);
-    expect(hot.stale(1)).toBe(false);
     expect(hot.onBundle(1)).toBe(true);
+    expect(hot.pageVersion(1)).toBe(b.payload.version);
   });
 
   it("refuse a page that is older, built for another main or preload, unsigned or pulled", async () => {
@@ -438,5 +438,64 @@ describe("a withdrawal", () => {
     await hot.check();
     expect(hot.version()).toBe(good.payload.version);
     expect(store.state).toMatchObject({ highest: 1, revoked: [] });
+  });
+});
+
+describe("open windows", () => {
+  it("keep their page when a newer one comes in: only new windows load it, and each says what it runs", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const switched: Array<string | null> = [];
+    hot.onSwitch(() => switched.push(hot.key()));
+    hot.pageStarted(1);
+    const first = bundle("0.9.233+20261212.aaaaaaa", "first", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, first, 2);
+    const second = bundle("0.9.234+20261212.bbbbbbb", "second", CONTRACT, { generation: 2 });
+    t.publish(second);
+    await hot.check();
+    hot.pageStarted(3);
+    expect(switched).toHaveLength(2);
+    // The built-in page, the first update and the second, each in its own window, none of them asked to move.
+    expect([1, 2, 3].map((id) => [hot.pageVersion(id), hot.leaving(id)])).toEqual([
+      [null, false],
+      [first.payload.version, false],
+      [second.payload.version, false],
+    ]);
+    expect(await text(await hot.serve(`app://fleetd/${first.asset}`))).toBe('render("first")');
+  });
+
+  it("move off a page the windows went back from, and only those", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    t.publish(bundle("0.9.234+20261212.bbbbbbb", "crashes", CONTRACT, { generation: 2 }));
+    await hot.check();
+    hot.pageStarted(2);
+    hot.pageStarted(3);
+    hot.pageFailed(3, "died (crashed)");
+    expect([1, 2, 3].map((id) => hot.leaving(id))).toEqual([false, true, true]);
+    hot.pageStarted(2);
+    expect(hot.leaving(2)).toBe(false);
+    expect(hot.pageVersion(2)).toBe(good.payload.version);
+  });
+
+  it("move off an older page the feed withdraws, though the windows' newest page stays", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, older);
+    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
+    await confirmed(t, hot, newer, 2);
+    let heard = 0;
+    hot.onSwitch(() => heard++);
+    t.feed.withdrawn = signWithdrawn({ withdrawn: [older.payload.sha256], floor: 0 }, KEY);
+    await hot.check();
+    expect(hot.version()).toBe(newer.payload.version);
+    expect([hot.leaving(1), hot.leaving(2)]).toEqual([true, false]);
+    expect(heard).toBe(1);
+    // Checking again with the same list changes nothing, so nothing is asked again.
+    await hot.check();
+    expect(heard).toBe(1);
   });
 });

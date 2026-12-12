@@ -3,8 +3,11 @@
 // own workflow). On each update check the app reads it, and a bundle that is newer than the app, built beside
 // the same main and preload (contractOf) and not pulled from the rollout is downloaded, checked against its signature
 // and unpacked (renderer-store.ts). From then on app://fleetd/ serves it: new windows and reloads load it, and a
-// window already open keeps working, since its page's files stay served (every bundle of this run, then the built-in
-// page's; the build names its files by their hashes). Open windows switch at a quiet moment (quietNow).
+// window already open keeps its page, since that page's files stay served (every bundle of this run, then the built-in
+// page's; the build names its files by their hashes). A newer page never reloads an open window: the person's work
+// there (a draft, a scroll position, an upload) stays as it is, and the window takes the new page when it is next
+// opened or the app next launches. Only a page the windows went back from (below) is moved off, at a quiet moment
+// (quietNow) and never while it holds work (heldBy).
 //
 // A new bundle is on trial until a window's page finishes loading and stays up TRIAL_STABLE_MS; it is then the last
 // good one. A window running it whose page dies or doesn't load, or (on trial) whose page logs an error, sends every
@@ -82,6 +85,8 @@ export class RendererHot {
   #checking: Promise<void> | null = null;
   #switched = new Set<() => void>();
   #back = false;
+  /** The bundles the windows went back from (failed, pulled or withdrawn), by key: open pages on them move off. */
+  readonly #left = new Set<string>();
 
   constructor(deps: HotDeps, launched: Bundle | null) {
     this.#deps = deps;
@@ -104,13 +109,15 @@ export class RendererHot {
     return this.#active === null || this.#back;
   }
 
-  /** Called when the page new windows load changes: open windows go stale (`stale`). */
+  /** Called when the page new windows load changes; open pages on one the windows went back from must move (`leaving`). */
   onSwitch(listener: () => void): void {
     this.#switched.add(listener);
   }
 
   #switch(to: Bundle | null, back: boolean): void {
     if (to?.key === this.#active?.key) return;
+    if (back && this.#active !== null) this.#left.add(this.#active.key);
+    if (to !== null) this.#left.delete(to.key);
     this.#active = to;
     this.#back = back;
     if (to !== null && !this.#kept.some((b) => b.key === to.key)) this.#kept.unshift(to);
@@ -162,6 +169,10 @@ export class RendererHot {
       this.#deps.log(`The window page ${active.payload.version} was pulled or withdrawn; back to ${back?.payload.version ?? "the app's own"}`);
       this.#switch(back, true);
     }
+    // An open page on an older bundle of this run that is gone now moves off it too.
+    const left = this.#left.size;
+    for (const b of this.#kept) if (b.key !== this.#active?.key && gone(b.payload)) this.#left.add(b.key);
+    if (this.#left.size > left) for (const listener of this.#switched) listener();
     if (candidate === null || candidate.sha256 === this.#active?.payload.sha256) return;
     const why = refusal(candidate, running(), store.state, gone(candidate), this.#active?.payload ?? null);
     if (why !== null) return;
@@ -175,7 +186,7 @@ export class RendererHot {
       this.#deps.log(`The window page ${candidate.version} wasn't taken`, bundle);
       return;
     }
-    this.#deps.log(`The window page ${bundle.payload.version} is in; windows switch to it at a quiet moment`);
+    this.#deps.log(`The window page ${bundle.payload.version} is in; new windows and the next launch load it, open ones keep theirs`);
     this.#switch(bundle, false);
   }
 
@@ -193,9 +204,19 @@ export class RendererHot {
     return (this.#pages.get(id) ?? null) !== null;
   }
 
-  /** Whether the window's page isn't the one new windows load. */
-  stale(id: number): boolean {
-    return this.#pages.has(id) && this.#pages.get(id) !== this.key();
+  /** The version of the page in the window (the one it last painted), or null for the built-in page or no page. */
+  pageVersion(id: number): string | null {
+    const key = this.#pages.get(id) ?? null;
+    return key === null ? null : (this.#kept.find((b) => b.key === key)?.payload.version ?? null);
+  }
+
+  /**
+   * Whether the window's page is on a bundle the windows went back from (failed, pulled or withdrawn), so it should
+   * reload onto the active one at a quiet moment. A page on an older or newer good bundle, or the built-in page, stays.
+   */
+  leaving(id: number): boolean {
+    const key = this.#pages.get(id) ?? null;
+    return key !== null && this.#left.has(key);
   }
 
   /** The page in a window died or didn't load: its bundle, if it is the active one, failed. */
