@@ -134,6 +134,13 @@ and at what effort. The train starts independent reviewers together. Each gets t
 Every assigned reviewer must report. A missing plan (including on an outside PR), unavailable reviewer or failed
 review goes back to the lead, never through as an approval. A clean round needs no further decision.
 
+If you require a particular reviewer and effort, the lead must keep them. If you specify **only** those reviewers,
+the lead cannot add others. Editing your instructions changes future assignments only. For its own choices, the lead
+can explain a change and reassign the review without discarding open findings.
+
+A reviewer waiting for a machine update resumes automatically when the updated node reconnects. You can run
+`fleetd update` on that machine to update it.
+
 Only real defects in scope go back to the writer. Notes stay on the PR. The lead can group duplicate reports
 without losing their evidence, or ask reviewers to reconsider a dispute. The lead cannot dismiss a defect.
 Rechecks cover every open finding by id and any changes since the last round.

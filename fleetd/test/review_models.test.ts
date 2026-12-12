@@ -8,7 +8,7 @@ import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
-import { openFindings, type ReviewDecision } from "../src/hub/reviews/plan.ts";
+import { openFindings, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
 import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
 import { runOf } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -18,7 +18,10 @@ import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
 import { assignedReviewer } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
-import { tasksKit, until } from "./tasks-kit.ts";
+import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
+import { project, workstream } from "./work-kit.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -94,7 +97,7 @@ test("a fresh bot with no instructions can assign its one usable model to an ind
 
 test("the lead's exact choices survive MCP, task creation and multiple PRs; neither tool accepts a worker", async () => {
   const k = tasksKit();
-  const reviewers = [pair[0]!];
+  const reviewers = [{ ...pair[0]!, mandate: "required" as const }];
   const input = { workstreamId: k.w.workstreamId, title: "Tax", prompt: "Fix the refund", reviewers };
   const decoded = decodeLeadCall(callOf("lead", "spawn_agent", input));
   expect(decoded).toMatchObject({ reviewers });
@@ -507,4 +510,156 @@ test("reopening a held PR preserves its round budget and requires a decision bef
   expect(l.k.host.spawns).toHaveLength(4);
   await l.report("T53", [], [{ id: "M1", status: "open", why: "still lost" }]);
   expect(getCouncil(l.k.db.conn, reopened.changeId)?.snapshot).toMatchObject({ round: 4, rounds: 4, verdict: "needs-you" });
+});
+
+
+test("mandates protect exact tuples and the number of independent sessions, not discretionary choices", () => {
+  const required = { ...pair[0]!, mandate: "required" as const };
+  const exact = { ...pair[1]!, mandate: "exact" as const };
+  expect(replanError([required], [pair[0]!])).toBeDefined(); // cannot strip the flag
+  expect(replanError([required], [{ ...required, effort: "low" }])).toBeDefined();
+  expect(replanError([required, required], [required])).toBeDefined();
+  expect(replanError([required, pair[1]!], [required])).toBeUndefined();
+  expect(replanError([required, exact], [exact, required])).toBeUndefined();
+  expect(replanError([required, exact], [required, pair[1]!])).toBeDefined();
+  expect(replanError([required, exact], [required, exact, pair[0]!])).toBeDefined();
+  expect(replanError([required, exact], [exact, exact])).toBeDefined();
+});
+
+test("a discretionary change requires a reason and carries contrary evidence for independent review", async () => {
+  const l = lab();
+  await l.start();
+  await l.report("T50", [bug("missing receipt")]);
+  l.k.host.tasks.get("T51")!.state = "failed";
+  await l.reviews.again(l.change());
+  const next = l.decide("plan", { reviewers: [pair[0]!] });
+  await expect(l.reviews.decide(PROJECT, next)).rejects.toThrow("Explain");
+  await l.reviews.decide(PROJECT, { ...next, reason: "One reviewer is unavailable; a single independent check is sufficient here." });
+  expect(l.run().earlier).toMatchObject([{ id: "M1", evidence: "trace: missing receipt" }]);
+  expect(l.k.host.spawns.at(-1)?.prompt).toContain("trace: missing receipt");
+  await l.report("T52");
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+});
+
+test("mandates survive assignment and cannot be dropped from a failed exact roster", async () => {
+  const l = lab();
+  const exact = pair.map(pick => ({ ...pick, mandate: "exact" as const }));
+  l.k.host.assignedReviewers = () => exact.map(pick => ({ ...pick, fast: false }));
+  const { headSha } = await l.start();
+  await l.report("T50", [bug("retry loses data")]);
+  l.k.host.tasks.get("T51")!.state = "failed";
+  await l.reviews.again(l.change());
+  l.restart();
+  const replace = l.decide("plan", { reviewers: [pair[0]!], reason: "The second reviewer cannot run today." });
+  await expect(l.reviews.decide(PROJECT, replace)).rejects.toThrow("mandate");
+  expect(l.run().pending?.request).toBe(replace.request);
+  expect(l.k.host.spawns).toHaveLength(2);
+  expect(l.run().slots.map(s => s.mandate)).toEqual(["exact", "exact"]);
+  const call = decodeLeadCall(callOf("lead", "review_plan", { ...replace, reviewers: exact }));
+  expect(call).toMatchObject({ reviewers: exact });
+  l.k.host.picked.pop();
+  await expect(l.reviews.decide(PROJECT, l.decide("retry"))).rejects.toThrow("Unavailable");
+  l.k.host.picked.push({ ...pair[1]!, fast: false });
+  await l.reviews.decide(PROJECT, l.decide("retry"));
+  expect(l.k.host.spawns[2]).toMatchObject({ model: pair[1]!.model, reasoning: "high" });
+  await l.report("T52");
+  expect(openFindings(l.run())).toMatchObject([{ claim: "retry loses data" }]);
+  await l.reviews.decide(PROJECT, l.decide("fix"));
+  l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
+  await l.k.train.refresh(REPO);
+  expect(l.change().headSha).not.toBe(headSha);
+  expect(l.run().slots.map(s => s.mandate)).toEqual(["exact", "exact"]);
+  const pr = l.k.gh.pulls.get(32)!;
+  pr.state = "closed";
+  await l.k.train.refresh(REPO);
+  l.k.host.assignedReviewers = () => [l.k.host.picked[0]!];
+  pr.state = "open";
+  const reopened = await l.k.enqueue(32);
+  const restored = runOf(l.k.db.conn, reopened.changeId)!;
+  expect(restored.slots.map(s => s.mandate)).toEqual(["exact", "exact"]);
+  expect(openFindings(restored)).toMatchObject([{ id: "M1", evidence: "trace: retry loses data" }]);
+});
+
+test("a node update holds only managed review starts and resumes the same task on reconnect", async () => {
+  const k = tasksKit();
+  let capable = false;
+  Object.assign(k.ports, { exactReview: () => capable });
+  const loop = k.t.run();
+  try {
+    const pr = `https://github.com/${REPO}/pull/7`;
+    const bound = await k.spawn("Assigned", "review", { pr, reviewProfile: "assigned-high", onReviewCreated: (id: string) => {
+      k.hub.db.conn.query("INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?, 'X1', 'reviewer', 'p')").run(id);
+    } });
+    expect(bound.state).toBe("queued");
+    expect(bound.queuedReason).toContain("update");
+    expect(k.ports.launches).toHaveLength(0);
+    const manual = await k.spawn("Manual", "review", { pr });
+    expect(manual.state).toBe("running");
+    capable = true;
+    k.t.retrySoon(); // the executor's caughtUp callback
+    await until(() => k.t.get(bound.taskId)?.state === "running");
+    expect(k.t.get(bound.taskId)).toMatchObject({ profile: "assigned-high", attempt: 1 });
+    expect(k.ports.launches.map(l => l.request.profile)).toEqual(["high", "assigned-high"]);
+    expect(k.ports.wakes).toHaveLength(0);
+  } finally { k.hub.shutdown.abort(); await loop; }
+});
+
+test("reopening at the same head retires the closed Change's held reviewer so reconnect starts one session per slot", async () => {
+  const k = new Kit();
+  const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+  project(hub, PROJECT);
+  const w = workstream(hub, PROJECT, "Review");
+  slots(hub).observeMachine(PROJECT.machineId, PROJECT.machineId, { cpus: 16, load1: 0.1, memTotalBytes: 32 * 2 ** 30 });
+  const p = new FakePorts();
+  p.connected.add(PROJECT.machineId);
+  p.workstreamOf = () => w;
+  let capable = false;
+  Object.assign(p, { exactReview: () => capable });
+  const t = new Tasks(hub, p);
+  hub.area("tasks", () => t);
+  const h = new HubHost(hub);
+  k.host.assignedReviewers = () => [{ ...k.host.picked[0]!, mandate: "exact" }];
+  k.host.spawnReview = x => h.spawnReview(x);
+  k.host.cancelTask = (...args) => h.cancelTask(...args);
+  k.host.task = id => h.task(id) ?? k.host.tasks.get(id);
+  const loop = t.run();
+  try {
+    withReviews(k.train, k.host);
+    k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 1;\n" });
+    await k.enqueue(32);
+    const pr = k.gh.pulls.get(32)!;
+    pr.state = "closed";
+    await k.train.refresh(REPO);
+    pr.state = "open";
+    await k.enqueue(32);
+    const active = () => k.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks WHERE state IN ('queued', 'running')").get()!.n;
+    expect(active()).toBe(1);
+    capable = true;
+    t.retrySoon();
+    await t.startsRecorded();
+    expect(p.launches).toHaveLength(1);
+  } finally { hub.shutdown.abort(); await loop; k.done(); }
+});
+
+test("entering the update hold gives back a queued slot claim so other work can run", async () => {
+  const k = tasksKit();
+  const s = slots(k.hub);
+  s.setCap({ cap: 1 });
+  let capable = true;
+  Object.assign(k.ports, { exactReview: () => capable });
+  const loop = k.t.run();
+  try {
+    const first = await k.spawn("First", "read");
+    const review = await k.spawn("Review", "review", { pr: `https://github.com/${REPO}/pull/42`, onReviewCreated: (id: string) => {
+      k.hub.db.conn.query("INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?, 'X1', 'reviewer', 'p')").run(id);
+    } });
+    expect(review.state).toBe("queued");
+    capable = false;
+    await k.t.cancel(k.lead, first.taskId, "done");
+    await k.t.startsRecorded();
+    expect(k.t.get(review.taskId)?.queuedReason).toContain("update");
+    expect(s.placeOf(review.taskId)).toBeUndefined();
+    const other = await k.spawn("Other", "read");
+    expect(other.state).toBe("running");
+  } finally { k.hub.shutdown.abort(); await loop; }
 });
