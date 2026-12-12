@@ -549,7 +549,8 @@ export class Reviews implements ReviewGate {
       return { company: companyOf(slot.model), model: slot.model, verdict };
     });
     const council = buildCouncil({ round: Math.max(1, rounds.length, rec?.round ?? 0), extraRounds: rec?.extraRounds ?? 0, lanes, rounds,
-      ...(run.settled ? {} : { currentFindings: run.earlier }), settled: !!run.settled && !run.pending,
+      ...(run.settled ? {} : { currentFindings: run.earlier }),
+      settled: !!run.settled && !run.pending && run.headSha === change.headSha && run.patchId === change.patchId,
       mergedAsIs: this.override(change), needsYou: rec?.needsYou, followups: listFollowups(this.db, change.changeId),
       commentUrl: reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl)), repo: change.repo, headSha: change.headSha });
     if (run.pending && !rec?.needsYou) {
@@ -606,6 +607,9 @@ export class Reviews implements ReviewGate {
       record = getCouncil(this.db, id);
     }
     if (record?.needsYou) {
+      if (run && (run.headSha !== change.headSha || run.patchId !== patchId) && record.snapshot?.ask?.choices.some(c => c.id === "merge")) {
+        this.snapshot(change, run);
+      }
       this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }

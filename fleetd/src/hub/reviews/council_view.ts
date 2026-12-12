@@ -334,6 +334,11 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     line = copy.line;
     short = copy.short;
     ask = copy.ask;
+    // Reopening retains the review budget, not the prior approval. An incomplete review
+    // or a different head can only be granted another round.
+    if (!input.settled || !openMust || input.headSha !== input.needsYou.headSha || !lanes.length || lanes.some(l => l.verdict === "reviewing")) {
+      ask.choices = ask.choices.filter(c => c.id === "round");
+    }
   } else if ((!input.settled || lanes.length === 0 || lanes.some((l) => l.verdict === "reviewing")) && !input.mergedAsIs) {
     verdict = "reviewing";
     line = `Reviewing round ${round} of ${roundsLimit}.`;

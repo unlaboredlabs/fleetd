@@ -112,7 +112,12 @@ export async function geminiRelay(spec: AcpSpec, env: Record<string, string | un
   const endpoint = customEndpoint || (masker && !masker.empty ? DEFAULT_GEMINI_ENDPOINT : undefined);
   if (!endpoint) return undefined;
   const served = customEndpoint ? await listModels(customEndpoint, key, fetcher) : undefined;
-  const rename = served !== undefined && servedModel(spec.model, spec.effort, served) !== undefined ? (model: string) => servedModel(model, spec.effort, served) ?? model : undefined;
+  const alias = served && servedModel(spec.model, spec.effort, served);
+  if (spec.exactReview && alias && alias !== `${spec.model}-${spec.effort}`) {
+    throw new Error(`This endpoint cannot run ${spec.model} at the assigned review effort (${spec.effort}).`);
+  }
+  const rename = served && alias ? (model: string) =>
+    spec.exactReview ? (model === spec.model ? alias : model) : servedModel(model, spec.effort, served) ?? model : undefined;
   if (!rename && (!masker || masker.empty)) return undefined;
   const relay = startRelay(endpoint, rename ?? ((model) => model), masker);
   env[ENDPOINT_ENV] = relay.url;

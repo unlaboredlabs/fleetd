@@ -482,7 +482,9 @@ test("reopening a held PR preserves its round budget and requires a decision bef
   expect(reopened.headSha).toBe(old.headSha);
   expect(reopened.changeId).not.toBe(old.changeId);
   expect(l.k.host.spawns).toHaveLength(3);
+  expect(getCouncil(l.k.db.conn, old.changeId)?.snapshot?.ask?.choices.map(c => c.id)).toEqual(["round", "merge"]);
   expect(getCouncil(l.k.db.conn, reopened.changeId)?.snapshot).toMatchObject({ round: 3, rounds: 3, verdict: "needs-you" });
+  expect(getCouncil(l.k.db.conn, reopened.changeId)?.snapshot?.ask?.choices.map(c => c.id)).toEqual(["round"]);
   expect(runOf(l.k.db.conn, reopened.changeId)?.earlier).toMatchObject([{ id: "M1", claim: "retry loses data" }]);
   l.restart();
   await l.reviews.again(reopened);

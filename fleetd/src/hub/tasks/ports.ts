@@ -294,6 +294,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             return parsed ? changeRecords(hub).openFor(parsed.repo, parsed.number)?.headSha : undefined;
           });
         }
+        if (assigned && (workspace?.type !== "detached" || workspace.head !== assigned.headSha)) {
+          throw new PortError(false, "This review requires a detached checkout of the assigned PR head.");
+        }
         // Its order's starter's Claude account: refused when they have none here. One on Antigravity runs on their
         // Google account instead, which the launch works out (executor/sessions.ts).
         const account =
@@ -589,7 +592,7 @@ function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string |
 }
 
 /** A queued or resumed review must not follow a renamed profile to the default model. */
-export function assignedReviewer(hub: Hub, request: Pick<LaunchRequest, "reviewTask" | "profile">): Reviewer | undefined {
+export function assignedReviewer(hub: Hub, request: Pick<LaunchRequest, "reviewTask" | "profile">): (Reviewer & { headSha: string }) | undefined {
   if (!request.reviewTask) return;
   const row = hub.db.conn.query<{ change_id: string }, [string]>("SELECT change_id FROM review_tasks WHERE task_id = ?").get(request.reviewTask);
   if (!row) return; // manual review
@@ -602,5 +605,5 @@ export function assignedReviewer(hub: Hub, request: Pick<LaunchRequest, "reviewT
       reviewerError([slot], offered(hub))) {
     throw new PortError(false, "This review assignment is stale or no longer available.");
   }
-  return slot;
+  return { model: slot.model, effort: slot.effort, headSha: run.headSha };
 }
