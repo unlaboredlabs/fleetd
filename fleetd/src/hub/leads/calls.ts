@@ -3,6 +3,7 @@
 import type { Brief } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
+import { sendMonitor } from "../executor/sessions.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import { requireOrderAccount } from "./order_account.ts";
 import { briefSteps, proofOn } from "./steps.ts";
@@ -12,6 +13,14 @@ import { workstreams } from "./workstreams.ts";
 const requestId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
 
 export function registerLeadCalls(hub: Hub): void {
+  // A Monitor uses the same serialized send and acceptance record as chat. A lost lead_result
+  // cannot advance the instructions by itself: only the node's acceptance of the wake can.
+  leadCalls(hub).register("monitor_wake", async ({ threadId, via }, call) => {
+    if (!threadId || !via) throw new ToolError("forbidden", "Only a session can wake itself.");
+    const runId = `${threadId}-monitor-${call.wake}`;
+    await sendMonitor(hub, { machineId: via, threadId }, String(call.text), runId);
+    return { runId };
+  });
   leadCalls(hub).register("brief_create", (caller, call) => {
     const c = call as { workstreamId?: string; text?: string; brief?: Brief; asked?: string };
     if (!c.brief || !Array.isArray(c.brief.doneWhen)) throw new ToolError("invalid", "Invalid brief_create call: brief needs its doneWhen lines.");

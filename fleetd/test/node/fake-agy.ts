@@ -178,6 +178,8 @@ if (!process.argv.includes("--login")) process.stdin.on("data", (chunk: Buffer) 
         void Bun.sleep(20).then(() => {
           setting--;
           if (p.configId === "model") model = p.value;
+          const option = CONFIG.find((o) => o.id === p.configId);
+          if (option && !process.env.AGY_IGNORE_CONFIG) option.currentValue = p.value;
           reply(m.id, { configOptions: CONFIG });
         });
         break;

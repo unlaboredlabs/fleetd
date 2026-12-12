@@ -481,18 +481,20 @@ function PreviewDetail({ preview }: { preview: ToolPreview }) {
  * click away, closed again on every card. Each word isolated, so a right-to-left word can't swap the order its
  * neighbours read in; a word's line breaks show as lines.
  */
-function CommandDetail({ argv }: { argv: readonly string[] }) {
+function CommandDetail({ argv, always = false }: { argv: readonly string[]; always?: boolean }) {
   const [open, setOpen] = useState(false);
   const Icon = open ? ChevronDown : ChevronRight;
   return (
     <>
-      <button type="button" className={s.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon className={s.chevron} aria-hidden />
-        <Text size="xs" tone="inherit">
-          {open ? "Hide command" : "Show command"}
-        </Text>
-      </button>
-      {open ? (
+      {always ? null : (
+        <button type="button" className={s.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon className={s.chevron} aria-hidden />
+          <Text size="xs" tone="inherit">
+            {open ? "Hide command" : "Show command"}
+          </Text>
+        </button>
+      )}
+      {always || open ? (
         <Code code={shellLine(argv)} bare>
           {argv.map((a, i) => (
             <Fragment key={i}>
@@ -538,13 +540,15 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const live = useLive();
   const machines = useMachines();
   const { call } = useDataLayer();
-  const machine = machines[item.machineId]?.name ?? item.machineId;
+  const target = item.taskGated;
+  const machine = target === undefined ? machines[item.machineId]?.name ?? item.machineId : target.machineName === target.machineId ? target.machineId : `${target.machineName} (${target.machineId})`;
   const section = useRef<HTMLElement>(null);
-  const key = useKey(item.requestId);
+  const key = useKey(target === undefined ? item.requestId : `${item.requestId}/${target.confirmationId}`);
   const { local, shown, busy, failed, confirming, setConfirming, run, refocus, focused } = useSent(key, item, read, machine, section);
   const outcome = approvalOutcome(shown);
   const offline = approvalOffline(shown.state, live);
-  const { gated, permission } = item;
+  const { permission } = item;
+  const gated = target ?? item.gated;
   const preview = permission?.preview;
   // The approval checker judged it first: why it asks, or why it refused it (the person may approve it anyway).
   const checker = permission?.checker;
@@ -562,7 +566,11 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const answer = (decision: "approve" | "deny"): void => {
     setConfirming(false);
     run(decision, async () => {
-      const out = await call("approval_answer", { requestId: item.requestId, decision });
+      const out = await call("approval_answer", {
+        requestId: item.requestId,
+        decision,
+        ...(decision === "approve" && target !== undefined ? { confirmationId: target.confirmationId } : {}),
+      });
       return out.ok ? { ok: true, sent: { state: decision === "approve" ? "approved" : "denied" } } : out;
     });
   };
@@ -678,8 +686,9 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       </Text>
       <HiddenWarning
         fields={[
+          target?.machineName,
           gated?.cwd,
-          ...(gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
+          ...(item.gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
           permission?.toolName,
           preview?.title,
         ]}
@@ -701,7 +710,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
         ) : null}
         {made === undefined ? (
           <Text size="xs" tone="quiet">
-            on {machine}
+            on <Exact text={machine} ltr />
             {gated?.cwd === undefined ? null : (
               <>
                 {" "}
@@ -721,7 +730,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
                 {prose(line)}
               </Text>
             ))}
-        {gated === undefined ? null : <CommandDetail key={item.requestId} argv={gated.argv} />}
+        {gated === undefined ? null : <CommandDetail key={item.requestId} argv={gated.argv} always={target !== undefined} />}
       </div>
       {/* Why it is open again (approved while the node was offline) or why it failed. */}
       {item.note === undefined || item.note.trim() === "" ? null : (
@@ -737,7 +746,9 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       {shown.state !== "open" ? null : confirming ? (
         <div ref={confirm} tabIndex={-1} role="group" aria-labelledby={`${item.requestId}-confirm`} className={s.confirm}>
           <Text as="p" id={`${item.requestId}-confirm`} size="sm" tone="danger" strong className={cx(s.line)}>
-            {preview === undefined ? `Run this on ${machine}? It can't be undone.` : confirmWords(preview).question}
+            {target !== undefined ? (
+              <>Run this command on <Exact text={machine} ltr />?{gated?.class === "irreversible" ? " It can't be undone." : null}</>
+            ) : preview === undefined ? `Run this on ${machine}? It can't be undone.` : confirmWords(preview).question}
           </Text>
           <div className={s.actions}>
             <Button variant="danger" disabled={!canAnswer} onClick={() => answer("approve")}>

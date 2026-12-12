@@ -128,6 +128,7 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
       await ok("send", { sessionId: lead, runId, text: runId });
       const run = await until(runId, () => service.store.runs(lead).find((r) => r.id === runId && r.endedAt));
       expect(run.status).toBe("completed");
+      expect(service.store.session(lead)?.summary.leadModel).toBe(model);
       await ok("stop", { sessionId: lead, idle: true });
     }
     expect(requests).toHaveLength(9);

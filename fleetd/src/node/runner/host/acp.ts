@@ -389,8 +389,8 @@ export class AcpDriver {
   readonly #servers: string[];
   readonly #spans: SpanBuilder;
   #model: string | undefined;
-  /** A model change can reset the effort. Require the runner to confirm both before a review starts. */
-  #reviewSetting?: "model" | "thought_level";
+  /** A model change can reset the effort. Confirm the model before sending the prompt, and the effort too for assigned reviews. */
+  #exactSetting?: "model" | "thought_level";
   /** Cumulative session USD cost seen on `usage_update` during the active turn. */
   #sessionCostUsd: number | undefined;
   /** Latest cumulative session USD cost already accounted for by prior turns in this ACP session. */
@@ -640,8 +640,8 @@ export class AcpDriver {
         this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
-        if (this.spec.exactReview) {
-          if (failed) return this.#startFailed(`Review setting refused: ${failed}`, now, out);
+        if (this.spec.exactReview || this.spec.exactModel) {
+          if (failed) return this.#startFailed(`${this.spec.exactReview ? "Review" : "Lead"} setting refused: ${failed}`, now, out);
           return this.#ready(result, now, out);
         }
         if (failed) this.warn(`Antigravity refused a session option: ${failed}`);
@@ -674,14 +674,17 @@ export class AcpDriver {
     const values = (o: Record<string, any> | undefined) => (Array.isArray(o?.options) ? o!.options.flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).map((v: any) => v?.value) : []);
     const set = (o: Record<string, any>, value: string) => this.#settings.push({ configId: (str(o.id) ?? str(o.category))!, value });
     const model = option("model");
-    if (this.spec.exactReview) {
+    if (this.spec.exactReview || this.spec.exactModel) {
       for (const [id, wanted] of [["model", this.spec.model], ["thought_level", this.spec.effort]] as const) {
         const field = option(id);
         if (field && wanted && field.currentValue === wanted) continue;
-        if (!field || !wanted || !values(field).includes(wanted) || this.#reviewSetting === id || this.#reviewSetting === "thought_level") {
+        // Unlike a review, a lead may run at the nearest supported reasoning level. A model change can alter that list.
+        if (!this.spec.exactReview && id === "thought_level" && !values(field).includes(wanted)) continue;
+        if (!field || !wanted || !values(field).includes(wanted) || this.#exactSetting === id || this.#exactSetting === "thought_level") {
+          if (!this.spec.exactReview) return this.#startFailed(`Antigravity cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
           return this.#startFailed(`The runner cannot confirm the assigned review ${id}: ${wanted}.`, now, out);
         }
-        this.#reviewSetting = id;
+        this.#exactSetting = id;
         set(field, wanted);
         return this.#nextSetting(out);
       }

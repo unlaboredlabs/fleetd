@@ -17,6 +17,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
+import { sendToNode } from "../../../cli/agent_mcp/socket.ts";
+import { newCallId } from "../../../shared/lead_once.ts";
 import { nowIso } from "../../util.ts";
 import { dedupe, signal, type Proc } from "../procs.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
@@ -305,6 +307,11 @@ class Live {
   #endedWaiter: (() => void) | undefined;
   readonly #spawnId = randomUUID().slice(0, 8);
   #monitorSeq = 0;
+  #monitorWakes = Promise.resolve();
+  #monitorEpoch = 0;
+  #lastMonitor = 0;
+  #pendingWakes = 0;
+  readonly #nodeSocket: string | undefined;
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
   #claudeWatches = new Map<string, number>();
@@ -324,6 +331,7 @@ class Live {
     readonly onEvent: (event: RunnerEvent) => void,
   ) {
     this.pid = child.pid!;
+    this.#nodeSocket = env.FLEETD_THREAD_ID === sessionId ? env.FLEETD_NODE_SOCK : undefined;
     this.#writer = isWriterSession(cwd, env);
     this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
     track(this.pid);
@@ -387,9 +395,18 @@ class Live {
 
   #command(cmd: SessionCommand): void {
     if (cmd === "Interrupt") {
+      this.#monitorEpoch++;
       this.#take(this.mapper.stop());
     } else if ("Send" in cmd) {
       const { run_id, text, mode } = cmd.Send;
+      // A reply can be lost after the hub dispatched this wake. The local fallback and the
+      // node's Send share the id. Wakes from this host are serialized in sequence order.
+      const own = `${this.sessionId}-monitor-${this.#spawnId}-`;
+      if (run_id.startsWith(own)) {
+        const seq = Number(run_id.slice(own.length));
+        if (seq <= this.#lastMonitor) return;
+        this.#lastMonitor = seq;
+      }
       // stdin closed: the run can never start, and ends with the exit like any other open run.
       if (!this.#take(this.mapper.send(run_id, text, mode, this.mapper instanceof CodexDriver ? attachedImages(this.cwd, text) : undefined))) warn(`send ${run_id} after stdin closed`);
     } else if ("Withdraw" in cmd) {
@@ -404,9 +421,32 @@ class Live {
     this.#deliver();
   }
 
+  /** Use the node's masked session channel to dispatch a Monitor like any other turn. If the hub
+   * isn't reachable or predates this call, keep the old local wake; it consumes no instruction edit. */
+  async #dispatchMonitor(wake: string, text: string): Promise<boolean> {
+    if (!this.#nodeSocket) return false;
+    try {
+      const answer = await sendToNode(this.#nodeSocket, {
+        t: "lead_call", id: newCallId(process.pid, randomUUID()), cwd: this.cwd, threadId: this.sessionId,
+        call: { op: "monitor_wake", wake, text },
+      }, 35_000, 2_000);
+      return (answer.result as { runId?: string } | undefined)?.runId === `${this.sessionId}-monitor-${wake}`;
+    } catch {
+      return false;
+    }
+  }
+
   wakeFromMonitor(text: string): void {
     if (this.#phase !== "running") return;
-    this.#command({ Send: { run_id: `${this.sessionId}-monitor-${this.#spawnId}-${++this.#monitorSeq}`, text, mode: "plain" } });
+    const wake = `${this.#spawnId}-${++this.#monitorSeq}`;
+    const epoch = this.#monitorEpoch;
+    this.#pendingWakes++;
+    this.#monitorWakes = this.#monitorWakes.then(async () => {
+      if (this.#phase !== "running" || epoch !== this.#monitorEpoch) return;
+      if (await this.#dispatchMonitor(wake, text)) return;
+      if (this.#phase !== "running" || epoch !== this.#monitorEpoch) return;
+      this.#command({ Send: { run_id: `${this.sessionId}-monitor-${wake}`, text, mode: "plain" } });
+    }).finally(() => this.#pendingWakes--);
   }
 
   monitorsEnded(): void {
@@ -531,7 +571,7 @@ class Live {
     for (const [id, until] of this.#claudeWatches) {
       if (until <= nowMs) this.#claudeWatches.delete(id);
     }
-    return this.monitors.hasActive() || this.#claudeWatches.size > 0;
+    return this.#pendingWakes > 0 || this.monitors.hasActive() || this.#claudeWatches.size > 0;
   }
 
   /** Prevents a writer from ending a turn with a running background pre-push check or unpushed local commits and no

@@ -192,6 +192,19 @@ describe("Session", () => {
     expect(session.state.decided.r1?.state).toBe("approved");
   });
 
+  it("echoes the displayed linked confirmation only when approving, not when declining", async () => {
+    const { hub, session } = setup();
+    const approvalAttempt = session.answer("Q1", "approve", "this-card");
+    expect(hub.sentOf("call").at(-1)?.input).toEqual({ requestId: "Q1", decision: "approve", confirmationId: "this-card" });
+    hub.fail("approval_answer", "invalid", "The computer changed");
+    expect(await approvalAttempt).toBe(false);
+    const denial = session.answer("Q1", "deny", "this-card");
+    expect(hub.sentOf("call").at(-1)?.input).toEqual({ requestId: "Q1", decision: "deny" });
+    hub.answer("approval_answer", { request: { ...approval("Q1"), state: "denied" } });
+    expect(await denial).toBe(true);
+    expect(session.state.decided.Q1?.state).toBe("denied");
+  });
+
   it("keeps a request whose answer failed, with why", async () => {
     const { hub, session } = setup();
     hub.answer("requests_list", { requests: [approval("r1")] });
