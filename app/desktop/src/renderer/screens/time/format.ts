@@ -2,6 +2,7 @@
 // split or an approximation says so (spec §2f) with the same mark everywhere.
 import { KIND_CATEGORY, SPAN_KINDS, type AgentRole, type Category, type Coverage, type Gap, type Span, type SpanKind } from "./types.ts";
 import { ROLE_WORD } from "../../ui/primitives/roles.ts";
+import { queuedWords } from "../live/waits.ts";
 import type { ProfileName } from "../../../shared/contracts";
 
 export interface Lane {
@@ -263,6 +264,22 @@ export const spanTitle = (span: Span, humanize: (key: string) => string = (k) =>
   if (span.label !== undefined && span.label !== "") return span.label;
   return KIND_WORD[span.kind];
 };
+
+/**
+ * What a wait waited for, from the hub's reason: a queue wait's in the agents list's words (live/waits.ts, as Agents
+ * shows the same task: "waiting for a free slot on factory-a (1 of 1 busy)"), another's as the hub gave it.
+ */
+export const waitWords = (span: Span): string | undefined => {
+  const reason = span.extra?.reason;
+  if (reason === undefined || reason.trim() === "") return undefined;
+  return KIND_CATEGORY[span.kind] === "queue" ? queuedWords(reason).words : reason;
+};
+
+/**
+ * How long a listed step took, or an open one has run by `asOfMs`. The hub counts an open span to its own now, so a
+ * list it answered measures to when that answer came, not to the screen's minute, which a wait begun since precedes.
+ */
+export const listedMs = (span: Span, asOfMs: number): number => (span.endMs ?? Math.max(asOfMs, span.startMs)) - span.startMs;
 
 /** Whether the title is machine text (a command, path or check name) and so set in mono. */
 export const titleIsMachineText = (span: Span): boolean =>

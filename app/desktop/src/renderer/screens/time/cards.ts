@@ -14,6 +14,7 @@ import {
   rangeText,
   spanTitle,
   titleIsMachineText,
+  waitWords,
   type Names,
 } from "./format";
 import { humanizeKey } from "../../ui";
@@ -99,7 +100,10 @@ export const barCard = (m: Model, row: number, bar: Bar, names: Names, nowMs: nu
   if (x?.httpStatus !== undefined) {
     lines.push(`retried on HTTP ${x.httpStatus}${x.statedDelayMs === undefined ? "" : ` · claude said wait ${fmtDur(x.statedDelayMs)}`}`);
   }
-  if (x?.reason !== undefined && x.reason !== "") lines.push(x.reason);
+  const waited = waitWords(span);
+  if (waited !== undefined) lines.push(waited);
+  // The hub's exact reason as well, where the agents list's words put it differently ("machine cap: 1 of 1 running…").
+  if (waited !== undefined && x?.reason !== undefined && !waited.includes(x.reason.trim())) lines.push(x.reason);
   if (x?.runnerMs !== undefined) lines.push(`the agent's own figure: ${fmtDur(x.runnerMs)}`);
   const hint =
     x?.url !== undefined
