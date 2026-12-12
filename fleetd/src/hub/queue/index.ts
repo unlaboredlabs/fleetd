@@ -192,13 +192,13 @@ export class WriteQueue {
   }
 
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
-  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, recovering: boolean): void {
+  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[]): void {
     // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.
     const db = this.hub.db;
     const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id", [previous.machineId, previous.threadId]);
     for (const row of pending) {
       const runId = sendRunId(target, row.client_request_id);
-      if (recovering && row === pending[0]) bindInput(this.hub, r, target, runId, { kind: "unknown" });
+      if (unanswered.length && row === pending[0]) bindInput(this.hub, r, target, runId, { kind: "unknown", unanswered });
       else moveInput(this.hub, r, previous, sendRunId(previous, row.client_request_id), target, runId);
       db.conn.query("UPDATE queued_writes SET machine_id = ?, thread_id = ? WHERE write_id = ?").run(target.machineId, target.threadId, row.write_id);
       if (!row.steer_id) continue;
@@ -211,7 +211,7 @@ export class WriteQueue {
       queueMicrotask(() => this.startFlusher(target.machineId));
     } else if (needsTurn) {
       const id = `fleetd-handoff:${target.machineId}/${target.threadId}`;
-      bindInput(this.hub, r, target, sendRunId(target, id), { kind: "unknown" });
+      bindInput(this.hub, r, target, sendRunId(target, id), { kind: "unknown", unanswered });
       this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", id, undefined, {});
     }
   }

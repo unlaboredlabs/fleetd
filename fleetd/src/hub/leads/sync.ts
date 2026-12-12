@@ -13,6 +13,7 @@ import { FOLDER_COPY_PIECE } from "../../shared/folder_copy.ts";
 import { CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_SESSION_COPY, CAP_SESSION_RESTORE } from "../../shared/node_link.ts";
 import { SESSION_COPY_PIECE } from "../../shared/session_copy.ts";
 import type { Hub } from "../api/hub.ts";
+import { chat } from "../chat/index.ts";
 import { ExecutorError, executors, newUuid, READ_TIMEOUT_MS, STOP_TIMEOUT_MS } from "../executor/index.ts";
 import { projectUpsert } from "../executor/projects.ts";
 import { link } from "../link/server.ts";
@@ -457,8 +458,8 @@ export async function stopOrphans(hub: Hub, machineId: MachineId): Promise<void>
 
 /** Cancels any pending offline queued writes for `thread` and returns any rescued chat message ids (`chat:<msgId>`). */
 export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef, switching = false): string[] {
-  const rows = hub.db.all<{ write_id: number; client_request_id: string }>(
-    "SELECT write_id, client_request_id FROM queued_writes WHERE machine_id = ? AND thread_id = ? ORDER BY write_id",
+  const rows = hub.db.all<{ sent_ms: number | null; client_request_id: string }>(
+    "SELECT sent_ms, client_request_id FROM queued_writes WHERE machine_id = ? AND thread_id = ? ORDER BY write_id",
     [thread.machineId, thread.threadId],
   );
   if (rows.length === 0) return [];
@@ -466,9 +467,19 @@ export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef, switching = f
   hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ?
     AND (? = 0 OR sent_ms IS NOT NULL OR client_request_id LIKE 'chat:%' OR client_request_id LIKE 'fleetd-handoff:%')`)
     .run(thread.machineId, thread.threadId, switching ? 1 : 0);
-  return rows
-    .filter((r) => r.client_request_id.startsWith("chat:"))
-    .map((r) => r.client_request_id.slice("chat:".length));
+  const held: string[] = [];
+  for (const row of rows) {
+    const id = /^chat:(m[0-9]+)$/.exec(row.client_request_id)?.[1];
+    if (!id) continue;
+    if (!switching || row.sent_ms === null) held.push(id);
+    else {
+      // A handed send may already have run. Reconcile it against the final session snapshot, not via a second
+      // delivery. This also covers a hub exit between enqueue and the chat clearing its held bit.
+      const message = chat(hub).byId(id);
+      if (message) chat(hub).release(chat(hub).setWaitingOn(message, undefined));
+    }
+  }
+  return held;
 }
 
 export { READ_TIMEOUT_MS };

@@ -9,7 +9,7 @@ import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, leadOrigin } from "../src/hub/leads/inputs.ts";
 import { nodeTurn } from "./lead-input.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
-import { writeQueue } from "../src/hub/queue/index.ts";
+import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -324,4 +324,79 @@ test("workspace, Auto, an inherited refused pin and a direct profile edit each a
   expect(choices).toEqual([pick.model, "claude-haiku-5-5"]);
   expect(area.get(other)).toEqual(unaffected);
   expect(t.interrupted).not.toContain(unaffected.threadId);
+});
+
+
+test("a switch after a lost send acknowledgment recovers the completed reply without resending the request", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const queue = writeQueue(t.hub);
+  const delivered: string[] = [];
+  let online = true;
+  queue.writer.isConnected = () => online;
+  queue.writer.sendWith = async (target, _message, key) => {
+    if (key.startsWith("chat:")) delivered.push(target.threadId);
+    if (target.threadId === old.threadId) {
+      online = false;
+      throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+    }
+    return { runId: sendRunId(target, key) };
+  };
+  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "order one cake", clientRequestId: "one" });
+  const id = sendRunId({ machineId: PROJECT.machineId, threadId: old.threadId }, `chat:${message.messageId}`);
+  expect(t.hub.db.all("SELECT sent_ms IS NOT NULL AS handed FROM queued_writes")).toEqual([{ handed: 1 }]);
+  // Even an interrupted enqueue that didn't clear the held bit must not become a fresh request.
+  chat(t.hub).hold(message);
+  const views = executors(t.hub).views;
+  views.runs = async () => [{ id, status: "completed", ordinal: 1 }];
+  views.messages = async () => [{ id: "answer", runId: id, role: "assistant", text: "cake ordered", createdAt: isoMs(t.clock.now()) }];
+  await set(t, "claude-sonnet-5-5");
+  online = true;
+  await area.switchIfDue(PROJECT);
+  await sendHeld(t.hub, PROJECT);
+  expect(chat(t.hub).sinceHuman(PROJECT).map((m) => m.text)).toEqual(["cake ordered"]);
+  expect(delivered).toEqual([old.threadId]);
+  expect(t.prompts[1]).not.toContain("unanswered): order one cake");
+});
+
+test("a switch interrupted by another switch retains the earlier unanswered follow-up until an actual reply", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const c = chat(t.hub);
+  await c.readHistory(PROJECT, () => []);
+  c.add(PROJECT, { author: "human", text: "Where is Paris?" });
+  const second = c.add(PROJECT, { author: "human", text: "What about Tokyo?" }).message;
+  c.add(PROJECT, { author: "lead", text: "Paris is in France" });
+  const views = executors(t.hub).views;
+  views.messages = async () => [];
+  views.runs = async (thread) => thread.threadId === old.threadId
+    ? [{ id: "first", ordinal: 1, status: "completed" }, { id: sendRunId(thread, `chat:${second.messageId}`), ordinal: 2, status: "interrupted" }]
+    : [{ id: sendRunId(thread, `fleetd-handoff:${thread.machineId}/${thread.threadId}`), ordinal: 1, status: "interrupted" }];
+  for (const model of ["claude-sonnet-5-5", "gemini-4-neon"]) {
+    await set(t, model);
+    await area.switchIfDue(PROJECT);
+    const prompt = t.prompts.at(-1)!;
+    expect(prompt).toContain(`${second.messageId}; unanswered): What about Tokyo?`);
+    expect(prompt.match(/What about Tokyo/g)).toHaveLength(1);
+    expect(prompt).not.toContain("unanswered): Where is Paris?");
+  }
+  const answering = area.get(PROJECT)!.threadId;
+  c.add(PROJECT, { author: "lead", text: "Tokyo is in Japan", source: `lead:${answering}:reply` });
+  await set(t, "claude-sonnet-5-5");
+  await area.switchIfDue(PROJECT);
+  expect(t.prompts.at(-1)).not.toContain("unanswered): What about Tokyo?");
+});
+
+test("a model handoff that fails over to another machine keeps the entire unanswered request", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const text = "Refactor\n" + "a".repeat(4200) + "\nPreserve the public API";
+  await send(t.hub, PERSON, { projectRef: PROJECT, text, clientRequestId: "one" });
+  leadWiring(t.hub).ports.retire = async () => { throw new Error("offline"); };
+  await set(t, "claude-sonnet-5-5");
+  await until(() => !!area.switchError(PROJECT));
+  expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
+  expect(t.prompts[1]).toContain(`unanswered): ${text}`);
 });

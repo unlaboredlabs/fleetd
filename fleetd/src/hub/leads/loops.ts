@@ -292,6 +292,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     if (e.machineId !== undefined && e.threadId !== undefined) {
       const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
       if (matched && area.records.handingOff(matched.projectRef)) return;
+      if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }
     const found = end(e, area.records.leadsList());

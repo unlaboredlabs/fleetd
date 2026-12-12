@@ -16,6 +16,7 @@ import { profiles } from "../src/hub/projects/profiles.ts";
 import { leadProfileOf, picks, view } from "../src/hub/projects/picks.ts";
 import { writeQueue } from "../src/hub/queue/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { SessionService } from "../src/node/sessions/index.ts";
 import type { SessionOutput, SessionSummary } from "../src/shared/sessions.ts";
@@ -187,9 +188,12 @@ test("a refused inherited cross-provider pin stays exact and an incorrect launch
     expect(view(hub, r).leadRunning).toBeUndefined();
     update({ ...actual!, leadModel: model, status: "running" });
     await until("the machine to confirm the actual model", () => view(hub, r).leadRunning?.model === model);
+    const beforeFailure = events(hub).head();
     update({ ...actual!, leadModel: model, status: "failed", latestRun: { id: "turn", ordinal: 1, status: "failed", failure: { class: "invalid_request", message: "model unavailable", retries: 0 } } });
     await until("a provider rejection after Init", () => view(hub, r).leadSwitchError?.includes("model unavailable"));
     expect(view(hub, r).leadRunning).toBeUndefined();
+    const refreshed = events(hub).page(beforeFailure, ["ai_picks.changed"]).events;
+    expect(refreshed).toContainEqual(expect.objectContaining({ machineId, projectId }));
   } finally {
     writeQueue(hub).stop();
     hub.shutdown.abort();

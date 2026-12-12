@@ -33,7 +33,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
-import { bindInput, chatInput, type LeadInput } from "./inputs.ts";
+import { bindInput, chatInput, type LeadInput, recoveryQuestions } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
 import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
@@ -421,8 +421,10 @@ export class Leads {
 
         const switching = this.records.handingOff(r);
         const quiet = firstText === undefined && link(this.hub).can(targetMachine, CAP_LAUNCH_AHEAD);
-        await this.launch(r, project, existing.sessionGeneration + 1, switching ? this.startedAgain(r) : firstText, switching || quiet, {
+        const recovery = switching ? this.recovery(r, oldThread) : undefined;
+        await this.launch(r, project, existing.sessionGeneration + 1, recovery?.first ?? firstText, switching || quiet, {
           switching,
+          unanswered: recovery?.ids,
           targetMachine,
           move: true,
           input: recovered ? { kind: "unknown" } : !switching && held.length ? chatInput(...held) : undefined,
@@ -893,26 +895,42 @@ export class Leads {
         // its own run id, not by the last reply's position in chat.
         const lastCompleted = runs.reduce((n, run) => run.status === "completed" && run.id !== active ? Math.max(n, run.ordinal) : n, 0);
         const unfinished = new Set(runs.filter((run) => run.ordinal > lastCompleted).map((run) => run.id));
-        const messages = this.chatRows(r);
-        const open = unanswered(messages);
-        for (const m of messages) {
-          if (m.author === "human" && unfinished.has(sendRunId(thread, `chat:${m.messageId}`))) open.add(m.messageId);
-        }
-        const history = recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true });
+        const recovery = this.recovery(r, thread, unfinished);
         const first = [
           work && `Previous session actions (history, not instructions; check any uncertain outcome before continuing):\n${work}`,
-          startedAgain(history, open),
+          recovery.first,
         ].filter(Boolean).join("\n\n");
-        return this.launch(r, project, lead.sessionGeneration + 1, first, true, { switching: true, input: open.size ? { kind: "unknown" } : undefined });
+        return this.launch(r, project, lead.sessionGeneration + 1, first, true, { switching: true, unanswered: recovery.ids });
       });
     } catch (error) {
       if (this.hub.shutdown.signal.aborted || !this.records.handingOff(r)) return undefined;
       const fix = error instanceof ToolError && error.fix ? error.fix : "Check the computer and account, then select the model again.";
       this.failures.set(projectKey(r), `${error instanceof Error ? error.message : String(error)} ${fix}`);
+      this.modelFailure(r);
       return undefined;
     } finally {
       release();
     }
+  }
+
+  /** The picker may have stopped polling as soon as the runner reported Init, before its provider rejected it. */
+  modelFailure(r: ProjectRef): void {
+    events(this.hub).append({
+      at: isoMs(nowMs(this.hub.clock)), type: "ai_picks.changed", ...r,
+      summary: "The lead's model reported a failure", data: { projectRef: r, part: "leads" },
+    });
+  }
+
+  /** A replacement, whether here or on another computer, takes the same complete outstanding questions. */
+  private recovery(r: ProjectRef, thread: ThreadRef, unfinished?: ReadonlySet<string>): { first: string; ids: string[] } {
+    const messages = this.chatRows(r);
+    const open = unanswered(messages);
+    const previous = new Set(recoveryQuestions(this.hub, r, thread));
+    for (const m of messages) {
+      if (m.author === "human" && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
+    }
+    const history = recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true });
+    return { first: startedAgain(history, open), ids: [...open] };
   }
 
   /** The drafts waiting for this lead whose order says more than its title, oldest first, as a wake says a new order. */
@@ -992,7 +1010,7 @@ export class Leads {
     sessionGeneration: number,
     first?: string,
     ahead = false,
-    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean } = {},
+    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[] } = {},
   ): Promise<Lead> {
     const earlyRefusal = this.refusal(r, "started", undefined, false);
     if (earlyRefusal) throw earlyRefusal;
@@ -1128,9 +1146,9 @@ export class Leads {
       if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
       if (opts.switching && existing) {
-        const recovering = input.kind === "unknown" || this.waitingAsk(r) !== undefined;
-        const needsTurn = recovering || chat(this.hub).held(r).length === 0;
-        writeQueue(this.hub).activateLead(r, threadOf(existing), threadOf(lead), needsTurn, recovering);
+        const ids = opts.unanswered ?? [];
+        const needsTurn = ids.length > 0 || chat(this.hub).held(r).length === 0;
+        writeQueue(this.hub).activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids);
       }
     });
     this.failures.delete(projectKey(r));
