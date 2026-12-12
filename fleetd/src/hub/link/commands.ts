@@ -290,6 +290,7 @@ function defaultWait(frame: HubFrame): number {
   switch (t) {
     case "cmd_check":
     case "gated_run":
+    case "gated_task_run":
     case "gated_resume": {
       const timeout = Number(frame.timeoutSec ?? (t === "cmd_check" ? DEFAULT_TIMEOUT_SEC : 0));
       return (Number.isFinite(timeout) ? timeout : 0) + REPLY_GRACE_SEC;

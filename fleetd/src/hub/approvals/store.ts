@@ -6,10 +6,26 @@ import type {
   HumanRequest,
   RequestState,
 } from "../../shared/contracts.ts";
+import type { TaskRoute } from "./task_target.ts";
 import type { HubDb } from "../store/db.ts";
-import { canonical, kindRule, kindText, type NewRequest, nOf, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
+import { canonical, kindRule, kindText, type NewRequest as SharedRequest, nOf, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
 
-export { canonical, kindRule, type NewRequest, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
+export { canonical, kindRule, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
+
+export type NewRequest = SharedRequest & { taskRoute?: TaskRoute };
+
+// The node binding is private. On downgrade there is no legacy `gated` payload to run:
+// an older reader drops taskGated and the kind rule refuses its write.
+function encode(request: HumanRequest, route?: TaskRoute): string {
+  if (!route && !request.taskGated) return JSON.stringify(request);
+  if (!route || !request.taskGated) throw new RequestStoreError("invalid", request.requestId, "missing linked command target");
+  return JSON.stringify({ ...request, taskRoute: route });
+}
+
+export function readRequest(data: string): { request: HumanRequest; route?: TaskRoute } {
+  const { taskRoute, ...request } = JSON.parse(data) as HumanRequest & { taskRoute?: TaskRoute };
+  return { request, route: taskRoute };
+}
 
 export class Requests {
   constructor(private readonly db: HubDb) {}
@@ -25,6 +41,7 @@ export class Requests {
         state: "open",
         secret: add.secret,
         gated: add.gated,
+        taskGated: add.taskGated,
         permission: add.permission,
         purchase: add.purchase,
         secureInput: add.secureInput,
@@ -40,16 +57,20 @@ export class Requests {
           .run(projectKey(add.projectRef), kindText(add.kind), add.atMs).lastInsertRowid,
       );
       const request = record(n);
-      c.query("UPDATE requests SET data = ? WHERE n = ?").run(JSON.stringify(request), n);
+      c.query("UPDATE requests SET data = ? WHERE n = ?").run(encode(request, add.taskRoute), n);
       return request;
     });
   }
 
   get(id: string): HumanRequest | undefined {
+    return this.record(id)?.request;
+  }
+
+  record(id: string) {
     const n = nOf(id);
     if (n === undefined) return undefined;
     const row = this.db.conn.query<{ data: string }, [number]>("SELECT data FROM requests WHERE n = ?").get(n);
-    return row ? (JSON.parse(row.data) as HumanRequest) : undefined;
+    return row ? readRequest(row.data) : undefined;
   }
 
   /**
@@ -76,11 +97,11 @@ export class Requests {
         `SELECT data FROM requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY n DESC LIMIT $limit`,
       )
       .all(params);
-    return rows.map((r) => JSON.parse(r.data) as HumanRequest);
+    return rows.map((r) => readRequest(r.data).request);
   }
 
   /** Applies `change` to the stored request and saves it, if the result still holds the kind rule. */
-  update(id: string, change: (r: HumanRequest) => void): HumanRequest {
+  update(id: string, change: (r: HumanRequest, route?: TaskRoute) => void): HumanRequest {
     return this.write(id, undefined, change);
   }
 
@@ -88,29 +109,29 @@ export class Requests {
    * As `update`, only while the request is still `from`: of two answers at once exactly one moves it, and the other
    * gets `moved`. Read and write share one immediate transaction, and the write is guarded by the state.
    */
-  updateFrom(id: string, from: RequestState, change: (r: HumanRequest) => void): HumanRequest {
+  updateFrom(id: string, from: RequestState, change: (r: HumanRequest, route?: TaskRoute) => void): HumanRequest {
     return this.write(id, from, change);
   }
 
-  private write(id: string, from: RequestState | undefined, change: (r: HumanRequest) => void): HumanRequest {
+  private write(id: string, from: RequestState | undefined, change: (r: HumanRequest, route?: TaskRoute) => void): HumanRequest {
     const n = nOf(id);
     if (n === undefined) throw new RequestStoreError("not_found", id, `no request ${id}`);
     return this.db.transaction((c: Database) => {
       const row = c.query<{ data: string }, [number]>("SELECT data FROM requests WHERE n = ?").get(n);
       if (!row) throw new RequestStoreError("not_found", id, `no request ${id}`);
-      const request = JSON.parse(row.data) as HumanRequest;
+      const { request, route } = readRequest(row.data);
       if (from !== undefined && request.state !== from) {
         throw new RequestStoreError("moved", id, settled(id, request.state), request.state);
       }
       const was = request.state;
-      change(request);
+      change(request, route);
       // Checked like the Rust decoder, so a write can never store a request no reader accepts.
       const saved = canonical(request);
       const why = kindRule(saved);
       if (why) throw new RequestStoreError("invalid", id, why);
       const changed = c
         .query("UPDATE requests SET state = ?, data = ? WHERE n = ? AND state = ?")
-        .run(saved.state, JSON.stringify(saved), n, was).changes;
+        .run(saved.state, encode(saved, route), n, was).changes;
       if (changed !== 1) throw new RequestStoreError("moved", id, settled(id, request.state), request.state);
       return saved;
     });

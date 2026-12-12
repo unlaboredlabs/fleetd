@@ -32,7 +32,10 @@ describe("the bot in the reply's place on every turn", () => {
     expect(unstarted).toEqual({ phase: "unstarted" });
     expect(atWork(unstarted)).toBe(false);
     expect(wakePose(unstarted, true)).toBe("idle");
-    expect(wakeWords(unstarted, T)?.words).toBe("The lead didn’t start on this. Restart it, then send your message again.");
+    // F6396: only time has passed, and a start the hub didn't publish looks the same (a cloud lead already at work), so
+    // neither the wait nor the stale line claims the lead hasn't started or tells the person to restart regardless.
+    expect(wakeWords(unstarted, T)?.words).toBe("No word from the lead on this. If it’s stuck, restart it and send your message again.");
+    expect(wakeWords(some({ waiting: true, asked: T, endedAt: 0, idleKnown: true }), T + 120_000)).toEqual({ words: "No word from the lead yet", count: "2m 00s" });
     expect(restartNote({ ok: true })).toBe("Restarting the lead. Send your message again in a moment.");
     expect(restartNote({ ok: false, error: { message: "Only an admin can restart this bot's lead." } })).toBe("Couldn’t restart the lead: Only an admin can restart this bot's lead");
     // A lead with no turn end kept (none yet, or past the log): the hub says the epoch, idle since before it all.

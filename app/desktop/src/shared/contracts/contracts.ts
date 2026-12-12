@@ -803,10 +803,14 @@ export type AiPicksGetOutput = {
   autoLead?: AiModelRef;
   /** With a bot: its own picks. */
   bot?: AiBotPicks;
-  /** With a bot: its lead runs on another model than its Leads pick now (the apps offer Restart lead). */
+  /** With a bot: the lead's current session differs from its pick (older apps). */
   leadRestart?: true;
-  /** With a bot: its lead was asked to restart and waits on its turn or its machine (Restarts after its turn). */
+  /** With a bot: its lead is switching sessions. */
   leadRestarting?: true;
+  /** With a bot: the running session’s model, as reported by its machine. */
+  leadRunning?: AiModelRef;
+  /** With a bot: why its lead could not switch and what to do next. */
+  leadSwitchError?: string;
   /** The workspace's Leads pick. */
   leads: AiPick;
   /** What a pick may name: connected companies' models switched on, then any switched off that a pick still names (`off`). */
@@ -1089,6 +1093,8 @@ export type AppServerMessage = {
 };
 
 export type ApprovalAnswerInput = {
+  /** Required to approve a command in a linked agent's folder. */
+  confirmationId?: string;
   decision: ApprovalDecision;
   /** A denial's reason, passed to the lead. */
   message?: string;
@@ -3500,7 +3506,7 @@ export type CloneTarget = {
 /**
  * A risky command (prod write, spend, delete, credential use), a session's permission prompt, a purchase or a secure
  * input waits for the human: exactly what it would do, then Approve or Deny. Answered with `approval_answer`, naming
- * `requestId`. Exactly one of `gated`, `permission`, `purchase` and `secureInput`.
+ * `requestId`. Exactly one of `gated`, `taskGated`, `permission`, `purchase` and `secureInput`.
  */
 export type CommandApprovalItem = {
   answeredAt?: Timestamp;
@@ -3511,6 +3517,8 @@ export type CommandApprovalItem = {
   finishedAt?: Timestamp;
   /** A gated command: exactly what runs once approved. */
   gated?: GatedRunSpec;
+  /** Approval for a running writer on a verified linked computer, never also gated. */
+  taskGated?: TaskGatedRunSpec;
   /** Where it runs, or the machine of the session that asks. */
   machineId: MachineId;
   /** Why it is open again ("not run: the node was offline when approved"), or why it failed without running. */
@@ -4037,6 +4045,18 @@ export type GatedRunSpec = {
   reason: string;
   secretEnv?: SecretEnvEntry[];
   timeoutSec: number;
+};
+
+export type TaskGatedRunSpec = {
+  argv: string[];
+  class: GatedClass;
+  cwd: string;
+  reason: string;
+  timeoutSec: number;
+  confirmationId: string;
+  machineId: MachineId;
+  machineName: string;
+  taskId: TaskId;
 };
 
 /** Where a repo's merges are read from. */
@@ -4997,6 +5017,8 @@ export type HumanRequest = {
   for?: PersonRef;
   /** approval of a gated run: exactly the bytes the node runs. */
   gated?: GatedRunSpec;
+  /** Approval for a running writer on a verified linked computer, never also gated. */
+  taskGated?: TaskGatedRunSpec;
   kind: RequestKind;
   outputTail?: string;
   /** approval of a session's tool prompt, instead of a gated run. */

@@ -321,5 +321,10 @@ export function decodeOutput(tool: string, output: unknown): unknown {
 
 /** A node's lead call decoded against `LeadCall` (an internally tagged enum on `op`); throws a DecodeError. */
 export function decodeLeadCall(call: unknown): unknown {
+  // Legacy calls discard unnamed fields. Never silently turn a misplaced target into a local command.
+  if (call && typeof call === "object" && "op" in call && call.op === "gated_run" &&
+      ["taskId", "targetTaskId", "machineId", "target", "taskGated"].some((key) => Object.hasOwn(call, key))) {
+    return fail("gated_run cannot select a computer; use gated_task_run for a linked writer");
+  }
   return decoder(DEFS.LeadCall as Schema)(call);
 }

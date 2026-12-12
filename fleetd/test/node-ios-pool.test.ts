@@ -11,7 +11,10 @@ import { cloneHome, type Golden, goldenPath } from "../src/node/device/ios/pool.
 import { Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
+import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
+import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { tempHome } from "./helpers.ts";
+import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -189,7 +192,7 @@ class Gate {
 
 /** The agents' Mac's simulators on a stand-in: `budget` at once, macOS's memory pressure as `pressure` says. */
 async function mac(
-  opts: { budget?: number; warm?: number; pressure?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void> } = {},
+  opts: { budget?: number; warm?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void> } = {},
 ) {
   let home = opts.home;
   if (!home) {
@@ -215,12 +218,51 @@ async function mac(
     // A template settles at once, or as the test holds it: a real one's first boot takes minutes.
     settle: opts.settle ?? (async () => {}),
   });
+  if (opts.freeBytes) {
+    // Use the managed node's real disk check, with a scratch host and a synthetic disk.
+    const { node } = testNode("devbox", { agentsMac: true }, home);
+    const h = host(node, new Host(join(home, "work"), { open: () => null }));
+    h.freeBytes = opts.freeBytes;
+    const sims = startSims(node, h, simulators, opts.budget);
+    cleanups.push(() => stop(node));
+    return { home, stand, simulators, sims, runners };
+  }
   const sims = new MacSims(home, simulators, opts.budget ?? 4, () => 64 * 2 ** 30, opts.pressure ?? (() => 1));
   await simulators.start();
   return { home, stand, simulators, sims, runners };
 }
 
 const agent = (name: string) => ({ name, project: "p1" });
+
+test("disk pressure stops speculative refills but keeps held and requested simulators, then warming resumes", async () => {
+  let free = LOW_FREE;
+  const m = await mac({ warm: 3, budget: 4, freeBytes: () => free });
+  await until(() => m.simulators.warm() === 3);
+  free = FLOOR;
+  const held = await m.sims.start(agent("T1"));
+  expect(held.step).toBe("sim_start");
+  // Taking one normally refills it at once. The periodic sweep should retire only unasked spares.
+  expect(m.simulators.pooled()).toBe(2);
+  free = 19.3e9;
+  await m.sims.enforce();
+  expect(m.simulators.pooled()).toBe(0);
+  expect(m.sims.budget()).toBe(4);
+  free = FLOOR;
+  expect(await m.sims.start(agent("T1"))).toEqual(held);
+
+  // A start admitted while the Mac is short of room still gets a clone. Keep it through the sweep.
+  expect(await m.sims.start(agent("T2"), undefined, true)).toMatchObject({ step: "sim_queued" });
+  free = 19.6e9;
+  await until(() => m.simulators.warm() === 1);
+  await m.sims.enforce();
+  free = FLOOR;
+  expect(await m.sims.start(agent("T2"))).toMatchObject({ step: "sim_start" });
+  expect(m.simulators.pooled()).toBe(0);
+  free = LOW_FREE;
+  await m.sims.enforce();
+  await until(() => m.simulators.warm() === 2);
+  expect(m.sims.inUse()).toBe(2);
+});
 
 test("a simulator an agent gives back is wiped: deleted with its home, and the next agent gets a fresh clone", async () => {
   const m = await mac({ warm: 1 });

@@ -2,6 +2,7 @@
 // executor's launch and send, the node's one-lead mode, open requests and decisions, and the hooks of later areas
 // (tasks, usage, train, work). Launch and send stay Rust's `Unwired` until the leads start sets them on
 // `leadWiring(hub)` (wiring.ts); the reads are wired to the stores they read.
+import { readRequest } from "../approvals/store.ts";
 import type { Decision, HumanRequest, ProjectRef, ThreadRef, UsageParked } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
@@ -15,6 +16,8 @@ export type LaunchInput = {
   prompt: string;
   systemPrompt?: string;
   profile: string;
+  choice: import("../projects/chosen.ts").Chosen;
+  switching?: true;
   runtimeMode: "approval-required" | "full-access";
   title?: string;
   clientRequestId: string;
@@ -32,6 +35,8 @@ export type LeadPorts = {
   send(thread: ThreadRef, message: string, clientRequestId: string): Promise<boolean>;
   /** Stops the thread's turn now, as the chat's Stop does; a thread its node no longer has is nothing to stop. */
   interrupt(thread: ThreadRef): Promise<void>;
+  /** Permanently fence just this session, including queued turns and delayed starts. */
+  retire(thread: ThreadRef): Promise<void>;
   oneLeadMode(machineId: string): boolean;
   /** Whether `machineId` is currently reachable (live link and not offline); omitted in pure unit tests. */
   isOnline?(machineId: string): boolean;
@@ -83,6 +88,9 @@ export const leadWiring = (hub: Hub) =>
       interrupt: async () => {
         throw unwired("Stopping a lead's turn");
       },
+      retire: async () => {
+        throw unwired("Retiring a lead thread");
+      },
       oneLeadMode: () => false,
     },
     hooks: {},
@@ -98,7 +106,7 @@ export function openRequests(hub: Hub, r: ProjectRef | undefined, limit: number)
         : "SELECT data FROM requests WHERE state = 'open' ORDER BY n DESC LIMIT ?2",
       [r ? `${r.machineId}/${r.projectId}` : null, Math.max(limit, 1)],
     )
-    .map((row) => JSON.parse(row.data) as HumanRequest);
+    .map((row) => readRequest(row.data).request);
 }
 
 /** Global, project and every workstream-scoped decision in the project. */

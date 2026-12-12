@@ -432,6 +432,7 @@ describe("Settings → Bots → Instructions & memory", () => {
     expect(() => button("Every model reviews every pull request.")).toThrow();
     await click(button("Save"));
     await settle();
+    expect(document.body.textContent).toContain("Running leads and agents use these instructions from their next turn.");
     expect(calls.find((c) => c.tool === "prompt_set")?.input).toMatchObject({ id: "instructions", scope: "project", text: "Use pnpm.\nEvery model reviews every pull request." });
   });
 });

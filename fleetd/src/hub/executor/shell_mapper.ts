@@ -121,6 +121,8 @@ export type ProjectRow = {
 };
 
 export type TrackedThread = {
+  /** Confirmed by the lead runner, not copied from the launch request. */
+  leadModel?: string;
   summary: Summary;
   /** The session's latest run: undefined is unknown (after a hub restart), null is the node saying it has none. */
   runId: string | null | undefined;
@@ -411,6 +413,7 @@ class Applier {
             ? { turnRunIds: session.turnRunIds ?? [activeRunId] }
             : latestRun ? { legacyLatestRunId: latestRun } : {}
         : {}),
+      ...(session.leadModel ? { leadModel: session.leadModel } : {}),
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),

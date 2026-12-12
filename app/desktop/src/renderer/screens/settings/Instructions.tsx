@@ -2,7 +2,7 @@
 // instructions from the human": the hub-wide text, then the project's. Settings → Projects › Instructions & memory
 // edits one project's;
 // Settings › Hub › Every project edits the one for every project (HubInstructions), which only owners and admins change
-// (D209). Saved with prompt_set on the registry id `instructions`, and pinned per session like every prompt. A bot's
+// (D209). Saved with prompt_set on the registry id `instructions`, and sent on the next turn. A bot's
 // offers lines to add in one click, in place of switches that only shaped how its agents work (its Review level once).
 // Each ends on one quiet row that opens fleetd's built-in prompts (Prompts.tsx), which have no tab of their own.
 import { useEffect, useState } from "react";
@@ -71,7 +71,7 @@ function useText(project: Scope | null, scope: PromptScope) {
     hubCall("prompt_set", { id: INSTRUCTIONS, scope, ...(scope === "project" && ref ? { projectRef: ref } : {}), text, base: d.default.ref }).then(
       () => {
         setBusy(false);
-        setEcho({ ok: true, text: `Saved ${whose}. New agents get them; a lead gets them at its next restart.` });
+        setEcho({ ok: true, text: `Saved ${whose}. Running leads and agents use these instructions from their next turn.` });
         setOwn({ key, draft: { from: text, text } });
         refetch(["prompt_get"]);
       },

@@ -17,6 +17,8 @@ export function refusedOnMac(frame: HubFrame): NodeFrame | undefined {
   switch (frame.t) {
     case "secret_deliver":
       return { t: "secret_result", id, error: TOOL_ONLY };
+    case "gated_task_target":
+    case "gated_task_run":
     case "gated_run":
       return { t: "gated_result", id, exitCode: null, outputTail: "", timedOut: false, error: TOOL_ONLY };
     case "session_call":
