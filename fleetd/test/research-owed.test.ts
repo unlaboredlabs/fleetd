@@ -10,7 +10,7 @@ import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { chat as chatArea } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
-import { checkOwed, owedOpen, resumeOwed } from "../src/hub/leads/owed.ts";
+import { askExpired, checkOwed, owedOpen, resumeOwed } from "../src/hub/leads/owed.ts";
 import { isResearch, retired, settledBy, wakeFacts } from "../src/hub/leads/owed_rules.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -79,10 +79,12 @@ function rig() {
     hub.db.conn.query("UPDATE tasks SET state = ?, ended_at = ? WHERE n = ?").run(state, iso(), Number(taskId.slice(1)));
     ports.wake(PROJECT, "task_result", `- ${taskId} ${state === "done" ? "finished" : "failed"}: research\n  > findings`, `task:${taskId}`, w);
   };
-  /** The person writes to the lead. */
+  /** The person writes to the lead: delivered as chat does, it starts a run unless one is going. */
   const person = (text: string) => {
     tick();
-    return chatArea(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
+    const m = chatArea(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
+    if (running === undefined) run("thread.started", (running = `chat-${m.messageId}`));
+    return m;
   };
   /** The lead's turn posts `text` for the person. */
   let said = 0;
@@ -127,7 +129,12 @@ function rig() {
   };
   /** The lead's state as its next wake shows it. */
   const state = () => leads(hub).wakes.digest(PROJECT);
-  return { ...t, sends, flush, restart, agent, ends, person, lead, endTurn, asks, order, settled, tick, close, state };
+  /** A next run starts back to back, with no end logged for the one before (the session ran its queue). */
+  const next = () => {
+    tick();
+    run("thread.started", (running = `next-${++bare}`));
+  };
+  return { ...t, sends, flush, restart, agent, ends, person, lead, endTurn, check, next, asks, order, settled, tick, close, state };
 }
 
 test("the Dec 12 gap: the last result comes in a turn answering another question, and the lead is asked once for the verdict", async () => {
@@ -472,6 +479,166 @@ test("a hub restart loses the wakes on their way: research still owed asks its l
   await k.flush();
   expect(k.sends).toHaveLength(1);
   expect(k.settled(w)).toBeUndefined();
+  k.done();
+});
+
+test("a close counts only in the run that made it: an earlier run's quiet close and a later run's unrelated reply don't settle it", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  // The session runs a person's queued question right after, with one end logged for both runs.
+  k.next();
+  k.person("What is the status of the other project?");
+  k.lead("The other project is green.");
+  k.endTurn();
+  expect(k.settled(w)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
+test("a closed order whose ask came beside a person's message, or that was closed quietly in its ask turn, is let go, not listed for ever", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  // The one ask goes in the same wake as a person's message; the lead answers both.
+  k.person("hi");
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.lead("Hi. Desktop OTA: compatible with the cloud.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("retired");
+  // Closed quietly in its ask turn, then the verdict given to the person's follow-up.
+  const v = k.order("Incident timing");
+  k.ends(k.agent(v), v);
+  await k.flush();
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  k.close(v);
+  k.endTurn();
+  expect(k.settled(v)).toBe("retired");
+  k.person("What was the incident verdict?");
+  k.lead("The busy lead held the results.");
+  k.endTurn();
+  await k.flush();
+  expect(k.state()).not.toContain("research answer owed");
+  expect(k.asks()).toHaveLength(2);
+  k.done();
+});
+
+test("a verdict published before a restart whose end wasn't checked yet is never asked for again", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  k.lead("Desktop OTA: compatible with the cloud.");
+  // The hub stops before its follower checked the end (or the machine is away).
+  k.endTurn(undefined, { away: true });
+  k.restart();
+  resumeOwed(k.hub);
+  await k.flush();
+  expect(k.asks()).toEqual([]);
+  // The mirror that reads the session decides: the run closed it with its reply.
+  k.check();
+  expect(k.settled(w)).toBe("closed");
+  await k.flush();
+  expect(k.asks()).toEqual([]);
+  k.done();
+});
+
+test("an ask whose send failed, or expired undelivered, isn't spent: it goes again once", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.endTurn();
+  const wiring = leadWiring(k.hub);
+  const send = wiring.ports.send;
+  wiring.ports.send = async () => {
+    throw new Error("transient send error");
+  };
+  await k.flush();
+  wiring.ports.send = send;
+  expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeUndefined();
+  k.person("status?");
+  k.lead("Fine.");
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  // That send expires in the offline queue: given back, and asked once more at the next end.
+  const request = k.hub.db.all<{ ask_request: string }>("SELECT ask_request FROM research_owed WHERE workstream_id = ?", [w])[0]!.ask_request;
+  askExpired(k.hub, request);
+  expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeUndefined();
+  k.person("and now?");
+  k.lead("Still fine.");
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  k.done();
+});
+
+test("research at work again (a follow-up reader, one waiting on a Monitor) is neither asked for nor listed as owed", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.endTurn();
+  // A follow-up researcher starts while the ask is on its way: the ask is dropped.
+  k.agent(w);
+  await k.flush();
+  expect(k.asks()).toEqual([]);
+  // Another order, asked; then one of its readers waits on a Monitor: off the state while it watches.
+  const v = k.order("Incident timing");
+  const watch = k.agent(v);
+  const last = k.agent(v);
+  k.ends(watch, v);
+  const at = new Date(k.clock.ms).toISOString();
+  store(k.hub).threadUpsert({ thread: { machineId: PROJECT.machineId, threadId: "researcher", projectId: PROJECT.projectId, status: "idle", lastProgressAt: at, watchingUntil: new Date(k.clock.ms + 600_000).toISOString() } as never });
+  k.hub.db.conn.query("UPDATE tasks SET thread_id = ?, data = json_set(data, '$.threadRef.machineId', ?) WHERE n = ?").run("researcher", PROJECT.machineId, Number(watch.slice(1)));
+  k.ends(last, v);
+  await k.flush();
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toEqual([]);
+  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).not.toContain(v);
+  k.done();
+});
+
+test("an upgrade while the last result was on its way: owed after the start; older or delivered results aren't replayed", async () => {
+  const k = rig();
+  const done = (taskId: string) => {
+    k.tick();
+    k.hub.db.conn.query("UPDATE tasks SET state = 'done', ended_at = ? WHERE n = ?").run(new Date(k.clock.ms).toISOString(), Number(taskId.slice(1)));
+  };
+  // Long ago, and answered by the lead in its day: history.
+  const old = k.order("Old research");
+  done(k.agent(old));
+  k.clock.ms += 2 * 60 * 60 * 1000;
+  // One whose result reached the lead in a wake before the upgrade.
+  const seen = k.order("Seen research");
+  const s1 = k.agent(seen);
+  k.ends(s1, seen);
+  await k.flush();
+  k.hub.db.conn.query("DELETE FROM research_owed").run();
+  // The result still debouncing when the old build stopped: the old build kept no row.
+  const w = k.order("Desktop OTA");
+  done(k.agent(w));
+  k.restart();
+  resumeOwed(k.hub);
+  await k.flush();
+  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([w]);
+  expect(k.asks()).toHaveLength(1);
+  expect(k.asks()[0]).toContain(`${w}'s agents`);
   k.done();
 });
 

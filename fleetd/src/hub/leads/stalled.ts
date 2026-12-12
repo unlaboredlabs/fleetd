@@ -44,8 +44,8 @@ function lastMoved(db: HubDb, r: ProjectRef, w: Workstream): number {
 }
 
 /**
- * A line per open research order whose answer is still owed after its one ask (owed.ts; a closed one can't be answered
- * by closing it), oldest first, then one per open order with nothing running, queued or waiting for over STALLED_MS,
+ * A line per open research order whose answer is still owed after its one ask, none of its agents at work again (owed.ts;
+ * a closed one can't be answered by closing it), oldest first, then one per open order with nothing running, queued or waiting for over STALLED_MS,
  * the longest idle first.
  */
 export function stalledLines(db: HubDb, r: ProjectRef, open: Workstream[], requests: HumanRequest[], nowMs: number): string[] {
@@ -57,5 +57,7 @@ export function stalledLines(db: HubDb, r: ProjectRef, open: Workstream[], reque
     [r.machineId, r.projectId],
   );
   const orders = open.map((w) => ({ workstreamId: w.workstreamId, lastMovedMs: lastMoved(db, r, w), busy: busy(db, r, w.workstreamId, now) }));
-  return [...owed.map((o) => owedStateLine(o.workstream_id, o.through_ms)), ...rules(orders, requests, nowMs)];
+  // Not while the order's agents are at work again: its answer waits for them.
+  const owing = owed.filter((o) => !busy(db, r, o.workstream_id, now));
+  return [...owing.map((o) => owedStateLine(o.workstream_id, o.through_ms)), ...rules(orders, requests, nowMs)];
 }

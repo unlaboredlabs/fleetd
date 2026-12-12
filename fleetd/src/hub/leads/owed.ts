@@ -1,28 +1,36 @@
 // A research order's answer owed to the person, kept in `research_owed` from its last agent's end until a published
 // reply attributed to the order settles it, or the person stops the order (owed_rules.ts says when, and why). Raised as
 // that end wakes the lead; checked at each mirror that read the lead's session, over every run end since the result
-// not looked at yet (`checked_seq`); an ask that never reached the lead, lost with a hub restart, goes again at the next
-// start.
+// not looked at yet (`checked_seq`). The one ask counts once it reached the lead (`askTaken`): one whose send failed or
+// expired undelivered, or that was lost with a hub restart, goes again.
 import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "./index.ts";
 import { isResearch, OWED_LINE, type OwedTurn, owedLine, retired, settledBy } from "./owed_rules.ts";
-import { isClosed, readWorkstream } from "./records.ts";
+import { isClosed, readWorkstream, threadOf } from "./records.ts";
 import { runWindow } from "./requested.ts";
 
 type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; checked_seq: number | null };
 
+/** How long after its last agent's end a result with no wake to its lead counts as still on its way at a start: one
+ * debouncing when the hub stopped for an upgrade. Older ones are history, never replayed. */
+const IN_FLIGHT_MS = 60 * 60 * 1000;
+
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
-/** The order's agents as the rule reads them: their kinds, whether any is still live, and the newest end. */
+/** The order's agents as the rule reads them: their kinds, whether any is still live (a done one waiting on CI or a
+ * Monitor too, as the stalled lines read it), and the newest end. */
 function agentsOf(hub: Hub, r: ProjectRef, workstreamId: string): { kinds: string[]; live: boolean; endedMs?: number } {
   const rows = hub.db.all<{ kind: string | null; live: number; ended_at: string | null }>(
     `SELECT json_extract(t.data, '$.kind') AS kind, t.ended_at,
-       (t.state IN ('queued', 'running', 'idle') OR 'T' || t.n IN (SELECT task_id FROM ci_waits)) AS live
+       (t.state IN ('queued', 'running', 'idle') OR 'T' || t.n IN (SELECT task_id FROM ci_waits)
+        OR (t.state = 'done' AND EXISTS (SELECT 1 FROM threads th
+              WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId') AND th.thread_id = t.thread_id
+                AND json_extract(th.data, '$.watchingUntil') > ?4))) AS live
      FROM tasks t WHERE t.machine_id = ?1 AND t.project_id = ?2 AND t.workstream_id = ?3`,
-    [r.machineId, r.projectId, workstreamId],
+    [r.machineId, r.projectId, workstreamId, isoMs(nowMs(hub.clock))],
   );
   const ends = rows.flatMap((t) => parseMs(t.ended_at ?? "") ?? []);
   return {
@@ -45,7 +53,7 @@ export function noteResult(hub: Hub, r: ProjectRef, workstreamId: string): void 
     .query(
       `INSERT INTO research_owed (workstream_id, machine_id, project_id, through_ms, raised_ms) VALUES (?1, ?2, ?3, ?4, ?5)
        ON CONFLICT (workstream_id) DO UPDATE SET through_ms = excluded.through_ms, raised_ms = excluded.raised_ms,
-         asked_ms = NULL, checked_seq = NULL, settled_ms = NULL, settled = NULL WHERE excluded.through_ms > research_owed.through_ms`,
+         asked_ms = NULL, ask_request = NULL, checked_seq = NULL, settled_ms = NULL, settled = NULL WHERE excluded.through_ms > research_owed.through_ms`,
     )
     .run(workstreamId, r.machineId, r.projectId, agents.endedMs, nowMs(hub.clock));
 }
@@ -71,8 +79,8 @@ function settle(hub: Hub, workstreamId: string, how: "closed" | "answered" | "ca
     .run(workstreamId, nowMs(hub.clock), how);
 }
 
+/** Asks the lead for the order's answer. It counts as asked once the wake reached the lead (`askTaken`). */
 function ask(hub: Hub, r: ProjectRef, workstreamId: string, title: string): void {
-  hub.db.conn.query("UPDATE research_owed SET asked_ms = ?2 WHERE workstream_id = ?1").run(workstreamId, nowMs(hub.clock));
   leads(hub).wakes.trigger(r, {
     kind: "line",
     line: OWED_LINE,
@@ -80,6 +88,18 @@ function ask(hub: Hub, r: ProjectRef, workstreamId: string, title: string): void
     fold: `owed:${workstreamId}`,
     workstreamId,
   });
+}
+
+/** The asks for `workstreamIds` reached the lead, in a send of client request id `request` (none: a fresh session's
+ * first message): the one ask is spent. */
+export function askTaken(hub: Hub, workstreamIds: string[], request: string | undefined): void {
+  const q = hub.db.conn.query("UPDATE research_owed SET asked_ms = ?2, ask_request = ?3 WHERE workstream_id = ?1 AND settled_ms IS NULL");
+  for (const id of workstreamIds) q.run(id, nowMs(hub.clock), request ?? null);
+}
+
+/** A queued send expired undelivered (or the node refused it): an ask in it never reached the lead, and may go again. */
+export function askExpired(hub: Hub, request: string): void {
+  hub.db.conn.query("UPDATE research_owed SET asked_ms = NULL, ask_request = NULL WHERE ask_request = ?1 AND settled_ms IS NULL").run(request);
 }
 
 /** A completed run of the lead's session: its end event, when, and its run id when the log has it. */
@@ -99,14 +119,13 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
   const wakes = logged<{ orders: string | null }>("lead.woken", "json_extract(data, '$.data.orders') AS orders").map((x) =>
     x.orders === null ? {} : { orders: JSON.parse(x.orders) as string[] },
   );
-  const closed = logged<{ w: string | null }>("workstream.done", "json_extract(data, '$.data.workstreamId') AS w").flatMap((x) => x.w ?? []);
   const human =
     hub.db.all<{ n: number }>(
       `SELECT 1 AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4
          AND json_extract(data, '$.history') IS NULL AND json_extract(data, '$.author') = 'human' LIMIT 1`,
       [r.machineId, r.projectId, floor, since],
     ).length > 0;
-  if (end.run === null) return { wakes, human, closed, replied: false };
+  if (end.run === null) return { wakes, human, closed: [], replied: false };
   // When the run began: its own start, else the last start after the run before it ended.
   const started = (byRun: boolean) =>
     hub.db.all<{ at: number | null }>(
@@ -115,6 +134,13 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
       [thread.machineId, thread.threadId, end.seq, byRun ? end.run! : floor],
     )[0]?.at ?? undefined;
   const beganMs = started(true) ?? started(false);
+  // The orders the run itself closed: since it began, never a close of a run before it that had no end of its own.
+  const closed =
+    beganMs === undefined
+      ? []
+      : logged<{ w: string | null; at: number }>("workstream.done", "json_extract(data, '$.data.workstreamId') AS w, created_ms AS at").flatMap((x) =>
+          x.w !== null && x.at >= beganMs ? [x.w] : [],
+        );
   // What the run was dispatched for (inputs.ts): one order alone, or anything else.
   const input = hub.db.all<{ input: string }>(
     `SELECT input FROM lead_run_inputs WHERE machine_id = ?1 AND project_id = ?2 AND thread_machine = ?3 AND thread_id = ?4 AND run_id = ?5`,
@@ -194,31 +220,47 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
   }
 }
 
-/** Whether an ask for order `workstreamId`'s answer may still go to its lead: owed, and the order not stopped. */
+/** Whether an ask for order `workstreamId`'s answer may still go to its lead: owed, the order not stopped, and none of
+ * its agents at work again (a follow-up researcher, one waiting on a Monitor). */
 export function stillOwed(hub: Hub, r: ProjectRef, workstreamId: string): boolean {
   const w = readWorkstream(hub.db.conn, workstreamId);
   if (!w || !same(w.projectRef, r) || w.state === "stopped") return false;
-  return hub.db.all<{ n: number }>("SELECT 1 AS n FROM research_owed WHERE workstream_id = ?1 AND settled_ms IS NULL", [workstreamId]).length > 0;
-}
-
-/** Whether an ask for `workstreamId` reached its lead since `sinceMs`: a `lead.woken` carrying it. */
-function askWent(hub: Hub, r: ProjectRef, workstreamId: string, sinceMs: number): boolean {
-  return (
-    hub.db.all<{ n: number }>(
-      `SELECT 1 AS n FROM events WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
-         AND created_ms >= ?3 AND EXISTS (SELECT 1 FROM json_each(data, '$.data.triggers') WHERE value = ?4)
-         AND EXISTS (SELECT 1 FROM json_each(data, '$.data.workstreamIds') WHERE value = ?5) LIMIT 1`,
-      [r.machineId, r.projectId, sinceMs, OWED_LINE, workstreamId],
-    ).length > 0
-  );
+  const owed = hub.db.all<{ n: number }>("SELECT 1 AS n FROM research_owed WHERE workstream_id = ?1 AND settled_ms IS NULL", [workstreamId]).length > 0;
+  return owed && !agentsOf(hub, r, workstreamId).live;
 }
 
 /**
- * At the hub's start: a lead's wakes still on their way died with the hub, so each research order still owed whose
- * agents have all ended, and whose ask never reached its lead, asks once more. One the lead was asked about stays on its
- * state with no new ask.
+ * At a start, after a build that had no `research_owed`: a research order of a lead's project whose agents all ended
+ * within IN_FLIGHT_MS, with no wake naming it since, had its result still on its way when the hub stopped, and is owed
+ * its answer. One that reached its lead, or older, is history: never replayed.
+ */
+function inFlight(hub: Hub): void {
+  const now = nowMs(hub.clock);
+  for (const lead of leads(hub).records.leadsList()) {
+    const r = lead.projectRef;
+    for (const w of leads(hub).records.workstreamsList({ projectRef: r, state: "open", limit: 500 })) {
+      const agents = agentsOf(hub, r, w.workstreamId);
+      if (agents.live || agents.endedMs === undefined || agents.endedMs < now - IN_FLIGHT_MS || !isResearch(agents.kinds)) continue;
+      const known = hub.db.all<{ n: number }>("SELECT 1 AS n FROM research_owed WHERE workstream_id = ?1", [w.workstreamId]).length > 0;
+      const woken =
+        hub.db.all<{ n: number }>(
+          `SELECT 1 AS n FROM events WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
+             AND created_ms >= ?3 AND EXISTS (SELECT 1 FROM json_each(data, '$.data.workstreamIds') WHERE value = ?4) LIMIT 1`,
+          [r.machineId, r.projectId, agents.endedMs, w.workstreamId],
+        ).length > 0;
+      if (!known && !woken) noteResult(hub, r, w.workstreamId);
+    }
+  }
+}
+
+/**
+ * At the hub's start, after the leads' missed replies landed and were checked: a lead's wakes still on their way died
+ * with the hub, so each research order still owed whose agents have all ended, and whose ask never reached its lead,
+ * asks once more; not one with a run end not yet checked (its machine away), which the mirror that reads it decides. One
+ * the lead was asked about stays on its state with no new ask.
  */
 export function resumeOwed(hub: Hub): void {
+  inFlight(hub);
   const rows = hub.db.all<Row & { machine_id: string; project_id: string }>(
     "SELECT workstream_id, machine_id, project_id, through_ms, raised_ms, asked_ms, checked_seq FROM research_owed WHERE settled_ms IS NULL",
   );
@@ -229,8 +271,14 @@ export function resumeOwed(hub: Hub): void {
       settle(hub, row.workstream_id, "cancelled");
       continue;
     }
-    if (agentsOf(hub, r, row.workstream_id).live || !leads(hub).records.leadGet(r)) continue;
-    if (row.asked_ms !== null && askWent(hub, r, row.workstream_id, row.asked_ms)) continue;
-    ask(hub, r, row.workstream_id, w.title);
+    const lead = leads(hub).records.leadGet(r);
+    if (row.asked_ms !== null || !lead || agentsOf(hub, r, row.workstream_id).live) continue;
+    const unchecked =
+      hub.db.all<{ n: number }>(
+        `SELECT 1 AS n FROM events WHERE type = 'thread.completed' AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2
+           AND created_ms >= ?3 AND seq > ?4 LIMIT 1`,
+        [threadOf(lead).machineId, lead.threadId, row.raised_ms, row.checked_seq ?? 0],
+      ).length > 0;
+    if (!unchecked) ask(hub, r, row.workstream_id, w.title);
   }
 }

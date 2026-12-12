@@ -21,7 +21,7 @@ import { incidentStalls } from "./incident.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 import { OWED_LINE, wakeFacts } from "./owed_rules.ts";
-import { stillOwed } from "./owed.ts";
+import { askTaken, stillOwed } from "./owed.ts";
 import { proofOn } from "./steps.ts";
 
 /** The trigger's kind as `lead.woken` lists it. */
@@ -385,6 +385,7 @@ export class LeadWakes {
     const at = this.nowIso();
     let current = lead;
     let queued = false;
+    let request: string | undefined;
     if (fresh) current = this.records.leadGet(r) ?? lead;
     else {
       if (this.records.handingOff(r) || this.records.leadGet(r)?.threadId !== lead.threadId) {
@@ -398,11 +399,15 @@ export class LeadWakes {
         const id = wakeRequestId(r, lead.sessionGeneration, at);
         bindInput(this.hub, r, thread, sendRunId(thread, id), input);
         queued = await wiring.ports.send(thread, message, id);
+        request = id;
         this.idleSent(r, idleSince);
       } catch (error) {
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }
+    // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.
+    const asks = triggers.flatMap((t) => (t.kind === "line" && t.line === OWED_LINE && t.workstreamId !== undefined ? [t.workstreamId] : []));
+    if (asks.length > 0) askTaken(this.hub, asks, request);
     // A delayed send acknowledgment must never put the superseded lead back or clear the new generation's fence.
     if (this.records.leadGet(r)?.threadId !== current.threadId || this.records.handingOff(r)) return;
     this.records.leadPut({ ...current, lastWakeAt: at });

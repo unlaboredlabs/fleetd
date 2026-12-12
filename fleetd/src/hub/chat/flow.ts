@@ -64,7 +64,7 @@ import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { stillUnanswered, unanswered } from "./unanswered.ts";
-import { checkOwed, resumeOwed } from "../leads/owed.ts";
+import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -1141,8 +1141,12 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
       if (typeof id === "string") await showRequest(hub, id);
       return;
     }
-    case "write.expired":
+    case "write.expired": {
+      // A research ask in a send that never reached the lead may go again.
+      const request = (event.data as { clientRequestId?: unknown } | undefined)?.clientRequestId;
+      if (typeof request === "string") askExpired(hub, request);
       return expired(hub, event.data);
+    }
     case "write.waiting":
       return waitsForMachine(hub, event.data, event.machineId);
     case "write.delivered":
@@ -1183,10 +1187,11 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
 
 /** Research whose agents all finished, its answer not yet given by a run's own reply (`replies`, as the mirror that
  * read the session found them): settled, let go, or the lead asked once. Settling doesn't wait for the lead to be idle;
- * asking does. */
+ * asking waits for no turn still to come: one running, or a send to the session not yet delivered. */
 function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<string, string>): void {
   try {
-    checkOwed(hub, r, thread, replies, leadWorking(hub, r));
+    const queued = hub.db.all<{ n: number }>("SELECT 1 AS n FROM queued_writes WHERE machine_id = ?1 AND thread_id = ?2 LIMIT 1", [thread.machineId, thread.threadId]).length > 0;
+    checkOwed(hub, r, thread, replies, leadWorking(hub, r) || queued);
   } catch (error) {
     console.warn("chat: owed research not checked:", error);
   }
@@ -1240,13 +1245,14 @@ export async function run(hub: Hub): Promise<void> {
   // The cursor first: a request that moves while the start shows the open ones is an event after it, followed below.
   // Showing is safe to repeat.
   let cursor = await startup(hub);
-  // Wakes to a lead still on their way died with the last hub: research still owed asks its lead again.
+  await landMissed(hub, undefined);
+  // Wakes to a lead still on their way died with the last hub: research still owed asks its lead again, once the
+  // replies it missed landed and were checked.
   try {
     resumeOwed(hub);
   } catch (error) {
     console.warn("chat: owed research not resumed:", error);
   }
-  await landMissed(hub, undefined);
   // Held messages from before a restart, and every minute after, go when they can.
   void (async () => {
     while (!signal.aborted) {
