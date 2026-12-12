@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { AUTH_ENV, HOME_ENV, spec, speedOn, spawnEnv } from "../../src/node/runner/codex_spec.ts";
 import { openaiRelay, startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
+import { codexFailure } from "../../src/node/runner/host/codex_usage.ts";
 
 const model = "gpt-6.3-astra";
 const launch = (endpoint: string) => spec({
@@ -67,6 +68,53 @@ test("an open subscription relay follows a renewal and stops at sign-out, never 
     relay.stop();
     upstream.stop(true);
   }
+});
+
+for (const stream of [false, true]) {
+  test(`a 401 retry masks both token generations in headers and ${stream ? "streamed" : "HTTP"} errors`, async () => {
+    const old = "synthetic-token-first";
+    const fresh = "synthetic-token-second";
+    let attempts = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch() {
+        if (++attempts === 1) return new Response(null, { status: 401 });
+        const headers = { "x-request-id": old, "x-previous": fresh, "x-codex-primary-used-percent": "43" };
+        const error = { code: "content_filter", message: `Rejected ${old} and ${fresh}` };
+        if (!stream) return Response.json({ error }, { status: 403, headers });
+        const line = `data: ${JSON.stringify({ type: "response.failed", response: { error } })}\n\n`;
+        const split = line.indexOf(old) + 5;
+        return new Response(new ReadableStream({ start(controller) {
+          controller.enqueue(Buffer.from(line.slice(0, split)));
+          controller.enqueue(Buffer.from(line.slice(split)));
+          controller.close();
+        } }), { headers: { ...headers, "content-type": "text/event-stream" } });
+      },
+    });
+    const relay = startKeyRelay(upstream.url.href, () => ({ token: attempts ? fresh : old, account: "devbox" }));
+    try {
+      const response = await fetch(`${relay.url}/responses`, turn());
+      const body = await response.text();
+      expect(attempts).toBe(2);
+      expect(response.status).toBe(stream ? 200 : 403);
+      expect(response.headers.get("x-codex-primary-used-percent")).toBe("43");
+      expect(response.headers.has("x-request-id")).toBe(false);
+      expect(response.headers.has("x-previous")).toBe(false);
+      expect(body).not.toContain(old);
+      expect(body).not.toContain(fresh);
+      expect(body).toContain("content_filter: Rejected");
+    } finally {
+      relay.stop();
+      upstream.stop(true);
+    }
+  });
+}
+
+test("a streamed content_filter code takes the same recovery path as a direct policy refusal", () => {
+  const message = "stream disconnected before completion: content_filter: Please change the request.";
+  expect(codexFailure({ message, codexErrorInfo: "other" }, true, 0)).toMatchObject({
+    class: "content_safety", message: expect.stringContaining("Please change the request."),
+  });
 });
 
 test("hosted subscription uses its own relay capability, no on-box credentials or provider substitution", async () => {
