@@ -13,6 +13,8 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { leadCall, registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { registerLeadCalls as trainCalls } from "../src/hub/train/calls.ts";
+import { trainArea } from "../src/hub/train/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { nodeTurn, turnFor } from "./lead-input.ts";
 import { FakePorts, GIB } from "./tasks-kit.ts";
@@ -115,7 +117,6 @@ test("only a matching trusted continuation can use a personal order without its 
   expect(await k.spawn(k.order)).toHaveProperty("result");
 });
 
-
 test("agents can collaborate within an account and on shared work without steering a different person's task", async () => {
   const k = await setup();
   const another = async (order: string) => {
@@ -132,4 +133,16 @@ test("agents can collaborate within an account and on shared work without steeri
   expect(await dm(distinct, shared)).toMatchObject({ result: { to: [{ outcome: "delivered" }] } });
   expect(await dm(distinct, k.task)).toMatchObject({ result: { to: [{ outcome: "refused" }] } });
   expect(k.sent).toEqual([k.task.threadRef!.threadId, shared.threadRef!.threadId]);
+});
+
+test("a lead cannot select a different person's order or writer for a new review", async () => {
+  const k = await setup();
+  trainCalls(k.hub);
+  let enqueued = false;
+  trainArea(k.hub).train.enqueue = async () => { enqueued = true; throw new Error("unexpected enqueue"); };
+  turnFor(k.hub, bot, bo);
+  const review = { op: "change_enqueue", prUrl: "https://github.com/devbox/shop/pull/1" } as const;
+  expect(await k.callLead({ ...review, workstreamId: k.order })).toMatchObject(refused);
+  expect(await k.callLead({ ...review, taskId: k.task.taskId })).toMatchObject(refused);
+  expect(enqueued).toBe(false);
 });

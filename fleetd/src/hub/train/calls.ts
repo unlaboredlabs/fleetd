@@ -6,6 +6,8 @@ import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
 import type { ReviewDecision } from "../reviews/plan.ts";
+import { requireOrderAccount } from "../leads/order_account.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
 import { leadReviewVerdict } from "../reviews/verdicts.ts";
@@ -46,7 +48,13 @@ function enqueueCall(call: LeadCall): EnqueueCall {
 export async function changeEnqueue(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
   try {
     const train = trainArea(hub).train;
-    const change = await train.enqueue(caller.projectRef, enqueueCall(call));
+    const input = enqueueCall(call);
+    // A lead can nominate an order for new reviewers and a writer for follow-ups. The train's own
+    // continuation of an already authorized task goes straight to enqueueFrom, not through this call.
+    const writer = input.taskId && TaskRecords.get(hub.db.conn, input.taskId)?.task;
+    if (writer) requireOrderAccount(hub, caller.projectRef, writer.workstreamId, caller.agent);
+    if (input.workstreamId) requireOrderAccount(hub, caller.projectRef, input.workstreamId, caller.agent);
+    const change = await train.enqueue(caller.projectRef, input);
     return { change, next: changeNext(change, train.peopleMerge(change)) };
   } catch (error) {
     if (isTrainError(error)) throw toolError(error);

@@ -162,7 +162,8 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     }
     case "task_message": {
       const target = t.get(String(c.taskId));
-      if (target && sameProject(r, target.projectRef)) requireOrderAccount(hub, r, target.workstreamId, agent);
+      if (!target || !sameProject(r, target.projectRef)) throw new ToolError("not_found", `No task ${String(c.taskId)} in this bot.`, "Call `agents`.");
+      requireOrderAccount(hub, r, target.workstreamId, agent);
       const task = await t.message(lead, String(c.taskId), String(c.message));
       // Its reply is the lead's answer: the turn it ends wakes the lead even while the task still waits.
       t.answered(task.taskId);
