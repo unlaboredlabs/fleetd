@@ -1,16 +1,34 @@
 // Finished work in words, the same on the desktop and the phone (app/mobile, through its src/desktop.ts): how an agent
 // ended and how long it ran, its files by name, and what a lead turn that is over did (agents started, files they
 // changed, links opened). Its stamp, "Done in 3m 10s · 3 agents" or "Worked for 27s", is stamp.ts's. Pure.
-import type { Task, TaskFile, TaskState } from "./contracts";
+import type { Effort, Task, TaskFile, TaskState } from "./contracts";
+import { EFFORTS, effortOn, effortsOf } from "./efforts";
 import { workedFor } from "./turnWords";
 
 export { agentsWord, turnStamp } from "./stamp";
 
-/** Older hubs may resolve modelName from today's profile. Only trust it alongside a recorded model id. */
-export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string => {
-  const name = run.model ? run.modelName || run.model : "Model not recorded";
-  return run.effort ? `${name} · ${run.effort}` : name;
+/**
+ * A model's name with the reasoning level it runs at, the same for every agent on every screen: "Opus 5.5 · high".
+ * The level is the one the hub recorded (its run's, or a queued agent's assigned pick); without one it says so rather
+ * than guess from today's settings. With the model's id: one that takes no level (an older Claude, which its runner
+ * sends none) shows none, as Settings does, and a level it lacks shows the one it runs at (effortOn). "" stays "".
+ */
+export const withLevel = (name: string, effort: string | undefined, model?: string): string => {
+  if (name === "") return "";
+  const known = model !== undefined && model !== "";
+  if (known && effortsOf(model).length === 0) return name;
+  if (effort === undefined || effort === "") return `${name} · level not recorded`;
+  return `${name} · ${known && (EFFORTS as string[]).includes(effort) ? effortOn(model, effort as Effort) : effort}`;
 };
+
+/** A writer's, reader's or lead's model and level by `name` (its short name; "" when the hub names none): one that
+ * launched without reporting its model says so, as a reviewer's does; one not launched yet shows nothing (""). */
+export const runModel = (run: { threadRef?: unknown; model?: string | undefined; effort?: string | undefined }, name: string): string =>
+  name === "" ? (run.threadRef !== undefined && run.threadRef !== null ? "Model not recorded" : "") : withLevel(name, run.effort, run.model);
+
+/** Older hubs may resolve modelName from today's profile. Only trust it alongside a recorded model id. */
+export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string =>
+  run.model ? withLevel(run.modelName || run.model, run.effort, run.model) : "Model not recorded";
 
 /** How an agent ended, in one word; undefined while it hasn't. */
 export const endedWord = (state: TaskState): "Finished" | "Failed" | "Stopped" | undefined =>

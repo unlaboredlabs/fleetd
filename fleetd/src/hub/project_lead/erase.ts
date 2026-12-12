@@ -248,6 +248,7 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
        (SELECT automation_id FROM automations WHERE machine_id = ? AND project_id = ?)`,
   ).run(m, p);
   c.query("DELETE FROM automations WHERE machine_id = ? AND project_id = ?").run(m, p);
+  c.query("DELETE FROM task_questions WHERE task_id IN (SELECT 'T' || n FROM tasks WHERE machine_id = ? AND project_id = ?)").run(m, p);
   // What its agents wrote to each other: each message's recipients, then the messages.
   c.query("DELETE FROM agent_message_to WHERE message_n IN (SELECT n FROM agent_messages WHERE machine_id = ? AND project_id = ?)").run(m, p);
   c.query("DELETE FROM agent_messages WHERE machine_id = ? AND project_id = ?").run(m, p);

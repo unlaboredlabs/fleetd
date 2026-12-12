@@ -190,6 +190,8 @@ export type SessionLaunch = {
   systemPrompt?: string;
   /** The first run's id. */
   runId: string;
+  /** A fresh worker's handoff includes messages held for this run. */
+  steer?: SteerTag;
   allowedTools?: string[];
   disallowedTools?: string[];
   allowedOnly?: boolean;

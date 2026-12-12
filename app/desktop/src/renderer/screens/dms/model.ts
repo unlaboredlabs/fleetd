@@ -40,15 +40,16 @@ export const notWoken = (m: AgentMessage): AgentMessageTo | undefined => m.to.fi
 
 /**
  * A card's receipt on the agent's thread, for one recipient: how it reached it, or why not. `received` words it from
- * the recipient's side ("Read at its next step, 23:02"), else from the sender's ("Delivered at its next step").
+ * the recipient's side ("Received, 23:02"), else from the sender's ("Delivered").
  */
 export function cardReceipt(t: AgentMessageTo, received: boolean, fmt: (iso: string) => string): string {
   const at = clock(t.at, fmt);
   const why = clause(t.detail);
   switch (t.outcome) {
+    case "queued":
+      return "Queued for delivery.";
     case "delivered":
-      if (at === "") return received ? "Reads it at its next step." : "Goes in at its next step.";
-      return `${received ? "Read at its next step" : "Delivered at its next step"}, ${at}.`;
+      return at === "" ? "Queued for delivery." : `${received ? "Received" : "Delivered"}, ${at}.`;
     case "held":
       return `Held: ${why ?? "it isn’t running, and reads this when it runs again"}.`;
     case "woke":
@@ -73,8 +74,10 @@ export const cardReceiptFor = (t: AgentMessageTo, fmt: (iso: string) => string):
 export function logReceipt(t: AgentMessageTo): string {
   const why = clause(t.detail);
   switch (t.outcome) {
+    case "queued":
+      return "queued for delivery";
     case "delivered":
-      return t.at === undefined ? "gets it at its next step" : "read it at its next step";
+      return t.at === undefined ? "queued for delivery" : "delivered";
     case "held":
       return why === undefined ? "isn’t running: kept for its next run" : `held: ${why}`;
     case "woke":
@@ -101,7 +104,12 @@ export function rowState(m: AgentMessage): { readonly text: string; readonly str
   const woke = m.to.find((t) => t.outcome === "woke");
   if (woke !== undefined) return { text: `started ${woke.taskId} again`, strong: true };
   const held = m.to.filter((t) => t.outcome === "held").length;
-  const got = m.to.length - held;
+  const queued = m.to.filter((t) => t.outcome === "queued" || (t.outcome === "delivered" && t.at === undefined)).length;
+  const got = m.to.length - held - queued;
+  if (queued > 0) {
+    const counts = [got && `${String(got)} delivered`, queued && `${String(queued)} queued`, held && `${String(held)} held`];
+    return { text: m.to.length === 1 ? "queued" : counts.filter(Boolean).join(", "), strong: false };
+  }
   if (m.to.length === 1) return { text: held === 1 ? "held" : "delivered", strong: false };
   return { text: held === 0 ? `delivered to ${String(got)}` : got === 0 ? `held for ${String(held)}` : `${String(got)} delivered, ${String(held)} held`, strong: false };
 }
