@@ -302,9 +302,9 @@ test("a refused continuation keeps the approved order pending for its starter in
   expect(notice?.message).toContain("wasn't started by the order's starter");
   expect(notice?.fix).toContain("stay as they are");
   expect(notice?.fix).not.toContain("Ask the starter");
-  // A relay is refused as not the starter's own go-ahead, a different person as theirs; neither is told to recreate it.
-  answering(k.hub, bot, chat(k.hub).add(bot, { author: "human", person: ada, client: "share", text: "Check", delivery: "turn" }).message);
-  expect((await fix(await k.spawn(k.order)))?.message).toContain("relayed");
+  // The starter's own relay still runs on their account; a different person's turn is refused without recreating it.
+  answering(k.hub, bot, chat(k.hub).add(bot, { author: "human", person: ada, client: "share", text: "Report data: 12, 19", delivery: "turn" }).message);
+  expect(await k.spawn(k.order)).toMatchObject({ result: { task: { workstreamId: k.order } } });
   turnFor(k.hub, bot, bo);
   const other = await fix(await k.spawn(k.order));
   expect(other?.message).toContain("another person's");

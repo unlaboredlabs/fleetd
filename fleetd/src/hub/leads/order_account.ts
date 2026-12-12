@@ -38,13 +38,13 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
     const origin = bound ?? leadOrigin(hub, r);
     if (origin.kind === "order" && origin.workstreamId === order) return;
     if (origin.kind === "background" && origin.continuations?.includes(order)) return;
-    if (origin.kind === "person" && origin.person.personId === starter && active(hub, starter)) return;
+    // The starter's own message, typed or relayed from their Share sheet or Shortcuts, runs on their account.
+    if ("person" in origin && origin.person.personId === starter && active(hub, starter)) return;
     if ("person" in origin && origin.person.personId !== starter) other = origin.person;
-    // A turn without the starter's own message (a notice, a reminder, a digest line, a relay) only lacks this
-    // order's scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
-    else throw new ToolError("forbidden", origin.kind === "relayed"
-      ? "A relayed message isn't its starter's own go-ahead, so this turn can't use their personal account."
-      : "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
+    // A turn without the starter's own message (a notice, a reminder, a digest line) only lacks this order's
+    // scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
+    else throw new ToolError("forbidden",
+      "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
     continues(hub, starter, "Never ask anyone to resend it, type a set phrase or start a new order. If its starter has a real choice to make, say what is waiting and ask that in your own words."));
   } else if (source.kind === "human" && isHuman(source.caller) && source.caller.person?.personId === starter) {
     if (active(hub, starter)) return;
