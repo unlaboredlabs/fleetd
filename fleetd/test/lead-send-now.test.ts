@@ -4,11 +4,11 @@
 // says so once in the chat's activity, without a wake. Nothing is replayed, a Stop is untouched, and A stays its own
 // writer's ask.
 import { afterEach, expect, test } from "bun:test";
-import { send } from "../src/hub/chat/flow.ts";
+import { leadWorking, run, send } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { interruptedLeft, interruptedNotice, unanswered as turnEnded } from "../src/hub/chat/unanswered.ts";
-import { uuidFrom } from "../src/hub/executor/index.ts";
+import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -31,6 +31,7 @@ afterEach(() => done?.());
 
 function setup() {
   let online = true;
+  let broken = false;
   const t = testHub();
   done = t.done;
   const { hub } = t;
@@ -48,6 +49,7 @@ function setup() {
     // Away, the machine never comes back within the test.
     awaitLive: () => (online ? Promise.resolve() : new Promise<void>(() => {})),
     sendWith: async (target, text, id, opts) => {
+      if (broken) throw new Error("the session is gone");
       runs.push(sendRunId(target, id));
       sent.push({ text, mode: opts?.mode });
       return {};
@@ -84,7 +86,11 @@ function setup() {
     store(hub).threadUpsert({
       thread: { machineId: bot.machineId, threadId: thread.threadId, projectId: bot.projectId, status: "idle", model: "claude-opus-5-5", lastProgressAt: new Date(hub.clock.now()).toISOString() } as never,
     });
-  return { hub, say, reply, final, open, byId, sent, notices, busy, away, idle };
+  /** Sends to the lead's session fail while `on`, as when the session is lost under them. */
+  const breakSends = (on: boolean) => {
+    broken = on;
+  };
+  return { hub, clock: t.clock, say, reply, final, open, byId, sent, notices, busy, away, idle, breakSends, recent };
 }
 
 test("Send Now while the turn holds A: B carries A, the lead is told, and a reply to B alone leaves A waiting until it is named", async () => {
@@ -278,6 +284,93 @@ test("a Send Now carrying another person's ask gives its turn no single requeste
   busy([d.run]);
   const { workstreamId } = open();
   expect(leads(hub).records.workstreamGet(workstreamId)!.startedBy).toMatchObject({ personId: "ada" });
+});
+
+const openReport = (hub: ReturnType<typeof setup>["hub"]) => () =>
+  workstreams(hub).open({ projectRef: bot, text: "Run the report", channel: "lead", by: "lead", clientRequestId: crypto.randomUUID() });
+
+test("a Send Now carrying another person's ask, tried again into a fresh session after its send failed, still gives that turn no single requester", async () => {
+  const { hub, say, busy, idle, byId, breakSends, recent } = setup();
+  const a = await say("Run the report", false, bo);
+  busy([a.run]);
+  breakSends(true);
+  const input = { projectRef: bot, text: "Which model?", client: "app" as const, clientRequestId: crypto.randomUUID(), now: true };
+  const who = { ...caller("operate", true, ada), keyId: "ada" };
+  await send(hub, who, input);
+  const b = byId(recent().find((m) => m.text === "Which model?")!.messageId);
+  expect(b.interrupted).toEqual([a.message.messageId]);
+
+  // The session is lost: the retry starts a fresh one with B as its first message.
+  idle();
+  leads(hub).cold = () => true;
+  breakSends(false);
+  let launched: { clientRequestId: string } | undefined;
+  leadWiring(hub).ports.launch = async (_m, x) => {
+    launched = x;
+    return thread.threadId;
+  };
+  await send(hub, who, input);
+  expect(launched).toBeDefined();
+  nodeTurn(hub, thread, [uuidFrom(`run\n${bot.machineId}\n${launched!.clientRequestId}`)]);
+  expect(openReport(hub)).toThrow("This turn has no clear requester for a new order.");
+});
+
+test("a Send Now carrying another person's ask, queued while the machine is away and moved to another, still gives that turn no single requester", async () => {
+  const { hub, clock, say, busy, away, byId } = setup();
+  const a = await say("Run the report", false, bo);
+  busy([a.run]);
+  away();
+  const b = await say("Which model?", true, ada);
+  expect(byId(b.message.messageId)).toMatchObject({ delivery: "queued", interrupted: [a.message.messageId] });
+  clock.ms += 125_000;
+  let launched: { clientRequestId: string } | undefined;
+  leadWiring(hub).ports.launch = async (_m, x) => {
+    launched = x;
+    return "fresh";
+  };
+  expect(await leads(hub).moveLead(bot, "lab-a", "offline")).toBe(true);
+  nodeTurn(hub, { machineId: "lab-a", threadId: "fresh" }, [uuidFrom(`run\nlab-a\n${launched!.clientRequestId}`)]);
+  expect(openReport(hub)).toThrow("This turn has no clear requester for a new order.");
+});
+
+test("an earlier turn's end read while the Send Now's turn still runs settles nothing: A stays open to the lead's reply, with no line said", async () => {
+  const { hub, busy, say, byId, reply, notices, open } = setup();
+  const a = await say("Run the report", false, bo);
+  busy([a.run]);
+  const b = await say("Which model?", true, ada);
+  const following = run(hub);
+  const views = executors(hub).views;
+  const gate = Promise.withResolvers<void>();
+  const begun = Promise.withResolvers<void>();
+  views.messages = async () => {
+    begun.resolve();
+    await gate.promise;
+    return [];
+  };
+  views.runs = async () => [{ id: a.run, status: "completed", ordinal: 1 }, { id: b.run, status: "running", ordinal: 2 }] as never;
+  const event = { at: new Date(hub.clock.now()).toISOString(), ...bot, ...thread };
+  const log = events(hub);
+  log.append({ ...event, type: "thread.completed", summary: "A ended as B went in" } as never);
+  await begun.promise;
+  busy([b.run]);
+  log.append({ ...event, type: "thread.started", summary: "B started" } as never);
+  expect(await reply(`[${b.message.messageId}] Astra.`)).toMatchObject({ result: { op: "reply" } });
+  const settled = Promise.withResolvers<void>();
+  const area = leads(hub);
+  const ended = area.runEnded.bind(area);
+  area.runEnded = (t) => {
+    ended(t);
+    settled.resolve();
+  };
+  gate.resolve();
+  await settled.promise;
+  expect(leadWorking(hub, bot)).toBe(true);
+  expect(byId(b.message.messageId).interruptedSaid).toBeUndefined();
+  expect([...open()]).toEqual([a.message.messageId]);
+  expect(notices()).toEqual([]);
+  expect(await reply(`[${a.message.messageId}] Carrying on with the report.`)).toMatchObject({ result: { op: "reply" } });
+  hub.shutdown.abort();
+  await following;
 });
 
 test("A pushed aside, B answered mid-turn, then C sent and answered: C's answer alone leaves A open, the end of C's turn says so once without asking the lead, and the line stays after reopen", async () => {
