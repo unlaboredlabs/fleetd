@@ -254,7 +254,7 @@ export async function tick(hub: Hub, launcher: Launcher = refreshPorts(hub).laun
     // A node too old to hold the session to its memory tools: tried again on the next pass, and Activity notes it once.
     if (refreshPorts(hub).lacks(r.machineId, CAP_ALLOWED_ONLY)) {
       if (run.skippedMs !== night) {
-        chat(hub).activity(r, { kind: "memory", tone: "warning", label: `Memory refresh skipped: ${tooOld(r)}` });
+        chat(hub).activity(r, { kind: "memory", sharedMemory: true, tone: "warning", label: `Memory refresh skipped: ${tooOld(r)}` });
         run.skippedMs = night;
         ran(hub, r, run, outcome(night, "schedule", "skipped", [], tooOld(r)));
       }
@@ -422,7 +422,7 @@ function chatLine(m: ChatMessage): string | undefined {
   let who: string;
   if (m.author === "human") who = "Human";
   else if (m.author === "lead") who = "Lead";
-  else if (m.author === "system" && m.remembered !== undefined) who = "fleetd";
+  else if (m.author === "system" && m.remembered?.scope === "project") who = "fleetd";
   else return undefined;
   return `${who}: ${text}`;
 }

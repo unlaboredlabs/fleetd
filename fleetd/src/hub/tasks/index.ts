@@ -31,7 +31,7 @@ import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { checkFanOut } from "../lead_calls/policy.ts";
-import { Memory, youForTask } from "../memory/index.ts";
+import { type Injection, Memory, youForTask } from "../memory/index.ts";
 import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
@@ -512,8 +512,8 @@ export class Tasks {
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
     // A writer gets the memory of whoever started its order (a project's owner); a reader none.
-    let memory = "";
-    if (write) {
+    let memory: Injection = { text: "" };
+    if (write && !task.screens) {
       try {
         memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId));
       } catch (error) {
@@ -531,7 +531,7 @@ export class Tasks {
           ...(branch !== undefined ? { branch } : {}),
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           elsewhere,
-          memory,
+          memory: memory.text,
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
         });
     let prompt = rendered.first;
@@ -567,7 +567,7 @@ export class Tasks {
     });
     // Every later message to this thread renders from the texts it starts with. The thread runs either way.
     try {
-      prompts(this.hub.db).pin(set, "task", r, threadId, this.nowIso(), [rendered.system, prompt].filter((t) => t !== "").join("\n\n"));
+      prompts(this.hub.db).pin(set, "task", r, threadId, this.nowIso(), [rendered.system, prompt].filter((t) => t !== "").join("\n\n"), rendered.system, memory);
     } catch (error) {
       console.warn(`task prompts not pinned (${task.taskId}):`, error);
     }

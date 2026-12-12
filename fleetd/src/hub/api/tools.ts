@@ -2,7 +2,7 @@
 // back through one project's events. Both leave out what the key may not read (src/hub/app_ws/visible.ts).
 import type { EventsListInput, EventsListOutput, EventsWaitInput, EventsWaitOutput } from "../../shared/contracts.ts";
 import type { Registry } from "../api/registry.ts";
-import { someoneElses, visible } from "../app_ws/visible.ts";
+import { eventFor } from "../app_ws/visible.ts";
 import { events } from "../store/events.ts";
 import { requireRole } from "./grants.ts";
 
@@ -26,7 +26,7 @@ export function register(tools: Registry): void {
         hub.shutdown.signal,
       );
       cursor = Math.max(cursor, page.cursor);
-      const shown = page.events.filter((e) => visible(caller, e));
+      const shown = page.events.flatMap((e) => eventFor(hub, caller, e) ?? []);
       if (shown.length > 0 || page.events.length === 0 || (remaining === 0 && !page.more) || hub.shutdown.signal.aborted) {
         const next = page.more
           ? `More events are ready: call events_wait with cursor ${cursor} now.`
@@ -39,7 +39,14 @@ export function register(tools: Registry): void {
   tools.add("events_list", (hub, caller, input: EventsListInput): EventsListOutput => {
     const r = input.projectRef;
     requireRole(caller, "read", r.machineId);
-    const page = events(hub).projectPage(r, input.before, input.types, input.hubWide === true, input.limit ?? 50);
-    return { events: page.events.filter((e) => !someoneElses(caller, e)), more: page.more };
+    const limit = input.limit ?? 50;
+    let before = input.before;
+    // A client pages from the last returned seq. A whole page of hidden events must not strand older activity.
+    for (;;) {
+      const page = events(hub).projectPage(r, before, input.types, input.hubWide === true, limit);
+      const shown = page.events.flatMap((e) => eventFor(hub, caller, e) ?? []);
+      if (shown.length || !page.more) return { events: shown, more: page.more };
+      before = page.events.at(-1)!.seq;
+    }
   });
 }

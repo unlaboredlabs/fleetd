@@ -65,7 +65,7 @@ export function heldLines(db: HubDb, r: ProjectRef): ChatMessage[] {
   return db
     .all<{ data: string }>(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-       AND json_extract(data, '$.remembered.hold') = 'waiting' ORDER BY seq LIMIT 100`,
+       AND json_extract(data, '$.remembered.hold') = 'waiting' AND json_extract(data, '$.remembered.scope') = 'project' ORDER BY seq LIMIT 100`,
       [r.machineId, r.projectId],
     )
     .flatMap((row) => {

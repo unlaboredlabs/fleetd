@@ -3,6 +3,8 @@
 // in chat.
 import type { ChatMessage, MemoryChange, MemoryNote, PersonId, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
+import { lineItems } from "./refresh_store.ts";
+import { listed, refreshedSummary } from "./refresh_rules.ts";
 import { scopeOf, type Target } from "./target.ts";
 
 /** Persists a memory change (remembered/forgotten or memoryRefreshed) in `memory_changes`. */
@@ -48,29 +50,41 @@ function legacyToChange(m: ChatMessage): MemoryChange | undefined {
 }
 
 /** Whether `viewerPerson` (undefined for shared/anonymous) may see a personal-scope item. */
-function visibleItemTo(item: RememberedItem, viewerPerson: PersonId | undefined): boolean {
-  if (item.scope !== "user") return true;
-  if (item.person === undefined) return true;
-  return item.person === viewerPerson;
+export function visibleItemTo(db: HubDb, item: RememberedItem, viewerPerson: PersonId | undefined, userOnly = false): boolean {
+  if (userOnly) return item.scope === "user" && item.person === viewerPerson;
+  if (item?.scope === "project") return true;
+  if (item?.scope !== "user") return false;
+  if (item.person !== undefined) return item.person === viewerPerson;
+  // Before people, user.md really was shared. A missing owner on a multi-person hub isn't permission.
+  return !db.conn.query("SELECT 1 FROM people WHERE removed_ms IS NULL LIMIT 1").get();
 }
 
-/** Filters a MemoryChange so another person's private user-memory entries are never exposed. */
-function visibleChangeTo(change: MemoryChange, viewerPerson: PersonId | undefined): MemoryChange | undefined {
-  if (change.remembered !== undefined) {
-    return visibleItemTo(change.remembered, viewerPerson) ? change : undefined;
-  }
-  if (change.memoryRefreshed !== undefined) {
-    const items = change.memoryRefreshed.items.filter((i) => visibleItemTo(i, viewerPerson));
+/** A mixed refresh's original text may describe hidden items. Rebuild it alongside the filtered list. */
+export function visibleChangeTo(db: HubDb, change: MemoryChange, person: PersonId | undefined, userOnly = false): MemoryChange | undefined {
+  const include = (item: RememberedItem) => visibleItemTo(db, item, person, userOnly);
+  if (change.remembered !== undefined) return !change.memoryRefreshed && include(change.remembered) ? change : undefined;
+  if (Array.isArray(change.memoryRefreshed?.items)) {
+    const refreshed = change.memoryRefreshed;
+    // Filter before capping, just as Undo maps positions on the complete list.
+    const all = refreshed.total === undefined ? refreshed.items : lineItems(db, change.messageId) ?? refreshed.items;
+    const items = all.filter(include);
     if (items.length === 0) return undefined;
-    if (items.length === change.memoryRefreshed.items.length) return change;
-    const undone = items.filter((i) => i.undone === true).length;
+    if (items.length === all.length && (refreshed.total ?? all.length) === all.length) return change;
     return {
       ...change,
-      memoryRefreshed: { items, ...(undone > 0 ? { undone } : {}) },
+      messageId: userOnly ? userRefreshId(change.messageId) : change.messageId,
+      text: refreshedSummary(items),
+      memoryRefreshed: listed(items),
     };
   }
   return undefined;
 }
+
+// Existing clients pass just the displayed message id and a zero-based index (or Undo all).
+// Give a filtered Your memory view a distinct, reversible ChatMessageId outside SQLite's 19-digit rowids.
+// This selects a view, never a permission: the hub recomputes its items for the authenticated caller.
+const userRefreshId = (id: string) => `m1${id.slice(1).padStart(19, "0")}`;
+export const userRefreshSource = (id: string) => /^m1[0-9]{19}$/.test(id) ? `m${id.slice(2).replace(/^0+/, "")}` : undefined;
 
 function parseRows<T>(rows: { data: string }[]): T[] {
   const out: T[] = [];
@@ -93,11 +107,12 @@ function mergeChanges(primary: MemoryChange[], legacy: MemoryChange[], limit: nu
 export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson: PersonId | undefined, limit = 100): MemoryChange[] {
   const fresh = parseRows<MemoryChange>(
     db.all<{ data: string }>(
-      "SELECT data FROM memory_changes WHERE machine_id = ?1 AND project_id = ?2 ORDER BY created_ms DESC, rowid DESC LIMIT ?3",
-      [r.machineId, r.projectId, limit * 2],
+      `SELECT data FROM memory_changes WHERE machine_id = ?1 AND project_id = ?2 AND (person_id IS NULL OR person_id = ?3)
+       ORDER BY created_ms DESC, rowid DESC LIMIT ?4`,
+      [r.machineId, r.projectId, viewerPerson ?? null, limit * 2],
     ),
   )
-    .map((c) => visibleChangeTo(c, viewerPerson))
+    .map((c) => visibleChangeTo(db, c, viewerPerson))
     .filter((c): c is MemoryChange => c !== undefined);
 
   const legacy = parseRows<ChatMessage>(
@@ -111,7 +126,7 @@ export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson:
   )
     .map(legacyToChange)
     .filter((c): c is MemoryChange => c !== undefined)
-    .map((c) => visibleChangeTo(c, viewerPerson))
+    .map((c) => visibleChangeTo(db, c, viewerPerson))
     .filter((c): c is MemoryChange => c !== undefined);
 
   return mergeChanges(fresh, legacy, limit);
@@ -119,17 +134,7 @@ export function listProjectMemoryChanges(db: HubDb, r: ProjectRef, viewerPerson:
 
 /** Recent user-scope memory changes for `person` (or shared `user.md` when `person` is undefined), newest first. */
 export function listUserMemoryChanges(db: HubDb, person: PersonId | undefined, limit = 100): MemoryChange[] {
-  const isMine = (item: RememberedItem) => item.scope === "user" && item.person === person;
-  const pickUser = (change: MemoryChange): MemoryChange | undefined => {
-    if (change.remembered !== undefined) return isMine(change.remembered) ? change : undefined;
-    if (change.memoryRefreshed !== undefined) {
-      const items = change.memoryRefreshed.items.filter(isMine);
-      if (items.length === 0) return undefined;
-      const undone = items.filter((i) => i.undone === true).length;
-      return items.length === change.memoryRefreshed.items.length ? change : { ...change, memoryRefreshed: { items, ...(undone > 0 ? { undone } : {}) } };
-    }
-    return undefined;
-  };
+  const pickUser = (change: MemoryChange) => visibleChangeTo(db, change, person, true);
 
   const freshRows =
     person !== undefined
@@ -168,9 +173,9 @@ export function notesForTarget(db: HubDb, t: Target): MemoryNote[] {
   const fresh = parseRows<MemoryChange>(
     db.all<{ data: string }>(
       `SELECT data FROM memory_changes
-       WHERE (?1 IS NULL OR (machine_id = ?1 AND project_id = ?2))
+       WHERE (?1 IS NULL OR (machine_id = ?1 AND project_id = ?2)) AND (person_id IS NULL OR person_id = ?3)
        ORDER BY created_ms DESC, rowid DESC LIMIT 400`,
-      [t.project?.machineId ?? null, t.project?.projectId ?? null],
+      [t.project?.machineId ?? null, t.project?.projectId ?? null, t.person ?? null],
     ),
   );
   const legacy = parseRows<ChatMessage>(

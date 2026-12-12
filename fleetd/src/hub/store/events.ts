@@ -96,6 +96,7 @@ const PROJECT_PAGE = `SELECT seq, data, msg_data FROM (
                                json_extract(events.data, '$.data.message.remembered.hold'),
                                json_extract(cm.data, '$.remembered.hold')
                              ) = 'dropped'
+                             AND json_extract(e2.data, '$.data.sharedMemory') = 1
                              AND json_extract(e2.data, '$.data.label') = COALESCE(
                                    json_extract(events.data, '$.data.message.text'),
                                    json_extract(cm.data, '$.text')

@@ -930,13 +930,14 @@ export class Leads {
     // Read before the launch, as the launch reads it: an edit that lands meanwhile reads as changed.
     const launched = this.launchedNow(r);
     const before = this.records.leadLaunchedGet(r);
+    const memory = Memory.of(this.hub).injected(r, true, youForLead(this.hub.db));
     const start = renderLeadStart(
       set,
       r,
       project.title,
       ownWork ? "" : leadModels(this.hub, r, served),
       digest,
-      Memory.of(this.hub).injected(r, true, youForLead(this.hub.db)),
+      memory.text,
       leadPeople(this.hub.db),
       ownWork ? workspaceRoot : undefined,
     );
@@ -998,7 +999,8 @@ export class Leads {
     if (mcp !== undefined) this.records.leadMcpPut(r, threadId, mcp);
     let textSha = "";
     try {
-      textSha = prompts(this.hub.db).pin(set, "lead", { machineId: runMachine, projectId: r.projectId }, threadId, at, whole({ ...start, first: prompt }));
+      textSha = prompts(this.hub.db).pin(set, "lead", { machineId: runMachine, projectId: r.projectId }, threadId, at,
+        whole({ ...start, first: prompt }), start.system, memory);
     } catch (error) {
       // The lead runs either way; its wakes then follow the current texts.
       console.warn("lead prompts not pinned:", error);

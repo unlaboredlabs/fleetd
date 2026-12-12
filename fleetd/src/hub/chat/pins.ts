@@ -10,6 +10,7 @@ import type { Registry } from "../api/registry.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { firstLine } from "./find_rules.ts";
+import { personalMemory } from "./rules.ts";
 import { readStored } from "./stored_answers.ts";
 
 /** The most pins a chat holds. */
@@ -27,7 +28,10 @@ export function pinsOf(hub: Hub, r: ProjectRef): ChatMessagePin[] {
        WHERE p.machine_id = ?1 AND p.project_id = ?2 ORDER BY p.pinned_ms DESC, p.message_n DESC`,
     )
     .all(r.machineId, r.projectId)
-    .map((row) => pinOf(readStored(hub.db.conn, row.data), row.pinned_ms, { personId: row.person_id, name: row.name }));
+    .flatMap((row) => {
+      const message = readStored(hub.db.conn, row.data);
+      return personalMemory(message) ? [] : [pinOf(message, row.pinned_ms, { personId: row.person_id, name: row.name })];
+    });
 }
 
 function pinOf(m: ChatMessage, pinnedMs: number, by: PersonRef): ChatMessagePin {
@@ -50,7 +54,7 @@ export function setPin(hub: Hub, r: ProjectRef, messageId: string, pinned: boole
   if (!/^m[0-9]+$/.test(messageId)) throw notInChat(messageId);
   const n = Number(messageId.slice(1));
   const there = c
-    .query<{ n: number }, [number, string, string]>("SELECT n FROM chat_messages WHERE n = ?1 AND machine_id = ?2 AND project_id = ?3")
+    .query<{ data: string }, [number, string, string]>("SELECT data FROM chat_messages WHERE n = ?1 AND machine_id = ?2 AND project_id = ?3")
     .get(n, r.machineId, r.projectId);
   return c.transaction(() => {
     // The rows of messages that are gone go first, so they never count against the cap.
@@ -61,7 +65,7 @@ export function setPin(hub: Hub, r: ProjectRef, messageId: string, pinned: boole
     if (!pinned) {
       return c.query("DELETE FROM chat_message_pins WHERE machine_id = ?1 AND project_id = ?2 AND message_n = ?3").run(r.machineId, r.projectId, n).changes > 0;
     }
-    if (!there) throw notInChat(messageId);
+    if (!there || personalMemory(readStored(c, there.data))) throw notInChat(messageId);
     const held = c
       .query<{ k: number; has: number }, [string, string, number]>(
         "SELECT COUNT(*) AS k, COALESCE(SUM(message_n = ?3), 0) AS has FROM chat_message_pins WHERE machine_id = ?1 AND project_id = ?2",
