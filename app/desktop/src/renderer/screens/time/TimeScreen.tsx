@@ -190,7 +190,7 @@ export function TimeScreen(props: TimeScreenProps) {
     [compareOn],
   );
 
-  const linkedAnswer = useLinked(query, linked, model?.spans ?? noSpans);
+  const linkedList = useLinked(query, linked, model?.spans ?? noSpans);
   const windowAnswer = useWindow(windowAt);
 
   const waitingOnHub = offline !== undefined && !data.spansDone;
@@ -358,9 +358,10 @@ export function TimeScreen(props: TimeScreenProps) {
       />
       <LinkedSheet
         title={linked?.title}
-        answer={linkedAnswer}
+        answer={linkedList.answer}
         names={names}
         nowMs={nowMs}
+        readMs={linkedList.readMs}
         onClose={() => setLinked(undefined)}
         onSpan={(x) => {
           setLinked(undefined);

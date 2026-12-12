@@ -198,18 +198,28 @@ export const linkedKeeps = (l: Linked, s: Span): boolean =>
 export const litSpans = (spans: readonly Span[], ids: ReadonlySet<number>): Span[] =>
   spans.filter((s) => ids.has(s.id)).sort((a, b) => a.startMs - b.startMs || a.id - b.id);
 
-/** The linked spans' list: the lit ones from `local`, else the hub's first page (500) for the rule or kinds. */
-export const useLinked = (query: TimeQuery, linked: Linked | undefined, local: readonly Span[]): Answer<Span[]> | undefined => {
+/**
+ * The linked spans' list: the lit ones from `local`, else the hub's first page (500) for the rule or kinds, with when
+ * that answer came (`readMs`), as its open spans run to the hub's now.
+ */
+export const useLinked = (
+  query: TimeQuery,
+  linked: Linked | undefined,
+  local: readonly Span[],
+): { readonly answer: Answer<Span[]> | undefined; readonly readMs: number | undefined } => {
   const input = {
     ...spansInput(query, undefined),
     ...(linked?.rule === undefined ? {} : { rule: linked.rule }),
     ...(linked?.kinds === undefined || linked.kinds.length === 0 ? {} : { kinds: [...linked.kinds] }),
   };
   const hub = useToolQuery("time_spans", input, { enabled: linked !== undefined && linked.ids === undefined });
-  if (linked === undefined) return undefined;
-  if (linked.ids !== undefined) return { ok: true, value: litSpans(local, linked.ids) };
+  if (linked === undefined) return { answer: undefined, readMs: undefined };
+  if (linked.ids !== undefined) return { answer: { ok: true, value: litSpans(local, linked.ids) }, readMs: undefined };
   const a = answerOf(hub);
-  return a?.ok === true ? { ok: true, value: a.value.spans.filter((s) => linkedKeeps(linked, s)) } : a;
+  return {
+    answer: a?.ok === true ? { ok: true, value: a.value.spans.filter((s) => linkedKeeps(linked, s)) } : a,
+    readMs: a?.ok === true ? hub.dataUpdatedAt : undefined,
+  };
 };
 
 /** The transcript around one span's item; undefined while asked, or when no span is open. */
