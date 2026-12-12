@@ -53,8 +53,17 @@ test("a lead restarted fresh starts on the chat it carries on, not on the digest
   });
   await leads(hub).start(PROJECT);
   expect(prompts[0]).not.toContain("## Recent chat");
+  // Older chats kept memory changes as system lines. Only project lines belong in the shared recap.
+  const shared = { scope: "project" as const, text: "Shared bot rule" };
+  const personal = { scope: "user" as const, person: "p_aaaaaaaa", text: "Synthetic preference" };
+  chat(hub).add(PROJECT, { author: "system", text: shared.text, remembered: shared });
+  chat(hub).add(PROJECT, { author: "system", text: personal.text, remembered: personal });
+  chat(hub).add(PROJECT, { author: "system", text: "Mixed refresh", memoryRefreshed: { items: [shared, personal] } });
   chat(hub).add(PROJECT, { author: "human", text: "is the docs page gone?" });
   await leads(hub).restart(PROJECT);
+  expect(prompts[1]).toContain(shared.text);
+  expect(prompts[1]!.includes(personal.text)).toBe(false);
+  expect(prompts[1]!.includes("Mixed refresh")).toBe(false);
   expect(prompts[1]).toMatch(/^Human \([^)]*; unanswered\): is the docs page gone\?$/m);
   // No answer followed it: the new session is told to answer it, not that it was handled.
   expect(prompts[1]!.trimEnd().endsWith(`is the docs page gone?\n\n${STARTED_AGAIN_UNANSWERED}`)).toBe(true);

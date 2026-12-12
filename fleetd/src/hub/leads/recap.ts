@@ -4,6 +4,7 @@
 // person's messages no answer follows, and the last line of a session started again with no wake behind it.
 import type { ChatItem, ChatMessage } from "../../shared/contracts.ts";
 import { blockWords } from "../chat/find_rules.ts";
+import { personalMemory } from "../chat/rules.ts";
 import { clip, oneLine } from "./text.ts";
 import { short, told, type Zone } from "./zone_text.ts";
 
@@ -94,6 +95,7 @@ function whoOf(m: ChatMessage): string | undefined {
 
 /** The message's line, its words cut to its kind's share; undefined when it says nothing. */
 function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>): string | undefined {
+  if (personalMemory(m)) return undefined;
   const who = whoOf(m);
   if (who === undefined) return undefined;
   // Its files by id and name only: the lead saves one with attachment_read, or names its id to an agent.
