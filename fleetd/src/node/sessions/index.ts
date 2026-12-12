@@ -676,6 +676,7 @@ export class SessionService {
   #adopt(row: SessionRow, link: HostLink): void {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
+    live.aliases = new Map(row.local.retryAliases);
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
@@ -926,6 +927,13 @@ export class SessionService {
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
+      if (changed.length && (row.local.queuedSteers || row.local.retryAliases)) {
+        const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        if (row.local.queuedSteers) row.local.queuedSteers = row.local.queuedSteers.filter((id) => active.has(id));
+        if (row.local.retryAliases) row.local.retryAliases = row.local.retryAliases.filter(([, id]) => active.has(id));
+        if (!row.local.queuedSteers?.length) delete row.local.queuedSteers;
+        if (!row.local.retryAliases?.length) delete row.local.retryAliases;
+      }
       const sameSummary = JSON.stringify({ ...c.row.summary, updatedAt: "" }) === before.summary;
       const progress = !c.announce && changed.length === 0 && sameSummary;
       const quiet = progress && c.events.length === 0;
@@ -1608,6 +1616,7 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
+      if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       return { queued };
     });
     if ("again" in recorded) return recorded.again;
@@ -1791,7 +1800,10 @@ export class SessionService {
   async #dispatch(id: string, command: SessionCommand, alias?: [uuid: string, runId: string]): Promise<void> {
     const [live, note] = await this.#ensureLive(id);
     live.lastActive = Date.now();
-    if (alias) live.aliases.set(alias[0], alias[1]);
+    if (alias) {
+      live.aliases.set(alias[0], alias[1]);
+      this.update(id, (c) => void (c.row.local.retryAliases ??= []).push(alias));
+    }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
     const unsent = typeof command === "object" && "Send" in command ? (this.store.session(id)?.local.unsent ?? []) : [];
@@ -3343,7 +3355,9 @@ export class SessionService {
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         const uuid = crypto.randomUUID();
-        await this.#dispatch(id, { Send: { run_id: uuid, text, mode: "plain" } }, [uuid, runId]);
+        // Unstarted sends from a closed host keep their place against new steers. Never replay a stop.
+        const steer = uncounted && this.store.session(id)?.local.queuedSteers?.includes(runId);
+        await this.#dispatch(id, { Send: { run_id: uuid, text, mode: steer ? "boundary" : "plain" } }, [uuid, runId]);
         // Sent: it runs as any message from here, and goes again the next time its process ends for a subagent.
         if (uncounted) this.#retries.delete(runId);
       } catch (error) {

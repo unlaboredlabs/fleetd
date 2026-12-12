@@ -154,6 +154,38 @@ test("a busy lead's run and transcript follow the person ahead of queued wakes, 
   expect(service.store.newestMessages(id, 50)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(["r1", "person", "wake1", "wake2"]);
 });
 
+test("fx replacement keeps the first question ahead of waiting wakes and later steers, even across node adoption", async () => {
+  const id = "replace";
+  const gate = join(home.dir, "replace-gate");
+  const runs = () => service.store.runs(id);
+  const send = async (runId: string, text = "hi") => {
+    const mode = runId.startsWith("person") ? "boundary" : "plain";
+    expect((await call("send", { sessionId: id, runId, text, mode })).result).toMatchObject({ ok: { queued: true } });
+  };
+  await launch(id, { role: "lead", prompt: "sneak", modelAccount: { provider: "openai", account: { kind: "hub" } } });
+  await until("the subagent turn", () => summary(id)?.latestRun?.status === "running");
+  await send("wake1");
+  await send("wake2");
+  await send("person1", `until ${gate}`);
+  await send("person2");
+  await until("the resent question", () => runs().some((r) => r.id === "person1" && r.status === "running"));
+  const waiting = runs().filter((r) => r.status === "queued").map((r) => r.id);
+  const pid = service.store.session(id)?.local.pid;
+  await service.shutdown();
+  service = await SessionService.start(config());
+  service.attach(() => {});
+  expect(service.store.session(id)?.local.pid).toBe(pid);
+  expect(summary(id)?.activeRunId).toBe("person1");
+  await send("person3");
+  await send("person2"); // same id: still queued, not sent twice
+  writeFileSync(gate, "");
+  await until("all queued turns", () => runs().every((r) => r.status === "completed" || r.status === "failed"), 5000);
+  expect(waiting).toEqual(["wake1", "wake2", "person2"]);
+  const order = ["person1", "person2", "person3", "wake1", "wake2"];
+  expect(runs().filter((r) => r.status === "completed").map((r) => r.id)).toEqual(order);
+  expect(service.store.newestMessages(id, 50)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(order);
+});
+
 test("messages sent while fx ran its own subagent go to a new fx at once, and run as sent, never failed", async () => {
   const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
   expect((await launch("q1", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });

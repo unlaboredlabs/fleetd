@@ -70,6 +70,10 @@ export type SessionLocal = {
    * message), and the prompt of a launch started ahead of its first turn: they go to claude ahead of the next message
    * it gets. */
   unsent?: string[];
+  /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
+  queuedSteers?: string[];
+  /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
+  retryAliases?: [string, string][];
   profile?: string;
   fast?: boolean;
   /** OpenAI's Ultrafast service tier (`fast` is set too, as the launch carries it). */

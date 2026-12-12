@@ -541,7 +541,11 @@ export class AcpDriver {
 
   exited(exit: ExitInfo, now: Now): RunnerEvent[] {
     const out: AcpOut = { events: [], replies: [] };
-    for (const runId of [...this.#open]) {
+    // A replacement process takes the first resend as its initial prompt. Hand it the same turn we
+    // would have started here; the rest retain their arrival order and can still be withdrawn.
+    const first = this.#closed && !this.#stopping ? this.#takeNext()?.runId : undefined;
+    const open = first === undefined ? [...this.#open] : [first, ...this.#open.filter((r) => r !== first)];
+    for (const runId of open) {
       const outcome: RunOutcome =
         this.#stopping || this.#cancelled
           ? "Interrupted"
@@ -712,9 +716,7 @@ export class AcpDriver {
     }
   }
 
-  /** Sends the next waiting prompt, when the session is up and no turn runs. */
-  #next(now: Now, out: AcpOut): void {
-    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined || this.#closed) return;
+  #takeNext() {
     // Never pass the initial prompt (it can carry the brief and unsent instructions). After that give fx
     // steers the next turn, in order, but let the oldest wake through after three passes. A wake carrying
     // changed instructions or a compact command has to precede later steers just as another steer does.
@@ -725,7 +727,13 @@ export class AcpDriver {
       if (first > 0) next = first;
     }
     this.#passed = next > 0 ? this.#passed + 1 : 0;
-    const [w] = this.#waiting.splice(next, 1);
+    return this.#waiting.splice(next, 1)[0];
+  }
+
+  /** Sends the next waiting prompt, when the session is up and no turn runs. */
+  #next(now: Now, out: AcpOut): void {
+    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined || this.#closed) return;
+    const w = this.#takeNext();
     if (!w) return;
     this.#started = true;
     this.#begin(w.runId, now, out);
