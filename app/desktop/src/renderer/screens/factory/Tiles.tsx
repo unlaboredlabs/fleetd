@@ -1,8 +1,4 @@
-// The KPI rows: four equal stat tiles, the factory measured by all four together (no hero figure), and under them the
-// train's four (CI per PR, CI passing first time, review rounds, PRs sent back) once the hub reports them. Each has
-// its label, the value, a signed delta against the period before (its colour by direction × which way is good, with
-// an arrow, never colour alone), a line under it, and a 12-point sparkline in the quiet grey, the current point in
-// the accent.
+// The supporting measures live with the period breakdown, below the trend and selected changes.
 import type { ReactNode } from "react";
 import type { MetricsTiles, PipelineTiles, SparkPoint } from "../../../shared/contracts";
 import { Text, cx } from "../../ui";
@@ -42,7 +38,7 @@ function Tile({ label, value, delta: d, versus, under, spark, hint }: TileProps)
         {label}
       </Text>
       <span className={cx(s.tileValue)}>
-        <Text size="display" strong>
+        <Text size="lg" strong>
           {value}
         </Text>
         {d !== undefined ? (
@@ -63,34 +59,15 @@ function Tile({ label, value, delta: d, versus, under, spark, hint }: TileProps)
 
 export interface TilesProps {
   readonly tiles: MetricsTiles;
-  /** "in 30 days", "in this range". */
-  readonly inRange: string;
   /** "vs the 30 days before". */
   readonly versus: string;
   readonly onSeen: () => void;
 }
 
-export function Tiles({ tiles, inRange, versus, onSeen }: TilesProps) {
-  const { merged, orderToMerged: lead, human, throughFleetd: share } = tiles;
-  const leadUnder = lead.n === 0 ? "No merges with an order yet" : `${lead.p90Ms === undefined ? "" : `p90 ${fmtMs(lead.p90Ms)} · `}${plural(lead.n, "PR")}`;
+export function Tiles({ tiles, versus, onSeen }: TilesProps) {
+  const { human, throughFleetd: share } = tiles;
   return (
     <div className={cx(s.tiles)}>
-      <Tile
-        label="Merged per day"
-        value={fmtCount(merged.perDay)}
-        delta={delta(merged.perDay, merged.previousPerDay, "up", "count")}
-        versus={versus}
-        under={`${fmtCount(merged.n)} ${inRange}`}
-        spark={merged.spark}
-      />
-      <Tile
-        label="Order to merged"
-        value={lead.medianMs === undefined ? "—" : fmtMs(lead.medianMs)}
-        delta={delta(lead.medianMs, lead.previousMedianMs, "down", "ms")}
-        versus={versus}
-        under={leadUnder}
-        spark={lead.spark}
-      />
       <Tile
         label="Your minutes per merged PR"
         value={human.perPrMs === undefined ? "—" : fmtAbout(human.perPrMs)}
