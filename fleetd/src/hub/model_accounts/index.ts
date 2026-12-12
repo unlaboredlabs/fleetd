@@ -26,6 +26,10 @@ const parse = <T>(data: string | undefined | null): T | undefined => {
   }
 };
 
+// Private to the hub. Stored with the subscription so logout and a replacement login clear it atomically.
+type Renewal = { machineId: string; fingerprint: string };
+type StoredSubscription = ModelSubscription & { renewal?: Renewal };
+
 /** One provider's records: each person's sign-in and pick. */
 export class ModelAccountStore {
   constructor(
@@ -36,7 +40,7 @@ export class ModelAccountStore {
   private machines = () => new Set(this.db.conn.query<{ machine_id: string }, []>("SELECT machine_id FROM machines").all().map((r) => r.machine_id));
 
   /** As the machines there are now hold it, as Claude's subscriptions are read. */
-  private present(s: ModelSubscription, machines: Set<string>): ModelSubscription {
+  private present({ renewal: _, ...s }: StoredSubscription, machines: Set<string>): ModelSubscription {
     const out = { ...s, sealedOn: s.sealedOn.filter((x) => machines.has(x.machineId)) };
     if (s.lastTest && !machines.has(s.lastTest.machineId)) delete out.lastTest;
     return out;
@@ -48,6 +52,17 @@ export class ModelAccountStore {
       .get(this.provider.name, person);
     const s = parse<ModelSubscription>(row?.data);
     return s && this.present(s, this.machines());
+  }
+
+  pendingRenewal(person: string): Renewal | undefined {
+    const row = this.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM model_accounts WHERE provider = ? AND account = ?").get(this.provider.name, person);
+    return parse<StoredSubscription>(row?.data)?.renewal;
+  }
+
+  /** Reserve before the remote mutation, not after its acknowledgement. */
+  beginRenewal(person: string, { machineId, fingerprint }: Renewal): void {
+    this.db.conn.query("UPDATE model_accounts SET data = json_set(data, '$.renewal', json(?)) WHERE provider = ? AND account = ?")
+      .run(JSON.stringify({ machineId, fingerprint }), this.provider.name, person);
   }
 
   putSubscription(person: string, s: ModelSubscription): void {

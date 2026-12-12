@@ -60,7 +60,10 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
   // account, even one whose expiry is later. Rejoining machines get the current copy via spread.
   const machines = before.sealedOn.map((x) => x.machineId);
   const online = machines.filter((m) => ready(hub, m, s.provider));
-  if (!online.length) return false;
+  // The chosen holder may have spent the single-use grant just before losing its link. Do not
+  // elect another copy until that same holder reports the result, even after a hub restart.
+  const pending = s.pendingRenewal(personId);
+  if (!online.length || (pending && !online.includes(pending.machineId))) return false;
   const copies: Copy[] = [];
   const gone: string[] = [];
   for (const m of online) {
@@ -69,8 +72,12 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
     else gone.push(m);
   }
   if (s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
-  let newest = copies.reduce<Copy | undefined>((a, b) => (a === undefined || b.expiresAtMs > a.expiresAtMs ? b : a), undefined);
-  if (newest && newest.expiresAtMs - hub.clock.now() <= RENEW_BEFORE_MS) {
+  const owner = pending && copies.find((c) => c.machineId === pending.machineId);
+  if (pending && !owner) return false;
+  let newest = owner ?? copies.reduce<Copy | undefined>((a, b) => (a === undefined || b.expiresAtMs > a.expiresAtMs ? b : a), undefined);
+  // A changed fingerprint reconciles the previous rotation; spread it before another renewal.
+  if (newest && (!pending || newest.fingerprint === pending.fingerprint) && newest.expiresAtMs - hub.clock.now() <= RENEW_BEFORE_MS) {
+    if (!pending) s.beginRenewal(personId, newest);
     newest = await copyOn(hub, s.provider, personId, newest.machineId, true);
     if (!newest || s.subscription(personId)?.connectedAt !== before.connectedAt) return false;
   }
@@ -98,7 +105,7 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
   }
   const sealedOn = held.sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0));
   const same = sealedOn.length === now.sealedOn.length && sealedOn.every((x, i) => x.machineId === now.sealedOn[i]!.machineId && x.fingerprint === now.sealedOn[i]!.fingerprint);
-  if (same) return false;
+  if (same && !s.pendingRenewal(personId)) return false;
   s.putSubscription(personId, { ...now, sealedOn });
   return now.sealedOn.some((x) => !held.some((h) => h.machineId === x.machineId));
 }

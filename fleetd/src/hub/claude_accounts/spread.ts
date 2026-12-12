@@ -96,6 +96,8 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
   for (const provider of PROVIDERS) {
     const models = new ModelAccountStore(hub.db, provider);
     for (const [personId, sub] of models.subscriptions()) {
+      // Do not spread an uncertain grant or let a stale reseal clear its durable renewal owner.
+      if (provider.renews && models.pendingRenewal(personId)) continue;
       const call = { provider: provider.name, personId };
       out.push({
         what: `a ${provider.title} sign-in`,
@@ -107,7 +109,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
         record: (m, fp) => {
           const now = models.subscription(personId);
           const on = now && holding(now.sealedOn, m, fp);
-          if (now && on) models.putSubscription(personId, { ...now, sealedOn: on });
+          if (now && on && !models.pendingRenewal(personId)) models.putSubscription(personId, { ...now, sealedOn: on });
         },
       });
     }

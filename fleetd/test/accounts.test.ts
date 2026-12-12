@@ -332,6 +332,34 @@ test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from G
   ]);
 });
 
+test("a lost rotation reply pins the original ChatGPT holder across a hub restart", async () => {
+  const { hub, link } = setup();
+  const personId = "p_bbbbbbbb";
+  const accounts = new ModelAccountStore(hub.db, providerFor("openai")!);
+  accounts.putSubscription(personId, { ...sub(["lab", "mac"]), plan: "ChatGPT Plus" });
+  link.caps.add("model_accounts").add("codex");
+  const attempts: string[] = [];
+  link.answer = (machine, c) => {
+    if (c.renew) {
+      attempts.push(machine);
+      link.online.delete(machine);
+      throw new Error("connection dropped after rotation");
+    }
+    const rotated = machine === "lab" && attempts.length > 0;
+    return { kind: "model_signin_renewed", fingerprint: rotated ? "next" : "ab12cd34", expiresAtMs: hub.clock.now() + (rotated ? 10 * 86_400_000 : 3_600_000) };
+  };
+  await renewSignins(hub);
+  expect(attempts).toEqual(["lab"]);
+  const restarted = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, hub.db, hub.clock);
+  restarted.area("node_port", () => fakeNodePort(link));
+  await renewSignins(restarted);
+  expect(attempts).toEqual(["lab"]);
+  link.online.add("lab");
+  await renewSignins(restarted);
+  expect(attempts).toEqual(["lab"]);
+  expect(accounts.subscription(personId)?.sealedOn).toEqual([{ machineId: "lab", fingerprint: "next" }]);
+});
+
 test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace through one machine a day ahead", async () => {
   const { hub, link, call, bob } = setup();
   link.caps.add("model_accounts").add("model_signin_renew");

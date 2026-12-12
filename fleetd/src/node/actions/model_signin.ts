@@ -152,9 +152,10 @@ export async function renewSignin(home: string, _env: Env, provider: string, per
   const state = (t: string | undefined): State => t === undefined ? {} : { fingerprint: signinFingerprint(t, provider), expiresAtMs: codex.expiresAt(t) };
   const text = readSignin(dir);
   if (text === undefined || !codex.isSignin(text)) return {};
-  if (!renew) return state(text);
+  // A restarted hub may ask for the outcome while the earlier exchange is still in flight.
   const running = renewals.get(dir);
   if (running) return running;
+  if (!renew) return state(text);
   const exchange = codex.refreshChatgpt(text, fetcher).then((renewed): State => {
     // Sign-out, a replacement sign-in, or a newer copy arriving during the exchange wins.
     const current = readSignin(dir);
