@@ -345,39 +345,73 @@ test("replay keeps native for a shell that comes back: no build is skipped by a 
   expect(replay(null, steps.slice(0, 1)).native).toEqual(["1"]);
 });
 
-const node = (args: Array<string>, env: Record<string, string> = {}) => {
-  const ran = Bun.spawnSync(["node", ...args], { cwd: ROOT, env: { PATH: process.env["PATH"] ?? "", ...env } });
+/**
+ * The release tool's CLI as a workflow runs it: `node`, as the workflows do, or `bun`, the same file under Bun,
+ * which starts several times sooner. A few Node runs prove the commands run under Node; the rest run under Bun so
+ * these tests stay well inside the test runner's time limit.
+ */
+const TOOL = ".github/release/desktop-shell.mts";
+const cli = (runtime: "node" | "bun", args: Array<string>) => {
+  const ran = Bun.spawnSync([runtime === "node" ? "node" : process.execPath, TOOL, ...args], { cwd: ROOT, env: { PATH: process.env["PATH"] ?? "" } });
   return { status: ran.exitCode, out: ran.stdout.toString().trim(), err: ran.stderr.toString() };
 };
 
-test("the workflows' commands run under Node, and the shadow record never fails a job", () => {
-  const tool = ".github/release/desktop-shell.mts";
+/** Two shells' fingerprints (`a` the base, `b` a changed main), written as the CLI writes them. */
+const shells = (() => {
   const base = repo();
   const next = repo();
   put(next.app, "out/main/index.js", "main(2);");
-  const inputs = node([tool, "inputs", base.app]);
-  expect(inputs.status).toBe(0);
-  expect(inputs.out).toBe(print(base).inputsDigest);
-  const fp = (r: { app: string }, name: string) => {
-    const ran = node([tool, "fingerprint", r.app, SHA, NATIVE]);
-    expect(ran.status).toBe(0);
-    writeFileSync(join(TMP, name), ran.out);
+  const write = (r: { app: string }, name: string) => {
+    writeFileSync(join(TMP, name), JSON.stringify(print(r)));
     return join(TMP, name);
   };
-  const [a, b] = [fp(base, "a.json"), fp(next, "b.json")];
-  expect(node([tool, "fingerprint", base.app, SHA]).status).toBe(2);
-  /** An edge directory holding `files` (name: text); `shell` its last native fingerprint, copied from that path. */
-  let edges = 0;
-  const edgeDir = (shell: string | null, files: Record<string, string> = {}) => {
-    const dir = join(TMP, `edge-${String(edges++)}`);
-    mkdirSync(dir, { recursive: true });
-    const feeds = { "latest-mac.yml": `version: ${NATIVE}\n`, "latest-linux.yml": `version: ${NATIVE}\n` };
-    for (const [name, text] of Object.entries({ ...feeds, ...files })) writeFileSync(join(dir, name), text);
-    if (shell !== null) cpSync(shell, join(dir, "fleetd-desktop-shell.json"));
-    return dir;
-  };
+  return { base, next, a: write(base, "a.json"), b: write(next, "b.json") };
+})();
+let edges = 0;
+/** An edge directory holding `files` (name: text); `shell` its last native fingerprint, copied from that path. */
+const edgeDir = (shell: string | null, files: Record<string, string> = {}) => {
+  const dir = join(TMP, `edge-${String(edges++)}`);
+  mkdirSync(dir, { recursive: true });
+  const feeds = { "latest-mac.yml": `version: ${NATIVE}\n`, "latest-linux.yml": `version: ${NATIVE}\n` };
+  for (const [name, text] of Object.entries({ ...feeds, ...files })) writeFileSync(join(dir, name), text);
+  if (shell !== null) cpSync(shell, join(dir, "fleetd-desktop-shell.json"));
+  return dir;
+};
+/**
+ * desktop-shell.sh with edge read from `edge`, or (EDGE_DIR "") through a curl that answers `curl`'s code; its tool
+ * under Node, or (`bun`) under Bun through a `node` on PATH.
+ */
+const sh = (args: Array<string>, edge: string, curl = "404", runtime: "node" | "bun" = "bun") => {
+  const bin = join(TMP, `bin-${runtime}`);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "curl"), `#!/bin/sh\n[ "${curl}" = timeout ] && exit 28\nprintf '%s' "${curl}"\n`, { mode: 0o755 });
+  if (runtime === "bun") writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  const ran = Bun.spawnSync(["bash", ".github/release/desktop-shell.sh", ...args], {
+    cwd: ROOT,
+    env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, EDGE_DIR: edge, GITHUB_REPOSITORY: "o/r" },
+  });
+  return { status: ran.exitCode, out: ran.stdout.toString().trim() };
+};
+
+test("the workflows' commands run under Node", () => {
+  const { base, next, a, b } = shells;
+  const inputs = cli("node", ["inputs", base.app]);
+  expect(inputs).toMatchObject({ status: 0, out: print(base).inputsDigest });
+  const fp = cli("node", ["fingerprint", next.app, SHA, NATIVE]);
+  expect(fp.status).toBe(0);
+  expect(JSON.parse(fp.out)).toEqual(JSON.parse(readFileSync(b, "utf8")));
+  // The shadow record as the workflows run it: the shell script, its tool under Node.
+  expect(sh(["shadow", b, "page-build"], edgeDir(a), "404", "node")).toEqual({
+    status: 0,
+    out: expect.stringMatching(/^desktop-shell shadow: page-build native shell=[0-9a-f]{16} baseline=[0-9a-f]{16}: changed main\/preload code \(contract\)$/u),
+  });
+});
+
+test("the CLI classifies against edge as it reads, and fails on edge that doesn't read as what it is", () => {
+  const { base, a, b } = shells;
+  expect(cli("bun", ["fingerprint", base.app, SHA]).status).toBe(2);
   const decide = (edge: string, shell: string) =>
-    JSON.parse(node([tool, "classify", edge, shell]).out) as { decision: string; reasons: Array<string>; shell: string; baseline: string | null };
+    JSON.parse(cli("bun", ["classify", edge, shell]).out) as { decision: string; reasons: Array<string>; shell: string; baseline: string | null };
   expect(decide(edgeDir(a), b).decision).toBe("native");
   expect(decide(edgeDir(a), a).decision).toBe("unchanged");
   expect(decide(edgeDir(null), a).reasons).toEqual(["no checked native fingerprint to compare with"]);
@@ -396,37 +430,32 @@ test("the workflows' commands run under Node, and the shadow record never fails 
   // Edge that doesn't read as what it is fails, never reads as an empty edge.
   const bads: Array<Record<string, string>> = [{ "renderer.json": "<html>rate limited</html>" }, { "rollout.json": "{" }, { "latest-mac.yml": "" }];
   for (const bad of bads) {
-    const ran = node([tool, "classify", edgeDir(a, bad), a]);
+    const ran = cli("bun", ["classify", edgeDir(a, bad), a]);
     expect([bad, ran.status]).toEqual([bad, 2]);
   }
   expect(edgeOf(edgeDir(a)).edge.offered).toEqual([NATIVE, NATIVE]);
   const p = pack(base);
-  expect(node([tool, "packaged", a, p.asar, p.resources]).status).toBe(0);
-  expect(node([tool, "packaged", b, p.asar, p.resources]).status).toBe(1);
+  expect(cli("bun", ["packaged", a, p.asar, p.resources]).status).toBe(0);
+  expect(cli("bun", ["packaged", b, p.asar, p.resources]).status).toBe(1);
+});
 
-  const bin = join(TMP, "bin");
-  mkdirSync(bin, { recursive: true });
-  /** desktop-shell.sh with edge read from `edge`, or (EDGE_DIR "") through a curl that answers `curl`'s code. */
-  const sh = (args: Array<string>, edge: string, curl = "404") => {
-    writeFileSync(join(bin, "curl"), `#!/bin/sh\n[ "${curl}" = timeout ] && exit 28\nprintf '%s' "${curl}"\n`, { mode: 0o755 });
-    const ran = Bun.spawnSync(["bash", ".github/release/desktop-shell.sh", ...args], {
-      cwd: ROOT,
-      env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, EDGE_DIR: edge, GITHUB_REPOSITORY: "o/r" },
-    });
-    return { status: ran.exitCode, out: ran.stdout.toString().trim() };
-  };
+test("the shadow record never fails a job: edge it can't read or classify is unknown (native)", () => {
+  const { a } = shells;
   const edge = edgeDir(a);
-  const shadow = sh(["shadow", b, "page-build"], edge);
-  expect(shadow.status).toBe(0);
-  expect(shadow.out).toMatch(/^desktop-shell shadow: page-build native shell=[0-9a-f]{16} baseline=[0-9a-f]{16}: changed main\/preload code \(contract\)$/u);
   expect(sh(["shadow", a, "page-build"], join(TMP, "no-edge")).out).toContain("page-build native shell=");
+  writeFileSync(join(TMP, "garbage.json"), "{");
   expect(sh(["shadow", join(TMP, "garbage.json"), "x"], edge)).toEqual({ status: 0, out: expect.stringContaining("x unknown (native)") });
   expect(sh(["shadow", a, "x"], edgeDir(a, { "renderer.json": "{" }))).toEqual({ status: 0, out: "desktop-shell shadow: x unknown (native): couldn't classify: desktop-shell: edge's renderer.json doesn't read as a page" });
   // Edge it can't read is unknown, not empty: a server error or a timeout. Only a 404 says edge has no such file.
   expect(sh(["shadow", a, "x"], "", "503")).toEqual({ status: 0, out: "desktop-shell shadow: x unknown (native): couldn't read edge's fleetd-desktop-shell.json (HTTP 503)" });
   expect(sh(["shadow", a, "x"], "", "timeout")).toEqual({ status: 0, out: "desktop-shell shadow: x unknown (native): couldn't read edge's fleetd-desktop-shell.json (HTTP 000)" });
   expect(sh(["shadow", a, "x"], "", "404").out).toContain("x native shell=");
-  // A failed check never leaves a fingerprint to publish: the marker takes its place.
+});
+
+test("a failed packaged or Mac/Linux check never leaves a fingerprint to publish: the marker takes its place", () => {
+  const { base, a, b } = shells;
+  const edge = edgeDir(a);
+  const p = pack(base);
   const checked = (path: string) => parseFingerprint(readFileSync(path, "utf8")) !== null;
   cpSync(b, join(TMP, "b-packaged.json"));
   expect(sh(["packaged", join(TMP, "b-packaged.json"), p.asar, p.resources, "native-linux"], edge)).toEqual({ status: 0, out: expect.stringContaining("native-linux MISMATCH") });
