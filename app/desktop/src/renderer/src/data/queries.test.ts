@@ -106,6 +106,20 @@ describe("data layer", () => {
     }
   });
 
+  it("reads a bot's AI picks again when its lead fails or answers after it started, that bot's only", () => {
+    const bot0 = { machineId: "devbox", projectId: "bot-00" };
+    const bot1 = { machineId: "devbox", projectId: "bot-01" };
+    for (const type of ["thread.failed", "thread.completed"]) {
+      const picks = effectsOf({ seq: 1, at: AT, type, summary: type, ...bot1, threadId: "t1", data: { status: "failed" } }).invalidate.find((e) => e.tool === "ai_picks_get");
+      expect(picks).toBeDefined();
+      expect(matches(bot1, picks?.where)).toBe(true);
+      expect(matches(bot0, picks?.where)).toBe(false);
+      // The workspace's picks (no bot) aren't read again for a bot's thread.
+      expect(matches({}, picks?.where)).toBe(false);
+    }
+    expect(effectsOf({ seq: 2, at: AT, type: "thread.started", summary: "", ...bot1, threadId: "t1" }).invalidate.some((e) => e.tool === "ai_picks_get")).toBe(false);
+  });
+
   it("fires the first live board refetch promptly and coalesces bursts under 30+ running agents", async () => {
     vi.useFakeTimers();
     const fake = fakeHub();
