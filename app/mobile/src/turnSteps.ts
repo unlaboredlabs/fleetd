@@ -3,7 +3,7 @@
 // moved on, the link came back) waits for it and goes once after it, for all of them: a step every second never
 // starves the list of an answer, and an older answer never lands over a newer one. A read that fails says so, with
 // the workspace's own words and a Try again, rather than "Reading its steps…" for good; one that fails after an
-// earlier one came keeps the steps it had.
+// earlier one came keeps the steps it had, marked as not current (`stale`, with why and a Try again).
 import { mergeSteps, stepLabel, type HubError, type ProjectRef, type StepLabel, type WorkStep } from "./desktop";
 import type { Hub } from "./screens/manage/api";
 
@@ -14,7 +14,7 @@ export type TimedStep = StepLabel & { readonly at: number };
 
 export type TurnStepsView =
   | { readonly t: "reading" }
-  | { readonly t: "read"; readonly steps: readonly TimedStep[] }
+  | { readonly t: "read"; readonly steps: readonly TimedStep[]; readonly stale?: string }
   | { readonly t: "failed"; readonly why: string };
 
 /**
@@ -111,8 +111,9 @@ export class TurnStepsReader {
     this.#out = false;
     if (this.#stopped) return;
     if (r.ok) this.#set({ t: "read", steps: r.steps });
-    // A read that failed after one came keeps the steps it had: the next step reads them again.
-    else if (this.#view.t !== "read") this.#set({ t: "failed", why: stepsFailedWords(r.error) });
+    // A read that failed after one came keeps the steps it had, said to be no longer current, until one reads again.
+    else if (this.#view.t === "read") this.#set({ t: "read", steps: this.#view.steps, stale: stepsFailedWords(r.error) });
+    else this.#set({ t: "failed", why: stepsFailedWords(r.error) });
     if (this.#again) void this.#go();
   }
 }

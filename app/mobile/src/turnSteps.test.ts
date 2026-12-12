@@ -68,7 +68,7 @@ describe("the lead's steps under its working line", () => {
     expect(r.view).toEqual({ t: "read", steps: [step("Ran `a`", 1), step("Ran `b`", 2)] });
   });
 
-  test("a later read that fails keeps the steps already read; nothing shows after the list closes", async () => {
+  test("a later read that fails keeps the steps already read, marked not current; nothing shows after the list closes", async () => {
     const { out, read } = held();
     const views: TurnStepsView[] = [];
     const r = new TurnStepsReader(read, (v) => views.push(v));
@@ -78,14 +78,19 @@ describe("the lead's steps under its working line", () => {
     r.want();
     out[1]!.resolve({ ok: false, error: { code: "disconnected", message: "The link dropped." } });
     await flush();
-    expect(r.view).toEqual({ t: "read", steps: [step("Ran `a`", 1)] });
+    expect(r.view).toEqual({ t: "read", steps: [step("Ran `a`", 1)], stale: "Couldn’t read its steps: The link dropped." });
+    r.retry();
+    expect(out).toHaveLength(3);
+    out[2]!.resolve({ ok: true, steps: [step("Ran `a`", 1), step("Ran `b`", 2)] });
+    await flush();
+    expect(r.view).toEqual({ t: "read", steps: [step("Ran `a`", 1), step("Ran `b`", 2)] });
     r.want();
     r.stop();
-    out[2]!.resolve({ ok: true, steps: [] });
+    out[3]!.resolve({ ok: true, steps: [] });
     await flush();
     r.want();
-    expect(out).toHaveLength(3);
-    expect(views).toHaveLength(1);
+    expect(out).toHaveLength(4);
+    expect(views).toHaveLength(3);
   });
 
   test("readTurnSteps: a refusal comes back as one; a lead with no thread yet has no steps yet", async () => {

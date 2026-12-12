@@ -9,7 +9,7 @@
 // message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
 // (WakeSlot; its timing, shared/wakeHold.ts).
 import { useEffect, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import {
   activityLabel,
@@ -266,7 +266,8 @@ function Runs({ text }: { text: string }) {
 /**
  * The turn's last few steps under the row, oldest first, each in plain words with its time into the turn, the one it
  * is on now last and in full voice: read when opened (turnSteps.ts, one read at a time), again as its step moves on and
- * when the link is back. A read that failed says why, with Try again; one that comes back empty shows what it does now.
+ * when the link or the app is back. A read that failed says why, with Try again, under the steps it had (none in full
+ * voice then, as they may no longer be current); one that comes back empty shows what it does now.
  */
 function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number | undefined; now: number; doing: string | undefined }) {
   const t = useTheme();
@@ -285,39 +286,57 @@ function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number
   useEffect(() => {
     if (live) reader?.want();
   }, [reader, live, doing]);
+  // And back from behind: the chat's lane slept (session.ts sleep) while the lead may have run steps and come back to
+  // the same words, with the link live throughout.
+  useEffect(() => {
+    if (reader === undefined || !live) return;
+    let was = AppState.currentState;
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active" && was === "background") reader.want();
+      was = s;
+    });
+    return () => sub.remove();
+  }, [reader, live]);
   const shown = view.t === "read" ? view.steps : [];
+  const stale = view.t === "read" ? view.stale : undefined;
+  const why = view.t === "failed" ? view.why : stale;
+  const retry = (
+    <Pressable
+      accessibilityRole="button"
+      hitSlop={space.sm}
+      onPress={() => {
+        haptics.tap();
+        reader?.retry();
+      }}
+    >
+      <Text style={[type.footnote, styles.act, { color: t.label }]}>Try again</Text>
+    </Pressable>
+  );
   return (
     <Animated.View entering={FadeIn.duration(200)} style={styles.steps}>
       {view.t === "reading" ? (
         <Text style={[type.footnote, { color: t.secondary }]}>Reading its steps…</Text>
-      ) : view.t === "failed" ? (
-        <View style={styles.step}>
-          <Text style={[type.footnote, styles.stepText, { color: t.secondary }]} accessibilityLiveRegion="polite">
-            {view.why}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            hitSlop={space.sm}
-            onPress={() => {
-              haptics.tap();
-              reader?.retry();
-            }}
-          >
-            <Text style={[type.footnote, styles.act, { color: t.label }]}>Try again</Text>
-          </Pressable>
-        </View>
-      ) : shown.length === 0 ? (
+      ) : view.t === "failed" ? null : shown.length === 0 && stale === undefined ? (
         <Text style={[type.footnote, { color: t.secondary }]}>{doing ?? "Thinking"}</Text>
       ) : (
+        // Steps whose refresh failed are no longer current: none in full voice, and why under them.
         shown.map((step, i) => (
           <View key={`${String(i)}:${step.text}`} style={styles.step}>
-            <Text style={[type.footnote, styles.stepText, { color: i === shown.length - 1 ? t.label : t.secondary }]} numberOfLines={1}>
+            <Text style={[type.footnote, styles.stepText, { color: i === shown.length - 1 && stale === undefined ? t.label : t.secondary }]} numberOfLines={1}>
               <Runs text={step.text} />
               {step.failed === undefined ? null : <Text style={{ color: t.danger }}>{` · ${step.failed}`}</Text>}
             </Text>
             {since === undefined ? null : <Text style={[type.footnote, styles.count, { color: t.tertiary }]}>{turnClock(Math.min(step.at, now) - since)}</Text>}
           </View>
         ))
+      )}
+      {why === undefined ? null : (
+        <View style={styles.step}>
+          <Text style={[type.footnote, styles.stepText, { color: t.secondary }]} accessibilityLiveRegion="polite">
+            {why}
+          </Text>
+          {retry}
+        </View>
       )}
     </Animated.View>
   );
