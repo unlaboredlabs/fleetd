@@ -1,12 +1,13 @@
 // A task restarted fresh goes on with its scratch dir: the files it kept in $TMPDIR (clones, worktrees, drafts) are
 // still there in its new session, and through a node restart. They go only when the task can't come back: with its
 // worktree's removal (even one refused for unsaved work), or, with none, a while after its last turn.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import * as worktree from "../../src/node/worktree/index.ts";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 import { tempHome } from "../helpers.ts";
 import { untilTruthy } from "./session-kit.ts";
@@ -116,6 +117,37 @@ test("a removal reports an active run to the hub for retry without disturbing it
   } finally {
     await k.service.stopAll();
     k.home.done();
+  }
+});
+
+test("a send cannot start while removal waits for the host or deletes the checkout", async () => {
+  const kit = await nodeKit();
+  const send = (runId: string) => kit.call("send", { sessionId: "writer", runId, text: "continue" });
+  const remove = worktree.remove;
+  let duringDeletion: ReturnType<typeof send> | undefined;
+  const deletion = spyOn(worktree, "remove").mockImplementation((...args) => {
+    duringDeletion = send("during-deletion");
+    return remove(...args);
+  });
+  try {
+    await kit.launch("writer", "first");
+    await until("the first run", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    const removal = kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    const duringExit = send("during-exit");
+    expect((await removal).result).toEqual({ ok: { kind: "done" } });
+    for (const reply of [await duringExit, await duringDeletion]) {
+      expect(reply?.result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("removal") } });
+    }
+    expect(kit.service.store.runs("writer").map((run) => run.id)).toEqual(["first"]);
+    expect(existsSync(path)).toBe(false);
+    expect((await send("during-exit")).result).toMatchObject({ ok: { kind: "sent" } });
+    await until("the retry", kit.done("writer", "during-exit"));
+    expect(existsSync(path)).toBe(true);
+  } finally {
+    deletion.mockRestore();
+    await kit.service.stopAll();
+    kit.home.done();
   }
 });
 

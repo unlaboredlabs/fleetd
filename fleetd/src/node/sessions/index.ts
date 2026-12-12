@@ -517,6 +517,7 @@ export class SessionService {
   #active = new Set<string>();
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
+  #removing = new Set<string>();
   /** What a start's `#spec` left out of its MCP servers, for the note its `#spawn` sends ahead (../mcp_reach.ts). */
   #mcpSkipped = new Map<string, string>();
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
@@ -1674,6 +1675,7 @@ export class SessionService {
   }
 
   async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<{ queued: boolean; differentText?: true }> {
+    if (this.#removing.has(id)) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (this.store.session(id)?.local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
@@ -3562,6 +3564,17 @@ export class SessionService {
   }
 
   async #stop(id: string, removeWorktree: boolean, why = "stopped", superseded = false): Promise<SessionOutput> {
+    if (!removeWorktree) return this.#stopSession(id, false, why, superseded);
+    if (this.#removing.has(id)) throw invalid(`session ${id} already has a worktree removal in progress`);
+    this.#removing.add(id);
+    try {
+      return await this.#stopSession(id, true, why, superseded);
+    } finally {
+      this.#removing.delete(id);
+    }
+  }
+
+  async #stopSession(id: string, removeWorktree: boolean, why: string, superseded: boolean): Promise<SessionOutput> {
     // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
     // or a pending recovery wake, and check again after waiting for the agent to exit.
     const checkRemoval = () => {
