@@ -660,10 +660,14 @@ test("an ask the lead already had is never asked again after a hub restart: its 
   }
 });
 
-test("a turn's end logged but not yet checked leaves B open past a background run's unmarked update", () => {
+test("a turn's end logged but not yet checked leaves B open past a background run's unmarked update, before the project's first check too", () => {
+  for (const first of [false, true]) loggedNotChecked(first);
+});
+
+function loggedNotChecked(checkedBefore: boolean) {
   const { hub, thread, runs, ask, open, at, end, done } = runsRig();
   try {
-    end(1);
+    if (checkedBefore) end(1);
     const a = ask("Which model?");
     const b = ask("Why is login down?");
     chat(hub).add(PROJECT, { author: "lead", text: `[${a.m.messageId}] Astra.`, reach: reachOf(thread, runs, { id: "t1", role: "assistant", text: "", createdAt: at(), runId: b.run.id }) });
@@ -679,7 +683,7 @@ test("a turn's end logged but not yet checked leaves B open past a background ru
   } finally {
     done();
   }
-});
+}
 
 test("a hub restart after two busy turn ends with B deferred asks for B once at the next quiet end, and an update meanwhile doesn't answer it", async () => {
   const { hub, thread, wakes, end, restart, deliver, done } = await restartRig();
@@ -727,6 +731,31 @@ test("when a background run drains the queue and only its end is read, the ask's
     unanswered(hub(), PROJECT, thread, end(ask));
     expect(wakes).toHaveLength(1);
     expect(events(hub()).page(0).events.filter((e) => e.type === "chat.activity")).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("an ask the node took before a hub restart lost its send's answer isn't asked again: its run's quiet end says so once", async () => {
+  const { hub, thread, wakes, end, deliver, restart, done } = await restartRig();
+  try {
+    unanswered(hub(), PROJECT, thread, end());
+    const b = chat(hub()).add(PROJECT, { author: "human", text: "Why is login down?", delivery: "turn" }).message.messageId;
+    unanswered(hub(), PROJECT, thread, end(sendRunId(thread, `chat:${b}`)));
+    expect(wakes).toHaveLength(1);
+    // The node takes the ask, but the hub stops before the send's answer comes back.
+    let took: string | undefined;
+    leadWiring(hub()).ports.send = async (target, _text, id) => {
+      took = sendRunId(target, id);
+      restart();
+      throw new Error("hub stopped before the send's answer");
+    };
+    await deliver(wakes[0]!);
+    // The ask's run ends quiet: no second ask, and the chat says once that the lead didn't reply.
+    expect(unanswered(hub(), PROJECT, thread, end(took))).toBe(true);
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(events(hub()).page(0).events.filter((e) => e.type === "chat.activity").map((e) => (e.data as { label?: string }).label)).toEqual([NO_REPLY_LINE]);
   } finally {
     done();
   }

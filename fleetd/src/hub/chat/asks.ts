@@ -39,7 +39,7 @@ export function dropFact(hub: Hub, r: ProjectRef, id: string): void {
 
 /**
  * Whether the check keeps its facts for the project yet: a hub from before them knew nothing of its open messages, so
- * until a turn's end first checks there (unanswered.ts `firstCheck`), none counts as unchecked.
+ * a turn's end first checking there (unanswered.ts `firstCheck`) marks those older than the end before it checked.
  */
 export function factsKept(hub: Hub, r: ProjectRef): boolean {
   return hub.db.all("SELECT 1 FROM chat_unanswered WHERE machine_id = ? AND project_id = ? LIMIT 1", [r.machineId, r.projectId]).length > 0;
@@ -56,10 +56,11 @@ export function askWaits(hub: Hub, r: ProjectRef, messageId: string): boolean {
 
 /**
  * Where the person's message stands for a reply naming none (chat/index.ts `reached`): `waits`, for an ask the lead
- * hasn't had; `unchecked`, its turn's end not checked yet, so a reply from another turn doesn't answer it.
+ * hasn't had; `unchecked`, no turn's end checked it yet (before a project's first check too), so a reply from another
+ * turn doesn't answer it.
  */
 export function standing(hub: Hub, r: ProjectRef, messageId: string): "waits" | "unchecked" | undefined {
   const fact = factsOf(hub, r, [messageId]).get(messageId);
   if (fact === "deferred" || fact === "queued") return "waits";
-  return fact === undefined && factsKept(hub, r) ? "unchecked" : undefined;
+  return fact === undefined ? "unchecked" : undefined;
 }
