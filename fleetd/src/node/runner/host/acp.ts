@@ -10,7 +10,7 @@
 // its `session/prompt` answer, or from the process exit. A plain send while a turn runs waits for it (Queued). A
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
 // turn on as the new one, so the running run ends superseded by it, as Claude's turn does at its next
-// tool call. fx takes no prompt while one runs, so there a mode-`boundary` send waits as a plain one. A mode-`now` send
+// tool call. fx takes no prompt while one runs, so its steers go ahead of waiting plain sends at turn end. A mode-`now` send
 // cancels the turn, which ends superseded by it too.
 //
 // A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
@@ -25,8 +25,9 @@ import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
+import { redact } from "../../../shared/redact.ts";
 import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
+import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, refusalWords, saidNothing } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -199,9 +200,37 @@ function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, stri
     case "move":
       return path ? [{ type: "file_change", toolName: name, path }, title] : [{ type: "tool", toolName: name, input, outputOmitted: false }, title];
   }
+  // What a search looked for (fx's `pattern`, agy's `Query` and `Pattern`) and the page a fetch read (agy's `Url`, fx's `url`),
+  // shown in the activity and kept in history: a credential in either shows as [secret].
+  const shown = (v: string | undefined) => (v === undefined ? undefined : redact(v));
+  const pattern = shown(str(input.pattern) ?? str(input.Pattern) ?? str(input.Query) ?? str(input.query));
+  const url = shown(pageOnly(str(input.Url) ?? str(input.url)));
   const cls: ToolClass | undefined =
-    call.kind === "read" ? { type: "read", ...(path ? { path } : {}) } : call.kind === "search" ? { type: "search" } : call.kind === "fetch" ? { type: "web", ...(str(input.Url) ? { url: str(input.Url)! } : {}) } : undefined;
+    call.kind === "read" && !path && pattern
+      ? { type: "search", pattern }
+      : call.kind === "read"
+        ? { type: "read", ...(path ? { path } : {}) }
+        : call.kind === "search"
+          ? { type: "search", ...(pattern ? { pattern } : {}) }
+          : call.kind === "fetch"
+            ? { type: "web", ...(url ? { url } : {}) }
+            : undefined;
   return [{ type: "tool", toolName: name, input, outputOmitted: false, ...(cls ? { class: cls } : {}) }, title];
+}
+
+/** A URL as the activity shows it: the page, without its query, fragment or sign-in, where a token may ride in any shape. */
+function pageOnly(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    const u = new URL(raw);
+    u.search = "";
+    u.hash = "";
+    u.username = "";
+    u.password = "";
+    return u.toString();
+  } catch {
+    return raw.split(/[?#]/u)[0];
+  }
 }
 
 /** A tool call's name and input shaped for SpanBuilder's toolKind/toolLabel. */
@@ -296,7 +325,10 @@ export class AcpDriver {
   #sessionId: string | undefined;
   #version = "";
   /** Sends waiting for the session to come up or for the running turn to end, oldest first. */
-  #waiting: { runId: string; text: string }[] = [];
+  #waiting: { runId: string; text: string; mode: SendMode }[] = [];
+  /** How often an fx steer has passed the oldest plain prompt still waiting. */
+  #passed = 0;
+  #started = false;
   /** The run whose prompt is out. */
   #active: string | undefined;
   /** Every run sent and not yet ended. */
@@ -399,8 +431,10 @@ export class AcpDriver {
     readonly sessionId = "acp",
     readonly lastPromptSha?: string,
     readonly keepPromptSha: (sha: string) => void = () => {},
+    readonly passes?: { previous: number; keep: (count: number) => void },
   ) {
     this.#fx = spec.agent === "fx";
+    this.#passed = passes?.previous ?? 0;
     this.#name = this.#fx ? "fx" : "Antigravity";
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
@@ -426,7 +460,7 @@ export class AcpDriver {
   send(runId: string, text: string, mode: SendMode, now?: Now): AcpOut {
     const out: AcpOut = { events: [], replies: [] };
     this.#open.push(runId);
-    this.#waiting.push({ runId, text });
+    this.#waiting.push({ runId, text, mode });
     // The agent refused its start before this came: the send fails at once in its words rather than wait forever.
     if (this.#startError !== undefined) {
       this.#startFailed(this.#startError, now ?? systemNow(), out);
@@ -540,7 +574,12 @@ export class AcpDriver {
 
   exited(exit: ExitInfo, now: Now): RunnerEvent[] {
     const out: AcpOut = { events: [], replies: [] };
-    for (const runId of [...this.#open]) {
+    // A replacement process takes the first resend as its initial prompt. Hand it the same turn we
+    // would have started here; the rest retain their arrival order and can still be withdrawn.
+    const first = this.#fx && this.#closed && !this.#stopping ? this.#takeNext()?.runId : undefined;
+    if (first !== undefined && this.#passed) this.passes?.keep(this.#passed);
+    const open = first === undefined ? [...this.#open] : [first, ...this.#open.filter((r) => r !== first)];
+    for (const runId of open) {
       const outcome: RunOutcome =
         this.#stopping || this.#cancelled
           ? "Interrupted"
@@ -727,11 +766,27 @@ export class AcpDriver {
     }
   }
 
-  /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
+  #takeNext() {
+    // Never pass the initial prompt (it can carry the brief and unsent instructions). After that give fx
+    // steers the next turn, in order, but let the oldest wake through after three passes. A wake carrying
+    // changed instructions or a compact command has to precede later steers just as another steer does.
+    let next = 0;
+    if (this.#fx && this.#started && (this.#passed < 3 || this.#waiting.some((w) => w.mode === "now"))) {
+      // The node can prepend unsent context to the instruction update. This marker only affects order.
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.text === COMPACT || /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(w.text));
+      if (first > 0) next = first;
+    }
+    // A replacement's initial prompt was already selected and counted by the outgoing host.
+    if (this.#started) this.#passed = next > 0 ? this.#passed + 1 : 0;
+    return this.#waiting.splice(next, 1)[0];
+  }
+
+  /** Sends the next waiting prompt, when the session is up and no turn runs. */
   #next(now: Now, out: AcpOut): void {
     if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined || this.#closed) return;
-    const w = this.#waiting.shift();
+    const w = this.#takeNext();
     if (!w) return;
+    this.#started = true;
     this.#begin(w.runId, now, out);
     // The context grew past the role's size in the turn before: it compacts first, and this prompt goes once it has.
     if (this.#over && !this.#fx && !w.text.trimStart().startsWith("/")) this.#compact(w.runId, w.text, false, out);
@@ -880,6 +935,12 @@ export class AcpDriver {
     if (c?.runId === runId && c.running) {
       c.running = false;
       if (c.done) this.#compacting = undefined;
+    }
+    // fx 0.0.18 sends a streamed provider failure as a final text chunk, then fails session/prompt with just
+    // “ModelError”. Use that notice, not an earlier reply already flushed before a tool call.
+    if (this.#fx && (failed === "ModelError" || reason === "refused") && this.#text.text.trim()) {
+      this.#text.text = refusalWords(this.#text.text);
+      if (failed === "ModelError") failed = this.#text.text;
     }
     this.#flush(now, out);
     const own = this.#usageOf(result);

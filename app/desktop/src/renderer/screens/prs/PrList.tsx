@@ -195,6 +195,11 @@ function RowLink({ row, nowMs, ...rest }: { row: PrRow; nowMs: number } & Compon
           </span>
         </span>
         <span className={s.metaParts}>
+          {row.urgent === true && isOpen(row) ? (
+            <span className={s.stateWord} data-urgent="">
+              urgent
+            </span>
+          ) : null}
           {/* A review that waits for you says so itself, in amber: "Needs you · same finding twice". */}
           {meta.state.word === "open" || meta.review?.tone === "needs-you" ? null : (
             <span className={s.stateWord} data-tone={meta.state.tone}>

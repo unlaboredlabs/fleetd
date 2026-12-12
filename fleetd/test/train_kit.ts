@@ -890,6 +890,7 @@ export class FakeHost implements TrainHost {
 export class CleanGate implements ReviewGate {
   reviewed: string[] = [];
   blocking = new Set<string>();
+  blocked = (change: Change): boolean => this.blocking.has(change.changeId);
   async review(change: Change): Promise<Verdict> {
     this.reviewed.push(change.changeId);
     if (this.blocking.has(change.changeId)) return { kind: "blocked" };

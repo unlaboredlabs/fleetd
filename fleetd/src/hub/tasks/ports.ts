@@ -175,6 +175,8 @@ export interface TaskPorts {
    * Undefined when the node could not say; plain ports never can.
    */
   latestText?(thread: ThreadRef): Promise<string | undefined>;
+  /** The user message the node recorded for this run, even if fx rolled it back. */
+  runInput?(thread: ThreadRef, runId: string): Promise<string | undefined>;
   /** Whether a command the agent runs in the background may still be running, its end to wake the agent
    * (thread_view.ts `backgroundRunning`); undefined when unread, and from plain ports. */
   backgroundRunning?(thread: ThreadRef, nowMs: number): Promise<boolean | undefined>;
@@ -434,6 +436,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       return pending ? pendingQuestionText(pending) : undefined;
     },
     latestText: (thread) => ex().views.latestText(thread).catch(() => undefined),
+    runInput: async (thread, runId) => {
+      const message = (await ex().views.view(thread).catch(() => undefined))?.view.messages.get(runId);
+      return message?.role === "user" ? message.text : undefined;
+    },
     backgroundRunning: (thread, nowMs) => ex().views.backgroundRunning(thread, nowMs).catch(() => undefined),
     workSteps: async (thread) => {
       try {

@@ -297,6 +297,8 @@ const OUT_OF_CREDIT = /insufficient_quota|exceeded your current quota|billing_ha
 const PLAN_LIMIT = /usage_limit_reached|usage limit has been reached/i;
 const RATE_LIMITED = /HTTP 429|rate.?limit/i;
 const SERVER = /HTTP 5\d\d|overloaded|server_error/i;
+const SECURITY_FLAG = /content was flagged for possible cybersecurity risk/i;
+const CONTENT_FLAG = /content_policy_violation|blocked by the content filter|content was flagged for possible/i;
 const MODEL_UNKNOWN = /model_not_found|does not exist or you do not have access|not a supported model|Unknown model/i;
 
 /** A ChatGPT plan's limit fx kept retrying on: the host cancels the turn and reports it, as fx never ends it alone. */
@@ -332,6 +334,8 @@ export const saidNothing = (text: string): boolean => /^[\w.:-]{1,40}$/.test(tex
 export function classify(text: string): RunFailure | undefined {
   const said = text.trim();
   const fail = (cls: RunFailure["class"], message: string): RunFailure => ({ class: cls, message: said && !said.startsWith(message) ? `${message}\n${said}` : message, retries: 0 });
+  if (SECURITY_FLAG.test(said)) return fail("content_safety", "OpenAI flagged this turn as a possible security risk.");
+  if (CONTENT_FLAG.test(said)) return fail("content_safety", "OpenAI blocked this turn under its content safety policy.");
   if (SIGNIN_GONE.test(said)) return fail("auth", SIGNIN_TEXT);
   if (RENEW_LATER.test(said)) return fail("auth", RENEW_TEXT);
   if (said.startsWith(KEY_RATE_TEXT)) return fail("rate_limit", KEY_RATE_TEXT);
@@ -345,6 +349,12 @@ export function classify(text: string): RunFailure | undefined {
   return undefined;
 }
 
+/** fx gives a direct refusal as “HTTP 400: <body>” and a streamed one as “code: message”. Keep the code
+ * for classification (model_not_found, content_policy_violation, …), not the raw JSON in the conversation. */
+export function refusalWords(text: string): string {
+  return text.trim().replace(/^((?:[\w.-]+:\s*)?(?:HTTP [45]\d\d:\s*)?)(\{.*\})$/su, (_, prefix, body) => prefix + codexWords(body, true));
+}
+
 /** How long a turn fx keeps retrying on a ChatGPT plan's limit runs before the host cancels it: tries, or ms since the first. */
 export const LIMIT_TRIES = 3;
 export const LIMIT_WAIT_MS = 90_000;
@@ -355,12 +365,15 @@ export const KEY_LIMIT_WAIT_MS = 5 * 60_000;
 export const CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses";
 
 /** ChatGPT's words in an error's body: its `detail` (a string, or `{ message }`) or `error.message`, else the start. */
-function codexWords(body: string): string {
+function codexWords(body: string, keepCode = false): string {
   try {
     const v = JSON.parse(body) as { detail?: unknown; error?: unknown };
     for (const said of [v.detail, v.error]) {
-      const message = typeof said === "object" && said !== null ? (said as { message?: unknown }).message : said;
-      if (typeof message === "string" && message.trim() !== "") return message.replace(/\s+/gu, " ").trim().slice(0, 300);
+      const { message, code } = typeof said === "object" && said !== null ? (said as { message?: unknown; code?: unknown }) : { message: said, code: undefined };
+      if (typeof message === "string" && message.trim() !== "") {
+        const prefix = keepCode && typeof code === "string" && code ? `${code}: ` : "";
+        return prefix + message.replace(/\s+/gu, " ").trim().slice(0, 300);
+      }
     }
   } catch {}
   return body.trim().split("\n")[0]?.slice(0, 300) || "no reason given";

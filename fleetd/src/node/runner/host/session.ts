@@ -21,7 +21,7 @@ import { nowIso } from "../../util.ts";
 import { dedupe, signal, type Proc } from "../procs.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
 import type { PermissionDecision, SendMode } from "../../../shared/sessions.ts";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { decodeLine } from "./protocol.ts";
@@ -167,6 +167,16 @@ function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Drive
   try {
     lastPromptSha = readFileSync(promptShaFile, "utf8").trim() || undefined;
   } catch {}
+  // One-shot handoff: a replacement fx resumes the same queue, including the passes already spent
+  // ahead of its oldest wake. A later unrelated resume must not inherit that count.
+  const passesFile = `${spec.stateFile}.passes`;
+  let previous = 0;
+  if (spec.agent === "fx") {
+    try {
+      previous = Number(readFileSync(passesFile, "utf8")) || 0;
+      unlinkSync(passesFile);
+    } catch {}
+  }
   const acp = new AcpDriver(
     spec,
     resume,
@@ -176,6 +186,16 @@ function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Drive
     sessionId,
     lastPromptSha,
     (sha) => writeFileSync(promptShaFile, sha),
+    {
+      previous,
+      keep: (count) => {
+        try {
+          writeFileSync(passesFile, String(count));
+        } catch {
+          warn("could not carry the wake queue's pass count to the replacement fx");
+        }
+      },
+    },
   );
   return {
     start: () => acp.start(),

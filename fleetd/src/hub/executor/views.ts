@@ -4,7 +4,7 @@
 // nobody has read it for a minute (a pinned follow stays until released).
 import type { MachineId, ThreadRef } from "../../shared/contracts.ts";
 import { CAP_BACKGROUND_UNTIL } from "../../shared/node_link.ts";
-import type { RunInfo, ThreadEventFrame, ThreadItem, ThreadMessage } from "../../shared/sessions.ts";
+import { runActive, type RunInfo, type ThreadEventFrame, type ThreadItem, type ThreadMessage } from "../../shared/sessions.ts";
 import { clip } from "../api/refusals.ts";
 import { link } from "../link/server.ts";
 import { store } from "../store/hub_store.ts";
@@ -324,7 +324,15 @@ export class Views {
   async messages(r: ThreadRef): Promise<ThreadMessage[]> {
     this.summaryOf(r);
     const w = await this.view(r);
-    return [...w.view.messages.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // Keep the node's transcript order on a clock tie: a final :m10 can follow commentary :m9 in one ms.
+    return [...w.view.messages.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+  }
+
+  /** A followed session still has work (even if only queued). Never starts a follow. */
+  busy(r: ThreadRef): boolean {
+    const view = this.watches.get(keyOf(r))?.view;
+    if (view?.ready) for (const run of view.runs.values()) if (runActive(run.status)) return true;
+    return false;
   }
 
   /** The session's runs as its view holds them, every one its node keeps, each with how it is or ended. */

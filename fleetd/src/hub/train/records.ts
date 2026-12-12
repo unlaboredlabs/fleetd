@@ -438,10 +438,11 @@ export class ChangeRecords {
     this.db.conn.query("DELETE FROM train_waits WHERE kind = ?1 AND state = ?2").run(kind, state);
   }
 
-  /** The Changes waiting in a repo's queue, in train order, drafts at the back. */
+  /** The Changes waiting in a repo's queue, in train order: urgent first, then normal, drafts at the back. */
   line(repo: string): Change[] {
     const queued = this.inTrain(repo, QUEUED_STATES);
-    return [...queued.filter((c) => !isDraft(c)), ...queued.filter(isDraft)];
+    const active = queued.filter((c) => !isDraft(c));
+    return [...active.filter((c) => c.urgent === true), ...active.filter((c) => c.urgent !== true), ...queued.filter(isDraft)];
   }
 
   /** The line as the apps show it: the queue without the Changes left for a person, which the train never takes. */

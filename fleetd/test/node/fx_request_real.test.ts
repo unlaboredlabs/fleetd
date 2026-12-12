@@ -8,6 +8,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sendRunId } from "../../src/hub/executor/sessions.ts";
+import { tasksKit, until } from "../tasks-kit.ts";
 import * as fx from "../../src/node/runner/fx.ts";
 import { marker } from "../../src/node/runner/host.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -37,7 +39,7 @@ const CHATGPT_MODELS = {
 
 /** A stand-in model: a turn's first call asks for one shell command, the call with its output answers; each reply
  * reasons first (an encrypted reasoning item fx must send back unchanged). fx's session-title calls just answer. */
-function standIn() {
+function standIn(flag?: "http" | "stream", flagAt = 1) {
   const calls: Call[] = [];
   let n = 0;
   const event = (o: Record<string, unknown>) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
@@ -52,6 +54,12 @@ function standIn() {
       const titling = body.tool_choice === "none" || body.model !== "gpt-6.3-astra";
       if (!titling) calls.push({ body, sessionHeader: req.headers.get("session-id") });
       const i = ++n;
+      if (!titling && flag && calls.length === flagAt) {
+        const error = { code: "invalid_request_error", message: "This content was flagged for possible cybersecurity risk." };
+        if (flag === "http") return Response.json({ error }, { status: 400 });
+        const response = { id: `resp_${i}`, object: "response", model: body.model, status: "failed", error, output: [] };
+        return new Response(event({ type: "response.failed", response }), { headers: { "content-type": "text/event-stream" } });
+      }
       const last = body.input?.at(-1);
       const reasoning = { type: "reasoning", id: `rs_${i}`, summary: [{ type: "summary_text", text: `thought ${i}` }], encrypted_content: `enc-${i}` };
       const answer = titling || last?.type === "function_call_output"
@@ -71,10 +79,8 @@ function standIn() {
   return { calls, at: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 }
 
-/** Two turns, a restart that resumes the conversation, and a third, as the session host runs fx on `auth`. */
-async function converse(auth: fx.Auth, home: string, extraEnv: Record<string, string>): Promise<void> {
-  const dir = join(root, `${auth.kind}-session`);
-  mkdirSync(dir);
+function driver(auth: fx.Auth, home: string, extraEnv: Record<string, string>) {
+  const dir = mkdtempSync(join(root, `${auth.kind}-session-`));
   const cwd = join(dir, "work");
   mkdirSync(cwd);
   const spec = fx.spec({ cwd, addDirs: [], mcpConfig: JSON.stringify({ mcpServers: {} }), systemPrompt: "You are a fleetd agent on the devbox.", model: MODEL, effort: EFFORT, approval: false, deny: [], allow: [], ask: [], stateFile: join(dir, "fx-session"), apiKey: auth.kind === "key" });
@@ -94,28 +100,34 @@ async function converse(auth: fx.Auth, home: string, extraEnv: Record<string, st
     }
     return { session, events };
   };
-  const turn = async (s: Awaited<ReturnType<typeof start>>, runId: string) => {
-    s.session.command({ Send: { run_id: runId, text: `turn ${runId}`, mode: "plain" } });
+  const turn = async (s: Awaited<ReturnType<typeof start>>, runId: string, text = `turn ${runId}`) => {
+    s.session.command({ Send: { run_id: runId, text, mode: "plain" } });
     const ended = () => s.events.find((e): e is Extract<RunnerEvent, { RunEnded: unknown }> => typeof e === "object" && "RunEnded" in e && e.RunEnded.run_id === runId)?.RunEnded;
     const deadline = Date.now() + 60_000;
     while (!ended() && Date.now() < deadline) await Bun.sleep(20);
-    expect(ended()?.outcome).toEqual({ Completed: { text: "done" } });
+    return ended()!;
   };
   const stop = async (s: Awaited<ReturnType<typeof start>>) => {
     s.session.command({ Shutdown: { grace: { secs: 0, nanos: 0 } } });
     const deadline = Date.now() + 10_000;
     while (!s.events.some((e) => typeof e === "object" && "Exited" in e) && Date.now() < deadline) await Bun.sleep(20);
   };
+  return { start, turn, stop };
+}
+
+/** Two turns, a restart that resumes the conversation, and a third, as the session host runs fx on `auth`. */
+async function converse(auth: fx.Auth, home: string, extraEnv: Record<string, string>): Promise<void> {
+  const { start, turn, stop } = driver(auth, home, extraEnv);
   const first = await start();
   try {
-    await turn(first, "r1");
-    await turn(first, "r2");
+    expect((await turn(first, "r1")).outcome).toEqual({ Completed: { text: "done" } });
+    expect((await turn(first, "r2")).outcome).toEqual({ Completed: { text: "done" } });
   } finally {
     await stop(first);
   }
   const again = await start();
   try {
-    await turn(again, "r3");
+    expect((await turn(again, "r3")).outcome).toEqual({ Completed: { text: "done" } });
   } finally {
     await stop(again);
   }
@@ -181,3 +193,53 @@ test.skipIf(!runs)("on a ChatGPT sign-in, every call runs at the profile's effor
     model.stop();
   }
 }, 180_000);
+
+for (const shape of ["http", "stream"] as const) for (const followUp of [false, true]) {
+  test.skipIf(!runs)(`a first-call OpenAI safety flag (${shape}) retries the ${followUp ? "follow-up" : "brief"} in the next model request`, async () => {
+    const k = tasksKit();
+    void k.t.run();
+    // A successful initial turn makes two calls: one command, then its answer.
+    const model = standIn(shape, followUp ? 3 : 1);
+    const auth = { kind: "key" as const, key: "ws-key-devbox-test", endpoint: `${model.at}/v1` };
+    const session = () => driver(auth, mkdtempSync(join(root, "flagged-")), {});
+    let fx = session();
+    let live = await fx.start();
+    try {
+      const brief = "Check that the label devbox-unique-brief appears.";
+      const task = await k.spawn("Review the changes", "read", { prompt: brief });
+      let input = k.ports.launches[0]!.request.prompt;
+      let runId = "r1";
+      const follow = "Now check the devbox-followup-unique label instead.";
+      if (followUp) {
+        expect((await fx.turn(live, runId, input)).outcome).toEqual({ Completed: { text: "done" } });
+        k.ports.runs.set("s1", runId);
+        k.thread("thread.completed", "s1", { runId, endCause: "completed" });
+        await until(() => k.t.get(task.taskId)?.state === "done");
+        await k.t.message(k.lead, task.taskId, follow);
+        const sent = k.ports.sends[0]!;
+        runId = sendRunId(sent.thread, sent.id);
+        input = sent.message;
+      }
+      const first = await fx.turn(live, runId, input);
+      expect(first.outcome).toMatchObject({ Failed: { class: "content_safety" } });
+      if (typeof first.outcome !== "object" || !("Failed" in first.outcome)) throw new Error("not flagged");
+      const sends = k.ports.sends.length;
+      const retry = model.calls.length;
+      k.ports.runs.set("s1", runId);
+      k.thread("thread.failed", "s1", { runId, endCause: "failed", error: first.outcome.Failed, toolCalls: first.tool_calls });
+      await until(() => k.ports.launches.length === 2 || k.ports.sends.length > sends);
+      const fresh = k.ports.launches[1];
+      if (fresh) {
+        await fx.stop(live);
+        fx = session();
+        live = await fx.start();
+      }
+      await fx.turn(live, "r2", fresh?.request.prompt ?? k.ports.sends[sends]!.message);
+      expect(JSON.stringify(model.calls[retry]!.body.input?.at(-1))).toContain(followUp ? follow : brief);
+    } finally {
+      await fx.stop(live);
+      model.stop();
+      k.hub.shutdown.abort();
+    }
+  }, 60_000);
+}

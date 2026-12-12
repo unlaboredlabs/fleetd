@@ -565,7 +565,7 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
     // Which steer's run took over: the tasks area sends that steer again if it never ran.
     if (s.endCause === "superseded" && thread.supersededBy !== undefined) data.supersededBy = thread.supersededBy;
   }
-  if (t.kind === "completed" && thread.toolCalls !== undefined) data.toolCalls = thread.toolCalls;
+  if ((t.kind === "completed" || (t.kind === "failed" && s.lastError?.class === "content_safety")) && thread.toolCalls !== undefined) data.toolCalls = thread.toolCalls;
   // What the approvals area opens an approval request from.
   if (t.kind === "waiting" && thread.pending) {
     putPermission(data, thread.pending);

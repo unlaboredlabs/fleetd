@@ -70,6 +70,10 @@ export type SessionLocal = {
    * message), and the prompt of a launch started ahead of its first turn: they go to claude ahead of the next message
    * it gets. */
   unsent?: string[];
+  /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
+  queuedSteers?: string[];
+  /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
+  retryAliases?: [string, string][];
   profile?: string;
   exactReview?: true;
   fast?: boolean;
@@ -191,7 +195,7 @@ export class NodeStore {
         .run(row.summary.sessionId, row.summary.projectId, JSON.stringify(row.summary), JSON.stringify(row.local));
       const put = this.db.query(
         `INSERT INTO runs (session_id, id, ordinal, json) VALUES (?, ?, ?, ?)
-         ON CONFLICT(session_id, id) DO UPDATE SET json = excluded.json`,
+         ON CONFLICT(session_id, id) DO UPDATE SET ordinal = excluded.ordinal, json = excluded.json`,
       );
       for (const run of runs) put.run(row.summary.sessionId, run.id, run.ordinal, JSON.stringify(run));
       return announce ? this.#append({ type: "session_updated", ...row.summary }) : undefined;

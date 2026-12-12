@@ -53,6 +53,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
+import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
@@ -694,15 +695,19 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
  * queue.
  */
 async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<boolean> {
+  // OpenAI can take a person's steer before queued wakes without interrupting the turn. On the other
+  // runners a boundary can supersede the turn, so keep their ordinary chat sends plain.
+  const steer = message.author === "human" && providerOf(store(hub).threadGet(thread)?.thread.model)?.name === "openai";
+  const mode = steer ? "boundary" : "plain";
   if (again !== undefined) {
     // A resend after a failed turn (resend.ts): the session has the message, so the lead reads only that it's asked again.
-    const out = await writeQueue(hub).send(thread, againLine(message), `chat:${message.messageId}:again:${again}`, undefined, { mode: "plain" });
+    const out = await writeQueue(hub).send(thread, againLine(message), `chat:${message.messageId}:again:${again}`, undefined, { mode });
     return out.queued;
   }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
-  const out = await writeQueue(hub).send(thread, text, `chat:${message.messageId}`, undefined, { mode: now ? "now" : "plain" });
+  const out = await writeQueue(hub).send(thread, text, `chat:${message.messageId}`, undefined, { mode: now ? "now" : mode });
   return out.queued;
 }
 
@@ -1181,6 +1186,18 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
 export async function run(hub: Hub): Promise<void> {
   const signal = hub.shutdown.signal;
   leadWiring(hub).hooks.unansweredOk = (r) => stillUnanswered(hub, r, leadWorking(hub, r));
+  // The machine stays running across back-to-back turns: there may be no thread.completed until the queue
+  // drains. The follow has each run's own end, after its texts (or together in a snapshot after a relink).
+  // Mirror the same stored replies, never manufacture a thread end: the lead still has work to do.
+  const ex = executors(hub);
+  ex.sinks.thread = (machineId, { sessionId: threadId, event }) => {
+    if (signal.aborted || (event.type !== "run" && event.type !== "snapshot")) return;
+    if (event.type === "run" ? event.status !== "completed" : !event.runs.some((r) => r.status === "completed")) return;
+    const thread = { machineId, threadId };
+    if (!ex.views.busy(thread)) return;
+    const r = leadProject(hub, thread);
+    if (r) void mirror(hub, r, thread).catch((error) => console.warn("chat: busy lead replies not read:", error));
+  };
   // The cursor first: a request that moves while the start shows the open ones is an event after it, followed below.
   // Showing is safe to repeat.
   let cursor = await startup(hub);

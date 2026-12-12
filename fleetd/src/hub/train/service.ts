@@ -1192,6 +1192,23 @@ export class Train {
     }
   }
 
+  /** Sets or clears a person's urgent priority on an open PR in the merge train. */
+  setUrgent(repo: string, prNumber: number, urgent: boolean): Change {
+    const key = repo.toLowerCase();
+    const current = this.records.openFor(key, prNumber);
+    if (!current) {
+      throw err("not_found", `${repo}#${prNumber} is not open on the merge train.`, "Only an open PR in the merge train can be marked urgent.");
+    }
+    const updated = this.update(current.changeId, [current.state], (c) => {
+      if (urgent) return { ...c, urgent: true };
+      const { urgent: _u, ...rest } = c;
+      return rest;
+    });
+    const out = updated ?? current;
+    this.kick(key);
+    return out;
+  }
+
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
   private holdsForLabel(lone: next.Lone, runs: CheckRun[], start: number): boolean {
     const unproven = next.unprovenSkips(runs, lone);
@@ -1635,8 +1652,8 @@ export class Train {
     const noted = [inCi.changeId];
     const started = this.nowMs();
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
-    // No batch stacks behind it where each PR merges as itself.
-    const stack = (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
+    // No batch stacks behind it where each PR merges as itself, or when it is urgent.
+    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
     // A repo with no CI at all goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
     const noCi = await this.withoutCi(inCi, base, true);

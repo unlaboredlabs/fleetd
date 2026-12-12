@@ -11,6 +11,8 @@ import { classify } from "../../src/node/runner/host/failure.ts";
 import { RELAY_FILE } from "../../src/node/runner/host/fx_relay.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
+import { failureEnd } from "../../src/node/sessions/state.ts";
+import { death, decide, RECOVERY_MAX } from "../../src/hub/tasks/recovery.ts";
 import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
 
 const FAKE = join(import.meta.dir, "fake-fx.ts");
@@ -67,7 +69,8 @@ class Run {
   }
   requests(): Record<string, any>[] {
     const file = join(this.dir, "log.jsonl");
-    return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+    // A steer test can read the file between creation and the stand-in's first write. Only parse complete lines.
+    return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)) : [];
   }
   ended(runId: string): Ended | undefined {
     const e = this.events.find((e) => typeof e === "object" && "RunEnded" in e && e.RunEnded.run_id === runId);
@@ -85,7 +88,7 @@ class Run {
 }
 
 const of = <K extends string>(events: RunnerEvent[], key: K) => events.filter((e): e is Extract<RunnerEvent, Record<K, unknown>> => typeof e === "object" && key in e);
-const failure = (e: Ended) => (e.outcome as { Failed: { class: string; message: string } }).Failed;
+const failure = (e: Ended) => (e.outcome as Extract<Ended["outcome"], { Failed: unknown }>).Failed;
 
 /** What the stand-in's sessions (on `openai/gpt-6-luna`) are told they run on. */
 const LUNA = identityText({ agent: "fx", model: "openai/gpt-6-luna" });
@@ -285,6 +288,36 @@ test("the model is fx's `model` option, not its `provider` or `fast` of the same
   expect(open("gpt-6.2-sol")).toEqual({ warned: [], set: [["model", "gpt-6-luna"], ["effort", "high"]] });
 });
 
+test("a busy fx takes people before old wakes without starving them or repeating a turn", () => {
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  const spec: AcpSpec = { agent: "fx", cwd: root, addDirs: [], mcpServers: [], model: "gpt-6-luna", effort: "high", approval: false, deny: [], allow: [], ask: [], stateFile: join(root, "unused") };
+  const driver = new AcpDriver(spec, undefined, classify);
+  const answer = (id: number, result: object, ms: number) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), t(ms))!;
+  driver.start();
+  answer(1, { agentInfo: { version: "0.0.18" } }, 0);
+  answer(2, { sessionId: "devbox", configOptions: [] }, 1);
+  driver.send("original", "original", "plain", t(2));
+  for (const id of ["wake1", "wake2", "wake3"]) driver.send(id, id, "plain", t(10));
+  for (const id of ["person1", "withdrawn", "person2", "person3", "person4"]) expect(driver.send(id, id, "boundary", t(20)).replies).toEqual([]);
+  expect(driver.withdraw("withdrawn", t(21))).toBeDefined();
+  const started: string[] = [], ended: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const turn = answer(i + 3, { stopReason: "end_turn" }, (i + 1) * 60_000);
+    started.push(...of(turn.events, "RunStarted").map((e) => e.RunStarted.run_id));
+    ended.push(...of(turn.events, "RunEnded").map((e) => e.RunEnded.run_id));
+  }
+  expect(started).toEqual(["person1", "person2", "person3", "wake1", "person4", "wake2", "wake3"]);
+  expect(ended).toEqual(["original", ...started]);
+  expect(driver.hasOpenRun()).toBe(false);
+
+  driver.send("busy", "busy", "plain", t(500_000));
+  driver.send("wake", "routine", "plain", t(501_000));
+  driver.send("update", "Unsent context\n\n## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nNew rules\n\n## Current message\nother wake", "plain", t(502_000));
+  driver.send("person", "question", "boundary", t(503_000));
+  const order = [11, 12, 13, 14].flatMap((id) => of(answer(id, { stopReason: "end_turn" }, id * 60_000).events, "RunEnded").map((e) => e.RunEnded.run_id));
+  expect(order).toEqual(["busy", "update", "person", "wake"]);
+});
+
 test("a send with mode boundary waits for the turn to end and runs as its own, as fx refuses a prompt mid-turn", async () => {
   const run = await Run.fresh();
   const go = join(run.dir, "go");
@@ -332,6 +365,46 @@ test("a key OpenAI refuses, an account out of credit and a missing sign-in fail 
   const out = await Run.fresh({}, { FX_SIGNED_OUT: "1" });
   expect(failure(await out.turn("r1", "hi"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.SIGNIN_TEXT) });
   await out.end();
+});
+
+test("an OpenAI safety flag behind fx's ModelError names the flag and resumes the task just once", async () => {
+  const run = await Run.fresh();
+  const message = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+  const http = `HTTP 400: ${JSON.stringify({ error: { type: "invalid_request_error", message } })}`;
+  const first = failure(await run.turn("r1", `provider invalid_request_error: ${message}`));
+  const again = failure(await run.turn("r2", http));
+  const other = failure(await run.turn("r3", "provider invalid_request_error: This model does not support images."));
+  const policy = failure(await run.turn("r4", `HTTP 400: ${JSON.stringify({ error: { code: "content_policy_violation", message: "Please change the request." } })}`));
+  await run.end();
+  expect(policy.message).toStartWith("OpenAI blocked this turn under its content safety policy.");
+
+  expect(of(run.events, "AssistantText").map((e) => e.AssistantText.text).join("\n")).not.toContain("{");
+  const cause = "OpenAI flagged this turn as a possible security risk.";
+  for (const error of [first, again]) {
+    expect(error.message).toStartWith(cause);
+    expect(error.message).toContain(message);
+    expect(error.message).not.toContain("sign-in");
+    expect(error.message).not.toContain("{");
+  }
+  const died = (error: typeof first, tool?: string) => death("thread.failed", { endCause: failureEnd(error), error, toolCalls: tool ? 1 : 0 }, "devbox", tool);
+  const action = decide(died(first), undefined, false, 0, 0, RECOVERY_MAX);
+  expect(action).toMatchObject({ kind: "resume", recovery: { mode: "fresh", count: 1, lastCauseText: cause } });
+  expect(decide(died(first, "Read a file"), undefined, false, 0, 0, RECOVERY_MAX)).toMatchObject({ kind: "resume", recovery: { mode: "resume" } });
+  if (action.kind !== "resume") throw new Error("not resumed");
+  expect(decide(died(again, "Read a file"), action.recovery, false, 1, 0, RECOVERY_MAX)).toMatchObject({ kind: "escalate", why: expect.stringContaining(cause) });
+  expect(other.message).toContain("This model does not support images.");
+  expect(decide(died(other), undefined, false, 0, 0, RECOVERY_MAX).kind).toBe("escalate");
+});
+
+test("OpenAI's 403 and 404 refusals show the message without JSON and keep the status and code", async () => {
+  const run = await Run.fresh();
+  const forbidden = failure(await run.turn("r1", 'HTTP 403: {"error":{"code":"permission_denied","message":"This project cannot use this model."}}'));
+  const missing = failure(await run.turn("r2", 'HTTP 404: {"error":{"code":"model_not_found","message":"Requested model is not available."}}'));
+  await run.end();
+  const messages = ["HTTP 403: permission_denied: This project cannot use this model.", "HTTP 404: model_not_found: Requested model is not available."];
+  expect(of(run.events, "AssistantText").map((e) => e.AssistantText.text)).toEqual(messages);
+  expect(forbidden.message).toBe(messages[0]!);
+  expect(missing).toMatchObject({ class: "invalid_request", message: expect.stringContaining(messages[1]!) });
 });
 
 test("fx refusing its start before any message came fails the first one in its words, then lets fx go", async () => {

@@ -10,7 +10,7 @@ import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { PROJECT_TOOLS } from "../projects/model";
 import { navigate } from "../shell/navigation";
 import { useHubCall, useRefetch } from "./hub";
-import { parseDotEnv, withKind, type EnvKind } from "./projectModel";
+import { chooseKind, keptChoices, pastedVars, type EnvKind, type KindChoices } from "./projectModel";
 import { VAULT_READS, vaultError } from "./vaultParts";
 import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, placeOf, secretLine, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
 import s from "./settings.module.css";
@@ -235,18 +235,15 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
   );
 }
 
-/** A pasted .env, each variable plain or secret, saved as the project's variables. */
+/** A pasted .env, each variable a secret unless the person makes it plain, saved as the project's variables. */
 export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () => void }) {
   const { hub } = useDataLayer();
   const refetch = useRefetch();
   const [text, setText] = useState("");
-  const [kinds, setKinds] = useState<Readonly<Record<string, EnvKind>>>({});
+  const [kinds, setKinds] = useState<KindChoices>(() => new Map());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const vars = parseDotEnv(text).map((p) => {
-    const k = kinds[p.name];
-    return k === undefined || k === p.kind ? p : withKind(p, k);
-  });
+  const vars = pastedVars(text, kinds);
   const good = vars.filter((p) => p.problem === null);
   const save = async () => {
     setBusy(true);
@@ -285,7 +282,19 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
       }
     >
       <div className={v.form}>
-        <Textarea mono aria-label=".env contents" value={text} minRows={6} maxRows={14} placeholder={"DATABASE_URL=postgres://localhost/app\nSTRIPE_KEY=sk_test_…"} onChange={(e) => setText(e.target.value)} />
+        <Textarea
+          mono
+          aria-label=".env contents"
+          value={text}
+          minRows={6}
+          maxRows={14}
+          placeholder={"DATABASE_URL=postgres://localhost/app\nSTRIPE_KEY=sk_test_…"}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            setKinds((was) => keptChoices(was, next));
+          }}
+        />
         {vars.length === 0 ? null : (
           <div className={v.picks} role="list" aria-label="Variables">
             {vars.map((p) => (
@@ -300,7 +309,7 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
                     { value: "plain", label: "Plain" },
                   ]}
                   value={p.kind}
-                  onChange={(k: EnvKind) => setKinds((was) => ({ ...was, [p.name]: k }))}
+                  onChange={(k: EnvKind) => setKinds((was) => chooseKind(was, p, k))}
                 />
                 {p.problem === null ? null : (
                   <Text size="xs" tone="danger">
