@@ -48,7 +48,7 @@ import { prompts } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
-import { bindInput, chatInput } from "../leads/inputs.ts";
+import { bindInput, sentInput } from "../leads/inputs.ts";
 import { latestRun, sendRunId } from "../executor/sessions.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -610,10 +610,10 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
         first = forLead(prompts(hub.db).current(r), message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
       }
     }
-    if (first !== undefined && (await area.freshIfDue(r, first, chatInput(message)).catch(() => undefined))) {
+    if (first !== undefined && (await area.freshIfDue(r, first, sentInput(hub, message)).catch(() => undefined))) {
       return { message: sent(hub, message, "turn") };
     }
-    const started = await area.autoStart(r, first, first === undefined ? undefined : chatInput(message));
+    const started = await area.autoStart(r, first, first === undefined ? undefined : sentInput(hub, message));
     if (started.kind === "held") return { message, waiting: waitingReason(started.error) };
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
     if (area.records.handingOff(r)) return waiting();
@@ -754,8 +754,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   // A resend has its own run, but answers the same authenticated input.
   if (again !== undefined) {
     // What its Send Now carried of another person's still goes in with it.
-    const carried = (message.interrupted ?? []).flatMap((x) => chat(hub).byId(x) ?? []);
-    bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message, ...carried.filter((m) => m.person?.personId !== message.person?.personId)));
+    bindInput(hub, r, thread, sendRunId(thread, id), sentInput(hub, message));
     return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
   }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
@@ -764,8 +763,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const cut = now ? interrupting(hub, r, thread, message) : [];
   // Another person's ask it carries goes in with it, so the turn has no single requester (leadOrigin): the lead never
   // acts on that ask with this sender's authority.
-  const others = cut.filter((m) => m.person?.personId !== message.person?.personId);
-  bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message, ...others));
+  bindInput(hub, r, thread, sendRunId(thread, id), sentInput(hub, message));
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const writer = writerName(hub.db, message.person);
   const aside = cut.map((m) => {
@@ -1253,7 +1251,9 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
       console.warn("chat: an unanswered message not checked:", error);
     }
     try {
-      interruptedLeft(hub, r);
+      // Only with the lead idle: a turn still running (the Send Now's own) may yet answer what it pushed aside, and is
+      // checked at its own end.
+      if (!leadWorking(hub, r)) interruptedLeft(hub, r);
     } catch (error) {
       console.warn("chat: a message Send Now pushed aside not checked:", error);
     }

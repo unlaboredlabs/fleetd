@@ -15,6 +15,19 @@ export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messa
 
 export const chatInput = (...messages: ChatMessage[]): LeadInput => ({ kind: "chat", messageIds: messages.map((m) => m.messageId) });
 
+/**
+ * A chat dispatch's input: its messages, and another person's ask a Send Now among them carried (`interrupted`), so a
+ * turn that takes that ask in has no single requester (`leadOrigin`) on every path it goes in by, a send, a resend, a
+ * fresh session or a move.
+ */
+export function sentInput(hub: Hub, ...messages: ChatMessage[]): LeadInput {
+  const c = chat(hub);
+  const carried = messages.flatMap((m) =>
+    ((c.byId(m.messageId) ?? m).interrupted ?? []).flatMap((x) => c.byId(x) ?? []).filter((x) => x.person?.personId !== m.person?.personId),
+  );
+  return chatInput(...messages, ...carried);
+}
+
 /** A retry of the same dispatch keeps its input. Conflicting references never transfer authority. */
 export function bindInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, input: LeadInput): void {
   hub.db.conn.query(`INSERT INTO lead_run_inputs (machine_id, project_id, thread_machine, thread_id, run_id, input)
