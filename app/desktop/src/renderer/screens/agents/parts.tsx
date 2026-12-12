@@ -2,7 +2,7 @@
 // the work is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { useToolQuery } from "../../src/data/react";
+import { reviewModel } from "../../../shared/finished";
 import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
 import { steerNext } from "../live/Steer";
@@ -30,24 +30,23 @@ export function StateDot({ status, thinking = false, still = false, seed }: { st
   );
 }
 
-const noInput = {};
+type ModelProps = {
+  role: AgentRole;
+  profile?: ProfileName | undefined;
+  model?: string | undefined;
+  modelName?: string | undefined;
+  effort?: string | undefined;
+};
 
-/**
- * What an agent thinks with, in a word or two: its model's short name, which the hub sends ("Sonnet 5.5", "Opus 5.5
- * Fast"); from a hub before model picks, the profile it runs on as Settings named it, else the workspace's default;
- * undefined until that is read.
- */
-export function useModelWord(row: { modelName?: string | undefined; profile?: ProfileName | undefined }): string | undefined {
-  const older = row.modelName === undefined && row.profile === undefined;
-  const fallback = useToolQuery("profiles_list", noInput, { enabled: older }).data?.profiles.find((p) => p.default)?.name;
-  if (row.modelName !== undefined) return row.modelName;
-  const name = row.profile ?? fallback;
-  return name === undefined ? undefined : profileWord(name);
+export function modelWord(row: ModelProps): string | undefined {
+  if (row.role === "reviewer" || row.role === "qa") return reviewModel(row);
+  return row.modelName ?? (row.profile === undefined ? undefined : profileWord(row.profile));
 }
 
-/** What it thinks with (useModelWord), in its role's tint on a faint wash of it; its role in the hover. */
-export function ProfilePill({ role, profile, modelName }: { role: AgentRole; profile: ProfileName | undefined; modelName?: string | undefined }) {
-  const name = useModelWord({ modelName, profile });
+/** The recorded model in its role's tint. */
+export function ProfilePill(props: ModelProps) {
+  const { role } = props;
+  const name = modelWord(props);
   if (name === undefined) return null;
   return (
     <span className={s.pill} style={{ color: roleTint(role) }} title={ROLE_WORD[role]}>

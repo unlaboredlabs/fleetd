@@ -18,6 +18,7 @@ import {
   fillHolds,
   history,
   ownerOf,
+  pageLandings,
   personReview,
   prChanges,
   prsGithub,
@@ -105,7 +106,7 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   fillCtx(hub, ctx, repos);
   fillCouncils(hub, ctx, changes);
   fillHolds(hub, ctx, changes);
-  const page = await listPage(prsGithub(hub), repos, changes, closedSince, ctx, after);
+  const page = await listPage(prsGithub(hub), repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls));
   const last = page.rows.at(-1);
   return {
     prs: page.rows,
@@ -135,7 +136,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   if (!detail && changes.length === 0) {
     throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? "GitHub has no such PR."}`, "pr_list shows the bot's PRs.");
   }
-  const change = changes[0];
+  const change = join.changeFor(detail?.pull, changes);
   const prUrl = change?.prUrl ?? `https://github.com/${repo}/pull/${number}`;
   const rawVerdicts = verdicts(hub, prUrl);
   // Load only the tasks referenced by this PR's changes and verdicts; fall back to projectTasks only when
@@ -154,8 +155,10 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   }
   const ctx = join.rowCtx(ctxTasks);
   fillCtx(hub, ctx, [repo]);
-  fillCouncils(hub, ctx, changes.slice(0, 1));
-  fillHolds(hub, ctx, changes.slice(0, 1));
+  if (change) {
+    fillCouncils(hub, ctx, [change]);
+    fillHolds(hub, ctx, [change]);
+  }
   const pr = join.row(repo, detail?.pull, change, ctx);
   if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
   const head = detail?.pull.headRefOid ?? change?.headSha ?? "";
@@ -164,7 +167,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const reviews: PrReviewEntry[] =
     pr.council === undefined
       ? rawVerdicts.map((v) => {
-          const current = change ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
+          const current = change && change.headSha === head ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
           return agentReview(v.verdict, v.at, ctx.tasksById.get(v.taskId), current);
         })
       : [];
@@ -174,7 +177,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   }
   reviews.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const checks = detail ? detail.pull.statusCheckRollup.map(join.check).filter((c) => c !== undefined).slice(0, 60) : [];
-  const mergeSha = detail?.mergeCommit?.oid ?? change?.mergedSha;
+  const mergeSha = change?.state === "merged" ? change.mergedSha ?? detail?.mergeCommit?.oid : detail?.mergeCommit?.oid;
   const links = {
     files: `${pr.url}/files`,
     checks: `${pr.url}/checks`,

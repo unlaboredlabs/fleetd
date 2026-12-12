@@ -16,6 +16,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { callToolWith, check, descendants, fleetdCommand, ok } from "./harness.ts";
+import { seedReviewExamples } from "./factory/reviewExamples.ts";
 import { seedAgentMessages } from "./factory/agentMessages.ts";
 import { MACHINE, withFactory } from "./factory/kit.ts";
 
@@ -35,7 +36,10 @@ const PROJECTS: ReadonlyArray<{ readonly title: string; readonly picture?: reado
         "Low-stock alerts fire twice for the same SKU. Can you find out why?",
         "Found it: `Stock.take` sends an alert on every call below the threshold, not only the first time stock crosses it.\n\nThe fix:\n- remember which SKUs already alerted\n- forget that once stock is topped up\n\nShall I give it to a writer?",
       ],
-      ["Yes, go ahead.", "On it. A writer has the order; I'll tell you when its PR is up."],
+      [
+        "Yes, go ahead.",
+        ["Here are the stock changes.", ...[23, 24].map((number) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "pr", repo: "acme/inventory", number })}\n\`\`\``)].join("\n\n"),
+      ],
     ],
   },
   {
@@ -198,10 +202,14 @@ const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstre
       });
       insert.run(repo, item.prNumber, "ready", f.ref.machineId, f.ref.projectId, item.n, data);
     }
+    db.exec("BEGIN IMMEDIATE");
+    seedReviewExamples(db, f, workstreamId, repo);
+    db.exec("COMMIT");
   } finally {
     db.close();
   }
   ok("inventory's Shipping queue seeded with 2 synthetic PRs (acme/inventory #21, #22)");
+  ok("inventory: #23 in review, its finished reviewer in History, #24 merged in a batch");
 };
 
 /** A square PNG, a diagonal blend of two colours: a project picture with no file to ship. */

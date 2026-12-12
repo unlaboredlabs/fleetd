@@ -251,7 +251,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
             {state.sentence}
           </Text>
           {/* Waiting for you, its Who merges line below says why; a stopped review's why is in its Review section. */}
-          {pr.queue?.reason !== undefined && pr.queue.reason !== "" && waitsOn(pr.queue) !== "you" && council?.verdict !== "needs-you" ? (
+          {isOpen(pr) && pr.queue?.reason !== undefined && pr.queue.reason !== "" && waitsOn(pr.queue) !== "you" && council?.verdict !== "needs-you" ? (
             <Text size="sm" tone="quiet" preserveLines className={s.reason}>
               <WithCode text={pr.queue.reason} />
             </Text>
@@ -324,8 +324,9 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
         <Section title="Review" aside={`Round ${String(council.round)} of ${String(council.rounds)}`}>
           <Council council={council} repo={pr.repo} number={pr.number} project={project} />
         </Section>
-      ) : (
-        <Section title="Reviews" aside={data.reviews.length > 1 ? String(data.reviews.length) : undefined}>
+      ) : null}
+      {council !== undefined && data.reviews.length === 0 ? null : (
+        <Section title={council === undefined ? "Reviews" : "GitHub reviews"} aside={data.reviews.length > 1 ? String(data.reviews.length) : undefined}>
           {data.reviews.length === 0 ? (
             <Text size="sm" tone="quiet">
               No reviews yet.

@@ -199,14 +199,17 @@ export function describe(e: HubEvent): Line | undefined {
     case "task.cancelled":
       return { ...base, icon: "cancelled", tone: "quiet", text: "Agent stopped", detail: tail(e.summary), link: agent };
     case "review.verdict": {
-      const blocking = typeof data["blocking"] === "number" ? data["blocking"] : 0;
-      const of = pr === undefined ? "Review" : `Review of #${pr.number}`;
+      // This is one task's new findings, not the result of earlier fixes or the whole review.
+      const blocking = num(data["blocking"]);
+      const notes = num(data["nonBlocking"]);
+      const detail = [str(data["model"]), blocking && plural(blocking, "new blocking finding"), notes && plural(notes, "new suggestion")].filter(Boolean).join(" · ");
       const subject = pr === undefined ? workstream : `${pr.repo ?? ""}#${pr.number}`;
       return {
         ...base,
         icon: "review",
-        tone: blocking > 0 ? "needs-you" : "done",
-        text: blocking > 0 ? `${of}: ${plural(blocking, "blocking finding")}` : `${of} passed`,
+        tone: "quiet",
+        text: pr === undefined ? "Reviewer reported" : `Reviewer reported on ${prWord}`,
+        detail: detail || undefined,
         link: prView(pr) ?? agent,
         ...(subject === undefined ? {} : { run: { key: `review:${subject}`, label: (n: number) => `${plural(n, "review")} of ${pr === undefined ? "one PR" : prWord}` } }),
       };

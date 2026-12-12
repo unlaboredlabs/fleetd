@@ -4,7 +4,7 @@
 // review_choose, then read again.
 import { useState } from "react";
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
-import { checksWord, choiceWords, councilOf, councilState, councilTone, reviewsShort, stateLine, type PrCouncilChoice } from "../../desktop";
+import { checksWord, choiceWords, councilOf, findingsWord, reviewerWords, reviewsWord, stateLine, verdictWord, type PrCouncilChoice } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
@@ -51,11 +51,9 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
       ? confirmDestructive({ title: `${choiceWords(choice)}?`, message: "The open finding becomes a follow-up task.", button: choiceWords(choice), onConfirm: () => void send(choice) })
       : void send(choice);
 
-  // A review stopped for a person says so where its state shows, as the desktop's (councilWords.ts).
-  const shownState = councilState(council) ?? (pr === undefined ? undefined : stateLine(pr));
+  const shownState = pr === undefined ? undefined : stateLine(pr);
   const checks = pr?.checks === undefined ? undefined : checksWord(pr.checks);
-  const tone = council === undefined ? undefined : councilTone(council);
-  const review = council !== undefined ? { text: council.short, color: tone === "needs-you" ? t.warning : tone === "failed" ? t.danger : undefined } : pr === undefined ? undefined : reviewsShort(pr);
+  const review = pr === undefined ? undefined : reviewsWord(pr);
 
   return (
     <ScrollView
@@ -87,7 +85,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
           <ListSection plain>
             {shownState === undefined ? null : <ListRow title="State" value={shownState.word} valueColor={shownState.tone === "needs-you" ? t.warning : undefined} />}
             {checks === undefined ? null : <ListRow title="Checks" value={checks.text} valueColor={checks.tone === "failed" ? t.danger : undefined} />}
-            {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text} valueColor={"color" in review ? review.color : undefined} />}
+            {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text} valueColor={review.tone === "needs-you" ? t.warning : review.tone === "failed" ? t.danger : undefined} />}
           </ListSection>
           {council === undefined ? null : (
             <View style={styles.council}>
@@ -99,6 +97,13 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
               )}
             </View>
           )}
+          {got && got.reviews.length > 0 ? (
+            <ListSection plain header={council === undefined ? "Reviews" : "GitHub reviews"}>
+              {got.reviews.map((r, i) => (
+                <ListRow key={`${r.at}:${i}`} title={reviewerWords(r)} detail={[verdictWord(r).text, findingsWord(r), !r.current && "an earlier version"].filter(Boolean).join(" · ")} />
+              ))}
+            </ListSection>
+          ) : null}
         </>
       )}
       {/* Always there, read or not: a PR the workspace can't read (it isn't reachable, or no bot lands PRs on its repo) still opens on GitHub. */}

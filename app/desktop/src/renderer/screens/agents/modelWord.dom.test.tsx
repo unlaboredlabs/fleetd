@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // An agent row says what it thinks with: its model's short name from the hub; from a hub before model picks, its
-// profile, else the workspace's default profile.
+// recorded profile, never today’s default.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import { createDataLayer } from "../../src/data/queries";
@@ -22,13 +22,13 @@ const answer = (tool: string) => {
   return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
 };
 
-const render = async (props: { profile?: string; modelName?: string }, calls: Call[] = []) => {
+const render = async (props: { role?: "reviewer"; profile?: string; modelName?: string; model?: string; effort?: string }, calls: Call[] = []) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(fake.hub)}>
-          <ProfilePill role="implementer" profile={props.profile} modelName={props.modelName} />
+          <ProfilePill role="implementer" {...props} />
         </DataProvider>
       </UiProvider>,
     );
@@ -54,7 +54,16 @@ it("from an older hub, shows its profile", async () => {
   expect(dom.host.textContent).toBe("high");
 });
 
-it("from an older hub with no profile recorded, shows the workspace's default", async () => {
-  await render({});
-  expect(dom.host.textContent).toBe("medium");
+it("does not read today's default when no profile was recorded", async () => {
+  const calls: Call[] = [];
+  await render({}, calls);
+  expect(dom.host.textContent).toBe("");
+  expect(calls.some((c) => c.tool === "profiles_list")).toBe(false);
+});
+
+it("only identifies a reviewer by a recorded run", async () => {
+  await render({ role: "reviewer", profile: "renamed", modelName: "Today's default" });
+  expect(dom.host.textContent).toBe("Model not recorded");
+  await render({ role: "reviewer", model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "high" });
+  expect(dom.host.textContent).toBe("Opus 5.5 · high");
 });

@@ -3,7 +3,7 @@
 // in the panel's agents, where its live work and steer box are. Over the rows, the PRs they are on and a way to the
 // panel's list.
 import { RoleTag, Text, Truncate, cx, roleTint } from "../../ui";
-import { useModelWord } from "../agents/parts";
+import { modelWord } from "../agents/parts";
 import { panelRoute, toHash } from "../shell/routes";
 import { SteadyActivityLine } from "./parts";
 import { type ProjectRef, type Strip, type StripAgent, stripPrs } from "./strip";
@@ -47,9 +47,9 @@ export function Lanes({ id, project, strip, onOpened }: { id: string; project: P
   );
 }
 
-/** One agent's row: its dot, the model it thinks with (useModelWord), the task, and what it is doing now. */
+/** One agent's row: its dot, the model it thinks with (modelWord), the task, and what it is doing now. */
 function LaneRow({ a, href, onOpened }: { a: StripAgent; href: string; onOpened: () => void }) {
-  const model = useModelWord(a);
+  const model = modelWord(a);
   return (
     <a className={s.lane} href={href} onClick={onOpened}>
       <span className={cx(s.dot, s[a.state])} style={a.state === "working" ? { color: roleTint(a.role) } : undefined} aria-hidden />

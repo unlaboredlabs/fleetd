@@ -444,6 +444,10 @@ export interface LiveAgent {
 /** The fields an agent's row shows; a frame that changes none of them keeps the row's object. */
 const sameAgent = (a: AgentRow, b: AgentRow): boolean =>
   a.projectTitle === b.projectTitle &&
+  a.model === b.model &&
+  a.modelName === b.modelName &&
+  a.effort === b.effort &&
+  a.profile === b.profile &&
   a.status === b.status &&
   a.statusReason === b.statusReason &&
   a.waitingSince === b.waitingSince &&

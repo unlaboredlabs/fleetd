@@ -1,5 +1,7 @@
 // MCP tools `tasks_list`, `task_get`, `task_stop` and `cap_set`; cap_set's change is the slot
 // board's (`setCaps` in src/hub/slots/cap.ts). The task lead calls are calls.ts.
+import { shortName } from "../../shared/ai_models.ts";
+import { store } from "../store/hub_store.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireRole } from "../api/grants.ts";
 import { cap } from "../api/refusals.ts";
@@ -61,6 +63,16 @@ export function register(tools: Registry): void {
     const next = task.threadRef
       ? `Read its transcript with thread_tail (machineId ${task.threadRef.machineId}, threadId ${task.threadRef.threadId}).`
       : `${task.taskId} has not started${task.queuedReason !== undefined ? `: ${task.queuedReason}` : ""}.`;
+    if (task.kind === "review" && task.threadRef) {
+      // A retry can leave several threads and reports. Only this execution identifies the final run;
+      // old verdicts sometimes stored the configured profile's model rather than the runner's.
+      const thread = store(hub).threadGet(task.threadRef)?.thread;
+      if (thread?.model) {
+        task.model = thread.model;
+        task.modelName = shortName(thread.model);
+      }
+      if (thread?.effort) task.effort = thread.effort;
+    }
     return { task, next };
   });
 
