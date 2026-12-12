@@ -154,12 +154,14 @@ const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], mu
  * No live GitHub repo is touched.
  */
 const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstreamId: string) => {
-  const db = new DatabaseSync(path.join(f.dir, "hub.sqlite"));
+  const hubDb = path.join(f.dir, "hub", "hub.sqlite");
+  check(fs.existsSync(hubDb), `seedQueue: expected existing hub database at ${hubDb}`);
+  const db = new DatabaseSync(hubDb);
   try {
     const now = new Date().toISOString();
     const repo = "acme/inventory";
     db.prepare(
-      "INSERT OR REPLACE INTO trains (repo, machine_id, project_id, frozen, watch_since_ms) VALUES (?, ?, ?, 0, ?)",
+      "INSERT OR REPLACE INTO trains (repo, machine_id, project_id, watch_since_ms) VALUES (?, ?, ?, ?)",
     ).run(repo, f.ref.machineId, f.ref.projectId, Date.now());
     const insert = db.prepare(
       "INSERT INTO changes (repo, pr_number, state, machine_id, project_id, train_order, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
