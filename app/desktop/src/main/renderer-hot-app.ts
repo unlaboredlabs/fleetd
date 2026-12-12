@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { app, BrowserWindow, type WebContents } from "electron";
 import { asError } from "../shared/scrub";
 import type { AppLog } from "./applog";
-import { RELEASE_BUILD, SHELL_INPUTS, TEST_BUILD } from "./build";
+import { HOT_LAB_BUILD, RELEASE_BUILD, SHELL_INPUTS } from "./build";
 import { contractOf } from "./renderer-bundle";
 import { HELD_QUESTION, heldBy, labCertificate, quietNow, RendererHot } from "./renderer-hot";
 import { RendererStore, type Running } from "./renderer-store";
@@ -59,8 +59,9 @@ export interface InUse {
 export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
   // The hot-update lab (perf/hot-lab.ts) runs a test build over a fixture, on state of its own, with its own certificate
   // (a PEM file) and a loopback feed (FLEETD_BASE_URL), and checks when sent SIGUSR2; any other run refuses the
-  // certificate (labCertificate). TEST_BUILD is fixed at build time: a release never reads it.
-  const lab = labCertificate(TEST_BUILD, process.env, app.commandLine.getSwitchValue("user-data-dir"));
+  // certificate (labCertificate). Only the lab's own build (HOT_LAB_BUILD, fixed at build time) reads it: a release, and
+  // every other test build, never does.
+  const lab = labCertificate(HOT_LAB_BUILD, process.env, app.commandLine.getSwitchValue("user-data-dir"));
   const certificate = lab === undefined ? (import.meta.env.MAIN_VITE_FLEETD_RENDERER_CERT ?? "") : readFileSync(lab, "utf8");
   if (lab === undefined && (!RELEASE_BUILD || !app.isPackaged || certificate.trim() === "" || process.env["FLEETD_FIXTURE"] !== undefined)) return null;
   const write = (what: string, error?: unknown) => log.write({ source: "main", what, ...(error === undefined ? {} : { error: asError(error) }) });

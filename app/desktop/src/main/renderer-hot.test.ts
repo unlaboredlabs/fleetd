@@ -234,25 +234,35 @@ describe("renderer hot updates", () => {
 });
 
 describe("the hot-update lab's certificate", () => {
-  const lab = { FLEETD_HOT_LAB_CERT: "/tmp/lab/cert.pem", FLEETD_FIXTURE: "sessions-preview", FLEETD_HOME: "/tmp/lab/fleetd", FLEETD_BASE_URL: "http://127.0.0.1:4321" };
-  const profile = "/tmp/lab/chromium";
-  const trusted = (env: Record<string, string | undefined>, at = profile) => labCertificate(true, env, at, "/home/person");
-  it("is trusted by a test build run as the lab runs it, alone", () => {
+  const run = "/tmp/fleetd-hot-lab-AbC123";
+  const lab = { FLEETD_HOT_LAB_CERT: `${run}/cert.pem`, FLEETD_FIXTURE: "sessions-preview", FLEETD_HOME: `${run}/state/fleetd`, FLEETD_BASE_URL: "http://127.0.0.1:4321" };
+  const profile = `${run}/state/chromium`;
+  const trusted = (env: Record<string, string | undefined>, at = profile) => labCertificate(true, env, at, "/tmp");
+  it("is trusted by the lab's own build run as the lab runs it, alone", () => {
     expect(trusted(lab)).toBe(lab.FLEETD_HOT_LAB_CERT);
   });
 
-  it("is refused by a release build, and by a test build on real state, a real hub or a feed off loopback", () => {
-    expect(labCertificate(false, lab, profile, "/home/person")).toBeUndefined();
+  it("is refused by any other build, and by the lab's build on real state, a real hub or a feed off loopback", () => {
+    // A release, and any other test build (`pnpm build:test`, `pnpm qa:build`), whatever it is run with.
+    expect(labCertificate(false, lab, profile, "/tmp")).toBeUndefined();
     for (const name of ["FLEETD_HOT_LAB_CERT", "FLEETD_FIXTURE", "FLEETD_HOME", "FLEETD_BASE_URL"]) {
       expect(trusted({ ...lab, [name]: undefined })).toBeUndefined();
       // Set but empty is not set: an empty fixture is the real hub, an empty home the person's.
       expect(trusted({ ...lab, [name]: "" })).toBeUndefined();
     }
     // No profile of its own, or a home and profile that aren't the lab's one folder: a person's state may be in reach.
-    for (const at of ["", "chromium", "/tmp/elsewhere/chromium", "/tmp/lab/fleetd"]) expect(trusted(lab, at)).toBeUndefined();
+    for (const at of ["", "chromium", `${run}/elsewhere/chromium`, `${run}/state/fleetd`]) expect(trusted(lab, at)).toBeUndefined();
     expect(trusted({ ...lab, FLEETD_HOME: "fleetd" })).toBeUndefined();
-    expect(trusted({ ...lab, FLEETD_HOME: "/home/person/.fleetd" }, "/home/person/chromium")).toBeUndefined();
+    // Side by side, but not in a run folder the lab made in the temp folder: a person's own fleetd folders, say.
+    const config = "/home/person/.config/fleetd";
+    expect(trusted({ ...lab, FLEETD_HOME: `${config}/test` }, `${config}/desktop`)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOT_LAB_CERT: `${config}/cert.pem`, FLEETD_HOME: `${config}/test` }, `${config}/desktop`)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/tmp/state/fleetd" }, "/tmp/state/chromium")).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/tmp/other/state/fleetd" }, "/tmp/other/state/chromium")).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: `/var${run}/state/fleetd` }, `/var${run}/state/chromium`)).toBeUndefined();
     expect(trusted({ ...lab, FLEETD_HOME: "/fleetd" }, "/chromium")).toBeUndefined();
+    // The certificate from outside the run folder, or named relative to wherever the app runs.
+    for (const cert of ["/tmp/cert.pem", `${run}/state/cert.pem`, "cert.pem"]) expect(trusted({ ...lab, FLEETD_HOT_LAB_CERT: cert })).toBeUndefined();
     for (const feed of ["https://127.0.0.1:4321", "http://localhost:4321", "http://127.0.0.1.example.com", "http://10.0.0.1:4321", "https://fleetd.example.com", "not a url"]) {
       expect(trusted({ ...lab, FLEETD_BASE_URL: feed })).toBeUndefined();
     }

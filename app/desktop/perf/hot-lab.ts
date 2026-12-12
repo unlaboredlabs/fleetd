@@ -21,8 +21,11 @@
 // rollback of a sound page (the draft must be on screen as typed beside the chat's messages, and the control shown); it
 // prints a table of each step and what the app logged about its pages.
 //
-//   pnpm build:test && node fixtures/build.ts && xvfb-run -a node perf/hot-lab.ts [label]     (Linux)
-//   pnpm build:test && node fixtures/build.ts && node perf/hot-lab.ts [label]                 (macOS)
+//   pnpm build:hot-lab && node fixtures/build.ts && xvfb-run -a node perf/hot-lab.ts [label]     (Linux)
+//   pnpm build:hot-lab && node fixtures/build.ts && node perf/hot-lab.ts [label]                 (macOS)
+//
+// Only that build (`pnpm build:test` with MAIN_VITE_FLEETD_HOT_LAB=1) trusts the lab's key, and only on the run folder
+// below, in the temp folder (src/main/renderer-hot.ts labCertificate): any other test build takes no page.
 //
 // Its assertions and isolation (the staged pages and their signatures, the loopback feed, the app's environment, how a
 // window is judged) are checked without Electron, in a second: `pnpm vitest run perf/hot-lab-kit.test.ts`.
@@ -70,13 +73,14 @@ const DRAFT = "Draft kept across the update";
 /** The whole run's bound: past it the lab fails, stops its app and exits (a full run takes about five minutes). */
 const LAB_MS = 15 * 60_000;
 
+// The app trusts the lab's key only on state in a run folder so named (renderer-hot.ts HOT_LAB_RUN), certificate in it.
 const work = mkdtempSync(path.join(tmpdir(), "fleetd-hot-lab-"));
 const state = path.join(work, "state");
 const store = path.join(state, "chromium", "renderer");
 const feedDir = path.join(work, "feed");
 mkdirSync(feedDir);
 
-// The lab's own signing key; the app trusts it only through FLEETD_HOT_LAB_CERT, which only a test build reads.
+// The lab's own signing key; the app trusts it only through FLEETD_HOT_LAB_CERT, which only the lab's own build reads.
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const cert = path.join(work, "cert.pem");
