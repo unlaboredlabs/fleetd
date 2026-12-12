@@ -7,6 +7,7 @@ import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, 
 import type { Hub } from "../api/hub.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
+import { leads } from "../leads/index.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
@@ -401,7 +402,13 @@ export class HubHost implements TrainHost {
     return run;
   }
 
-  async wakeLead(r: ProjectRef, line: string): Promise<void> {
+  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review"): Promise<void> {
+    // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
+    if (startIfAbsent === "review") {
+      const lead = await leads(this.hub).autoStart(r, line);
+      if (lead.kind === "started") return; // the first turn already carries the request
+      if (lead.kind === "held") throw lead.error;
+    }
     leadWakes(this.hub).trigger(r, trainLine(line));
   }
 

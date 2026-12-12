@@ -46,7 +46,7 @@ export class Reviews implements ReviewGate {
   readonly people: People;
   private readonly screens: Screens;
   private posting: Promise<void> = Promise.resolve();
-  private readonly notified = new Map<string, string>();
+  private readonly notified = new Map<string, { request: string; at: number }>();
 
   constructor(
     private readonly host: TrainHost,
@@ -420,17 +420,23 @@ export class Reviews implements ReviewGate {
     return verdict;
   }
 
-  private async notify(change: Change, run: Run) {
-    const pending = run.pending!;
-    if (!change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, NEEDS_YOU_PREFIX + pending.why);
-    if (this.notified.get(change.changeId) === pending.request && this.nowMs() - (pending.notified ?? 0) < BLOCKED_WAKE_MS) return;
-    try {
-      await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl,
-        `${pending.why} Use review_read on this PR and answer its request with review_plan.`));
-      this.notified.set(change.changeId, pending.request);
-      pending.notified = this.nowMs();
-      this.save(change, run);
-    } catch (error) { console.warn(`reviews: lead not notified: ${error}`); }
+  /** Dispatch off the review lock. A cold lead may need a machine; other PRs must not wait for it.
+   * The request is already durable. A rejected launch retries on the train's next pass, and a
+   * dropped wake is replayed on restart or after the usual blocked-review interval. */
+  private notify(change: Change, request: string, text: string) {
+    const prior = this.notified.get(change.changeId);
+    if (prior?.request === request && this.nowMs() - prior.at < BLOCKED_WAKE_MS) return;
+    const attempt = { request, at: this.nowMs() };
+    this.notified.set(change.changeId, attempt);
+    void this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), "review").catch(error => {
+      if (this.notified.get(change.changeId) === attempt) this.notified.delete(change.changeId);
+      console.warn(`reviews: lead not notified: ${error}`);
+    });
+  }
+
+  private limit(change: Change, why: string) {
+    if (!change.lastError?.startsWith(ROUND_LIMIT_PREFIX)) this.note(change.changeId, ROUND_LIMIT_PREFIX + why);
+    this.notify(change, `limit:${change.headSha}`, `${why} You can grant one more round with review_choose. Only a person can choose Merge as is.`);
   }
 
   private request(run: Run, kind: Pending["kind"], why: string) {
@@ -545,7 +551,7 @@ export class Reviews implements ReviewGate {
     if (!this.current(change)) return { kind: "pending" };
     const record = getCouncil(this.db, id);
     if (record?.needsYou) {
-      this.note(id, ROUND_LIMIT_PREFIX + record.needsYou.why);
+      this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }
     try { await this.screens.start(change, patchId); }
@@ -591,8 +597,7 @@ export class Reviews implements ReviewGate {
           this.postText(change, run.headSha, count, stored.length - count, summary || "All assigned reviewers reported no blockers.");
           const hold = getCouncil(this.db, id)?.needsYou;
           if (hold) {
-            this.note(id, ROUND_LIMIT_PREFIX + hold.why);
-            await this.host.wakeLead(change.projectRef, prNote(id, change.prUrl, `${hold.why} You can grant one more round with review_choose. Only a person can choose Merge as is.`));
+            this.limit(change, hold.why);
             return { kind: "blocked" };
           }
         }
@@ -601,7 +606,8 @@ export class Reviews implements ReviewGate {
       this.snapshot(change, run);
     }
     if (run.pending) {
-      await this.notify(change, run);
+      if (!change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(id, NEEDS_YOU_PREFIX + run.pending.why);
+      this.notify(change, run.pending.request, `Use review_read on this PR and answer its request with review_plan. ${run.pending.why}`);
       return { kind: "pending" };
     }
     if (!run.settled) return { kind: "pending" };
@@ -697,6 +703,7 @@ export class Reviews implements ReviewGate {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }
 
+      this.notified.delete(change.changeId);
       recordChoice(this.db, change.changeId, {
         choice,
         by: actor.by,
