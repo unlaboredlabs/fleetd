@@ -211,7 +211,8 @@ function remembered(hub: Hub, r: ProjectRef, caller: LeadCaller, item: Remembere
   const now = nowMs(hub.clock);
   const entry: MemoryChange = { messageId: id, projectRef: r, createdAt: isoMs(now), text, remembered: item };
   putMemoryChange(hub.db, entry, now, item.scope === "user" ? item.person : undefined);
-  chat(hub).activity(r, { kind: "memory", label: text, memoryId: id });
+  // Only the authorized read can turn a personal change id back into its label.
+  chat(hub).activity(r, { kind: "memory", label: item.scope === "user" ? "Personal memory changed" : text, memoryId: id });
 }
 
 /** `memory.changed`, which tells the app to read the memory again. `project` undefined for `user.md`. */
@@ -222,7 +223,7 @@ export function changed(hub: Hub, project: ProjectRef | undefined, topic: string
     ...(project ? { machineId: project.machineId, projectId: project.projectId } : {}),
     summary: project
       ? `${topic === undefined ? INDEX_FILE : `${topic}.md`} of ${project.machineId}/${project.projectId} changed`
-      : topic === undefined ? "user.md changed" : `${topic}.md of user memory changed`,
-    data: { scope: project ? "project" : "user", projectRef: project ?? null, topic: topic ?? null, by },
+      : "user.md changed",
+    data: project ? { scope: "project", projectRef: project, topic: topic ?? null, by } : { scope: "user", projectRef: null, topic: null },
   });
 }

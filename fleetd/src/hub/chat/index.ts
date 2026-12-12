@@ -51,6 +51,7 @@ import {
   type NewMessage,
   nudgeWaiting,
   PENDING_MS,
+  personalMemory,
   serialize,
   textOf,
   visibleChatSql,
@@ -117,6 +118,8 @@ export {
 
 /** One transient system activity recorded for Activity and shown briefly under the lead's bubble. */
 export type ChatActivityInput = Omit<ChatActivityEventData, "projectRef"> & {
+  /** A project-only partial Undo or rejected hold has no Undo link to look up. */
+  sharedMemory?: true;
   /** Optional dedupe key per project so repeated retries/events for the same run emit at most once. */
   source?: string;
 };
@@ -387,6 +390,7 @@ export class Chat {
       ...(input.kind !== undefined ? { kind: input.kind } : {}),
       ...(input.tone !== undefined ? { tone: input.tone } : {}),
       ...(input.endsWait === true ? { endsWait: true as const } : {}),
+      ...(input.sharedMemory ? { sharedMemory: true } : {}),
       ...(input.memoryId !== undefined ? { memoryId: input.memoryId } : {}),
       ...(input.setupId !== undefined ? { setupId: input.setupId } : {}),
       ...(input.setupKind !== undefined ? { setupKind: input.setupKind } : {}),
@@ -790,6 +794,8 @@ export class Chat {
   }
 
   announce(message: ChatMessage): void {
+    // Updating a pre-Activity memory line (Undo) must not copy personal entries into the shared log.
+    if (personalMemory(message)) return;
     const r = message.projectRef;
     const full = serialize(message);
     const who = { human: "You", lead: "The lead", agent: "An agent" }[message.author as string] ?? "fleetd";
@@ -1140,7 +1146,7 @@ export class Chat {
   private heldLines(r: ProjectRef): ChatMessage[] {
     return this.many(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-       AND json_extract(data, '$.remembered.hold') = 'waiting' ORDER BY seq LIMIT 20`,
+       AND json_extract(data, '$.remembered.hold') = 'waiting' AND json_extract(data, '$.remembered.scope') = 'project' ORDER BY seq LIMIT 20`,
       r.machineId,
       r.projectId,
     );

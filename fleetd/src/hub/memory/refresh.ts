@@ -422,7 +422,7 @@ function chatLine(m: ChatMessage): string | undefined {
   let who: string;
   if (m.author === "human") who = "Human";
   else if (m.author === "lead") who = "Lead";
-  else if (m.author === "system" && m.remembered !== undefined) who = "fleetd";
+  else if (m.author === "system" && m.remembered?.scope === "project") who = "fleetd";
   else return undefined;
   return `${who}: ${text}`;
 }
