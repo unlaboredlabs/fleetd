@@ -177,9 +177,12 @@
   .summary { grid-template-columns: 1fr 1fr; }
   .summary > :first-child { grid-column: 1 / -1; }
   .stageRow { flex-wrap: wrap; }
-  .stageRow .before { min-width: auto; }
   .stageRow > :first-child { max-width: 42%; }
   .track { min-width: 30px; }
+}
+@container factory (max-width: 345px) {
+  .stageRow .before { min-width: auto; }
+  .stageRow > :first-child { width: 106px; }
 }
 
 .empty {

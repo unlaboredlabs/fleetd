@@ -71,7 +71,7 @@ export function direction(lead: Timing) {
   if (was === undefined) return "No prior median";
   if (medianMs === was) return "Same as the previous period";
   const change = `${fmtMs(Math.abs(medianMs - was))} ${medianMs < was ? "faster" : "slower"}`;
-  return fmtMs(medianMs) === fmtMs(was) ? `${change} than before` : `${change} · was ${fmtMs(was)}`;
+  return fmtMs(medianMs) === fmtMs(was) ? `${change} than the previous period` : `${change} · ${fmtMs(was)} last period`;
 }
 
 const minute = 60_000;

@@ -120,10 +120,10 @@ const MIN = 60_000;
 /** Keep long tails legible in days, shorter durations in hours, minutes or seconds. */
 export const fmtMs = (ms: number): string => {
   const minutes = Math.round(ms / MIN);
-  if (minutes < 60) return fmtDur(ms);
+  if (minutes < 60) return fmtDur(ms).replace(/\.0s$/u, "s");
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
-  if (h < 48) return `${h}h${m > 0 ? ` ${m}m` : ""}`;
+  if (h < 24) return `${h}h${m > 0 ? ` ${m}m` : ""}`;
   const rounded = Math.round(ms / (60 * MIN));
   return `${Math.floor(rounded / 24)}d${rounded % 24 > 0 ? ` ${rounded % 24}h` : ""}`;
 };

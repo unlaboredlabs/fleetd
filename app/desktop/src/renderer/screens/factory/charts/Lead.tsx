@@ -47,7 +47,7 @@ function Summary({ data, weekly }: Pick<LeadChartProps, "data" | "weekly">) {
     <>
       <div className={s.sectionHead}>
         <Text as="h2" size="lg" strong id="factory-lead">Order to merge</Text>
-        <Text tone="quiet" size="xs">{`${lead.n} of ${merged.n} changes timed`}{small ? " · Small sample" : smallPrior ? " · Small prior sample" : ""}</Text>
+        <Text tone="quiet" size="xs">{`${lead.n} of ${merged.n} recorded changes timed`}{small ? " · Small sample" : smallPrior ? " · Small prior sample" : ""}</Text>
         <span className={s.grow} />
         <button type="button" className={s.linkish} onClick={() => setAbout(true)}>How it’s measured</button>
       </div>

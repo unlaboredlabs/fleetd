@@ -1,5 +1,5 @@
 // Output uses one scoped metrics_get answer. Only a selected interval missing from the capped list needs another read.
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MetricsGetInput, MetricsGetOutput, MetricsMerge, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectConnection } from "../../src/data/selectors";
@@ -200,10 +200,12 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
   const { data, input, onHover } = p;
   const [selection, select] = useState<string>();
   const [expanded, setExpanded] = useState(false);
+  const frame = useRef<HTMLDivElement>(null);
   const onPick = useCallback((c: Column) => {
     onHover(undefined);
-    select((was) => was === c.from ? undefined : c.from);
-  }, [onHover]);
+    if (selection === c.from) frame.current?.scrollIntoView({ block: "start" });
+    select(selection === c.from ? undefined : c.from);
+  }, [selection, onHover]);
   const columns = useMemo(() => columnsOf(data.days), [data.days]);
   const weekly = data.days.length > WEEKLY_OVER;
   // Older hubs can send comparison days even when the previous period wasn't covered.
@@ -238,7 +240,7 @@ const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | und
   ) : null;
 
   return (
-    <div className={s.frame}>
+    <div ref={frame} className={s.frame}>
       {data.coverage.stale.length > 0 ? (
         <div className={cx(s.banners)} role="note">
           {data.coverage.stale.map((st) => (
