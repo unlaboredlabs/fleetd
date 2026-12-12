@@ -74,6 +74,13 @@ const dashboard = [
 
 for (const [text, waiting] of [
   ...dashboard,
+  [`The dashboard answers: ${topics.join(" ")}`, false],
+  ["Dashboard settings: Public or private?", true],
+  ["I’ll redesign Factory around three questions: **How many PRs did we merge? What blocked us? Which teams shipped?**\n\n- Merge counts\n- Blockers\n- Team activity", false],
+  ["For the dashboard, two questions:\n\n1. Public or private?\n2. Ship now?\n\nPick one for each before I publish.", true],
+  ["For the dashboard, two questions:\n\n1. Public or private?\n2. Ship now?", true],
+  ["Which format for the revised report?\n\n- Condensed\n- Expanded", true],
+  ["Which format for the revised report?\n\n- Condensed summary\n- Expanded detail", true],
   [`I’ll update Factory to answer three questions: ${topics.join(" ")}`, false],
   ["The dashboard answers these questions:\n- Are we shipping faster? Yes, by two days.\n- How much are we shipping? Twelve changes per week.", false],
   ["Still need answers on:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],

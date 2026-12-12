@@ -14,11 +14,14 @@ const decision = /\b(?:should|would|could|need|needed|open)\b/i;
 
 function introducedTopics(intro: string, body: string, next: string): boolean {
   if (!intro.endsWith(":") || addressed.test(intro + body) || personal.test(body) || decision.test(intro + body)) return false;
-  const subject = intro.replace(/\s+\S+\s+questions?:$/i, "");
-  if (subject === intro) return report.test(intro) && report.test(next);
+  if (!listItem.test(next) && !questionMark.test(next) && (addressed.test(next) || personal.test(next))) return false;
+  const subject = intro.replace(/(?:^|\s+)\S+\s+questions?:$/i, "");
+  const ongoing = /\b(?:are|is|['’]s)\s+(?:\w+\s+)?\w+ing\b/i.test(body);
+  if (subject === intro) return report.test(intro) && (ongoing || report.test(next));
   if (!subject.includes(" ")) return false;
-  if (report.test(subject) || report.test(next)) return true;
-  return /(?:['’](?:ll|ve)|\bwill)\s+/i.test(subject) && /\b(?:are|is|['’]s)\s+(?:\w+\s+)?\w+ing\b/i.test(body);
+  if (report.test(subject.substring(0, subject.lastIndexOf(" ")))) return true;
+  if (report.test(next)) return true;
+  return /(?:['’](?:ll|ve)|\bwill)\s+/i.test(subject) && (ongoing || listItem.test(next));
 }
 
 function answeredByList(heading: string, words: string, after: string): boolean {
@@ -27,8 +30,7 @@ function answeredByList(heading: string, words: string, after: string): boolean 
   if (!lines.length || !lines.every((line) => listItem.test(line))) return false;
   if (report.test(heading) && /\bdoes\b/i.test(heading)) return true;
   const statements = lines.map((line) => line.replace(listItem, ""));
-  const retrospective = /\b\w{3,}ed\b/i;
-  if (retrospective.test(heading) && statements.some((line) => retrospective.test(line))) return true;
+  if (/^\S+\s+\w{3,}ed\b/i.test(heading) && statements.some((line) => /\b\w{3,}ed\b/i.test(line) && line.includes(" "))) return true;
   return /^why\s+does\b/i.test(heading) && statements.every((line) => /^\S+\s+\S+\s+\S+/.test(line));
 }
 
@@ -42,9 +44,10 @@ export function questionParts(text: string, parts?: readonly ChatPart[]): Questi
   if (!text.includes("?") && !bubbles.some((bubble) => bubble.reply === "ask")) return [];
   const plain = (words: string) => words.replaceAll("**", "").replaceAll("__", "").trim();
   const paragraphs = parts?.length
-    ? parts.map((bubble, part) => ({ part, words: bubble.block || bubble.reply === "info" ? "" : plain(text.slice(bubble.start, bubble.end)) }))
+    ? parts.map((bubble, part) => ({ part, words: bubble.block ? "" : plain(text.slice(bubble.start, bubble.end)) }))
     : text.split(/\r?\n[ \t]*\r?\n/).map((words) => ({ part: 0, words: plain(words) }));
   return paragraphs.flatMap(({ part, words }, index) => {
+    if (bubbles[part]?.reply === "info") return [];
     const lines = words.split("\n").map((line) => line.trim());
     const questions = lines.filter((line) => listItem.test(line) && questionMark.test(line));
     if (bubbles[part]?.reply === "ask") return [{ part, count: questions.length || 1 }];

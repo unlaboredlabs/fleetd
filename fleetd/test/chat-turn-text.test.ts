@@ -113,6 +113,32 @@ test("the lead's intent stays with its own bubble through storage, replay and a 
   }
 });
 
+const loose = "1. Are we shipping faster?\n\n2. How much are we shipping?\n\n3. What’s slowing us down?";
+const bullets = "- Are we shipping faster? Yes.\n\n- How much? Twelve.";
+for (const [posted, visible, targets] of [
+  [`[reply:info] I’ll redesign Factory around three questions:\n\n${loose}\n\nEach gets a chart.`, ["I’ll redesign Factory around three questions:", loose, "Each gets a chart."], []],
+  [`[reply:info] The dashboard answers these questions:\n\n${bullets}`, ["The dashboard answers these questions:", bullets], []],
+  [`[reply:info] ${loose}`, [loose], []],
+  [`[reply:info] ${bullets}`, [bullets], []],
+  [`[reply:info] ${bullets}\n\n[reply:ask] ${loose}`, [bullets, loose], [{ part: 1, count: 3 }]],
+] satisfies [string, string[], ReturnType<typeof questionParts>][]) {
+  test(`intent on a list or its introduction survives storage: ${posted.replaceAll("\n", " ")}`, () => {
+    const { hub, done } = testHub();
+    try {
+      const store = chat(hub);
+      store.add(PROJECT, { author: "lead", text: posted });
+      const message = store.page(PROJECT, undefined, undefined, 10).messages[0]!;
+      const event = events(hub).page(0, ["chat.message"]).events[0]!;
+      const push = switchOf(event, { kind: "message", project: PROJECT }, message);
+      expect([store.state(PROJECT, false).needsYou, push]).toEqual(targets.length ? [true, "needsMe"] : [false, "finished"]);
+      expect(questionParts(message.text, message.parts)).toEqual(targets);
+      expect(message.parts?.map((part) => message.text.slice(part.start, part.end))).toEqual(visible);
+    } finally {
+      done();
+    }
+  });
+}
+
 test("a stopped turn's narration never posts, not when the next turn runs nor once it ends", async () => {
   const messages: ThreadMessage[] = [text("a", "r1", "Now the Antigravity order.")];
   const { hub, thread, runIs, texts, done } = await lead(messages);
