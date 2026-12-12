@@ -11,7 +11,7 @@ import { found } from "../project_lead/bridge.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { fill } from "./find.ts";
 import { leadThread, leadWorking, run, state, states } from "./flow.ts";
-import { stillUnanswered } from "./unanswered.ts";
+import { dueAsk } from "./unanswered.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { chat, chatState, sendAsAgent } from "./index.ts";
 import { events } from "../store/events.ts";
@@ -21,7 +21,7 @@ const running = new WeakMap<AppConn, () => void>();
 
 export function start(hub: Hub): void {
   chatState(hub);
-  leadWiring(hub).hooks.unansweredOk = (r) => stillUnanswered(hub, r, leadWorking(hub, r));
+  leadWiring(hub).hooks.unansweredAsk = (r) => dueAsk(hub, r, leadWorking(hub, r));
   // `fleetd people remove` hands a removed person's cards on from its own process: what the hub kept of the chats' states
   // goes, read again from the messages as they are now.
   events(hub).onOthers((got) => {
