@@ -841,6 +841,13 @@ const ACP: Readonly<Record<string, string>> = {
  * of an earlier call's saved output. */
 const ACP_NOTHING = new Set(["toolbox", "read_tool_result"]);
 
+/** A call that touches nothing, when it failed: what it tried. */
+const QUIET_FAILED: Readonly<Record<string, string>> = {
+  toolbox: "Looked for a tool",
+  read_tool_result: "Read saved output",
+  ToolSearch: "Looked for a tool",
+};
+
 /**
  * What fx 0.0.x titled a call, as the steps of runs before the hub named each by its tool kept it in the tool's place
  * ("Reading", "Searching toolbox"): the tool it was. An MCP tool's title was "<server> <tool>".
@@ -1003,7 +1010,8 @@ export const actionLabel = (a: ActionItem & { readonly target?: string | undefin
       if (thought !== undefined) return thought === "" ? undefined : { text: thought, prose: true };
       const name = keptToolName(a.summary);
       const s = toolSaid(name, a.target, tense);
-      if (s === undefined) return undefined;
+      // A call that touches nothing says nothing, unless it failed: a failure is a step of its own.
+      if (s === undefined) return failed === undefined ? undefined : { text: QUIET_FAILED[name] ?? "Used a tool", ...base };
       const raw = a.target === undefined ? (name.startsWith("mcp__") ? name : undefined) : a.target;
       return { ...s, ...(raw === undefined ? {} : { raw }), ...base };
     }

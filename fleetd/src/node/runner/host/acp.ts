@@ -25,6 +25,7 @@ import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
+import { redact } from "../../../shared/redact.ts";
 import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
 import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
 
@@ -199,9 +200,11 @@ function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, stri
     case "move":
       return path ? [{ type: "file_change", toolName: name, path }, title] : [{ type: "tool", toolName: name, input, outputOmitted: false }, title];
   }
-  // What a search looked for (fx's `pattern`, agy's `Query` and `Pattern`) and the page a fetch read (agy's `Url`, fx's `url`).
-  const pattern = str(input.pattern) ?? str(input.Pattern) ?? str(input.Query) ?? str(input.query);
-  const url = str(input.Url) ?? str(input.url);
+  // What a search looked for (fx's `pattern`, agy's `Query` and `Pattern`) and the page a fetch read (agy's `Url`, fx's `url`),
+  // shown in the activity and kept in history: a credential in either shows as [secret].
+  const shown = (v: string | undefined) => (v === undefined ? undefined : redact(v));
+  const pattern = shown(str(input.pattern) ?? str(input.Pattern) ?? str(input.Query) ?? str(input.query));
+  const url = shown(str(input.Url) ?? str(input.url));
   const cls: ToolClass | undefined =
     call.kind === "read" && !path && pattern
       ? { type: "search", pattern }

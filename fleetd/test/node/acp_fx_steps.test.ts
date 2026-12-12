@@ -6,7 +6,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actionLabel, mergeSteps, type StepLabel } from "../../../app/desktop/src/shared/steps.ts";
+import { actionLabel, activityLabel, mergeSteps, type StepLabel } from "../../../app/desktop/src/shared/steps.ts";
+import { activityOf } from "../../src/hub/executor/activity_tracker.ts";
 import { toAction } from "../../src/hub/executor/thread_view.ts";
 import { AcpDriver, type AcpOut } from "../../src/node/runner/host/acp.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -45,7 +46,8 @@ const label = (item: ThreadItem): StepLabel | undefined => {
 test("fx's recorded calls read as what each did, live and once done, with no placeholder among them", () => {
   const { seen, kept } = itemsOfTurn();
   expect(kept.map((i) => i.id)).toEqual(["call_1", "call_2", "call_3", "call_4", "call_5", "call_6", "call_7", "call_8", "call_9", "call_10"]);
-  // Once done: the toolbox and the re-read of saved output touch nothing, as Claude's ToolSearch; the rest say what.
+  // Once done: the toolbox and the re-read of saved output touch nothing, as Claude's ToolSearch, unless it failed (the
+  // re-read with no handle); the rest say what.
   expect(kept.map((i) => label(i)?.text ?? null)).toEqual([
     null,
     null,
@@ -54,12 +56,13 @@ test("fx's recorded calls read as what each did, live and once done, with no pla
     "Searched the code",
     "Searched the code",
     "Read `127.0.0.1:9`",
-    null,
+    "Read saved output",
     "Ran the tests",
     "Edited `notes.md`",
   ]);
-  // Failures stay failures: the missing file, the refused fetch, the tests that matched no file (exit 1).
-  expect(kept.filter((i) => label(i)?.failed !== undefined).map((i) => i.id)).toEqual(["call_4", "call_7", "call_9"]);
+  // Failures stay failures: the missing file, the refused fetch, the re-read with no handle, the tests that matched no
+  // file (exit 1).
+  expect(kept.filter((i) => label(i)?.failed !== undefined).map((i) => i.id)).toEqual(["call_4", "call_7", "call_8", "call_9"]);
   // While each runs: its words in the present, never "Working".
   const live = seen.filter((i) => i.status === "running").map((i) => label(i)?.text ?? null);
   expect(live).not.toContain("Working");
@@ -77,6 +80,34 @@ test("a search carries what it looked for, and a fetch its page", () => {
   expect(byId.get("call_7")).toMatchObject({ summary: "web_fetch", target: "http://127.0.0.1:9/status" });
 });
 
+test("a credential in what a search looked for or the page a fetch read shows as [secret], live and once done", () => {
+  const driver = new AcpDriver({ agent: "fx", cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, () => undefined);
+  const items: ThreadItem[] = [];
+  const take = (out: AcpOut | undefined) => {
+    for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
+      if (r.method && r.method !== "session/prompt" && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0)));
+    }
+    for (const e of out?.events ?? []) if (typeof e === "object" && e !== null && "Item" in e) items.push(e.Item as ThreadItem);
+  };
+  take(driver.start());
+  take(driver.send("r1", "look", "plain", at(0)));
+  const key = `sk-${"0".repeat(24)}`;
+  const calls: [string, string, string, Record<string, string>][] = [
+    ["a", "search", "grep_files", { pattern: key }],
+    ["b", "fetch", "web_fetch", { url: "https://example.com/?token=demo12345" }],
+  ];
+  for (const [toolCallId, kind, name, rawInput] of calls) {
+    for (const update of [{ sessionUpdate: "tool_call", toolCallId, name, kind, rawInput, status: "pending" }, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" }]) {
+      take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update } }), at(1)));
+    }
+  }
+  // What the activity line, the steps and their history show; the call's own input stays as the tool took it.
+  const shown = JSON.stringify(items.map((i) => [i.kind.type === "tool" ? i.kind.class : undefined, toAction(i), label(i), activityLabel(activityOf(i.kind, undefined)!)]));
+  expect(shown).not.toContain(key);
+  expect(shown).not.toContain("demo12345");
+  expect(items.map((i) => toAction(i)?.target)).toEqual(["[secret]", "[secret]", "https://example.com/?token=[secret]", "https://example.com/?token=[secret]"]);
+});
+
 test("steps an older hub kept under fx's titles read as their tools too, and a run of them doesn't pile up", () => {
   const { kept } = itemsOfTurn();
   // What toAction gave a tool call before: the call's title in the tool's place.
@@ -87,7 +118,7 @@ test("steps an older hub kept under fx's titles read as their tools too, and a r
   expect(old.map((a) => a.summary)).toContain("Searching toolbox");
   expect(old.map((a) => a.summary)).toContain("fleetd agents");
   const labels = old.map((a) => actionLabel(a)?.text ?? null);
-  expect(labels).toEqual([null, null, "Checked on the agents", "Read `notes.md`", "Searched the code", "Searched the code", "Read `127.0.0.1:9`", null, "Ran the tests", "Edited `notes.md`"]);
+  expect(labels).toEqual([null, null, "Checked on the agents", "Read `notes.md`", "Searched the code", "Searched the code", "Read `127.0.0.1:9`", "Read saved output", "Ran the tests", "Edited `notes.md`"]);
   // Two fleetd calls of one kind in a row still read as two steps once merged: nothing real is folded away.
   const twice = mergeSteps([actionLabel({ ...old[2]!, summary: "fleetd agents" })!, actionLabel({ ...old[2]!, summary: "fleetd brief_read" })!]);
   expect(twice.map((l) => l.text)).toEqual(["Checked on the agents", "Read the brief"]);
