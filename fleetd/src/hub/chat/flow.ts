@@ -56,7 +56,7 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
-import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
+import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyTurn, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
 import type { Reach } from "./rules.ts";
@@ -271,6 +271,20 @@ export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage 
     const steered = run.supersededBy !== undefined && run.supersededByStop !== true;
     return ended !== undefined && ended < written && !steered ? "earlier" : undefined;
   };
+}
+
+/**
+ * Whether the run `run` wrote in the turn that `first` began: it is that run, or one a chain of steers (never a Stop)
+ * carried `first` on into, as a Codex turn closes each run when it takes a steer and goes on in the next.
+ */
+export function sameTurn(runs: RunInfo[], first: string, run: string | undefined): boolean {
+  let id: string | undefined = first;
+  for (let i = 0; id !== undefined && i <= runs.length; i++) {
+    if (id === run) return true;
+    const at = runs.find((x) => x.id === id);
+    id = at?.supersededByStop === true ? undefined : at?.supersededBy;
+  }
+  return false;
 }
 
 /** Reads the project's past into its chat, once. */
@@ -1012,9 +1026,11 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
         continue;
       }
       // A turn's final text that only repeats the `reply` it posted last, with no message of the person's since, says
-      // nothing new: the person has it already. After a newer message of theirs the same words answer that one.
+      // nothing new: the person has it already. After a newer message of theirs the same words answer that one, and a
+      // later turn's same words (a wake's news) are news of their own.
       const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0);
-      if (isReplyOf(before, thread.threadId) && before!.endsWith(`:${replyHash(m.text ?? "")}`)) continue;
+      const echo = isReplyOf(before, thread.threadId) && before!.endsWith(`:${replyHash(m.text ?? "")}`);
+      if (echo && sameTurn(read?.runs ?? [], replyTurn(before!, thread.threadId), texts.get(m.source ?? "")?.runId)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
       const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));

@@ -241,3 +241,32 @@ test("after the person writes again, a final text in the reply's words answers t
   expect(c.bySource(PROJECT, "lead:lead-1:m10")?.text).toBe("Yes.");
   expect(chat(hub).answered(PROJECT, question)).toBe(true);
 });
+
+test("a later turn's final in the words of an earlier turn's reply still posts: only the reply's own turn repeats it", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  c.add(PROJECT, { author: "human", text: "Is the export merged?", person: ada });
+  c.add(PROJECT, { author: "lead", text: "Merged.", source: replySource("lead-1", "run-1", "Merged.") });
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  // The reply's turn, steered by a later input into run-2, ends there in the reply's words: the repeat is skipped.
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-2", role: "assistant", text: "Merged.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "interrupted", supersededBy: "run-2" },
+    { id: "run-2", ordinal: 2, status: "completed" },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  const land = () => mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
+  await land();
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  // A wake with no message of the person's (another task's PR landed) ends in the same word: news, so it posts.
+  runs.push({ id: "run-3", ordinal: 3, status: "completed" });
+  messages.push({ id: "m10", runId: "run-3", role: "assistant", text: "Merged.", createdAt: at(4_000) });
+  await land();
+  expect(c.bySource(PROJECT, "lead:lead-1:m10")?.text).toBe("Merged.");
+});

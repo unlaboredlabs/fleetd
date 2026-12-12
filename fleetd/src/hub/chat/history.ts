@@ -88,6 +88,9 @@ export const replyHash = (text: string) => createHash("sha256").update(replyWord
 /** Whether `source` is a `reply` bubble's of the lead thread `threadId`. */
 export const isReplyOf = (source: string | undefined, threadId: string) => source?.startsWith(leadSource(threadId, "reply:")) === true;
 
+/** The run a `reply` bubble's source names: the first run of the turn it was posted in. */
+export const replyTurn = (source: string, threadId: string) => source.slice(leadSource(threadId, "reply:").length).split(":")[0]!;
+
 /** A lead reply that says nothing to the person: a wake with no news ends with exactly this. */
 export const QUIET = "(quiet)";
 
