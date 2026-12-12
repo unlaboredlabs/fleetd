@@ -273,3 +273,30 @@ it("adds a login by handing its typed fields to main to seal, never to the hub, 
   expect(saves).toEqual([{ kind: "login", label: "github.com", sites: ["github.com"], fields: { username: "sam", password: CANARY } }]);
   expect(JSON.stringify(calls)).not.toContain(CANARY);
 });
+
+it("starts every pasted variable as a secret, keeps Plain for the value it was chosen for only, and saves them so", async () => {
+  await render("#/settings/project-vault?for=devbox/shop");
+  const paste = (await openPlus()).find((m) => m.textContent === "Paste .env…");
+  if (paste === undefined) throw new Error("no Paste .env item");
+  await click(paste);
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text === null) throw new Error("no .env field");
+  const kindOf = (name: string) => document.querySelector(`[role='group'][aria-label='${name} is'] [aria-pressed='true']`)?.textContent;
+  await type(text, "DATABASE_URL=demo\nCOLOR=blue");
+  expect([kindOf("DATABASE_URL"), kindOf("COLOR")]).toEqual(["Secret", "Secret"]);
+  const group = document.querySelector("[role='group'][aria-label='COLOR is']");
+  if (group === null) throw new Error("no COLOR choice");
+  await click(button("Plain", group));
+  expect([kindOf("DATABASE_URL"), kindOf("COLOR")]).toEqual(["Secret", "Plain"]);
+  // The paste replaced: COLOR's new value starts as a secret again.
+  await type(text, "COLOR=green");
+  expect(kindOf("COLOR")).toBe("Secret");
+  await type(text, "DATABASE_URL=demo\nCOLOR=blue");
+  expect([kindOf("DATABASE_URL"), kindOf("COLOR")]).toEqual(["Secret", "Secret"]);
+  await click(button("Plain", group));
+  await click(button("Save 2"));
+  expect(saves).toEqual([
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", label: "DATABASE_URL", secret: true, fields: { value: "demo" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "COLOR", label: "COLOR", secret: false, fields: { value: "blue" } },
+  ]);
+});

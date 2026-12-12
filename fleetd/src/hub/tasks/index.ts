@@ -1297,7 +1297,7 @@ export class Tasks {
     const stalled = death.kind === "Stalled" && typeof message === "string" ? `[stalled] ${message}` : undefined;
     if (action.kind !== "resume") this.stopEnded(task, thread);
     // A routine job whose run failed on the ladder's first step goes on once, fresh, on the next (tasks/ladder.ts).
-    const up = action.kind !== "resume" && !stopped && death.kind !== "NotDead" && death.kind !== "Cut" && task.routine === true
+    const up = action.kind !== "resume" && !stopped && death.kind !== "NotDead" && death.kind !== "Cut" && death.kind !== "Flagged" && task.routine === true
       ? this.ports.climbProfile?.(task.projectRef, task.profile)
       : undefined;
     if (up !== undefined) {
@@ -1319,7 +1319,14 @@ export class Tasks {
         break;
       case "resume": {
         const withSteers = this.withUnrunSteers(stored, event, death.kind);
-        this.recover(withSteers, action.recovery, runId);
+        // fx rolls back a turn refused before its first tool. Replay that run's user message, not the original
+        // brief: this may be a follow-up to completed work. Keep anything that arrived meanwhile after it.
+        const input = death.kind === "Flagged" && !death.keptTurn && runId && this.ports.runInput
+          ? await this.bounded(this.ports.runInput(thread, runId))
+          : undefined;
+        if (input) {
+          this.recover({ task, pendingMessage: withPending(input, withSteers.pendingMessage) }, { ...action.recovery, mode: "resume" }, runId);
+        } else this.recover(withSteers, action.recovery, runId);
         this.holdIfPaused(task.taskId, thread.machineId);
         break;
       }

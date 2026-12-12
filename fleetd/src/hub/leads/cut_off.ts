@@ -98,7 +98,7 @@ export type End =
 /** Anthropic's words for a key whose account has no prepaid credit left (its 400 invalid_request_error). */
 const CREDIT_REFUSED = /credit balance is too low/i;
 /** The failure classes of a lead's turn nothing else says in its chat: a limit or a pool is the usage layer's. */
-const UNSAID = new Set(["invalid_request", "other", ""]);
+const UNSAID = new Set(["invalid_request", "content_safety", "other", ""]);
 
 /**
  * A lead's own turn that failed before it replied for a reason `end` wakes nothing for and nothing else says (a key out

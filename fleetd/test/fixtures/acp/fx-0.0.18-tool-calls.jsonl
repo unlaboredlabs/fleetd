@@ -1,0 +1,34 @@
+{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"toolbox","title":"Searching toolbox","kind":"other","status":"pending","rawInput":{"search":"agents"},"_meta":{"fx":{"toolCall":{"internal":true}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"skills\":[],\"mcp_tools\":[{\"name\":\"mcp_fleetd_agents\",\"server\":\"fleetd\",\"description\":\"list agents\",\"usage\":[\"mcp\",\"fleetd\",\"agents\"],\"arguments\":{\"type\":\"object\",\"properties\":{}}}],\"counts\":{\"skills\""}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"toolbox","title":"Opening","kind":"other","status":"pending","rawInput":{"open":"fleetd"},"_meta":{"fx":{"toolCall":{"internal":true}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Tools of MCP server fleetd, each with its arguments:\n{\"tools\":[{\"name\":\"mcp_fleetd_agents\",\"server\":\"fleetd\",\"description\":\"list agents\",\"usage\":[\"mcp\",\"fleetd\",\"agents\"],\"arguments\":{\"type\":\"object\","}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_3","name":"mcp_fleetd_agents","title":"agents","kind":"other","status":"pending","rawInput":{},"_meta":{"fx":{"toolCall":{"internal":false,"mcp":{"server":"fleetd","tool":"agents"}}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_3","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"server\":\"fleetd\",\"tool\":\"mcp_fleetd_agents\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok agents\"}],\"isError\":false}}"}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_4","name":"read_file","title":"Reading","kind":"read","status":"pending","rawInput":{"path":"notes.md"},"_meta":{"fx":{"toolCall":{"internal":false}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_4","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Path not found: notes.md"}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_5","name":"grep_files","title":"Searching","kind":"search","status":"pending","rawInput":{"pattern":"prompt_cache_key"},"_meta":{"fx":{"toolCall":{"internal":false}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_5","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_5","status":"completed","content":[{"type":"content","content":{"type":"text","text":"[grep] no matches for prompt_cache_key\n"}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_6","name":"glob_files","title":"Matching","kind":"read","status":"pending","rawInput":{"pattern":"src/**/*.ts"},"_meta":{"fx":{"toolCall":{"internal":false}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_6","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_6","status":"completed","content":[{"type":"content","content":{"type":"text","text":"[glob] no matches for src/**/*.ts\n"}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_7","name":"web_fetch","title":"Fetching","kind":"fetch","status":"pending","rawInput":{"url":"http://127.0.0.1:9/status"},"_meta":{"fx":{"toolCall":{"internal":false}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_7","status":"failed","content":[{"type":"content","content":{"type":"text","text":"web_fetch only fetches known public HTTP(S) URLs"}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_8","name":"read_tool_result","title":"Reading saved output","kind":"other","status":"pending","rawInput":{"id":"call_3"},"_meta":{"fx":{"toolCall":{"internal":true}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_8","status":"failed","content":[{"type":"content","content":{"type":"text","text":"read_tool_result requires string field \"handle\""}}]}
+{"sessionUpdate":"tool_call","toolCallId":"call_9","name":"shell","title":"Running","kind":"execute","status":"pending","rawInput":{"action":"run","command":"bun test test/hub"},"_meta":{"fx":{"toolCall":{"internal":false}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"bun test v1.4.3 (c6da4a4d3)\n"}}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"The following filters did not match any test files in --cwd=\"/w\":\n"}}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":" test/hub\n"}}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"\n"}}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"note: Tests need \".test\", \"_test_\", \".spec\" or \"_spec_\" in the filename (ex: \"MyApp.test.ts\")\n"}}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"\n"}}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_9","status":"failed","content":[{"type":"content","content":{"type":"text","text":"bun test v1.4.3 (c6da4a4d3)\nThe following filters did not match any test files in --cwd=\"/w\":\n test/hub\n\nnote: Tests need \".test\", \"_test_\", \".spec\" or \"_sp\n... output truncated ..."}}],"command_result":{"kind":"command","command":"bun test test/hub","cwd":"/w","exit_code":1,"signal":null,"timed_out":false,"duration_ms":14,"stdout_bytes":28,"stderr_bytes":216,"truncated":false,"output_file":"fx-command-replay-a8b7e08906c8-c45a0b257e80f352940715dfaa982698a61715a97df0d81fa123a08787c44f3f.bin","stdout_file":null,"stderr_file":null}}
+{"sessionUpdate":"tool_call","toolCallId":"call_10","name":"write_file","title":"Writing","kind":"edit","status":"pending","rawInput":{"path":"notes.md","content":"x"},"_meta":{"fx":{"toolCall":{"internal":false}}}}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_10","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_10","status":"completed","content":[{"type":"content","content":{"type":"text","text":"wrote notes.md (1 bytes)"}}]}
+{"sessionUpdate":"agent_message_chunk","messageId":"48f7980dca490dd29c9932923b08ed63","content":{"type":"text","text":"done"}}
