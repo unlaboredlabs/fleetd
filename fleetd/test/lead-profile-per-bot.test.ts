@@ -434,9 +434,9 @@ test("a switch interrupted by another switch retains the earlier unanswered foll
   const old = await area.start(PROJECT);
   const c = chat(t.hub);
   await c.readHistory(PROJECT, () => []);
-  c.add(PROJECT, { author: "human", text: "Where is Paris?" });
+  const paris = c.add(PROJECT, { author: "human", text: "Where is Paris?" }).message;
   const second = c.add(PROJECT, { author: "human", text: "What about Tokyo?" }).message;
-  c.add(PROJECT, { author: "lead", text: "Paris is in France" });
+  c.add(PROJECT, { author: "lead", text: `[${paris.messageId}] Paris is in France` });
   const views = executors(t.hub).views;
   views.messages = async () => [];
   views.runs = async (thread) => thread.threadId === old.threadId

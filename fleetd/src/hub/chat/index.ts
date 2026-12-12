@@ -32,7 +32,8 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { markAnswers } from "./answers.ts";
+import { addressedIds, answering, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
@@ -52,6 +53,7 @@ import {
   nudgeWaiting,
   PENDING_MS,
   personalMemory,
+  type Reach,
   serialize,
   textOf,
   visibleChatSql,
@@ -328,17 +330,67 @@ export class Chat {
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
-      this.answers(c, message);
+      this.answers(c, message, n.source, n.reach);
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
     }
   }
 
-  /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
-  private answers(c: Database, m: ChatMessage): void {
+  /**
+   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
+   * check-in offer the hub posts in the lead's name answers nobody.
+   */
+  private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage) => Reach): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
+    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
+    if (addressed !== undefined) m.addressed = addressed;
+  }
+
+  /**
+   * What a reply naming no message answers, read from the person's messages since the lead's last reply that answered
+   * any, and where each stood when its turn wrote it (`reach`, from the lead's runs). Those that hadn't reached that turn
+   * (held, or still waiting behind it) it never answers. Of those in the turn, one alone is what it answers: undefined
+   * when that is the newest (the reply answers it, as any reply naming none), else its id. Several in the turn leave it
+   * ambiguous, so it answers none of them (`[]`) and each stays open for an answer that names it: which one it meant is
+   * never read from its words. One that ran in an earlier turn isn't the turn's: a turn with none of the person's (a
+   * wake's, the ask for them) answers what they last said, as before.
+   */
+  private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage) => Reach): string[] | undefined {
+    const rows = c
+      .query<{ data: string; held: number }, [string, string, number]>(
+        `SELECT data, held FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+         AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
+         ORDER BY seq DESC LIMIT 50`,
+      )
+      .all(m.projectRef.machineId, m.projectRef.projectId, m.seq);
+    const since: { person: ChatMessage; stood: Reach | "held" }[] = [];
+    for (const row of rows) {
+      const prior = readStored(c, row.data);
+      if (prior.author === "human") since.push({ person: prior, stood: row.held !== 0 ? "held" : reach?.(prior) });
+      else if (answering(prior) && prior.addressed?.length !== 0) break;
+    }
+    const inTurn = since.filter((p) => p.stood === undefined);
+    if (inTurn.length > 1) return [];
+    const newest = since[0]?.stood;
+    return newest === "held" || newest === "waiting" ? inTurn.map((p) => p.person.messageId) : undefined;
+  }
+
+  /**
+   * The person's messages in the session that no lead answer covers (answers.ts `openIds`), oldest first, of the
+   * project's recent chat. Held ones aren't in the session yet; history isn't the person's.
+   */
+  open(r: ProjectRef): ChatMessage[] {
+    const recent = this.many(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
+       AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
+       ORDER BY seq DESC LIMIT 100`,
+      r.machineId,
+      r.projectId,
+    );
+    const ids = openIds(recent);
+    return recent.filter((m) => m.author === "human" && ids.has(m.messageId)).reverse();
   }
 
   /**
@@ -1182,6 +1234,11 @@ export class Chat {
       r.projectId,
       after,
     );
+  }
+
+  /** Whether a lead message after the person's last message `m` answers it (answers.ts `replyAnswers`). */
+  answered(r: ProjectRef, m: ChatMessage): boolean {
+    return this.sinceHuman(r).some((reply) => replyAnswers(reply, m));
   }
 
   /** The human's last message written in the chat; history left out. */

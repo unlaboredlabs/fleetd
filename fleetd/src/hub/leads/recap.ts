@@ -3,6 +3,7 @@
 // a budget, system and approval lines one short line each, a fleetd-block as its kind and caption), which of the
 // person's messages no answer follows, and the last line of a session started again with no wake behind it.
 import type { ChatItem, ChatMessage } from "../../shared/contracts.ts";
+import { openIds } from "../chat/answers.ts";
 import { blockWords } from "../chat/find_rules.ts";
 import { personalMemory } from "../chat/rules.ts";
 import { clip, oneLine } from "./text.ts";
@@ -33,21 +34,8 @@ export const STARTED_AGAIN =
 export const STARTED_AGAIN_UNANSWERED =
   "This is your session starting again, and the one before it stopped before it answered the person: their messages marked unanswered above still wait for your answer, so answer them now. The other chat messages above were already seen and handled. The state and any orders waiting above still stand: act on them, and never write a message for the person.";
 
-/** A lead message that answers the person: its own words from a completed turn, not a card and not one still streaming. */
-const answers = (m: ChatMessage) => m.author === "lead" && m.item === undefined && m.state !== "streaming" && m.text.trim() !== "";
-
-/**
- * The ids of the person's messages no lead answer follows, of `messages` newest first. A lead message lands only from a
- * completed turn (a stopped or failed one posts none), so these are what the person wrote since the lead last answered.
- */
-export function unanswered(messages: readonly ChatMessage[]): Set<string> {
-  const out = new Set<string>();
-  for (const m of messages) {
-    if (answers(m)) break;
-    if (m.author === "human") out.add(m.messageId);
-  }
-  return out;
-}
+/** The ids of the person's messages no lead answer covers, of `messages` newest first (answers.ts `openIds`). */
+export const unanswered = (messages: readonly ChatMessage[]): Set<string> => openIds(messages);
 
 /** A fleetd-block as the recap says it: `[kind: caption]`, an ask with its options. */
 function blockLine(json: string): string {

@@ -81,7 +81,16 @@ export type NewMessage = {
   createdMs?: number;
   /** Flagged for the person's look as it is added. */
   nudge?: string;
+  /**
+   * A lead reply's: where the person's message stood when the turn that wrote it did, from the lead's own runs:
+   * `waiting` when its send hadn't reached that turn yet, `earlier` when it ran in an earlier turn, undefined when it
+   * was in that turn or nothing says. Read as the reply lands, never stored.
+   */
+  reach?: (person: ChatMessage) => Reach;
 };
+
+/** Where a person's message stood when a lead turn wrote a reply (`NewMessage.reach`). */
+export type Reach = "waiting" | "earlier" | undefined;
 
 /** `s` cut to `max` UTF-16 units, never splitting a surrogate pair (executor/shell_mapper.rs `js_take`). */
 export function jsTake(s: string, max: number): string {
@@ -123,6 +132,7 @@ export function serialize(m: ChatMessage): string {
     "history",
     "parts",
     "answers",
+    "addressed",
     "remembered",
     "endsWait",
     "memoryRefreshed",

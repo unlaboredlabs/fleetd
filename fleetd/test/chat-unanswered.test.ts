@@ -13,7 +13,8 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
-import type { ThreadMessage } from "../src/shared/sessions.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
+import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const THREAD = "lead-1";
@@ -29,7 +30,8 @@ async function rig(o: { unread?: boolean } = {}) {
     if (o.unread) throw new Error("the node didn't answer");
     return said;
   };
-  executors(hub).views.runs = async (_thread: ThreadRef) => [];
+  const runs: RunInfo[] = [];
+  executors(hub).views.runs = async (_thread: ThreadRef) => runs;
   const wakes: Trigger[] = [];
   leads(hub).wakes.trigger = (_r, trigger) => void wakes.push(trigger);
   void run(hub);
@@ -41,10 +43,10 @@ async function rig(o: { unread?: boolean } = {}) {
     clock.ms += 1000;
     return chat(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
   };
-  /** The lead's session wrote `text` in its turn. */
-  const lead = (text: string) => {
+  /** The lead's session wrote `text` in its turn (run `runId`, when the test follows runs). */
+  const lead = (text: string, runId?: string) => {
     clock.ms += 1000;
-    said.push({ id: `a${++n}`, role: "assistant", text, createdAt: at() });
+    said.push({ id: `a${++n}`, role: "assistant", text, createdAt: at(), ...(runId ? { runId } : {}) });
   };
   /** The lead's turn ends as `type`, and the hub has followed it. */
   const ends = async (type: "thread.completed" | "thread.interrupted" = "thread.completed") => {
@@ -55,7 +57,7 @@ async function rig(o: { unread?: boolean } = {}) {
   };
   events(hub).append({ at: at(), type: "thread.started", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "started" });
   const lines = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => `${m.author}: ${m.text}`);
-  return { ...t, wakes, person, lead, ends, lines };
+  return { ...t, wakes, person, lead, ends, lines, runs, at };
 }
 
 test("a turn answering a person that ends with only (quiet) asks the lead once; a second silent turn posts a plain line, then nothing more", async () => {
@@ -63,7 +65,7 @@ test("a turn answering a person that ends with only (quiet) asks the lead once; 
   person("retry");
   lead("(quiet)");
   await ends();
-  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('The person\'s message "retry" has no reply') }]);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('The person\'s message [m1] "retry" has no reply') }]);
   expect(lines()).toEqual(["human: retry"]);
   const activities = () => events(hub).page(0).events.filter((e) => e.type === "chat.activity").map((e) => e.data as { label: string; endsWait?: true });
   // The asked turn says nothing either: chat.activity reports it and ends the wait, with no persistent system row in chat.
@@ -169,7 +171,7 @@ test("an unanswered wake whose flush lands while the next turn is already runnin
   expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => m.author)).toEqual(["human"]);
   await flush();
   expect(sends).toHaveLength(1);
-  expect(sends[0]).toContain('The person\'s message "check status" has no reply');
+  expect(sends[0]).toContain('The person\'s message [m1] "check status" has no reply');
   // If the asked turn ends (quiet) too, now the transient status / Activity event is emitted with endsWait.
   endTurn();
   const acts = events(hub).page(0).events.filter((e) => e.type === "chat.activity");
@@ -179,3 +181,203 @@ test("an unanswered wake whose flush lands while the next turn is already runnin
 });
 
 
+
+// Engineering, 2026-12-12: A at 12:59:17, B at 13:00:29 joined the busy turn, and the 13:00:52 reply opened with A's
+// id alone. Any lead text after B counted as B's answer, so nothing asked; the person wrote again at 13:02:22.
+test("a reply marked only for an earlier message leaves the person's newer message waiting, and the lead is asked once", async () => {
+  const { hub, wakes, person, lead, ends, lines, done } = await rig();
+  const a = person("which model does the lead run on?");
+  const b = person("launch blocker: the cloud sign-in page 500s");
+  lead(`[${a.messageId}] It runs on gpt-6.3-astra.`);
+  await ends();
+  expect(lines()).toEqual(["human: which model does the lead run on?", "human: launch blocker: the cloud sign-in page 500s", "lead: It runs on gpt-6.3-astra."]);
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)?.answers?.messageId).toBe(a.messageId);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"launch blocker: the cloud sign-in page 500s" has no reply') }]);
+  // The asked turn answers it, unmarked: nothing more.
+  lead("Looking at the sign-in 500 now.");
+  await ends();
+  expect(wakes).toHaveLength(1);
+  expect(b.messageId).not.toBe(a.messageId);
+  done();
+});
+
+test("a reply that marks the newer message too, or names no message at all, answers it", async () => {
+  const { wakes, person, lead, ends, done } = await rig();
+  const a = person("which model?");
+  const b = person("and the sign-in 500?");
+  lead(`[${a.messageId}] gpt-6.3-astra.\n\n[${b.messageId}] Fixing the 500.`);
+  await ends();
+  expect(wakes).toEqual([]);
+  const c = person("one more: the docs link");
+  lead("The 500 is fixed.\n\nThe docs link is next.");
+  await ends();
+  expect(wakes).toEqual([]);
+  person("and the logo?");
+  lead(`[${a.messageId}] [${c.messageId}] Both done.`);
+  await ends();
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"and the logo?" has no reply') }]);
+  done();
+});
+
+test("a reply naming only the earlier message doesn't answer the newer one through a paragraph of its own, a reply of blocks alone, or a check-in offer", async () => {
+  const { hub, wakes, person, lead, ends, done } = await rig();
+  const a = person("is the build green?");
+  person("separate: the docs link is broken");
+  lead(`[${a.messageId}] Build is green.\n\nAll 12 tests passed.`);
+  await ends();
+  const reply = chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!;
+  expect(reply.parts?.length).toBe(2);
+  expect(reply.addressed).toEqual([a.messageId]);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"separate: the docs link is broken" has no reply') }]);
+  person("and the test log?");
+  const table = { v: 1, kind: "table", title: "Tests", columns: ["Suite", "Pass"], rows: [["unit", "12"]] };
+  lead(`\`\`\`fleetd-block\n${JSON.stringify(table)}\n\`\`\``);
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([]);
+  expect(wakes).toHaveLength(2);
+  expect(wakes[1]).toMatchObject({ line: "unanswered", text: expect.stringContaining('"and the test log?" has no reply') });
+  person("one more: the logo");
+  chat(hub).add(PROJECT, { author: "lead", text: "Still working on this. Want a check-in?", source: "checkin:run-1" });
+  lead(`[${a.messageId}] Still green.`);
+  await ends();
+  expect(wakes).toHaveLength(3);
+  expect(wakes[2]).toMatchObject({ line: "unanswered", text: expect.stringContaining('"one more: the logo" has no reply') });
+  done();
+});
+
+test("a reply its turn wrote before the person's next message reached the session doesn't answer it; one written after it joined the turn does", async () => {
+  const { hub, wakes, person, lead, ends, runs, at, done } = await rig();
+  const thread = { machineId: PROJECT.machineId, threadId: THREAD };
+  /** The node's run for a chat message's send, started (or joined to a running turn) now or still waiting. */
+  const sent = (m: { messageId: string }, started: boolean): RunInfo => {
+    const run: RunInfo = { id: sendRunId(thread, `chat:${m.messageId}`), status: started ? "running" : "queued", ordinal: runs.length + 1, ...(started ? { startedAt: at() } : {}) };
+    runs.push(run);
+    return run;
+  };
+  const a = person("is the build green?");
+  const runA = sent(a, true);
+  // B arrives after A's turn made its last tool call: its send waits behind the turn, which then writes its reply.
+  const b = person("separate: the docs link is broken");
+  const runB = sent(b, false);
+  lead("Tests are working.", runA.id);
+  runA.status = "completed";
+  await ends();
+  const reply = chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!;
+  expect(reply.text).toBe("Tests are working.");
+  expect(reply.addressed).toEqual([a.messageId]);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"separate: the docs link is broken" has no reply') }]);
+  // B's own turn answers it.
+  runB.status = "running";
+  runB.startedAt = at();
+  lead("The docs link is fixed.", runB.id);
+  runB.status = "completed";
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toBeUndefined();
+  expect(wakes).toHaveLength(1);
+
+  // D joins C's running turn (taken at a tool boundary) before the turn writes its reply: both reached it, and a reply
+  // naming neither may answer either, so it answers none and each is asked for by its id, once.
+  const c = person("and the logo?");
+  const runC = sent(c, true);
+  const d = person("also the favicon");
+  const runD = sent(d, true);
+  lead("The logo is fixed.", runC.id);
+  runC.status = runD.status = "completed";
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([]);
+  expect(wakes).toHaveLength(2);
+  expect((wakes[1] as { text: string }).text).toContain(`[${c.messageId}] "and the logo?" has no reply`);
+  expect((wakes[1] as { text: string }).text).toContain(`[${d.messageId}] "also the favicon" has no reply`);
+  // The asked turn names both: nothing more is asked.
+  lead(`[${c.messageId}] The logo is fixed, as said above.\n\n[${d.messageId}] The favicon is fixed too.`);
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([c.messageId, d.messageId]);
+  expect(wakes).toHaveLength(2);
+  // The same again, the asked turn answering without ids: none of the person's messages ran in it (their runs ended
+  // in the turn before), so its reply answers what they last said, as before, and no "no reply" line follows.
+  const f = person("and the footer?");
+  const runF = sent(f, true);
+  const g = person("also the header");
+  const runG = sent(g, true);
+  lead("The footer is fixed.", runF.id);
+  runF.status = runG.status = "completed";
+  runF.endedAt = runG.endedAt = at();
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([]);
+  expect(wakes).toHaveLength(3);
+  lead("Footer and header are both fixed.");
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toBeUndefined();
+  expect(events(hub).page(0).events.filter((e) => e.type === "chat.activity")).toEqual([]);
+  expect(wakes).toHaveLength(3);
+
+  // A message still held for the lead hadn't reached any turn: a reply landing meanwhile answers the one before it.
+  const e = person("and the readme?");
+  const runE = sent(e, true);
+  chat(hub).add(PROJECT, { author: "human", text: "one more: the changelog", held: true });
+  lead("The readme is updated.", runE.id);
+  runE.status = "completed";
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([e.messageId]);
+  done();
+});
+
+test("a reply naming only some of the person's waiting messages leaves each other one open: asked for once, and carried on restart", async () => {
+  const { hub, wakes, person, lead, ends, done } = await rig();
+  const text = (i: number) => (wakes[i] as { text: string }).text;
+  // Two questions before any reply, the newer answered alone: the earlier is asked for, not dropped behind it.
+  const a = person("Which model?");
+  const b = person("Why is sign-in down?");
+  lead(`[${b.messageId}] The auth service is down.`);
+  await ends();
+  expect(wakes).toHaveLength(1);
+  expect(text(0)).toContain(`[${a.messageId}] "Which model?" has no reply`);
+  expect(text(0)).not.toContain(b.messageId);
+  expect(leads(hub).waitingAsk(PROJECT)).toBe(a.messageId);
+  lead(`[${a.messageId}] The lead uses Astra.`);
+  await ends();
+  expect(wakes).toHaveLength(1);
+  expect(leads(hub).waitingAsk(PROJECT)).toBeUndefined();
+  // Three, the first and third answered: the middle one is asked for.
+  const c = person("is the build green?");
+  const d = person("separate: the docs link is broken");
+  const e = person("and the logo?");
+  lead(`[${c.messageId}] Green.\n\n[${e.messageId}] The logo is fixed.`);
+  await ends();
+  expect(wakes).toHaveLength(2);
+  expect(text(1)).toContain(`[${d.messageId}] "separate: the docs link is broken" has no reply`);
+  expect(text(1)).not.toContain(`[${c.messageId}]`);
+  expect(text(1)).not.toContain(`[${e.messageId}]`);
+  expect(leads(hub).waitingAsk(PROJECT)).toBe(d.messageId);
+  done();
+});
+
+test("a turn ending while the lead's next one already runs leaves its unanswered message for that turn's end, asked once", async () => {
+  const { hub, clock, wakes, person, lead, ends, at, done } = await rig();
+  const thread = (status: "idle" | "running") =>
+    store(hub).threadUpsert({ thread: { machineId: PROJECT.machineId, threadId: THREAD, projectId: PROJECT.projectId, status, model: "claude-opus-5-5", lastProgressAt: at() } as never });
+  const a = person("Which model?");
+  const b = person("Why is sign-in down?");
+  lead(`[${a.messageId}] The lead uses Astra.`);
+  // The turn ends, and a background wake's turn starts before the hub reads that end.
+  clock.ms += 1000;
+  events(hub).append({ at: at(), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "completed" });
+  thread("running");
+  events(hub).append({ at: at(), type: "thread.started", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "started" });
+  await Bun.sleep(60);
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([a.messageId]);
+  expect(wakes).toEqual([]);
+  // The background turn ends quiet: B is asked for once, though it came before the earlier turn's end.
+  lead("(quiet)");
+  thread("idle");
+  await ends();
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining(`[${b.messageId}] "Why is sign-in down?" has no reply`) }]);
+  // The asked turn ends quiet too: the chat says so, once, and nothing more is asked.
+  lead("(quiet)");
+  await ends();
+  const acts = events(hub).page(0).events.filter((e) => e.type === "chat.activity");
+  expect(acts.map((e) => (e.data as { label?: string }).label)).toEqual([NO_REPLY_LINE]);
+  await ends();
+  expect(wakes).toHaveLength(1);
+  done();
+});

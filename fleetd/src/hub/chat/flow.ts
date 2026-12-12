@@ -22,7 +22,7 @@ import type {
   ThreadRef,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { runActive } from "../../shared/sessions.ts";
+import { type RunInfo, runActive } from "../../shared/sessions.ts";
 import { zone } from "../attention/index.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
@@ -59,11 +59,12 @@ import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
+import type { Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { stillUnanswered, unanswered } from "./unanswered.ts";
+import { stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -241,10 +242,35 @@ async function past(hub: Hub, r: ProjectRef): Promise<NewMessage[]> {
 }
 
 /** The lead session's messages and the runs that completed, the ones whose last text posts; undefined unread. */
-async function turnsOf(hub: Hub, thread: ThreadRef): Promise<{ messages: ThreadMessage[]; completed: ReadonlySet<string>; going: boolean } | undefined> {
+async function turnsOf(
+  hub: Hub,
+  thread: ThreadRef,
+): Promise<{ messages: ThreadMessage[]; runs: RunInfo[]; completed: ReadonlySet<string>; going: boolean } | undefined> {
   const views = executors(hub).views;
   const [messages, runs] = await Promise.all([views.messages(thread), views.runs(thread)]).catch(() => [undefined, undefined]);
-  return messages && runs ? { messages, completed: completedRuns(runs), going: runs.some((r) => runActive(r.status)) } : undefined;
+  return messages && runs ? { messages, runs, completed: completedRuns(runs), going: runs.some((r) => runActive(r.status)) } : undefined;
+}
+
+/**
+ * Where the person's message stood when the lead's turn wrote `text`, from its send in this session (`chat:<id>`), a
+ * run of the node's own stamps in the order it took them: `waiting` when that run, not the text's, hadn't yet started
+ * or joined the turn then; `earlier` when it had already ended (a steer's predecessor goes on in its successor, so it
+ * hasn't). A send this session has no run for (another session's, a message from before) is no evidence: undefined,
+ * as for one in the turn.
+ */
+export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage) => Reach {
+  const written = text ? parseMs(text.createdAt) : undefined;
+  return (person) => {
+    if (written === undefined || person.author !== "human") return undefined;
+    const id = sendRunId(thread, `chat:${person.messageId}`);
+    const run = runs.find((r) => r.id === id);
+    if (!run || run.id === text?.runId) return undefined;
+    const started = run.startedAt === undefined ? undefined : parseMs(run.startedAt);
+    if (started === undefined || started >= written) return "waiting";
+    const ended = run.endedAt === undefined ? undefined : parseMs(run.endedAt);
+    const steered = run.supersededBy !== undefined && run.supersededByStop !== true;
+    return ended !== undefined && ended < written && !steered ? "earlier" : undefined;
+  };
 }
 
 /** Reads the project's past into its chat, once. */
@@ -976,6 +1002,7 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
   const messages = retiring?.active ? read?.messages.filter((m) => m.runId !== retiring.active) : read?.messages;
   const c = chat(hub);
   const since = c.historyMs(r) ?? 0;
+  const texts = new Map((messages ?? []).map((m) => [leadSource(thread.threadId, m.id), m]));
   let landed = false;
   for (const m of leadMessages(thread.threadId, messages ?? [], read?.completed ?? new Set())) {
     try {
@@ -986,7 +1013,8 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
       }
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
-      const added = c.add(r, old ? { ...fresh, history: "lead_message" } : fresh);
+      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
+      const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;
         unshown(hub, r, added.message.text);
@@ -1174,11 +1202,12 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
   const read = await mirror(hub, r, thread);
   if (!leadProject(hub, thread) || leads(hub).records.handingOff(r)) return;
-  // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; not
-  // while a next turn already runs, which may still answer it.
-  if (event.type === "thread.completed" && read && !leadWorking(hub, r)) {
+  // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; while a
+  // next turn already runs, which may still answer it, the ask waits for that turn's end.
+  if (event.type === "thread.completed" && read) {
     try {
-      if (unanswered(hub, r, thread, event.seq)) state(hub, r);
+      if (leadWorking(hub, r)) unansweredLater(hub, r, thread, event.seq);
+      else if (unanswered(hub, r, thread, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
     }

@@ -2739,6 +2739,13 @@ export type ChatMentionEventData = {
 };
 
 export type ChatMessage = {
+  /**
+   * The person's messages a final lead message answers: the ids (`[m12]`) its bubbles of words open with, each once, in
+   * order; empty for one that names none (blocks alone, a check-in offer). It answers these alone. One naming none
+   * answers, of the person's messages since the lead's last answer, the one its turn took in (not held, waiting behind
+   * it or from an earlier turn); when it took several, none of them. Absent, it answers what the person last said.
+   */
+  addressed?: string[];
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   /**

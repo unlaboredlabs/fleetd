@@ -66,6 +66,64 @@ export function answerFor(reply: ChatMessage, answered: ChatMessage | undefined,
   return { ...(by === undefined ? {} : { by }), messageId: answered.messageId, quote: answerQuote(answered) };
 }
 
+/**
+ * The person's messages a final lead message names as the ones it answers, when any bubble of words opens with ids
+ * (`[m12] …`, `[m12] [m14] …`): each id once, in order. A bubble without ids, a code or file block, adds none, so
+ * `[mA] Build is green.` then a paragraph of its own answers A alone. A reply of blocks alone names none (`[]`): it
+ * answers nobody. Undefined when bubbles of words open with no ids at all, so the reply answers what the person last
+ * said (the chat's rule before ids). Read before `markAnswers` strips the ids.
+ */
+export function addressedIds(m: ChatMessage): string[] | undefined {
+  const ids: string[] = [];
+  let words = false;
+  let marked = false;
+  for (const p of m.parts ?? [{ start: 0, end: m.text.length }]) {
+    if (p.block !== undefined) continue;
+    words = true;
+    const found = answerMarker(m.text.slice(p.start, p.end));
+    if (!found) continue;
+    marked = true;
+    for (const id of found.messageIds) if (!ids.includes(id)) ids.push(id);
+  }
+  return marked || !words ? ids : undefined;
+}
+
+/**
+ * Whether lead message `m` is a reply of words that may answer the person: a final one of text, not an inline item
+ * (an approval, a secret request) or a card (a vault import), which answer nobody whatever follows them.
+ */
+export const answering = (m: ChatMessage): boolean =>
+  m.author === "lead" && m.state !== "streaming" && m.item === undefined && m.vaultImport === undefined && m.text.trim() !== "";
+
+/**
+ * Whether lead message `reply`, posted after the person's message `m`, answers it: a reply that names the messages it
+ * answers (`addressed`) answers those alone, so a reply to an earlier question never counts for a newer one; one that
+ * names none answers what the person last said. Never read from the reply's words.
+ */
+export const replyAnswers = (reply: ChatMessage, m: Pick<ChatMessage, "messageId">): boolean =>
+  answering(reply) && (reply.addressed === undefined || reply.addressed.includes(m.messageId));
+
+/**
+ * The ids of the person's messages no lead answer covers, of `messages` newest first. A lead message lands only from a
+ * completed turn (a stopped or failed one posts none), so these are what the person wrote that the lead hasn't answered.
+ * A reply that names the messages it answers (`addressed`, `[m12]`) answers those alone: a reply to an earlier or a
+ * later question doesn't close another, however many replies in a row name only that one. The walk stops at a reply
+ * with no ids at all (it answers all before it); one that names none (`[]`, a check-in offer) is passed over.
+ */
+export function openIds(messages: readonly ChatMessage[]): Set<string> {
+  const out = new Set<string>();
+  const named = new Set<string>();
+  for (const m of messages) {
+    if (m.author === "human") {
+      if (!named.has(m.messageId)) out.add(m.messageId);
+    } else if (answering(m)) {
+      if (m.addressed === undefined) break;
+      for (const id of m.addressed) named.add(id);
+    }
+  }
+  return out;
+}
+
 /** The ids `m`'s bubbles open with, in order: what a store reads before `markAnswers`, where its reads are async. */
 export function answerIds(m: ChatMessage): string[] {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
