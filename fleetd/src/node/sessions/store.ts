@@ -71,6 +71,7 @@ export type SessionLocal = {
    * it gets. */
   unsent?: string[];
   profile?: string;
+  exactReview?: true;
   fast?: boolean;
   /** OpenAI's Ultrafast service tier (`fast` is set too, as the launch carries it). */
   ultrafast?: boolean;

@@ -25,7 +25,8 @@ export type TaskView = {
   profile?: string;
   /** Resolved model id it runs on (e.g. "claude-opus-5-5"). */
   model?: string;
-  effort?: Effort;
+  /** Actual thread value, not a coerced level. */
+  effort?: string;
   /** Resolved AI company ("claude" | "google" | "openai"). */
   company?: AiCompany;
 };

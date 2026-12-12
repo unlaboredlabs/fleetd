@@ -1409,7 +1409,10 @@ export class SessionService {
     const id = launch.sessionId;
     const stages = new Stages("node launch", id);
     const existing = this.store.session(id);
+    if (launch.exactReview && (!launch.model || !launch.effort)) throw invalid("A review assignment needs a model and effort.");
     if (existing) {
+      if ((launch.exactReview || existing.local.exactReview) && (launch.exactReview !== existing.local.exactReview ||
+          launch.model !== existing.summary.model || launch.effort !== existing.summary.effort)) throw invalid("The review assignment changed.");
       // A launch sent again: one that stored its session and died before it let its staged copy go lets it go now.
       if (launch.restore) dropStaged(this.home, id);
       return { kind: "launched", summary: existing.summary };
@@ -1483,8 +1486,8 @@ export class SessionService {
     const at = nowIso();
     const profile = launch.profile ?? claude.profileOf(launch.model ?? "", launch.effort ?? "high");
     const own = claude.profileModel(profile);
-    const model = launch.profile ? (launch.model ?? own.model) : own.model;
-    const effort = launch.profile ? (launch.effort ?? own.effort) : own.effort;
+    const model = launch.profile || launch.exactReview ? (launch.model ?? own.model) : own.model;
+    const effort = launch.profile || launch.exactReview ? (launch.effort ?? own.effort) : own.effort;
     const title = launch.title ?? [...(launch.prompt.split("\n")[0] ?? "")].slice(0, 80).join("");
     // A task's share of the machine is a standing rule like its brief's: it joins the system prompt.
     const machineNote = launch.role === "worker" ? this.#machineNote() : undefined;
@@ -1523,6 +1526,7 @@ export class SessionService {
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
+        ...(launch.exactReview ? { exactReview: true } : {}),
         ...(launch.keyFallback ? { keyFallback: true } : {}),
         ...(launch.onepassword ? { onepassword: launch.onepassword } : {}),
         ...(hostedOf(launch.place) ? { hosted: hostedOf(launch.place) } : {}),
@@ -2016,6 +2020,7 @@ export class SessionService {
     }
     const auth = antigravity.authOf(authEnv);
     const acp = antigravity.spec({
+      exactReview: row.local.exactReview,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
       mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
@@ -2104,6 +2109,7 @@ export class SessionService {
       writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, row.summary.sessionId, speed)));
     }
     const acpSpec = fx.spec({
+      exactReview: row.local.exactReview,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
       mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
@@ -3186,7 +3192,7 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
-    if (!refused || !row.local.profile) return false;
+    if (!refused || !row.local.profile || row.local.exactReview) return false;
     const own = claude.profileModel(row.local.profile);
     if (row.summary.model === own.model || this.#retries.has(runId)) return false;
     this.#retries.set(runId, 0);

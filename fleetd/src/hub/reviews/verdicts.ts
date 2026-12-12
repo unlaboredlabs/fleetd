@@ -8,6 +8,9 @@ import type { Hub } from "../api/hub.ts";
 import { runOf } from "./run.ts";
 import { evaluateRound } from "./plan.ts";
 import { profiles } from "../projects/profiles.ts";
+import { CAP_EXACT_REVIEW } from "../../shared/node_link.ts";
+import { link } from "../link/index.ts";
+import { store } from "../store/hub_store.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
@@ -65,6 +68,15 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
           !current || current.headSha !== sha || current.patchId !== run.patchId || !reviewer ||
           reviewer.state === "failed" || reviewer.state === "cancelled" || hub.db.conn.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(taskId)) {
         throw new ToolError("forbidden", "Only the current reviewer may report once on its assigned head.");
+      }
+      // Old threads are still attributed to the same task after recovery. They cannot answer for its replacement.
+      const ref = reviewer.threadRef;
+      if (!ref || ref.threadId !== caller.threadId || ref.machineId !== caller.via || !link(hub).can(ref.machineId, CAP_EXACT_REVIEW)) {
+        throw new ToolError("forbidden", "Only the current review session on an updated node may report.");
+      }
+      const thread = store(hub).threadGet(ref)?.thread;
+      if (!thread || thread.model !== slot.model || thread.effort !== slot.effort) {
+        throw new ToolError("invalid", "The running reviewer does not confirm the assigned model and effort.");
       }
       recorded.model = slot.model;
       recorded.company = companyOf(slot.model);

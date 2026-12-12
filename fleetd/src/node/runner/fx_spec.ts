@@ -180,6 +180,7 @@ export const thinking = (effort: Effort) => effort;
 
 /** What the host's ACP driver runs the session with (./host/acp.ts). */
 export function spec(o: {
+  exactReview?: true;
   cwd: string;
   addDirs: string[];
   mcpConfig: string;
@@ -198,6 +199,7 @@ export function spec(o: {
     cwd: o.cwd,
     addDirs: o.addDirs,
     mcpServers: mcpServers(o.mcpConfig),
+    ...(o.exactReview ? { exactReview: true as const } : {}),
     ...(o.systemPrompt ? { systemPrompt: o.systemPrompt } : {}),
     model: fxModel(o.model) ?? o.model,
     effort: thinking(o.effort),

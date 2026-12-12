@@ -57,6 +57,8 @@ export type LaunchOptions = {
   size?: { cpu: number; memGb: number };
   /** This model and effort in place of the profile's. */
   model?: [string, Effort];
+  /** Never substitute the model or effort for a train-assigned review. */
+  exactReview?: true;
   /** Canonical bot ProjectRef when the session runs on a different machine than `projectRef.machineId`. */
   projectRef?: ProjectRef;
   /** SessionLaunch.desktopStart. */
@@ -106,6 +108,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     profile: chosen?.profile ?? input.profile,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
+    ...(options.exactReview ? { exactReview: true as const } : {}),
     // An Ultrafast launch carries `fast` too, so a node from before speeds runs it in Fast; on a person's ChatGPT
     // sign-in it runs in Fast (fx sends Ultrafast only on an OpenAI API key).
     ...(speed?.fast || speed?.ultrafast ? { fast: true } : {}),

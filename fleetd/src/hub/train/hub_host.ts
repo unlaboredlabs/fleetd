@@ -14,6 +14,7 @@ import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/st
 import { offered, pickProfile, profileFor } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
 import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
+import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import type { Reviewer } from "../reviews/plan.ts";
 import { time as timeArea } from "../time/index.ts";
@@ -132,6 +133,10 @@ export class HubHost implements TrainHost {
     try {
       const t = seams.task<Task>(this.hub.db.conn, taskId);
       if (!t) return undefined;
+      if (t.kind === "review" && t.threadRef) {
+        const thread = store(this.hub).threadGet(t.threadRef)?.thread;
+        if (thread) return { ...taskView(t, thread.model), effort: thread.effort };
+      }
       let profile;
       if (t.profile !== undefined) {
         try {
@@ -230,8 +235,7 @@ export class HubHost implements TrainHost {
         ...(spawn.routine === true ? { routine: true } : {}),
       },
     );
-    const model = spawn.model ?? (task.profile !== undefined ? profiles(this.hub).byName(task.profile)?.model : undefined);
-    return taskView(task, model);
+    return this.task(task.taskId) ?? taskView(task);
   }
 
   async spawnWriter(spawn: WriterSpawn): Promise<TaskView> {

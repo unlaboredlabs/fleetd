@@ -8,6 +8,9 @@ import { prKey } from "../src/hub/reviews/verdicts.ts";
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import { start as startTrain } from "../src/hub/train/loops.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { link } from "../src/hub/link/index.ts";
+import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { Kit, PROJECT } from "./train_kit.ts";
 
@@ -142,15 +145,30 @@ test("review_read: an author reads any PR of its bot it names, one it is stacked
   expect((notReviewed as ToolError).message).toContain("is not one of T72's PRs");
 });
 
-test("review_verdict without prHeadSha records the head each reviewer or checker actually reviewed when two heads share a patch id", async () => {
+test("review_verdict binds the current session, model and effort even when two heads share a patch id", async () => {
   const { k, hub, reviews, task } = lab();
   startTrain(hub);
   const url = k.pr(14, "fleetd/T14-a", { "a.md": "a\n" });
   const c1 = await k.enqueue(14);
   const head1 = c1.headSha;
+  const bind = (id: string, effort = "high") => {
+    const ref = { machineId: PROJECT.machineId, threadId: `thread-${id}` };
+    hub.db.conn.query("UPDATE tasks SET data = json_set(data, '$.threadRef', json(?)) WHERE n = ?").run(JSON.stringify(ref), Number(id.slice(1)));
+    const at = new Date(k.clock.ms).toISOString();
+    store(hub).threadUpsert({ thread: { ...PROJECT, ...ref, status: "running", model: k.host.picked[0]!.model, effort,
+      asOf: at, lastProgressAt: at, stale: false, title: "Review", headline: "", latestMessageTail: "" } });
+    return { via: ref.machineId, threadId: ref.threadId };
+  };
   task("T50", "review", url);
   // First reviewer reports blocking on head1 (omitting prHeadSha).
-  const reviewer1: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T50" } };
+  const reviewer1: LeadCaller = { ...bind("T50", "low"), projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T50" } };
+  const clean = { op: "review_verdict", summary: "Checked this head and found no further problems.", findings: [] } as const;
+  const send = leadCalls(hub).handler("review_verdict")!;
+  await expect(send(reviewer1, clean)).rejects.toThrow("updated node");
+  link(hub).can = (_machine, cap) => cap === CAP_EXACT_REVIEW;
+  await expect(send({ ...reviewer1, threadId: "previous-attempt" }, clean)).rejects.toThrow("current review session");
+  await expect(send(reviewer1, clean)).rejects.toThrow("model and effort");
+  bind("T50");
   const v1 = (await leadCalls(hub).handler("review_verdict")!(reviewer1, {
     op: "review_verdict",
     summary: "a.md:1 leaks the key into the published docs page",
@@ -166,12 +184,12 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   expect(head2).not.toBe(head1);
   expect(await k.train.github.patchId("acme/storefront", "main", head2)).toBe(c1.patchId!);
 
-  // A fresh review on head2 (and any proof checker spawned for it) MUST record head2, not head1!
+  // A fresh review must record head2, not head1.
   await k.train.step("acme/storefront");
   expect(k.host.spawns.length).toBe(2);
   const secondTaskId = "T51";
   task(secondTaskId, "review", url);
-  const reviewer2: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: secondTaskId } };
+  const reviewer2: LeadCaller = { ...bind(secondTaskId), projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: secondTaskId } };
   // Before reporting, reviewer2 calling review_read must still see the prior round's blocking findings from head1
   // even though head1 and head2 share the same patch id (while active siblings on head2 stay blinded).
   const readByR2 = (await leadCalls(hub).handler("review_read")!(reviewer2, { op: "review_read" })) as {

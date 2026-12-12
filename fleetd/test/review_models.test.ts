@@ -119,7 +119,7 @@ test("train review task completion doesn't start another lead turn", async () =>
     } });
     const reviewer = { ...k.lead, agent: { kind: "task" as const, taskId: task.taskId } };
     await expect(leadCall(k.hub, k.t, reviewer, { op: "task_list" })).rejects.toThrow("independently");
-    k.threadRow("s1", "completed", "Reviewed the refund behavior. No findings.");
+    k.threadRow("s1", "completed", "Waiting for the benchmark to finish.");
     k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed", toolCalls: 1 });
     await until(() => k.t.get(task.taskId)?.state === "done");
     expect(k.ports.wakes.filter(w => w.kind === "task_result")).toHaveLength(0);

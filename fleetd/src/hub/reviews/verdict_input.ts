@@ -132,7 +132,7 @@ export function refusePlaceholder(v: ReviewVerdict): void {
 const headChars = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n).join("")}…` : s);
 
 /** Who is recording: the lead's project and its `by`, and the task when the call comes from a task's session. */
-export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string };
+export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string; threadId?: string; via?: string };
 
 /** One key per PR however its URL is written: host and path, lowercased, `/pulls/` as `/pull/`, no trailing slash. */
 export function prKey(url: string): string {

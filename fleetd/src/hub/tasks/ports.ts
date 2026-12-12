@@ -24,7 +24,7 @@ import type {
   WorktreesKept,
 } from "../../shared/contracts.ts";
 import type { HubEvent } from "../../shared/contracts.ts";
-import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_WORKTREE_SETUP } from "../../shared/node_link.ts";
+import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_EXACT_REVIEW, CAP_WORKTREE_SETUP } from "../../shared/node_link.ts";
 import type { SessionWorkspace, WorktreeBase, WorktreeSource } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { type LineKind, leadWakes } from "../api/leads.ts";
@@ -183,6 +183,8 @@ export interface TaskPorts {
   /** A node command (`cmd_check`); undefined when the node could not run it. */
   runCommand(machineId: MachineId, cwd: string, argv: string[], timeoutSec: number): Promise<CmdOutput | undefined>;
   workstream(id: WorkstreamId): Workstream | undefined;
+  /** A reviewer recovering into the same thread must still have its assigned profile and a capable node. */
+  checkReviewResume?(task: Task, thread: ThreadRef): void;
   /** Refreshes the cached served-model lists before `spawnProfile`, with no lock held. */
   refreshModels?(): Promise<void>;
   /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
@@ -327,7 +329,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
-            model: assigned ? [assigned.model, assigned.effort] : undefined,
+            ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
             ...(request.orderId !== undefined ? { orderId: request.orderId } : {}),
             ...(setup ? { setup } : {}),
@@ -452,6 +454,12 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     workstream: (id) => workstreamGet(hub.db.conn, id),
     refreshModels: async () => {
       await refreshServed(hub, { waitMs: SERVED_SPAWN_WAIT_MS });
+    },
+    checkReviewResume: (task, thread) => {
+      const slot = assignedReviewer(hub, { reviewTask: task.taskId, profile: task.profile ?? "" });
+      if (slot && !link(hub).can(thread.machineId, CAP_EXACT_REVIEW)) {
+        throw new PortError(false, "Update the node before resuming the assigned review.");
+      }
     },
     spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
     climbProfile: (r, profile) => {

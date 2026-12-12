@@ -914,6 +914,7 @@ export class Tasks {
       if (start.handoff !== undefined) started = await this.launch(task, pending(start.handoff));
       else if (start.continuing) {
         const thread = task.threadRef as ThreadRef;
+        if (task.kind === "review" && !task.screens) this.ports.checkReviewResume?.(task, thread);
         // A full context compacts first; the note and anything sent meanwhile follow once that run completed.
         const message = start.compact
           ? COMPACT
@@ -1833,7 +1834,8 @@ export class Tasks {
         }
         this.announceContinues.delete(task.taskId);
         // It says it waits on a job that nothing armed will wake it for: it is told so at once, never left still.
-        if (await this.isUnarmedWaitTurn(task, threadRef)) {
+        // An assigned reviewer owes a structured verdict, never an inferred continuation from prose.
+        if (task.kind !== "review" && await this.isUnarmedWaitTurn(task, threadRef)) {
           const decision = decideUnarmedWait(this.waitContinues.get(task.taskId) ?? 0);
           if (decision.action === "continue") {
             this.waitContinues.set(task.taskId, decision.count);
