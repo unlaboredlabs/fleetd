@@ -272,7 +272,10 @@ function Runs({ text }: { text: string }) {
 function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number | undefined; now: number; doing: string | undefined }) {
   const t = useTheme();
   const session = useSession();
-  const live = useHubSelect((s) => s.hub.phase === "live") === true;
+  // The live link itself, not just whether one is live: back from behind, a fresh link can take over from the old one
+  // while the phone stays live (client.ts adoptSpare), failing a read that was out on the old one.
+  const link = useHubSelect((s) => (s.hub.phase === "live" ? s.hub : undefined));
+  const live = link !== undefined;
   const [view, setView] = useState<TurnStepsView>({ t: "reading" });
   const [reader, setReader] = useState<TurnStepsReader>();
   // One reader per turn while the list is open: a new turn starts at "Reading its steps…", never on the last turn's.
@@ -282,10 +285,10 @@ function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number
     setReader(r);
     return () => r.stop();
   }, [session, chatKey, since]);
-  // Read on opening, as its step moves on, and when the link comes back.
+  // Read on opening, as its step moves on, and when a link comes back.
   useEffect(() => {
-    if (live) reader?.want();
-  }, [reader, live, doing]);
+    if (link !== undefined) reader?.want();
+  }, [reader, link, doing]);
   // And back from behind: the chat's lane slept (session.ts sleep) while the lead may have run steps and come back to
   // the same words, with the link live throughout.
   useEffect(() => {
