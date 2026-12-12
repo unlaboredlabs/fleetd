@@ -944,6 +944,53 @@ test("a verdict posted with the reply tool in the run that closed the order sett
   k.done();
 });
 
+test("a reply-tool bubble posted before the last result came answers something else: a later quiet close doesn't settle it", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  const agent = k.agent(w);
+  const m = k.person("How are the digests?");
+  const thread = { machineId: PROJECT.machineId, threadId: THREAD };
+  const id = sendRunId(thread, `chat:${m.messageId}`);
+  bindInput(k.hub, PROJECT, thread, id, { kind: "chat", messageIds: [m.messageId] });
+  nodeTurn(k.hub, thread, [id]);
+  reply(k.hub, { projectRef: PROJECT, agent: { kind: "lead" }, threadId: THREAD } as never, { text: "The digests are queued." });
+  k.tick();
+  k.ends(agent, w);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  expect(k.settled(w)).toBeUndefined();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
+test("an ask a start sent while the last result was still debouncing, refused by the node, goes at the next reconnect", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  // The hub restarts before the result's wake went: the start asks.
+  k.restart();
+  k.check();
+  resumeOwed(k.hub);
+  const ports = leadWiring(k.hub).ports;
+  const send = ports.send;
+  ports.send = async () => {
+    throw new Error("refused");
+  };
+  await k.flush();
+  ports.send = send;
+  expect(k.asks()).toHaveLength(0);
+  // The machine is back with the lead idle: its mirror reads no end.
+  k.check();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.check();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
 test("a turn that ends while the ask's wake is still being sent doesn't ask again: the ask is on its way", async () => {
   const k = rig();
   const w = k.order("Desktop OTA");

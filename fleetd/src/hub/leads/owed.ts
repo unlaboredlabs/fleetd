@@ -15,6 +15,7 @@ import { isClosed, readWorkstream, threadOf } from "./records.ts";
 import { runWindow } from "./requested.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { leadSource } from "../chat/history.ts";
+import { events } from "../store/events.ts";
 
 type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; ask_request: string | null; checked_seq: number | null };
 
@@ -201,21 +202,23 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
   )[0];
   const took = input === undefined ? undefined : (JSON.parse(input.input) as { kind: string; workstreamId?: string });
   // Its own reply, by source, never by when it landed: `(quiet)` lands nothing, and another run's late reply isn't its.
-  // A bubble its `reply` call posted mid-turn is its own too, by the run its source names (chat/calls.ts).
+  // A bubble its `reply` call posted mid-turn is its own too, by the run its source names (chat/calls.ts), as of when it
+  // landed: one posted before a result came answers something else.
   const source = replies.get(end.run);
   const landed = source === undefined ? undefined : chat(hub).bySource(r, source);
   const prefix = `${leadSource(thread.threadId, "reply:")}${end.run}:`;
-  const called =
-    hub.db.all<{ n: number }>(
-      `SELECT 1 AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
-         AND json_extract(data, '$.author') = 'lead' LIMIT 1`,
+  const calledMs =
+    hub.db.all<{ at: number | null }>(
+      `SELECT max(created_ms) AS at FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
+         AND json_extract(data, '$.author') = 'lead'`,
       [r.machineId, r.projectId, prefix],
-    ).length > 0;
+    )[0]?.at ?? undefined;
   return {
     wakes,
     human,
     closed,
-    replied: (landed !== undefined && landed.author === "lead" && landed.state === "final") || called,
+    replied: landed !== undefined && landed.author === "lead" && landed.state === "final",
+    ...(calledMs === undefined ? {} : { calledMs }),
     ...(beganMs === undefined ? {} : { beganMs, joined: woken.filter((x) => x.at >= beganMs).map((x) => x.wake) }),
     ...(took === undefined ? {} : { boundTo: took.kind === "order" && took.workstreamId !== undefined ? took.workstreamId : null }),
   };
@@ -414,6 +417,9 @@ export function resumeOwed(hub: Hub): void {
            AND created_ms >= ?3 AND seq > ?4 LIMIT 1`,
         [threadOf(lead).machineId, lead.threadId, row.raised_ms, row.checked_seq ?? 0],
       ).length > 0;
-    if (!unchecked) ask(hub, r, row.workstream_id, w.title, w.state);
+    if (unchecked) continue;
+    // The ends so far are looked at: a send of this ask the node refuses goes again at the next check, a reconnect's too.
+    hub.db.conn.query("UPDATE research_owed SET checked_seq = ?2 WHERE workstream_id = ?1").run(row.workstream_id, events(hub).head());
+    ask(hub, r, row.workstream_id, w.title, w.state);
   }
 }

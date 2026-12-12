@@ -56,8 +56,11 @@ export type OwedTurn = {
   /** A person's message came into the turn: one that joined it, not one that started a run of its own after it. */
   human: boolean;
   /** The run itself published a reply: its own last text landed in the chat (not `(quiet)`, not one that failed to
-   * land), or its `reply` call posted a bubble, matched by the run's id. */
+   * land), matched by the run's id. */
   replied: boolean;
+  /** When the newest bubble the run's `reply` call posted mid-turn landed, on the hub's clock: its reply for a result
+   * raised no later. */
+  calledMs?: number;
   /** The orders the turn closed. */
   closed: string[];
   /** When the run began, on the hub's clock; undefined when the log doesn't say. */
@@ -70,7 +73,7 @@ export type OwedTurn = {
 /** How the run settled `workstreamId`'s answer, owed for a result raised at `raisedMs` (the hub's clock), or undefined
  * when it didn't. */
 export function settledBy(turn: OwedTurn, workstreamId: string, raisedMs: number): "closed" | "answered" | undefined {
-  if (!turn.replied) return undefined;
+  if (!turn.replied && !(turn.calledMs !== undefined && turn.calledMs >= raisedMs)) return undefined;
   if (turn.closed.includes(workstreamId)) return "closed";
   if (turn.beganMs === undefined || turn.beganMs < raisedMs) return undefined;
   return ownRun(turn, workstreamId) ? "answered" : undefined;
