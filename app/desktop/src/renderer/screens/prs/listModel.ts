@@ -2,7 +2,7 @@
 // merges now among them, and what a row says under its title. No React here, so the tests read it directly.
 import type { PrRow } from "../../../shared/contracts";
 import type { Moving } from "../train/model";
-import { councilOf } from "./councilWords";
+import { councilOf, isMerged } from "./councilWords";
 import { checksShort, isOpen, reviewsShort, stateLine, type StateLine, type Tone, waitsOn } from "./words";
 
 export type Item =
@@ -66,7 +66,7 @@ export const listItems = (rows: readonly PrRow[], { moving = [], rest = false, c
     ...group("In line", of("train").toSorted(byPlace)),
     ...group("Open", of("open")),
     ...(open.length === 0 && cards.length === 0 ? [{ kind: "note" as const, text: "Nothing open." }] : []),
-    ...(done.length === 0 ? [] : [{ kind: "fold" as const, label: done.some((r) => r.state !== "merged") ? "Merged and closed" : "Merged", count: done.length }]),
+    ...(done.length === 0 ? [] : [{ kind: "fold" as const, label: done.some((r) => !isMerged(r)) ? "Merged and closed" : "Merged", count: done.length }]),
     ...(rest ? done.map((row): Item => ({ kind: "pr", row })) : []),
     ...(cut ? [{ kind: "cut" as const }] : []),
   ];

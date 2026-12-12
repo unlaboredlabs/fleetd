@@ -67,7 +67,7 @@ const got = (): PrGetOutput => ({
   links: { pr: ROW.url, checks: `${ROW.url}/checks`, files: `${ROW.url}/files` },
 });
 
-const render = async () => {
+const render = async (detail: () => PrGetOutput = got) => {
   let listener: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -77,7 +77,7 @@ const render = async () => {
         urgent = (input as { urgent: boolean }).urgent;
         return Promise.resolve({ ok: true, output: { urgent } });
       }
-      return Promise.resolve({ ok: true, output: tool === "pr_get" ? got() : {} });
+      return Promise.resolve({ ok: true, output: tool === "pr_get" ? detail() : {} });
     },
     subscribe: (l) => ((listener = l), () => undefined),
     resync: () => Promise.resolve(),
@@ -156,4 +156,38 @@ it("offers priority only on an open PR fleetd is merging, and its removal while 
   expect(canPrioritize({ ...ROW, state: "merged", queue: { ...QUEUE, state: "merged" } })).toBe(false);
   expect(canPrioritize({ ...ROW, state: "draft", urgent: true })).toBe(true);
   expect(canPrioritize({ ...ROW, state: "closed", urgent: true })).toBe(false);
+});
+
+it("keeps independent reviewers and GitHub reviews visible together", async () => {
+  const lane = { company: "Claude", model: "Opus 5.5", effort: "high" as const };
+  const person = { at: ROW.createdAt, text: "Check the zero-stock case.", login: "dana", verdict: "changes_requested" };
+  await render(() => ({
+    ...got(),
+    pr: {
+      ...ROW,
+      review: { state: "changes_requested", people: 1, done: 1, needed: 2 },
+      council: {
+        verdict: "reviewing", short: "Reviewing", line: "Review in progress.", round: 1, rounds: 3, findings: [],
+        lanes: [{ ...lane, taskId: "T1", verdict: "approved" }, { ...lane, taskId: "T2", verdict: "reviewing" }],
+      },
+    },
+    reviews: [{ ...person, current: true }, { ...person, verdict: "commented", current: false }],
+  }));
+  expect(host.textContent).toContain("1 of 2 reported");
+  expect(host.querySelectorAll('[aria-label^="Opus 5.5 · high:"]')).toHaveLength(2);
+  expect(host.textContent).toContain("GitHub reviews");
+  expect(host.textContent).toContain("dana on GitHub");
+  expect(host.textContent).toContain("an earlier version");
+});
+
+it("offers only the choices sent for an incomplete review", async () => {
+  await render(() => ({
+    ...got(),
+    pr: { ...ROW, council: {
+      verdict: "needs-you", short: "3 rounds", line: "Review stopped.", round: 3, rounds: 3, findings: [], lanes: [],
+      ask: { why: "Review incomplete.", limit: "rounds", choices: [{ id: "round", label: "One more round" }] },
+    } },
+  }));
+  const buttons = host.querySelectorAll('[aria-label="Review limit"] button');
+  expect(Array.from(buttons, (b) => b.textContent)).toEqual(["One more round"]);
 });

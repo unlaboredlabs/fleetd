@@ -4,7 +4,6 @@
 import {
   checksWord,
   councilOf,
-  councilTone,
   placeOf,
   primaryChoice,
   PROVEN_BY_TEST,
@@ -51,10 +50,11 @@ export type Fact = { readonly text: string; readonly tone?: "warning" | "danger"
  */
 export const cardFacts = (pr: PrRow): { readonly parts: readonly Fact[]; readonly choice?: PrCouncilChoice } => {
   const council = councilOf(pr);
-  const tone = council === undefined ? undefined : councilTone(council);
+  const summary = reviewsShort(pr);
+  const tone = summary?.tone;
   const where = tone === "needs-you" ? undefined : stateLine(pr).word;
   const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
-  const review = council !== undefined ? council.short : reviewsShort(pr)?.text;
+  const review = summary?.text;
   const parts: Fact[] = [];
   if (where !== undefined) parts.push({ text: where });
   if (checks !== undefined) parts.push(checks.tone === "failed" ? { text: checks.text, tone: "danger" } : { text: checks.text });

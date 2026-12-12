@@ -6,7 +6,7 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentRow, BrowserSession, HubError, Task, WorkStep } from "../../desktop";
-import { changeStat, changeTotals } from "../../desktop";
+import { changeStat, changeTotals, reviewModel } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -15,7 +15,7 @@ import { ListRow, ListSection } from "../../ui/List";
 import { Markdown } from "../../ui/Markdown";
 import { FileBubble } from "../../ui/Media";
 import { Names } from "../../ui/Names";
-import { modelWords, type RanOn } from "../manage/model";
+import { modelWords } from "../manage/model";
 import { errorWords, FieldRow, Problem } from "../manage/parts";
 import { readRow, readScreens, readSteps, readTask, steerAgent, stopAgent } from "./api";
 import { endedLine, fileRow, hasEnded, nowWords, reportPieces, stepRow } from "./model";
@@ -54,7 +54,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
     const r = await readRow(session, p, laneId);
     if (!r.ok) return setError(r.error);
     setError(null);
-    if (r.value !== undefined) setRow(r.value);
+    setRow(r.value);
     const id = r.value?.taskId ?? route.params.taskId;
     if (id === undefined) return;
     const [tr, sr] = await Promise.all([readTask(session, id), readScreens(session, p, id)]);
@@ -112,9 +112,8 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   const ended = task !== undefined && endedLine(task) !== undefined ? task : undefined;
   const live = row !== undefined && !hasEnded(row) && ended === undefined;
   const title = row?.title ?? task?.title ?? route.params.title;
-  // The model it runs on, by its short name: live from its row, once ended from its record (whose model only hubs with
-  // Leads and Agents picks send).
-  const model = modelWords(row ?? (task as (Task & RanOn) | undefined) ?? {});
+  const reviewer = task?.kind === "review" || row?.role === "reviewer" || row?.role === "qa";
+  const model = reviewer ? reviewModel(ended ?? row ?? task ?? {}) : modelWords(row ?? task ?? {});
   const line = ended !== undefined ? endedLine(ended) : row !== undefined ? STATUS[row.status] : undefined;
   const tone = ended?.state === "failed" ? t.danger : ended?.state === "done" ? t.success : live && row.status === "waiting" ? t.warning : t.secondary;
   const watching = screens.find((s) => s.state === "live");

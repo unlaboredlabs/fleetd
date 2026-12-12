@@ -164,7 +164,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const reviews: PrReviewEntry[] =
     pr.council === undefined
       ? rawVerdicts.map((v) => {
-          const current = change ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
+          const current = change && change.headSha === head ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
           return agentReview(v.verdict, v.at, ctx.tasksById.get(v.taskId), current);
         })
       : [];
@@ -174,7 +174,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   }
   reviews.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const checks = detail ? detail.pull.statusCheckRollup.map(join.check).filter((c) => c !== undefined).slice(0, 60) : [];
-  const mergeSha = detail?.mergeCommit?.oid ?? change?.mergedSha;
+  const mergeSha = change?.state === "merged" ? change.mergedSha ?? detail?.mergeCommit?.oid : detail?.mergeCommit?.oid;
   const links = {
     files: `${pr.url}/files`,
     checks: `${pr.url}/checks`,

@@ -6,6 +6,12 @@ import { workedFor } from "./turnWords";
 
 export { agentsWord, turnStamp } from "./stamp";
 
+/** Older hubs may resolve modelName from today's profile. Only trust it alongside a recorded model id. */
+export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string => {
+  const name = run.model ? run.modelName || run.model : "Model not recorded";
+  return run.effort ? `${name} · ${run.effort}` : name;
+};
+
 /** How an agent ended, in one word; undefined while it hasn't. */
 export const endedWord = (state: TaskState): "Finished" | "Failed" | "Stopped" | undefined =>
   state === "done" ? "Finished" : state === "failed" ? "Failed" : state === "cancelled" ? "Stopped" : undefined;

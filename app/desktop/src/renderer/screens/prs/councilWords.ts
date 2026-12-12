@@ -1,12 +1,13 @@
 // A PR's review as one verdict (the workspace's `council` on its record), in words: what the PR page, the chat card and
 // the list row say about it, and which of a stopped review's choices a card offers. Pure, so the phone app takes the
 // same words (app/mobile/src/desktop.ts).
-import type { PrCouncil, PrCouncilChoice, PrCouncilFinding, PrCouncilLane } from "../../../shared/contracts";
+import type { PrCouncil, PrCouncilChoice, PrCouncilFinding, PrCouncilLane, PrRow } from "../../../shared/contracts";
 
 /** The groups a finding lands in, by what happens to it, in the order the page shows them. */
 export const GROUPS = [
   { bucket: "must", title: "Must fix" },
   { bucket: "followup", title: "Follow-up" },
+  { bucket: "other", title: "Other findings" },
   { bucket: "note", title: "Notes" },
 ] as const;
 
@@ -18,11 +19,11 @@ export type Group = {
 
 const known = (bucket: string): boolean => GROUPS.some((g) => g.bucket === bucket);
 
-/** The findings by group, empty ones left out; a bucket from a newer workspace that this build doesn't know goes with the notes. */
+/** The findings by group, empty ones left out; a bucket from a newer workspace that this build doesn't know stays visible. */
 export const groupsOf = (findings: readonly PrCouncilFinding[]): Group[] =>
   GROUPS.map((g) => ({
     ...g,
-    findings: findings.filter((f) => (known(f.bucket) ? f.bucket === g.bucket : g.bucket === "note")),
+    findings: findings.filter((f) => (known(f.bucket) ? f.bucket === g.bucket : g.bucket === "other")),
   })).filter((g) => g.findings.length > 0);
 
 /** A choice's button: the workspace's own label, else these words. */
@@ -45,7 +46,9 @@ const LANE_WORDS: Readonly<Partial<Record<string, string>>> = {
   blocked: "must fix",
   reviewing: "reviewing",
 };
-export const laneWords = (lane: PrCouncilLane): string => `${lane.company} · ${LANE_WORDS[lane.verdict] ?? lane.verdict}`;
+export const laneName = (lane: PrCouncilLane): string =>
+  [lane.model || "Model not recorded", lane.effort, lane.verdict === "unavailable" && "unavailable"].filter(Boolean).join(" · ");
+export const laneWords = (lane: PrCouncilLane): string => [lane.company, LANE_WORDS[lane.verdict] ?? lane.verdict].filter(Boolean).join(" · ");
 
 /** A PR whose review stopped at the round limit: its state word. */
 export const NEEDS_YOU = "round limit";
@@ -68,8 +71,27 @@ export const placeOf = (f: Pick<PrCouncilFinding, "path" | "line" | "at">): { re
 export const councilTone = (council: Pick<PrCouncil, "verdict">): "needs-you" | "failed" | "working" | "done" =>
   council.verdict === "needs-you" ? "needs-you" : council.verdict === "fixing" ? "failed" : council.verdict === "approved" ? "done" : "working";
 
-/** The PR record's review, from a workspace that sends one; an older one sends only its reviews' texts. */
-export const councilOf = (pr: { readonly council?: PrCouncil | undefined } | undefined): PrCouncil | undefined => pr?.council;
+type ReviewRow = Partial<Pick<PrRow, "state" | "queue" | "review" | "council">>;
+
+/** GitHub closes a PR that landed as part of a batch. Older hubs can send both states. */
+export const isMerged = (pr: ReviewRow): boolean => pr.state === "merged" || pr.queue?.state === "merged";
+
+/** A stopped review on a finished PR is history, not a choice to make now. Old hubs can also send
+ * a synthesized approval based on just one report. Keep the underlying findings and reviewers. */
+export const councilOf = (pr: ReviewRow | undefined): PrCouncil | undefined => {
+  const c = pr?.council;
+  if (!pr || !c) return undefined;
+  if ((pr.state === "closed" || isMerged(pr)) && c.verdict === "needs-you") {
+    const { ask: _ask, ...rest } = c;
+    return { ...rest, verdict: "stopped", short: "Review stopped", line: "Review stopped." };
+  }
+  if (c.verdict === "approved" && (!c.current || !c.lanes.length || c.lanes.some((l) => l.verdict !== "approved") ||
+    pr.review?.blocking || c.findings.some((f) => f.bucket === "must" && f.state !== "fixed"))) {
+    return { ...c, verdict: "unknown", short: "Review not confirmed", line: "Review outcome not confirmed." };
+  }
+  if (c.verdict === "fixing") return { ...c, line: "Changes requested." };
+  return c;
+};
 
 /**
  * Why a stopped review stopped, in plain words: the limit it hit. The PR page's top line says this, so the Review

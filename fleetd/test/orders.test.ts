@@ -142,3 +142,23 @@ test("a done agent that still waits on a job of its own is listed at work, idle,
   // One that waits on nothing has nothing to stop, as before.
   expect(await k.refused(key("operate", { human: true }), "task_stop", { taskId: "T3" })).toBe("invalid");
 });
+
+test("reopening a reviewer reads the last execution, not a renamed profile or today's default", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  project(k.hub, r, { title: "App" });
+  const threadRef = { machineId: "devbox", threadId: "review" };
+  const w = storedWorkstream(k.hub, r, "Check stock alerts");
+  const { taskId } = TaskRecords.create(k.hub.db.conn, { ...task("T1", "review", "done", { threadRef, endedAt: AT }), projectRef: r, workstreamId: w.workstreamId });
+  k.hub.db.conn.query("INSERT INTO review_verdicts(task_id, sha, blocking, at_ms, data) VALUES (?, ?, 0, 0, ?)")
+    .run(taskId, "a".repeat(40), JSON.stringify({ model: "previous-attempt" }));
+  const read = async () => (await k.ok(key("read"), "task_get", { taskId })).task;
+  expect((await read()).model).toBeUndefined();
+  const rows = await k.ok(key("read"), "agents_list", { endedSince: AT });
+  expect(rows.agents[0].modelName).toBeUndefined();
+  store(k.hub).threadUpsert({ thread: {
+    ...threadRef, projectId: r.projectId, title: "Review", headline: "", latestMessageTail: "", asOf: AT, lastProgressAt: AT,
+    status: "completed", stale: true, model: "claude-opus-5-5", effort: "high",
+  } });
+  expect(await read()).toMatchObject({ model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "high" });
+});

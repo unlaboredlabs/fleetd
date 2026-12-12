@@ -15720,6 +15720,10 @@
     "PrCouncil": {
       "description": "One unified review verdict for a PR, replacing the clipped review text walls.",
       "properties": {
+        "current": {
+          "description": "The stored decision matches this revision and its review plan. Absent on older hubs.",
+          "const": true
+        },
         "ask": {
           "$ref": "#/$defs/PrCouncilAsk"
         },
@@ -15876,8 +15880,14 @@
       "x-open": true
     },
     "PrCouncilLane": {
-      "description": "One company's reviewer in the council (or the single reviewer on low-risk PRs).",
+      "description": "One assigned reviewer in the current round.",
       "properties": {
+        "taskId": {
+          "$ref": "defs.json#/$defs/TaskId"
+        },
+        "effort": {
+          "$ref": "#/$defs/Effort"
+        },
         "company": {
           "type": "string"
         },
@@ -19458,25 +19468,25 @@
     "ReviewSummary": {
       "properties": {
         "blocking": {
-          "description": "Blocking findings of an agent review holding its current change, sent back to its writer; absent when none.",
+          "description": "Open blocking findings on this change; absent when none.",
           "maximum": 9007199254740991,
           "minimum": 1,
           "type": "integer"
         },
         "done": {
-          "description": "Clean agent reviews of the current change.",
+          "description": "Reviewers who reported in this round, including requests for changes.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
         "needed": {
-          "description": "Agent reviews it needs before it can merge: 1 for a PR fleetd lands, else 0.",
+          "description": "Assigned reviewers in this round. Zero when no roster is known.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
         "people": {
-          "description": "People's reviews on GitHub holding it (each review requesting changes, each unresolved thread they started), sent to its writer; absent when none.",
+          "description": "People's reviews on GitHub holding it (each review requesting changes, each unresolved thread they started); absent when none.",
           "maximum": 9007199254740991,
           "minimum": 1,
           "type": "integer"
