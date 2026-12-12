@@ -474,7 +474,7 @@ export class Reviews implements ReviewGate {
     if (prior?.request === request && this.nowMs() - prior.at < BLOCKED_WAKE_MS) return;
     const attempt = { request, at: this.nowMs() };
     this.notified.set(change.changeId, attempt);
-    void this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), "review").catch(error => {
+    void this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), "review", change.workstreamId).catch(error => {
       if (this.notified.get(change.changeId) === attempt) this.notified.delete(change.changeId);
       console.warn(`reviews: lead not notified: ${error}`);
     });
@@ -489,7 +489,7 @@ export class Reviews implements ReviewGate {
     run.pending = { request: crypto.randomUUID(), kind, why };
   }
 
-  async decide(project: ProjectRef, input: ReviewDecision) {
+  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => void) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.projectRef.projectId !== project.projectId || change.projectRef.machineId !== project.machineId)
@@ -501,6 +501,7 @@ export class Reviews implements ReviewGate {
       const pending = run.pending;
       if (!pending || pending.request !== input.request || getCouncil(this.db, change.changeId)?.needsYou)
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
+      authorize?.(change);
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];
@@ -754,7 +755,7 @@ export class Reviews implements ReviewGate {
     repo: string,
     prNumber: number,
     choice: "round" | "merge",
-    actor: { by: string; isPerson: boolean; authorize: (project: ProjectRef) => void },
+    actor: { by: string; isPerson: boolean; authorize: (project: ProjectRef, change: Change) => void },
   ): Promise<PrCouncil> {
     return this.lock.run(async () => {
       if (choice === "merge" && !actor.isPerson) {
@@ -765,7 +766,7 @@ export class Reviews implements ReviewGate {
         throw new ToolError("not_found", `No open PR ${repo}#${prNumber} on the merge train.`, "pr_list shows the bot's open PRs.");
       }
       // A repo can have several bots. Check this live Change, not the bot running the shared train.
-      actor.authorize(change.projectRef);
+      actor.authorize(change.projectRef, change);
       const rec = getCouncil(this.db, change.changeId);
       const isOverride = rec?.needsYou === undefined && actor.isPerson && rec?.choice !== undefined && !rec.choice.isPerson;
       if (rec?.needsYou === undefined && !isOverride) {
@@ -816,6 +817,7 @@ export class Reviews implements ReviewGate {
             await this.host.wakeLead(
               change.projectRef,
               prNote(change.changeId, change.prUrl, `${actor.by} chose Merge as is; open must-fix became follow-up:\n${lines}`),
+              undefined, change.workstreamId,
             );
           } catch (error) {
             console.warn(`reviews: merge-as-is follow-ups for ${change.changeId} not sent to lead: ${(error as Error).message}`);

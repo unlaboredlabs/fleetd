@@ -4,6 +4,7 @@ import type { Brief } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
+import { requireOrderAccount } from "./order_account.ts";
 import { briefSteps, proofOn } from "./steps.ts";
 import { workstreams } from "./workstreams.ts";
 
@@ -16,7 +17,10 @@ export function registerLeadCalls(hub: Hub): void {
     if (!c.brief || !Array.isArray(c.brief.doneWhen)) throw new ToolError("invalid", "Invalid brief_create call: brief needs its doneWhen lines.");
     const ws = workstreams(hub);
     // With a workstream, `asked` is a project message folded into it; opening one, the message it is for.
-    if (c.workstreamId !== undefined) return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked);
+    if (c.workstreamId !== undefined) {
+      requireOrderAccount(hub, caller.projectRef, c.workstreamId, caller.agent);
+      return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked);
+    }
     // Steps it would refuse are refused before the order opens, so a lead's retry leaves no orphan draft behind.
     briefSteps(c.brief, proofOn(hub, caller.projectRef));
     if (caller.agent.kind !== "lead" && caller.agent.kind !== "person") throw new ToolError("forbidden", "Only a lead or a person can open an order.");

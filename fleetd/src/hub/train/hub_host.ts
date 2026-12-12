@@ -410,14 +410,14 @@ export class HubHost implements TrainHost {
     return run;
   }
 
-  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review"): Promise<void> {
+  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string): Promise<void> {
     // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
     if (startIfAbsent === "review") {
-      const lead = await leads(this.hub).autoStart(r, line);
+      const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId] } : undefined);
       if (lead.kind === "started") return; // the first turn already carries the request
       if (lead.kind === "held") throw lead.error;
     }
-    leadWakes(this.hub).trigger(r, trainLine(line));
+    leadWakes(this.hub).trigger(r, trainLine(line, workstreamId));
   }
 
   tellPerson(r: ProjectRef, text: string): void {

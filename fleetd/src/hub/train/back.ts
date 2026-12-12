@@ -83,14 +83,14 @@ export async function stillBack(t: Train, change: Change): Promise<void> {
     const text = fixYourPr(t.promptSet(change), change, `the merge train sent it back: ${why}`, openBlocking(t.records.db, change.prUrl));
     const failed = await handOn(t, change, taskId, text);
     if (failed !== undefined) {
-      await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `back with its author and no push since: ${why}; its writer ${taskId} was cancelled, and ${failed}, so it is yours to hand on`));
+      await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `back with its author and no push since: ${why}; its writer ${taskId} was cancelled, and ${failed}, so it is yours to hand on`), change.workstreamId);
     }
     return;
   }
   if (task === undefined || task.state === "cancelled") {
     // Unread may mean only that its record could not be read now: no second writer starts on that.
     const writer = task === undefined ? `its writer ${taskId} is gone` : `its writer ${taskId} was cancelled`;
-    await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `back with its author and no push since: ${why}; ${writer}, so it is yours to hand on`));
+    await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `back with its author and no push since: ${why}; ${writer}, so it is yours to hand on`), change.workstreamId);
     return;
   }
   const min = Math.round((t.nowMs() - w.sinceMs) / 60_000);
@@ -100,7 +100,7 @@ export async function stillBack(t: Train, change: Change): Promise<void> {
   try {
     await t.host.messageTask(change.projectRef, TRAIN_BY, taskId, text);
   } catch (error) {
-    await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `back with its author and no push since: ${why}; continuing its writer ${taskId} failed: ${(error as Error).message}`));
+    await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `back with its author and no push since: ${why}; continuing its writer ${taskId} failed: ${(error as Error).message}`), change.workstreamId);
   }
 }
 

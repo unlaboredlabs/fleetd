@@ -969,8 +969,8 @@ export class Leads {
       if (repoLines !== undefined) prompt = `${prompt.trimEnd()}\n\n${repoLines}`;
       const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter((w) => w.brief === undefined);
       // A first turn may carry several pending intents. No single one speaks for the others.
-      if (drafts.length && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
-        input = input.kind === "order" || input.kind === "background" ? { kind: "background" } : { kind: "unknown" };
+      if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
+        input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
       if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;

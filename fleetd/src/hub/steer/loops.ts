@@ -36,7 +36,7 @@ export function start(hub: Hub): void {
     const { taskId, message, now } = call as { taskId?: unknown; message?: unknown; now?: unknown };
     if (typeof taskId !== "string" || typeof message !== "string" || !message) throw new ToolError("invalid", "Not a task message.");
     const crid = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
-    const steer = await send(hub, { kind: "lead", project: caller.projectRef }, {
+    const steer = await send(hub, { kind: "lead", project: caller.projectRef, agent: caller.agent }, {
       target: { taskId },
       text: message,
       mode: now === true ? "now" : "queue",
