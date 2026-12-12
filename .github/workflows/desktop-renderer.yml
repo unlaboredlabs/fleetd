@@ -22,6 +22,7 @@ on:
     paths:
       - .github/workflows/desktop-renderer.yml
       - .github/release/renderer-plan.sh
+      - .github/release/desktop-shell.*
   workflow_dispatch:
 
 # One at a time on main; a newer merge's run replaces the one waiting, and the newest page goes out next. Never
@@ -114,8 +115,16 @@ jobs:
         working-directory: app/desktop
         run: |
           pnpm install --frozen-lockfile
+          # The native package's source inputs, as every shipped desktop build inlines them (build-release.yml): the
+          # page's contract changes with any of them (.github/release/desktop-shell.mts).
+          MAIN_VITE_FLEETD_SHELL_INPUTS="$(node ../../.github/release/desktop-shell.mts inputs .)"
+          export MAIN_VITE_FLEETD_SHELL_INPUTS
           pnpm build
           node scripts/renderer-bundle.ts pack out "$FLEETD_VERSION" "$RUNNER_TEMP/renderer"
+          node ../../.github/release/desktop-shell.mts fingerprint . "$GITHUB_SHA" > "$RUNNER_TEMP/shell.json"
+      - name: What this change needs from the app (shadow)
+        # Native, page only or unchanged against the last native package edge published: recorded, not acted on.
+        run: .github/release/desktop-shell.sh shadow "$RUNNER_TEMP/shell.json" page-build
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-renderer

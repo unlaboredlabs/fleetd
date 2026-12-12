@@ -1,0 +1,332 @@
+{
+ "source": "artifact desktop-update-backtest (Desktop update backtest, December 2026): 'Current rule' ledger, 0.9.289-0.9.382. Hashes are the companion renderer builds' contract / page digest prefixes from public Actions logs.",
+ "seed": {
+  "release": "0.9.288",
+  "shell": "77f862b",
+  "page": null
+ },
+ "steps": [
+  {
+   "release": "0.9.289",
+   "commit": "50c8650",
+   "shell": "9b48d1e",
+   "page": "0835035",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.290",
+   "commit": "3e8c838",
+   "shell": "6a251f5",
+   "page": "46a873a",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.291",
+   "commit": "d61ada0",
+   "shell": "6a251f5",
+   "page": "46a873a",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.294",
+   "commit": "4512790",
+   "shell": "aa93e2a",
+   "page": "1c80c4b",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.296",
+   "commit": "71670d7",
+   "shell": "aa93e2a",
+   "page": "1c80c4b",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.297",
+   "commit": "fb4e582",
+   "shell": "aa93e2a",
+   "page": "1c80c4b",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.299",
+   "commit": "8985e33",
+   "shell": "aa93e2a",
+   "page": "2088c2b",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.305",
+   "commit": "cc60819",
+   "shell": "aa93e2a",
+   "page": "2e5797a",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.309",
+   "commit": "6b7d401",
+   "shell": "aa93e2a",
+   "page": "9930149",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.318",
+   "commit": "c07db4d",
+   "shell": "aa93e2a",
+   "page": "fecdfa7",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.325",
+   "commit": "c19885a",
+   "shell": "aa93e2a",
+   "page": "fecdfa7",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.326",
+   "commit": "27e5d2f",
+   "shell": "e68d677",
+   "page": "0652282",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.327",
+   "commit": "1a76915",
+   "shell": "379833d",
+   "page": "0652282",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.328",
+   "commit": "075285f",
+   "shell": "379833d",
+   "page": "a8d2892",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.331",
+   "commit": "ae86fe4",
+   "shell": "379833d",
+   "page": "89ff099",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.332",
+   "commit": "c7f70de",
+   "shell": "379833d",
+   "page": "89ff099",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.333",
+   "commit": "289ad90",
+   "shell": "379833d",
+   "page": "c88b9d0",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.335",
+   "commit": "65e9355",
+   "shell": "379833d",
+   "page": "26f533d",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.336",
+   "commit": "e67a11d",
+   "shell": "379833d",
+   "page": "26f533d",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.337",
+   "commit": "e33f4be",
+   "shell": "379833d",
+   "page": "40a2c21",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.338",
+   "commit": "c154a01",
+   "shell": "379833d",
+   "page": "aaa66b5",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.340",
+   "commit": "45d5a62",
+   "shell": "379833d",
+   "page": "f88f121",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.341",
+   "commit": "ade6b00",
+   "shell": "379833d",
+   "page": "f88f121",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.344",
+   "commit": "7721189",
+   "shell": "379833d",
+   "page": "e16aac8",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.346",
+   "commit": "e829de1",
+   "shell": "379833d",
+   "page": "e16aac8",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.347",
+   "commit": "fac19f9",
+   "shell": "379833d",
+   "page": "e16aac8",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.348",
+   "commit": "07aeac2",
+   "shell": "290cbf2",
+   "page": "0afe854",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.350",
+   "commit": "0a1e3c0",
+   "shell": "290cbf2",
+   "page": "2b7b7e8",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.351",
+   "commit": "4aaeac0",
+   "shell": "290cbf2",
+   "page": "a9e1dab",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.352",
+   "commit": "011136c",
+   "shell": "290cbf2",
+   "page": "ea9e638",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.353",
+   "commit": "74d2af8",
+   "shell": "290cbf2",
+   "page": "6131c43",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.354",
+   "commit": "4dcf231",
+   "shell": "1e94dc5",
+   "page": "b875602",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.355",
+   "commit": "2b595b8",
+   "shell": "1e94dc5",
+   "page": "11a6e5d",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.357",
+   "commit": "2a58d3e",
+   "shell": "ae4e98d",
+   "page": "6376e35",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.358",
+   "commit": "16f55dd",
+   "shell": "ae4e98d",
+   "page": "6de2bd3",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.359",
+   "commit": "43220cf",
+   "shell": "ae4e98d",
+   "page": "98647cc",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.363",
+   "commit": "f54eeae",
+   "shell": "96f022b",
+   "page": "98647cc",
+   "ledger": "native"
+  },
+  {
+   "release": "0.9.365",
+   "commit": "1cf0ae2",
+   "shell": "96f022b",
+   "page": "fbeee8c",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.366",
+   "commit": "8e2f3fe",
+   "shell": "96f022b",
+   "page": "20d4d23",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.368",
+   "commit": "98b249a",
+   "shell": "96f022b",
+   "page": "2925b6c",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.370",
+   "commit": "2ae47ee",
+   "shell": "96f022b",
+   "page": "2925b6c",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.372",
+   "commit": "2044843",
+   "shell": "96f022b",
+   "page": "274c5ce",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.374",
+   "commit": "a39b552",
+   "shell": "96f022b",
+   "page": "274c5ce",
+   "ledger": "unchanged"
+  },
+  {
+   "release": "0.9.379",
+   "commit": "a3403c5",
+   "shell": "96f022b",
+   "page": "c475b75",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.381",
+   "commit": "0cf550a",
+   "shell": "96f022b",
+   "page": "04d349d",
+   "ledger": "page"
+  },
+  {
+   "release": "0.9.382",
+   "commit": "cd88661",
+   "shell": "96f022b",
+   "page": "74d944d",
+   "ledger": "page"
+  }
+ ]
+}

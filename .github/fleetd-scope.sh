@@ -39,6 +39,9 @@ paths=(
   # The desktop app's check whether a build or a renderer hot update was pulled, which the rollout's tests read
   # rollout.json with as the app does.
   app/desktop/src/main/update-stage.ts
+  # The renderer bundle's contract and manifest, which the desktop shell's fingerprint (.github/release/desktop-shell.mts)
+  # and its tests hash and read as the app does.
+  app/desktop/src/main/renderer-bundle.ts
   # Connect GitHub's one trip, which `fleetd init` and `fleetd github-app create` run as the desktop app does.
   app/desktop/src/shared/githubTrip.ts
   # The steps the apps show an agent's work as, which an OpenAI agent's recorded calls are read through end to end.
