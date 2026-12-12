@@ -22,7 +22,7 @@ const answer = (tool: string) => {
   return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
 };
 
-const render = async (props: { role?: "reviewer"; profile?: string; modelName?: string; model?: string; effort?: string }, calls: Call[] = []) => {
+const render = async (props: { role?: "reviewer" | "lead"; profile?: string; modelName?: string; model?: string; effort?: string }, calls: Call[] = []) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
@@ -44,8 +44,8 @@ const render = async (props: { role?: "reviewer"; profile?: string; modelName?: 
 
 it("shows the model's short name, with no profiles read", async () => {
   const calls: Call[] = [];
-  await render({ profile: "high", modelName: "Opus 5.5 Fast" }, calls);
-  expect(dom.host.textContent).toBe("Opus 5.5 Fast");
+  await render({ profile: "high", modelName: "Opus 5.5 Fast", effort: "high" }, calls);
+  expect(dom.host.textContent).toBe("Opus 5.5 Fast · high");
   expect(calls.some((c) => c.tool === "profiles_list")).toBe(false);
 });
 
@@ -66,4 +66,15 @@ it("only identifies a reviewer by a recorded run", async () => {
   expect(dom.host.textContent).toBe("Model not recorded");
   await render({ role: "reviewer", model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "high" });
   expect(dom.host.textContent).toBe("Opus 5.5 · high");
+});
+
+it("shows the level beside the model on every role's row, as a reviewer's, and says when none was recorded", async () => {
+  await render({ model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "medium" });
+  expect(dom.host.textContent).toBe("Opus 5.5 · medium");
+  await render({ role: "lead", model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra", effort: "xhigh" });
+  expect(dom.host.textContent).toBe("GPT-6.3 Astra · xhigh");
+  await render({ model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra" });
+  expect(dom.host.textContent).toBe("GPT-6.3 Astra · level not recorded");
+  await render({ role: "reviewer", model: "claude-opus-5-5", modelName: "Opus 5.5" });
+  expect(dom.host.textContent).toBe("Opus 5.5 · level not recorded");
 });

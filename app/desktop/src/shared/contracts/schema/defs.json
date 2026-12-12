@@ -5551,7 +5551,7 @@
     "Task": {
       "properties": {
         "model": {
-          "description": "Recorded review execution, when known on task_get. Not the current profile.",
+          "description": "The recorded execution, when known on task_get. Not the current profile.",
           "type": "string"
         },
         "modelName": {

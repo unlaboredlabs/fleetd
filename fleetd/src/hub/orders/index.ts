@@ -4,6 +4,7 @@
 import { slots } from "../slots/index.ts";
 import type {
   Change,
+  Effort,
   OrderCard,
   ProjectRef,
   Task,
@@ -63,7 +64,7 @@ const PROJECT_CHANGES = 200;
 type ActivityLive = { live(r: ThreadRef): ReturnType<Lookups["live"]> };
 
 export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>): Lookups {
-  let runs: Map<string, { model: string; fast: boolean }> | undefined;
+  let runs: Map<string, { model: string; effort?: Effort | undefined; fast: boolean; ultrafast?: boolean | undefined }> | undefined;
   let still = stillKnown;
   const defaultProfile = () => {
     try {
@@ -90,7 +91,7 @@ export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>):
     defaultProfile,
     // Every profile once per read, not one statement per agent.
     profileRuns: (name) => {
-      runs ??= new Map(profiles(hub).list().map((p) => [p.name, { model: p.model, fast: p.fast, ultrafast: p.ultrafast }]));
+      runs ??= new Map(profiles(hub).list().map((p) => [p.name, { model: p.model, effort: p.effort, fast: p.fast, ultrafast: p.ultrafast }]));
       return runs.get(name);
     },
     // The done tasks that still wait, once per read.

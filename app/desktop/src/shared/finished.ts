@@ -6,11 +6,17 @@ import { workedFor } from "./turnWords";
 
 export { agentsWord, turnStamp } from "./stamp";
 
+/**
+ * A model's name with the reasoning level it runs at, the same for every agent on every screen: "Opus 5.5 · high".
+ * The level is the one the hub recorded (its run's, or a queued agent's assigned pick); without one it says so rather
+ * than guess from today's settings. "" stays "" (nothing known to show).
+ */
+export const withLevel = (name: string, effort: string | undefined): string =>
+  name === "" ? "" : `${name} · ${effort !== undefined && effort !== "" ? effort : "level not recorded"}`;
+
 /** Older hubs may resolve modelName from today's profile. Only trust it alongside a recorded model id. */
-export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string => {
-  const name = run.model ? run.modelName || run.model : "Model not recorded";
-  return run.effort ? `${name} · ${run.effort}` : name;
-};
+export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string =>
+  run.model ? withLevel(run.modelName || run.model, run.effort) : "Model not recorded";
 
 /** How an agent ended, in one word; undefined while it hasn't. */
 export const endedWord = (state: TaskState): "Finished" | "Failed" | "Stopped" | undefined =>

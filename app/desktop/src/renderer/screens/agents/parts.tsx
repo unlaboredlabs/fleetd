@@ -2,7 +2,7 @@
 // the work is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { reviewModel } from "../../../shared/finished";
+import { reviewModel, withLevel } from "../../../shared/finished";
 import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
 import { steerNext } from "../live/Steer";
@@ -38,9 +38,12 @@ type ModelProps = {
   effort?: string | undefined;
 };
 
+/** What an agent thinks with: its model's short name and reasoning level (withLevel), the same on every role's row;
+ * from a hub before model names, the profile it runs on. */
 export function modelWord(row: ModelProps): string | undefined {
   if (row.role === "reviewer" || row.role === "qa") return reviewModel(row);
-  return row.modelName ?? (row.profile === undefined ? undefined : profileWord(row.profile));
+  if (row.modelName !== undefined && row.modelName !== "") return withLevel(row.modelName, row.effort);
+  return row.profile === undefined ? undefined : profileWord(row.profile);
 }
 
 /** The recorded model in its role's tint. */

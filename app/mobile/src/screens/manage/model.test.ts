@@ -50,7 +50,7 @@ describe("Delete", () => {
 
 
 describe("Agents", () => {
-  const row = (laneId: string, role: AgentRow["role"], ran: { model?: string; modelName?: string; profile?: string } = {}): AgentRow => ({
+  const row = (laneId: string, role: AgentRow["role"], ran: { model?: string; modelName?: string; profile?: string; effort?: NonNullable<AgentRow["effort"]> } = {}): AgentRow => ({
     laneId,
     role,
     title: `${laneId} work`,
@@ -70,10 +70,27 @@ describe("Agents", () => {
       row("T3", "implementer", { profile: "high" }),
     ]);
     expect(lines.map((l) => [l.title, l.model])).toEqual([
-      ["Lead", "GPT-6.2 Sol"],
-      ["T1 work", "Opus 5.5"],
-      ["T2 work", "Sonnet 5.5"],
+      ["Lead", "GPT-6.2 Sol · level not recorded"],
+      ["T1 work", "Opus 5.5 · level not recorded"],
+      ["T2 work", "Sonnet 5.5 · level not recorded"],
       ["T3 work", ""],
+    ]);
+  });
+
+  it("says the level every agent runs at beside its model, a reviewer's or not, and when none was recorded", () => {
+    const lines = agentLines([
+      row("lead:devbox/shop", "lead", { model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "xhigh" }),
+      row("T1", "implementer", { model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "medium" }),
+      row("T2", "reviewer", { model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "high" }),
+      row("T3", "implementer", { model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra", effort: "high" }),
+      row("T4", "implementer", { model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra" }),
+    ]);
+    expect(lines.map((l) => l.model)).toEqual([
+      "Opus 5.5 · xhigh",
+      "Opus 5.5 · medium",
+      "Opus 5.5 · high",
+      "GPT-6.3 Astra · high",
+      "GPT-6.3 Astra · level not recorded",
     ]);
   });
 });

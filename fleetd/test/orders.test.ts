@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { store } from "../src/hub/store/hub_store.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
+import { profiles } from "../src/hub/projects/profiles.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { key, kit, project, workstream as storedWorkstream } from "./work-kit.ts";
@@ -161,4 +162,32 @@ test("reopening a reviewer reads the last execution, not a renamed profile or to
     status: "completed", stale: true, model: "claude-opus-5-5", effort: "high",
   } });
   expect(await read()).toMatchObject({ model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "high" });
+});
+
+test("every agent's row and reopened page carry the level it ran at; one not launched yet, its profile's assigned level", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  project(k.hub, r, { title: "App" });
+  profiles(k.hub).create({ name: "deep", model: "claude-sonnet-4-6", effort: "xhigh", default: false }, AT);
+  const w = storedWorkstream(k.hub, r, "Check stock alerts");
+  const threadRef = { machineId: "devbox", threadId: "impl" };
+  const make = (id: string, state: string, extra: Record<string, unknown>) =>
+    TaskRecords.create(k.hub.db.conn, { ...task(id, "write", state, extra), projectRef: r, workstreamId: w.workstreamId, profile: "deep" } as Task);
+  make("T1", "running", { threadRef });
+  make("T2", "queued", { threadRef: null, startedAt: null });
+  make("T3", "cancelled", { threadRef: null, startedAt: null, endedAt: AT });
+  store(k.hub).threadUpsert({ thread: {
+    ...threadRef, projectId: r.projectId, title: "Impl", headline: "", latestMessageTail: "", asOf: AT, lastProgressAt: AT,
+    status: "running", stale: false, model: "claude-opus-5-5", effort: "medium",
+  } });
+  // A writer's page reads its own run, as a reviewer's does: never today's profile.
+  expect((await k.ok(key("read"), "task_get", { taskId: "T1" })).task).toMatchObject({ model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "medium" });
+  const rows = await k.ok(key("read"), "agents_list", { endedSince: AT });
+  const shown = Object.fromEntries(rows.agents.filter((a: { taskId?: string }) => a.taskId).map((a: { laneId: string; modelName?: string; effort?: string }) => [a.laneId, [a.modelName, a.effort]]));
+  expect({ T2: shown.T2, T3: shown.T3 }).toEqual({
+    // Not launched: the profile's level as its model runs it (Sonnet 4.6 has no xhigh: high).
+    T2: ["Sonnet 4.6", "high"],
+    // Never ran: no level is made up for it.
+    T3: ["Sonnet 4.6", undefined],
+  });
 });

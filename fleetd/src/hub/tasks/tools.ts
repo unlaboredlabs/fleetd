@@ -63,9 +63,10 @@ export function register(tools: Registry): void {
     const next = task.threadRef
       ? `Read its transcript with thread_tail (machineId ${task.threadRef.machineId}, threadId ${task.threadRef.threadId}).`
       : `${task.taskId} has not started${task.queuedReason !== undefined ? `: ${task.queuedReason}` : ""}.`;
-    if (task.kind === "review" && task.threadRef) {
-      // A retry can leave several threads and reports. Only this execution identifies the final run;
-      // old verdicts sometimes stored the configured profile's model rather than the runner's.
+    if (task.threadRef) {
+      // What the agent ran with is its execution's, never today's profile. A review's retry can leave several threads
+      // and reports: only this execution identifies the final run; old verdicts sometimes stored the configured
+      // profile's model rather than the runner's.
       const thread = store(hub).threadGet(task.threadRef)?.thread;
       if (thread?.model) {
         task.model = thread.model;

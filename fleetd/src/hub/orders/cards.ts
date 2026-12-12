@@ -20,6 +20,7 @@ import type {
   Workstream,
 } from "../../shared/contracts.ts";
 import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
+import { effortOn } from "../../shared/efforts.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { leadLaneStatus, phase, role, settled, taskLaneStatus } from "./phase.ts";
 
@@ -45,8 +46,8 @@ export type Lookups = {
   defaultProfile?(): string | undefined;
   /** The hosted provider a task's slot runs in (hub/slots), when not its machine's own. */
   hosted?(taskId: string): string | undefined;
-  /** The model a profile runs, and whether in its fast mode. */
-  profileRuns?(name: string): { model: string; fast: boolean; ultrafast?: boolean | undefined } | undefined;
+  /** The model a profile runs, at which reasoning level (absent from older lookups), and whether in its fast mode. */
+  profileRuns?(name: string): { model: string; effort?: Effort | undefined; fast: boolean; ultrafast?: boolean | undefined } | undefined;
   /** What a done task still waits on, when it does (hub/tasks/still_waits.ts): its lane is idle meanwhile. */
   stillWaits?(taskId: string): StillWaits | undefined;
 };
@@ -69,6 +70,15 @@ export const text = (s: string, max: number) => jsPrefix(s, max);
 export const model = (s: string | undefined) => (s === undefined || s === "" ? undefined : jsPrefix(s, 80));
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const effortOf = (s: string | undefined) => (s !== undefined && EFFORTS.includes(s) ? (s as Effort) : undefined);
+
+/**
+ * The level an agent not yet launched is assigned: its profile's, as it runs on that profile's model (a launch reads
+ * the profile then). Never for one that ran or ended: what ran is its thread's alone, and today's profile may differ.
+ */
+export function assignedEffort(profile: string | undefined, look: Lookups): Effort | undefined {
+  const runs = profile !== undefined ? look.profileRuns?.(profile) : undefined;
+  return runs?.effort !== undefined ? effortOn(runs.model, runs.effort) : undefined;
+}
 
 /**
  * A lane's model as the apps show it: its short name and speed, from the model its thread reports, else the one its
@@ -213,11 +223,13 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
   const since = waitingSince(task, status);
   const hosted = look.hosted?.(task.taskId);
   const m = model(thread?.model);
-  const e = effortOf(thread?.effort);
   // A reviewer's profile can change after the review. Only the execution says what actually ran.
   const reviewer = task.kind === "review";
   const profile = task.profile ?? (reviewer ? undefined : look.defaultProfile?.());
   const shown = modelShown(m, reviewer ? undefined : profile, look);
+  // Not launched yet: the level its profile assigns, beside the model it shows from the same profile.
+  const waitsLaunch = task.threadRef === undefined && !reviewer && !settled(status);
+  const e = effortOf(thread?.effort) ?? (waitsLaunch && m === undefined ? assignedEffort(profile, look) : undefined);
   return {
     laneId: task.taskId,
     role: laneRole,
