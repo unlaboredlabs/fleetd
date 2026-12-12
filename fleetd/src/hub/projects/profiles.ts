@@ -392,7 +392,7 @@ function requireAdministrator(hub: Hub, caller: Caller): void {
 }
 
 /** What a change of the lead's profile says: where leads start now, and when. */
-const leadLine = (lead: Profile) => ` Leads run on ${runsOnLabel(lead)}: each running lead switches at its next idle moment, keeping its chat.`;
+const leadLine = (lead: Profile) => ` Leads run on ${runsOnLabel(lead)}: each affected lead switches automatically, keeping its chat.`;
 
 /** An app from before Settings › AI marked `p` the lead's or the default: the workspace's Leads or Agents pick becomes its model. */
 function pinFrom(hub: Hub, p: Profile, lead: boolean | undefined, isDefault: boolean | undefined): void {
@@ -435,12 +435,6 @@ function following(hub: Hub, old: Profile): Scope[] {
   return out;
 }
 
-/** After a change that may move the hub's lead profile: the leads on it switch at their next idle moment, in the background. */
-const leadsFollow = (hub: Hub) =>
-  void leads(hub)
-    .switchChangedAtIdle()
-    .catch((error) => console.warn("lead profile switch: leads not switched:", error));
-
 const unknown = (id: number) => new ToolError("not_found", `No profile has id ${id}.`, "List them with profiles_list.");
 
 /** `model` is one the list offers, or the one the profile already runs on; fast mode only where the model has it. */
@@ -465,7 +459,6 @@ export function register(tools: Registry): void {
     const s = profiles(hub);
     const [offered, modelsFrom] = await models(hub);
     const marked = marks(hub);
-    // Asked to restart (leadRestart) but mid-turn: it starts again once the turn ends, so the button waits with it.
     // leadRestart: its lead runs on another profile than its pick (the apps offer Restart lead either way).
     const restart = r && (leads(hub).records.leadSwitchDue(r) ? "due" : leads(hub).profileChanged(r) ? "now" : undefined);
     return {
@@ -491,23 +484,25 @@ export function register(tools: Registry): void {
     }
     const fast = input.fast ?? false;
     await checkModel(hub, input.model, undefined, fast);
-    const profile = s.create(
-      {
-        name: input.name,
-        model: input.model,
-        effort: input.effort,
-        fast,
-        default: input.default ?? false,
-      },
-      now(hub),
-    );
-    pinFrom(hub, profile, input.lead, input.default);
-    const lead = input.lead === true ? leadLine(profile) : "";
-    leadsFollow(hub);
-    return {
-      profile: marks(hub)(profile),
-      next: `New agents on ${profile.name} run ${runsOnLabel(profile)}.${lead}`,
-    };
+    return hub.db.transaction(() => {
+      const profile = s.create(
+        {
+          name: input.name,
+          model: input.model,
+          effort: input.effort,
+          fast,
+          default: input.default ?? false,
+        },
+        now(hub),
+      );
+      pinFrom(hub, profile, input.lead, input.default);
+      const lead = input.lead === true ? leadLine(profile) : "";
+      if (input.lead === true) leads(hub).selectionChanged();
+      return {
+        profile: marks(hub)(profile),
+        next: `New agents on ${profile.name} run ${runsOnLabel(profile)}.${lead}`,
+      };
+    });
   });
 
   tools.add("profile_update", async (hub, caller, input) => {
@@ -524,32 +519,36 @@ export function register(tools: Registry): void {
     const speed = input.fast === true ? "fast" : input.fast === false ? undefined : offeredSpeed(model, speedOf(old));
     const fast = speed === "fast";
     await checkModel(hub, model, old.model, fast);
-    const moving = following(hub, old);
-    const profile = s.update(
-      input.id,
-      {
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.model !== undefined ? { model: input.model } : {}),
-        ...(input.effort !== undefined ? { effort: input.effort } : {}),
-        fast,
-        ultrafast: speed === "ultrafast",
-        default: input.default === true,
-      },
-      now(hub),
-    );
-    const runs = profile.model !== old.model || profile.effort !== old.effort || speedOf(profile) !== speedOf(old);
-    // An older app edits the profile a pick runs on to change what runs: the pick moves with it.
-    if (runs) for (const { r, part } of moving) picks(hub).set(r, part, { model: profile.model, ...speedFlags(speedOf(profile)), reasoning: profile.effort });
-    pinFrom(hub, profile, input.lead, input.default);
-    const lead = input.lead === true ? leadLine(profile) : "";
-    // An edit of the profile leads run on (its model, effort or fast mode) reaches them as a new pick does.
-    leadsFollow(hub);
-    const renamed =
-      profile.name !== old.name ? ` Ended tasks keep ${old.name} in their history; the ones not yet ended are on ${profile.name} now.` : "";
-    return {
-      profile: marks(hub)(profile),
-      next: `New agents on ${profile.name} run ${profile.model} at ${profile.effort}${speedOf(profile) === undefined ? "" : `, ${speedOf(profile)}`} from their next start; running agents keep theirs${runs && input.lead === undefined ? ", and leads on it switch at their next idle moment" : ""}.${renamed}${lead}`,
-    };
+    return hub.db.transaction(() => {
+      const moving = following(hub, old);
+      const profile = s.update(
+        input.id,
+        {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.effort !== undefined ? { effort: input.effort } : {}),
+          fast,
+          ultrafast: speed === "ultrafast",
+          default: input.default === true,
+        },
+        now(hub),
+      );
+      const runs = profile.model !== old.model || profile.effort !== old.effort || speedOf(profile) !== speedOf(old);
+      // An older app edits the profile a pick runs on to change what runs: the pick moves with it.
+      if (runs) for (const { r, part } of moving) picks(hub).set(r, part, { model: profile.model, ...speedFlags(speedOf(profile)), reasoning: profile.effort });
+      pinFrom(hub, profile, input.lead, input.default);
+      const lead = input.lead === true ? leadLine(profile) : "";
+      // An edit of the profile leads run on (its model, effort or fast mode) reaches them as a new pick does.
+      const affected = runs ? moving.filter((m) => m.part === "leads") : [];
+      if (input.lead === true || affected.some((m) => !m.r)) leads(hub).selectionChanged();
+      for (const { r } of affected) if (r) leads(hub).selectionChanged(r);
+      const renamed =
+        profile.name !== old.name ? ` Ended tasks keep ${old.name} in their history; the ones not yet ended are on ${profile.name} now.` : "";
+      return {
+        profile: marks(hub)(profile),
+        next: `New agents on ${profile.name} run ${profile.model} at ${profile.effort}${speedOf(profile) === undefined ? "" : `, ${speedOf(profile)}`} from their next start; running agents keep theirs${runs && input.lead === undefined ? ", and leads on it switch automatically" : ""}.${renamed}${lead}`,
+      };
+    });
   });
 
   // Which profile for what went (its text moved to Instructions under "Models"): an app from before Settings › AI

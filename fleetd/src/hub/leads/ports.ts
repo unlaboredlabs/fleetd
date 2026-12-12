@@ -15,6 +15,8 @@ export type LaunchInput = {
   prompt: string;
   systemPrompt?: string;
   profile: string;
+  choice: import("../projects/chosen.ts").Chosen;
+  switching?: true;
   runtimeMode: "approval-required" | "full-access";
   title?: string;
   clientRequestId: string;
@@ -32,6 +34,8 @@ export type LeadPorts = {
   send(thread: ThreadRef, message: string, clientRequestId: string): Promise<boolean>;
   /** Stops the thread's turn now, as the chat's Stop does; a thread its node no longer has is nothing to stop. */
   interrupt(thread: ThreadRef): Promise<void>;
+  /** Permanently fence just this session, including queued turns and delayed starts. */
+  retire(thread: ThreadRef): Promise<void>;
   oneLeadMode(machineId: string): boolean;
   /** Whether `machineId` is currently reachable (live link and not offline); omitted in pure unit tests. */
   isOnline?(machineId: string): boolean;
@@ -82,6 +86,9 @@ export const leadWiring = (hub: Hub) =>
       },
       interrupt: async () => {
         throw unwired("Stopping a lead's turn");
+      },
+      retire: async () => {
+        throw unwired("Retiring a lead thread");
       },
       oneLeadMode: () => false,
     },

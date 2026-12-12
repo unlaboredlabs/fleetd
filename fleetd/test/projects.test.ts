@@ -21,7 +21,7 @@ test("only an owner or admin changes profiles; create, rename, default, lead (no
   expect(await k.refused(own, "profile_create", { name: "x", model: "claude-haiku-5-5", effort: "low", fast: true })).toBe("invalid");
   const made = await k.ok(own, "profile_create", { name: "quick", model: "claude-haiku-5-5", effort: "low", lead: true });
   expect(made.profile).toMatchObject({ name: "quick", model: "claude-haiku-5-5", effort: "low", default: false });
-  expect(made.next).toContain("Leads run on Haiku 5.5, low reasoning: each running lead switches at its next idle moment, keeping its chat.");
+  expect(made.next).toContain("Leads run on Haiku 5.5, low reasoning: each affected lead switches automatically, keeping its chat.");
   // An older app's lead mark pins the workspace's Leads to its model.
   expect(picks(k.hub).get(undefined, "leads")).toEqual({ model: "claude-haiku-5-5", reasoning: "low" });
   expect(await k.refused(own, "profile_create", { name: "quick", model: "claude-haiku-5-5", effort: "low" })).toBe("invalid");

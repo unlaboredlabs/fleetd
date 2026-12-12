@@ -94,14 +94,15 @@ fleetd project models devbox/storefront --agents workspace   # back to the works
 
 ### When a change applies {#pick-changes}
 
-A new Agents pick applies to agents started after it; running ones keep the model they started on. A new Leads pick
-reaches the lead at its next idle moment: at once if it's idle, or when its current turn ends. It keeps its chat,
-memory and orders.
+A new Agents pick applies to new agents. Running agents keep their model.
 
-To switch now, click **Restart lead** beside the bot's **Lead** pick. It stops a turn under way, as **Stop** does. It's also how you restart a stuck
-lead on the same model.
+Changing **Leads** switches the affected leads automatically, even mid-turn. Each keeps its chat, memory,
+orders and running agents. Messages you send during the switch wait for the new lead. A bot with its own
+pick doesn't follow a change to the workspace default.
 
-If an account can't use a model, the agent carries on with Opus 5.5 and the model is marked **Refused**.
+If the computer is offline, the switch resumes when it reconnects. If the selected model can't start,
+fleetd keeps your choice instead of substituting another model. Check the computer and account in Settings,
+then select the model again or choose another one.
 
 ### From profiles {#from-profiles}
 
