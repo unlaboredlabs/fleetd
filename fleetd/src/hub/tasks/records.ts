@@ -98,7 +98,7 @@ function write(db: Database, stored: StoredTask): void {
   // A task that runs again may have its worktree back: the sweep looks at it afresh once it ends again.
   db.query(
     `UPDATE tasks SET state = ?1, thread_id = ?2, ended_at = ?3, pending_message = ?4, data = ?5,
-               worktree = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') THEN worktree END,
+               worktree = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') OR (?1 = 'queued' AND worktree = 'removed') THEN worktree END,
                worktree_tries = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') THEN worktree_tries ELSE 0 END
              WHERE n = ?6`,
   ).run(t.state, t.threadRef?.threadId ?? null, t.endedAt ?? null, stored.pendingMessage ?? null, JSON.stringify(t), numberOf(t.taskId));
@@ -265,6 +265,10 @@ export const TaskRecords = {
       .query<{ n: number }, [string]>(`SELECT n FROM tasks WHERE state IN ('done', 'failed', 'cancelled') AND ended_at > ?1 ORDER BY n`)
       .all(since)
       .map((r) => `T${r.n}` as TaskId);
+  },
+
+  worktreeRemoved(db: Database, taskId: TaskId): boolean {
+    return Boolean(db.query("SELECT 1 FROM tasks WHERE n = ? AND worktree = 'removed'").get(numberOf(taskId)));
   },
 
   /** What the sweep found of an ended task's worktree: `removed`, `flagged` or `given_up`. */
