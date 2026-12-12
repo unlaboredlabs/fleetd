@@ -33,7 +33,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
-import { bindInput, chatInput, type LeadInput, recoveryQuestions } from "./inputs.ts";
+import { bindInput, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
 import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
@@ -427,7 +427,7 @@ export class Leads {
           unanswered: recovery?.ids,
           targetMachine,
           move: true,
-          input: recovered ? { kind: "unknown" } : !switching && held.length ? chatInput(...held) : undefined,
+          input: recovered ? { kind: "unknown" } : !switching && held.length ? sentInput(this.hub, ...held) : undefined,
           noRepo,
         });
 
@@ -1102,7 +1102,7 @@ export class Leads {
       const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter((w) => w.brief === undefined);
       // A first turn may carry several pending intents. No single one speaks for the others.
       if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
-        input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
+        input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId], funding: [] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
       if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;

@@ -326,18 +326,19 @@ export class LeadWakes {
     if (store(this.hub).projectGet(r)?.archivedAt !== undefined) return;
     const wiring = leadWiring(this.hub);
     // The lead's first message listed every intent made before it started; a wake would say it twice.
-    // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped.
-    let unansweredChecked: boolean | undefined;
-    const triggers = all.filter((t) => {
+    // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped,
+    // and one answered for some of its messages asks only for the rest.
+    let ask: string | undefined | null = null;
+    const triggers = all.flatMap((t): Trigger[] => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
-        return !w || w.createdAt >= lead.startedAt;
+        return !w || w.createdAt >= lead.startedAt ? [t] : [];
       }
-      if (t.line === "unanswered" && wiring.hooks.unansweredOk) {
-        unansweredChecked ??= wiring.hooks.unansweredOk(r);
-        return unansweredChecked;
+      if (t.line === "unanswered" && wiring.hooks.unansweredAsk) {
+        if (ask === null) ask = wiring.hooks.unansweredAsk(r);
+        return ask === undefined ? [] : [{ ...t, text: ask }];
       }
-      return true;
+      return [t];
     });
     if (triggers.length === 0) return;
     const thread = threadOf(lead);
@@ -369,7 +370,11 @@ export class LeadWakes {
       // typed reference on an actionable trigger can carry its own order through a batch.
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
         (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
-      if (continuations.length) input = { kind: "background", continuations };
+      if (continuations.length) {
+        const funding = triggers.flatMap(trigger => trigger.kind === "line" && trigger.line === "human" && trigger.workstreamId
+          ? trigger.funding ?? [null] : []);
+        input = { kind: "background", continuations, funding: [...new Set(funding)] };
+      }
     }
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;

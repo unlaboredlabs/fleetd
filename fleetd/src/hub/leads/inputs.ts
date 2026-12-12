@@ -4,16 +4,30 @@ import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../../shared
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
+import type { Funding } from "../executor/launch_call.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[] } | { kind: "unknown"; unanswered?: string[] };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[] };
 export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
 export const chatInput = (...messages: ChatMessage[]): LeadInput => ({ kind: "chat", messageIds: messages.map((m) => m.messageId) });
+
+/**
+ * A chat dispatch's input: its messages, and another person's ask a Send Now among them carried (`interrupted`), so a
+ * turn that takes that ask in has no single requester (`leadOrigin`) on every path it goes in by, a send, a resend, a
+ * fresh session or a move.
+ */
+export function sentInput(hub: Hub, ...messages: ChatMessage[]): LeadInput {
+  const c = chat(hub);
+  const carried = messages.flatMap((m) =>
+    ((c.byId(m.messageId) ?? m).interrupted ?? []).flatMap((x) => c.byId(x) ?? []).filter((x) => x.person?.personId !== m.person?.personId),
+  );
+  return chatInput(...messages, ...carried);
+}
 
 /** A retry of the same dispatch keeps its input. Conflicting references never transfer authority. */
 export function bindInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, input: LeadInput): void {
@@ -76,7 +90,9 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   if (inputs.every((i) => i.kind === "background" || i.kind === "order")) {
     const orders = new Set(inputs.flatMap((i) => i.kind === "order" ? [i.workstreamId] : (i.continuations ?? [])));
     const continuations = [...orders].filter((id) => localOrder(hub, r, id));
-    return continuations.length ? { kind: "background", continuations } : { kind: "background" };
+    const people = inputs.flatMap(input => input.kind === "background" && input.continuations?.length
+      ? input.funding ?? [null] : []);
+    return continuations.length ? { kind: "background", continuations, funding: [...new Set(people)] } : { kind: "background" };
   }
   const messages: ChatMessage[] = [];
   for (const input of inputs) {
@@ -97,6 +113,28 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   // Relays still run on the sender's own account, but don't count as their personal go-ahead.
   if (messages.some((m) => m.client === "share" || m.client === "shortcuts")) return { kind: "relayed", person: refOf(p) };
   return { kind: "person", person: refOf(p), messages };
+}
+
+/**
+ * The chat messages that entered the lead's current turn on `thread`, as dispatch bound them to the runs the node says
+ * started together, and the turn's first run (what keys a reply posted in it). Undefined when no turn runs or the node
+ * can't say which runs it holds. A message still queued for the model is in no run of the turn, so it is never here.
+ */
+export function turnMessages(hub: Hub, r: ProjectRef, thread: ThreadRef): { turn: string; messageIds: string[] } | undefined {
+  const active = executors(hub).synchronizedThread(thread);
+  const runs = active?.turnRunIds;
+  if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return undefined;
+  const messageIds: string[] = [];
+  for (const id of runs) {
+    const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+      WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+      [r.machineId, r.projectId, thread.machineId, thread.threadId, id])[0];
+    const input = row ? (JSON.parse(row.input) as LeadInput) : undefined;
+    // A recovery wake hands the model the person's messages a restart left open: those entered this turn too.
+    if (input?.kind === "chat") messageIds.push(...input.messageIds);
+    else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []));
+  }
+  return { turn: runs[0]!, messageIds };
 }
 
 export function requester(hub: Hub, r: ProjectRef): PersonRef | undefined {

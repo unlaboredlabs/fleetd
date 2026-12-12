@@ -19,7 +19,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   app-server over stdio. The node installs the checksum-pinned binary in its own directory, never on the user's
   PATH. Update the version and hashes in `codex_release.ts` together and inspect `codex app-server generate-ts
   --experimental`. To exercise a pin against a local provider with synthetic credentials, from `fleetd/` run
-  `CODEX_TEST_BIN=/absolute/path/to/codex bun test --parallel=3 test/node/{codex_host_live,sessions_codex,model_signin_codex}.test.ts`.
+  `CODEX_TEST_BIN=/absolute/path/to/codex bun test --parallel=3 test/node/{codex_host_live,codex_late_steer_live,sessions_codex,model_signin_codex}.test.ts`.
   Upgrade linked nodes before starting new OpenAI work: active hosts finish their turns, and a session's first
   Codex turn uses its original brief and recent settled messages. Full chat history stays in the node database.
   Subsequent starts resume the native thread under the session's own `CODEX_HOME`. Only the workspace renews
