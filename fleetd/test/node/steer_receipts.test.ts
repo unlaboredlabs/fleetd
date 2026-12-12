@@ -188,6 +188,9 @@ test("adoption during retry backoff credits the actual in-flight turn and settle
     await Promise.all([s.send("second", "flaky: connection refused"), s.send("third", "ask: test")]);
     await until("the third turn's approval", () => s.row().summary.pendingPermission);
     await s.restart();
+    expect(s.row().summary.pendingPermission?.requestId).toBe("req-third");
+    expect(s.row().local.pumpRunId).toBe("third");
+    expect(s.row().local.retryWaits?.map((w) => w.runId)).toEqual(["second"]);
     await s.answer();
     await s.status("third", "completed");
     expect(s.receipts().filter((r) => r.stage === "acknowledged")).toMatchObject([{ runId: "third", messageId: "msg-third", excerpt: "ok: ask: test" }]);
