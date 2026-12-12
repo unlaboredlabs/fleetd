@@ -56,7 +56,7 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
-import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyTurn, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
+import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
 import type { Reach } from "./rules.ts";
@@ -65,7 +65,7 @@ import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { interruptedLeft, interrupting, stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
-import { answerQuote } from "./answers.ts";
+import { answerMarker, answerQuote } from "./answers.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -1034,15 +1034,19 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
         if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? "").text);
         continue;
       }
-      // A turn's final text that only repeats the `reply` it posted last, with no message of the person's since, says
-      // nothing new: the person has it already. After a newer message of theirs the same words answer that one, and a
-      // later turn's same words (a wake's news) are news of their own.
-      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0);
-      const echo = isReplyOf(before, thread.threadId) && before!.endsWith(`:${replyHash(m.text ?? "")}`);
+      // A turn's final text that only repeats the `reply` it posted last, to the same messages, with no message of the
+      // person's since that the turn took in, says nothing new: the person has it already. After a newer message of
+      // theirs the same words answer that one; one still queued behind the turn the final never saw. A final naming a
+      // message the reply didn't answer is that one's answer, and a later turn's same words (a wake's news) are news.
+      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
+      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0, (p) => reach(p) === "waiting");
+      const echo =
+        isReplyOf(before, thread.threadId) &&
+        before!.endsWith(`:${replyHash(m.text ?? "")}`) &&
+        (answerMarker(leadText(m.text ?? ""))?.messageIds ?? []).every((id) => replyIds(before!, thread.threadId).includes(id));
       if (echo && sameTurn(read?.runs ?? [], replyTurn(before!, thread.threadId), texts.get(m.source ?? "")?.runId)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
-      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;

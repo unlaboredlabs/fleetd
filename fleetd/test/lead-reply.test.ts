@@ -119,20 +119,44 @@ test("a message still queued for the model is never claimed, by name or by defau
   expect(open().size).toBe(0);
 });
 
-test("a retry of a reply whose answer was lost after C arrived returns the same bubble and leaves C waiting", async () => {
+test("the same unmarked words again after C arrived are neither posted for C nor read as posted: the lead names which", async () => {
   const { hub, say, reply, open, leadBubbles } = setup();
   const a = await say("Recommendation on the queue?");
   steered(hub, [a.run]);
   const first = (await reply("Managed queue.")) as unknown as { result: { messageId: string } };
   const c = await say("Actually, what does it cost?");
   steered(hub, [a.run, c.run]);
-  // The model never saw the first answer and calls again with the same words.
-  const again = (await reply("Managed queue.")) as unknown as { result: { messageId: string } };
-  expect(again.result.messageId).toBe(first.result.messageId);
+  // A second call with the same words is a retry of A's answer or C's answer: the lead is asked, nothing posts.
+  const C = c.message.messageId;
+  expect(await reply("Managed queue.")).toMatchObject({ error: { code: "invalid" } });
   expect(leadBubbles()).toHaveLength(1);
   expect(leadBubbles()[0]!.addressed).toEqual([a.message.messageId]);
-  expect([...open()]).toEqual([c.message.messageId]);
+  expect([...open()]).toEqual([C]);
   expect(chat(hub).answered(bot, c.message)).toBe(false);
+  // Named, the same words answer C as a reply of their own; called again with nothing waiting, they are that bubble.
+  const forC = (await reply(`[${C}] Managed queue.`)) as unknown as { result: { messageId: string } };
+  expect(forC.result.messageId).not.toBe(first.result.messageId);
+  expect(open().size).toBe(0);
+  expect(((await reply("Managed queue.")) as unknown as { result: { messageId: string } }).result.messageId).toBe(forC.result.messageId);
+  expect(leadBubbles()).toHaveLength(2);
+});
+
+test("an unmarked reply to the one waiting message is keyed on it: the same words for B after A's are never A's bubble", async () => {
+  const { hub, say, reply, open, leadBubbles } = setup();
+  const a = await say("Keep the nightly export?");
+  steered(hub, [a.run]);
+  await reply("Yes.");
+  expect(chat(hub).answered(bot, a.message)).toBe(true);
+  // A's answer named A first, so the same words for B, B alone waiting, post as B's.
+  const b = await say("And keep the weekly digest?");
+  steered(hub, [a.run, b.run]);
+  const B = b.message.messageId;
+  // Unmarked, the same words could be A's again: refused rather than told "Posted" with nothing for B.
+  expect(await reply("Yes.")).toMatchObject({ error: { code: "invalid" } });
+  expect([...open()]).toEqual([B]);
+  expect(await reply(`[${B}] Yes.`)).toMatchObject({ result: { messageId: expect.any(String) } });
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId], [B]]);
+  expect(open().size).toBe(0);
 });
 
 test("an unrelated wake has nothing to reply to, and only the current lead session replies", async () => {
@@ -269,4 +293,51 @@ test("a later turn's final in the words of an earlier turn's reply still posts: 
   messages.push({ id: "m10", runId: "run-3", role: "assistant", text: "Merged.", createdAt: at(4_000) });
   await land();
   expect(c.bySource(PROJECT, "lead:lead-1:m10")?.text).toBe("Merged.");
+});
+
+test("a message queued behind the reply's turn doesn't stop its final repeating the reply from being skipped", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // B arrives after the reply and waits behind the turn: the final, in the reply's words, never saw it.
+  const b = c.add(PROJECT, { author: "human", text: "And the weekly digest?", person: ada }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "completed", startedAt: at(0), endedAt: at(1_100) },
+    { id: sendRunId(lead1, `chat:${b.messageId}`), ordinal: 2, status: "queued" },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.answered(PROJECT, b)).toBe(false);
+});
+
+test("a final naming a message the turn's reply didn't answer posts in the same words: [A] Yes. after [B] Yes.", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const a = c.add(PROJECT, { author: "human", text: "Are you continuing the export?", person: ada }).message;
+  const b = c.add(PROJECT, { author: "human", text: "Are you continuing the import?", person: ada }).message;
+  const forB = `[${b.messageId}] Yes.`;
+  c.add(PROJECT, { author: "lead", text: forB, source: replySource("lead-1", "run-1", forB), addressed: [b.messageId] });
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: `[${a.messageId}] Yes.`, createdAt: new Date(start + 1_000).toISOString() }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => [{ id: "run-1", ordinal: 1, status: "completed" }] });
+  await mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")?.addressed).toEqual([a.messageId]);
+  expect(c.answered(PROJECT, a)).toBe(true);
 });

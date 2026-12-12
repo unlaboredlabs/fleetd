@@ -99,6 +99,8 @@ function compactHiddenStub(m: ChatMessage): ChatMessage {
 
 /** How many of the latest lead and people's messages a question for one person may still wait in. */
 const WAIT_WINDOW = 100;
+/** How far back lastSourceBefore looks past a person's messages its `skip` passes over. */
+const SOURCE_ROWS = 50;
 
 export {
   AGENT_PER_MINUTE,
@@ -713,18 +715,22 @@ export class Chat {
 
   /**
    * The source of the newest message, written at or before `atMs`, that is either one whose source opens with `prefix`
-   * or a person's (whose source is none): so a person's message after a lead's shows it no longer the latest.
+   * or a person's (whose source is none): so a person's message after a lead's shows it no longer the latest. A person's
+   * message `skip` passes is passed over, as if not yet written.
    */
-  lastSourceBefore(r: ProjectRef, prefix: string, atMs: number): string | undefined {
-    return (
-      this.db.conn
-        .query<{ source: string | null }, [string, string, string, number]>(
-          `SELECT source FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms <= ?4
-           AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL))
-           ORDER BY created_ms DESC, seq DESC LIMIT 1`,
-        )
-        .get(r.machineId, r.projectId, prefix, atMs)?.source ?? undefined
-    );
+  lastSourceBefore(r: ProjectRef, prefix: string, atMs: number, skip?: (m: ChatMessage) => boolean): string | undefined {
+    const rows = this.db.conn
+      .query<{ source: string | null; data: string }, [string, string, string, number]>(
+        `SELECT source, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms <= ?4
+         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL))
+         ORDER BY created_ms DESC, seq DESC LIMIT ${SOURCE_ROWS}`,
+      )
+      .all(r.machineId, r.projectId, prefix, atMs);
+    for (const row of rows) {
+      if (row.source === null && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
+      return row.source ?? undefined;
+    }
+    return undefined;
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {

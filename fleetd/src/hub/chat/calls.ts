@@ -11,7 +11,7 @@ import { leadThread } from "./flow.ts";
 import { unanswered } from "../leads/recap.ts";
 import { turnMessages } from "../leads/inputs.ts";
 import { answerMarker } from "./answers.ts";
-import { leadSource, leadText, replySource, replyWords } from "./history.ts";
+import { leadSource, leadText, replyHash, replySource, replyWords } from "./history.ts";
 import { chat } from "./index.ts";
 
 /** Hits `chat_search` returns per page, newest first. */
@@ -76,8 +76,9 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   const turn = turnMessages(hub, r, thread);
   if (!turn) throw notWaiting("No turn of yours is running with a person's message in it.");
   const c = chat(hub);
-  const source = replySource(thread.threadId, turn.turn, text);
-  const posted = c.bySource(r, source);
+  const named = answerMarker(text)?.messageIds;
+  // The same call again (its resend is answered by callId first) is the bubble it posted.
+  const posted = named && c.bySource(r, replySource(thread.threadId, turn.turn, text));
   if (posted) return { messageId: posted.messageId, next: REPLY_NEXT };
   const recent = hub.db
     .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
@@ -92,8 +93,24 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   for (const m of recent) if (turn.messageIds.includes(m.messageId)) for (const id of m.interrupted ?? []) held.add(id);
   // Oldest first, as the person wrote them.
   const waiting = recent.filter((m) => open.has(m.messageId) && held.has(m.messageId)).reverse();
-  if (waiting.length === 0) throw notWaiting("No message of the person's in this turn is still waiting on you: a reply already answers each.");
-  const named = answerMarker(text)?.messageIds;
+  // Unmarked words this turn already posted: with nothing left waiting, the same call again gets that bubble; with a
+  // newer message waiting, which one they answer is the lead's to say, so they never post for it unasked nor read as posted.
+  const row = named
+    ? undefined
+    : hub.db.all<{ data: string }>(
+        `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
+         AND substr(source, -length(?4)) = ?4 ORDER BY seq DESC LIMIT 1`,
+        [r.machineId, r.projectId, `${leadSource(thread.threadId, "reply:")}${turn.turn}:`, `:${replyHash(text)}`],
+      )[0];
+  const same = row ? (JSON.parse(row.data) as ChatMessage) : undefined;
+  if (waiting.length === 0) {
+    if (same) return { messageId: same.messageId, next: REPLY_NEXT };
+    throw notWaiting("No message of the person's in this turn is still waiting on you: a reply already answers each.");
+  }
+  if (same) {
+    const was = (same.addressed ?? []).map((id) => `[${id}]`).join(" ");
+    throw new ToolError("invalid", `These words were already posted this turn for ${was}. Waiting: ${waiting.map((m) => `[${m.messageId}]`).join(" ")}.`, "Open with the [mN] of each waiting message they answer too.");
+  }
   const list = waiting.map((m) => `[${m.messageId}]`).join(" ");
   // Unmarked words answer one waiting message; with more, the lead names which, so a reply for A never answers B.
   if (!named && waiting.length > 1) throw new ToolError("invalid", `${waiting.length} of the person's messages wait on you: ${list}.`, "Open with the [mN] of each one this answers.");
@@ -103,7 +120,8 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
     throw notWaiting(`${stray.map((id) => `[${id}]`).join(" ")}: not a message of the person's in this turn that still waits on you. Waiting: ${list}.`);
   }
   const words = named ? text : `${ids.map((id) => `[${id}]`).join(" ")} ${text}`;
-  const { message } = c.add(r, { author: "lead", text: words, source, addressed: ids });
+  // Keyed on the messages it answers, so the same words for a newer message are a reply of their own.
+  const { message } = c.add(r, { author: "lead", text: words, source: replySource(thread.threadId, turn.turn, text, ids), addressed: ids });
   return { messageId: message.messageId, next: REPLY_NEXT };
 }
 

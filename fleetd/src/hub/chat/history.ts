@@ -72,15 +72,13 @@ export function replyWords(text: string): string {
 }
 
 /**
- * The source of a `reply` bubble: the lead's thread, the first run of the turn it was posted in, the ids it opens with,
- * and its words. The same call in the same turn is the same bubble, however often it is retried and whatever the person
+ * The source of a `reply` bubble: the lead's thread, the first run of the turn it was posted in, the ids it answers (by
+ * default those it opens with), and its words. The same call in the same turn is the same bubble, however often it is retried and whatever the person
  * wrote since; the same words for another message (`[mA] Yes.`, then `[mB] Yes.`) are a reply of their own. Its `reply:`
  * part is never a transcript message id, so the turn's mirror never posts it again.
  */
-export const replySource = (threadId: string, turn: string, text: string) => {
-  const named = answerMarker(leadText(text))?.messageIds;
-  return `${leadSource(threadId, "reply:")}${turn}:${named ? `${named.join("+")}:` : ""}${replyHash(text)}`;
-};
+export const replySource = (threadId: string, turn: string, text: string, ids = answerMarker(leadText(text))?.messageIds) =>
+  `${leadSource(threadId, "reply:")}${turn}:${ids ? `${ids.join("+")}:` : ""}${replyHash(text)}`;
 
 /** The part of a reply's source its words give: two texts with the same words have the same. */
 export const replyHash = (text: string) => createHash("sha256").update(replyWords(text)).digest("hex").slice(0, 16);
@@ -90,6 +88,12 @@ export const isReplyOf = (source: string | undefined, threadId: string) => sourc
 
 /** The run a `reply` bubble's source names: the first run of the turn it was posted in. */
 export const replyTurn = (source: string, threadId: string) => source.slice(leadSource(threadId, "reply:").length).split(":")[0]!;
+
+/** The messages a `reply` bubble's source names it answers; none for one keyed on its words alone. */
+export const replyIds = (source: string, threadId: string): string[] => {
+  const parts = source.slice(leadSource(threadId, "reply:").length).split(":");
+  return parts.length === 3 ? parts[1]!.split("+") : [];
+};
 
 /** A lead reply that says nothing to the person: a wake with no news ends with exactly this. */
 export const QUIET = "(quiet)";
