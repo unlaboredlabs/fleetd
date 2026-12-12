@@ -1054,13 +1054,19 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
       // person's since that the turn took in, says nothing new: the person has it already. After a newer message of
       // theirs the same words answer that one; one still queued behind the turn the final never saw. A final naming a
       // message the reply didn't answer is that one's answer, and a later turn's same words (a wake's news) are news.
-      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
-      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0, (p) => reach(p) === "waiting");
+      const runs = read?.runs ?? [];
+      const runId = texts.get(m.source ?? "")?.runId;
+      const reach = reachOf(thread, runs, texts.get(m.source ?? ""));
+      // The final's time is the lead's machine's, the reply's the hub's: the turn's own newest reply, found by its turn,
+      // is never past the cutoff however far behind that machine's clock runs.
+      const own = c.lastWith(r, leadSource(thread.threadId, "reply:"));
+      const cutoff = Math.max(m.createdMs ?? 0, own && sameTurn(runs, replyTurn(own.source, thread.threadId), runId) ? own.createdMs : 0);
+      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), cutoff, (p) => reach(p) === "waiting");
       const echo =
         isReplyOf(before, thread.threadId) &&
         before!.endsWith(`:${replyHash(m.text ?? "")}`) &&
         (answerMarker(leadText(m.text ?? ""))?.messageIds ?? []).every((id) => replyIds(before!, thread.threadId).includes(id));
-      if (echo && sameTurn(read?.runs ?? [], replyTurn(before!, thread.threadId), texts.get(m.source ?? "")?.runId)) continue;
+      if (echo && sameTurn(runs, replyTurn(before!, thread.threadId), runId)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });

@@ -343,6 +343,62 @@ test("a message queued behind the reply's turn doesn't stop its final repeating 
   expect(c.answered(PROJECT, b)).toBe(false);
 });
 
+test("a final repeating the turn's reply is skipped even with the lead's machine clock behind the hub's", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  clock.ms += 5_000;
+  const start = clock.now();
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  // The machine's clock runs 2s behind: the final, 1s after the reply, reads as written before it.
+  const at = (ms: number) => new Date(start + ms - 2_000).toISOString();
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [{ id: "run-1", ordinal: 1, status: "completed", startedAt: at(-4_000), endedAt: at(1_100) }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 1_500;
+  await mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.answered(PROJECT, a)).toBe(true);
+});
+
+test("an @bot mention queued behind the reply's turn doesn't stop its final repeating the reply from being skipped", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // A person's @mention of this bot from another bot's chat lands as a copy with its own source, and waits behind the turn.
+  const b = c.add(PROJECT, {
+    author: "human",
+    text: "Can you check the weekly digest?",
+    person: ada,
+    source: "mention:devbox/other:m77",
+    mentionFrom: { machineId: "devbox", projectId: "other", title: "Other", messageId: "m77" },
+  }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "completed", startedAt: at(0), endedAt: at(1_100) },
+    { id: sendRunId(lead1, `chat:${b.messageId}`), ordinal: 2, status: "queued" },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.answered(PROJECT, b)).toBe(false);
+});
+
 test("a final naming a message the turn's reply didn't answer posts in the same words: [A] Yes. after [B] Yes.", async () => {
   const t = testHub();
   done = t.done;

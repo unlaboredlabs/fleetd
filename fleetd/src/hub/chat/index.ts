@@ -763,10 +763,22 @@ export class Chat {
       )
       .all(r.machineId, r.projectId, prefix, atMs);
     for (const row of rows) {
-      if (row.source === null && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
+      // A person's message has no source, or a `mention:` one when it came from another bot's chat.
+      if (row.source?.startsWith(prefix) !== true && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
       return row.source ?? undefined;
     }
     return undefined;
+  }
+
+  /** The source of the newest message whose source opens with `prefix`, and when the hub wrote it. */
+  lastWith(r: ProjectRef, prefix: string): { source: string; createdMs: number } | undefined {
+    const row = this.db.conn
+      .query<{ source: string; created_ms: number }, [string, string, string]>(
+        `SELECT source, created_ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
+         ORDER BY created_ms DESC, seq DESC LIMIT 1`,
+      )
+      .get(r.machineId, r.projectId, prefix);
+    return row ? { source: row.source, createdMs: row.created_ms } : undefined;
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {
