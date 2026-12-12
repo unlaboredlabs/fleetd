@@ -582,6 +582,50 @@ describe("open windows", () => {
     expect(hot.pageVersion(2)).toBe(good.payload.version);
   });
 
+  it("stay off a pulled page when the page they moved on to fails, while a window still shows the pulled one", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
+    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
+    await confirmed(t, hot, older, 1);
+    hot.pageStarted(3);
+    await confirmed(t, hot, newer, 2);
+    t.feed.rollout = { builds: [{ appVersion: older.payload.version, pulledAt: "2026-12-12T16:30:00Z" }] };
+    await hot.check();
+    expect([hot.leaving(1), hot.leaving(3)]).toEqual([true, true]);
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    expect([hot.leaving(1), hot.leaving(2), hot.leaving(3)]).toEqual([true, true, true]);
+    t.feed.online = false;
+    expect(t.open().hot.version()).toBeNull();
+  });
+
+  it("move every window off an older page when one of them dies on it, and never go back to it", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
+    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
+    await confirmed(t, hot, older, 1);
+    hot.pageStarted(3);
+    await confirmed(t, hot, newer, 2);
+    let heard = 0;
+    hot.onSwitch(() => heard++);
+    hot.pageFailed(3, "died (crashed)");
+    // The page new windows load stays; the other window on the failed page moves off at a quiet moment.
+    expect(hot.version()).toBe(newer.payload.version);
+    expect([hot.leaving(1), hot.leaving(2)]).toEqual([true, false]);
+    expect(heard).toBe(1);
+    expect(store.state.good).toEqual([store.state.active]);
+    // An error card on an older page, or a second death on it, changes nothing more.
+    hot.pageError(1);
+    hot.pageFailed(1, "died (crashed)");
+    expect(heard).toBe(1);
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    t.feed.online = false;
+    expect(t.open().hot.version()).toBeNull();
+  });
+
   it("move off an older page the feed withdraws, though the windows' newest page stays", async () => {
     const t = setup();
     const { hot } = t.open();

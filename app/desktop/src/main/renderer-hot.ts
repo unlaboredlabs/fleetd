@@ -225,7 +225,7 @@ export class RendererHot {
     return key !== null && this.#left.has(key);
   }
 
-  /** The page in a window died or didn't load: its bundle, if it is the active one, failed. */
+  /** The page in a window died or didn't load: its bundle failed, the active one or an older one of this run. */
   pageFailed(id: number, what: string): void {
     this.#fail(id, what, false);
   }
@@ -238,8 +238,20 @@ export class RendererHot {
   #fail(id: number, what: string, onlyOnTrial: boolean): void {
     const key = this.#pages.get(id) ?? null;
     const active = this.#active;
-    if (key === null || active === null || key !== active.key) return;
+    if (key === null) return;
     const { store } = this.#deps;
+    if (key !== active?.key) {
+      // A page on an older bundle of this run died or didn't load: that bundle failed too, and is never gone back to or
+      // taken again. The page new windows load stays; the other open pages on the failed one move off at a quiet moment.
+      const failed = this.#kept.find((b) => b.key === key);
+      // One the windows already left (failed, pulled or withdrawn) is moving off already.
+      if (onlyOnTrial || failed === undefined || this.#left.has(key)) return;
+      store.fail(failed.payload, this.#deps.running);
+      this.#deps.log(`The window page ${failed.payload.version} ${what}; its windows move to ${this.version() ?? "the app's own page"}, and it won't be taken again`);
+      this.#left.add(key);
+      for (const listener of this.#switched) listener();
+      return;
+    }
     if (onlyOnTrial && store.state.confirmed) return;
     const { version } = active.payload;
     const back = store.fail(active.payload, this.#deps.running);
