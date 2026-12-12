@@ -63,7 +63,7 @@ import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { stillUnanswered, unanswered } from "./unanswered.ts";
+import { stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -1197,11 +1197,12 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
   const read = await mirror(hub, r, thread);
   if (!leadProject(hub, thread) || leads(hub).records.handingOff(r)) return;
-  // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; not
-  // while a next turn already runs, which may still answer it.
-  if (event.type === "thread.completed" && read && !leadWorking(hub, r)) {
+  // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; while a
+  // next turn already runs, which may still answer it, the ask waits for that turn's end.
+  if (event.type === "thread.completed" && read) {
     try {
-      if (unanswered(hub, r, thread, event.seq)) state(hub, r);
+      if (leadWorking(hub, r)) unansweredLater(hub, r, thread, event.seq);
+      else if (unanswered(hub, r, thread, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
     }

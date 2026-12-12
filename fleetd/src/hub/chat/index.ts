@@ -32,7 +32,7 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { addressedIds, markAnswers, replyAnswers } from "./answers.ts";
+import { addressedIds, answering, markAnswers, openIds, replyAnswers } from "./answers.ts";
 import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
@@ -348,25 +348,47 @@ export class Chat {
   }
 
   /**
-   * What a reply naming no message answers when the person's newest messages hadn't reached the turn that wrote it:
-   * held, or still waiting behind that turn (`waited`). The newest of the person's messages that had, else none. Undefined
-   * when the newest had: the reply answers it, as any reply naming none.
+   * What a reply naming no message answers, read from the person's messages since the lead's last reply that answered
+   * any. Those that hadn't reached the turn that wrote it (held, or still waiting behind it: `waited`) it never answers.
+   * Of those that had, one alone is what it answers: undefined when that is the newest (the reply answers it, as any
+   * reply naming none), else its id. Several that had leave it ambiguous, so it answers none of them (`[]`) and each
+   * stays open for an answer that names it: which one it meant is never read from its words.
    */
   private reached(c: Database, m: ChatMessage, waited?: (person: ChatMessage) => boolean): string[] | undefined {
     const rows = c
       .query<{ data: string; held: number }, [string, string, number]>(
         `SELECT data, held FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
-         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+         AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
          ORDER BY seq DESC LIMIT 50`,
       )
       .all(m.projectRef.machineId, m.projectRef.projectId, m.seq);
-    let newest = true;
+    const since: { person: ChatMessage; held: boolean }[] = [];
     for (const row of rows) {
-      const person = readStored(c, row.data);
-      if (!row.held && !waited?.(person)) return newest ? undefined : [person.messageId];
-      newest = false;
+      const prior = readStored(c, row.data);
+      if (prior.author === "human") since.push({ person: prior, held: row.held !== 0 });
+      else if (answering(prior) && prior.addressed?.length !== 0) break;
     }
-    return newest ? undefined : [];
+    if (since.length === 0) return undefined;
+    const first = since.findIndex((p) => !p.held && !waited?.(p.person));
+    const reached = first < 0 ? [] : since.slice(first);
+    if (reached.length > 1) return [];
+    return first === 0 ? undefined : reached.map((p) => p.person.messageId);
+  }
+
+  /**
+   * The person's messages in the session that no lead answer covers (answers.ts `openIds`), oldest first, of the
+   * project's recent chat. Held ones aren't in the session yet; history isn't the person's.
+   */
+  open(r: ProjectRef): ChatMessage[] {
+    const recent = this.many(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
+       AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
+       ORDER BY seq DESC LIMIT 100`,
+      r.machineId,
+      r.projectId,
+    );
+    const ids = openIds(recent);
+    return recent.filter((m) => m.author === "human" && ids.has(m.messageId)).reverse();
   }
 
   /**
