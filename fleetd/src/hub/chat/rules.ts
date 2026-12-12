@@ -1,5 +1,6 @@
 // A chat message as the hub keeps and reads it, without the database (index.ts stores them): the limits, a new
 // message's shape, its row's JSON, and when a chat needs the person.
+import { questionParts } from "../../../../app/desktop/src/shared/chatQuestions.ts";
 import type {
   ArtifactPublished,
   AttachmentRef,
@@ -141,18 +142,8 @@ export function serialize(m: ChatMessage): string {
 
 export const parse = (data: string) => JSON.parse(data) as ChatMessage;
 
-/**
- * Whether a lead message asks the human something: a line that ends with a question mark (past any closing
- * markdown), or a numbered item with one.
- */
-export function asksQuestion(text: string): boolean {
-  return text.split(/\r?\n/).some((raw) => {
-    const l = raw.trim();
-    const m = /^([^.)]*)[.)]/.exec(l);
-    const numbered = !!m && m[1] !== undefined && m[1].length > 0 && m[1].length <= 2 && /^[0-9]+$/.test(m[1]);
-    return (numbered && l.includes("?")) || l.replace(/[\s*_`)"]+$/u, "").endsWith("?");
-  });
-}
+/** Older callers and unsplit messages supply only the text. */
+export const asksQuestion = (text: string, parts?: ChatMessage["parts"]) => questionParts(text, parts).length > 0;
 
 export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");
 
@@ -211,7 +202,7 @@ export function waitingIn(messages: ChatMessage[], open: ChatMessage[]): ChatMes
   const waiting = open.filter((m) => m.item !== undefined && itemOpen(m.item));
   messages.forEach((m, i) => {
     if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined) return;
-    if (!asksQuestion(m.text) && !asksInABlock(m)) return;
+    if (!asksQuestion(m.text, m.parts)) return;
     const later = messages.slice(i + 1).filter((h) => h.author === "human" && h.history === undefined);
     const who = m.for?.personId;
     const answered = who === undefined ? later.length > 0 : later.some((h) => h.person?.personId === who || h.replyTo?.messageId === m.messageId);

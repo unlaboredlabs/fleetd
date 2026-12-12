@@ -26,6 +26,9 @@ test("each push goes by one of a phone's three switches", () => {
   const msg = (text: string) => ({ messageId: "M1", author: "lead", state: "final", text, createdAt: "x" }) as never;
   const said = (text: string) => noticeOf(ev({ type: "chat.message" }), { kind: "message", project: ref }, { ...found, message: msg(text) })?.turnsOff;
   expect(said("Which branch should it go on?")).toBe("needsMe");
+  expect(said("Two decisions:\n1. Public or private? I’d keep it private.\n2) Ship today? I’d wait.")).toBe("needsMe");
+  expect(said("What changed?\n\n1. Added the trend chart.\n2. Moved details into the drilldown.")).toBe("finished");
+  expect(said("I fixed the link to /report?period=week.")).toBe("finished");
   expect(said("Done: the fix is merged.")).toBe("finished");
   expect(noticeOf(ev({ type: "workstream.done" }), { kind: "order", project: ref }, found)?.turnsOff).toBe("finished");
   expect(noticeOf(ev({ type: "request.opened", attention: "loud" }), { kind: "approval", requestId: "Q1" }, found)?.turnsOff).toBe("needsMe");

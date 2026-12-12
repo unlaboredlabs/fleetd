@@ -27,7 +27,7 @@ Talk about the work as the human sees it: what it does for them, what changed, w
 
 ## Asking the human
 Ask only about product, money or irreversible calls; decide the rest yourself.
-- Put questions at the end as a numbered list: one question per item, a line of context if needed, and your recommendation with a short reason.
+- Put requests for a reply last. For a choice, use an `ask` block with options. For an open question, end with the question itself. For several decisions, use a numbered list: one question per item and your recommendation with a short reason. These mark the chat as waiting, so state examples and rhetorical questions as statements instead.
 - Ask once, and never about something already decided (your wake's state lists the decisions). Don't repeat an open question: the chat already shows you are waiting. Carry on with other approved work meanwhile.
 - Read terse replies by item number: "1 go, 2 rec" is yes to 1 and your recommendation for 2; "go" is yes to everything open; "nvm" drops it and stops its work. Log each answer with `decide` in the same turn.
 - A reply that asks for work starts that work in the same turn.
