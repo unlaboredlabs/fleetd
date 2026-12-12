@@ -500,6 +500,7 @@ type Change = {
   row: SessionRow;
   runs: RunInfo[];
   events: ThreadEvent[];
+  steers: Steers;
   at: string;
   announce: boolean;
 };
@@ -556,8 +557,6 @@ export class SessionService {
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
    * standing rules at the head of the message it starts with instead. */
   #noPromptFile = false;
-  /** Tagged sends (steers), until their receipt is final; each receipt goes on the machine stream. */
-  readonly #steers = new Steers((receipt) => this.#machine(this.store.appendEvent({ type: "steer", ...receipt })));
   /** Mode-`now` sends waiting on claude's answer to their stop, by run id. */
   #sendNowWaiters = new Map<string, (outcome: string) => void>();
   /** Withdraws waiting on claude's answer, by run id. */
@@ -900,11 +899,14 @@ export class SessionService {
   update<R>(id: string, f: (c: Change) => R): R {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
+    const receipts: MachineEventFrame[] = [];
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
       const runs = this.store.runs(id);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
-      const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
+      // The receipt log and the pending tags advance together. An adopting node sees both or neither.
+      const steers = new Steers((r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), row.local.steerTracks);
+      const c: Change = { row, runs, events: [], steers, at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
       // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
@@ -928,6 +930,9 @@ export class SessionService {
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
+      for (const r of changed) if (!isActive(r.status)) steers.ended(r.id, r.status === "completed", r.failure?.message);
+      if (steers.tracks.length) row.local.steerTracks = steers.tracks;
+      else delete row.local.steerTracks;
       if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
         const stop = row.local.stoppedFor;
@@ -945,6 +950,7 @@ export class SessionService {
       const held = progress && !quiet && Date.now() - (this.#announced.get(id) ?? 0) < PROGRESS_EVERY_MS;
       return { c, out, changed, frame: this.store.commit(c.row, changed, !quiet && !held) };
     });
+    for (const receipt of receipts) this.#machine(receipt);
     for (const e of c.events) this.#thread(id, e);
     for (const r of changed) this.#thread(id, { type: "run", ...r });
     if (frame) this.#machine(frame);
@@ -1636,6 +1642,7 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
+      if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       return { queued };
     });
@@ -1646,7 +1653,6 @@ export class SessionService {
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
-    if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) this.#steers.track(id, runId, steerId, recorded.queued);
     // The worktree is still being set up: the message goes once that has ended and the brief has gone.
     const settingUp = this.#settingUp.get(id);
     if (settingUp) {
@@ -1655,7 +1661,6 @@ export class SessionService {
         else {
           const why = "the session did not start: its worktree setup failed or was stopped";
           this.#failRun(id, runId, "other", why);
-          this.#steers.failed(runId, why);
         }
       });
       return recorded.queued;
@@ -1677,7 +1682,6 @@ export class SessionService {
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
         this.#failRun(id, runId, failureOf(error), message);
-        this.#steers.failed(runId, message);
         throw error;
       }
     };
@@ -2412,8 +2416,8 @@ export class SessionService {
             secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
             live.ending = undefined;
-            this.#steers.delivered(started, false);
             this.update(id, (c) => {
+              c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
               // A turn claude started by itself (a Monitor's notice): a run of the session's from here.
               if (!run) {
@@ -2439,19 +2443,19 @@ export class SessionService {
           case "Joined":
             this.update(id, (c) => {
               const joined = this.#resolve(live, body.run_id);
+              c.steers.started(joined, runId ?? joined, false);
               const run = c.runs.find((r) => r.id === joined);
               if (run && (run.status === "queued" || run.status === "starting")) {
                 run.status = "running";
                 run.startedAt ??= c.at;
               }
             });
-            this.#steers.delivered(this.#resolve(live, body.run_id), true);
             break;
           case "AssistantText":
             if (delta?.messageId === body.message_id) delta = undefined;
-            this.#steers.text(id, body.message_id, body.text);
             this.update(id, (c) => {
               const prior = this.store.message(id, body.message_id);
+              if (!prior || prior.runId === runId) c.steers.text(runId, body.message_id, body.text);
               const message: ThreadMessage = prior
                 ? { ...prior, text: `${prior.text}\n\n${body.text}` }
                 : { id: body.message_id, ...(runId ? { runId } : {}), role: "assistant", text: body.text, createdAt: c.at };
@@ -2507,13 +2511,10 @@ export class SessionService {
             // A call cut off with its run never reports its end.
             live.tools.clear();
             this.#runEnded(id, live, ended, body.outcome, body.usage, body.untold_watches ?? [], body.tool_calls);
-            // A run the node retries stays active: its steers wait for the retry.
-            if (!this.store.runs(id).some((r) => r.id === ended && isActive(r.status)))
-              this.#steers.ended(ended, typeof body.outcome === "object" && "Failed" in body.outcome ? body.outcome.Failed.message : undefined);
             break;
           }
           case "Seen":
-            this.#steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r)));
+            if (this.store.session(id)?.local.steerTracks) this.update(id, (c) => c.steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r))));
             break;
           case "SendNow": {
             const run = this.#resolve(live, body.run_id);
@@ -2524,7 +2525,7 @@ export class SessionService {
             }
             this.#sendNowWaiters.get(run)?.(body.outcome);
             this.#sendNowWaiters.delete(run);
-            this.#steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined);
+            this.update(id, (c) => c.steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined));
             break;
           }
           case "Usage":
@@ -2554,7 +2555,7 @@ export class SessionService {
             if (body.cancelled && !body.by_stop) live.withdrawn.add(run);
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
-            this.#steers.withdrawn(run, !!body.cancelled, !!body.by_stop);
+            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, !!body.by_stop));
             break;
           }
           default:
@@ -2734,7 +2735,6 @@ export class SessionService {
     this.#scrubTranscript(id, this.screens?.filledSince(id, 0) ?? []);
     // Its agent-browser and its tools went with the process: so do its screens, here or elsewhere.
     this.launch?.ended(id);
-    this.#steers.exited(id, exit.code, (run) => this.#retries.has(run) || !!live.between);
     const cause: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
     // A run the node is retrying outlives an exit nobody asked for: the retry resumes the session.
     const requested = state.asked(cause);
@@ -3365,10 +3365,7 @@ export class SessionService {
   #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
-      if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) {
-        if (unread) this.#steers.failed(runId, "the run ended before claude took it in");
-        return;
-      }
+      if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
       const text = instead ?? (unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
@@ -3381,7 +3378,6 @@ export class SessionService {
       } catch (error) {
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
-        if (unread) this.#steers.failed(runId, (error as Error).message);
       }
     };
     this.#retryWaits.set(runId, { sessionId: id, timer: setTimeout(() => void fire(), delayMs), fire: () => void fire() });

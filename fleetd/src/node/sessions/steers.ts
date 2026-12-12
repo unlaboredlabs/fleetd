@@ -1,62 +1,73 @@
-// Steer receipts on the node. A send the hub tagged as a steer is tracked
-// from dispatch to its end, each stage decided from claude's own frames: delivered when its run starts (how it was
-// taken in), acknowledged by the first assistant text after that, unacknowledged when its run ends without one,
-// withdrawn on a successful cancel, failed when it ended before claude took it in. Only tagged sends are tracked.
+// One session's open steer receipts. Keep them with the session, not the node process: the same host
+// can take a queued message and finish its answer while another node is adopting it.
 import { headUtf16, nowIso } from "../util.ts";
 import type { SteerReceipt } from "./types.ts";
 
 const EXCERPT = 200;
 type DeliveredHow = NonNullable<SteerReceipt["how"]>;
 
-type Track = {
+export type Track = {
   sessionId: string;
   runId: string;
   steerId: string;
-  /** Another run was active when it was sent: delivered at a boundary rather than as a fresh turn. */
   behind: boolean;
-  /** claude stopped the running step for it (`send_now: stopped`), and the step's title. */
+  /** The run whose assistant text can acknowledge this input (the original run for a join). */
+  replyRun?: string;
   stopped?: { tool?: string };
   delivered: boolean;
   seenAt?: string;
+  /** OpenAI without Seen: a streamed error is assistant text too, so require a successful end. */
+  reply?: { messageId: string; excerpt: string };
 };
 
 const clip = (text: string) => headUtf16(text.trim(), EXCERPT);
 
 export class Steers {
-  readonly #tracks = new Map<string, Track>();
-  constructor(readonly emit: (receipt: SteerReceipt) => void) {}
+  constructor(readonly emit: (receipt: SteerReceipt) => void, public tracks: Track[] = []) {}
 
   #receipt(t: Track, stage: SteerReceipt["stage"]): SteerReceipt {
     return { sessionId: t.sessionId, runId: t.runId, steerId: t.steerId, stage, at: nowIso(), ...(t.seenAt ? { seenAt: t.seenAt } : {}) };
   }
 
-  /** Starts tracking a tagged send before it is dispatched, so its first frame finds it. */
   track(sessionId: string, runId: string, steerId: string, behind: boolean): void {
-    this.#tracks.set(steerId, { sessionId, runId, steerId, behind, delivered: false });
+    this.tracks = this.tracks.filter((t) => t.steerId !== steerId);
+    this.tracks.push({ sessionId, runId, steerId, behind, delivered: false });
   }
 
   #takeRun(runId: string): Track[] {
-    const taken = [...this.#tracks.values()].filter((t) => t.runId === runId);
-    for (const t of taken) this.#tracks.delete(t.steerId);
+    const taken = this.tracks.filter((t) => t.runId === runId);
+    if (taken.length) this.tracks = this.tracks.filter((t) => t.runId !== runId);
     return taken;
   }
 
-  delivered(runId: string, joined: boolean): void {
-    for (const t of this.#tracks.values()) {
+  #delivered(t: Track): void {
+    if (t.delivered) return;
+    t.delivered = true;
+    const how: DeliveredHow = t.replyRun !== t.runId ? "joined" : t.stopped ? "stopped" : t.behind ? "boundary" : "turn";
+    this.emit({ ...this.#receipt(t, "delivered"), how, ...(t.stopped?.tool ? { stoppedTool: clip(t.stopped.tool) } : {}) });
+  }
+
+  /** OpenAI's RunStarted can precede even the prompt RPC. Wait for the matching user input or a confirmed reply. */
+  started(runId: string, replyRun: string, waitForInput: boolean): void {
+    for (const t of this.tracks) {
       if (t.runId !== runId || t.delivered) continue;
-      t.delivered = true;
-      const how: DeliveredHow = joined ? "joined" : t.stopped ? "stopped" : t.behind ? "boundary" : "turn";
-      this.emit({ ...this.#receipt(t, "delivered"), how, ...(t.stopped?.tool ? { stoppedTool: clip(t.stopped.tool) } : {}) });
+      t.replyRun = replyRun;
+      delete t.reply;
+      if (!waitForInput) this.#delivered(t);
     }
   }
 
   seen(runIds: string[]): void {
-    for (const t of this.#tracks.values()) if (t.delivered && runIds.includes(t.runId)) t.seenAt ??= nowIso();
+    for (const t of this.tracks) {
+      if (!t.replyRun || !runIds.includes(t.runId)) continue;
+      t.seenAt ??= nowIso();
+      this.#delivered(t);
+    }
   }
 
   sendNow(runId: string, outcome: string, stoppedTool: string | undefined): void {
     if (outcome !== "stopped") return;
-    for (const t of this.#tracks.values()) if (t.runId === runId) t.stopped = stoppedTool ? { tool: stoppedTool } : {};
+    for (const t of this.tracks) if (t.runId === runId) t.stopped = stoppedTool ? { tool: stoppedTool } : {};
   }
 
   withdrawn(runId: string, cancelled: boolean, byStop: boolean): void {
@@ -65,42 +76,29 @@ export class Steers {
       this.emit({ ...this.#receipt(t, "withdrawn"), ...(byStop ? { reason: "the turn it waited on was stopped before it took this in" } : {}) });
   }
 
-  /** The session's claude exited: every steer still open on it gets its final receipt. One whose run the node sends
-   * again (`retrying`) stays open: claude has yet to take it in. */
-  exited(sessionId: string, code: number | null, retrying: (runId: string) => boolean): void {
-    for (const t of [...this.#tracks.values()]) {
-      if (t.sessionId !== sessionId || (!t.delivered && retrying(t.runId))) continue;
-      this.#tracks.delete(t.steerId);
-      this.emit(
-        t.delivered
-          ? this.#receipt(t, "unacknowledged")
-          : { ...this.#receipt(t, "failed"), reason: `claude exited (${code === null ? "a signal" : `code ${code}`}) before taking it in` },
-      );
+  /** An unrelated turn in this session cannot acknowledge an earlier send. */
+  text(runId: string | undefined, messageId: string, text: string): void {
+    if (!runId || !text.trim()) return;
+    this.tracks = this.tracks.filter((t) => {
+      if (t.replyRun !== runId) return true;
+      const reply = { messageId, excerpt: clip(text) };
+      if (!t.delivered) {
+        t.reply = reply;
+        return true;
+      }
+      this.emit({ ...this.#receipt(t, "acknowledged"), ...reply });
+      return false;
+    });
+  }
+
+  /** Only a terminal run settles its tags. A retry stays active under the original run id. */
+  ended(runId: string, completed: boolean, failedWith?: string): void {
+    for (const t of this.#takeRun(runId)) {
+      if (completed && t.reply) {
+        this.#delivered(t);
+        this.emit({ ...this.#receipt(t, "acknowledged"), ...t.reply });
+      } else if (t.delivered) this.emit(this.#receipt(t, "unacknowledged"));
+      else this.emit({ ...this.#receipt(t, "failed"), reason: headUtf16(failedWith ?? "the run ended before the agent confirmed receipt", 400) });
     }
-  }
-
-  /** An assistant text: claude's reply after taking a steer in acknowledges it. */
-  text(sessionId: string, messageId: string, text: string): void {
-    if (!text.trim()) return;
-    for (const t of [...this.#tracks.values()]) {
-      if (t.sessionId !== sessionId || !t.delivered) continue;
-      this.#tracks.delete(t.steerId);
-      this.emit({ ...this.#receipt(t, "acknowledged"), messageId, excerpt: clip(text) });
-    }
-  }
-
-  /** The steer's run ended (and the node is not retrying it). */
-  ended(runId: string, failedWith: string | undefined): void {
-    for (const t of this.#takeRun(runId))
-      this.emit(
-        t.delivered
-          ? this.#receipt(t, "unacknowledged")
-          : { ...this.#receipt(t, "failed"), reason: headUtf16(failedWith ?? "claude dropped it before taking it in", 400) },
-      );
-  }
-
-  /** A tagged send that never reached claude. */
-  failed(runId: string, why: string): void {
-    for (const t of this.#takeRun(runId)) this.emit({ ...this.#receipt(t, "failed"), reason: headUtf16(why, 400) });
   }
 }

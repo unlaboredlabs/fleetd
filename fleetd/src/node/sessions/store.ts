@@ -3,6 +3,7 @@
 // stored as JSON next to the few columns queries need.
 import { Database } from "bun:sqlite";
 import type { Plan } from "../worktree/setup.ts";
+import type { Track } from "./steers.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
 
 /** How many machine events are kept for `subscribe{after}`; an older cursor gets a snapshot. */
@@ -74,6 +75,8 @@ export type SessionLocal = {
   queuedSteers?: string[];
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
   stoppedFor?: { run: string; next: string };
+  /** Tagged inputs still waiting for a receipt, including riders. */
+  steerTracks?: Track[];
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
   retryAliases?: [string, string][];
   profile?: string;
