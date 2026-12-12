@@ -31,7 +31,15 @@ import { type LineKind, leadWakes } from "../api/leads.ts";
 import { forTask as claudeForTask, orderRefusal, taskAccountKey } from "../claude_accounts/index.ts";
 import { chat } from "../chat/index.ts";
 import { ExecutorError, executors, READ_TIMEOUT_MS, STOP_TIMEOUT_MS } from "../executor/index.ts";
-import { launch as executorLaunch, send as executorSend, sendBrief, sendWith, startedRun as executorStartedRun } from "../executor/sessions.ts";
+import {
+  launch as executorLaunch,
+  missingRuntime,
+  send as executorSend,
+  sendBrief,
+  sendWith,
+  startedRun as executorStartedRun,
+  threadModel,
+} from "../executor/sessions.ts";
 import { pendingQuestionText } from "../executor/thread_view.ts";
 import { stepOf } from "../agents/paging.ts";
 import { deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
@@ -133,6 +141,9 @@ export interface TaskPorts {
   isConnected(machineId: MachineId): boolean;
   /** Whether a connected node can guarantee an assigned review's model, effort and checkout. */
   exactReview?(machineId: MachineId): boolean;
+  /** The runtime the linked node on the machine runs a release without, which a task on `profile` (or going on in
+   * `thread`, there) needs: "Codex" for an OpenAI model. Undefined: it has it, or no node is linked to say. */
+  missingRuntime?(machineId: MachineId, profile: string, thread?: ThreadRef): string | undefined;
   /** Resolves once the machine has a live node link. */
   awaitLive(machineId: MachineId, signal: AbortSignal): Promise<void>;
   /** When the machine's current node link went live, in ms; undefined while it has none. */
@@ -275,6 +286,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
   return {
     isConnected: (m) => ex().isConnected(m),
     exactReview: (m) => link(hub).can(m, CAP_EXACT_REVIEW),
+    // The model the launch or send below runs: the thread's own where it goes on, else its profile's.
+    missingRuntime: (m, profile, thread) => missingRuntime(hub, m, (thread && threadModel(hub, thread)) ?? profileModel(hub, profile)),
     awaitLive: (m, signal) => ex().awaitLive(m, signal),
     liveSince: (m) => ex().liveSince(m),
     caughtUp: (m) => ex().caughtUp(m),
@@ -602,6 +615,15 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
 function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string | undefined {
   try {
     return profiles(hub).chosen(profile ?? pickProfile(hub, r, "agents")).model;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The model a launch on `profile` runs, as the executor's launch reads it; undefined when the profiles can't be read. */
+function profileModel(hub: Hub, profile: string): string | undefined {
+  try {
+    return profiles(hub).chosen(profile).model;
   } catch {
     return undefined;
   }

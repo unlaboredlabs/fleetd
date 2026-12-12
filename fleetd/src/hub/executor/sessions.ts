@@ -70,7 +70,7 @@ export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
   return offClaude(threadModel(hub, r));
 }
 
-function threadModel(hub: Hub, r: ThreadRef): string | undefined {
+export function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   const tracked = executors(hub).tracked(r)?.summary.model;
   if (tracked !== undefined) return tracked;
   const stored = hub.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM threads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);
@@ -83,9 +83,15 @@ function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   return launched?.model ?? undefined;
 }
 
+/** The runtime `model` needs that the node linked on `m` runs a release without ("Codex"), or undefined: it has it, the
+ * model needs none, or no node is linked to say. The same check refuses the launch or send below. */
+export function missingRuntime(hub: Hub, m: MachineId, model: string | undefined): string | undefined {
+  return model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX) ? "Codex" : undefined;
+}
+
 /** A linked node that predates the migration may finish its runs but must not start another legacy runner. */
 function requireCodex(hub: Hub, m: MachineId, op: "launch" | "send", model: string | undefined): void {
-  if (model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX))
+  if (missingRuntime(hub, m, model) !== undefined)
     throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run OpenAI models on Codex.", "Update fleetd on the machine, then try again.");
 }
 
