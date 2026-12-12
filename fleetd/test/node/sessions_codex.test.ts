@@ -56,6 +56,7 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
       const n = requests.push(body);
       if (n === 1) return answer(n, { type: "function_call", id: "fc_1", namespace: "mcp__fleetd", name: "monitor", call_id: "call_1", arguments: JSON.stringify({ command: "echo devbox-done", description: "fixture" }) });
       if (n === 6) return Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key dummy-workspace-key" } }, { status: 401 });
+      if (n === 10) return Response.json({ error: { code: "content_policy_violation", message: "Please change the request." } }, { status: 400 });
       return reply(n);
     },
   });
@@ -135,10 +136,15 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
     expect(JSON.stringify(requests[8]!.input).match(/lead brief/g)).toHaveLength(1);
     expect(JSON.stringify(requests[8]!.input)).toContain("answer-8");
     expect(service.store.newestMessages(lead, 10)[0].filter((m) => m.role === "assistant").map((m) => m.text)).toEqual(["answer-8", "answer-9"]);
+    await send("r6", "flagged-input");
+    expect((await settled("r6")).failure).toMatchObject({ class: "content_safety", keptTurn: true });
+    await send("r7", "resume the assignment");
+    expect((await settled("r7")).status).toBe("completed");
+    expect(JSON.stringify(requests[10]!.input).match(/flagged-input/g)).toHaveLength(1);
   } finally {
     await service.stopAll();
     server.stop(true);
     ensure.mockRestore();
     found.mockRestore();
   }
-}, 45_000);
+}, 75_000);

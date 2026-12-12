@@ -30,7 +30,7 @@ export type CodexOptions = {
 };
 
 type Wire = Record<string, any>;
-type Send = { runId: string; input: Wire[]; steer: boolean; sent?: boolean };
+type Send = { runId: string; input: Wire[]; steer: boolean; instructions: boolean; sent?: boolean };
 type Request = { method: string; send?: Send; turn?: Turn };
 type Turn = {
   id?: string;
@@ -44,6 +44,7 @@ type Turn = {
   cancelled?: boolean;
   superseded?: string;
   interruptSent?: boolean;
+  awaitingInstructions?: boolean;
   failure?: RunFailure;
   retries: number;
   messages: number;
@@ -117,7 +118,10 @@ export class CodexDriver {
     const out = empty();
     const input = [{ type: "text", text, text_elements: [] }, ...images.map((url) => ({ type: "image", url }))];
     const turn = this.#turn;
-    this.#waiting.push({ runId, input, steer: mode === "boundary" });
+    // instructionUpdate() travels in the user input, including on host-local Monitor wakes.
+    // This marker only preserves ordering; it never grants text developer authority.
+    const instructions = /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(text);
+    this.#waiting.push({ runId, input, steer: mode === "boundary", instructions });
     if (turn) {
       out.events.push({ Queued: { run_id: runId } });
       if (mode === "now" && !turn.cancelled) {
@@ -145,17 +149,21 @@ export class CodexDriver {
     if (!this.#thread || this.#stopping) return;
     const turn = this.#turn;
     if (turn) {
-      if (!turn.id || turn.cancelled) return;
+      if (!turn.id || turn.cancelled || turn.awaitingInstructions) return;
       for (const w of this.#waiting) {
-        if (!w.steer || w.sent) continue;
-        w.sent = true;
-        this.#request(out, "turn/steer", { threadId: this.#thread, expectedTurnId: turn.id, clientUserMessageId: w.runId, input: w.input }, w);
+        if (w.steer && !w.sent) {
+          w.sent = true;
+          this.#request(out, "turn/steer", { threadId: this.#thread, expectedTurnId: turn.id, clientUserMessageId: w.runId, input: w.input }, w);
+        }
+        // Bypass routine wakes, never an update (even a steer awaiting delivery).
+        if (w.instructions) break;
       }
       return;
     }
     const w = this.#waiting.shift();
     if (!w) return;
     this.#turn = this.#begin(w.runId, now, out);
+    this.#turn.awaitingInstructions = w.instructions;
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
     // application context is emitted as a developer update when changed, including on resume.
     // Use the launch verified against the thread, after all saved memory. A new approved
@@ -392,7 +400,12 @@ export class CodexDriver {
         this.#ended(turn.runId, { Superseded: { by: w!.runId } }, now, out, turn);
         this.#turn = { ...this.#begin(w!.runId, now, out), id: turn.id };
       }
-      if (item.clientId === this.#turn?.runId) out.events.push({ Seen: { run_ids: [item.clientId] } });
+      const current = this.#turn!;
+      if (item.clientId === current.runId) {
+        out.events.push({ Seen: { run_ids: [item.clientId] } });
+        current.awaitingInstructions = false;
+        this.#next(now, out);
+      }
       return;
     }
     if (item.type === "collabAgentToolCall" || item.type === "subAgentActivity") {
@@ -441,7 +454,8 @@ export class CodexDriver {
     if (turn.cancelled) outcome = turn.failure ? { Failed: turn.failure } : turn.superseded ? { Superseded: { by: turn.superseded } } : "Interrupted";
     this.#ended(turn.runId, outcome, now, out, turn);
     this.#turn = undefined;
-    for (const w of this.#waiting) w.sent = w.steer = false;
+    // A missed steer falls back to FIFO. One still held behind an update has not been tried.
+    for (const w of this.#waiting) if (w.sent) w.sent = w.steer = false;
     this.#next(now, out);
   }
 

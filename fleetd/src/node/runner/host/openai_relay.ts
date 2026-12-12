@@ -21,13 +21,30 @@ function subscription(dir: string, previous?: string): Credentials | undefined {
   return undefined;
 }
 
+// Codex translates some error codes (notably content_policy_violation) to "other" and only
+// forwards the message. Keep the provider's reason distinguishable from ordinary invalid input.
+function withCode(text: string, status?: number): string {
+  try {
+    const body = JSON.parse(text);
+    const error = body?.response?.error ?? body?.error ?? body?.detail ?? body;
+    if (typeof error?.message !== "string") return text;
+    const code = typeof error.code === "string" && error.code ? `${error.code}: ` : "";
+    error.message = `${status ? `HTTP ${status}: ` : ""}${code}${error.message}`;
+    return JSON.stringify(body);
+  } catch {
+    return text;
+  }
+}
+
 // A provider can echo a rejected credential in either an HTTP error or a response.failed SSE frame.
 // Buffer only the unfinished line: a token split between network packets must still be removed.
 function sanitized(body: ReadableStream<Uint8Array> | null, token: string) {
   if (!body) return null;
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  const clean = (text: string) => encoder.encode(text.replaceAll(token, "…"));
+  const clean = (text: string) => encoder.encode(text.replaceAll(token, "…").replace(/^data: *(.+)$/gm, (line, data: string) =>
+    /"type"\s*:\s*"(?:response\.failed|error)"/.test(data) ? `data: ${withCode(data)}` : line,
+  ));
   let pending = "";
   return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
@@ -94,7 +111,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       back.delete("content-encoding");
       back.delete("content-length");
       for (const [name, value] of back) if (value.includes(credentials.token)) back.delete(name);
-      return new Response(sanitized(answer.body, credentials.token), { status: answer.status, headers: back });
+      const result = answer.ok ? sanitized(answer.body, credentials.token) : withCode((await answer.text()).replaceAll(credentials.token, "…"), answer.status);
+      return new Response(result, { status: answer.status, headers: back });
     },
   });
   return { url: `http://127.0.0.1:${server.port}${prefix}`, stop: () => void server.stop(true) };

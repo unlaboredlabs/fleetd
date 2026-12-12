@@ -68,3 +68,29 @@ test("an open subscription relay follows a renewal and stops at sign-out, never 
     upstream.stop(true);
   }
 });
+
+test("hosted subscription uses its own relay capability, no on-box credentials or provider substitution", async () => {
+  const received: string[] = [];
+  const box = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const body = JSON.parse(await request.text());
+      received.push(`${new URL(request.url).pathname} ${request.headers.get("authorization")} ${body.store}`);
+      return new Response('data: {"error":"fixture-capability"}\n\n', { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const selected = { ...launch(`${box.url}session`), apiKey: false, serviceTier: "priority" };
+  const env: Record<string, string | undefined> = { [AUTH_ENV]: "fixture-capability" };
+  const relay = openaiRelay(selected, env);
+  try {
+    expect(env).toEqual({});
+    expect(JSON.stringify(selected)).not.toContain("fixture-capability");
+    const reply = await fetch(`${relay.url}/responses`, turn());
+    expect(await reply.text()).not.toContain("fixture-capability");
+    expect(received).toEqual(["/session/responses Bearer fixture-capability false"]);
+    expect(() => openaiRelay(selected, {})).toThrow(/sign-in/);
+  } finally {
+    relay.stop();
+    box.stop(true);
+  }
+});

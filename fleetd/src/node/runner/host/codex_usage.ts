@@ -62,7 +62,7 @@ function reason(text: string): string {
     const body = JSON.parse(text);
     const detail = body?.error ?? body?.detail;
     if (typeof detail === "string") return detail;
-    if (typeof detail?.message === "string") return [detail.code, detail.message].filter(Boolean).join(": ");
+    if (typeof detail?.message === "string") return detail.code && !detail.message.includes(detail.code) ? `${detail.code}: ${detail.message}` : detail.message;
   } catch {}
   return text;
 }

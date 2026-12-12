@@ -283,3 +283,40 @@ test("a prewarmed lead only records a resumable thread when the first user messa
   s.event("item/completed", { item: { type: "userMessage", id: "first", clientId: "one" } });
   expect(s.kept).toEqual(["t"]);
 });
+
+test("a human steer jumps routine wakes but cannot pass an instruction replacement on a wake", () => {
+  const replacement = "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nUpdated.\n\n## Current message\nMonitor done.";
+  const s = session();
+  s.start();
+  s.send("routine");
+  expect(s.send("first human", "boundary")?.replies).toMatchObject([{ method: "turn/steer" }]);
+  s.event("item/completed", { item: { type: "userMessage", clientId: "first human", id: "first" } });
+  s.take(s.driver.send("wake", replacement, "plain"));
+  expect(s.send("second human", "boundary")?.replies).toEqual([]);
+  s.finish("completed", [final]);
+  expect(s.requests.at(-1)?.params.clientUserMessageId).toBe("routine");
+  s.line({ id: 5, result: { turn: { id: "routine" } } });
+  s.event("turn/completed", { turnId: "routine", turn: { id: "routine", status: "completed", items: [final] } });
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "wake", input: [{ text: replacement }] } });
+  s.line({ id: 6, result: { turn: { id: "wake" } } });
+  expect(s.requests.at(-1)?.method).toBe("turn/start");
+  s.event("item/completed", { turnId: "wake", item: { type: "userMessage", clientId: "wake", id: "second" } });
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/steer", params: { clientUserMessageId: "second human", expectedTurnId: "wake" } });
+});
+
+test("an instruction-bearing steer releases later messages on actual delivery, not RPC receipt or rejection", () => {
+  for (const accepted of [true, false]) {
+    const s = session();
+    s.start();
+    s.take(s.driver.send("edit", "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nUpdated.\n\n## Current message\nHello", "boundary"));
+    s.line({ id: 4, ...(accepted ? { result: { turnId: "turn" } } : { error: { message: "no active turn" } }) });
+    expect(s.send("later", "boundary")?.replies).toEqual([]);
+    if (accepted) {
+      s.event("item/completed", { item: { type: "userMessage", clientId: "edit", id: "update" } });
+      expect(s.requests.at(-1)).toMatchObject({ method: "turn/steer", params: { clientUserMessageId: "later" } });
+    } else {
+      s.finish("completed", [final]);
+      expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "edit" } });
+    }
+  }
+});
