@@ -1071,14 +1071,17 @@ export async function mirror(
       // Found by the turn, not by what came since, so a later turn's reply leaves the decision as it was.
       const firsts = runId === undefined ? [] : [runId, ...runs.filter((x) => x.id !== runId && sameTurn(runs, x.id, runId)).map((x) => x.id)];
       const own = c.newestWith(r, firsts.map((id) => `${leadSource(thread.threadId, "reply:")}${id}:`));
-      const took = own === undefined ? [] : c.peopleAfter(r, own).filter((p) => reach(p.message) === "in").map((p) => p.createdMs);
-      const cutoff = Math.max(m.createdMs ?? 0, own ?? 0, ...took);
+      const took = own === undefined ? [] : c.peopleAfter(r, own.createdMs).filter((p) => reach(p.message) === "in").map((p) => p.createdMs);
+      const cutoff = Math.max(m.createdMs ?? 0, own?.createdMs ?? 0, ...took);
       const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), cutoff, (p) => reach(p) === "waiting");
-      const echo =
-        isReplyOf(before, thread.threadId) &&
-        before!.endsWith(`:${replyHash(m.text ?? "")}`) &&
-        (answerMarker(leadText(m.text ?? ""))?.messageIds ?? []).every((id) => replyIds(before!, thread.threadId).includes(id));
+      const ids = answerMarker(leadText(m.text ?? ""))?.messageIds ?? [];
+      const repeats = (source: string) =>
+        source.endsWith(`:${replyHash(m.text ?? "")}`) && ids.every((id) => replyIds(source, thread.threadId).includes(id));
+      const echo = isReplyOf(before, thread.threadId) && repeats(before!);
       if (echo && sameTurn(runs, replyTurn(before!, thread.threadId), runId)) continue;
+      // A final naming only messages its turn's own reply answered, in that reply's words, is the reply again even after
+      // a person wrote since: it doesn't answer the newer message, which stays waiting for its own answer.
+      if (own !== undefined && ids.length > 0 && repeats(own.source)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });

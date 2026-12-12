@@ -770,16 +770,17 @@ export class Chat {
     return undefined;
   }
 
-  /** When the hub wrote the newest message whose source opens with one of `prefixes`. */
-  newestWith(r: ProjectRef, prefixes: string[]): number | undefined {
-    let newest: number | undefined;
+  /** The newest message whose source opens with one of `prefixes`: its source and when the hub wrote it. */
+  newestWith(r: ProjectRef, prefixes: string[]): { source: string; createdMs: number } | undefined {
+    let newest: { source: string; createdMs: number } | undefined;
     for (const prefix of prefixes) {
       const row = this.db.conn
-        .query<{ at: number | null }, [string, string, string]>(
-          "SELECT MAX(created_ms) AS at FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
+        .query<{ source: string; created_ms: number }, [string, string, string]>(
+          `SELECT source, created_ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
+           ORDER BY created_ms DESC, seq DESC LIMIT 1`,
         )
         .get(r.machineId, r.projectId, prefix);
-      if (row?.at != null && (newest === undefined || row.at > newest)) newest = row.at;
+      if (row && (newest === undefined || row.created_ms > newest.createdMs)) newest = { source: row.source, createdMs: row.created_ms };
     }
     return newest;
   }
