@@ -262,6 +262,45 @@ describe("board", () => {
     k.board.evaluate();
     expect(k.board.placeOf("T4")).toBe("boat");
   });
+
+  test("fresh eligibility: a new agent starts only where it suits, competing or queued; a bound one keeps its place", () => {
+    const air = project_("pa", "air");
+    const k = Kit.on(undefined, [{ ...machine("air", 1), sandboxes: ["boat"] }]);
+    k.board.setHosted([{ provider: "boat", max: 1 }]);
+    // Reviews (R*) can't run on the machine's own slots; every other agent may run anywhere.
+    k.board.setFreshEligibility((holder, place) => !(holder.startsWith("R") && place === LOCAL));
+    const acquire = (h: string, p: SlotPriority = "work") => k.board.acquire(h, air, p, true);
+    // Its own slot is free but doesn't suit R1: it goes to the provider, and leaves the slot to W1.
+    expect(acquire("R1", "review")).toEqual(GRANTED);
+    expect(k.board.placeOf("R1")).toBe("boat");
+    expect(acquire("W1")).toEqual(GRANTED);
+    expect(k.board.placeOf("W1")).toBe(LOCAL);
+    k.release("W1");
+    // Competing: with only the machine's slot free, R2 waits, saying why, and W2 behind it takes the slot.
+    expect(acquire("R2", "review")).toEqual(
+      queued("machine cap: 0 of 1 running on air-box (memory 18 GB), and hosted sandboxes are full: fleetd's computers 1 of 1; a slot on air-box is free but doesn't suit this task"),
+    );
+    expect(acquire("W2")).toEqual(GRANTED);
+    expect(k.board.placeOf("W2")).toBe(LOCAL);
+    k.release("W2");
+    k.board.evaluate();
+    expect(k.board.placeOf("R2")).toBeUndefined();
+    // Queued: once the provider frees, re-evaluation places R2 there, never on the machine.
+    k.release("R1");
+    expect(k.board.placeOf("R2")).toBe("boat");
+    // A bound claim isn't new: back from idle with only the machine's slot free, it runs there.
+    k.board.bind("R2", "air", "th2");
+    k.board.observe("air", "th2", false);
+    k.board.observeMachine("air", "air-box", { cap: 1, why: "memory 18 GB" }, undefined, ["boat"], { th9: "boat" });
+    expect(acquire("R2", "review")).toEqual(GRANTED);
+    expect(k.board.placeOf("R2")).toBe(LOCAL);
+    // Back to the default: anywhere.
+    k.release("R2");
+    k.board.observeMachine("air", "air-box", { cap: 1, why: "memory 18 GB" }, undefined, ["boat"], {});
+    k.board.setFreshEligibility(undefined);
+    expect(acquire("R3", "review")).toEqual(GRANTED);
+    expect(k.board.placeOf("R3")).toBe(LOCAL);
+  });
 });
 
 describe("the service", () => {
