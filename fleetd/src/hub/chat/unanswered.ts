@@ -55,7 +55,10 @@ const openFor = (hub: Hub, r: ProjectRef) => {
  * either answer them or end and check again). A message answered while the ask waited drops out of its text. When dropped
  * for a running turn, marks its messages deferred so if that turn also leaves them open they're asked once.
  */
-export function dueAsk(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): string | undefined {
+export const dueAsk = (hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): string | undefined => dueAskOf(hub, r, working)?.text;
+
+/** `dueAsk`, with the ids of the messages its text asks for. */
+export function dueAskOf(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): { text: string; ids: string[] } | undefined {
   const k = askedKey(r);
   const entry = asked(hub).get(k);
   if (entry === undefined) return undefined;
@@ -69,28 +72,44 @@ export function dueAsk(hub: Hub, r: ProjectRef, working = threadWorking(hub, r))
     for (const m of due) entry.set(m.messageId, true);
     return undefined;
   }
-  return due.map(askLine).join("\n");
+  return { text: due.map(askLine).join("\n"), ids: due.map((m) => m.messageId) };
 }
 
-/** The lead thread's last end (a completed or stopped turn) before `seq`, in ms. */
-function endedBefore(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): number | undefined {
+/** The lead thread's last end (a completed or stopped turn) before `seq`: its time in ms, and its seq. */
+function endedBefore(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): { ms: number | undefined; seq: number } | undefined {
   const nodeProjectId = store(hub).checkoutGet(r, thread.machineId, "")?.nodeProjectId ?? r.projectId;
   const page = events(hub).projectPage({ machineId: thread.machineId, projectId: nodeProjectId }, seq, ["thread.completed", "thread.interrupted"], false, 200);
   const last = page.events.find((e: HubEvent) => (e.threadId ?? (e.data as { threadId?: unknown } | undefined)?.threadId) === thread.threadId);
-  return last ? parseMs(last.at) : undefined;
+  return last ? { ms: parseMs(last.at), seq: last.seq } : undefined;
 }
+
+/** Whether an ask's run was given the person's message `messageId` (lead_wakes.ts binds `asked`). */
+const wasAsked = (hub: Hub, r: ProjectRef, messageId: string) =>
+  hub.db.all<{ one: number }>(
+    `SELECT 1 AS one FROM lead_run_inputs l, json_each(l.input, '$.asked') j WHERE l.machine_id = ? AND l.project_id = ?
+     AND json_extract(l.input, '$.kind') = 'unknown' AND j.value = ? LIMIT 1`,
+    [r.machineId, r.projectId, messageId],
+  ).length > 0;
 
 /**
  * The open messages a turn ended by event `seq` owes an ask, of `open`: one not asked yet that came after the thread's
- * end before it (one older came into an earlier turn, which already checked it), or one whose ask was deferred.
+ * end before it (one older came into an earlier turn, which already checked it), or one whose ask was deferred. A
+ * deferral is in memory, so after a restart one that came into the turn before (after the end before that one) and
+ * that no ask's run was given (`asked`) nor the chat said went unanswered is owed too: its check was deferred, or its
+ * ask still waiting to go, when the hub stopped.
  */
 function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number, open: ChatMessage[], prev: Asked | undefined): ChatMessage[] {
-  let before: number | undefined | null = null;
+  let before: ReturnType<typeof endedBefore> | null = null;
+  let earlier: number | undefined | null = null;
   return open.filter((m) => {
     const deferred = prev?.get(m.messageId);
     if (deferred !== undefined) return deferred;
     if (before === null) before = endedBefore(hub, r, thread, seq);
-    return before === undefined || (parseMs(m.createdAt) ?? 0) > before;
+    const at = parseMs(m.createdAt) ?? 0;
+    if (before?.ms === undefined || at > before.ms) return true;
+    if (earlier === null) earlier = endedBefore(hub, r, thread, before.seq)?.ms;
+    if (earlier !== undefined && at <= earlier) return false;
+    return !wasAsked(hub, r, m.messageId) && !chat(hub).bySource(r, `unanswered:${m.messageId}`);
   });
 }
 
@@ -100,7 +119,7 @@ function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number, open: Cha
  * status/Activity event ending the wait. Returns true when it ended the wait (caller updates chat state).
  */
 export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): boolean {
-  leadWiring(hub).hooks.unansweredAsk ??= (p) => dueAsk(hub, p);
+  leadWiring(hub).hooks.unansweredAsk ??= (p) => dueAskOf(hub, p);
   const k = askedKey(r);
   const open = openFor(hub, r);
   const prev = asked(hub).get(k);

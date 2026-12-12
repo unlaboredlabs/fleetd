@@ -339,7 +339,7 @@ export class LeadWakes {
     // The lead's first message listed every intent made before it started; a wake would say it twice.
     // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped,
     // and one answered for some of its messages asks only for the rest.
-    let ask: string | undefined | null = null;
+    let ask: { text: string; ids: string[] } | undefined | null = null;
     const passed = all.flatMap((t): Trigger[] => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
@@ -347,7 +347,7 @@ export class LeadWakes {
       }
       if (t.line === "unanswered" && wiring.hooks.unansweredAsk) {
         if (ask === null) ask = wiring.hooks.unansweredAsk(r);
-        return ask === undefined ? [] : [{ ...t, text: ask }];
+        return ask === undefined ? [] : [{ ...t, text: ask.text }];
       }
       return [t];
     });
@@ -376,8 +376,11 @@ export class LeadWakes {
     if (order && triggers.every((t) => t.workstreamId === order && (t.kind === "intent" || t.line === "task_result" || t.line === "task_waiting" || t.line === OWED_LINE))) {
       input = { kind: "order", workstreamId: order };
     } else if (triggers.some((t) => t.kind === "line" && (t.line === "unanswered" || t.line === "cut_off"))) {
-      // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either.
-      input = { kind: "unknown" };
+      // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either. The run keeps
+      // which messages it asked for (`asked`), so a restart knows those were asked (chat/unanswered.ts `owed`).
+      // (`ask` is set inside the triggers' callback, which TypeScript doesn't follow.)
+      const asked = (ask as { ids: string[] } | undefined | null)?.ids;
+      input = asked ? { kind: "unknown", asked } : { kind: "unknown" };
     } else {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.

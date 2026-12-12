@@ -5,16 +5,17 @@ import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
 import { endSeen, reachOf, run } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { dueAsk, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
+import { dueAsk, dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
+import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
+import { Hub } from "../src/hub/api/hub.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const THREAD = "lead-1";
@@ -563,6 +564,81 @@ test("a background run straight after a turn that answered only A doesn't answer
     events(hub).append({ at: at(), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "done", data: { runId: b.run.id } });
     expect(update("t3").addressed).toBeUndefined();
     expect(open()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+/** A lead whose hub restarts over the same store between its turns' ends, the node and the lead's session untouched. */
+async function restartRig() {
+  const t = testHub();
+  const thread: ThreadRef = { machineId: PROJECT.machineId, threadId: THREAD };
+  const at = () => new Date((t.clock.ms += 1000)).toISOString();
+  let hub = t.hub;
+  const hubs = [hub];
+  const wakes: Trigger[] = [];
+  const wire = (h: Hub) => {
+    leads(h).wakes.trigger = (_r, trigger) => void wakes.push(trigger);
+    leadWiring(h).ports.send = async () => false;
+  };
+  wire(hub);
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: THREAD, startedAt: at(), sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  /** The lead's turn ends, and the hub has read it: returns its seq. */
+  const end = () => events(hub).append({ ...PROJECT, ...thread, type: "thread.completed", summary: "done", at: at() }).seq;
+  const restart = () => {
+    hub.shutdown.abort();
+    hub = new Hub({ home: t.home, listen: { host: "127.0.0.1", port: 0 } }, t.hub.db, t.clock);
+    hubs.push(hub);
+    wire(hub);
+    return hub;
+  };
+  /** The queued ask goes to the lead, as the wake's flush sends it. */
+  const deliver = async (ask: Trigger) => {
+    leadWiring(hub).hooks.unansweredAsk = (r) => dueAskOf(hub, r, false);
+    await new LeadWakes(hub)["flushInner"](PROJECT, [ask]);
+  };
+  const done = () => {
+    for (const h of hubs.slice(1)) h.shutdown.abort();
+    t.done();
+  };
+  return { hub: () => hub, thread, wakes, end, restart, deliver, at, done };
+}
+
+test("a hub restart while B's ask waits deferred behind a running turn still asks for B once that turn ends", async () => {
+  const { hub, thread, wakes, end, restart, done } = await restartRig();
+  try {
+    const c = chat(hub());
+    const [a, b] = ["Which model?", "Why is login down?"].map((text) => c.add(PROJECT, { author: "human", text, delivery: "steer" }).message.messageId);
+    c.add(PROJECT, { author: "lead", text: `[${a}] Astra.` });
+    // The turn's end is read while the lead's next turn already runs: B's ask waits for that turn's end.
+    unansweredLater(hub(), PROJECT, thread, end());
+    restart();
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect((wakes[0] as { text: string }).text).toContain(`[${b}]`);
+    expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual([b!]);
+  } finally {
+    done();
+  }
+});
+
+test("an ask the lead already had is never asked again after a hub restart: its run keeps the messages it asked for", async () => {
+  const { hub, thread, wakes, end, restart, deliver, at, done } = await restartRig();
+  try {
+    end();
+    at();
+    const b = chat(hub()).add(PROJECT, { author: "human", text: "Why is login down?", delivery: "turn" }).message.messageId;
+    // B's turn ends quietly: the lead is asked for it, and the ask goes.
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    await deliver(wakes[0]!);
+    expect(hub().db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map((row) => JSON.parse(row.input))).toEqual([{ kind: "unknown", asked: [b] }]);
+    // The hub restarts during the ask's turn, which ends quietly too: no second ask, though B came into the turn before.
+    restart();
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual([b]);
   } finally {
     done();
   }

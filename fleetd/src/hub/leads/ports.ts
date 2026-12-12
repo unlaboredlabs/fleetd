@@ -67,8 +67,11 @@ export type LeadHooks = {
   /** The train's digest lines, and the work area's Elsewhere lines. */
   trainLines?(r: ProjectRef, since: string | undefined): string[] | undefined;
   elsewhere?(r: ProjectRef): string[] | undefined;
-  /** A queued `unanswered` wake's text at delivery, for the messages it asks for still unanswered, or none (chat/unanswered.ts). */
-  unansweredAsk?(r: ProjectRef): string | undefined;
+  /**
+   * A queued `unanswered` wake's text at delivery, for the messages it asks for still unanswered, and their ids, or none
+   * (chat/unanswered.ts).
+   */
+  unansweredAsk?(r: ProjectRef): { text: string; ids: string[] } | undefined;
   /** Whether the project's lead is mid-turn, as its thread last said (chat/flow.ts). */
   leadWorking?(r: ProjectRef): boolean;
 };
