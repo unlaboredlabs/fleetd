@@ -933,13 +933,7 @@ export class Panel {
       )
       .get(change.changeId, patchId);
 
-    if (change.urgent === true) {
-      mode = "single";
-      why = "";
-      members = picked.slice(0, 1);
-      withBreaker = false;
-      reviewedSha = opts.round > 1 && !opts.fresh ? (reviewedSha ?? this.reviewedBefore(change.changeId, patchId)) : undefined;
-    } else if (opts.round > 1 && !opts.fresh) {
+    if (opts.round > 1 && !opts.fresh) {
       const blockedCompanies = opts.blockedCompanies ?? (earlier ? this.blockedCompaniesOf(change.changeId, earlier.patch_id) : []);
       if (blockedCompanies.length > 0 && (earlier === null || earlier.why !== "")) {
         mode = "council";

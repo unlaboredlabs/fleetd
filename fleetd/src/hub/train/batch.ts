@@ -19,7 +19,7 @@ import { landedUntested, watchFinished, watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
-import { BASE_MOVED, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, passedWaiting } from "./notes.ts";
+import { BASE_MOVED, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, heldFor, passedWaiting } from "./notes.ts";
 
 export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 
@@ -437,13 +437,14 @@ export function rereviewing(t: Train, change: Change): boolean {
   );
 }
 
-/** An urgent Change in review whose review hasn't stalled or blocked: CI starts alongside its review. */
+/** An urgent Change in review whose review hasn't stalled, blocked, or held for a review decision: CI starts alongside its review. */
 export function urgentReviewing(t: Train, change: Change): boolean {
   return (
     change.urgent === true &&
     change.state === "reviewing" &&
     !t.overdueReview(change) &&
     change.patchId !== undefined &&
+    heldFor(change) !== "review" &&
     t.gate.blocked?.(change) !== true
   );
 }
@@ -604,7 +605,7 @@ export function stacker(t: Train, repo: string, base: string, chain: Stage[]): B
   let tried: number | undefined;
   return async () => {
     const now = t.nowMs();
-    if (t.hasUrgentWaiting(repo) || chain.length >= depth || (tried !== undefined && now - tried < every)) return;
+    if ((await t.hasUrgentWaiting(repo)) || chain.length >= depth || (tried !== undefined && now - tried < every)) return;
     tried = now;
     const ahead = chain.at(-1);
     if (!ahead) return;

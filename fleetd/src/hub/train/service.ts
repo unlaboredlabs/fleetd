@@ -13,7 +13,7 @@ import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
-import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, isUrgentPull, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
 import type { TrainHost } from "./host.ts";
@@ -1191,23 +1191,39 @@ export class Train {
           this.warnHourly([`train: ready pass of ${repo} in CI failed`], String(error), `train: ready pass of ${repo} in CI failed: ${error}`);
         }
       }
-      if (change.urgent !== true && this.hasUrgentWaiting(repo)) return { kind: "preempted" };
+      if (change.urgent !== true && (await this.hasUrgentWaiting(repo))) return { kind: "preempted" };
       if (between) await between();
       await this.options.sleep(this.busyWait(start, CI_FIRST_WAIT_MS));
     }
   }
 
-  /** Whether a runnable urgent PR is waiting in `repo` (only in serialized batch mode, never for blocked/draft/held PRs). */
-  hasUrgentWaiting(repo: string): boolean {
+  /** Sets or clears a person's urgent priority on an open PR in the merge train. */
+  setUrgent(repo: string, prNumber: number, urgent: boolean): Change {
+    const key = repo.toLowerCase();
+    const current = this.records.openFor(key, prNumber);
+    if (!current) {
+      throw err("not_found", `${repo}#${prNumber} is not open on the merge train.`, "Only an open PR in the merge train can be marked urgent.");
+    }
+    const updated = this.update(current.changeId, [current.state], (c) => {
+      if (urgent) return { ...c, urgent: true };
+      const { urgent: _u, ...rest } = c;
+      return rest;
+    });
+    const out = updated ?? current;
+    this.kick(key);
+    return out;
+  }
+
+  /** Whether a runnable urgent PR is waiting in `repo` (only in serialized batch mode, using the real candidate eligibility check). */
+  async hasUrgentWaiting(repo: string): Promise<boolean> {
     const train = this.records.train(repo);
     if (train && verifying(this, this.trainProject(repo, train.projectRef))) return false;
-    return this.records.inTrain(repo, ["reviewing", "ready"]).some((c) => {
-      if (c.urgent !== true) return false;
-      if (c.state === "reviewing" && !batch.urgentReviewing(this, c)) return false;
-      const err = c.lastError;
-      if (err !== undefined && (err === DRAFT || err === HELD || err === PEOPLE || err === person.APPROVAL || err.startsWith(next.WAITING_ON))) return false;
-      return true;
-    });
+    const urgent = this.records
+      .inTrain(repo, ["reviewing", "ready"])
+      .filter((c) => c.urgent === true && (c.state === "ready" || batch.rereviewing(this, c) || batch.urgentReviewing(this, c)));
+    if (urgent.length === 0) return false;
+    const [cands] = await batch.candidates(this, repo, urgent);
+    return cands.length > 0;
   }
 
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
@@ -1865,7 +1881,7 @@ export class Train {
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
     this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS], live);
     forgetRegens(this, repo, live);
-    for (let change of changes) {
+    for (const change of changes) {
       let pull: Pull;
       try {
         pull = await this.github.pull(repo, change.prNumber);
@@ -1874,13 +1890,6 @@ export class Train {
         continue;
       }
       this.guardBase(repo, pull.base.ref);
-      if (change.urgent !== true && isUrgentPull(pull) && (await this.github.urgentByPerson(repo, change.prNumber))) {
-        const marked = this.update(change.changeId, [change.state], (c) => ({ ...c, urgent: true }));
-        if (marked) {
-          this.records.toFront(marked.changeId);
-          change = marked;
-        }
-      }
       const moved = pull.head.sha.toLowerCase() !== change.headSha;
       const inLine = !moved && !pull.draft && ["queued", "reviewing", "ready"].includes(change.state);
       if (pull.merged) await this.mergedOnGitHub(change, pull);
@@ -2610,7 +2619,6 @@ export class Train {
         }
         this.guardBase(repo, pull.base.ref);
         const now = this.nowIso();
-        const urgent = isUrgentPull(pull) && (await this.github.urgentByPerson(repo, prNumber));
         const row: Change = {
           changeId: "X0",
           projectRef,
@@ -2624,7 +2632,6 @@ export class Train {
           state: "queued",
           reviews: [],
           ...(after.length > 0 ? { after } : {}),
-          ...(urgent ? { urgent: true } : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -2649,7 +2656,6 @@ export class Train {
         this.trainProject(repo, projectRef);
         const at = this.nowIso();
         const change = this.records.create({ ...row, state: "queued", createdAt: at, updatedAt: at });
-        if (urgent) this.records.toFront(change.changeId);
         // The row exists: a racing enqueue of this PR now finds it.
         releasePr();
         held = false;

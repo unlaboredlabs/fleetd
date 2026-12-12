@@ -1,10 +1,12 @@
-// Emergency lane: an urgent PR (marked via change_enqueue/spawn_agent or GitHub label `urgent`)
+// Emergency lane: an urgent PR (marked by a person via `pr_priority`, never by GitHub labels)
 // jumps to the front of its repo's queue, never waits behind a non-urgent batch, runs review and CI
-// in parallel, and merges as soon as both pass — never unreviewed or red.
+// in parallel, and merges as soon as both pass — never unreviewed or red, and ineligible urgent PRs
+// never starve ordinary batches.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { Kit, REPO } from "./train_kit.ts";
 import type { Change } from "../src/shared/contracts.ts";
 import type { ReviewGate } from "../src/hub/train/service.ts";
+import { ROUND_LIMIT_PREFIX } from "../src/hub/train/notes.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -19,16 +21,23 @@ const kit = (...a: ConstructorParameters<typeof Kit>) => {
   return k;
 };
 
-test("an urgent-labelled PR jumps ahead of queued PRs and merges alone first", async () => {
+test("an urgent PR jumps ahead of queued PRs and merges alone first, and clearing urgent restores FIFO order", async () => {
   const k = kit();
   k.pr(11, "fleetd/T11-first", { "first.md": "1\n" });
   k.pr(12, "fleetd/T12-second", { "second.md": "2\n" });
   k.pr(13, "fleetd/T13-urgent", { "urgent.md": "3\n" });
-  k.gh.pulls.get(13)!.labels.push("urgent");
 
   await k.enqueue(11);
   await k.enqueue(12);
   await k.enqueue(13);
+
+  // Mark #13 urgent, then clear it, then mark #13 urgent again.
+  k.train.setUrgent(REPO, 13, true);
+  expect(k.change(13).urgent).toBe(true);
+  k.train.setUrgent(REPO, 13, false);
+  expect(k.change(13).urgent).toBeUndefined();
+  k.train.setUrgent(REPO, 13, true);
+  expect(k.change(13).urgent).toBe(true);
 
   // First step must merge #13 alone, before the #11/#12 batch.
   await k.train.step(REPO);
@@ -67,11 +76,11 @@ test("an urgent PR starts CI while review is still pending and merges once both 
   k.gate.review = pendingGate.review;
   k.gate.again = pendingGate.again;
   k.pr(21, "fleetd/T21-urgent-par", { "fix.md": "ok\n" });
-  k.gh.pulls.get(21)!.labels.push("urgent");
 
   const queued = await k.enqueue(21);
   expect(queued.state).toBe("reviewing");
-  expect(queued.urgent).toBe(true);
+  k.train.setUrgent(REPO, 21, true);
+  expect(k.change(21).urgent).toBe(true);
 
   // Start stepping while review is still pending: CI should start in parallel, then wait for review,
   // and merge as soon as review finishes.
@@ -93,34 +102,62 @@ test("an urgent PR starts CI while review is still pending and merges once both 
 test("an urgent PR never merges if review is blocked or CI is red", async () => {
   const k = kit();
   k.pr(31, "fleetd/T31-urgent-blocked", { "a.md": "1\n" });
-  k.gh.pulls.get(31)!.labels.push("urgent");
   k.gate.blocking.add("X1");
   await k.enqueue(31);
+  k.train.setUrgent(REPO, 31, true);
   await k.train.step(REPO);
   expect(k.change(31).state).toBe("reviewing");
 
   k.pr(32, "fleetd/T32-urgent-red", { FAIL: "1\n" });
-  k.gh.pulls.get(32)!.labels.push("urgent");
   await k.enqueue(32);
+  k.train.setUrgent(REPO, 32, true);
   await k.train.step(REPO);
   expect(k.change(32).state).toBe("ci_failed");
 });
 
-test("an urgent label added by a bot or via a GitHub App token is ignored; only a person's urgent label activates the urgent lane", async () => {
+test("GitHub urgent label alone does not activate urgent priority", async () => {
   const k = kit();
   k.pr(41, "fleetd/T41-normal", { "a.md": "1\n" });
-  k.pr(42, "fleetd/T42-bot-urgent", { "b.md": "2\n" });
-  k.pr(43, "fleetd/T43-app-user-urgent", { "c.md": "3\n" });
-  const p42 = k.gh.pulls.get(42)!;
-  p42.labels.push("urgent");
-  p42.labelEvents = [{ event: "labeled", label: { name: "urgent" }, actor: { login: "fleetd[bot]", type: "Bot" } }];
-  const p43 = k.gh.pulls.get(43)!;
-  p43.labels.push("urgent");
-  p43.labelEvents = [{ event: "labeled", label: { name: "urgent" }, actor: { login: "alice", type: "User" }, performed_via_github_app: { id: 123, slug: "fleetd" } }];
+  k.pr(42, "fleetd/T42-labelled", { "b.md": "2\n" });
+  k.gh.pulls.get(42)!.labels.push("urgent");
 
   await k.enqueue(41);
   await k.enqueue(42);
-  await k.enqueue(43);
   expect(k.change(42).urgent).toBeUndefined();
-  expect(k.change(43).urgent).toBeUndefined();
+});
+
+test("ineligible urgent PRs (blocked, held, draft, round-limited) do not starve or preempt ordinary PRs", async () => {
+  const k = kit();
+  // Blocked urgent PR
+  k.pr(51, "fleetd/T51-blocked", { "a.md": "1\n" });
+  k.gate.blocking.add("X1");
+  await k.enqueue(51);
+  k.train.setUrgent(REPO, 51, true);
+
+  // Held urgent PR
+  k.pr(52, "fleetd/T52-held", { "b.md": "2\n" });
+  k.gh.pulls.get(52)!.labels.push("hold");
+  await k.enqueue(52);
+  k.train.setUrgent(REPO, 52, true);
+
+  // Draft urgent PR
+  k.pr(53, "fleetd/T53-draft", { "c.md": "3\n" });
+  k.gh.pulls.get(53)!.draft = true;
+  await k.enqueue(53);
+  k.train.setUrgent(REPO, 53, true);
+
+  // Round-limited urgent PR (heldFor === "review")
+  k.pr(54, "fleetd/T54-limit", { "d.md": "4\n" });
+  k.gate.blocking.add("X4");
+  await k.enqueue(54);
+  k.train.setUrgent(REPO, 54, true);
+  k.train.records.note(k.change(54).changeId, `${ROUND_LIMIT_PREFIX}3 rounds`);
+
+  // Ordinary ready PR #55 must not be preempted or starved by any of them.
+  k.pr(55, "fleetd/T55-ordinary", { "e.md": "5\n" });
+  await k.enqueue(55);
+
+  expect(await k.train.hasUrgentWaiting(REPO)).toBe(false);
+  await k.train.step(REPO);
+  expect(k.change(55).state).toBe("merged");
 });

@@ -98,12 +98,9 @@ export function readPull(v: unknown): Pull | undefined {
 
 /** The label that keeps a PR off the train until someone takes it off. */
 export const HOLD_LABEL = "hold";
-/** The label that marks a PR urgent: jumps to the front of the train and runs review alongside CI. */
-export const URGENT_LABEL = "urgent";
 
 export const labelled = (pull: Pull, name: string) => pull.labels.some((l) => l.name.toLowerCase() === name.toLowerCase());
 export const held = (pull: Pull) => labelled(pull, HOLD_LABEL);
-export const isUrgentPull = (pull: Pull) => labelled(pull, URGENT_LABEL);
 /** GitHub found it conflicts with its base. Never while GitHub still works it out. */
 export const conflicts = (pull: Pull) => pull.mergeable === false || pull.mergeable_state === "dirty";
 
@@ -1113,24 +1110,6 @@ export class TrainGitHub {
       (v) => (Array.isArray(v) ? v : undefined),
     );
     return issues.filter((i) => i.pull_request != null).map((i) => i.number);
-  }
-
-  /** Whether the `urgent` label on PR `n` was added by a person (User, not a Bot/App or via a GitHub App token). */
-  async urgentByPerson(repo: string, n: number): Promise<boolean> {
-    try {
-      const events = await this.json<
-        { event?: string; label?: { name?: string }; actor?: { login?: string; type?: string }; performed_via_github_app?: unknown }[]
-      >("GET", `repos/${repo}/issues/${n}/events?per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
-      for (let i = events.length - 1; i >= 0; i--) {
-        const e = events[i];
-        if (e?.event === "labeled" && e.label?.name?.toLowerCase() === URGENT_LABEL) {
-          return e.actor?.type === "User" && !(e.actor.login ?? "").endsWith("[bot]") && e.performed_via_github_app == null;
-        }
-      }
-      return false;
-    } catch {
-      return false;
-    }
   }
 
   /** The newest `n` commits on `branch`, newest first. */

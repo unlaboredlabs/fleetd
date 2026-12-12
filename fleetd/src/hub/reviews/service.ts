@@ -978,18 +978,6 @@ export class Reviews implements ReviewGate {
       return [{ ready: false, waitingForHead: false, why: `waiting for a clean review of patch ${shortPatch}` }, []];
     }
     const state = this.councilState(change, patchId, this.cachedDeltaRanges(change, patchId));
-    if (change.urgent === true && !state.blocks && !state.merged.some((m) => m.why === "checking") && rows.some((r) => r.blocking === 0)) {
-      const cleanReviews: ChangeReview[] = rows
-        .filter((r) => r.blocking === 0)
-        .map((r) => ({
-          taskId: r.task_id,
-          prHeadSha: r.pr_head_sha,
-          patchId,
-          blocking: 0,
-          nonBlocking: r.non_blocking,
-        }));
-      return [{ ready: true, waitingForHead: false, why: `urgent review approved patch ${shortPatch}` }, cleanReviews];
-    }
     if (!state.settled) {
       return [{ ready: false, waitingForHead: false, why: "waiting for the review council" }, []];
     }
