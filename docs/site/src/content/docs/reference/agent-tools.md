@@ -46,6 +46,7 @@ Each tool below says when only one of them gets it.
 - <span id="decide"></span>`decide`: Record a decision, so it's never asked twice. Lead only.
 - <span id="decisions_search"></span>`decisions_search`: Search the bot's decisions.
 - <span id="nudge"></span>`nudge`: Flag its last message for you to look at. Lead only.
+- <span id="reply"></span>`reply`: Answer your message while it keeps working. Lead only.
 
 ### Memory
 

@@ -99,6 +99,28 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   return { kind: "person", person: refOf(p), messages };
 }
 
+/**
+ * The chat messages that entered the lead's current turn on `thread`, as dispatch bound them to the runs the node says
+ * started together, and the turn's first run (what keys a reply posted in it). Undefined when no turn runs or the node
+ * can't say which runs it holds. A message still queued for the model is in no run of the turn, so it is never here.
+ */
+export function turnMessages(hub: Hub, r: ProjectRef, thread: ThreadRef): { turn: string; messageIds: string[] } | undefined {
+  const active = executors(hub).synchronizedThread(thread);
+  const runs = active?.turnRunIds;
+  if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return undefined;
+  const messageIds: string[] = [];
+  for (const id of runs) {
+    const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+      WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+      [r.machineId, r.projectId, thread.machineId, thread.threadId, id])[0];
+    const input = row ? (JSON.parse(row.input) as LeadInput) : undefined;
+    // A recovery wake hands the model the person's messages a restart left open: those entered this turn too.
+    if (input?.kind === "chat") messageIds.push(...input.messageIds);
+    else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []));
+  }
+  return { turn: runs[0]!, messageIds };
+}
+
 export function requester(hub: Hub, r: ProjectRef): PersonRef | undefined {
   const origin = leadOrigin(hub, r);
   return origin.kind === "person" ? origin.person : undefined;
