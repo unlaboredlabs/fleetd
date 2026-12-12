@@ -2,15 +2,14 @@
 // on it. The hub lists them per model (`profiles_list`, `ProfileModel.efforts`; an older hub's list the app reads
 // here), so the Reasoning picker offers only these; each runner passes on `effortOn`, so a profile saved before (or
 // set from the CLI) at a level its model lacks runs the nearest below rather than one the runner ignores. Checked against each provider's docs and its CLI's own
-// ACP `thought_level` options (agy 1.5.27, fx 0.0.18):
+// options (Antigravity ACP and Codex app-server):
 // - Claude, through Claude Code's `--effort` (https://code.claude.com/docs/en/model-config, "Adjust effort level"):
 //   Fable, and Opus, Sonnet and Haiku from 5 on and Opus 4.7 and 4.8, take all five; Opus 4.6 and Sonnet 4.6 all but
 //   xhigh; any older Claude model (Haiku 4.5, Sonnet 4.5 and the like, which a workspace's API key lists) none.
 // - Gemini, through `agy acp`'s `thought_level`: Gemini 4 Neon and Hydrogen take low to xhigh, Argon, Carbon and
 //   3.8 Flash low to high; none has a `max` (https://aistudio.google.com/docs/thinking). A Claude model through
 //   agy takes low to high.
-// - OpenAI, through `fx acp`'s `effort`: every model fleetd lists takes low to max (fx's own `ultra` on some isn't a
-//   level fleetd has).
+// - OpenAI, through the Codex app-server turn’s `effort` field: low to max.
 import type { Effort } from "./contracts/contracts";
 
 /** Every level, lowest first: what Claude Code's `--effort` takes. */

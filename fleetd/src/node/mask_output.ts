@@ -1,4 +1,4 @@
-// Loads a session's saved secrets into a Masker for the session host's pre-model relays (Claude, agy, fx).
+// Loads a session's saved secrets into a Masker for the session host's pre-model relays (Claude, agy, Codex).
 // On hosted boxes where `project-env/*.json` and `box.key` are not mirrored, falls back to parsing `# fleetd:secret`
 // exports from `CLAUDE_ENV_FILE` (`env.sh`) and any sourced order script `. '<path>'`.
 import { existsSync, readFileSync } from "node:fs";

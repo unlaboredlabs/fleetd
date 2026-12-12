@@ -135,7 +135,8 @@ export type TrackedThread = {
   mcpSkipped?: { change: McpStartChange; at: string | undefined };
   /** The steer's run that cut the latest run, if one did. */
   supersededBy?: string;
-  /** Number of tool calls made during the latest run (reported by ACP runners). */
+  keptTurn?: boolean;
+  /** Number of tool calls made during the latest run, if reported. */
   toolCalls?: number;
 };
 
@@ -402,6 +403,7 @@ class Applier {
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),
       ...(session.latestRun?.supersededBy !== undefined ? { supersededBy: session.latestRun.supersededBy } : {}),
+      ...(session.latestRun?.failure?.keptTurn ? { keptTurn: true } : {}),
       ...(session.latestRun?.toolCalls !== undefined ? { toolCalls: session.latestRun.toolCalls } : {}),
     };
     this.state.threads.set(id, next);
@@ -566,6 +568,7 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
     if (s.endCause === "superseded" && thread.supersededBy !== undefined) data.supersededBy = thread.supersededBy;
   }
   if ((t.kind === "completed" || (t.kind === "failed" && s.lastError?.class === "content_safety")) && thread.toolCalls !== undefined) data.toolCalls = thread.toolCalls;
+  if (t.kind === "failed" && s.lastError?.class === "content_safety" && thread.keptTurn) data.keptTurn = true;
   // What the approvals area opens an approval request from.
   if (t.kind === "waiting" && thread.pending) {
     putPermission(data, thread.pending);

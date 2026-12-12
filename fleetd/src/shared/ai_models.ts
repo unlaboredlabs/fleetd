@@ -159,7 +159,7 @@ export const speedsOf = (model: string): readonly Speed[] => FALLBACK.find((e) =
 /** A speed given as before speeds (`true` for fast mode) or as one: the speed. */
 const asSpeed = (speed: Speed | boolean | undefined): Speed | undefined => (speed === true ? "fast" : speed === false ? undefined : speed);
 
-/** A runner's own prefix: Antigravity's or fx's. */
+/** A runner's own prefix: Antigravity's or Codex's. */
 const RUNNER = /^(antigravity|openai)\//u;
 
 /**
@@ -177,7 +177,7 @@ export function routeOf(model: string): string | undefined {
 const bareId = (model: string): string => (RUNNER.test(model) ? model.replace(RUNNER, "") : model.slice(model.lastIndexOf("/") + 1));
 
 /**
- * Which company runs `model`: Antigravity's Gemini models (or one it names), OpenAI's through fx, else Claude. Behind
+ * Which company runs `model`: Antigravity's Gemini models (or one it names), OpenAI's through Codex, else Claude. Behind
  * a routing prefix, by the ID after its last `/`: `cyber/claude-mythos-5-2` is Claude's.
  */
 export function companyOf(model: string): AiCompany {
@@ -397,7 +397,7 @@ export function enabledOf(models: readonly AiCatalogModel[], overrides: Readonly
 
 /**
  * The speeds a pick may run `model` at here: those it offers (`speedsOf`), Ultrafast only when `ultrafast` (it runs
- * only on the workspace's OpenAI API key: neither a ChatGPT sign-in nor fx's custom providers send it).
+ * only on the workspace's OpenAI API key: a ChatGPT sign-in runs Fast instead).
  */
 export const speedsHere = (model: string, ultrafast: boolean): Speed[] => speedsOf(model).filter((s) => s !== "ultrafast" || ultrafast);
 
@@ -439,13 +439,13 @@ export function catalogs(companies: readonly AiCompany[], served?: ServedModels,
 /** How a person types a custom model ID, and what each company's start with. */
 const ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/u;
 const ID_START: Record<string, string> = { google: "gemini- or antigravity/", openai: "gpt- or openai/" };
-/** The runner's own prefix a Google or OpenAI model ID behind a routing prefix needs, so it runs on Antigravity or fx. */
+/** The runner's own prefix a Google or OpenAI model ID behind a routing prefix needs, so it runs on Antigravity or Codex. */
 const RUNNER_OF: Record<string, string> = { google: "antigravity/", openai: "openai/" };
 
 /**
  * Why `id` can't be one of `company`'s custom model IDs, in plain words, before any call: empty, a character a model
  * ID never has, too long, or another company's. Undefined when it may be tried. A Google or OpenAI ID behind a routing
- * prefix takes its runner's prefix in front (`openai/cyber/gpt-7`): only that runs it on Antigravity or fx, not Claude.
+ * prefix takes its runner's prefix in front (`openai/cyber/gpt-7`): only that runs it on Antigravity or Codex, not Claude.
  */
 export function validModelId(company: AiCompany, id: string): string | undefined {
   if (id.trim() === "") return "Type a model ID.";

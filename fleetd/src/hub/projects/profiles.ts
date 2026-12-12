@@ -50,8 +50,8 @@ export const ANTIGRAVITY_MODELS: [string, string][] = [
 ];
 const antigravityModels = (): ProfileModel[] => ANTIGRAVITY_MODELS.map(([id, name]) => ({ id, displayName: name, fast: false }) as ProfileModel);
 
-/** OpenAI's models: a profile on one runs its agents on `fx acp` (node/runner/fx.ts), on its person's ChatGPT
- * subscription or the workspace's OpenAI key. Any other model fx offers runs too, named `openai/<model>`. */
+/** OpenAI's models: a profile on one runs its agents on `codex app-server` (node/runner/codex_spec.ts), on its person's ChatGPT
+ * subscription or the workspace's OpenAI key. Any other model Codex offers runs too, named `openai/<model>`. */
 export const OPENAI_MODELS: [string, string][] = [
   ["gpt-6.2-sol", "GPT-6.2 Sol (OpenAI)"],
   ["gpt-6.3-astra", "GPT-6.3 Astra (OpenAI)"],

@@ -1,5 +1,5 @@
 // What a machine of this workspace needs set up, by what the workspace uses: the agent program of each model company
-// it connected (Claude Code for Claude, Antigravity for Google, fx for OpenAI), and gh where a bot's repo is on GitHub.
+// it connected (Claude Code for Claude, Antigravity for Google, Codex for OpenAI), and gh where a bot's repo is on GitHub.
 // A joining machine reads it in the hub's welcome (shared/node_link.ts `JoinUses`) and installs only those, so a person
 // who connected only OpenAI isn't sent through Claude Code and its login. The link reads it too: a machine whose
 // Claude Code is missing or logged out isn't held back from work when the workspace runs no Claude (server.ts).

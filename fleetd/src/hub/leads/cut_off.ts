@@ -168,7 +168,7 @@ export function signedOutLine(account: ClaudeAccount | undefined, machineId?: st
  * thread_accounts keeps it) in its node's words (`why`), and where it is set up again (`words`, model_accounts'), after
  * which the lead carries on by itself, as with Claude's. */
 export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => string; connect: (a: ClaudeAccount) => string }, account: ClaudeAccount, why?: string): string {
-  // The node's words name the fix when they can (OpenAI's do, node/runner/fx_spec.ts); else where it is set up again.
+  // The node's words name the fix when they can (OpenAI's do, node/runner/codex_spec.ts); else where it is set up again.
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${words.account(account)} stopped working for this bot.`;
   const fix = said.includes("Settings") ? "" : ` ${words.connect(account)}.`;
   return `${said}${fix} The lead carries on by itself once that's done.`;
