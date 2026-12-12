@@ -3,6 +3,7 @@
 // and the latest `PrCouncil` snapshot so `pr_list`/`pr_get` serve one verdict fast and offline lab hubs can seed it.
 import type { Database } from "bun:sqlite";
 import type { PrCouncil, ReviewChoice, TaskId } from "../../shared/contracts.ts";
+import type { Run } from "./plan.ts";
 import { assignMustFixIds, type NeedsYouState, type StoredFinding, type StoredFollowup, type StoredRound } from "./council_view.ts";
 
 /** Recorded `review_choose` decision on a Change. */
@@ -79,9 +80,11 @@ export function getCouncil(db: Database, changeId: string): CouncilRecord | unde
   }
 }
 
-/** Reads persisted `PrCouncil` snapshots for many Change ids in one query. */
-export function readCouncilSnapshots(db: Database, changeIds: readonly string[]): Map<string, PrCouncil> {
-  const out = new Map<string, PrCouncil>();
+type ReviewSnapshot = { snapshot: PrCouncil; plan: Run | undefined };
+
+/** Read the decision and its ordered assignments together for the entire PR page. */
+export function readCouncilSnapshots(db: Database, changeIds: readonly string[]): Map<string, ReviewSnapshot> {
+  const out = new Map<string, ReviewSnapshot>();
   const uniq = [...new Set(changeIds)];
   if (uniq.length === 0) return out;
   try {
@@ -89,13 +92,13 @@ export function readCouncilSnapshots(db: Database, changeIds: readonly string[])
       const chunk = uniq.slice(i, i + 500);
       const placeholders = chunk.map(() => "?").join(", ");
       const rows = db
-        .query<{ change_id: string; snapshot: string | null }, string[]>(
-          `SELECT change_id, snapshot FROM review_councils WHERE change_id IN (${placeholders}) AND snapshot IS NOT NULL`,
+        .query<{ change_id: string; snapshot: string | null; plan: string | null }, string[]>(
+          `SELECT change_id, snapshot, plan FROM review_councils WHERE change_id IN (${placeholders}) AND snapshot IS NOT NULL`,
         )
         .all(...chunk);
       for (const r of rows) {
         const snap = stripSize(parseJson<PrCouncil>(r.snapshot));
-        if (snap !== undefined) out.set(r.change_id, snap);
+        if (snap !== undefined) out.set(r.change_id, { snapshot: snap, plan: parseJson<Run>(r.plan) });
       }
     }
   } catch {

@@ -26,7 +26,7 @@ import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { AgentWork } from "./AgentWork";
 import { isOrderId, OrderView } from "./OrderView";
 import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectList, type ElsewhereRow, type GroupLine } from "./model";
-import { AgentMenu, StateDot, useModelWord } from "./parts";
+import { AgentMenu, StateDot, modelWord } from "./parts";
 import s from "./agents.module.css";
 
 const ALL = {} as const;
@@ -313,7 +313,7 @@ function AgentRow({ agent, ...rest }: { agent: LiveAgent } & ComponentProps<"a">
   const offline = useData((d) => onOfflineMachine(row, (m) => d.machines[m]?.status));
   const line = useSteadyLine(describe(row, offline));
   const fresh = useArrived(`agents:${agent.project}`, agent.id);
-  const model = useModelWord(row);
+  const model = modelWord(row);
   return (
     <Tooltip content={agentDetail(row, ROLE_WORD[row.role])} side="left">
       <a {...rest} className={cx(s.row, fresh && s.arrive, row.status === "waiting" && s.waiting)} data-state={row.status} data-role={row.role}>

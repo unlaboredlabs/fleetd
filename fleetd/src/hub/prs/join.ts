@@ -21,6 +21,7 @@ import type {
   Task,
 } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
+import type { Run } from "../reviews/plan.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { heldFor } from "../train/notes.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
@@ -121,9 +122,9 @@ export function check(c: GhCheck): PrCheck | undefined {
   return out;
 }
 
-/** A Change's review is of its current patch (or of its head, before the patch id is known). */
+/** A patch id alone can survive a change of head. A carried review is bound to the new head too. */
 const ofCurrentPatch = (change: Change, r: ChangeReview) =>
-  change.patchId !== undefined ? r.patchId === change.patchId : r.prHeadSha === change.headSha;
+  r.prHeadSha === change.headSha && (change.patchId === undefined || r.patchId === change.patchId);
 
 /** A verdict counts for the PR's current change: as the Change records it when it does, else of the current head. */
 export function isCurrent(change: Change, taskId: string, sha: string): boolean {
@@ -131,9 +132,51 @@ export function isCurrent(change: Change, taskId: string, sha: string): boolean 
   return r ? ofCurrentPatch(change, r) : change.headSha === sha;
 }
 
+/** Join the stored snapshot and its ordered assignments, never individual reports as a substitute for a
+ * decision. The two hosts read both columns together. This projection does not make a gate decision. */
+export function councilFor(
+  change: Change,
+  snapshot: PrCouncil,
+  run: Run | undefined,
+  reports?: ReadonlyMap<string, { sha: string; blocking: boolean }>,
+): PrCouncil | undefined {
+  const { current: _current, ...view } = snapshot;
+  if (run && (run.headSha !== change.headSha || run.patchId !== change.patchId)) {
+    // The limit (and the hub's refreshed choices) survives a new revision. The old votes do not.
+    return view.verdict === "needs-you" ? { ...view, lanes: [] } : undefined;
+  }
+  const slots = run?.slots;
+  if (slots && slots.length !== view.lanes.length) {
+    view.lanes = [];
+  } else if (slots) {
+    view.lanes = view.lanes.map((lane, i) => {
+      const slot = slots[i]!;
+      // A failure can pause the gate before a sibling reports. Its report is progress, never a decision.
+      const report = slot.taskId ? reports?.get(slot.taskId) : undefined;
+      let verdict = lane.verdict;
+      if (slot.failure) verdict = "unavailable";
+      else if (!slot.reportId) verdict = report?.sha !== change.headSha ? "reviewing" : report.blocking ? "blocked" : "reported";
+      return { ...lane, verdict, effort: slot.effort, ...(slot.taskId ? { taskId: slot.taskId } : {}) };
+    });
+  }
+  if (view.verdict !== "approved") return view;
+  if (change.reviews.some((r) => r.taskId === "merge-as-is" && ofCurrentPatch(change, r))) {
+    return { ...view, verdict: "override", short: "Merge as is", line: "A person chose Merge as is." };
+  }
+  if (
+    run?.settled && !run.pending && !run.settled.some((f) => f.bucket === "must") &&
+    !view.findings.some((f) => f.bucket === "must" && f.state !== "fixed") &&
+    slots?.length && slots.length === view.lanes.length &&
+    slots.every((s, i) => s.taskId && s.reportId && !s.failure && view.lanes[i]?.verdict === "approved")
+  ) {
+    return { ...view, current: true };
+  }
+  return { ...view, verdict: "unknown", short: "Review not confirmed", line: "Review outcome not confirmed." };
+}
+
 export function reviewSummary(
   change: Change | undefined,
-  needed: number,
+  council: PrCouncil | undefined,
   decision: string | null | undefined,
   hold: ReviewHold | undefined = undefined,
 ): ReviewSummary {
@@ -150,20 +193,16 @@ export function reviewSummary(
     }
   };
   if (!change) return { state: fromGithub(), done: 0, needed: 0 };
-  const current = change.reviews.filter((r) => ofCurrentPatch(change, r));
-  const done = current.filter((r) => r.blocking === 0).length;
-  // The gate keeps a review's blocking findings apart from the Change's clean reviews: `hold` carries them.
-  const blocking = Math.max(hold?.blocking ?? 0, ...current.map((r) => r.blocking));
-  const people = Math.max(hold?.people ?? 0, 0);
-  const state: ReviewState =
-    blocking > 0 || people > 0
-      ? "changes_requested"
-      : needed > 0 && done >= needed
-        ? "approved"
-        : needed > 0
-          ? "pending"
-          : fromGithub();
-  return { state, done, needed: Math.max(needed, 0), ...(blocking > 0 ? { blocking } : {}), ...(people > 0 ? { people } : {}) };
+  const lanes = council?.lanes ?? [];
+  const done = lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked" || l.verdict === "reported").length;
+  const open = council?.findings.filter((f) => f.bucket === "must" && f.state !== "fixed").length ?? 0;
+  const blocking = Math.max(open, hold?.blocking ?? 0, ...change.reviews.filter((r) => ofCurrentPatch(change, r)).map((r) => r.blocking));
+  const people = hold?.people ?? 0;
+  // Progress is independent of the decision (e.g. all reported, waiting on a disagreement).
+  let state: ReviewState = "pending";
+  if (blocking || people || decision === "CHANGES_REQUESTED" || council?.verdict === "fixing") state = "changes_requested";
+  else if (council?.current && council.verdict === "approved" && decision !== "REVIEW_REQUIRED") state = "approved";
+  return { state, done, needed: lanes.length, ...(blocking > 0 ? { blocking } : {}), ...(people > 0 ? { people } : {}) };
 }
 
 /** The agent behind a task, as the PR views name it. */
@@ -200,7 +239,7 @@ export function queue(change: Change, length: number): PrQueue {
 
 function ghState(pull: GhPull): PrState {
   const s = pull.state.toUpperCase();
-  if (s === "MERGED") return "merged";
+  if (s === "MERGED" || pull.mergedAt) return "merged";
   if (s === "CLOSED") return "closed";
   return pull.isDraft ? "draft" : "open";
 }
@@ -213,8 +252,17 @@ function changeState(change: Change): PrState {
 
 export const isOpen = (state: PrState) => state === "open" || state === "draft";
 
+/** Changes of one PR, newest first. A later refusal does not undo a landing of the same revision. */
+export function changeFor(pull: GhPull | undefined, changes: readonly Change[]): Change | undefined {
+  const newest = changes[0];
+  const head = pull?.headRefOid || newest?.headSha;
+  const landing = changes.find((c) => c.state === "merged" && c.headSha === head);
+  return landing ?? (newest?.state === "merged" ? undefined : newest);
+}
+
 /** One row from GitHub's PR (when GitHub was reached) and fleetd's Change for it (when fleetd lands it). */
 export function row(repo: string, pull: GhPull | undefined, change: Change | undefined, ctx: RowCtx): PrRow | undefined {
+  if (change?.state === "merged" && pull?.headRefOid && change.headSha !== pull.headRefOid) change = undefined;
   const number = pull?.number ?? change?.prNumber;
   if (number === undefined || number < 1) return undefined;
   const url = change?.prUrl ?? `https://github.com/${repo}/pull/${number}`;
@@ -224,8 +272,8 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
     if (branch !== undefined) task = ctx.tasksByBranch.get(branch);
   }
   const title = pull && pull.title.trim() !== "" ? pull.title : (task?.title ?? `PR #${number}`);
-  // Every PR the train lands needs one clean review of its current patch.
-  const needed = change ? 1 : 0;
+  const sameHead = !pull?.headRefOid || pull.headRefOid === change?.headSha;
+  const council = change && sameHead ? ctx.councils.get(change.changeId) : undefined;
   const length = ctx.queues.get(repo.toLowerCase()) ?? 0;
   const stamp = (gh: string | undefined, ours: string | undefined) => (gh ? normalizeIso(gh) : (ours ?? ""));
   const out: PrRow = {
@@ -233,14 +281,13 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
     number,
     url,
     title: jsTake(title, 300),
-    state: pull ? ghState(pull) : change ? changeState(change) : "open",
-    review: reviewSummary(change, needed, pull?.reviewDecision, change ? ctx.holds.get(change.changeId) : undefined),
+    state: change?.state === "merged" ? "merged" : pull ? ghState(pull) : change ? changeState(change) : "open",
+    review: reviewSummary(change, council, pull?.reviewDecision, change ? ctx.holds.get(change.changeId) : undefined),
     author: author(task, pull?.author?.login),
     createdAt: stamp(pull?.createdAt, change?.createdAt),
     updatedAt: stamp(pull?.updatedAt, change?.updatedAt),
   };
   if (pull) out.checks = checksSummary(pull.statusCheckRollup);
-  const council = change ? ctx.councils.get(change.changeId) : undefined;
   if (council !== undefined) out.council = council;
   if (change) out.queue = queue(change, length);
   if (change?.urgent === true && !TERMINAL_STATES.includes(change.state)) out.urgent = true;
@@ -270,16 +317,23 @@ export function compareKeys(a: RowKey, b: RowKey): number {
   return 0;
 }
 
+export type PageLanding = Pick<Change, "repo" | "prNumber" | "headSha" | "changeId" | "updatedAt">;
+
 /**
  * A project's rows: GitHub's open PRs and those closed since `closedSince` on its repos, joined with fleetd's Changes
  * (newest first), plus Changes GitHub's lists didn't carry that are still open or recently ended. Open first, then
  * most recently updated; at most `max`.
  */
-export function rows(pulls: [string, GhPull][], changes: Change[], closedSince: string, ctx: RowCtx, max: number): { rows: PrRow[]; truncated: boolean } {
-  const newest = new Map<string, Change>();
+export function rows(
+  pulls: [string, GhPull][], changes: Change[], closedSince: string, ctx: RowCtx, max: number,
+  landed?: ReadonlyMap<string, PageLanding>,
+): { rows: PrRow[]; truncated: boolean } {
+  const byPr = new Map<string, Change[]>();
   for (const c of changes) {
     const k = `${c.repo.toLowerCase()}#${c.prNumber}`;
-    if (!newest.has(k)) newest.set(k, c);
+    const list = byPr.get(k);
+    if (list) list.push(c);
+    else byPr.set(k, [c]);
   }
   const seen = new Set<string>();
   const out: PrRow[] = [];
@@ -289,11 +343,21 @@ export function rows(pulls: [string, GhPull][], changes: Change[], closedSince: 
     seen.add(k);
     const ended = pull.mergedAt ?? pull.closedAt ?? pull.updatedAt;
     if (!isOpen(ghState(pull)) && normalizeIso(ended) < closedSince) continue;
-    const r = row(repo, pull, newest.get(k), ctx);
-    if (r) out.push(r);
+    const change = changeFor(pull, byPr.get(k) ?? []);
+    const landing = landed?.get(`${k}@${pull.headRefOid}`);
+    const outside = landing && change?.state !== "merged";
+    const r = row(repo, pull, outside ? undefined : change, ctx);
+    if (!r) continue;
+    if (outside) {
+      r.state = "merged";
+      r.mergedAt ??= landing.updatedAt;
+      r.queue = { changeId: landing.changeId, state: "merged", length: ctx.queues.get(repo.toLowerCase()) ?? 0 };
+    }
+    out.push(r);
   }
-  for (const [k, change] of newest) {
+  for (const [k, group] of byPr) {
     if (seen.has(k)) continue;
+    const change = changeFor(undefined, group)!;
     const open = !TERMINAL_STATES.includes(change.state);
     if (open || change.updatedAt >= closedSince) {
       const r = row(change.repo, undefined, change, ctx);

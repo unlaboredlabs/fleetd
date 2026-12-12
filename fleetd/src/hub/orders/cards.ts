@@ -214,8 +214,10 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
   const hosted = look.hosted?.(task.taskId);
   const m = model(thread?.model);
   const e = effortOf(thread?.effort);
-  const profile = task.profile ?? look.defaultProfile?.();
-  const shown = modelShown(m, profile, look);
+  // A reviewer's profile can change after the review. Only the execution says what actually ran.
+  const reviewer = task.kind === "review";
+  const profile = task.profile ?? (reviewer ? undefined : look.defaultProfile?.());
+  const shown = modelShown(m, reviewer ? undefined : profile, look);
   return {
     laneId: task.taskId,
     role: laneRole,

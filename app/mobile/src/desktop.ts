@@ -213,7 +213,7 @@ export { loadRun, resetFlow, startUpdate, useAuto, useFlow, useReady, useRun, ty
 export { cellFrames, CELLS, GRAIN_BEATS, phaseOf, SHAPES, stillOf, type GlyphState } from "../../desktop/src/shared/glyph";
 export { doingWords, leadLaneId, sentenceCase, workedFor, workedToward, type TurnSpan } from "../../desktop/src/shared/turnWords";
 export { lineWords, requestWhat, rowLine as rowSay, type RowLine, type Waiting } from "../../desktop/src/shared/rowLine";
-export { changeStat, changeTotals, endedWord, fileParts, ranFor } from "../../desktop/src/shared/finished";
+export { changeStat, changeTotals, endedWord, fileParts, ranFor, reviewModel } from "../../desktop/src/shared/finished";
 export {
   askedAt,
   ColdTurns,
@@ -280,13 +280,15 @@ export { bodyOf, flatOf, poseOf, type Body, type Pose } from "../../desktop/src/
 export { FrameCounts, GRAPH_H, GRAPH_W, graphOf, groupsOf, HISTORY, verdictOf, type Group, type GraphSecond, type PerfNow, type Row, type Verdict, type ViewerSecond } from "../../desktop/src/renderer/screens/sessions/perfModel";
 export { moveOf, turnBetween } from "../../desktop/src/renderer/screens/sessions/turn";
 export { against, before, change, count, hours, idle, money, ticks, wait } from "../../desktop/src/shared/usage";
-export { checksWord, reviewsShort, stat, stateLine } from "../../desktop/src/renderer/screens/prs/words";
+export { checksWord, findingsWord, reviewerWords, reviewsShort, reviewsWord, stat, stateLine, verdictWord } from "../../desktop/src/renderer/screens/prs/words";
 export {
   choiceWords,
   councilOf,
   councilState,
   councilTone,
   groupsOf as councilGroups,
+  isMerged,
+  laneName,
   laneWords,
   NEEDS_YOU,
   placeOf,

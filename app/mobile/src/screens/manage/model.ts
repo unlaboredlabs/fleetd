@@ -1,6 +1,6 @@
 // What a project's screens show and offer, from the hub's answers: pure, so the tests pin them. The hub checks every
 // call; these say in the desktop's words what a delete does.
-import { deleteWords as eraseWords, RUNNER_ID, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
+import { deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
 
 /** A machine by its name; on a fleetd cloud team, its hosted runner is fleetd's computers, not a machine of the team's. */
@@ -94,7 +94,7 @@ export const agentLines = (agents: readonly AgentRow[]): AgentLine[] =>
       id: a.laneId,
       taskId: a.taskId,
       title: a.role === "lead" ? "Lead" : a.title,
-      model: modelWords(a),
+      model: a.role === "reviewer" || a.role === "qa" ? (a.model ? reviewModel({ ...a, modelName: modelWords(a) }) : "") : modelWords(a),
       status: a.statusReason !== undefined && a.status !== "working" ? `${STATUS[a.status]}: ${a.statusReason}` : STATUS[a.status],
       tone: statusTone(a.status),
     }));
@@ -142,7 +142,7 @@ export const MERGES_DAYS = 14;
 /** Its newest merges, newest first. */
 export const merges = (prs: readonly PrRow[]): PrRow[] =>
   prs
-    .filter((p) => p.state === "merged")
+    .filter(isMerged)
     .sort((a, b) => (b.mergedAt ?? b.updatedAt).localeCompare(a.mergedAt ?? a.updatedAt))
     .slice(0, MERGES_SHOWN);
 

@@ -80,3 +80,10 @@ group("filters", () => {
     expect(inFeed({ ...paired, data: { deviceName: "Web browser" } }, project, new Set())).toBe(false);
   });
 });
+
+it("describes one reviewer's new findings, not approval or a request for the person", () => {
+  const report = (data: Record<string, unknown>) => describe(ev("review.verdict", today("09:00"), { pr: "https://github.com/acme/inventory/pull/21", ...data }));
+  expect(report({ blocking: 0, nonBlocking: 0 })).toMatchObject({ text: "Reviewer reported on #21", tone: "quiet", link: { tab: "prs" } });
+  expect(report({})).toMatchObject({ text: "Reviewer reported on #21", tone: "quiet" });
+  expect(report({ blocking: 1, nonBlocking: 2 })).toMatchObject({ detail: "1 new blocking finding · 2 new suggestions", tone: "quiet" });
+});

@@ -55,9 +55,9 @@ describe("a PR's one verdict on the phone", () => {
     expect(cardFacts(row({ council: { ...stuck, ask: { limit: "rounds", why: "", choices: [MERGE] } } })).choice).toBeUndefined();
   });
 
-  it("reads a PR from a workspace without the verdict as before", () => {
+  it("does not promote a legacy one-of-one count to approval", () => {
     const f = cardFacts(row({ review: { done: 1, needed: 1, state: "approved" } }));
-    expect(f.parts.map((p) => p.text)).toEqual(["open", "All 9 checks passed", "Approved"]);
+    expect(f.parts.map((p) => p.text)).toEqual(["open", "All 9 checks passed", "Review not confirmed"]);
     expect(f.choice).toBeUndefined();
   });
 
@@ -70,4 +70,15 @@ describe("a PR's one verdict on the phone", () => {
     expect(githubOf(undefined, "lab/storefront", 232)).toBe("https://github.com/lab/storefront/pull/232");
     expect(githubOf(row({ url: "https://github.com/lab/storefront/pull/232" }), "lab/storefront", 232)).toBe("https://github.com/lab/storefront/pull/232");
   });
+});
+
+it("keeps a train merge on the card even when a stale review stopped", () => {
+  const facts = cardFacts(row({ state: "closed", queue: { changeId: "X1", state: "merged", length: 0 }, council: stuck }));
+  expect(facts.parts[0]).toEqual({ text: "merged" });
+  expect(facts.parts.some((p) => p.tone === "warning")).toBe(false);
+});
+
+it("preserves GitHub's own decision when no agent reviews are involved", () => {
+  const f = cardFacts(row({ review: { done: 0, needed: 0, state: "approved" } }));
+  expect(f.parts.map((p) => p.text)).toContain("Approved on GitHub");
 });

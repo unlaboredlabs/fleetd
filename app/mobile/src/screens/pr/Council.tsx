@@ -3,7 +3,7 @@
 // choices, then what must be fixed (fixed ones marked so), what became a follow-up task, and the notes, folded.
 import { useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
-import { choiceWords, councilGroups, laneWords, placeOf, type CouncilGroup, type PrCouncil, type PrCouncilChoice, type PrCouncilFinding } from "../../desktop";
+import { choiceWords, councilGroups, laneName, laneWords, placeOf, type CouncilGroup, type PrCouncil, type PrCouncilChoice, type PrCouncilFinding } from "../../desktop";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
@@ -41,9 +41,9 @@ export function Council({
         {council.line}
       </Text>
       {council.lanes.length === 0 ? null : (
-        <View style={styles.lanes} accessibilityLabel="Reviewed by">
-          {council.lanes.map((l) => (
-            <View key={`${l.company}\u0000${l.model}`} style={[styles.lane, { backgroundColor: t.fillQuiet }]} accessible accessibilityLabel={`${l.model}: ${laneWords(l)}`}>
+        <View style={styles.lanes} accessibilityLabel="Reviewers">
+          {council.lanes.map((l, slot) => (
+            <View key={l.taskId ?? slot} style={[styles.lane, { backgroundColor: t.fillQuiet }]} accessible accessibilityLabel={`${laneName(l)}: ${laneWords(l)}`}>
               {l.verdict === "approved" ? (
                 <Symbol ios="checkmark" android="check" size={11} color={t.label} weight="semibold" />
               ) : l.verdict === "blocked" ? (
@@ -51,7 +51,7 @@ export function Council({
               ) : (
                 <View style={[styles.wait, { borderColor: t.tertiary }]} />
               )}
-              <Text style={[type.footnote, { color: t.label }]}>{l.model}</Text>
+              <Text style={[type.footnote, { color: t.label }]}>{laneName(l)}</Text>
             </View>
           ))}
         </View>

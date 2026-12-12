@@ -5550,6 +5550,16 @@
     },
     "Task": {
       "properties": {
+        "model": {
+          "description": "Recorded review execution, when known on task_get. Not the current profile.",
+          "type": "string"
+        },
+        "modelName": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
         "attempt": {
           "description": "1 for the first launch.",
           "maximum": 9007199254740991,

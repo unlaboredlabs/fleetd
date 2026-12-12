@@ -10,7 +10,7 @@ import { Button, Text, Tooltip, cx } from "../../ui";
 import { navigate } from "../shell/navigation";
 import { panelRoute } from "../shell/routes";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
-import { choiceWords, groupsOf, laneWords, placeOf, PROVEN_BY_TEST, type Group } from "./councilWords";
+import { choiceWords, groupsOf, laneName, laneWords, placeOf, PROVEN_BY_TEST, type Group } from "./councilWords";
 import { openExternal } from "./PrDetail";
 import c from "./council.module.css";
 
@@ -38,10 +38,10 @@ function CouncilBody({ council, repo, number, project }: CouncilProps) {
         {council.line}
       </Text>
       {council.lanes.length > 0 ? (
-        <ul className={c.lanes} aria-label="Reviewed by">
-          {council.lanes.map((l) => (
-            <Tooltip key={`${l.company}\u0000${l.model}`} content={laneWords(l)}>
-              <li className={c.lane} data-verdict={l.verdict} tabIndex={0} aria-label={`${l.model}: ${laneWords(l)}`}>
+        <ul className={c.lanes} aria-label="Reviewers">
+          {council.lanes.map((l, slot) => (
+            <Tooltip key={l.taskId ?? slot} content={laneWords(l)}>
+              <li className={c.lane} data-verdict={l.verdict} tabIndex={0} aria-label={`${laneName(l)}: ${laneWords(l)}`}>
                 {l.verdict === "approved" ? (
                   <Check className={c.laneMark} aria-hidden />
                 ) : l.verdict === "blocked" ? (
@@ -49,7 +49,7 @@ function CouncilBody({ council, repo, number, project }: CouncilProps) {
                 ) : (
                   <span className={c.laneWait} aria-hidden />
                 )}
-                <Text size="xs">{l.model}</Text>
+                <Text size="xs">{laneName(l)}</Text>
               </li>
             </Tooltip>
           ))}

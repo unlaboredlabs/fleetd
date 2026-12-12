@@ -7560,8 +7560,10 @@ export type KnownReviewChoice = "round" | "merge";
 /** A choice on a PR whose review stopped at a limit (`review_choose`). KnownReviewChoice, or a value from a newer hub. */
 export type ReviewChoice = KnownReviewChoice | (string & {});
 
-/** One company's reviewer in the council (or the single reviewer on low-risk PRs). */
+/** One assigned reviewer in the current round. */
 export type PrCouncilLane = {
+  taskId?: TaskId;
+  effort?: Effort;
   /** Company display name: "Claude", "Google Antigravity", "OpenAI". */
   company: string;
   /** Model short name: "Opus 5.5", "Gemini 4 Neon", "GPT-6.2 Sol". */
@@ -7614,6 +7616,8 @@ export type PrCouncilAsk = {
 
 /** One unified review verdict for a PR, replacing the clipped review text walls. */
 export type PrCouncil = {
+  /** The stored decision matches this revision and its review plan. Absent on older hubs. */
+  current?: true;
   ask?: PrCouncilAsk;
   findings: PrCouncilFinding[];
   lanes: PrCouncilLane[];
@@ -9432,13 +9436,13 @@ export type KnownReviewState = "approved" | "changes_requested" | "none" | "pend
 export type ReviewState = KnownReviewState | (string & {});
 
 export type ReviewSummary = {
-  /** Blocking findings of an agent review holding its current change, sent back to its writer; absent when none. */
+  /** Open blocking findings on this change; absent when none. */
   blocking?: number;
-  /** Clean agent reviews of the current change. */
+  /** Reviewers who reported in this round, including requests for changes. */
   done: number;
-  /** Agent reviews it needs before it can merge: 1 for a PR fleetd lands, else 0. */
+  /** Assigned reviewers in this round. Zero when no roster is known. */
   needed: number;
-  /** People's reviews on GitHub holding it (each review requesting changes, each unresolved thread they started), sent to its writer; absent when none. */
+  /** People's reviews on GitHub holding it (each review requesting changes, each unresolved thread they started); absent when none. */
   people?: number;
   state: ReviewState;
 };
@@ -11127,6 +11131,10 @@ export type TailMessage = {
 export type TailRole = "user" | "assistant" | "system";
 
 export type Task = {
+  /** Recorded review execution, when known on task_get. Not the current profile. */
+  model?: string;
+  modelName?: string;
+  effort?: string;
   /** 1 for the first launch. */
   attempt: number;
   /**

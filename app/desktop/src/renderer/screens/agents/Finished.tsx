@@ -110,7 +110,7 @@ function Record({ project, task }: { project: ProjectKey; task: Task }) {
               {`ran ${ran}`}
             </Text>
           )}
-          <ProfilePill role={ROLE[task.kind]} profile={task.profile} />
+          <ProfilePill role={ROLE[task.kind]} profile={task.profile} model={task.model} modelName={task.modelName} effort={task.effort} />
           <span className={s.order}>
             {order === undefined ? null : (
               <Truncate size="xs" tone="quiet">
