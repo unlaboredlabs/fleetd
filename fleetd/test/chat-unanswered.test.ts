@@ -3,7 +3,7 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { reachOf, run } from "../src/hub/chat/flow.ts";
+import { endSeen, reachOf, run } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAsk, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
@@ -536,4 +536,34 @@ test("a steered turn answered in full doesn't make a later single question's unm
   expect(open()).toEqual([]);
   expect(wakes).toEqual([]);
   done();
+});
+
+test("a background run straight after a turn that answered only A doesn't answer B with its update: B waits for its turn's check", () => {
+  const { hub, thread, runs, wakes, ask, end, open, at, done } = runsRig();
+  try {
+    const a = ask("Which model?");
+    const b = ask("Why is login down?");
+    Object.assign(a.run, { status: "interrupted", endedAt: at(), supersededBy: b.run.id });
+    chat(hub).add(PROJECT, { author: "lead", text: `[${a.m.messageId}] Astra.`, reach: reachOf(thread, runs, { id: "t1", role: "assistant", text: "", createdAt: at(), runId: b.run.id }) });
+    Object.assign(b.run, { status: "completed", endedAt: at() });
+    // A queued background run starts at once: the hub hasn't read B's turn's end, so its check hasn't run.
+    const wake: RunInfo = { id: "wake", ordinal: 3, startedAt: at(), status: "running" };
+    runs.push(wake);
+    const update = (id: string) => {
+      const text = "The export PR merged.";
+      return chat(hub).add(PROJECT, { author: "lead", text, reach: reachOf(thread, runs, { id, role: "assistant", text, createdAt: at(), runId: wake.id }, (r) => endSeen(hub, thread, r)) }).message;
+    };
+    expect(update("t2").addressed).toEqual([]);
+    expect(open()).toEqual([b.m.messageId]);
+    // The wake's turn ends: B is asked for, once.
+    end(10, wake);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toContain(`[${b.m.messageId}]`);
+    // Once the hub has read B's turn's end, a later turn's unmarked text answers what was left, as before.
+    events(hub).append({ at: at(), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "done", data: { runId: b.run.id } });
+    expect(update("t3").addressed).toBeUndefined();
+    expect(open()).toEqual([]);
+  } finally {
+    done();
+  }
 });

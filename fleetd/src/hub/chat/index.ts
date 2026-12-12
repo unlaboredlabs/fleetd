@@ -363,7 +363,8 @@ export class Chat {
    * and each open one stays open for an answer that names it: which one it meant is never read from its words. A turn
    * with none of the person's (a wake's, the ask for them) answers what they last said, as before, unless one waits for
    * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
-   * One a Send Now pushed aside is left to a reply naming it (`interrupted`).
+   * One a Send Now pushed aside is left to a reply naming it (`interrupted`). One whose turn ended before this one
+   * without the hub reading that end (`unchecked`: back-to-back runs) waits for its unanswered check, as one deferred.
    */
   private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage, bound?: string[]) => Reach): string[] | undefined {
     const rows = c

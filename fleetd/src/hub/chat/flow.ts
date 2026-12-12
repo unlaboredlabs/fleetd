@@ -50,7 +50,7 @@ import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
 import { bindInput, sentInput } from "../leads/inputs.ts";
 import { latestRun, sendRunId } from "../executor/sessions.ts";
-import { events } from "../store/events.ts";
+import { events, RETENTION_MS, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -262,7 +262,12 @@ async function turnsOf(
  * run with no stamp of its end, or a send this session has no run for (another session's, a message from before) is no
  * evidence: undefined, read as one in the turn.
  */
-export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage, bound?: string[]) => Reach {
+export function reachOf(
+  thread: ThreadRef,
+  runs: RunInfo[],
+  text: ThreadMessage | undefined,
+  seen?: (run: RunInfo) => boolean,
+): (person: ChatMessage, bound?: string[]) => Reach {
   const written = text ? parseMs(text.createdAt) : undefined;
   return (person, bound = []) => {
     if (written === undefined || person.author !== "human") return undefined;
@@ -281,8 +286,26 @@ export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage 
     if (!last) return undefined;
     const ended = last.endedAt === undefined ? undefined : parseMs(last.endedAt);
     if (ended === undefined) return runActive(last.status) ? "in" : undefined;
-    return ended >= written ? "in" : "earlier";
+    if (ended >= written) return "in";
+    // A turn that ended before this one wrote, but whose end the hub hasn't read yet (`seen`): its unanswered check
+    // hasn't run, so this unrelated turn's text doesn't answer it.
+    return seen === undefined || seen(last) ? "earlier" : "unchecked";
   };
+}
+
+/**
+ * Whether the hub read `run`'s end on `thread`: an end event naming that run, or, for an end that names none, one read
+ * at or after the run ended. What the unanswered check runs at (unanswered.ts). One older than the events kept counts.
+ */
+export function endSeen(hub: Hub, thread: ThreadRef, run: RunInfo): boolean {
+  const ended = run.endedAt === undefined ? undefined : parseMs(run.endedAt);
+  if (ended !== undefined && ended < nowMs(hub.clock) - RETENTION_MS) return true;
+  return hub.db.conn
+    .query<{ one: number }, [string, string, string, number]>(
+      `SELECT 1 AS one FROM events WHERE ${THREAD_END_TYPES_SQL} AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2
+       AND (json_extract(data, '$.data.runId') = ?3 OR (json_extract(data, '$.data.runId') IS NULL AND created_ms >= ?4)) LIMIT 1`,
+    )
+    .get(thread.machineId, thread.threadId, run.id, ended ?? 0) !== null;
 }
 
 /**
@@ -1094,7 +1117,7 @@ export async function mirror(
       // message the reply didn't answer is that one's answer, and a later turn's same words (a wake's news) are news.
       const runs = read?.runs ?? [];
       const runId = texts.get(m.source ?? "")?.runId;
-      const reach = reachOf(thread, runs, texts.get(m.source ?? ""));
+      const reach = reachOf(thread, runs, texts.get(m.source ?? ""), (run) => endSeen(hub, thread, run));
       // The final's time is the lead's machine's, the hub's messages the hub's: the turn's own newest reply, and any
       // person's message the turn took in after it, came before its final however far behind that machine's clock runs.
       // Found by the turn, not by what came since, so a later turn's reply leaves the decision as it was.
