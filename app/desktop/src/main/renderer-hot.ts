@@ -87,15 +87,17 @@ export class RendererHot {
   #back = false;
   /** The bundles the windows went back from (failed, pulled or withdrawn), by key: open pages on them move off. */
   readonly #left = new Set<string>();
-  /** The bundles out of their trial (their page came up and stayed up), by key: an error card doesn't fail one. */
-  readonly #trusted: Set<string>;
+  /**
+   * The bundles of this run out of their trial (their page came up and stayed up since it was last taken), by key: an
+   * error card doesn't fail one. A bundle taken again (signed again later) is on trial again, whatever it did before.
+   */
+  readonly #trusted = new Set<string>();
 
   constructor(deps: HotDeps, launched: Bundle | null) {
     this.#deps = deps;
     this.#active = launched;
     this.#kept = launched === null ? [] : [launched];
-    const { state } = deps.store;
-    this.#trusted = new Set(state.confirmed && state.active !== null ? [...state.good, state.active] : state.good);
+    if (launched !== null && deps.store.state.confirmed) this.#trusted.add(launched.key);
   }
 
   /** The version of the page new windows load, or null for the built-in page. */
@@ -125,8 +127,9 @@ export class RendererHot {
     this.#active = to;
     this.#back = back;
     if (to !== null && !this.#kept.some((b) => b.key === to.key)) this.#kept.unshift(to);
-    // Going back is to a good bundle, out of its trial; a bundle just taken is on trial.
+    // Going back is to a good bundle, out of its trial; a bundle just taken is on trial, even one that was out of it.
     if (to !== null && this.#deps.store.state.confirmed) this.#trusted.add(to.key);
+    else if (to !== null) this.#trusted.delete(to.key);
     for (const listener of this.#switched) listener();
   }
 

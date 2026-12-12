@@ -667,6 +667,46 @@ describe("open windows", () => {
     expect(t.open().hot.version()).toBeNull();
   });
 
+  it("put a page taken again back on trial: an error card on it fails it, though it once stayed up", async () => {
+    const t = setup();
+    const first = t.open();
+    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
+    const middle = bundle("0.9.234+20261212.bbbbbbb", "middle", CONTRACT, { generation: 2 });
+    const newer = bundle("0.9.235+20261212.ccccccc", "newer", CONTRACT, { generation: 4 });
+    await confirmed(t, first.hot, older, 1);
+    t.publish(middle);
+    await first.hot.check();
+    // The same archive as the older page, signed again later: taken again, and on trial again.
+    t.publish({ ...older, manifest: signManifest({ ...older.payload, generation: 3 }, KEY) });
+    await first.hot.check();
+    expect([first.hot.version(), first.store.state.confirmed, first.store.state.good]).toEqual([older.payload.version, false, [keyOf(older.payload)]]);
+    // Reopened on it, the app takes the newer page before it stays up; an error card on it fails it.
+    const { hot, store } = t.open();
+    hot.pageStarted(1);
+    t.publish(newer);
+    await hot.check();
+    hot.pageError(1);
+    expect([hot.version(), hot.leaving(1), store.state.good]).toEqual([newer.payload.version, true, []]);
+    // It is not the way back from the newer page.
+    hot.pageStarted(2);
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+
+    // So too within one run: a page that stayed up, taken again, and left for a newer one before it stays up again.
+    const u = setup();
+    const run = u.open();
+    await confirmed(u, run.hot, older, 1);
+    u.publish(middle);
+    await run.hot.check();
+    u.publish({ ...older, manifest: signManifest({ ...older.payload, generation: 3 }, KEY) });
+    await run.hot.check();
+    run.hot.pageStarted(2);
+    u.publish(newer);
+    await run.hot.check();
+    run.hot.pageError(2);
+    expect([run.hot.version(), run.hot.leaving(2), run.store.state.good]).toEqual([newer.payload.version, true, []]);
+  });
+
   it("never take an older page signed again when one of its windows dies on it while it downloads", async () => {
     const t = setup();
     const { hot, store } = t.open();
