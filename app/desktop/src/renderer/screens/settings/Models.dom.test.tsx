@@ -314,7 +314,7 @@ it("choosing a bot's Lead switches without Restart and shows the confirmed model
   await started(fake, 2);
   expect(row("leads")).toContain("Runs on Gemini 4 Argon");
   expect(row("leads")).not.toContain("Switching");
-  await act(async () => dom.root.render(null));
+  act(() => dom.root.render(null));
   await render(<BotModels projectRef={BOT} />, calls);
   expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · high");
   expect(row("leads")).toContain("Runs on Gemini 4 Argon");
