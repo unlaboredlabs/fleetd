@@ -7,10 +7,13 @@
 //   node .github/release/desktop-shell.mts inputs [<app dir>]
 //       prints the digest of the native package's source inputs (`inputsOf`), passed to every shipped `pnpm build` as
 //       MAIN_VITE_FLEETD_SHELL_INPUTS: the app's main inlines it, so the page's `contract` changes with any of them
-//   node .github/release/desktop-shell.mts fingerprint <app dir> <commit> > shell.json
+//   node .github/release/desktop-shell.mts fingerprint <app dir> <commit> <version> > shell.json
 //       the fingerprint of a `pnpm build` in <app dir> (its out/), with the inputs read from <app dir>
-//   node .github/release/desktop-shell.mts classify <baseline shell.json|-> <shell.json> [<served renderer.json>]
-//       prints the decision against the last checked native package's fingerprint (`classify`), as JSON
+//   node .github/release/desktop-shell.mts classify <edge dir> <shell.json>
+//       prints the decision against what edge holds now (`classify`), as JSON: <edge dir> holds the edge files it
+//       read (`EDGE_FILES`), each one missing only where edge has none
+//   node .github/release/desktop-shell.mts unchecked <reason> > shell.json
+//       a fingerprint that is no checked shell, so no later build counts the one it replaces as checked
 //   node .github/release/desktop-shell.mts packaged <shell.json> <app.asar> <resources dir>
 //       exits 1 unless the packaged app holds exactly the fingerprinted main, preload and notices
 //
@@ -22,6 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { contractOf, filesUnder, parsePayload } from "../../app/desktop/src/main/renderer-bundle.ts";
+import { pulled } from "../../app/desktop/src/main/update-stage.ts";
 
 export const SCHEMA = 1;
 const HEX64 = /^[0-9a-f]{64}$/u;
@@ -104,6 +108,8 @@ export interface Fingerprint {
   readonly schema: number;
   /** The commit built: for the record only, never compared. */
   readonly commit: string;
+  /** The version built (FLEETD_VERSION): a native package's is the version its app runs and its feeds offer. */
+  readonly version: string;
   /** inputsOf, and its digest (MAIN_VITE_FLEETD_SHELL_INPUTS). */
   readonly inputs: Readonly<Record<string, string>>;
   readonly inputsDigest: string;
@@ -143,7 +149,7 @@ export const shellOf = (inputsDigest: string, contract: string, outputs: Readonl
   sha256(`fleetd desktop shell v${String(SCHEMA)}\n${inputsDigest}\n${contract}\n${digestOf(outputs)}\n`);
 
 /** The fingerprint of a `pnpm build` in `appDir`. Throws when out/main, out/preload or the page isn't there. */
-export const fingerprint = (appDir: string, commit: string, repoDir = join(appDir, "../..")): Fingerprint => {
+export const fingerprint = (appDir: string, commit: string, version: string, repoDir = join(appDir, "../..")): Fingerprint => {
   const out = join(appDir, "out");
   for (const part of ["main", "preload", "renderer"]) {
     if (!existsSync(join(out, part))) throw new Error(`no ${part} build in ${out}`);
@@ -154,7 +160,7 @@ export const fingerprint = (appDir: string, commit: string, repoDir = join(appDi
   const outputs = outputsOf(out);
   const renderer = join(out, "renderer");
   const page = digestOf(Object.fromEntries(filesUnder(renderer).map((p) => [p, sha256(readFileSync(join(renderer, p)))])));
-  return { schema: SCHEMA, commit, inputs, inputsDigest, contract, outputs, page, shell: shellOf(inputsDigest, contract, outputs) };
+  return { schema: SCHEMA, commit, version, inputs, inputsDigest, contract, outputs, page, shell: shellOf(inputsDigest, contract, outputs) };
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -170,16 +176,18 @@ export const parseFingerprint = (text: string): Fingerprint | null => {
     return null;
   }
   if (!isRecord(raw) || raw["schema"] !== SCHEMA) return null;
-  const { commit, inputs, inputsDigest, contract, outputs, page, shell } = raw;
-  if (typeof commit !== "string" || !isFileMap(inputs) || !isFileMap(outputs)) return null;
+  const { commit, version, inputs, inputsDigest, contract, outputs, page, shell } = raw;
+  if (typeof commit !== "string" || typeof version !== "string" || version === "" || !isFileMap(inputs) || !isFileMap(outputs)) return null;
   for (const h of [inputsDigest, contract, page, shell]) if (typeof h !== "string" || !HEX64.test(h)) return null;
-  const f = { schema: SCHEMA, commit, inputs, inputsDigest, contract, outputs, page, shell } as Fingerprint;
+  const f = { schema: SCHEMA, commit, version, inputs, inputsDigest, contract, outputs, page, shell } as Fingerprint;
   if (digestOf(f.inputs) !== f.inputsDigest || shellOf(f.inputsDigest, f.contract, f.outputs) !== f.shell) return null;
   return f;
 };
 
-/** The page an app is served now (edge's renderer.json): the shell contract it applies over and its files' digest. */
+/** The page an app is served now (edge's renderer.json): its version, the shell contract it applies over and its
+ * files' digest. */
 export interface Served {
+  readonly version: string;
   readonly contract: string;
   readonly page: string;
 }
@@ -191,7 +199,7 @@ export const servedOf = (text: string): Served | null => {
     const body = JSON.parse(text) as unknown;
     if (!isRecord(body) || typeof body["payload"] !== "string") return null;
     const payload = parsePayload(body["payload"]);
-    return payload === null ? null : { contract: payload.contract, page: digestOf(payload.files) };
+    return payload === null ? null : { version: payload.version, contract: payload.contract, page: digestOf(payload.files) };
   } catch {
     return null;
   }
@@ -217,16 +225,63 @@ const changes = (before: Readonly<Record<string, string>>, after: Readonly<Recor
 };
 
 /**
+ * Orders versions as the app does (app/desktop/src/shared/pairing.ts `compareVersions`, which renderer-store.ts's
+ * `refusal` applies a page by): semver, build metadata (`+day.commit`) not counted, a nightly build an Edge one. Null
+ * when either isn't a version.
+ */
+export const compareVersions = (a: string, b: string): number | null => {
+  const parse = (v: string) => /^v?(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]*)?$/u.exec(v.trim());
+  const x = parse(a);
+  const y = parse(b);
+  if (x === null || y === null) return null;
+  for (const i of [1, 2, 3]) {
+    const d = Number(x[i]) - Number(y[i]);
+    if (d !== 0) return Math.sign(d);
+  }
+  const series = (pre: string | undefined) => pre?.replace(/^nightly(?=\.|$)/u, "edge");
+  const [px, py] = [series(x[4]), series(y[4])];
+  if (px === py) return 0;
+  if (px === undefined) return 1;
+  if (py === undefined) return -1;
+  const xs = px.split(".");
+  const ys = py.split(".");
+  for (let i = 0; i < Math.max(xs.length, ys.length); i++) {
+    const [p, q] = [xs[i], ys[i]];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const [np, nq] = [/^\d+$/u.test(p), /^\d+$/u.test(q)];
+    const d = np && nq ? Math.sign(Number(p) - Number(q)) : np ? -1 : nq ? 1 : p < q ? -1 : p > q ? 1 : 0;
+    if (d !== 0) return d;
+  }
+  return 0;
+};
+
+/** What edge offers apps now, beside its last native fingerprint. */
+export interface Edge {
+  /** The page renderer.json serves; null when edge serves none. */
+  readonly served: Served | null;
+  /** The version each desktop feed apps read offers (latest-*.yml and the stage feeds). */
+  readonly offered: ReadonlyArray<string>;
+  /** Whether the rollout (rollout.json) pulled `version`, as the app reads it (update-stage.ts `pulled`). */
+  readonly pulled: (version: string) => boolean;
+}
+
+/**
  * What `candidate` needs, against `baseline` (the last native package that passed its checks and went out; null when
- * unknown) and `served` (the page apps on that shell are offered now; null when none or unknown):
+ * unknown) and `edge` (what apps are offered now; null only where a test compares shells alone):
  * - native: anything the native package holds differs (the inputs, main's and preload's code, their other files, the
- *   page's notices), or the baseline is unknown;
- * - unchanged: the same shell, and the page is the one already served for it (or, with none served for it, the one
- *   the baseline package embeds);
+ *   page's notices), or the baseline is unknown, or the feeds offer another app than the baseline's (a halt or a pull
+ *   sent apps back to an older shell);
+ * - unchanged: the same shell, and the page apps on it hold: the page served for it when they would take it (its
+ *   contract, newer than their app, not pulled: renderer-store.ts `refusal`), else the one the baseline package embeds;
  * - page: the same shell with another page. A page going back to an earlier one is a page too: apps hold the newer.
  */
-export const classify = (baseline: Fingerprint | null, candidate: Fingerprint, served: Served | null = null): Classified => {
+export const classify = (baseline: Fingerprint | null, candidate: Fingerprint, edge: Edge | null = null): Classified => {
   if (baseline === null) return { decision: "native", reasons: ["no checked native fingerprint to compare with"] };
+  if (edge !== null && (edge.offered.length === 0 || edge.offered.some((v) => v !== baseline.version))) {
+    const offered = [...new Set(edge.offered)].join(", ") || "no app";
+    return { decision: "native", reasons: [`the desktop feeds offer ${offered}, not the checked shell's ${baseline.version}`] };
+  }
   const reasons = [
     ...(baseline.contract === candidate.contract ? [] : ["changed main/preload code (contract)"]),
     ...changes(baseline.inputs, candidate.inputs).map((c) => `${c} (input)`),
@@ -234,8 +289,11 @@ export const classify = (baseline: Fingerprint | null, candidate: Fingerprint, s
   ];
   if (reasons.length === 0 && baseline.shell !== candidate.shell) reasons.push("changed shell digest");
   if (reasons.length > 0) return { decision: "native", reasons };
-  const held = served !== null && served.contract === candidate.contract ? served.page : baseline.page;
-  const source = served !== null && served.contract === candidate.contract ? "served page" : "native package's page";
+  const served = edge?.served ?? null;
+  const taken =
+    served !== null && served.contract === candidate.contract && compareVersions(served.version, baseline.version) === 1 && !(edge?.pulled(served.version) ?? true);
+  const held = taken ? served.page : baseline.page;
+  const source = taken ? "served page" : "native package's page";
   return held === candidate.page
     ? { decision: "unchanged", reasons: [`same shell, same page as the ${source}`] }
     : { decision: "page", reasons: [`same shell, page differs from the ${source}`] };
@@ -346,6 +404,53 @@ const readFingerprint = (path: string): Fingerprint | null => {
   return parseFingerprint(readFileSync(path, "utf8"));
 };
 
+/** The desktop feeds apps read (update-stage.ts `feedFile`), which all offer one app now (rollout.ts `feedBuild`). */
+export const FEEDS = ["latest-mac.yml", "latest-linux.yml", "stage10-mac.yml", "stage10-linux.yml", "stage50-mac.yml", "stage50-linux.yml"] as const;
+/** The files of edge's release `classify` reads: desktop-shell.sh fetches each, leaving out only one edge doesn't have. */
+export const EDGE_FILES = ["fleetd-desktop-shell.json", "renderer.json", "rollout.json", ...FEEDS] as const;
+
+/** The marker a native build that didn't pass its shell checks publishes in place of its fingerprint. */
+export const unchecked = (reason: string): string => JSON.stringify({ schema: SCHEMA, unchecked: reason });
+
+/**
+ * Edge as read into `dir`: its last native fingerprint (null, with why, when it has none or it isn't a checked one)
+ * and what apps are offered. Throws when a file edge has doesn't read as what it is, so an unreadable edge is never
+ * taken for one that serves nothing.
+ */
+export const edgeOf = (dir: string): { baseline: Fingerprint | null; why: string | null; edge: Edge } => {
+  const at = (name: string): string | null => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : null);
+  const shellText = at("fleetd-desktop-shell.json");
+  const baseline = shellText === null ? null : parseFingerprint(shellText);
+  let why: string | null = null;
+  if (shellText !== null && baseline === null) {
+    let note: unknown;
+    try {
+      note = (JSON.parse(shellText) as Record<string, unknown> | null)?.["unchecked"];
+    } catch {
+      note = undefined;
+    }
+    why = `edge's native fingerprint isn't a checked shell${typeof note === "string" ? `: ${note.replace(/[^\w .,:;()/+-]/gu, "").slice(0, 200)}` : ""}`;
+  }
+  const rendererText = at("renderer.json");
+  const served = rendererText === null ? null : servedOf(rendererText);
+  if (rendererText !== null && served === null) throw new Error("edge's renderer.json doesn't read as a page");
+  const rolloutText = at("rollout.json");
+  const rollout: unknown = rolloutText === null ? { builds: [] } : JSON.parse(rolloutText);
+  const offered: Array<string> = [];
+  for (const feed of FEEDS) {
+    const text = at(feed);
+    if (text === null) {
+      // A stage feed edge lacks sends apps to latest (update-stage.ts `channelNow`); a latest feed it lacks offers none.
+      if (feed.startsWith("latest-")) offered.push(`nothing (${feed})`);
+      continue;
+    }
+    const version = /^version:\s*(\S+)\s*$/mu.exec(text)?.[1];
+    if (version === undefined) throw new Error(`edge's ${feed} names no version`);
+    offered.push(version);
+  }
+  return { baseline, why, edge: { served, offered, pulled: (version) => pulled(rollout, version) } };
+};
+
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
   switch (command) {
@@ -354,18 +459,30 @@ if (import.meta.main) {
       break;
     }
     case "fingerprint": {
-      const [appDir, commit] = args;
-      if (appDir === undefined || commit === undefined) die("usage: fingerprint <app dir> <commit>");
-      console.log(JSON.stringify(fingerprint(appDir ?? "", commit ?? "")));
+      const [appDir, commit, version] = args;
+      if (appDir === undefined || commit === undefined || version === undefined || version === "") die("usage: fingerprint <app dir> <commit> <version>");
+      console.log(JSON.stringify(fingerprint(appDir ?? "", commit ?? "", version ?? "")));
       break;
     }
     case "classify": {
-      const [baselinePath, candidatePath, servedPath] = args;
-      if (baselinePath === undefined || candidatePath === undefined) die("usage: classify <baseline|-> <shell.json> [<renderer.json>]");
+      const [edgeDir, candidatePath] = args;
+      if (edgeDir === undefined || candidatePath === undefined) die("usage: classify <edge dir> <shell.json>");
       const candidate = readFingerprint(candidatePath ?? "") ?? die(`${candidatePath ?? ""} isn't a fingerprint`);
-      const baseline = readFingerprint(baselinePath ?? "-");
-      const served = servedPath !== undefined && existsSync(servedPath) ? servedOf(readFileSync(servedPath, "utf8")) : null;
-      console.log(JSON.stringify({ ...classify(baseline, candidate, served), shell: candidate.shell, baseline: baseline?.shell ?? null }));
+      const read = (() => {
+        try {
+          return edgeOf(edgeDir ?? "");
+        } catch (e) {
+          return die(e instanceof Error ? e.message : String(e));
+        }
+      })();
+      const decided = read.why === null ? classify(read.baseline, candidate, read.edge) : { decision: "native", reasons: [read.why] };
+      console.log(JSON.stringify({ ...decided, shell: candidate.shell, baseline: read.baseline?.shell ?? null }));
+      break;
+    }
+    case "unchecked": {
+      const [reason] = args;
+      if (reason === undefined) die("usage: unchecked <reason>");
+      console.log(unchecked(reason ?? ""));
       break;
     }
     case "packaged": {
@@ -381,6 +498,6 @@ if (import.meta.main) {
       break;
     }
     default:
-      die("usage: desktop-shell.mts inputs|fingerprint|classify|packaged …");
+      die("usage: desktop-shell.mts inputs|fingerprint|classify|unchecked|packaged …");
   }
 }

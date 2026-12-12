@@ -15,9 +15,16 @@ import {
   parseFingerprint,
   replay,
   servedOf,
+  compareVersions,
+  edgeOf,
+  unchecked,
+  type Edge,
   type Fingerprint,
+  type Served,
 } from "../../.github/release/desktop-shell.mts";
 import { signManifest, type Payload } from "../../app/desktop/src/main/renderer-bundle.ts";
+import { refusal } from "../../app/desktop/src/main/renderer-store.ts";
+import { compareVersions as appCompare } from "../../app/desktop/src/shared/pairing.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const TMP = mkdtempSync(join(process.env["TMPDIR"] ?? "/tmp", "fleetd-desktop-shell-"));
@@ -77,7 +84,15 @@ const repo = (): { root: string; app: string } => {
 };
 
 const SHA = "a".repeat(40);
-const print = (r: { app: string }): Fingerprint => fingerprint(r.app, SHA);
+/** The native package's version, which edge's feeds offer while it is the one out. */
+const NATIVE = "0.9.382+20261212.cd88661";
+const print = (r: { app: string }): Fingerprint => fingerprint(r.app, SHA, NATIVE);
+/** Edge offering the native package on every feed, serving `served`, with nothing pulled. */
+const edgeWith = (served: Served | null, offered: Array<string> = [NATIVE, NATIVE], pulls: Array<string> = []): Edge => ({
+  served,
+  offered,
+  pulled: (v) => pulls.includes(v),
+});
 
 /** The decision for a build of the base repository with `change` applied, against the base build. */
 const after = (change: (r: { root: string; app: string }) => void) => {
@@ -133,18 +148,49 @@ test("anything the native package holds is native, each difference named", () =>
   expect(after((n) => put(n.app, "src/main/index.test.ts", "test"))).toEqual(after(() => {}));
 });
 
-test("unchanged means the page already served for this shell, else the package's own", () => {
+test("unchanged means the page apps on this shell hold: the served one when they take it, else the package's own", () => {
   const base = print(repo());
   const n = repo();
   put(n.app, "out/renderer/assets/index-a1.js", "page(2);");
   const next = print(n);
+  const newer = "0.9.383+20261212.bc1f6f7";
+  const served = (contract: string, page: string, version = newer): Served => ({ version, contract, page });
   // Served already: nothing to publish.
-  expect(classify(base, next, { contract: next.contract, page: next.page }).decision).toBe("unchanged");
+  expect(classify(base, next, edgeWith(served(next.contract, next.page))).decision).toBe("unchanged");
   // A page back to the package's own bytes while a newer one is served goes out again: apps hold the newer one.
-  expect(classify(base, base, { contract: base.contract, page: next.page }).decision).toBe("page");
+  expect(classify(base, base, edgeWith(served(base.contract, next.page))).decision).toBe("page");
   // A page served for another shell says nothing about this one's.
-  expect(classify(base, next, { contract: "f".repeat(64), page: next.page }).decision).toBe("page");
-  expect(classify(base, base, { contract: "f".repeat(64), page: next.page }).decision).toBe("unchanged");
+  expect(classify(base, next, edgeWith(served("f".repeat(64), next.page))).decision).toBe("page");
+  expect(classify(base, base, edgeWith(served("f".repeat(64), next.page))).decision).toBe("unchanged");
+  // A served page the app refuses as not newer than itself (the native package won the race and its page was never
+  // published: renderer-plan.sh) isn't what apps hold: the package's own is.
+  for (const stale of ["0.9.381+20261211.0123456", NATIVE, "0.9.382+20261213.fedcba9"]) {
+    const refused = refusal({ version: stale, contract: base.contract, file: "f", sha256: "0".repeat(64), size: 1, files: {} }, { version: NATIVE, contract: base.contract }, { bad: [] }, false);
+    expect([stale, refused]).toEqual([stale, "not newer than this app"]);
+    expect(classify(base, next, edgeWith(served(base.contract, next.page, stale)))).toEqual({ decision: "page", reasons: ["same shell, page differs from the native package's page"] });
+    expect(classify(base, base, edgeWith(served(base.contract, next.page, stale))).decision).toBe("unchanged");
+  }
+  // Nor is one the rollout pulled: apps go back to the package's own.
+  expect(classify(base, next, edgeWith(served(next.contract, next.page), [NATIVE], [newer])).decision).toBe("page");
+  expect(classify(base, base, edgeWith(served(base.contract, next.page), [NATIVE], [newer])).decision).toBe("unchanged");
+});
+
+test("a fingerprint counts only while the feeds offer its package: after a halt or a pull, every build is native", () => {
+  const base = print(repo());
+  const n = repo();
+  put(n.app, "out/renderer/assets/index-a1.js", "page(2);");
+  const next = print(n);
+  expect(classify(base, next, edgeWith(null)).decision).toBe("page");
+  // app-pull of this package: the feeds offer the one before, whose shell this fingerprint isn't.
+  const back = classify(base, next, edgeWith(null, ["0.9.381+20261211.0123456", "0.9.381+20261211.0123456"]));
+  expect(back).toEqual({ decision: "native", reasons: [`the desktop feeds offer 0.9.381+20261211.0123456, not the checked shell's ${NATIVE}`] });
+  expect(classify(base, base, edgeWith(null, [NATIVE, "0.9.381+20261211.0123456"])).decision).toBe("native");
+  expect(classify(base, base, edgeWith(null, [])).decision).toBe("native");
+});
+
+test("versions order as the app orders them", () => {
+  const versions = ["0.9.381", "0.9.382", "0.9.382+20261212.cd88661", "0.9.382+20261213.fedcba9", "0.10.0", "0.9.382-edge.2", "0.9.382-edge.10", "0.9.382-nightly.3", "v1.0.0", "x", ""];
+  for (const a of versions) for (const b of versions) expect([a, b, compareVersions(a, b)]).toEqual([a, b, appCompare(a, b)]);
 });
 
 test("the served page is read from renderer.json's payload by its files, never by its name or number", () => {
@@ -157,10 +203,10 @@ test("the served page is read from renderer.json's payload by its files, never b
   const { privateKey } = require("node:crypto").generateKeyPairSync("ed25519") as { privateKey: { export: (o: object) => string } };
   const payload: Payload = { version: "0.9.382+20261212.cd88661", contract: f.contract, file: "renderer-0.9.382-0123456789abcdef.bin", sha256: "b".repeat(64), size: 1, files };
   const manifest = signManifest(payload, privateKey.export({ type: "pkcs8", format: "pem" }));
-  expect(servedOf(JSON.stringify(manifest))).toEqual({ contract: f.contract, page: f.page });
+  expect(servedOf(JSON.stringify(manifest))).toEqual({ version: payload.version, contract: f.contract, page: f.page });
   // Another archive name or version with the same files is the same page.
   const renamed = signManifest({ ...payload, version: "0.9.400+20261213.abcdef0", file: "renderer-0.9.400-fedcba9876543210.bin" }, privateKey.export({ type: "pkcs8", format: "pem" }));
-  expect(servedOf(JSON.stringify(renamed))).toEqual(servedOf(JSON.stringify(manifest)));
+  expect(servedOf(JSON.stringify(renamed))?.page).toBe(f.page);
   expect(servedOf("not json")).toBeNull();
   expect(servedOf(JSON.stringify({ payload: "{}" }))).toBeNull();
 });
@@ -173,6 +219,8 @@ test("a fingerprint is read back only whole and self-consistent", () => {
   expect(parseFingerprint(JSON.stringify({ ...f, contract: "0".repeat(64) }))).toBeNull();
   expect(parseFingerprint(JSON.stringify({ ...f, inputs: { ...f.inputs, "app/desktop/package.json": "0".repeat(64) } }))).toBeNull();
   expect(parseFingerprint(JSON.stringify({ ...f, outputs: {} }))).toBeNull();
+  expect(parseFingerprint(JSON.stringify({ ...f, version: "" }))).toBeNull();
+  expect(parseFingerprint(unchecked("native-linux: the packaged app differs from its fingerprint"))).toBeNull();
 });
 
 test("the inputs digest is the same before and after the build, so both builds inline the same", () => {
@@ -311,39 +359,92 @@ test("the workflows' commands run under Node, and the shadow record never fails 
   expect(inputs.status).toBe(0);
   expect(inputs.out).toBe(print(base).inputsDigest);
   const fp = (r: { app: string }, name: string) => {
-    const ran = node([tool, "fingerprint", r.app, SHA]);
+    const ran = node([tool, "fingerprint", r.app, SHA, NATIVE]);
     expect(ran.status).toBe(0);
     writeFileSync(join(TMP, name), ran.out);
     return join(TMP, name);
   };
   const [a, b] = [fp(base, "a.json"), fp(next, "b.json")];
-  expect(JSON.parse(node([tool, "classify", a, b]).out).decision).toBe("native");
-  expect(JSON.parse(node([tool, "classify", a, a]).out).decision).toBe("unchanged");
-  expect(JSON.parse(node([tool, "classify", "-", a]).out).decision).toBe("native");
+  expect(node([tool, "fingerprint", base.app, SHA]).status).toBe(2);
+  /** An edge directory holding `files` (name: text); `shell` its last native fingerprint, copied from that path. */
+  let edges = 0;
+  const edgeDir = (shell: string | null, files: Record<string, string> = {}) => {
+    const dir = join(TMP, `edge-${String(edges++)}`);
+    mkdirSync(dir, { recursive: true });
+    const feeds = { "latest-mac.yml": `version: ${NATIVE}\n`, "latest-linux.yml": `version: ${NATIVE}\n` };
+    for (const [name, text] of Object.entries({ ...feeds, ...files })) writeFileSync(join(dir, name), text);
+    if (shell !== null) cpSync(shell, join(dir, "fleetd-desktop-shell.json"));
+    return dir;
+  };
+  const decide = (edge: string, shell: string) =>
+    JSON.parse(node([tool, "classify", edge, shell]).out) as { decision: string; reasons: Array<string>; shell: string; baseline: string | null };
+  expect(decide(edgeDir(a), b).decision).toBe("native");
+  expect(decide(edgeDir(a), a).decision).toBe("unchanged");
+  expect(decide(edgeDir(null), a).reasons).toEqual(["no checked native fingerprint to compare with"]);
   writeFileSync(join(TMP, "garbage.json"), "{");
-  expect(JSON.parse(node([tool, "classify", join(TMP, "garbage.json"), a]).out).reasons).toEqual(["no checked native fingerprint to compare with"]);
+  expect(decide(edgeDir(join(TMP, "garbage.json")), a).reasons).toEqual(["edge's native fingerprint isn't a checked shell"]);
+  writeFileSync(join(TMP, "marker.json"), unchecked("macos-linux: the Mac and Linux packages hold different shells"));
+  expect(decide(edgeDir(join(TMP, "marker.json")), a)).toEqual({
+    decision: "native",
+    reasons: ["edge's native fingerprint isn't a checked shell: macos-linux: the Mac and Linux packages hold different shells"],
+    shell: expect.any(String),
+    baseline: null,
+  });
+  // The feeds offer another app (a halt or a pull), or a stage feed lags: native.
+  expect(decide(edgeDir(a, { "latest-linux.yml": "version: 0.9.381+20261211.0123456\n" }), a).decision).toBe("native");
+  expect(decide(edgeDir(a, { "stage10-mac.yml": "version: 0.9.381+20261211.0123456\n" }), a).decision).toBe("native");
+  // Edge that doesn't read as what it is fails, never reads as an empty edge.
+  const bads: Array<Record<string, string>> = [{ "renderer.json": "<html>rate limited</html>" }, { "rollout.json": "{" }, { "latest-mac.yml": "" }];
+  for (const bad of bads) {
+    const ran = node([tool, "classify", edgeDir(a, bad), a]);
+    expect([bad, ran.status]).toEqual([bad, 2]);
+  }
+  expect(edgeOf(edgeDir(a)).edge.offered).toEqual([NATIVE, NATIVE]);
   const p = pack(base);
   expect(node([tool, "packaged", a, p.asar, p.resources]).status).toBe(0);
   expect(node([tool, "packaged", b, p.asar, p.resources]).status).toBe(1);
 
-  const sh = (args: Array<string>, edge: string) => {
+  const bin = join(TMP, "bin");
+  mkdirSync(bin, { recursive: true });
+  /** desktop-shell.sh with edge read from `edge`, or (EDGE_DIR "") through a curl that answers `curl`'s code. */
+  const sh = (args: Array<string>, edge: string, curl = "404") => {
+    writeFileSync(join(bin, "curl"), `#!/bin/sh\n[ "${curl}" = timeout ] && exit 28\nprintf '%s' "${curl}"\n`, { mode: 0o755 });
     const ran = Bun.spawnSync(["bash", ".github/release/desktop-shell.sh", ...args], {
       cwd: ROOT,
-      env: { PATH: process.env["PATH"] ?? "", EDGE_DIR: edge, GITHUB_REPOSITORY: "o/r" },
+      env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, EDGE_DIR: edge, GITHUB_REPOSITORY: "o/r" },
     });
     return { status: ran.exitCode, out: ran.stdout.toString().trim() };
   };
-  const edge = join(TMP, "edge");
-  mkdirSync(edge, { recursive: true });
-  cpSync(a, join(edge, "fleetd-desktop-shell.json"));
+  const edge = edgeDir(a);
   const shadow = sh(["shadow", b, "page-build"], edge);
   expect(shadow.status).toBe(0);
   expect(shadow.out).toMatch(/^desktop-shell shadow: page-build native shell=[0-9a-f]{16} baseline=[0-9a-f]{16}: changed main\/preload code \(contract\)$/u);
   expect(sh(["shadow", a, "page-build"], join(TMP, "no-edge")).out).toContain("page-build native shell=");
   expect(sh(["shadow", join(TMP, "garbage.json"), "x"], edge)).toEqual({ status: 0, out: expect.stringContaining("x unknown (native)") });
-  expect(sh(["packaged", b, p.asar, p.resources, "native-linux"], edge)).toEqual({ status: 0, out: expect.stringContaining("native-linux MISMATCH") });
-  expect(sh(["same", a, b, "macos-linux"], edge)).toEqual({ status: 0, out: expect.stringContaining("macos-linux MISMATCH") });
-  expect(sh(["same", a, a, "macos-linux"], edge).out).toContain("macos-linux one shell");
+  expect(sh(["shadow", a, "x"], edgeDir(a, { "renderer.json": "{" }))).toEqual({ status: 0, out: "desktop-shell shadow: x unknown (native): couldn't classify: desktop-shell: edge's renderer.json doesn't read as a page" });
+  // Edge it can't read is unknown, not empty: a server error or a timeout. Only a 404 says edge has no such file.
+  expect(sh(["shadow", a, "x"], "", "503")).toEqual({ status: 0, out: "desktop-shell shadow: x unknown (native): couldn't read edge's fleetd-desktop-shell.json (HTTP 503)" });
+  expect(sh(["shadow", a, "x"], "", "timeout")).toEqual({ status: 0, out: "desktop-shell shadow: x unknown (native): couldn't read edge's fleetd-desktop-shell.json (HTTP 000)" });
+  expect(sh(["shadow", a, "x"], "", "404").out).toContain("x native shell=");
+  // A failed check never leaves a fingerprint to publish: the marker takes its place.
+  const checked = (path: string) => parseFingerprint(readFileSync(path, "utf8")) !== null;
+  cpSync(b, join(TMP, "b-packaged.json"));
+  expect(sh(["packaged", join(TMP, "b-packaged.json"), p.asar, p.resources, "native-linux"], edge)).toEqual({ status: 0, out: expect.stringContaining("native-linux MISMATCH") });
+  expect(checked(join(TMP, "b-packaged.json"))).toBe(false);
+  cpSync(a, join(TMP, "a-packaged.json"));
+  expect(sh(["packaged", join(TMP, "a-packaged.json"), p.asar, p.resources, "native-linux"], edge).out).toContain("native-linux the packaged app holds shell");
+  expect(checked(join(TMP, "a-packaged.json"))).toBe(true);
+  const same = (linux: string, mac: string | null) => {
+    cpSync(linux, join(TMP, "linux.json"));
+    const ran = sh(["same", join(TMP, "linux.json"), mac ?? join(TMP, "none.json"), "macos-linux"], edge);
+    return { ...ran, checked: checked(join(TMP, "linux.json")) };
+  };
+  expect(same(a, a)).toEqual({ status: 0, out: expect.stringContaining("macos-linux one shell"), checked: true });
+  expect(same(a, b)).toEqual({ status: 0, out: expect.stringContaining("macos-linux MISMATCH"), checked: false });
+  expect(same(a, null)).toEqual({ status: 0, out: expect.stringContaining("macos-linux MISMATCH"), checked: false });
+  expect(same(a, join(TMP, "b-packaged.json")).checked).toBe(false);
+  writeFileSync(join(TMP, "a-other-version.json"), JSON.stringify({ ...JSON.parse(readFileSync(a, "utf8")), version: "0.9.383" }));
+  expect(same(a, join(TMP, "a-other-version.json")).checked).toBe(false);
 });
 
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", name), "utf8")) as Record<string, any>;

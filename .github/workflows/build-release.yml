@@ -325,7 +325,7 @@ jobs:
           MAIN_VITE_FLEETD_SHELL_INPUTS="$(node ../../.github/release/desktop-shell.mts inputs .)"
           export MAIN_VITE_FLEETD_SHELL_INPUTS
           pnpm build
-          node ../../.github/release/desktop-shell.mts fingerprint . "$RELEASE_SHA" > "$RUNNER_TEMP/desktop-shell-macos.json"
+          node ../../.github/release/desktop-shell.mts fingerprint . "$RELEASE_SHA" "$FLEETD_VERSION" > "$RUNNER_TEMP/desktop-shell-macos.json"
       - name: Signing secrets
         id: secrets
         env:
@@ -589,8 +589,9 @@ jobs:
           "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec electron-builder --linux --publish never -c.extraMetadata.version="$FLEETD_VERSION"
           mkdir -p ../../dist
           # The shell this native package holds. Published beside it (publish.sh uploads every fleetd-* file), it is what
-          # the next builds compare with: only a native build that passed every check here puts it on edge.
-          node ../../.github/release/desktop-shell.mts fingerprint . "$RELEASE_SHA" > ../../dist/fleetd-desktop-shell.json
+          # the next builds compare with, while the feeds offer this package: a failed check of what this job or the
+          # Mac's packed (desktop-shell.sh packaged, same) publishes a marker in its place, which no build counts.
+          node ../../.github/release/desktop-shell.mts fingerprint . "$RELEASE_SHA" "$FLEETD_VERSION" > ../../dist/fleetd-desktop-shell.json
           ../../.github/release/desktop-fuses-check.sh dist/linux-unpacked/fleetd-desktop dist/linux-unpacked/fleetd-desktop --no-sandbox --ozone-platform=headless
           mv dist/fleetd-desktop-linux-x86_64.AppImage dist/fleetd-desktop-linux-amd64.deb ../../dist/
           dpkg-deb -I ../../dist/fleetd-desktop-linux-amd64.deb | grep -E '^ (Package|Version|Depends):'

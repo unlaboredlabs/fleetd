@@ -42,6 +42,8 @@ paths=(
   # The renderer bundle's contract and manifest, which the desktop shell's fingerprint (.github/release/desktop-shell.mts)
   # and its tests hash and read as the app does.
   app/desktop/src/main/renderer-bundle.ts
+  # The app's refusal of a page that isn't newer than it, which the shell's tests match the served page's check to.
+  app/desktop/src/main/renderer-store.ts
   # Connect GitHub's one trip, which `fleetd init` and `fleetd github-app create` run as the desktop app does.
   app/desktop/src/shared/githubTrip.ts
   # The steps the apps show an agent's work as, which an OpenAI agent's recorded calls are read through end to end.

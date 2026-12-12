@@ -121,7 +121,7 @@ jobs:
           export MAIN_VITE_FLEETD_SHELL_INPUTS
           pnpm build
           node scripts/renderer-bundle.ts pack out "$FLEETD_VERSION" "$RUNNER_TEMP/renderer"
-          node ../../.github/release/desktop-shell.mts fingerprint . "$GITHUB_SHA" > "$RUNNER_TEMP/shell.json"
+          node ../../.github/release/desktop-shell.mts fingerprint . "$GITHUB_SHA" "$FLEETD_VERSION" > "$RUNNER_TEMP/shell.json"
       - name: What this change needs from the app (shadow)
         # Native, page only or unchanged against the last native package edge published: recorded, not acted on.
         run: .github/release/desktop-shell.sh shadow "$RUNNER_TEMP/shell.json" page-build
