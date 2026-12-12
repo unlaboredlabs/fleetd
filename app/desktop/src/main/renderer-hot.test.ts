@@ -401,6 +401,28 @@ describe("the last good page", () => {
     expect(t.open().hot.version()).toBeNull();
   });
 
+  it("is unpacked again from the checked download when the feed goes back to it with its files damaged on disk", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
+    const second = bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 });
+    await confirmed(t, hot, first);
+    await confirmed(t, hot, second, 2);
+    const [kept] = store.state.good.filter((key) => key !== store.state.active);
+    if (kept === undefined) throw new Error("A isn't kept");
+    unlinkSync(join(t.root, kept, "files", first.asset));
+    // The signed way back: B withdrawn, A signed again at a later generation.
+    t.feed.withdrawn = signWithdrawn({ withdrawn: [second.payload.sha256], floor: 2 }, KEY);
+    t.publish(bundle(first.payload.version, "A", CONTRACT, { generation: 3 }));
+    await hot.check();
+    expect(hot.version()).toBe(first.payload.version);
+    t.feed.online = false;
+    const again = t.open();
+    expect(again.hot.version()).toBe(first.payload.version);
+    expect(await text(await again.hot.serve("app://fleetd/index.html"))).toBe("<html>A</html>");
+    expect(await text(await again.hot.serve(`app://fleetd/${first.asset}`))).toBe('render("A")');
+  });
+
   it("takes over from a page that never comes up in its launches, without a network", async () => {
     const t = setup();
     const { hot } = t.open();
@@ -474,19 +496,29 @@ describe("a withdrawal", () => {
     expect(t.open().hot.version()).toBeNull();
   });
 
-  it("keeps every archive of a long signed list, however many earlier lists named", async () => {
+  it("keeps every archive any signed list named, however long the lists and whichever came later", async () => {
     const t = setup();
     const { hot, store } = t.open();
     const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
+    const missed = bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 });
     await confirmed(t, hot, first);
-    withdraw(t, Array.from({ length: 300 }, (_, index) => sha256(`earlier ${String(index)}`)));
+    withdraw(t, [missed.payload.sha256, ...Array.from({ length: 299 }, (_, index) => sha256(`earlier ${String(index)}`))]);
     await hot.check();
     withdraw(t, [first.payload.sha256, ...Array.from({ length: 1023 }, (_, index) => sha256(`other ${String(index)}`))]);
     await hot.check();
-    expect(store.state.revoked).toHaveLength(256 + 1024);
+    expect(store.state.revoked).toContain(missed.payload.sha256);
+    expect(store.state.revoked).toContain(first.payload.sha256);
     expect(hot.version()).toBeNull();
     t.feed.online = false;
     expect(t.open().hot.version()).toBeNull();
+    // The page the earlier list withdrew turns up from stale metadata after a relaunch: still refused.
+    t.feed.online = true;
+    t.feed.withdrawn = null;
+    t.publish(missed);
+    const again = t.open();
+    await again.hot.check();
+    expect(again.hot.version()).toBeNull();
+    expect(await text(await again.hot.serve("app://fleetd/index.html"))).not.toBe("<html>B</html>");
   });
 
   it("raises the generation a page must pass to its floor", async () => {

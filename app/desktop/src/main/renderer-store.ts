@@ -15,12 +15,6 @@ export const TRIAL_LAUNCHES = 3;
 const BAD_KEPT = 20;
 /** Pages that came up and stayed up here kept on disk, newest first: the active one and the one before it. */
 const GOOD_KEPT = 2;
-/**
- * Withdrawn archives kept from earlier lists, so a withdrawal outlives the list that named it; the oldest go past this
- * many. The latest signed list is always kept whole.
- */
-const REVOKED_KEPT = 256;
-
 /** What the running app is: its version, contractOf its main and preload, and its Electron. */
 export interface Running {
   readonly version: string;
@@ -240,9 +234,9 @@ export class RendererStore {
   }
 
   /**
-   * Notes a withdrawal list (renderer-withdrawn.json), once its signature checks out: its archives, all of them, are
-   * kept past it (with REVOKED_KEPT of earlier lists'), so none is ever served again, and its floor raises the
-   * generation a page must pass. Whether it checked out.
+   * Notes a withdrawal list (renderer-withdrawn.json), once its signature checks out: its archives, all of them, join
+   * every one an earlier signed list named and stay past it, so none is ever served again (only lists our key signed
+   * add to them), and its floor raises the generation a page must pass. Whether it checked out.
    */
   withdrawals(body: unknown): boolean {
     const list = verifyWithdrawn(body, this.#certificate);
@@ -250,8 +244,7 @@ export class RendererStore {
     const s = this.#state;
     const current = new Set(list.withdrawn);
     if ([...current].some((r) => !s.revoked.includes(r)) || list.floor > s.highest) {
-      const earlier = s.revoked.filter((r) => !current.has(r)).slice(-REVOKED_KEPT);
-      this.#write({ ...s, revoked: [...earlier, ...current], highest: Math.max(s.highest, list.floor) });
+      this.#write({ ...s, revoked: [...new Set([...s.revoked, ...current])], highest: Math.max(s.highest, list.floor) });
     }
     return true;
   }
@@ -265,8 +258,9 @@ export class RendererStore {
     const dir = join(this.#root, key);
     const taken = (): State => ({ ...this.#state, active: key, confirmed: false, launches: 1, highest: Math.max(this.#state.highest, payload.generation ?? 0) });
     // Already here (taken before, then left for another page): the same files, which an open window may be reading.
+    // Unless one is damaged on disk: then the checked download replaces them.
     const held = this.#open(key);
-    if (held !== null && held.dir === dir) {
+    if (held !== null && held.dir === dir && intact(held)) {
       this.#write(taken());
       return held;
     }
