@@ -6,10 +6,12 @@
 // window already open keeps working, since its page's files stay served (every bundle of this run, then the built-in
 // page's; the build names its files by their hashes). Open windows switch at a quiet moment (quietNow).
 //
-// A new bundle is on trial until a window's page finishes loading and stays up TRIAL_STABLE_MS. A
-// window running it whose page dies or doesn't load, or (on trial) whose page logs an error, sends every window back
-// to the built-in page, and the bundle is never applied here again; so does a bundle that went TRIAL_LAUNCHES
-// launches without coming up. The rollout's pull (rollout.json) sends the windows back too.
+// A new bundle is on trial until a window's page finishes loading and stays up TRIAL_STABLE_MS; it is then the last
+// good one. A window running it whose page dies or doesn't load, or (on trial) whose page logs an error, sends every
+// window back to the last good bundle, else the built-in page, and the bundle is never applied here again; so does a
+// bundle that went TRIAL_LAUNCHES launches without coming up. The rollout's pull (rollout.json) and the feed's signed
+// withdrawal list (renderer-withdrawn.json) send the windows back too, without blaming the page. A sequenced page
+// (renderer-bundle.ts) applies only past the highest generation this app took, so stale metadata never goes back.
 import { notInUse, RELOAD_WAIT } from "./in-use";
 import { assetType, APP_ORIGIN, originOf } from "./origin";
 import { pulled } from "./update-stage";
@@ -23,7 +25,7 @@ export interface HotDeps {
   readonly store: RendererStore;
   /** The running app's version and contract; read only when a bundle could apply (the contract hashes main's files). */
   readonly running: () => Running;
-  /** The directory renderer.json and rollout.json are read from (update-feed.ts). */
+  /** The directory renderer.json, renderer-withdrawn.json and rollout.json are read from (update-feed.ts). */
   readonly feed: string;
   /** A JSON file, or null when it can't be read. Never rejects. */
   readonly json: (url: string) => Promise<unknown>;
@@ -75,10 +77,11 @@ export class RendererHot {
   #active: Bundle | null;
   /** Every bundle loaded this run, newest first: an open page's files are served from them. */
   #kept: Array<Bundle>;
-  /** Each page's bundle version (null for the built-in page), by its webContents id. */
+  /** Each page's bundle (its key; null for the built-in page), by its webContents id. */
   readonly #pages = new Map<number, string | null>();
   #checking: Promise<void> | null = null;
   #switched = new Set<() => void>();
+  #back = false;
 
   constructor(deps: HotDeps, launched: Bundle | null) {
     this.#deps = deps;
@@ -91,14 +94,26 @@ export class RendererHot {
     return this.#active?.payload.version ?? null;
   }
 
+  /** The bundle new windows load, by its key (renderer-store.ts keyOf), or null for the built-in page. */
+  key(): string | null {
+    return this.#active?.key ?? null;
+  }
+
+  /** Whether the windows went back (a failed, pulled or withdrawn page) rather than on to a newer one. */
+  goingBack(): boolean {
+    return this.#active === null || this.#back;
+  }
+
   /** Called when the page new windows load changes: open windows go stale (`stale`). */
   onSwitch(listener: () => void): void {
     this.#switched.add(listener);
   }
 
-  #switch(to: Bundle | null): void {
+  #switch(to: Bundle | null, back: boolean): void {
+    if (to?.key === this.#active?.key) return;
     this.#active = to;
-    if (to !== null && !this.#kept.includes(to)) this.#kept.unshift(to);
+    this.#back = back;
+    if (to !== null && !this.#kept.some((b) => b.key === to.key)) this.#kept.unshift(to);
     for (const listener of this.#switched) listener();
   }
 
@@ -129,19 +144,26 @@ export class RendererHot {
   }
 
   async #check(): Promise<void> {
-    const { feed, json, store } = this.#deps;
-    const [manifest, rollout] = await Promise.all([json(`${feed}/renderer.json`), json(`${feed}/rollout.json`)]);
-    const active = this.#active;
-    // The rollout pulled the build whose page the windows load: back to the built-in page.
-    if (active !== null && rollout !== null && pulled(rollout, active.payload.version)) {
-      this.#deps.log(`The window page ${active.payload.version} was pulled from the rollout; back to the app's own`);
-      store.deactivate();
-      this.#switch(null);
-    }
+    const { feed, json, store, running } = this.#deps;
+    const [manifest, withdrawn, rollout] = await Promise.all([
+      json(`${feed}/renderer.json`),
+      json(`${feed}/renderer-withdrawn.json`),
+      json(`${feed}/rollout.json`),
+    ]);
+    // A withdrawal list that checks out is kept (renderer-store.ts); one missing or forged changes nothing.
+    if (withdrawn !== null) store.withdrawals(withdrawn);
     // Unsigned fields first, only to skip a download: install checks the signature before anything is written.
     const candidate = typeof manifest === "object" && manifest !== null ? parsePayload(String((manifest as { payload?: unknown }).payload)) : null;
-    if (candidate === null || candidate.version === this.#active?.payload.version) return;
-    const why = refusal(candidate, this.#deps.running(), store.state, rollout !== null && pulled(rollout, candidate.version));
+    const gone = (p: Payload): boolean => store.state.revoked.includes(p.sha256) || (rollout !== null && pulled(rollout, p.version));
+    // The rollout pulled, or the feed withdrew, the page the windows load: back to the last good one, else the app's own.
+    const active = this.#active;
+    if (active !== null && gone(active.payload)) {
+      const back = store.withdraw(running, gone);
+      this.#deps.log(`The window page ${active.payload.version} was pulled or withdrawn; back to ${back?.payload.version ?? "the app's own"}`);
+      this.#switch(back, true);
+    }
+    if (candidate === null || candidate.sha256 === this.#active?.payload.sha256) return;
+    const why = refusal(candidate, running(), store.state, gone(candidate), this.#active?.payload ?? null);
     if (why !== null) return;
     await this.#take(manifest, candidate);
   }
@@ -154,12 +176,12 @@ export class RendererHot {
       return;
     }
     this.#deps.log(`The window page ${bundle.payload.version} is in; windows switch to it at a quiet moment`);
-    this.#switch(bundle);
+    this.#switch(bundle, false);
   }
 
   /** A window's page started loading: it loads the active bundle. */
   pageStarted(id: number): void {
-    this.#pages.set(id, this.version());
+    this.#pages.set(id, this.key());
   }
 
   pageGone(id: number): void {
@@ -173,7 +195,7 @@ export class RendererHot {
 
   /** Whether the window's page isn't the one new windows load. */
   stale(id: number): boolean {
-    return this.#pages.has(id) && this.#pages.get(id) !== this.version();
+    return this.#pages.has(id) && this.#pages.get(id) !== this.key();
   }
 
   /** The page in a window died or didn't load: its bundle, if it is the active one, failed. */
@@ -187,21 +209,23 @@ export class RendererHot {
   }
 
   #fail(id: number, what: string, onlyOnTrial: boolean): void {
-    const version = this.#pages.get(id) ?? null;
-    if (version === null || version !== this.version()) return;
+    const key = this.#pages.get(id) ?? null;
+    const active = this.#active;
+    if (key === null || active === null || key !== active.key) return;
     const { store } = this.#deps;
     if (onlyOnTrial && store.state.confirmed) return;
-    this.#deps.log(`The window page ${version} ${what}; back to the app's own page, and ${version} won't be taken again`);
-    store.fail(version);
-    this.#switch(null);
+    const { version } = active.payload;
+    const back = store.fail(active.payload, this.#deps.running);
+    this.#deps.log(`The window page ${version} ${what}; back to ${back?.payload.version ?? "the app's own page"}, and ${version} won't be taken again`);
+    this.#switch(back, true);
   }
 
   /** The page finished loading: once it stays up TRIAL_STABLE_MS, its bundle is out of its trial. */
   pageReady(id: number): void {
-    const version = this.#pages.get(id) ?? null;
-    if (version === null || version !== this.version() || this.#deps.store.state.confirmed) return;
+    const key = this.#pages.get(id) ?? null;
+    if (key === null || key !== this.key() || this.#deps.store.state.confirmed) return;
     this.#deps.later(TRIAL_STABLE_MS, () => {
-      if (this.#pages.get(id) === version && this.version() === version) this.#deps.store.confirm(version);
+      if (this.#pages.get(id) === key && this.key() === key) this.#deps.store.confirm(key);
     });
   }
 }
