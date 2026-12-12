@@ -4,6 +4,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { chat, jsTake } from "../chat/index.ts";
+import { EVENT_MESSAGE_MAX } from "../chat/rules.ts";
 import { getMemoryChange, visibleChangeTo } from "../memory/changes_store.ts";
 
 /** Another person's sidebar order, pins and sections are theirs alone (W214, W232, W580). */
@@ -69,10 +70,27 @@ export function eventFor(hub: Hub, caller: Caller, event: HubEvent): HubEvent | 
     if (typeof id !== "string") return undefined;
     const message = chat(hub).byId(id) ?? embedded;
     if (!message || !matches(event, message, id)) return undefined;
+    let projected: MemoryChange | undefined;
     for (const line of [message, embedded]) {
       if (!line || (!line.remembered && !line.memoryRefreshed)) continue;
-      // A filtered line still carries the original top-level text and event summary. Never send it in part.
-      if (!matches(event, line, id) || visibleChangeTo(hub.db, line, viewer) !== line) return undefined;
+      if (!matches(event, line, id)) return undefined;
+      const shown = visibleChangeTo(hub.db, line, viewer);
+      if (!shown) return undefined;
+      if (shown !== line) projected = shown;
+    }
+    if (projected) {
+      // Keep the old message shape and Undo link, but no original summary, text or unrelated fields.
+      if (event.type !== "chat.message" || !projected.memoryRefreshed) return undefined;
+      const { projectRef, messageId, seq, createdAt } = message;
+      const { text, memoryRefreshed } = projected;
+      const safe = { projectRef, messageId, seq, author: "system", state: "final" };
+      const body = { ...safe, createdAt, text, memoryRefreshed };
+      // An omitted body on the stream may stand for a large refresh. Keep only the link and summary
+      // there; Activity's hydrated history and memory_get supply the authorized details.
+      if (!embedded && Buffer.byteLength(JSON.stringify(body)) > EVENT_MESSAGE_MAX) {
+        body.memoryRefreshed = { items: [], total: memoryRefreshed.total ?? memoryRefreshed.items.length };
+      }
+      return { ...event, summary: text, data: { ...safe, message: body } };
     }
   }
   return event;

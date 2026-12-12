@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
 import type { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { eventFor } from "../src/hub/app_ws/visible.ts";
 import { decisions } from "../src/hub/ledger/decisions.ts";
 import { importPorts, registerImportAndRefresh, type Turn } from "../src/hub/memory/import.ts";
 import { Memory, projectTarget, userTarget } from "../src/hub/memory/index.ts";
@@ -101,6 +102,15 @@ test("a bot's refresh reads legacy project changes but not personal system lines
   await tick(hub);
   expect(node.launches[0]!.prompt).toContain("fleetd: Shared rule");
   expect(node.launches[0]!.prompt).not.toContain("Private preference");
+});
+
+test("a node too old for refresh leaves a visible shared warning", async () => {
+  const { hub, node } = setup();
+  node.caps.delete(CAP_ALLOWED_ONLY);
+  say(hub, "human", "Refresh this bot.");
+  await tick(hub);
+  const warning = events(hub).page(0, ["chat.activity"]).events[0]!;
+  expect(eventFor(hub, caller("read"), warning)?.summary).toContain("Memory refresh skipped");
 });
 
 // ---- import ----

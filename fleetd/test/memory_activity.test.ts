@@ -2,17 +2,26 @@ import { expect, test } from "bun:test";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { start } from "../src/hub/leads/loops.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { answer } from "../src/hub/memory/calls.ts";
 import { putMemoryChange } from "../src/hub/memory/changes_store.ts";
-import { Memory, userTarget } from "../src/hub/memory/index.ts";
+import { finish } from "../src/hub/memory/refresh.ts";
+import { putRun } from "../src/hub/memory/refresh_store.ts";
+import { Memory, projectTarget, userTarget } from "../src/hub/memory/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { slots } from "../src/hub/slots/index.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { EventsListOutput, MemoryChange } from "../src/shared/contracts.ts";
 import { FakeApp } from "./fake-app.ts";
 import { insertKey } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { FakePorts, GIB } from "./tasks-kit.ts";
+import { workstream } from "./work-kit.ts";
 
 const projectRef = { machineId: "devbox", projectId: "p1" };
 const ada = { personId: "p_aaaaaaaa", name: "Ada" };
@@ -185,6 +194,124 @@ test("Undo of a personal refresh item never publishes its words; shared refresh 
     for (const response of [changes, stream(theirs), JSON.stringify(await call(theirs, "events_list", { projectRef }))]) {
       expect(response).not.toContain(personal);
       expect(response).toContain("Memory refreshed: +1");
+    }
+  } finally {
+    await close();
+  }
+});
+
+for (const personalFirst of [true, false]) {
+  test(`mixed refresh Undo follows each returned list (personal first: ${personalFirst})`, async () => {
+    const { hub, connect, close, owner, other } = fixture();
+    try {
+      const mine = await connect(owner);
+      const theirs = await connect(other);
+      const { seq } = chat(hub).add(projectRef, { author: "human", person: ada, text: "Refresh" }).message;
+      putRun(hub.db, projectRef, { watermark: 0, readTo: seq, threadId: "refresh", items: [] });
+      const refresh = { ...lead, agent: { kind: "memory_refresh" as const } };
+      for (const scope of personalFirst ? ["user", "project"] : ["project", "user"]) {
+        for (const n of [1, 2, 3]) answer(hub, refresh, { op: "remember", scope, effect: "none", text: `${scope} sample ${n}` });
+      }
+      finish(hub, projectRef, true);
+      const view = async (app: FakeApp, input: unknown) => ((await call(app, "memory_get", input)) as { changes: MemoryChange[] }).changes[0]!;
+      const own = await view(mine, {});
+      const bot = await view(theirs, { projectRef });
+      expect(own.memoryRefreshed!.items.map((i) => i.scope)).toEqual(["user", "user", "user"]);
+      expect(bot.memoryRefreshed!.items.map((i) => i.scope)).toEqual(["project", "project", "project"]);
+      const undo = (app: FakeApp, c: MemoryChange, item?: number) => call(app, "memory_undo", { projectRef, messageId: c.messageId, item });
+      const memory = Memory.of(hub);
+      const readOwn = () => memory.read(userTarget(ada.personId));
+      const readBot = () => memory.read(projectTarget(projectRef));
+      await undo(mine, own, 0);
+      expect(readOwn()).not.toContain("user sample 1");
+      expect(readBot()).toContain("project sample 1");
+      await undo(theirs, bot, 1);
+      expect(readBot()).not.toContain("project sample 2");
+      expect(readOwn()).toContain("user sample 2");
+      await undo(mine, own);
+      expect(readOwn()).toBe("");
+      expect(readBot()).toContain("project sample 3");
+      await undo(theirs, bot);
+      expect(readBot()).toBe("");
+    } finally {
+      await close();
+    }
+  });
+}
+
+test("legacy mixed refresh preserves the shared Activity link and Undo without original text", async () => {
+  const { hub, connect, close, other } = fixture();
+  try {
+    const memory = Memory.of(hub);
+    memory.set(userTarget(ada.personId), `- ${personal}\n`);
+    memory.set(projectTarget(projectRef), `- ${shared}\n`);
+    const memoryRefreshed = { items: [{ scope: "user" as const, person: ada.personId, text: personal }, { scope: "project" as const, text: shared }] };
+    const message = chat(hub).add(projectRef, { author: "system", text: personal, memoryRefreshed }).message;
+    const { messageId, seq, author, state, createdAt: at } = message;
+    for (const embedded of [message, undefined]) {
+      events(hub).append({ ...projectRef, at, type: "chat.message", summary: personal, data: { projectRef, messageId, seq, author, state, message: embedded } });
+    }
+    const app = await connect(other);
+    const page = (await call(app, "events_list", { projectRef, types: ["chat.activity"] })) as EventsListOutput;
+    expect(page.events).toHaveLength(2);
+    for (const e of page.events) {
+      expect(JSON.stringify(e)).toContain(messageId);
+      expect(JSON.stringify(e)).toContain("Memory refreshed: +1");
+    }
+    for (const text of [JSON.stringify(page), stream(app)]) {
+      expect(text).not.toContain(personal);
+      expect(text).toContain("Memory refreshed: +1");
+    }
+    await call(app, "memory_undo", { projectRef, messageId, item: 0 });
+    expect(memory.read(projectTarget(projectRef))).toBe("");
+    expect(memory.read(userTarget(ada.personId))).toContain(personal);
+  } finally {
+    await close();
+  }
+});
+
+test("saved prompts separate the launch owner's memory from the shared prompt and withhold unscoped old text", async () => {
+  const { hub, connect, close, owner, other, agent } = fixture();
+  try {
+    hub.db.conn.run("UPDATE people SET removed_ms = 1 WHERE person_id = ?", [ben.personId]);
+    start(hub);
+    const systems: string[] = [];
+    Object.assign(leadWiring(hub).ports, {
+      launch: async (_machine: string, input: { systemPrompt: string }) => `lead-${systems.push(input.systemPrompt)}`,
+      send: async () => false,
+    });
+    const memory = Memory.of(hub);
+    memory.set(userTarget(ada.personId), `- ${personal}\n`);
+    memory.set(projectTarget(projectRef), `- ${shared}\n`);
+    await leads(hub).start(projectRef);
+    expect(systems[0]!.includes(personal)).toBe(true);
+    const ports = new FakePorts();
+    const order = workstream(hub, projectRef, "Synthetic order");
+    order.source.text = order.title;
+    hub.db.conn.run("UPDATE workstreams SET data = ? WHERE n = 1", [JSON.stringify(order)]);
+    ports.workstreamOf = () => order;
+    ports.link(projectRef.machineId);
+    slots(hub).observeMachine(projectRef.machineId, "devbox", { cpus: 16, load1: 0.5, memTotalBytes: 32 * GIB });
+    const task = await new Tasks(hub, ports).spawn(lead, { workstreamId: order.workstreamId, title: "Synthetic writer", kind: "write", prompt: "Check the fixtures." });
+    expect(ports.launches[0]?.request.systemPrompt?.includes(personal)).toBe(true);
+    const writer = task.threadRef!.threadId;
+    hub.db.conn.run("UPDATE people SET removed_ms = NULL WHERE person_id = ?", [ben.personId]);
+    chat(hub).add(projectRef, { author: "system", text: personal, remembered: { scope: "user", person: ada.personId, text: personal } });
+    await leads(hub).restart(projectRef);
+    hub.db.conn.run(`INSERT INTO session_prompts (machine_id,thread_id,project_id,started_at,refs,text_sha,text)
+      VALUES (?, 'older', ?, ?, '[]', 'old', ?)`, [projectRef.machineId, projectRef.projectId, new Date(hub.clock.now()).toISOString(), personal]);
+    const read = async (app: FakeApp, threadId: string) => {
+      const out = await call(app, "session_prompt_get", { machineId: projectRef.machineId, threadId }) as { session: { text: string } };
+      return out.session.text;
+    };
+    const mine = await connect(owner);
+    for (const id of ["lead-1", writer]) expect((await read(mine, id)).includes(personal)).toBe(true);
+    for (const app of [await connect(other), await connect(agent)]) {
+      for (const thread of ["lead-1", "lead-2", writer, "older"]) {
+        const shown = await read(app, thread);
+        expect(shown.includes(personal)).toBe(false);
+        if (thread !== "older") expect(shown.includes(shared)).toBe(true);
+      }
     }
   } finally {
     await close();

@@ -211,7 +211,7 @@ export function register(tools: Registry): void {
 
   tools.add("session_prompt_get", (hub, caller, input) => {
     requireRole(caller, "read", input.machineId);
-    const session = prompts(hub.db).session(input.machineId, input.threadId);
+    const session = prompts(hub.db).session(input.machineId, input.threadId, caller.kind === "human" ? caller.person?.personId : undefined);
     if (!session) {
       throw new ToolError(
         "not_found",
