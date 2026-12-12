@@ -3,6 +3,9 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { renderLeadStart } from "../src/hub/leads/prompt.ts";
+import { leadModels, offered } from "../src/hub/projects/picks.ts";
+import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, type ReviewDecision } from "../src/hub/reviews/plan.ts";
@@ -11,7 +14,7 @@ import { withReviews } from "../src/hub/reviews/service.ts";
 import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
-import type { Change } from "../src/shared/contracts.ts";
+import type { Change, Task } from "../src/shared/contracts.ts";
 import { assignedReviewer } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
@@ -49,6 +52,44 @@ function lab() {
   });
   return { k, start, change, run, write, report, decide, get reviews() { return reviews; }, restart() { reviews = withReviews(k.train, k.host); } };
 }
+
+test("a fresh bot with no instructions can assign its one usable model to an independent clean review", async () => {
+  const k = tasksKit();
+  try {
+    const { projectRef } = k.lead;
+    const set = prompts(k.hub.db).current(projectRef);
+    expect(set.instructions).toEqual([]);
+    const served = { claude: new Set([pair[0]!.model]) };
+    const choices = offered(k.hub, served);
+    expect(choices).toHaveLength(1);
+    const model = choices[0]!;
+    const lead = renderLeadStart(set, projectRef, "Shop", leadModels(k.hub, projectRef, served), "", "", "", undefined);
+    expect(lead.system).toContain(`\`${model.id}\``);
+    expect(lead.system).toContain("one capable reviewer");
+    expect(lead.system).toContain("a second perspective");
+    expect(lead.system).toContain("separate session");
+
+    const pick = { model: model.id, effort: model.defaultEffort };
+    const call = decodeLeadCall(callOf("lead", "spawn_agent", {
+      workstreamId: k.w.workstreamId, title: "Refund totals", prompt: "Fix the refund total", reviewers: [pick],
+    }));
+    const { task } = await leadCall(k.hub, k.t, { ...k.lead, agent: { kind: "lead" } }, call as never) as { task: Task };
+    expect(k.ports.launches[0]!.request.systemPrompt).toContain("smallest fix");
+    expect(k.ports.launches[0]!.request.systemPrompt).toContain("unrelated work");
+    const assigned = new HubHost(k.hub).assignedReviewers({ projectRef, taskId: task.taskId, workstreamId: task.workstreamId } as Change)!;
+    expect(assigned).toEqual([pick]);
+    const l = lab();
+    l.k.host.picked = assigned.map(p => ({ ...p, fast: false }));
+    const change = await l.start();
+    expect(l.k.host.spawns).toHaveLength(1);
+    expect(l.k.host.spawns[0]).toMatchObject({ model: pick.model, reasoning: pick.effort });
+    const reviewer = l.run().slots[0]!.taskId!;
+    expect(reviewer).not.toBe(change.taskId);
+    await l.report(reviewer);
+    expect(l.reviews.gateReady(l.change())).toBe(true);
+    expect(l.k.host.wakes).toHaveLength(0);
+  } finally { k.hub.shutdown.abort(); }
+});
 
 test("the lead's exact choices survive MCP, task creation and multiple PRs; neither tool accepts a worker", async () => {
   const k = tasksKit();
