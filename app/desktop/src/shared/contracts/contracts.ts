@@ -1093,6 +1093,8 @@ export type AppServerMessage = {
 };
 
 export type ApprovalAnswerInput = {
+  /** Required to approve a command in a linked agent's folder. */
+  confirmationId?: string;
   decision: ApprovalDecision;
   /** A denial's reason, passed to the lead. */
   message?: string;
@@ -3504,7 +3506,7 @@ export type CloneTarget = {
 /**
  * A risky command (prod write, spend, delete, credential use), a session's permission prompt, a purchase or a secure
  * input waits for the human: exactly what it would do, then Approve or Deny. Answered with `approval_answer`, naming
- * `requestId`. Exactly one of `gated`, `permission`, `purchase` and `secureInput`.
+ * `requestId`. Exactly one of `gated`, `taskGated`, `permission`, `purchase` and `secureInput`.
  */
 export type CommandApprovalItem = {
   answeredAt?: Timestamp;
@@ -3515,6 +3517,8 @@ export type CommandApprovalItem = {
   finishedAt?: Timestamp;
   /** A gated command: exactly what runs once approved. */
   gated?: GatedRunSpec;
+  /** Approval for a running writer on a verified linked computer, never also gated. */
+  taskGated?: TaskGatedRunSpec;
   /** Where it runs, or the machine of the session that asks. */
   machineId: MachineId;
   /** Why it is open again ("not run: the node was offline when approved"), or why it failed without running. */
@@ -4041,6 +4045,18 @@ export type GatedRunSpec = {
   reason: string;
   secretEnv?: SecretEnvEntry[];
   timeoutSec: number;
+};
+
+export type TaskGatedRunSpec = {
+  argv: string[];
+  class: GatedClass;
+  cwd: string;
+  reason: string;
+  timeoutSec: number;
+  confirmationId: string;
+  machineId: MachineId;
+  machineName: string;
+  taskId: TaskId;
 };
 
 /** Where a repo's merges are read from. */
@@ -5001,6 +5017,8 @@ export type HumanRequest = {
   for?: PersonRef;
   /** approval of a gated run: exactly the bytes the node runs. */
   gated?: GatedRunSpec;
+  /** Approval for a running writer on a verified linked computer, never also gated. */
+  taskGated?: TaskGatedRunSpec;
   kind: RequestKind;
   outputTail?: string;
   /** approval of a session's tool prompt, instead of a gated run. */

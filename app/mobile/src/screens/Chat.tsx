@@ -1441,7 +1441,7 @@ function InlineApproval({ chatKey, item }: { chatKey: Key; item: CommandApproval
         picture={project}
         answering={slice?.answering === true}
         error={slice?.error}
-        onAnswer={(d) => session.answer(open.requestId, d)}
+        onAnswer={(d) => session.answer(open.requestId, d, open.taskGated?.confirmationId)}
       />
     </View>
   );

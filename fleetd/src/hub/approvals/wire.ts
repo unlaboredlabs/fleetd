@@ -1,6 +1,7 @@
 // Approvals' ports over the real hub: the node link's secret and
 // gated-run commands, the hub's store, the lead's wake with a request's outcome, and the hooks other areas fill.
 import type { HumanRequest, McpServer, ProjectRef } from "../../shared/contracts.ts";
+import { CAP_GATED_TASK_RUN } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { requestOrder } from "../chat/about.ts";
@@ -22,6 +23,7 @@ import {
   NodeCommandError,
   type PendingPermission,
 } from "./ports.ts";
+import { checkedTaskRun, enrolledIdentity } from "./task_target.ts";
 import { Requests } from "./store.ts";
 
 /** A node that keeps an approved command's result for a `gated_resume` (node_link.rs `CAP_GATED_RESUME`). */
@@ -69,6 +71,11 @@ export function linkNodes(hub: Hub): ApprovalNodes {
     },
     async resumeGated(m, requestId, timeoutSec) {
       const port = nodePort(hub);
+      const saved = new Requests(hub.db).record(requestId);
+      if (saved?.request.taskGated && (!saved.route || saved.route.machineId !== m || !port.can(m, CAP_GATED_TASK_RUN) ||
+          saved.route.enrollment !== enrolledIdentity(hub, m))) {
+        throw new NodeCommandError("old", "the linked computer changed or no longer supports this command");
+      }
       // Between links, the hub may see the node's sessions before its new hello: it is not back yet.
       if (!port.onLink(m)) throw offline(m);
       if (!port.can(m, CAP_GATED_RESUME)) throw new NodeCommandError("old", `fleetd on ${m} is too old to keep a command's result`);
@@ -101,7 +108,7 @@ function verifiedRequest(hub: Hub, request: HumanRequest, order: string): boolea
     const task = TaskRecords.byThread(hub.db.conn, { machineId: r.machineId, threadId: request.permission.threadId })?.task;
     return task?.workstreamId === order && task.projectRef.machineId === r.machineId && task.projectRef.projectId === r.projectId;
   }
-  if (!(request.gated && (request.state === "ran" || request.state === "failed")) && !(request.secret && request.state === "stored")) return false;
+  if (!((request.gated || request.taskGated) && (request.state === "ran" || request.state === "failed")) && !(request.secret && request.state === "stored")) return false;
   const person = request.answeredByPerson && getOn(hub.db.conn, request.answeredByPerson.personId);
   return !!person && !person.removedAt && readWorkstream(hub.db.conn, order)?.startedBy?.personId === person.personId;
 }
@@ -185,6 +192,10 @@ export function hooksFilled(hub: Hub, base: ApprovalHooks): ApprovalHooks {
 export function hubDeps(hub: Hub): ApprovalsDeps {
   const deps: ApprovalsDeps = {
     requests: new Requests(hub.db),
+    prepareTask(request, route, personId) {
+      const input = checkedTaskRun(hub, request, route, personId);
+      return async () => gatedOutcome(await nodePort(hub).request(input.machineId, { ...input, t: "gated_task_run" }));
+    },
     nodes: linkNodes(hub),
     hub: storeHub(hub, async (r) => {
       try {

@@ -1280,6 +1280,52 @@
       ],
       "type": "object"
     },
+    "GatedTaskRunCall": {
+      "description": "`gated_task_run`: a lead asks a person to run this command in a running writer's verified folder on a linked computer. No directory override or secret variables.",
+      "properties": {
+        "op": {
+          "const": "gated_task_run",
+          "type": "string"
+        },
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "class": {
+          "$ref": "defs.json#/$defs/GatedClass"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeoutSec": {
+          "default": 1800,
+          "maximum": 14400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "workstreamId": {
+          "$ref": "defs.json#/$defs/WorkstreamId"
+        },
+        "taskId": {
+          "$ref": "defs.json#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "argv",
+        "class",
+        "reason",
+        "workstreamId",
+        "taskId"
+      ],
+      "type": "object",
+      "additionalProperties": false
+    },
     "GithubTokenRenewCall": {
       "description": "`github_token_renew`: an agent's `git` or `gh` found its order's `GH_TOKEN` a placeholder GitHub refuses (the hub\nhanded none yet, or the last one ended unrenewed). The hub renews the token of the agent's order on its machine now,\nhanding it to the machine before it answers, rather than at its next sweep.",
       "type": "object"
@@ -1745,6 +1791,19 @@
           "properties": {
             "op": {
               "const": "gated_run",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/GatedTaskRunCall",
+          "properties": {
+            "op": {
+              "const": "gated_task_run",
               "type": "string"
             }
           },

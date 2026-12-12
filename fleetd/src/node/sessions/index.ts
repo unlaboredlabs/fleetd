@@ -714,13 +714,18 @@ export class SessionService {
     return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
   }
 
+  #keepUnsent(c: Change, run: RunInfo, text: string): void {
+    const local = c.row.local;
+    const prior = local.unsent?.length ? local.unsentRunIds : [];
+    local.unsentRunIds = !prior || run.carriedRunIds === null ? null : [...prior, ...(run.carriedRunIds ?? []), run.id];
+    (local.unsent ??= []).push(text);
+    c.steers.hold(run.id);
+  }
+
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
     const text = this.#unreadInput(id, run.id);
-    if (text) {
-      c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
-      c.steers.hold(run.id);
-    }
+    if (text) this.#keepUnsent(c, run, text);
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -1602,7 +1607,10 @@ export class SessionService {
       row.local.setupPending = true;
     }
     // Started ahead of its first turn: no run, and claude gets the prompt with the first send.
-    if (launch.ahead) row.local.unsent = [prompt];
+    if (launch.ahead) {
+      row.local.unsent = [prompt];
+      row.local.unsentRunIds = [];
+    }
     if (launch.restore) {
       const file = claude.sessionFile(row.local.configDir, cwd, id);
       if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
@@ -1658,7 +1666,8 @@ export class SessionService {
     return this.update(id, (c) => {
       if (c.runs.some((r) => r.id === runId)) return false;
       const queued = c.runs.some((r) => isActive(r.status));
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
+      const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       return true;
     });
@@ -1670,7 +1679,8 @@ export class SessionService {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
       const queued = c.runs.some((r) => isActive(r.status));
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
+      const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
@@ -1848,10 +1858,7 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls !== "sandbox") return;
-        if (text) {
-          c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
-          c.steers.hold(run.id);
-        }
+        if (text) this.#keepUnsent(c, run, text);
         if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
@@ -1875,6 +1882,15 @@ export class SessionService {
     const unsent = this.store.session(id)?.local.unsent ?? [];
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
+    // Record provenance before handoff: a replacement node can adopt the host immediately after send.
+    if (unsent.length) {
+      this.update(id, (c) => {
+        const run = c.runs.find((r) => r.id === runId);
+        if (!run) throw notFound(`no run ${runId}`);
+        const prior = c.row.local.unsentRunIds;
+        run.carriedRunIds = !prior || run.carriedRunIds === null ? null : [...new Set([...prior, ...(run.carriedRunIds ?? [])])];
+      });
+    }
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
     if (unsent.length) {
       this.update(id, (c) => {
@@ -1882,6 +1898,7 @@ export class SessionService {
         const text = [...unsent, command.Send.text].join("\n\n");
         c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
         delete c.row.local.unsent;
+        delete c.row.local.unsentRunIds;
       });
     }
   }
@@ -2053,7 +2070,10 @@ export class SessionService {
     }
     stages.end();
     if (ahead && note) {
-      this.update(id, (c) => void (c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])]));
+      this.update(id, (c) => {
+        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
+        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
+      });
       return [live, undefined];
     }
     return [live, note];

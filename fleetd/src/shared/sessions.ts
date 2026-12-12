@@ -699,6 +699,8 @@ export type RunInfo = {
   endedAt?: Timestamp;
   failure?: RunFailure;
   usage?: RunUsage;
+  /** Earlier queued messages prepended to this run on recovery. Null when their identity was lost. */
+  carriedRunIds?: string[] | null;
   supersededBy?: string;
   /** The successor stopped this turn rather than steering within it. */
   supersededByStop?: true;
@@ -744,6 +746,8 @@ export type SessionSummary = {
   activeRunStatus?: RunStatus;
   /** Inputs delivered into the current turn, including same-turn steers but excluding anything still queued. */
   turnRunIds?: string[];
+  /** Includes recovered inputs and provider continuations, even when only one run is still active. */
+  turnInputsComplete?: true;
   pendingPermission?: PendingPermission;
   /** The last assistant text, cut to its last 2000 characters, the first of them "…" when cut. */
   latestAssistantTail?: string;

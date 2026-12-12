@@ -18,7 +18,14 @@ import { InlineChatItem } from "./InlineChatItem";
 
 // The sign-in forms' ids, Q41 to Q43, are other fixtures' too: here they are Q941 to Q943.
 const forms = signIns.items.map((x) => ({ ...x, requestId: x.requestId.replace(/^Q/, "Q9") }));
-const items = [...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
+const linked = {
+  requestId: "Q801", kind: "command_approval", machineId: "home", state: "open",
+  taskGated: {
+    argv: ["echo", "example"], class: "credential", cwd: "/work/agent", reason: "Check the example", timeoutSec: 60,
+    machineId: "devbox", machineName: "Build computer", taskId: "T4", confirmationId: "this-card",
+  },
+};
+const items = [linked, ...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
 const item = (id: string): ChatItem => {
   const it = items.find((x) => x.requestId === id);
   if (it === undefined) throw new Error(`no item ${id}`);
@@ -128,6 +135,28 @@ const click = async (b: HTMLButtonElement) => {
 };
 const settle = () => act(async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
+});
+
+describe("a linked command", () => {
+  it("shows the bound computer, folder and whole command before asking for confirmation", async () => {
+    const hub = await render("Q801");
+    expect(host.textContent).toContain("Build computer (devbox)");
+    expect(host.textContent).toContain("/work/agent");
+    expect(host.textContent).toContain("echo example");
+    expect(has("Show command")).toBe(false);
+    await click(button("Approve"));
+    expect(hub.answers).toEqual([]);
+    expect(one("[role=group]").textContent).toContain("Run this command on Build computer (devbox)?");
+    await click(button("Yes, run it"));
+    expect(hub.answers).toEqual([{ requestId: "Q801", decision: "approve", confirmationId: "this-card" }]);
+  });
+
+  it("can deny without confirming execution", async () => {
+    const hub = await render("Q801");
+    await click(button("Deny"));
+    expect(hub.answers).toEqual([{ requestId: "Q801", decision: "deny" }]);
+    expect(has("Approve")).toBe(false);
+  });
 });
 
 describe("a command that can't be undone", () => {

@@ -335,18 +335,24 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
   const preview = r.permission?.preview;
   let wants: string;
   let risk: ApprovalView["risk"];
-  if (r.gated !== undefined) {
+  const linked = r.taskGated;
+  const command = linked ?? r.gated;
+  if (command !== undefined) {
     wants = "wants to run a command";
-    risk = r.gated.class;
-    add("Why", r.gated.reason, { prose: true, lines: true });
-    // The reason is what a person approves on; the exact command, a shell blob as often as not, is one tap away.
-    const words = r.gated.argv.map(shellWord);
-    add("Command", words.join(" "), { mono: true, words, lines: true, more: true });
-    // The folder from its owner's home, and the machine, which the hub's own sentence (Asked) is otherwise the only
-    // one to say: that sentence repeats Why and In, so a command's card leaves it out.
-    add("In", r.gated.cwd === undefined ? undefined : tilde(r.gated.cwd), { mono: true });
-    add("On", r.projectRef.machineId);
-    add("Secrets", list(r.gated.secretEnv?.map((e) => e.name)));
+    risk = command.class;
+    add("Why", command.reason, { prose: true, lines: true });
+    const words = command.argv.map(shellWord);
+    // Linked approvals must show the exact command and destination on the card, not the clipped summary.
+    if (linked !== undefined) {
+      add("On", linked.machineName === linked.machineId ? linked.machineId : `${linked.machineName} (${linked.machineId})`);
+      add("In", linked.cwd, { mono: true });
+      add("Command", words.join(" "), { mono: true, words, lines: true });
+    } else {
+      add("Command", words.join(" "), { mono: true, words, lines: true, more: true });
+      add("In", command.cwd === undefined ? undefined : tilde(command.cwd), { mono: true });
+      add("On", r.projectRef.machineId);
+      add("Secrets", list(r.gated?.secretEnv?.map((e) => e.name)));
+    }
   } else if (preview !== undefined) {
     // The hub words it to follow "<the project> wants to": "Use create_page on docs".
     wants = `wants to ${preview.title.charAt(0).toLowerCase()}${preview.title.slice(1)}`;
@@ -367,7 +373,7 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
     wants = "asks for approval";
   }
   // A command's text is the workspace's summary of the fields above ("Run … on … in …: why"), so it isn't said again.
-  if (r.gated === undefined) add("Asked", r.text, { lines: true });
+  if (command === undefined) add("Asked", r.text, { lines: true });
   const hidden = hasHidden(who) || hasHidden(wants) || fields.some((f) => (f.words ?? [f.value]).some((v) => hasHidden(v, f.lines === true)));
   return { title: `${who} ${wants}`, who, wants, risk, fields, hidden };
 };

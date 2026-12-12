@@ -90,7 +90,8 @@ Each tool below says when only one of them gets it.
 
 - <span id="request_secret"></span>`request_secret`: Ask you for a secret, such as an API key. It sees only a fingerprint. Lead only.
 - <span id="request_withdraw"></span>`request_withdraw`: Take back a request it no longer needs. Lead only.
-- <span id="gated_run"></span>`gated_run`: Run a risky command, once you approve it. Lead only.
+- <span id="gated_run"></span>`gated_run`: Run a risky command on the lead's computer, once you approve it. A folder does not select a computer. Lead only.
+- <span id="gated_task_run"></span>`gated_task_run`: Ask to run a command in a running writer's folder on a linked computer. Check the computer, folder and command before approving. Denying runs nothing. Lead only.
 - <span id="confirm_step"></span>`confirm_step`: Click a final Confirm or Submit on a site, by the bot's approval mode. Lead only.
 
 ### Screens
@@ -122,7 +123,8 @@ The workspace enforces these on every call, whatever an agent was told.
 - Only a lead starts agents (`spawn_agent`), and agents can't start their own.
 - A lead has at most 32 agents open at once, or twice the bot's max agents when that is more.
 - How many agents run at once is capped per bot (Max agents in the chat) and per machine (Settings › Workspace › Machines; unset, what the machine fits, at most 64). More wait and start by themselves. The lead doesn't count.
-- A command of class `irreversible`, `money` or `credential` goes through `gated_run`: it runs only after you approve it, for at most 4 hours.
+- A command of class `irreversible`, `money` or `credential` goes through `gated_run` or `gated_task_run`: it runs only after you approve it, for at most 4 hours.
+- For a linked writer, the lead gives `gated_task_run` its `taskId`, `workstreamId`, `argv`, `class`, `reason` and optionally `timeoutSec`. The workspace verifies the bot and open order. There is no computer or folder override and no `secretEnv`. Update the workspace, node and app first. If the writer moves or the target is unavailable, the command never falls back to another computer.
 
 These limits cover calls to fleetd, not the agent's own shell, which can do what your OS user can. See [What an agent can reach](/docs/security#agent-reach).
 
