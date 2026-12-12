@@ -404,7 +404,8 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
     [
       ["request_secret", "Ask you for a secret, such as an API key. It sees only a fingerprint."],
       ["request_withdraw", "Take back a request it no longer needs."],
-      ["gated_run", "Run a risky command, once you approve it."],
+      ["gated_run", "Run a risky command on the lead's computer, once you approve it. A folder does not select a computer."],
+      ["gated_task_run", "Ask to run a command in a running writer's folder on a linked computer. Check the computer, folder and command before approving. Denying runs nothing."],
       ["confirm_step", "Click a final Confirm or Submit on a site, by the bot's approval mode."],
     ],
   ],
@@ -568,8 +569,11 @@ function limits(lead: ToolSpec[], task: ToolSpec[]): string {
     "- How many agents run at once is capped per bot (Max agents in the chat) and per machine (Settings › Workspace › " +
     `Machines; unset, what the machine fits, at most ${HARD_TOP}). More wait and start by themselves. The lead doesn't count.\n`;
   md +=
-    `- A command of class ${orList(gatedClasses.map((c) => `\`${c}\``))} goes through \`gated_run\`: it runs only after you approve it, for at ` +
-    `most ${duration(timeout)}.\n\n`;
+    `- A command of class ${orList(gatedClasses.map((c) => `\`${c}\``))} goes through \`gated_run\` or \`gated_task_run\`: it runs only after you approve it, for at ` +
+    `most ${duration(timeout)}.\n`;
+  md += "- For a linked writer, the lead gives `gated_task_run` its `taskId`, `workstreamId`, `argv`, `class`, `reason` and optionally `timeoutSec`. " +
+    "The workspace verifies the bot and open order. There is no computer or folder override and no `secretEnv`. " +
+    "Update the workspace, node and app first. If the writer moves or the target is unavailable, the command never falls back to another computer.\n\n";
   md +=
     "These limits cover calls to fleetd, not the agent's own shell, which can do what your OS user can. See " +
     "[What an agent can reach](/docs/security#agent-reach).\n";

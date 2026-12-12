@@ -1350,6 +1350,11 @@
     },
     "ApprovalAnswerInput": {
       "properties": {
+        "confirmationId": {
+          "description": "Required to approve a command in a linked agent's folder.",
+          "minLength": 1,
+          "type": "string"
+        },
         "decision": {
           "$ref": "#/$defs/ApprovalDecision"
         },

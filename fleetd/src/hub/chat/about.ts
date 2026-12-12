@@ -12,7 +12,7 @@ import { runHuman, runWindow } from "../leads/requested.ts";
 import { nowMs } from "../store/time.ts";
 
 /** The lead calls that act on one order: what the turn did for it. Reading (brief_read, task_list) touches nothing. */
-export const TOUCHING_OPS: readonly string[] = ["brief_create", "close", "task_spawn", "task_message", "task_cancel", "request_secret", "gated_run"];
+export const TOUCHING_OPS: readonly string[] = ["brief_create", "close", "task_spawn", "task_message", "task_cancel", "request_secret", "gated_run", "gated_task_run"];
 
 /** How long a touch is kept: far longer than any turn. */
 const TOUCH_KEPT_MS = 24 * 60 * 60_000;

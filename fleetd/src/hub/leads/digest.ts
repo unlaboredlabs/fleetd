@@ -101,6 +101,8 @@ function workstreamLines(w: Workstream, facts: WorkstreamFacts | undefined): str
 function requestLine(r: HumanRequest): string {
   const what = r.secret
     ? `secret ${r.secret.key} to enter`
+    : r.taskGated
+      ? `approve your command on ${r.taskGated.machineId}: ${oneLine(r.taskGated.reason, 120)}`
     : r.gated
       ? `approve your command: ${oneLine(r.gated.reason, 120)}`
       : r.permission

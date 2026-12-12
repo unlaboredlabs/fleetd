@@ -158,6 +158,7 @@ export const CAP_MAC_TOOL = "mac_tool";
 export const CAP_AGENTS_MAC = "agents_mac";
 export const CAP_OWN_MAC = "own_mac";
 export const CAP_LINK_DEFLATE = "link_deflate";
+export const CAP_GATED_TASK_RUN = "gated_task_run";
 export const CAP_GATED_RESUME = "gated_resume";
 /** Takes `SessionLaunch.ahead`: claude starts with no run, and the launch's prompt goes in with the first send. */
 export const CAP_LAUNCH_AHEAD = "launch_ahead";
@@ -381,11 +382,18 @@ export type GatedRun = {
   orderId?: string;
 };
 
+/** A separate probe and command tag: a pre-target node must never run this as a plain gated_run. */
+export type GatedTaskTarget = { id: string; machineId: string; projectId: string; threadId: string; orderId: string };
+export type GatedTaskRun = GatedTaskTarget & CmdCheck & { binding: string; requestId: string };
+
 /** Hub -> node, only to nodes listing CAP_GATED_RESUME: the result of the command it ran for `requestId`. */
 export type GatedResume = { id: string; requestId: string; timeoutSec: number };
 
 /** Node -> hub, one per `gated_run` or `gated_resume`. */
 export type GatedResult = {
+  /** Only a successful gated_task_target probe returns these. */
+  cwd?: string;
+  binding?: string;
   id: string;
   exitCode: number | null;
   outputTail: string;
@@ -535,6 +543,8 @@ export type HubToNodeFrames = {
   cmd_check: CmdCheck;
   secret_deliver: SecretDeliver;
   gated_run: GatedRun;
+  gated_task_target: GatedTaskTarget;
+  gated_task_run: GatedTaskRun;
   gated_resume: GatedResume;
   node_action: NodeAction;
   spans_ack: SpansAck;
@@ -546,6 +556,8 @@ export const REPLY_OF = {
   cmd_check: "cmd_result",
   secret_deliver: "secret_result",
   gated_run: "gated_result",
+  gated_task_target: "gated_result",
+  gated_task_run: "gated_result",
   gated_resume: "gated_result",
   node_action: "node_action_result",
   session_call: "session_reply",

@@ -3,8 +3,8 @@
 // - secret (`request_secret`): the desktop app seals the value to the sink machine's box key; the hub relays the
 //   ciphertext to that node without storing it and keeps only the fingerprint the node reports. An `order:` sink
 //   makes it one variable of an open order's agents on the project's machine, until the order closes.
-// - approval of a command (`gated_run`): the exact command is stored; once a person approves it, the project's node
-//   runs those bytes and the exit code and output tail go to the lead.
+// - approval of a command: the exact command runs only once a person approves. `gated_run` uses the lead's computer;
+//   `gated_task_run` requires the recorded linked writer and its original working folder, or nothing runs.
 // - approval of a project's purchase or secure input (purchases.ts, secure_input.ts), and of a tool prompt
 //   (permissions.ts).
 // Every change is announced as `request.opened` / `request.updated`; the chat shows each request as its item.
@@ -42,6 +42,7 @@ import {
   type RequestSecretCall,
   RUNNING,
 } from "./rules.ts";
+import type { TaskRoute } from "./task_target.ts";
 import { clip, shownArgv } from "./text.ts";
 
 export { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
@@ -67,6 +68,7 @@ export type ApprovalCaller = {
 
 export type ApprovalsDeps = {
   requests: Requests;
+  prepareTask?(request: HumanRequest, route: TaskRoute, personId?: string): () => Promise<GatedOutcome>;
   nodes: ApprovalNodes;
   hub: ApprovalHub;
   hooks: ApprovalHooks;
@@ -144,6 +146,7 @@ export class Approvals {
     const project = projectOf(r);
     let what = "";
     if (r.secret) what = `secret ${r.secret.key}`;
+    else if (r.taskGated) what = shownArgv(r.taskGated.argv);
     else if (r.gated) what = shownArgv(r.gated.argv);
     else if (r.permission) what = `${r.permission.toolName} ${r.permission.summary}`;
     else if (r.purchase) what = `purchase at ${r.purchase.shop.domain} (${r.purchase.total.amount} ${r.purchase.total.currency})`;
@@ -210,7 +213,7 @@ export class Approvals {
   }
 
   /** As `change`, only while the request is still `from`: the one write that moves it wins, any other is refused. */
-  changeFrom(id: string, from: RequestState, f: (r: HumanRequest) => void): HumanRequest {
+  changeFrom(id: string, from: RequestState, f: (r: HumanRequest, route?: TaskRoute) => void): HumanRequest {
     let r: HumanRequest;
     try {
       r = this.deps.requests.updateFrom(id, from, f);
@@ -226,6 +229,7 @@ export class Approvals {
     const evidence = clip(why, EVIDENCE_MAX);
     return this.changeFrom(id, "approved", (r) => {
       r.state = "open";
+      if (r.taskGated) r.taskGated.confirmationId = crypto.randomUUID();
       r.evidence = evidence;
       delete r.answeredAt;
       delete r.answeredBy;
@@ -468,10 +472,11 @@ export class Approvals {
   }
 
   /** `gated_run`: opens the approval holding exactly this command, run in the project workspace by default. */
-  async gatedRun(project: ProjectRef, call: GatedRunInput): Promise<HumanRequest> {
-    const target = this.deps.hub.runTarget?.(project);
+  async gatedRun(project: ProjectRef, call: GatedRunInput, task?: { cwd: string; route: TaskRoute }): Promise<HumanRequest> {
+    if (task && (call.cwd !== undefined || call.secretEnv !== undefined)) throw refuse("invalid", "A linked command takes no cwd or secretEnv.");
+    const target = task?.route ?? this.deps.hub.runTarget?.(project);
     const runMachine = target?.machineId ?? project.machineId;
-    const root = target?.workspaceRoot ?? (await this.deps.hub.workspaceRoot(project));
+    const root = task?.cwd ?? target?.workspaceRoot ?? (await this.deps.hub.workspaceRoot(project));
     if (root === undefined) {
       throw refuse(
         "not_found",
@@ -484,19 +489,16 @@ export class Approvals {
     const why = gatedRefusal(call, cwd);
     if (why) throw refuse("invalid", `The command is not one fleetd can store: ${why}.`);
     const now = this.deps.clock.now();
+    const spec = { argv: call.argv, cwd, class: call.class as never, reason: call.reason, timeoutSec: call.timeoutSec };
     return this.create({
       projectRef: project,
       workstreamId: call.workstreamId,
       kind: "approval",
       text: clip(`Run ${shownArgv(call.argv)} on ${runMachine} in ${cwd}: ${call.reason}`, 500),
-      gated: {
-        argv: call.argv,
-        cwd,
-        class: call.class as never,
-        reason: call.reason,
-        timeoutSec: call.timeoutSec,
-        ...(call.secretEnv !== undefined ? { secretEnv: call.secretEnv } : {}),
-      },
+      ...(task ? {
+        taskRoute: task.route,
+        taskGated: { ...spec, machineId: runMachine, machineName: task.route.machineName, taskId: task.route.taskId, confirmationId: crypto.randomUUID() },
+      } : { gated: { ...spec, ...(call.secretEnv !== undefined ? { secretEnv: call.secretEnv } : {}) } }),
       at: isoMs(now),
       atMs: now,
     });
@@ -520,7 +522,7 @@ export class Approvals {
    * `approval_answer`: a person approves or denies an open approval. A command runs on the project's node; a tool
    * prompt's answer goes to the waiting run.
    */
-  async answer(caller: ApprovalCaller, requestId: string, approve: boolean, message?: string): Promise<HumanRequest> {
+  async answer(caller: ApprovalCaller, requestId: string, approve: boolean, message?: string, confirmationId?: string): Promise<HumanRequest> {
     if (!caller.human) {
       throw refuse("forbidden", "Only a person approves or denies a request.", "Answer it in the fleetd app, or with a --human key.");
     }
@@ -538,10 +540,22 @@ export class Approvals {
     const at = this.now();
     const reason = !approve && message !== undefined && message.trim() !== "" ? message : undefined;
     // Guarded on open: of two answers at once only one moves it, so a command runs at most once per approval.
-    const answered = this.changeFrom(r.requestId, "open", (r) => {
+    let run: (() => Promise<GatedOutcome>) | undefined;
+    const answered = this.changeFrom(r.requestId, "open", (r, route) => {
+      const target = r.taskGated;
+      if (approve && confirmationId !== target?.confirmationId) {
+        throw refuse("invalid", "Review the computer, folder and command in an updated app before approving.");
+      }
+      if (approve && target) {
+        if (!confirmationId || !route || !this.deps.prepareTask || !caller.allowsOperate(target.machineId)) {
+          throw refuse("forbidden", "Approving this command requires Operate access on the linked computer.");
+        }
+        run = this.deps.prepareTask(r, route, caller.person?.personId);
+      }
       r.state = approve ? "approved" : "denied";
       // A denial reason goes to the lead with it.
       if (reason !== undefined) r.evidence = clip(reason, EVIDENCE_MAX);
+      else if (run && target) r.evidence = `${RUNNING} ${target.machineId}, approved by ${by}`;
       else delete r.evidence;
       r.answeredAt = at;
       r.answeredBy = by;
@@ -577,7 +591,8 @@ export class Approvals {
       await this.deps.hub.wakeRequest(answered);
       return answered;
     }
-    if (approve) void this.runApproved(answered).catch((e) => console.error(`approvals: ${answered.requestId} didn't run:`, e));
+    if (run) void this.runTask(answered, run).catch((e) => console.error(`approvals: ${answered.requestId} did not settle:`, e));
+    else if (approve) void this.runApproved(answered).catch((e) => console.error(`approvals: ${answered.requestId} didn't run:`, e));
     else await this.deps.hub.wakeRequest(answered);
     return this.get(requestId) ?? answered;
   }
@@ -605,7 +620,7 @@ export class Approvals {
       throw refuse(
         "not_found",
         `There is no request ${requestId} in your bot.`,
-        "Use a requestId your own request_secret or gated_run returned.",
+        "Use a requestId your own request_secret, gated_run or gated_task_run returned.",
       );
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to withdraw.");
@@ -694,7 +709,7 @@ export class Approvals {
    */
   runningOn(machineId: string): number {
     return this.listQuiet({ states: ["approved"], kind: "approval" }).filter(
-      (r) => r.gated !== undefined && r.projectRef.machineId === machineId && r.evidence?.startsWith(RUNNING) === true,
+      (r) => (r.gated || r.taskGated) && (r.taskGated?.machineId ?? r.projectRef.machineId) === machineId && r.evidence?.startsWith(RUNNING) === true,
     ).length;
   }
 
@@ -704,9 +719,9 @@ export class Approvals {
    */
   reopenUnfinished(): void {
     for (const r of this.listQuiet({ states: ["approved"], kind: "approval" })) {
-      if (!r.gated) continue;
+      if (!r.gated && !r.taskGated) continue;
       if (r.evidence?.startsWith(RUNNING)) {
-        const ranOn = /^running on ([^, ]+)/u.exec(r.evidence ?? "")?.[1] ?? this.deps.hub.runTarget?.(projectOf(r))?.machineId ?? r.projectRef.machineId;
+        const ranOn = r.taskGated?.machineId ?? /^running on ([^, ]+)/u.exec(r.evidence ?? "")?.[1] ?? this.deps.hub.runTarget?.(projectOf(r))?.machineId ?? r.projectRef.machineId;
         void this.recover(r, `the workspace restarted while it ran on ${ranOn}`, ranOn).catch((e) =>
           console.error(`approvals: ${r.requestId}'s result wasn't recovered:`, e),
         );
@@ -716,10 +731,22 @@ export class Approvals {
     }
   }
 
+  /** A linked command is sent only once, immediately. A dropped reply permits a result lookup, not a resend. */
+  private async runTask(r: HumanRequest, run: () => Promise<GatedOutcome>): Promise<void> {
+    let outcome: GatedOutcome;
+    try {
+      outcome = await run();
+    } catch (e) {
+      await this.recover(r, e instanceof Error ? e.message : String(e));
+      return;
+    }
+    await this.deps.hub.wakeRequest(this.settle(r, outcome));
+  }
+
   /** Runs an approval's stored command on its project's active node after a person approved it. */
   async runApproved(r: HumanRequest): Promise<void> {
     const spec = r.gated;
-    if (!spec) return;
+    if (!spec || r.taskGated) return;
     const project = projectOf(r);
     const id = r.requestId;
     const target = this.deps.hub.runTarget?.(project);
@@ -833,11 +860,11 @@ export class Approvals {
   async recover(r: HumanRequest, lost: string, onMachine?: string): Promise<void> {
     const id = r.requestId;
     const machine =
-      onMachine ??
+      r.taskGated?.machineId ?? onMachine ??
       /^running on ([^, ]+)/u.exec(r.evidence ?? "")?.[1] ??
       this.deps.hub.runTarget?.(projectOf(r))?.machineId ??
       r.projectRef.machineId;
-    const timeoutSec = r.gated?.timeoutSec ?? 0;
+    const timeoutSec = r.taskGated?.timeoutSec ?? r.gated?.timeoutSec ?? 0;
     const deadline = this.deps.clock.now() + RELINK_WAIT_MS;
     let why: string;
     for (;;) {
@@ -874,9 +901,9 @@ export class Approvals {
   /** Records the node's answer for the approved command `r`: it ran (its exit code and output) or it didn't (why). */
   settle(r: HumanRequest, o: GatedOutcome): HumanRequest {
     const id = r.requestId;
-    const machine = r.projectRef.machineId;
+    const machine = r.taskGated?.machineId ?? r.projectRef.machineId;
     const by = r.answeredBy ?? "";
-    const timeoutSec = r.gated?.timeoutSec ?? 0;
+    const timeoutSec = r.taskGated?.timeoutSec ?? r.gated?.timeoutSec ?? 0;
     const at = this.now();
     if (o.error !== undefined) {
       const why = clip(notRunWhy(machine, o.error), EVIDENCE_MAX);

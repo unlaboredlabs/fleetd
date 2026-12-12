@@ -1,6 +1,7 @@
 // A project's work in groups: its agents by what they do, then their PR, then
 // how they ended; PRs no agent covers; requests and screens waiting on the person. Counted in full, listed at most
 // STATUS_ITEMS_PER_GROUP per group, newest first. Idle and done items stop being news after 7 days.
+import { readRequest } from "../approvals/store.ts";
 import type {
   Change,
   ChangeState,
@@ -124,7 +125,7 @@ function openRequests(hub: Hub, r: ProjectRef, limit: number): HumanRequest[] {
         `${r.machineId}/${r.projectId}`,
         limit,
       ])
-      .map((x) => JSON.parse(x.data) as HumanRequest);
+      .map((x) => readRequest(x.data).request);
   } catch (error) {
     console.warn("status: requests not read:", error);
     return [];

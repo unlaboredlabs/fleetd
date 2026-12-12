@@ -27,7 +27,8 @@ export const notDeliveredLine = (machine: string, why: string) => `not delivered
 /** attention/mod.rs `request_attention`: an open request is loud; an open money or irreversible command, urgent. */
 export function requestAttention(r: HumanRequest): Attention | undefined {
   if (r.state !== "open") return undefined;
-  return r.gated && (r.gated.class === "money" || r.gated.class === "irreversible") ? "urgent" : "loud";
+  const command = r.taskGated ?? r.gated;
+  return command && (command.class === "money" || command.class === "irreversible") ? "urgent" : "loud";
 }
 
 /** How the chat shows a request: the record's fields, in the item's terms. */
@@ -62,8 +63,9 @@ export function chatItem(r: HumanRequest): ChatItem {
   return strip({
     kind: "command_approval",
     requestId: r.requestId,
-    machineId: r.projectRef.machineId,
+    machineId: r.taskGated?.machineId ?? r.projectRef.machineId,
     gated: r.gated,
+    taskGated: r.taskGated,
     permission: r.permission,
     purchase: r.purchase,
     secureInput: r.secureInput,
@@ -87,6 +89,7 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
   const machine = r.projectRef.machineId;
   let what: string;
   if (r.secret) what = `secret ${r.secret.key}`;
+  else if (r.taskGated) what = `your command on ${r.taskGated.machineId} \`${clip(shownArgv(r.taskGated.argv), 200)}\``;
   else if (r.gated) what = `your command \`${clip(shownArgv(r.gated.argv), 200)}\``;
   else if (r.permission) what = `tool prompt ${r.permission.toolName} ${clip(r.permission.summary, 120)}`;
   else if (r.purchase) what = `your purchase at ${r.purchase.shop.domain} (${r.purchase.total.amount} ${r.purchase.total.currency})`;

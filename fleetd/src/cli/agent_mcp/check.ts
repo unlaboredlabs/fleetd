@@ -208,6 +208,7 @@ class Checker {
     const prefix = path === "" ? "" : path;
     for (const key of Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
       const sub = properties[key];
+      if (!sub && schema.additionalProperties === false) return `unknown field \`${key}\``;
       if (!sub) continue;
       // An Option field takes null as absent; a required field, or one with a serde default, doesn't.
       const optional = !required.includes(key) && !("default" in sub);
