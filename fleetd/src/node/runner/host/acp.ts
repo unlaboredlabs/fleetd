@@ -10,7 +10,7 @@
 // its `session/prompt` answer, or from the process exit. A plain send while a turn runs waits for it (Queued). A
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
 // turn on as the new one, so the running run ends superseded by it, as Claude's turn does at its next
-// tool call. fx takes no prompt while one runs, so there a mode-`boundary` send waits as a plain one. A mode-`now` send
+// tool call. fx takes no prompt while one runs, so its steers go ahead of waiting plain sends at turn end. A mode-`now` send
 // cancels the turn, which ends superseded by it too.
 //
 // A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
@@ -296,7 +296,10 @@ export class AcpDriver {
   #sessionId: string | undefined;
   #version = "";
   /** Sends waiting for the session to come up or for the running turn to end, oldest first. */
-  #waiting: { runId: string; text: string }[] = [];
+  #waiting: { runId: string; text: string; mode: SendMode }[] = [];
+  /** How often an fx steer has passed the oldest plain prompt still waiting. */
+  #passed = 0;
+  #started = false;
   /** The run whose prompt is out. */
   #active: string | undefined;
   /** Every run sent and not yet ended. */
@@ -424,7 +427,7 @@ export class AcpDriver {
   send(runId: string, text: string, mode: SendMode, now?: Now): AcpOut {
     const out: AcpOut = { events: [], replies: [] };
     this.#open.push(runId);
-    this.#waiting.push({ runId, text });
+    this.#waiting.push({ runId, text, mode });
     // The agent refused its start before this came: the send fails at once in its words rather than wait forever.
     if (this.#startError !== undefined) {
       this.#startFailed(this.#startError, now ?? systemNow(), out);
@@ -709,11 +712,21 @@ export class AcpDriver {
     }
   }
 
-  /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
+  /** Sends the next waiting prompt, when the session is up and no turn runs. */
   #next(now: Now, out: AcpOut): void {
     if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined || this.#closed) return;
-    const w = this.#waiting.shift();
+    // Never pass the initial prompt (it can carry the brief and unsent instructions). After that give fx
+    // steers the next turn, in order, but let the oldest wake through after three passes. A wake carrying
+    // changed instructions or a compact command has to precede later steers just as another steer does.
+    let next = 0;
+    if (this.#fx && this.#started && (this.#passed < 3 || this.#waiting.some((w) => w.mode === "now"))) {
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.text.startsWith("## Custom instructions from the human") || w.text === COMPACT);
+      if (first > 0) next = first;
+    }
+    this.#passed = next > 0 ? this.#passed + 1 : 0;
+    const [w] = this.#waiting.splice(next, 1);
     if (!w) return;
+    this.#started = true;
     this.#begin(w.runId, now, out);
     // The context grew past the role's size in the turn before: it compacts first, and this prompt goes once it has.
     if (this.#over && !this.#fx && !w.text.trimStart().startsWith("/")) this.#compact(w.runId, w.text, false, out);

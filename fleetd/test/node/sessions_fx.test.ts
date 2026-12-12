@@ -131,6 +131,29 @@ test("OpenAI refusing the key fails the turn in plain words, leaves the machine'
   await until("the next turn to complete", () => (service.store.runs("b1").find((r) => r.id === "r2")?.status === "completed" ? true : undefined));
 });
 
+test("a busy lead's run and transcript follow the person ahead of queued wakes, then the wakes in order", async () => {
+  const id = "busy-lead";
+  const resume = join(home.dir, "resume");
+  const answer = join(home.dir, "answer");
+  const runs = () => service.store.runs(id);
+  expect((await launch(id, { role: "lead", prompt: `until ${resume}`, modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the first turn", () => summary(id)?.latestRun?.status === "running");
+  for (const runId of ["wake1", "wake2", "person", "person"]) {
+    const prompt = runId === "person" ? { text: `until ${answer}`, mode: "boundary" } : { text: "hi" };
+    expect((await call("send", { sessionId: id, runId, ...prompt })).result).toMatchObject({ ok: { queued: true } });
+  }
+  writeFileSync(resume, "");
+  await until("the person's question", () => runs().some((r) => r.id === "person" && r.status === "running"));
+  const active = summary(id)?.activeRunId;
+  const waiting = runs().filter((r) => r.status === "queued").map((r) => r.id);
+  writeFileSync(answer, "");
+  await until("all the turns", () => runs().every((r) => r.status === "completed"));
+  expect(active).toBe("person");
+  expect(waiting).toEqual(["wake1", "wake2"]);
+  expect(summary(id)?.latestRun?.id).toBe("wake2");
+  expect(service.store.newestMessages(id, 50)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(["r1", "person", "wake1", "wake2"]);
+});
+
 test("messages sent while fx ran its own subagent go to a new fx at once, and run as sent, never failed", async () => {
   const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
   expect((await launch("q1", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });

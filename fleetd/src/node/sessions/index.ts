@@ -2395,6 +2395,14 @@ export class SessionService {
                 c.runs.push(run);
               }
               if (run.status === "queued" || run.status === "starting") {
+                // A steer can start ahead of waiting wakes. Put it in the first waiting slot, shifting only
+                // queued runs: settle, adoption and the final outcome must follow the actual order of turns.
+                let slot = run.ordinal;
+                for (let i = c.runs.indexOf(run) - 1; i >= 0; i--) {
+                  const waiting = c.runs[i]!;
+                  if (waiting.status === "queued") [slot, waiting.ordinal] = [waiting.ordinal, slot];
+                }
+                run.ordinal = slot;
                 run.status = "running";
                 run.startedAt ??= c.at;
               }

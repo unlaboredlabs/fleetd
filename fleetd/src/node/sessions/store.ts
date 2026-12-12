@@ -190,7 +190,7 @@ export class NodeStore {
         .run(row.summary.sessionId, row.summary.projectId, JSON.stringify(row.summary), JSON.stringify(row.local));
       const put = this.db.query(
         `INSERT INTO runs (session_id, id, ordinal, json) VALUES (?, ?, ?, ?)
-         ON CONFLICT(session_id, id) DO UPDATE SET json = excluded.json`,
+         ON CONFLICT(session_id, id) DO UPDATE SET ordinal = excluded.ordinal, json = excluded.json`,
       );
       for (const run of runs) put.run(row.summary.sessionId, run.id, run.ordinal, JSON.stringify(run));
       return announce ? this.#append({ type: "session_updated", ...row.summary }) : undefined;
