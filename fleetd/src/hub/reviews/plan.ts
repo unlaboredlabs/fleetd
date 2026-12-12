@@ -5,7 +5,8 @@ import type { StoredFinding } from "./council_view.ts";
 import type { LaneVerdict, Merged } from "./panel_rules.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
-export type Reviewer = { model: string; effort: Effort };
+/** Only the person can mandate reviewers. An exact mandate on any slot fixes the whole roster. */
+export type Reviewer = { model: string; effort: Effort; mandate?: "required" | "exact" };
 export type ReviewDecision = {
   repo: string;
   number: number;
@@ -20,8 +21,24 @@ export type ReviewDecision = {
 export function reviewerError(reviewers: readonly Reviewer[] | undefined, offered: readonly AiModel[]): string | undefined {
   if (!Array.isArray(reviewers) || !reviewers.length || reviewers.length > 32) return "Choose 1 to 32 reviewers.";
   for (const pick of reviewers) {
+    if (pick?.mandate !== undefined && pick.mandate !== "required" && pick.mandate !== "exact") return "Invalid reviewer mandate.";
     const model = offered.find(m => m.id === pick?.model && !m.fast && m.refused === undefined);
     if (!model || !model.efforts.includes(pick.effort)) return `Unavailable reviewer or effort: ${pick?.model} (${pick?.effort}).`;
+  }
+  return undefined;
+}
+
+/** Validate a lead replacement, never a waiver. Consume one match per required session, including duplicates. */
+export function replanError(current: readonly Reviewer[], proposed: readonly Reviewer[]): string | undefined {
+  const exact = current.some(s => s.mandate === "exact");
+  const nextExact = proposed.some(s => s.mandate === "exact");
+  if (exact && (!nextExact || current.length !== proposed.length)) return "The person's exact reviewer mandate must be preserved.";
+  const available = proposed.filter(s => nextExact || s.mandate === "required");
+  for (const slot of current) {
+    if (!exact && !slot.mandate) continue;
+    const match = available.findIndex(s => s.model === slot.model && s.effort === slot.effort);
+    if (match < 0) return `The person mandated ${slot.model} at ${slot.effort} effort. Restore that choice. Edits to instructions apply only to future assignments.`;
+    available.splice(match, 1);
   }
   return undefined;
 }
@@ -86,5 +103,5 @@ export type Run = {
   answered?: string;
 };
 
-export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort }) => ({ model, effort }));
+export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, mandate }) => ({ model, effort, ...(mandate ? { mandate } : {}) }));
 export const openFindings = (run: Run) => (run.settled ?? run.earlier).filter(f => f.bucket === "must");

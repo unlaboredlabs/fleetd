@@ -109,6 +109,13 @@
           "max"
          ],
          "type": "string"
+        },
+        "mandate": {
+         "type": "string",
+         "enum": [
+          "required",
+          "exact"
+         ]
         }
        },
        "required": [
@@ -2044,7 +2051,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Answer review_read's request: plan reviewers, retry failed slots, fix all open ids (group duplicates), or recheck with reason. Never waive a blocker or required reviewer.",
+   "description": "Answer review_read: plan with reason, retry failed slots, fix open ids (group duplicates), or recheck with reason. Keep mandates.",
    "inputSchema": {
     "properties": {
      "repo": {
@@ -2096,6 +2103,13 @@
           "max"
          ],
          "type": "string"
+        },
+        "mandate": {
+         "type": "string",
+         "enum": [
+          "required",
+          "exact"
+         ]
         }
        },
        "required": [
@@ -3061,7 +3075,8 @@
    "/reviewers/*": {
     "fields": [
      "model",
-     "effort"
+     "effort",
+     "mandate"
     ],
     "expected": "struct Reviewer"
    },
@@ -3077,6 +3092,13 @@
      "max"
     ],
     "expected": "string or map"
+   },
+   "/reviewers/*/mandate": {
+    "expected": "string or map",
+    "variants": [
+     "required",
+     "exact"
+    ]
    }
   },
   "message_agent": {
@@ -4295,7 +4317,8 @@
    "/reviewers/*": {
     "fields": [
      "model",
-     "effort"
+     "effort",
+     "mandate"
     ],
     "expected": "struct Reviewer"
    },
@@ -4344,6 +4367,13 @@
    },
    "/groups/*/ids/*": {
     "expected": "a string"
+   },
+   "/reviewers/*/mandate": {
+    "expected": "string or map",
+    "variants": [
+     "required",
+     "exact"
+    ]
    }
   }
  }

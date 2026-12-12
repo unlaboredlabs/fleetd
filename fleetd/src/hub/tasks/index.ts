@@ -753,6 +753,15 @@ export class Tasks {
     (await this.lockSettled())();
   }
 
+  /** A connected but older node cannot take an assigned review. The persisted task stays queued
+   * without a slot until the executor retries the queue on reconnect (tasks/loops.ts). */
+  private waitForReviewUpdate(stored: StoredTask, machine: MachineId): Task | undefined {
+    const { task } = stored;
+    if (task.kind !== "review" || task.screens || this.ports.exactReview?.(machine) !== false) return;
+    if (!this.db.query("SELECT 1 FROM review_tasks WHERE task_id = ? AND role = 'reviewer'").get(task.taskId)) return;
+    return this.queue(stored, "update", `Waiting for a node update on ${machine} to run the assigned reviewer. Run fleetd update there; review resumes automatically.`);
+  }
+
   /** A start's first part, under the lock: every check, then the slot. */
   private reserve(stored: StoredTask, fromQueue: boolean): Reserved {
     // Its start in flight goes on; another adds nothing to it.
@@ -765,6 +774,8 @@ export class Tasks {
       this.retryWhenLive(machine);
       return { now: this.queue(stored, "offline", `machine ${machine} is offline`) };
     }
+    const waiting = this.waitForReviewUpdate(stored, machine);
+    if (waiting) return { now: waiting };
     // M4 usage: a paused login takes no new turns; usage.resumed runs the queue again.
     const account = this.ports.claudeAccountKey(r, task.workstreamId, machine, task.profile);
     const usagePaused = this.ports.usageGate(machine, account);
@@ -950,6 +961,12 @@ export class Tasks {
         slots(this.hub).release(task.taskId);
         this.retryWhenLive(machine);
         return this.queue(stored, "offline", `machine ${machine} is offline`);
+      }
+      // The node might have been replaced by an older one during launch preparation.
+      const waiting = this.waitForReviewUpdate(stored, machine);
+      if (waiting) {
+        slots(this.hub).release(task.taskId);
+        return waiting;
       }
       // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over.
       if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message, fromQueue);

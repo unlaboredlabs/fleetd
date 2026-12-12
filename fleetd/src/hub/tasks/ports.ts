@@ -131,6 +131,8 @@ export const taskHooks = (hub: Hub): TaskHooks => hub.area<TaskHooks>("task_hook
 
 export interface TaskPorts {
   isConnected(machineId: MachineId): boolean;
+  /** Whether a connected node can guarantee an assigned review's model, effort and checkout. */
+  exactReview?(machineId: MachineId): boolean;
   /** Resolves once the machine has a live node link. */
   awaitLive(machineId: MachineId, signal: AbortSignal): Promise<void>;
   /** When the machine's current node link went live, in ms; undefined while it has none. */
@@ -272,6 +274,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
   };
   return {
     isConnected: (m) => ex().isConnected(m),
+    exactReview: (m) => link(hub).can(m, CAP_EXACT_REVIEW),
     awaitLive: (m, signal) => ex().awaitLive(m, signal),
     liveSince: (m) => ex().liveSince(m),
     caughtUp: (m) => ex().caughtUp(m),
