@@ -25,6 +25,17 @@ const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
 
 describe("what the lead waits on", () => {
+  it("targets a direct question before supporting context, not a later list of examples", () => {
+    const question = "Can you confirm which domain to use?";
+    const text = `${question}\n\nI need your answer before I can publish.`;
+    const parts = [{ start: 0, end: question.length }, { start: question.length + 2, end: text.length }];
+    const decision = item("q", "lead", text, undefined, { message: { parts } as ChatMessage });
+    const update = item("u", "lead", "The dashboard answers these questions:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n\nThe chart shows both.");
+    expect(waitingOn([decision, update], LOADED, NOW, "UTC")).toEqual({
+      what: "1 question, asked at 09:02", targets: [{ id: "q", part: "0" }], question: "q",
+    });
+  });
+
   it("doesn't target an update's examples, even when an earlier question is still open", () => {
     const intro = "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**";
     const text = `${intro}\n\n- Order-to-merge trend.\n\nOne prominent trend chart.`;

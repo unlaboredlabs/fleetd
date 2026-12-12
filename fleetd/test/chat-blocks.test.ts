@@ -42,3 +42,19 @@ test("the text-only waiting list and a split message agree on questions beside b
   }
   expect(asksQuestion("Examples:\n\n```text\n1. Keep these columns?\n```")).toBe(false);
 });
+
+for (const [text, waiting] of [
+  ["Should I apply this patch?\n\n```diff\n- a\n+ b\n```", true],
+  ["Keep these columns?\n\n| a | b |\n|---|---|\n| 1 | 2 |", true],
+  ["Is this the wording you want?\n\n> Ship faster, safer.", true],
+  ["Can you confirm which domain to use?\n\nI need your answer before I can publish.", true],
+  ["The dashboard answers these questions:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n3. What’s slowing us down?\n\nThe trend chart and breakdown show all three.", false],
+  ["1. I fixed the link to /report?period=week.\n2. I updated the chart.", false],
+  ["I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**", false],
+  ["Two decisions:\n\n1. Public or private?\n2. Ship now?", true],
+] as const) {
+  test(`text-only and split readers ${waiting ? "wait" : "don't wait"} for ${text.split("\n")[0]}`, () => {
+    expect(asksQuestion(text)).toBe(waiting);
+    expect(asksQuestion(text, parts(text))).toBe(waiting);
+  });
+}
