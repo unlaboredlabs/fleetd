@@ -5,6 +5,7 @@ import { registerLeadCalls as briefs } from "../src/hub/leads/calls.ts";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as approvalCalls } from "../src/hub/approvals/lead_calls.ts";
 import { storeHub } from "../src/hub/approvals/wire.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
@@ -26,7 +27,7 @@ import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerLeadCalls as trainCalls } from "../src/hub/train/calls.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
-import { nodeTurn, turnFor } from "./lead-input.ts";
+import { answering, nodeTurn, turnFor } from "./lead-input.ts";
 import { FakePorts, GIB } from "./tasks-kit.ts";
 import { AT, key, kit, project, workstream } from "./work-kit.ts";
 
@@ -74,7 +75,7 @@ async function setup() {
   return { ...k, callLead: call, ports, tasks, sent, lead, task, order, open, spawn, message, direct };
 }
 
-const refused = { error: { code: "forbidden", fix: expect.stringContaining("new order") } };
+const refused = { error: { code: "forbidden" } };
 
 test("a new request cannot launch, rebrief, or steer another person's agents; reads and a fresh order still work", async () => {
   const k = await setup();
@@ -286,3 +287,31 @@ test("a card's routing reference does not authorize an order continuation when s
   await flush();
   expect(await k.spawn(k.order)).toHaveProperty("result");
 });
+
+test("a refused continuation keeps the approved order pending for its starter instead of asking anyone to resend it", async () => {
+  const k = await setup();
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done" } });
+  const { flush } = dispatch(k);
+  const fix = async (outcome: Awaited<ReturnType<typeof k.spawn>>) => {
+    expect(outcome).toMatchObject({ error: { code: "forbidden" } });
+    return "error" in outcome ? outcome.error : undefined;
+  };
+  // The incident's wake: another bot's merge notice beside the idle reminder, neither carrying this order.
+  await flush({ kind: "line", line: "train", text: "Merged in another bot" });
+  const notice = await fix(await k.spawn(k.order));
+  expect(notice?.message).toContain("wasn't started by the order's starter");
+  expect(notice?.fix).toContain("stay as they are");
+  expect(notice?.fix).not.toContain("Ask the starter");
+  // The starter's own relay still runs on their account; a different person's turn is refused without recreating it.
+  answering(k.hub, bot, chat(k.hub).add(bot, { author: "human", person: ada, client: "share", text: "Report data: 12, 19", delivery: "turn" }).message);
+  expect(await k.spawn(k.order)).toMatchObject({ result: { task: { workstreamId: k.order } } });
+  turnFor(k.hub, bot, bo);
+  const other = await fix(await k.spawn(k.order));
+  expect(other?.message).toContain("another person's");
+  expect(other?.fix).toContain("never duplicate or reassign");
+  // The starter's next message, about anything, continues the same order: no second order, no set phrase.
+  answering(k.hub, bot, chat(k.hub).add(bot, { author: "human", person: ada, text: "How is the export going?", delivery: "turn" }).message);
+  expect(await k.spawn(k.order)).toMatchObject({ result: { task: { workstreamId: k.order } } });
+  expect(k.hub.db.all("SELECT 1 FROM workstreams")).toHaveLength(1);
+});
+
