@@ -1,5 +1,8 @@
 // Existing orders keep their accounts. No real node, model, credentials or external service.
 import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
+import { migrate } from "../src/hub/store/migrations.ts";
 import { leadCalls, type LeadCall, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls as briefs } from "../src/hub/leads/calls.ts";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
@@ -22,6 +25,8 @@ import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
+import { steerTasks, takeHeld } from "../src/hub/steer/index.ts";
+import { wakes } from "../src/hub/wakes/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { leadCall, registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
@@ -38,8 +43,8 @@ const thread = { machineId: bot.machineId, threadId: "th-lead" };
 const ada = { personId: "p-ada", name: "Ada" };
 const bo = { personId: "p-bo", name: "Bo" };
 const device = (person: typeof ada) => key("operate", { human: true, name: person.name, person });
-let cleanup: () => void;
-afterEach(() => cleanup());
+let cleanup: (() => void) | undefined;
+afterEach(() => { cleanup?.(); cleanup = undefined; });
 
 async function setup() {
   const k = kit();
@@ -53,7 +58,7 @@ async function setup() {
   ports.workstreamOf = (id) => readWorkstream(hub.db.conn, id);
   const tasks = hub.area("tasks", () => new Tasks(hub, ports));
   const sent: string[] = [];
-  hub.area("write_queue", (h) => new WriteQueue(h, {
+  const queue = hub.area("write_queue", (h) => new WriteQueue(h, {
     isConnected: () => true,
     awaitLive: async () => {},
     sendWith: async (target) => { sent.push(target.threadId); return {}; },
@@ -74,7 +79,7 @@ async function setup() {
   expect(task.state).toBe("running");
   const message = { op: "task_message", taskId: task.taskId, message: "Update the report" } as const;
   const direct = { target: { taskId: task.taskId }, text: message.message, clientRequestId: "update" };
-  return { ...k, callLead: call, ports, tasks, sent, lead, task, order, open, spawn, message, direct };
+  return { ...k, callLead: call, ports, tasks, sent, lead, task, order, open, spawn, message, direct, queue, workspaceRoot };
 }
 
 const refused = { error: { code: "forbidden" } };
@@ -94,6 +99,115 @@ async function sharedOrder() {
   };
   return { ...k, shared, accounts, scheduled };
 }
+
+async function sharedTask() {
+  const k = await sharedOrder();
+  k.scheduled();
+  const response = await k.spawn(k.shared);
+  if ("error" in response) throw new Error(response.error.message);
+  const task = response.result.task as Task;
+  const thread = task.threadRef!;
+  turnFor(k.hub, bot, bo);
+  return { ...k, task, thread, direct: { ...k.direct, target: { taskId: task.taskId } } };
+}
+
+test("shared machine-login tasks remain available to an administrator when a member has a plan", async () => {
+  const k = await sharedTask();
+  k.accounts.putSubscription(bo.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  expect(k.accounts.setup().runsOn({ hub: true })).toEqual({ kind: "machine_login" });
+  expect(await k.spawn(k.shared)).toMatchObject(refused);
+  turnFor(k.hub, bot, ada);
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+  await k.ok(device(ada), "steer_send", k.direct);
+  expect(k.sent).toEqual([k.thread.threadId]);
+});
+
+test("upgrade marks unverifiable pending shared work, not personal orders or automatic resumptions", () => {
+  const db = new Database(":memory:");
+  const index = MIGRATIONS.findIndex(m => m.name.endsWith("_task_funding"));
+  migrate(db, MIGRATIONS.slice(0, index));
+  db.run(`INSERT INTO workstreams (machine_id, project_id, state, data) VALUES
+    ('devbox','shop','open','{}'), ('devbox','shop','open','{"startedBy":{"personId":"p-ada"}}')`);
+  db.run(`INSERT INTO tasks (machine_id,project_id,workstream_id,state,thread_id,pending_message,data) VALUES
+    ('devbox','shop','W1','queued',NULL,NULL,'{}'),('devbox','shop','W1','queued','th1','Report','{}'),
+    ('devbox','shop','W2','queued',NULL,NULL,'{}'),('devbox','shop','W1','queued','th2',NULL,'{}'),
+    ('devbox','shop','W1','queued',NULL,NULL,'{"kind":"review"}')`);
+  db.run("INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES ('T5','change','reviewer','patch')");
+  migrate(db, MIGRATIONS);
+  expect(db.query<{ funding_requesters: string | null }, []>("SELECT funding_requesters FROM tasks ORDER BY n").all().map(row => row.funding_requesters))
+    .toEqual(["[null]", "[null]", null, null, null]);
+  db.close();
+});
+
+test("a shared steer carries its funding restriction, not personal authority, into a batched lead follow-up", async () => {
+  const k = await sharedTask();
+  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+  const profile = profiles(k.hub).create({ name: "reports", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  const { flush } = dispatch(k);
+  await k.ok(device(bo), "steer_send", k.direct);
+  await flush({ kind: "line", line: "task_result", workstreamId: k.shared, text: "Report" });
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+  k.ports.spawnProfile = () => profile.name;
+  expect(await k.spawn(k.shared)).toMatchObject(refused);
+  await k.ok(device(ada), "steer_send", k.direct);
+  await flush();
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+});
+
+test("a local shell has no workspace identity to spend on a shared task", async () => {
+  const k = await sharedTask();
+  k.accounts.putHubApi(held);
+  k.accounts.setThreadAccount(bot.machineId, k.thread.threadId, { kind: "hub" });
+  turnFor(k.hub, bot, ada);
+  const shell = (call: LeadCall) => leadCalls(k.hub).answer(bot.machineId, { id: "local", cwd: k.workspaceRoot, call });
+  expect(await shell({ op: "task_spawn", workstreamId: k.shared, kind: "read", prompt: "Check", title: "Check" })).toMatchObject(refused);
+  expect(await shell({ ...k.message, taskId: k.task.taskId })).toMatchObject(refused);
+});
+
+test("offline shared steers and scheduled wakes recheck funding before dispatch", async () => {
+  const k = await sharedTask();
+  k.accounts.putHubApi(held);
+  k.accounts.setThreadAccount(bot.machineId, k.thread.threadId, { kind: "hub" });
+  k.accounts.setSettings({ membersUseHubApi: true });
+  k.queue.stop();
+  k.queue.writer.isConnected = () => false;
+  const wake = { target: k.thread, schedule: { kind: "every", everySec: 60 }, message: "Check", clientRequestId: "later" };
+  for (const sender of [ada, bo]) {
+    await k.ok(device(sender), "steer_send", k.direct);
+    await k.ok(device(sender), "wake_set", wake);
+  }
+  k.accounts.setSettings({ membersUseHubApi: false });
+  k.queue.writer.isConnected = () => true;
+  const restarted = new WriteQueue(k.hub, k.queue.writer);
+  await restarted["flush"](bot.machineId);
+  expect(k.sent).toHaveLength(1);
+  k.clock.ms += 60_000;
+  queuePorts(k.hub).send = restarted.send.bind(restarted);
+  for (const item of wakes(k.hub).list({})) await wakes(k.hub)["fire"](item, 0, false);
+  expect(k.sent).toHaveLength(2);
+});
+
+test("withdrawing one held shared steer removes only that requester's funding constraint", async () => {
+  const k = await sharedTask();
+  k.accounts.putHubApi(held);
+  k.accounts.setThreadAccount(bot.machineId, k.thread.threadId, { kind: "hub" });
+  k.accounts.setSettings({ membersUseHubApi: true });
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done" } });
+  k.ports.usagePaused = "Paused";
+  steerTasks(k.hub).message = async (...args) => { await k.tasks.message(...args); };
+  steerTasks(k.hub).takeBack = k.tasks.takeBack.bind(k.tasks);
+  k.ports.takeHeld = (...args) => takeHeld(k.hub, ...args);
+  await k.ok(device(ada), "steer_send", { ...k.direct, text: "Keep me" });
+  const member = await k.ok(device(bo), "steer_send", k.direct);
+  await k.ok(device(bo), "steer_withdraw", { steerId: member.id });
+  k.accounts.setSettings({ membersUseHubApi: false });
+  k.ports.usagePaused = undefined;
+  await k.tasks["retryQueue"]();
+  await k.tasks.startsRecorded();
+  expect(k.ports.sends).toHaveLength(1);
+  expect(k.ports.sends[0]!.message).toContain("Keep me");
+  expect(k.ports.sends[0]!.message).not.toContain(k.direct.text);
+});
 
 test("shared tasks respect the resolved provider and keep scheduled work and reads available", async () => {
   const k = await sharedOrder();

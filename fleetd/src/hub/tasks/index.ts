@@ -538,7 +538,7 @@ export class Tasks {
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
-    const funding = pendingFunding(this.hub, task.taskId);
+    const funding = pendingFunding(this.hub, task.taskId, handoff === undefined ? undefined : launchIds(checkout.machineId, requestId(task, [String(task.attempt)])).runId);
     if (funding) requireSharedProfile(this.hub, funding, task.profile ?? "high", checkout.machineId);
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
       ...(funding ? { funding } : {}),
@@ -950,7 +950,7 @@ export class Tasks {
           ? COMPACT
           : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
         if (!start.compact) steer = this.ports.takeHeld(task.taskId, thread, id);
-        const funding = pendingFunding(this.hub, task.taskId);
+        const funding = pendingFunding(this.hub, task.taskId, stored.pendingMessage !== undefined ? sendRunId(thread, id) : undefined);
         if (funding) requireSharedThread(this.hub, funding, task);
         if (steer) await this.ports.sendSteer(thread, message, id, steer);
         else await this.ports.send(thread, message, id);
@@ -2353,7 +2353,7 @@ export class Tasks {
           const held = this.held_(task);
           this.breakers.release(taskId);
           try {
-            if (caller.funding) bindFunding(this.hub, taskId, caller.funding);
+            if (caller.funding && !hold) bindFunding(this.hub, taskId, caller.funding);
             this.put({ task: next, pendingMessage: pending });
           } catch (error) {
             throw storeError(error);
@@ -2388,7 +2388,7 @@ export class Tasks {
         default: {
           const closed = this.closedOrder(task);
           if (closed) throw leadError("invalid", closed[0], closed[1]);
-          if (caller.funding) bindFunding(this.hub, taskId, caller.funding);
+          if (caller.funding && !hold) bindFunding(this.hub, taskId, caller.funding);
           this.asking.delete(taskId);
           const next: Task = { ...task, attempt: task.attempt + 1 };
           // The lead continued it: a death like the last one is resumed again, within the same cap.

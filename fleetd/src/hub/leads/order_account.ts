@@ -20,9 +20,10 @@ export function reviewAccountGuard(hub: Hub, caller: LeadCaller) {
   const r = caller.projectRef;
   const origin = caller.agent.kind === "lead" ? leadOrigin(hub, r, caller.threadId) : undefined;
   return (change: Change) => {
-    requireOrderAccount(hub, r, change.workstreamId, caller.agent, origin);
+    const funding = requireOrderAccount(hub, r, change.workstreamId, caller.agent, origin, "spawn");
     const writer = change.taskId && TaskRecords.get(hub.db.conn, change.taskId)?.task;
     if (writer && writer.workstreamId !== change.workstreamId) requireOrderAccount(hub, r, writer.workstreamId, caller.agent, origin);
+    return funding;
   };
 }
 
@@ -34,11 +35,13 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
   if (!w.startedBy && !target) return;
   const origin = source.kind === "lead" ? bound ?? leadOrigin(hub, r) : undefined;
   if (origin?.kind === "order" && origin.workstreamId === order) return;
-  if (origin?.kind === "background" && origin.continuations?.includes(order)) return;
+  const continuation = origin?.kind === "background" && origin.continuations?.includes(order);
+  const carried = continuation ? origin.funding?.[order] : undefined;
+  if (continuation && !carried) return;
   if (!w.startedBy) {
-    if (source.kind !== "lead" && source.kind !== "human") return;
+    if (source.kind !== "lead" && source.kind !== "human" && source.kind !== "person") return;
     const person = source.kind === "human" && isHuman(source.caller) ? source.caller.person : origin && "person" in origin ? origin.person : undefined;
-    const funding = [person?.personId ?? null];
+    const funding = carried ?? [person?.personId ?? null];
     if (target && target !== "spawn") requireSharedThread(hub, funding, target);
     return funding;
   }

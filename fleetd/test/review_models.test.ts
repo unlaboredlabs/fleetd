@@ -3,6 +3,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
@@ -197,6 +199,42 @@ test("missing plan survives absent lead and restart; only the owning lead can an
   await Promise.all([leadCalls(hub).handler("review_plan")!(lead, call as never), l.reviews.decide(PROJECT, decision)]);
   expect(l.k.host.spawns).toHaveLength(2);
   expect(l.run().pending).toBeUndefined();
+});
+
+test("a shared review plan and its retry use the deciding turn's funding", async () => {
+  const l = lab();
+  l.k.host.assignedReviewers = () => undefined;
+  const change = await l.start();
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  const host = new HubHost(hub);
+  hub.area("merge_train", () => ({ train: l.k.train, reviews: l.reviews, host }));
+  registerLeadCalls(hub);
+  project(hub, PROJECT);
+  const order = workstream(hub, PROJECT, "Review");
+  expect(order.workstreamId).toBe(change.workstreamId);
+  const ports = new FakePorts();
+  ports.link(PROJECT.machineId);
+  ports.workstreamOf = () => order;
+  hub.area("tasks", () => new Tasks(hub, ports));
+  slots(hub).observeMachine(PROJECT.machineId, "devbox", { cpus: 16, load1: 0.1, memTotalBytes: 32 * 2 ** 30 });
+  store(hub).machineUpsert({ machineId: PROJECT.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: change.createdAt });
+  l.k.host.spawnReview = request => host.spawnReview(request);
+  const accounts = new ClaudeAccountStore(hub.db);
+  accounts.putHubApi({ sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], updatedAt: change.createdAt });
+  accounts.setSettings({ membersUseHubApi: false });
+  const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
+  const decide = (decision: ReviewDecision) => leadCalls(hub).handler("review_plan")!(lead, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
+  turnFor(hub, PROJECT, { personId: "p-bo", name: "Bo" });
+  hub.db.conn.query("UPDATE people SET role = 'member' WHERE person_id = 'p-bo'").run();
+  await decide(l.decide("plan", { reviewers: [pair[0]!] }));
+  expect(ports.launches).toHaveLength(0);
+  expect(l.run().pending?.kind).toBe("failure");
+  await decide(l.decide("retry"));
+  expect(ports.launches).toHaveLength(0);
+  turnFor(hub, PROJECT, { personId: "p-ada", name: "Ada" });
+  await decide(l.decide("retry"));
+  expect(ports.launches).toHaveLength(1);
+  hub.shutdown.abort();
 });
 
 for (const state of ["failed", "done", "cancelled"]) {
