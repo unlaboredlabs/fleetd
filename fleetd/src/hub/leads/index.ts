@@ -16,7 +16,7 @@ import { leadMoved } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
 import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
-import { sendRunId, threadOffClaude } from "../executor/sessions.ts";
+import { missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -171,9 +171,14 @@ export class Leads {
 
   /** Picks the execution machine for launching `r`'s lead under sticky deterministic placement. */
   private pickRunMachine(r: ProjectRef, existing?: StoredLead): MachineId {
-    const list = this.machines();
+    const all = this.machines();
     // Unit tests with fake ports and no seeded machines keep using the project's machineId.
-    if (list.length === 0) return existing ? threadMachineOf(existing) : r.machineId;
+    if (all.length === 0) return existing ? threadMachineOf(existing) : r.machineId;
+    // A computer whose fleetd release can't run the lead's model (Codex on a node from before it) takes no lead there:
+    // one that can does, else it waits for that update. A lead running there stays (sticky); its switch waits instead.
+    const model = leadProfileOf(this.hub, r).model;
+    const old = all.filter((m) => m.online && m.agents && m.ready !== false && missingRuntime(this.hub, m.machineId, model) !== undefined);
+    const list = all.map((m) => (old.includes(m) ? { ...m, ready: false } : m));
     const current = existing ? threadMachineOf(existing) : undefined;
     const decision = placeLead(list, current, {
       offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
@@ -189,7 +194,20 @@ export class Leads {
         "The lead moves automatically if its machine stays offline for two minutes.",
       );
     }
+    if (old[0] !== undefined) throw this.runtimeRefusal(r, old[0].machineId)!;
     throw noLeadMachine(list);
+  }
+
+  /** Why `r`'s lead can't launch on computer `m` now: its fleetd release lacks the runtime its model needs. Said before
+   * anything is stopped or prepared, as the launch there would be refused every time until `m` links again updated. */
+  private runtimeRefusal(r: ProjectRef, m: MachineId): ToolError | undefined {
+    const runtime = missingRuntime(this.hub, m, leadProfileOf(this.hub, r).model);
+    if (runtime === undefined) return undefined;
+    return new RuntimeWait(
+      "invalid",
+      `The computer ${m} runs a fleetd release that can't run ${runtime}, which the lead's model needs.`,
+      `Run fleetd update on ${m}; the lead starts there by itself once it reconnects updated, and a running lead session is kept until then.`,
+    );
   }
 
   /** Why no machine can run a lead now (placement.ts leadBlocker): undefined while one can, or none is known. */
@@ -876,6 +894,16 @@ export class Leads {
         const thread = threadOf(lead);
         this.failures.delete(projectKey(r));
         this.rescue(r, thread);
+        // Its replacement's computer can't run the new model yet: the current session isn't retired for a launch that
+        // would be refused. The switch stays due, saying why, and goes on once that computer links again updated.
+        let next: MachineId | undefined;
+        try {
+          next = this.pickRunMachine(r, lead);
+        } catch (error) {
+          if (error instanceof RuntimeWait) throw error;
+        }
+        const stuck = next === undefined ? undefined : this.runtimeRefusal(r, next);
+        if (stuck) throw stuck;
         const ports = leadWiring(this.hub).ports;
         const previous = store(this.hub).threadGet(thread);
         const active = executors(this.hub).tracked(thread)?.activeRunId ??
@@ -1035,7 +1063,7 @@ export class Leads {
     const wiring = leadWiring(this.hub);
     const existing = this.records.leadGet(r);
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
-    const refused = this.refusal(r, "started", runMachine);
+    const refused = this.refusal(r, "started", runMachine) ?? this.runtimeRefusal(r, runMachine);
     if (refused) throw refused;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
     let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
@@ -1201,6 +1229,9 @@ function runsOn(launched: string): string {
     return launched;
   }
 }
+
+/** A lead that waits for its computer's fleetd update: `runtimeRefusal`. */
+class RuntimeWait extends ToolError {}
 
 /** The hub's leads area: `leads(hub).get(r)`, `leads(hub).list()`. */
 export const leads = (hub: Hub) => hub.area("leads", (h) => new Leads(h));
