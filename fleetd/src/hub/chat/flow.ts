@@ -1054,13 +1054,22 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
       // person's since that the turn took in, says nothing new: the person has it already. After a newer message of
       // theirs the same words answer that one; one still queued behind the turn the final never saw. A final naming a
       // message the reply didn't answer is that one's answer, and a later turn's same words (a wake's news) are news.
-      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
-      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0, (p) => reach(p) === "waiting");
+      const runs = read?.runs ?? [];
+      const runId = texts.get(m.source ?? "")?.runId;
+      const reach = reachOf(thread, runs, texts.get(m.source ?? ""));
+      // The final's time is the lead's machine's, the hub's messages the hub's: the turn's own newest reply, and any
+      // person's message the turn took in after it, came before its final however far behind that machine's clock runs.
+      // Found by the turn, not by what came since, so a later turn's reply leaves the decision as it was.
+      const firsts = runId === undefined ? [] : [runId, ...runs.filter((x) => x.id !== runId && sameTurn(runs, x.id, runId)).map((x) => x.id)];
+      const own = c.newestWith(r, firsts.map((id) => `${leadSource(thread.threadId, "reply:")}${id}:`));
+      const took = own === undefined ? [] : c.peopleAfter(r, own).filter((p) => reach(p.message) === "in").map((p) => p.createdMs);
+      const cutoff = Math.max(m.createdMs ?? 0, own ?? 0, ...took);
+      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), cutoff, (p) => reach(p) === "waiting");
       const echo =
         isReplyOf(before, thread.threadId) &&
         before!.endsWith(`:${replyHash(m.text ?? "")}`) &&
         (answerMarker(leadText(m.text ?? ""))?.messageIds ?? []).every((id) => replyIds(before!, thread.threadId).includes(id));
-      if (echo && sameTurn(read?.runs ?? [], replyTurn(before!, thread.threadId), texts.get(m.source ?? "")?.runId)) continue;
+      if (echo && sameTurn(runs, replyTurn(before!, thread.threadId), runId)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });

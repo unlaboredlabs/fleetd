@@ -752,21 +752,48 @@ export class Chat {
   /**
    * The source of the newest message, written at or before `atMs`, that is either one whose source opens with `prefix`
    * or a person's (whose source is none): so a person's message after a lead's shows it no longer the latest. A person's
-   * message `skip` passes is passed over, as if not yet written.
+   * message `skip` passes, or one still held (never sent to the lead, left out before the limit), is passed over, as if not yet written.
    */
   lastSourceBefore(r: ProjectRef, prefix: string, atMs: number, skip?: (m: ChatMessage) => boolean): string | undefined {
     const rows = this.db.conn
       .query<{ source: string | null; data: string }, [string, string, string, number]>(
         `SELECT source, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms <= ?4
-         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL))
+         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL AND held = 0))
          ORDER BY created_ms DESC, seq DESC LIMIT ${SOURCE_ROWS}`,
       )
       .all(r.machineId, r.projectId, prefix, atMs);
     for (const row of rows) {
-      if (row.source === null && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
+      // A person's message has no source, or a `mention:` one when it came from another bot's chat.
+      if (row.source?.startsWith(prefix) !== true && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
       return row.source ?? undefined;
     }
     return undefined;
+  }
+
+  /** When the hub wrote the newest message whose source opens with one of `prefixes`. */
+  newestWith(r: ProjectRef, prefixes: string[]): number | undefined {
+    let newest: number | undefined;
+    for (const prefix of prefixes) {
+      const row = this.db.conn
+        .query<{ at: number | null }, [string, string, string]>(
+          "SELECT MAX(created_ms) AS at FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
+        )
+        .get(r.machineId, r.projectId, prefix);
+      if (row?.at != null && (newest === undefined || row.at > newest)) newest = row.at;
+    }
+    return newest;
+  }
+
+  /** People's messages the hub wrote after `atMs` and sent to the lead (none still held), oldest first, with when it wrote each. */
+  peopleAfter(r: ProjectRef, atMs: number): { message: ChatMessage; createdMs: number }[] {
+    return this.db.conn
+      .query<{ data: string; created_ms: number }, [string, string, number]>(
+        `SELECT data, created_ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3
+         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL AND held = 0
+         ORDER BY created_ms, seq LIMIT ${SOURCE_ROWS}`,
+      )
+      .all(r.machineId, r.projectId, atMs)
+      .map((row) => ({ message: JSON.parse(row.data) as ChatMessage, createdMs: row.created_ms }));
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {
