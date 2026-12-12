@@ -2,6 +2,7 @@
 // launch_send_interrupt_and_a_permission_answer test): a launch, its retry, a send, a prompt, an interrupt.
 import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { answer, found, interrupt, latestRun, launch, send, startedRun, withdraw } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
 import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
@@ -186,6 +187,21 @@ test("a review node disconnecting before launch remains a retryable transport fa
     await expect(launch(hub, "devbox", input("disconnected"), {
       exactReview: true, model: ["claude-opus-5-5", "high"],
     })).rejects.toMatchObject({ kind: "not_connected" });
+    expect(calls.some(c => c.call.op === "launch")).toBe(false);
+  } finally { found.beforeLaunch = original; }
+});
+
+test("the final shared task launch rechecks the resolved account after preparation", async () => {
+  const { hub, calls } = await node();
+  const accounts = new ClaudeAccountStore(hub.db);
+  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-bo', 'Bo', 'member', 0)").run();
+  accounts.putHubApi({ sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT });
+  const original = found.beforeLaunch;
+  try {
+    found.beforeLaunch = async () => accounts.setSettings({ membersUseHubApi: false });
+    await expect(launch(hub, "devbox", input("shared"), {
+      role: "worker", funding: ["p-bo"], claudeAccount: { kind: "hub" },
+    })).rejects.toMatchObject({ code: "forbidden" });
     expect(calls.some(c => c.call.op === "launch")).toBe(false);
   } finally { found.beforeLaunch = original; }
 });
