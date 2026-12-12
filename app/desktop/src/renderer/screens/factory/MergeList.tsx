@@ -7,6 +7,7 @@ import type { MetricsMerge, RepoCoverage } from "../../../shared/contracts";
 import { Button, Text, Truncate, copyText, cx, toast } from "../../ui";
 import { stampMs } from "../time/format";
 import { ROUTE_LABEL, ROUTE_SLOT, fmtMs, knownRoute, mergeName, mergesCsv, type Sort, type SortKey } from "./model";
+import { Timings } from "./Investigation";
 import s from "./Factory.module.css";
 
 /** Rows shown before "Show all": a 90-day range can hold hundreds. */
@@ -72,7 +73,7 @@ export const MergeList = memo(function MergeList({ merges, total, coverage, sort
           {narrowed === undefined ? "Every merge" : `Merges on ${narrowed}`}
         </Text>
         <Text size="xs" tone="quiet" tabular>
-          {narrowed === undefined && total > merges.length ? `the latest ${merges.length} of ${total}` : `${merges.length}`}
+          {total > merges.length ? `the latest ${merges.length} of ${total}` : `${merges.length}`}
         </Text>
         {narrowed !== undefined ? (
           <Button variant="ghost" onClick={onShowAll}>
@@ -147,6 +148,7 @@ const ciHint = (m: MetricsMerge): string | undefined => {
 };
 
 const Row = memo(function Row({ m, coverage, orderTitle, orderHref }: { m: MetricsMerge } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
+  const [expanded, setExpanded] = useState(false);
   const route = knownRoute(m.route);
   const href = orderHref(m);
   // An order off the board (done before the last day) is named by its number.
@@ -161,9 +163,10 @@ const Row = memo(function Row({ m, coverage, orderTitle, orderHref }: { m: Metri
       </td>
       <td>
         <span className={cx(s.cell)}>
-          <Truncate size="xs" strong>
-            {mergeName(m, coverage)}
-          </Truncate>
+          <details className={s.rowDetail} onToggle={(e) => setExpanded(e.currentTarget.open)}>
+            <summary>{mergeName(m, coverage)}</summary>
+            {expanded ? <Timings merge={m} /> : null}
+          </details>
           {m.title !== undefined ? <Truncate size="xs" tone="quiet">{m.title}</Truncate> : null}
         </span>
       </td>

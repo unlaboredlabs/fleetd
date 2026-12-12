@@ -1,11 +1,6 @@
-// Factory (#/factory, D33): what came out of the projects and what it cost you, its Output tab. Status is "now", its
-// Agent time tab (time/) is "where agent time went"; this is merges and the person's minutes, kept apart from agent minutes on purpose. One filter row
-// scopes everything below it: the tiles, the charts on one shared day axis (merged by route, order to merged, CI time
-// per PR with the slowest jobs, time in the train by stage, your minutes by source), then the projects table and the
-// merge list, which hold every number the charts draw. The train's tiles and charts show once the hub reports them.
-// Every figure is the hub's (metrics_get); a repo the hub can't read says so and since when, never a silent zero.
+// Output uses one scoped metrics_get answer. Only a selected interval missing from the capped list needs another read.
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import type { MetricsGetOutput, MetricsMerge, ProjectRef } from "../../../shared/contracts";
+import type { MetricsGetInput, MetricsGetOutput, MetricsMerge, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectConnection } from "../../src/data/selectors";
 import { Dialog, Dot, FrameTitle, Text, cx } from "../../ui";
@@ -20,9 +15,11 @@ import { MinutesChart } from "./charts/Minutes";
 import { HoverCard, type Hover } from "./charts/parts";
 import { StagesChart } from "./charts/Stages";
 import { FilterRow } from "./FilterRow";
-import { inRange, loadFilters, previousWords, queryOf, saveFilters, type Filters } from "./filters";
+import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
+import { Investigation } from "./Investigation";
+import { bounds } from "./trend";
 import { MergeList } from "./MergeList";
-import { DEFAULT_SORT, WEEKLY_OVER, columnsOf, fmtAbout, inDays, sortMerges, type Column, type Sort } from "./model";
+import { DEFAULT_SORT, WEEKLY_OVER, columnsOf, fmtAbout, inDays, routeTotal, sortMerges, type Column, type Sort } from "./model";
 import { Repos } from "./Repos";
 import { lacksMetrics } from "./support";
 import { Tiles } from "./Tiles";
@@ -52,13 +49,11 @@ export function FactoryScreen(props: FactoryScreenProps) {
   const [filters, setFilters] = useState<Filters>(() => props.initialFilters ?? loadFilters());
   const [nowMs, setNow] = useState(() => props.now ?? Date.now());
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
-  const [picked, setPicked] = useState<Column | undefined>();
-  const [hover, setHover] = useState<Hover | undefined>();
   const [seen, setSeen] = useState(false);
   const project = props.project;
 
   const input = useMemo(() => queryOf(filters, project, nowMs), [filters, project, nowMs]);
-  const query = useToolQuery("metrics_get", input, { keepPrevious: true });
+  const query = useToolQuery("metrics_get", input);
   const connection = useData(selectConnection);
   const offline = connection.view === "live" || (connection.view === "skeleton" && connection.reason === undefined) ? undefined : OFFLINE;
   const projectRows = useData((st) => st.projects);
@@ -76,19 +71,16 @@ export function FactoryScreen(props: FactoryScreenProps) {
     [projects],
   );
   const orderTitle = useCallback((id: string): string | undefined => orders?.[id]?.title, [orders]);
-  const handlePick = useCallback((c: Column) => setPicked((was) => (was?.from === c.from ? undefined : c)), []);
   const handleSeen = useCallback(() => setSeen(true), []);
 
-  // Each new question is asked as of now (unless a test pins it); the frame holds, dimmed, until it is answered.
+  // Never put the last bot’s figures or selection under a new filter.
   const fixedNow = props.now;
   const changeFilters = (f: Filters) => {
     setFilters(f);
     saveFilters(f);
-    setPicked(undefined);
     setNow(fixedNow ?? Date.now());
   };
   const changeProject = (p: ProjectKey | null) => {
-    setPicked(undefined);
     setNow(fixedNow ?? Date.now());
     navigate(factoryHref(p));
   };
@@ -103,11 +95,10 @@ export function FactoryScreen(props: FactoryScreenProps) {
       },
       { id: "factory:all", title: "Factory: all bots", group: "actions", enabled: () => project !== null, run: () => changeProject(null) },
     ],
-    [filters.compare, project === null],
+    [filters, project, fixedNow],
   );
 
   const data: MetricsGetOutput | undefined = query.data;
-  const refetching = query.isPlaceholderData;
   const title = project === null ? "Factory" : `Factory: ${projectTitle(project)}`;
 
   let body: ReactNode;
@@ -154,18 +145,13 @@ export function FactoryScreen(props: FactoryScreenProps) {
     body = (
       <Figures
         data={data}
-        filters={filters}
-        nowMs={nowMs}
+        input={input}
         all={project === null}
         sort={sort}
         onSort={setSort}
-        picked={picked}
-        onPick={handlePick}
-        onHover={setHover}
         onSeen={handleSeen}
         orderTitle={orderTitle}
         projectTitle={projectTitle}
-        refetching={refetching}
       />
     );
   }
@@ -183,8 +169,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
         ) : null}
       </FrameTitle>
       <FilterRow filters={filters} project={project} projects={projects} nowMs={nowMs} onFilters={changeFilters} onProject={changeProject} />
-      <div className={cx(s.scroll)}>{body}</div>
-      {hover !== undefined ? <HoverCard hover={hover} /> : null}
+      <div key={JSON.stringify(input)} className={cx(s.scroll)}>{body}</div>
       {seen ? <SeenSheet open={seen} onOpenChange={setSeen} data={data} /> : null}
     </div>
   );
@@ -192,38 +177,68 @@ export function FactoryScreen(props: FactoryScreenProps) {
 
 interface FiguresProps {
   readonly data: MetricsGetOutput;
-  readonly filters: Filters;
-  readonly nowMs: number;
+  readonly input: MetricsGetInput;
   readonly all: boolean;
   readonly sort: Sort;
   readonly onSort: (s: Sort) => void;
-  readonly picked: Column | undefined;
-  readonly onPick: (c: Column) => void;
-  readonly onHover: (h: Hover | undefined) => void;
   readonly onSeen: () => void;
   readonly orderTitle: (id: string) => string | undefined;
   readonly projectTitle: (ref: ProjectRef) => string;
-  readonly refetching: boolean;
 }
 
-const Figures = memo(function Figures(p: FiguresProps) {
-  const { data } = p;
+function Figures(p: FiguresProps) {
+  const [hover, setHover] = useState<Hover>();
+  return (
+    <>
+      <Output {...p} onHover={setHover} />
+      {hover !== undefined ? <HoverCard hover={hover} /> : null}
+    </>
+  );
+}
+
+const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | undefined) => void }) {
+  const { data, input, onHover } = p;
+  const [selection, select] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const onPick = useCallback((c: Column) => {
+    onHover(undefined);
+    select((was) => was === c.from ? undefined : c.from);
+  }, [onHover]);
   const columns = useMemo(() => columnsOf(data.days), [data.days]);
-  const previous = useMemo(() => (data.compare === undefined ? undefined : columnsOf(data.compare.days)), [data.compare]);
   const weekly = data.days.length > WEEKLY_OVER;
-  const dayKeys = useMemo(() => data.days.map((d) => d.day), [data.days]);
-  const merges = useMemo(() => {
-    const shown = p.picked === undefined ? data.merges : inDays(data.merges, p.picked.from, p.picked.to);
-    return sortMerges(shown, p.sort);
-  }, [data.merges, p.picked, p.sort]);
+  // Older hubs can send comparison days even when the previous period wasn't covered.
+  const known = data.tiles.merged.previousPerDay !== undefined;
+  const previous = useMemo(() => !known || !data.compare ? undefined : columnsOf(data.compare.days, weekly), [known, data.compare, weekly]);
+  const picked = columns.find((c) => c.from === selection);
+  const local = useMemo(() => picked ? inDays(data.merges, picked.from, picked.to) : data.merges, [data.merges, picked]);
+  const total = picked ? routeTotal(picked.merged) : data.tiles.merged.n;
+  const interval = picked && local.length < total && data.days.length > picked.days ? bounds(picked, data) : undefined;
+  const detail = useToolQuery("metrics_get", interval ? { ...input, since: interval.since, until: interval.until, compare: false } : input, { enabled: !!interval });
+  const rows = interval ? detail.data?.merges : local;
+  const merges = useMemo(() => sortMerges(rows ?? [], p.sort), [rows, p.sort]);
   const coverage = data.coverage.repos;
   // Reviews come only from a git host fleetd reads (GitHub first): with none in scope, the minutes chart says why it has none.
   const noReviews = coverage.length > 0 && coverage.every((c) => c.host === "git");
   const orderHref = (m: MetricsMerge) => (m.workstreamId === undefined || m.projectRef === undefined ? undefined : chatHref(m.projectRef));
   const empty = data.tiles.merged.n === 0;
 
+  const list = !empty && rows ? (
+    <MergeList
+      key={`list-${picked?.from ?? "all"}`}
+      merges={merges}
+      total={total}
+      coverage={coverage}
+      sort={p.sort}
+      onSort={p.onSort}
+      narrowed={picked?.label}
+      onShowAll={() => select(undefined)}
+      orderTitle={p.orderTitle}
+      orderHref={orderHref}
+    />
+  ) : null;
+
   return (
-    <div className={cx(s.frame, p.refetching && s.refetching)} aria-busy={p.refetching}>
+    <div className={s.frame}>
       {data.coverage.stale.length > 0 ? (
         <div className={cx(s.banners)} role="note">
           {data.coverage.stale.map((st) => (
@@ -234,50 +249,50 @@ const Figures = memo(function Figures(p: FiguresProps) {
           ))}
         </div>
       ) : null}
-      <Tiles tiles={data.tiles} inRange={inRange(p.filters)} versus={previousWords(p.filters, p.nowMs)} onSeen={p.onSeen} />
+      {Date.parse(data.since) > Date.parse(input.since) ? <Text size="xs" tone="warning">Showing only the range available from {data.days[0]?.day}.</Text> : null}
+      {coverage.some((r) => r.partlyRead || (r.knownSince !== undefined && Date.parse(r.knownSince) > Date.parse(data.since))) ? (
+        <Text size="xs" tone="warning">Some repos have only part of this history. Earlier figures may be incomplete.</Text>
+      ) : null}
       {empty ? (
         <div className={cx(s.empty)}>
           <Text strong>No merges in this range.</Text>
+          {data.compare ? <Text size="xs" tone="quiet">{known
+            ? `${data.compare.days.reduce((n, d) => n + routeTotal(d.merged), 0)} merged in the previous period.`
+            : "Not enough history to compare the previous period."}</Text> : null}
           <Text tone="quiet">
             {coverage.length === 0
-              ? "fleetd counts merges in your bots' repos. Add a bot to see what comes out of it."
+              ? "No repos to read here. Choose another bot or add a repo to see its merges."
               : "fleetd reads the default branch of every bot's repo: merges by the merge train, by you, or by anyone else show up here."}
           </Text>
         </div>
       ) : (
         <>
-          <MergedChart columns={columns} previous={previous} merges={data.merges} weekly={weekly} picked={p.picked} onPick={p.onPick} onHover={p.onHover} />
-          <LeadChart
-            merges={data.merges}
-            days={dayKeys}
-            medianMs={data.tiles.orderToMerged.medianMs}
-            coverage={coverage}
-            orderTitle={p.orderTitle}
-            onHover={p.onHover}
-          />
-          {data.tiles.pipeline !== undefined && data.tiles.pipeline.ci.n > 0 ? (
-            <CiChart merges={data.merges} days={data.days} tile={data.tiles.pipeline.ci} jobs={data.ciJobs ?? []} coverage={coverage} onHover={p.onHover} />
-          ) : null}
-          {columns.some((c) => (c.pipeline?.n ?? 0) > 0) ? <StagesChart columns={columns} previous={previous} weekly={weekly} onHover={p.onHover} /> : null}
-          <MinutesChart columns={columns} previous={previous} weekly={weekly} noReviews={noReviews} onHover={p.onHover} />
+          <LeadChart data={data} columns={columns} weekly={weekly} picked={picked} onPick={onPick} onHover={onHover} />
+          <Investigation key={picked?.from ?? "all"} columns={columns} previous={previous} picked={picked} merges={rows ?? []}
+            coverage={coverage} total={total} pending={!!interval && detail.isPending} error={!!interval && detail.isError} />
+          {picked ? list : null}
         </>
       )}
+      <details className={s.breakdown} onToggle={(e) => { setExpanded(e.currentTarget.open); onHover(undefined); }}>
+        <summary>Period details · Merge routes, checks and your minutes</summary>
+        {expanded ? <div className={s.sections}>
+          <Tiles tiles={data.tiles} versus="vs the previous period" onSeen={p.onSeen} />
+          {!empty ? (
+            <>
+              <MergedChart columns={columns} previous={previous} merges={data.merges} weekly={weekly} picked={picked} onPick={onPick} onHover={onHover} />
+              {data.tiles.pipeline !== undefined && data.tiles.pipeline.ci.n > 0 ? (
+                <CiChart merges={data.merges} days={data.days} tile={data.tiles.pipeline.ci} jobs={data.ciJobs ?? []} coverage={coverage} onHover={onHover} />
+              ) : null}
+              {columns.some((c) => (c.pipeline?.n ?? 0) > 0) ? <StagesChart columns={columns} previous={previous} weekly={weekly} onHover={onHover} /> : null}
+              <MinutesChart columns={columns} previous={previous} weekly={weekly} noReviews={noReviews} onHover={onHover} />
+            </>
+          ) : null}
+        </div> : null}
+      </details>
       {p.all && data.repos !== undefined && data.repos.length > 0 ? (
         <Repos rows={data.repos} projectTitle={p.projectTitle} projectHref={factoryHref} />
       ) : null}
-      {!empty ? (
-        <MergeList
-          merges={merges}
-          total={data.mergesTotal}
-          coverage={coverage}
-          sort={p.sort}
-          onSort={p.onSort}
-          narrowed={p.picked?.label}
-          onShowAll={() => p.picked !== undefined && p.onPick(p.picked)}
-          orderTitle={p.orderTitle}
-          orderHref={orderHref}
-        />
-      ) : null}
+      {!picked ? list : null}
     </div>
   );
 });

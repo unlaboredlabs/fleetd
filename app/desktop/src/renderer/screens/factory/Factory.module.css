@@ -1,5 +1,4 @@
-/* The Factory screen. Tokens only (ui/tokens.css); marks wear the --series-* slots, every word wears ink. Nothing
-   animates: a refetch holds the last frame at reduced opacity. */
+/* The Factory screen. Tokens only (ui/tokens.css); marks wear the --series-* slots, every word wears ink.  */
 
 .screen {
   position: relative;
@@ -50,8 +49,137 @@
   gap: var(--space-6);
   max-width: 1280px;
 }
-.refetching {
-  opacity: 0.55;
+.lead, .sections, .timings {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-3);
+}
+.lead .linkish {
+  font-size: var(--text-xs);
+  color: var(--quiet);
+}
+.summary {
+  display: grid;
+  grid-template-columns: 1.4fr 1.2fr 1fr;
+  gap: var(--space-4);
+  margin-block: var(--space-1);
+}
+.summary > div {
+  display: grid;
+  grid-template-rows: auto minmax(36px, auto) 1fr;
+  align-items: baseline;
+  min-width: 0;
+}
+.summary .key {
+  color: var(--quiet);
+  font-size: var(--text-xs);
+}
+.summary > div > :nth-child(2) {
+  align-self: center;
+}
+.medianKey, .tailKey {
+  width: 20px;
+  border-top: 3px solid var(--series-1);
+}
+.tailKey {
+  border-top: 2px dashed var(--quiet);
+}
+.volumeKey {
+  width: 12px;
+  height: 10px;
+  background: var(--control-border);
+  border-radius: 2px;
+}
+.volume { fill: var(--control-border); }
+.selectedBar { fill: var(--series-1); }
+.activeSlot { fill: var(--hover); }
+.typicalSeries, .tailSeries {
+  fill: var(--series-1);
+  stroke: var(--series-1);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.tailSeries {
+  fill: var(--bg);
+  stroke: var(--quiet);
+  stroke-width: 1.5;
+}
+.typicalSeries path, .tailSeries path { fill: none; }
+.tailSeries path { stroke-dasharray: 5 4; }
+.typicalSeries circle { stroke: var(--bg); stroke-width: 1; }
+.interval {
+  position: absolute;
+  top: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.interval:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.investigation {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: var(--space-8);
+}
+.stageRow, .change summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  min-height: 22px;
+}
+.stageRow > :first-child { width: 122px; }
+.track {
+  flex: 1;
+  background: var(--inset);
+  height: 6px;
+  border-radius: 3px;
+}
+.track > span {
+  display: block;
+  height: 100%;
+  background: var(--series-1);
+  border-radius: inherit;
+}
+.stageRow > :nth-child(3) { min-width: 62px; text-align: right; }
+.before { color: var(--quiet); min-width: 102px; text-align: right; }
+.change { scroll-margin-block: 124px var(--space-4); }
+.change summary, .rowDetail summary, .breakdown summary { cursor: pointer; }
+.change summary:hover, .rowDetail summary:hover, .breakdown summary:hover { background: var(--hover); }
+.change summary::-webkit-details-marker { display: none; }
+.change summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 var(--space-1);
+  transform: rotate(-45deg);
+  border: solid var(--quiet);
+  border-width: 0 1.5px 1.5px 0;
+}
+.change[open] summary::before { transform: rotate(45deg); }
+.changeName { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.change[open] > :not(summary) { margin-left: var(--space-6); }
+.change[open] > span { display: block; margin-top: var(--space-2); }
+.timings { gap: var(--space-1); margin: var(--space-1) 0; }
+.rowDetail summary { font-size: var(--text-xs); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.breakdown > summary {
+  padding-block: var(--space-2);
+  font-weight: var(--weight-medium);
+  font-size: var(--text-md);
+}
+.sections { gap: var(--space-6); margin-top: var(--space-4); }
+@container factory (max-width: 780px) {
+  .investigation { grid-template-columns: minmax(0, 1fr); }
+}
+@container factory (max-width: 560px) {
+  .summary { grid-template-columns: 1fr 1fr; }
+  .summary > :first-child { grid-column: 1 / -1; }
+  .stageRow { flex-wrap: wrap; }
+  .stageRow .before { min-width: auto; }
+  .stageRow > :first-child { max-width: 42%; }
+  .track { min-width: 30px; }
 }
 
 .empty {
@@ -88,7 +216,6 @@
 
 /* ---- tiles -------------------------------------------------------------------------------------------------- */
 
-/* Four equal tiles in a row, or two by two: never three and one. */
 .tiles {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -96,7 +223,7 @@
 }
 @container factory (min-width: 900px) {
   .tiles {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 .tile {
@@ -104,9 +231,6 @@
   flex-direction: column;
   gap: var(--space-1);
   min-width: 0;
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  background: var(--inset);
 }
 .tileValue {
   display: flex;
@@ -194,20 +318,6 @@
   flex: none;
   border-radius: 2px;
 }
-.swatchHollow {
-  width: 10px;
-  height: 10px;
-  flex: none;
-  border-radius: 50%;
-  border: 2px solid var(--series-1);
-}
-.swatchDot {
-  width: 10px;
-  height: 10px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--series-1);
-}
 .swatchDotSoft {
   width: 8px;
   height: 8px;
@@ -280,16 +390,6 @@
   stroke: var(--quiet);
   stroke-width: 2;
 }
-.dot {
-  fill: var(--series-1);
-  stroke: var(--bg);
-  stroke-width: 2;
-}
-.dotHollow {
-  fill: var(--bg);
-  stroke: var(--series-1);
-  stroke-width: 2;
-}
 .dotActive {
   stroke: var(--text);
 }
@@ -317,7 +417,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding-left: 40px;
+  padding-left: min(40px, 4%);
   max-width: 720px;
 }
 .jobList {
@@ -391,7 +491,7 @@
 .card {
   position: fixed;
   z-index: 60;
-  max-width: 360px;
+  max-width: min(360px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   gap: 2px;
