@@ -72,7 +72,7 @@ export const registerIpc = (
     /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
     reportProblem: (details?: string) => void;
     /** Renderer hot updates (renderer-hot.ts), in a release build that takes them. */
-    renderer?: Pick<RendererHot, "pageError" | "version">;
+    renderer?: Pick<RendererHot, "pageError" | "pageVersion" | "version">;
   },
   pairing: PairingService,
   cloud: Cloud,
@@ -356,7 +356,7 @@ export const registerIpc = (
   handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));
   handle(IPC.appLog, (event, { what, route, ...error }) => {
     frame.renderer?.pageError(event.sender.id);
-    frame.log.write({ source: "window", what, route, error });
+    frame.log.write({ source: "window", what, route, error, page: frame.renderer?.pageVersion(event.sender.id) ?? null });
   });
   // Each error the log takes goes to the person's workspace too (shared/errorReport.ts): the one the screen names, else
   // the first. Not a fixture's, which is no workspace.
@@ -371,8 +371,9 @@ export const registerIpc = (
       const [width = 0, height = 0] = win === undefined || win.isDestroyed() ? [] : win.getContentSize();
       // The window's page dying (main/recovery.ts) is the app ending under the person.
       const fatal = /^The window's page died/u.test(entry.what);
-      // A window's error names the page's build: a renderer hot update's, when the windows load one.
-      const page = entry.source === "window" ? (frame.renderer?.version() ?? null) : null;
+      // A window's error names its own page's build: the renderer hot update that window runs, when it runs one (an open
+      // window keeps its page when a newer one comes in, so it isn't always the one new windows load).
+      const page = entry.source === "window" ? (entry.page ?? null) : null;
       reports.add(reportOf({ ...entry, window: { width, height }, fatal }, page === null ? build : { ...build, build: page }, Date.now()), routeHub(entry.route));
     });
     // Each workspace hears the build this app runs on each link, and the renderer hot update its windows run once a

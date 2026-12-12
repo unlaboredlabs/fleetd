@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { contractOf, pack, sha256, signManifest, unpack, verifyManifest, type Payload } from "./renderer-bundle";
+import { contractOf, pack, parsePayload, sha256, signManifest, signWithdrawn, unpack, verifyManifest, verifyWithdrawn, type Payload, type Withdrawn } from "./renderer-bundle";
 
 const pair = () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -43,6 +43,46 @@ describe("a renderer bundle's signature", () => {
   it("fails for a signed payload that names a path outside the page", () => {
     const escaping = { ...payload, files: { ...payload.files, "../main/index.js": "c".repeat(64) } };
     expect(verifyManifest(signManifest(escaping, ours.key), ours.cert)).toBeNull();
+  });
+});
+
+describe("a sequenced page", () => {
+  const sequenced = { ...payload, generation: 7, commit: "f".repeat(40), electron: "39.2.1" };
+
+  it("carries its generation, commit and Electron signed with the rest, and an older reader's fields unchanged", () => {
+    expect(verifyManifest(signManifest(sequenced, ours.key), ours.cert)).toEqual(sequenced);
+    // A reader that predates the fields reads the same version, contract, archive and files.
+    const { generation: _g, commit: _c, electron: _e, ...older } = parsePayload(JSON.stringify(sequenced)) ?? {};
+    expect(older).toEqual(payload);
+  });
+
+  it("is refused with any of its fields missing or wrong, never read as an unsequenced page", () => {
+    for (const bad of [
+      { ...payload, generation: 7 },
+      { ...sequenced, generation: 0 },
+      { ...sequenced, generation: 1.5 },
+      { ...sequenced, generation: "7" },
+      { ...sequenced, commit: "f".repeat(7) },
+      { ...sequenced, electron: "latest" },
+      { ...payload, electron: "39.2.1" },
+    ])
+      expect(parsePayload(JSON.stringify(bad))).toBeNull();
+  });
+});
+
+describe("a withdrawal list", () => {
+  const list = { withdrawn: ["e".repeat(64)], floor: 9 };
+
+  it("passes signed under its own prefix, and a page's signature never passes for it, nor the other way", () => {
+    expect(verifyWithdrawn(signWithdrawn(list, ours.key), ours.cert)).toEqual(list);
+    expect(verifyWithdrawn(signWithdrawn(list, pair().key), ours.cert)).toBeNull();
+    // The same key signs both: the prefixes keep a page from passing as a withdrawal, and a withdrawal as a page.
+    const page = signManifest(payload, ours.key);
+    expect(verifyWithdrawn(page, ours.cert)).toBeNull();
+    // A page's own text, signed under the withdrawal prefix, isn't a page.
+    expect(verifyManifest(signWithdrawn(payload as unknown as Withdrawn, ours.key), ours.cert)).toBeNull();
+    expect(verifyWithdrawn(signWithdrawn({ withdrawn: ["not hex"], floor: 1 }, ours.key), ours.cert)).toBeNull();
+    expect(verifyWithdrawn(signWithdrawn({ withdrawn: [], floor: -1 }, ours.key), ours.cert)).toBeNull();
   });
 });
 
