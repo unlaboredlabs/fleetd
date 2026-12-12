@@ -480,6 +480,11 @@ test("an ask still queued when one of its messages is answered goes for the othe
 });
 
 test("an unmarked update while an ask is still queued leaves its message open, and the ask goes", async () => {
+  // The update's reach finds the message's run ended, or finds no run for it (a fresh session's launch): either way.
+  for (const stood of ["earlier", undefined] as const) await queuedAskSurvives(stood);
+});
+
+async function queuedAskSurvives(stood: "earlier" | undefined) {
   const { hub, clock, sends, flush, endTurn, done } = wakeRig();
   clock.ms += 1000;
   const a = chat(hub).add(PROJECT, { author: "human", text: "Which model?" }).message;
@@ -490,7 +495,7 @@ test("an unmarked update while an ask is still queued leaves its message open, a
   endTurn();
   // Before that ask flushes, a background turn already queued posts its update, which names nobody.
   clock.ms += 1000;
-  const update = chat(hub).add(PROJECT, { author: "lead", text: "The build finished.", reach: () => "earlier" }).message;
+  const update = chat(hub).add(PROJECT, { author: "lead", text: "The build finished.", reach: () => stood }).message;
   expect(update.addressed).toEqual([]);
   expect(chat(hub).open(PROJECT).map((m) => m.messageId)).toEqual([b.messageId]);
   await flush();
@@ -501,7 +506,7 @@ test("an unmarked update while an ask is still queued leaves its message open, a
   expect(chat(hub).add(PROJECT, { author: "lead", text: "Sign-in is back.", reach: () => "earlier" }).message.addressed).toBeUndefined();
   expect(chat(hub).open(PROJECT)).toEqual([]);
   done();
-});
+}
 
 test("a turn that took in two messages leaves the other open past an unmarked final, after a reply named one", () => {
   const { hub, wakes, ask, reply, end, open, done } = runsRig();
@@ -514,5 +519,21 @@ test("a turn that took in two messages leaves the other open past an unmarked fi
   expect(wakes).toHaveLength(1);
   expect(wakes[0]).toContain(`[${b.m.messageId}] "Why is sign-in down?" has no reply`);
   expect(leads(hub).waitingAsk(PROJECT)).toBe(b.m.messageId);
+  done();
+});
+
+test("a steered turn answered in full doesn't make a later single question's unmarked answer ambiguous", () => {
+  const { wakes, ask, reply, end, open, done } = runsRig();
+  const a = ask("Which model?");
+  const b = ask("Reasoning?");
+  Object.assign(a.run, { status: "interrupted", supersededBy: b.run.id, endedAt: b.run.startedAt });
+  reply(`[${a.m.messageId}] [${b.m.messageId}] Astra high.`, b.run.id);
+  end(10, b.run);
+  expect(open()).toEqual([]);
+  const c = ask("Which branch?");
+  expect(reply("main.", c.run.id).addressed).toBeUndefined();
+  end(20, c.run);
+  expect(open()).toEqual([]);
+  expect(wakes).toEqual([]);
   done();
 });

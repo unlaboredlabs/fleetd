@@ -253,26 +253,34 @@ async function turnsOf(
 }
 
 /**
- * Where the person's message stood when the lead's turn wrote `text`, from its send in this session (`chat:<id>`), a
- * run of the node's own stamps in the order it took them: `waiting` when that run, not the text's, hadn't yet started
- * or joined the turn then; `earlier` when it had already ended (a steer's predecessor goes on in its successor, so it
- * hasn't); `in` when it had joined that turn and still went on there. A send this session has no run for (another
- * session's, a message from before), or one ended with no stamp, is no evidence: undefined, read as one in the turn.
+ * Where the person's message stood when the lead's turn wrote `text`, from its run: its send in this session
+ * (`chat:<id>`), or another run its dispatch was bound to (`bound`, a fresh session's launch), of the node's own stamps
+ * in the order it took them: `waiting` when that run hadn't yet started or joined the turn then; `in` when it is the
+ * text's run or one a chain of steers carried on into it, or it was still going when the text was written; `earlier`
+ * when it had already ended (a steered one, when the last run of its chain had). A chain that leaves the runs read, a
+ * run with no stamp of its end, or a send this session has no run for (another session's, a message from before) is no
+ * evidence: undefined, read as one in the turn.
  */
-export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage) => Reach {
+export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage, bound?: string[]) => Reach {
   const written = text ? parseMs(text.createdAt) : undefined;
-  return (person) => {
+  return (person, bound = []) => {
     if (written === undefined || person.author !== "human") return undefined;
-    const id = sendRunId(thread, `chat:${person.messageId}`);
-    const run = runs.find((r) => r.id === id);
+    const ids = [sendRunId(thread, `chat:${person.messageId}`), ...bound];
+    const run = runs.find((r) => ids.includes(r.id));
     if (!run) return undefined;
-    if (run.id === text?.runId) return "in";
+    if (sameTurn(runs, run.id, text?.runId)) return "in";
     const started = run.startedAt === undefined ? undefined : parseMs(run.startedAt);
     if (started === undefined || started >= written) return "waiting";
-    const ended = run.endedAt === undefined ? undefined : parseMs(run.endedAt);
-    const steered = run.supersededBy !== undefined && run.supersededByStop !== true;
-    if (steered || (ended !== undefined ? ended >= written : runActive(run.status))) return "in";
-    return ended !== undefined ? "earlier" : undefined;
+    // A steered run goes on in its successor: where the chain's last run stands is where the message does.
+    let last: RunInfo | undefined = run;
+    for (let i = 0; last?.supersededBy !== undefined && last.supersededByStop !== true && i <= runs.length; i++) {
+      const next: string = last.supersededBy;
+      last = runs.find((r) => r.id === next);
+    }
+    if (!last) return undefined;
+    const ended = last.endedAt === undefined ? undefined : parseMs(last.endedAt);
+    if (ended === undefined) return runActive(last.status) ? "in" : undefined;
+    return ended >= written ? "in" : "earlier";
   };
 }
 

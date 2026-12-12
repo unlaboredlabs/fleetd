@@ -86,9 +86,10 @@ export type NewMessage = {
   /**
    * A lead reply's: where the person's message stood when the turn that wrote it did, from the lead's own runs:
    * `waiting` when its send hadn't reached that turn yet, `earlier` when it ran in an earlier turn, `in` when its run
-   * says it was in that turn, undefined when nothing says (read as in it). Read as the reply lands, never stored.
+   * says it was in that turn, undefined when nothing says (read as in it). `bound` names the other runs its dispatch
+   * went in by (a fresh session's launch). Read as the reply lands, never stored.
    */
-  reach?: (person: ChatMessage) => Reach;
+  reach?: (person: ChatMessage, bound?: string[]) => Reach;
 };
 
 /** Where a person's message stood when a lead turn wrote a reply (`NewMessage.reach`). */

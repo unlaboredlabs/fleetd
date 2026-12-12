@@ -2,7 +2,7 @@
 // that entered the running turn (the node's run list and dispatch's bindings, never the text) and that no lead
 // message answers yet (recap's `unanswered`), and always names them, so a newer message stays waiting.
 import { afterEach, expect, test } from "bun:test";
-import { mirror, send } from "../src/hub/chat/flow.ts";
+import { mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
@@ -361,4 +361,25 @@ test("a final naming a message the turn's reply didn't answer posts in the same 
   await mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
   expect(c.bySource(PROJECT, "lead:lead-1:m9")?.addressed).toEqual([a.messageId]);
   expect(c.answered(PROJECT, a)).toBe(true);
+});
+
+test("a turn a fresh session's launch began, joined by B: after a reply for A, an unmarked final about A leaves B open", async () => {
+  const { hub, say, reply, open, leadBubbles, clock } = setup();
+  const at = () => new Date((clock.ms += 1000)).toISOString();
+  const a = await say("Which model and reasoning level?");
+  const first = at();
+  const b = await say("Why is sign-in down?");
+  const second = at();
+  expect(a.run).not.toBe(sendRunId(thread, `chat:${a.message.messageId}`));
+  steered(hub, [a.run, b.run]);
+  await reply(`[${a.message.messageId}] Astra.`);
+  expect([...open()]).toEqual([b.message.messageId]);
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", startedAt: first, endedAt: second, supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed", startedAt: second },
+  ];
+  const text = "I checked the reasoning level, too: high.";
+  chat(hub).add(bot, { author: "lead", text, source: "lead:lead:final", reach: reachOf(thread, runs, { id: "final", role: "assistant", text, createdAt: at(), runId: b.run }) });
+  expect(leadBubbles().map((m) => m.addressed ?? null)).toEqual([[a.message.messageId], []]);
+  expect([...open()]).toEqual([b.message.messageId]);
 });

@@ -346,7 +346,7 @@ export class Chat {
    * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
    * check-in offer the hub posts in the lead's name answers nobody.
    */
-  private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage) => Reach): void {
+  private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
     const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
@@ -355,8 +355,9 @@ export class Chat {
 
   /**
    * What a reply naming no message answers, read from the person's messages no lead answer covers yet (`openIds`), and
-   * where each stood when its turn wrote it (`reach`, from the lead's runs). Those that hadn't reached that turn (held,
-   * or still waiting behind it) it never answers. Of those in the turn, one alone is what it answers: undefined when no
+   * where each stood when its turn wrote it (`reach`, from the lead's runs, a send's or the launch its dispatch was bound
+   * to; one waiting for an ask stood earlier). Those that hadn't reached that turn (held, or still waiting behind it)
+   * it never answers. Of those in the turn, one alone is what it answers: undefined when no
    * other waits (the reply answers it, as any reply naming none), else its id, so one from an earlier turn stays open.
    * Several the turn took in leave it ambiguous, even when a reply already named one of them, so it answers none (`[]`)
    * and each open one stays open for an answer that names it: which one it meant is never read from its words. A turn
@@ -364,7 +365,7 @@ export class Chat {
    * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
    * One a Send Now pushed aside is left to a reply naming it (`interrupted`).
    */
-  private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage) => Reach): string[] | undefined {
+  private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage, bound?: string[]) => Reach): string[] | undefined {
     const rows = c
       .query<{ data: string; held: number }, [string, string, number]>(
         `SELECT data, held FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
@@ -375,15 +376,39 @@ export class Chat {
       .map((row) => ({ prior: readStored(c, row.data), held: row.held !== 0 }));
     const open = openIds(rows.map((p) => p.prior));
     const aside = new Set(rows.flatMap((p) => (p.prior.author === "human" ? (p.prior.interrupted ?? []) : [])));
-    const waiting = rows
-      .filter((p) => p.prior.author === "human" && open.has(p.prior.messageId) && !aside.has(p.prior.messageId))
-      .map((p) => ({ person: p.prior, stood: p.held ? ("held" as const) : reach?.(p.prior) }));
+    const people = rows.filter((p) => p.prior.author === "human" && !aside.has(p.prior.messageId));
+    const bound = reach ? this.boundRuns(c, m.projectRef, people.map((p) => p.prior.messageId)) : new Map<string, string[]>();
+    const stood = (p: (typeof rows)[number]) => reach?.(p.prior, bound.get(p.prior.messageId));
+    // A message waiting for an ask (queued or deferred) is one whose turn already ended, unless its run says it's in
+    // this one (its own turn, after it was steered into one that ended).
+    const waiting = people
+      .filter((p) => open.has(p.prior.messageId))
+      .map((p) => {
+        const waits = askWaits(this.hub, m.projectRef, p.prior.messageId);
+        const at = p.held ? ("held" as const) : stood(p);
+        return { person: p.prior, waits, stood: waits && reach && at !== "in" && at !== "held" ? ("earlier" as const) : at };
+      });
     const inTurn = waiting.filter((p) => p.stood === undefined || p.stood === "in");
-    const took = rows.filter((p) => p.prior.author === "human" && !p.held && !aside.has(p.prior.messageId) && reach?.(p.prior) === "in");
+    const took = people.filter((p) => !p.held && stood(p) === "in");
     if (inTurn.length > 1 || (inTurn.length === 1 && took.some((p) => p.prior.messageId !== inTurn[0]!.person.messageId))) return [];
     if (inTurn.length === 1) return waiting.length === 1 ? undefined : [inTurn[0]!.person.messageId];
-    const unasked = waiting.some((p) => p.stood !== "earlier" || askWaits(this.hub, m.projectRef, p.person.messageId));
+    const unasked = waiting.some((p) => p.stood !== "earlier" || p.waits);
     return unasked ? [] : undefined;
+  }
+
+  /** The runs other than their sends that each of the person's messages `ids` went in by (a fresh session's launch). */
+  private boundRuns(c: Database, r: ProjectRef, ids: string[]): Map<string, string[]> {
+    const bound = new Map<string, string[]>();
+    if (ids.length === 0) return bound;
+    const rows = c
+      .query<{ run_id: string; id: string }, [string, string, string]>(
+        `SELECT l.run_id, j.value AS id FROM lead_run_inputs l, json_each(l.input, '$.messageIds') j
+         WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') = 'chat'
+         AND j.value IN (SELECT value FROM json_each(?3))`,
+      )
+      .all(r.machineId, r.projectId, JSON.stringify(ids));
+    for (const row of rows) bound.set(row.id, [...(bound.get(row.id) ?? []), row.run_id]);
+    return bound;
   }
 
   /**
