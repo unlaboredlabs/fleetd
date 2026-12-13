@@ -1,4 +1,5 @@
-import type { ProjectRef } from "../../shared/contracts.ts";
+import type { ChatMessage, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { InterruptedRun, Trigger } from "../api/lead_lines.ts";
 import { leadThread, state as chatStateUpdate, withHeldByRun } from "../chat/flow.ts";
@@ -11,6 +12,27 @@ const key = (project: ProjectRef, { thread, runId }: InterruptedRun) => [project
 
 export function finishRecovery(hub: Hub, project: ProjectRef, run: InterruptedRun): void {
   hub.db.conn.query(`UPDATE lead_run_inputs SET recovery = '' WHERE ${binding}`).run(...key(project, run));
+}
+
+function endWait(hub: Hub, project: ProjectRef, runId: string, held: ChatMessage[], label: string): void {
+  if (!held.length) return;
+  const conversation = chat(hub);
+  for (const message of held) conversation.setTurnEnd(message, { turnFailed: runId });
+  const latest = conversation.lastHuman(project);
+  conversation.activity(project, {
+    kind: "lead", tone: "danger", source: `lead_failed:${runId}`, label,
+    ...(held.some((message) => message.messageId === latest?.messageId) ? { endsWait: true } : {}),
+  });
+  chatStateUpdate(hub, project);
+}
+
+export function failedDispatch(hub: Hub, project: ProjectRef, thread: ThreadRef, runId: string, ids: string[], error: unknown): void {
+  const current = leadThread(hub, project);
+  if (current?.threadId !== thread.threadId || current.machineId !== thread.machineId) return;
+  const held = chat(hub).open(project).filter((message) => ids.includes(message.messageId));
+  const failure = error instanceof ToolError ? error.forPerson() : undefined;
+  const reason = failure?.fix ? `${failure.message}. ${failure.fix}` : "Could not confirm delivery of the lead’s recovery request.";
+  endWait(hub, project, runId, held, `${reason} Check what ran before asking the lead to continue.`);
 }
 
 export function pendingRecoveries(hub: Hub, lead: StoredLead): Trigger[] {
@@ -51,16 +73,7 @@ export async function resolveRecovery(hub: Hub, project: ProjectRef, run: Interr
     }
     const inputs = [...turn].map((id) => runInput(hub, project, thread, id));
     if (inputs.some((input) => input?.kind === "unknown" && input.cutOff !== undefined)) {
-      if (!held.length) return;
-      const conversation = chat(hub);
-      for (const message of held) conversation.setTurnEnd(message, { turnFailed: runId });
-      const latest = conversation.lastHuman(project);
-      conversation.activity(project, {
-        kind: "lead", tone: "danger", source: `lead_failed:${runId}`,
-        ...(held.some((message) => message.messageId === latest?.messageId) ? { endsWait: true } : {}),
-        label: "The model request failed again. Check what ran before asking the lead to continue.",
-      });
-      chatStateUpdate(hub, project);
+      endWait(hub, project, runId, held, "The model request failed again. Check what ran before asking the lead to continue.");
     } else if (inputs.some((input) => input?.kind === "chat") ? held.length > 0 : run.carries) {
       result = { ...run, messageIds: held.map((message) => message.messageId) };
     }

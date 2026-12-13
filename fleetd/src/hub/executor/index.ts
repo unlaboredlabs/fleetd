@@ -181,6 +181,7 @@ export class Executors {
   readonly ready = new Flags();
   /** Per machine: the runner as the node last reported it. */
   private readonly runners = new Map<MachineId, RunnerInfo>();
+  private readonly snapshotWaiters = new Set<ThreadSink>();
   sinks: {
     pr?: PrSink;
     skill?: SkillSink;
@@ -202,6 +203,7 @@ export class Executors {
 
   /** Each thread event to the activity tracker (src/hub/executor/activity.ts, looked up at run time) and the sink. */
   feedActivity(machineId: MachineId, frame: ThreadEventFrame): void {
+    if (frame.event.type === "snapshot") for (const notify of this.snapshotWaiters) notify(machineId, frame);
     try {
       peek<ActivityArea>(this.hub, "activity")?.onThreadEvent(machineId, frame);
     } catch (error) {
@@ -304,6 +306,21 @@ export class Executors {
   /** Returns once the machine's node accepted the subscription, at once if it has. */
   awaitLive(machineId: MachineId, signal?: AbortSignal): Promise<void> {
     return this.live.until(machineId, true, signal);
+  }
+
+  async awaitRunHistory(thread: ThreadRef, runId: string, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const { machineId, threadId } = thread;
+    if (this.isConnected(machineId) && this.views.runStatus(thread, runId) === undefined) {
+      const snapshot = new AbortController();
+      const notify: ThreadSink = (machine, frame) => {
+        if (machine === machineId && frame.sessionId === threadId) snapshot.abort();
+      };
+      this.snapshotWaiters.add(notify);
+      await this.live.changed(machineId, AbortSignal.any([signal, snapshot.signal]));
+      this.snapshotWaiters.delete(notify);
+    }
+    if (!this.isConnected(machineId)) await this.awaitLive(machineId, signal);
   }
 
   /** The link server sets this after it announced the machine online, and clears it when the runner turns unusable. */

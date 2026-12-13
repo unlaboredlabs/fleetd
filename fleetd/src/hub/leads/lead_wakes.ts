@@ -17,7 +17,7 @@ import { renderEvent } from "./events.ts";
 import { taskOrder } from "../chat/about.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { executors } from "../executor/index.ts";
-import { finishRecovery, resolveRecovery } from "./recovery.ts";
+import { failedDispatch, finishRecovery, resolveRecovery } from "./recovery.ts";
 import { bindInput, localOrder, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
@@ -355,13 +355,12 @@ export class LeadWakes {
         continue;
       }
       const node = executors(this.hub);
-      if (!node.isConnected(read.thread.machineId)) {
-        void node.awaitReady(read.thread.machineId, signal).then(() => {
-          if (!signal.aborted) this.trigger(r, trigger);
-        });
-      } else {
-        chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: "The lead’s run history is unavailable. Check its computer before continuing." });
+      if (node.isConnected(read.thread.machineId)) {
+        chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: "Waiting for the lead’s computer to send its run history before resuming." });
       }
+      void node.awaitRunHistory(read.thread, read.runId, signal).then(() => {
+        if (!signal.aborted) this.trigger(r, trigger);
+      });
     }
     const lead = this.records.leadGet(r);
     // No lead yet: its first message carries the digest, which shows the same state.
@@ -491,6 +490,9 @@ export class LeadWakes {
         });
         try {
           queued = await withRecovery(this.hub, r, input, id, message, text => wiring.ports.send(thread, text, id));
+        } catch (error) {
+          if (!signal.aborted && input.kind === "unknown" && input.cutOff) failedDispatch(this.hub, r, thread, run, input.cutOff, error);
+          throw error;
         } finally {
           withoutRed(this.hub).delete(id);
         }

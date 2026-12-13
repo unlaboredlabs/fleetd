@@ -13,14 +13,15 @@ import { writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
-import { nodeTurn } from "./lead-input.ts";
+import { nodeRuns, nodeTurn } from "./lead-input.ts";
 
 const project = { machineId: "devbox", projectId: "shop" };
 const thread = { machineId: project.machineId, threadId: "lead" };
+const loggedOut = { runner: "claude", supported: ">=2", versionOk: true, login: "logged_out" } as const;
 const followUps = ["Check the delay", "Fix it", "Tell me when it's verified", "Keep going until then"];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", "next", "pending", "offline", "reconnect"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
+test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
   const fixture = testHub();
   const { clock } = fixture;
   let hub = fixture.hub;
@@ -80,22 +81,59 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", 
     }
     const original = runs.at(-1)!;
     const listed = executors(hub).views.runs;
-    const unrelated = outcome === "offline" || outcome === "reconnect"
+    const unrelated = outcome === "offline" || outcome === "reconnect" || outcome === "timeout"
       ? chat(hub).add(project, { author: "human", text: "A different question", delivery: "queued" }).message : undefined;
-    if (unrelated) executors(hub).views.runs = async () => { throw new Error("offline"); };
+    const node = executors(hub);
+    if (outcome === "timeout") node.isConnected = () => true;
+    if (unrelated) node.views.runs = async () => { throw new Error(outcome === "timeout" ? "no thread snapshot within 15 s" : "offline"); };
     await failed(original);
     await failed(original);
-    if (outcome === "reconnect") {
-      const ready = Promise.withResolvers<void>();
-      executors(hub).isConnected = () => false;
-      executors(hub).awaitReady = () => ready.promise;
+    if (outcome === "reconnect" || outcome === "timeout") {
       await flush();
       expect(sends).toHaveLength(4);
-      executors(hub).isConnected = () => true;
-      ready.resolve();
+      node.views.runs = listed;
+      if (outcome === "reconnect") {
+        nodeRuns(hub, thread, "gpt-6.3-astra", []);
+        node.rememberRunner(project.machineId, loggedOut);
+        node.attach(project.machineId, { linkId: 1, send: (frame) => node.handleFrame(project.machineId, { t: "session_reply", id: frame.id, result: { ok: { kind: "done" } } }) });
+        await node.awaitLive(project.machineId);
+        expect(node.isReady(project.machineId)).toBe(false);
+      } else {
+        const summary = { sessionId: thread.threadId, projectId: project.projectId, title: "Lead", status: "failed", model: "gpt-6.3-astra", effort: "high", runtimeMode: "full-access", createdAt: at(), updatedAt: at() } as const;
+        const snapshot = { type: "snapshot" as const, summary, runs: await listed(thread), messages: [], items: [], truncated: false };
+        const frame = (sessionId: string) => node.handleFrame(project.machineId, { t: "thread_event", at: at(), sessionId, event: snapshot });
+        frame("another-thread");
+        await tick();
+        expect(leads(hub).wakes.pending(project)).toBe(false);
+        frame(thread.threadId);
+        frame(thread.threadId);
+      }
       await tick();
+      expect(leads(hub).wakes.pending(project)).toBe(true);
     }
     executors(hub).views.runs = listed;
+    if (outcome === "refused" || outcome === "uncertain") {
+      await restart();
+      if (outcome === "refused") {
+        executors(hub).isConnected = () => true;
+        executors(hub).rememberRunner(project.machineId, loggedOut);
+      } else {
+        writeQueue(hub).writer.sendWith = async (_thread, text) => {
+          sends.push(text);
+          throw new Error("missing acknowledgement");
+        };
+      }
+      await flush();
+      const notice = chatState(hub, project).waitEndedNotice;
+      expect(notice?.tone).toBe("danger");
+      expect(notice?.label).toContain(outcome === "refused" ? "run claude and /login" : "Check what ran");
+      expect(chat(hub).open(project)).toEqual([]);
+      await restart();
+      await flush();
+      expect(chatState(hub, project).waitEndedNotice).toEqual(notice);
+      expect(sends).toHaveLength(outcome === "refused" ? 4 : 5);
+      return;
+    }
     if (outcome === "pending") {
       await restart();
       await failed(original);
@@ -167,6 +205,7 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", 
     }
     expect(pending).toHaveLength(0);
   } finally {
+    if (outcome === "reconnect") executors(hub).detach(project.machineId);
     hub.shutdown.abort();
     fixture.done();
   }
