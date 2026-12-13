@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, attachmentBubbles, bubbles, foldPictures, isBotRelay, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, unmarked, withScreens, type ThreadRow } from "./chatView";
+import { answersOf, attachmentBubbles, bubbles, directReplyOf, foldPictures, isBotRelay, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, unmarked, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -132,6 +132,37 @@ describe("senderOf", () => {
 describe("bot relays", () => {
   const at = "2026-12-07T10:00:00Z";
   const handle = "N1" as unknown as NonNullable<ChatMessage["lead"]>["handle"];
+
+  it("identifies only the visiting bot's mirrored reply, not the forwarded human message or either relay direction", () => {
+    const mentionFrom = { machineId: "m", projectId: "tern", title: "Tern", messageId: "source" };
+    const mirror = said("reply", at, "agent", { by: "Tern", mentionFrom });
+    expect(directReplyOf(mirror)).toEqual(mentionFrom);
+    expect(isBotRelay(mirror)).toBe(false);
+    expect(directReplyOf(said("copy", at, "human", { mentionFrom }))).toBeUndefined();
+    expect(directReplyOf(said("own", at, "lead", { mentionFrom }))).toBeUndefined();
+    expect(directReplyOf(said("integration", at, "agent", { by: "Tern" }))).toBeUndefined();
+    for (const lead of [{ handle }, { handle, to: "Tern" }]) {
+      const relay = said("relay", at, "agent", { by: "Tern", lead, mentionFrom });
+      expect(isBotRelay(relay)).toBe(true);
+      expect(directReplyOf(relay)).toBeUndefined();
+    }
+  });
+
+  it("keeps each direct reply's own link when names collide or history starts in the middle", () => {
+    const direct = (id: string, projectId = "tern") => said(id, at, "agent", { by: "Tern", mentionFrom: { machineId: "m", projectId, title: "Tern", messageId: id } });
+    const items = [
+      said("integration", at, "agent", { by: "Tern" }),
+      direct("first"),
+      direct("next"),
+      direct("other", "namesake"),
+      said("ordinary", at, "agent", { by: "Tern" }),
+      said("relay", at, "agent", { by: "Tern", lead: { handle } }),
+      direct("last"),
+    ];
+    const starts = (page: ChatItem[]) => threadRows(page).flatMap((row) => row.t === "item" && row.first ? [row.id] : []);
+    expect(starts(items)).toEqual(items.map((item) => item.id));
+    expect(starts(items.slice(2))).toEqual(items.slice(2).map((item) => item.id));
+  });
 
   it("identifies lead-to-lead texts and excludes non-lead agents, the own lead and the person", () => {
     expect(isBotRelay(said("a", at, "agent", { by: "inventory", lead: { handle } }))).toBe(true);
