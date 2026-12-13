@@ -34,6 +34,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
+import { redTaken } from "../train/main_red.ts";
 import { bindInput, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
@@ -1116,7 +1117,7 @@ export class Leads {
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
-    const { text: digest, idleSince } = this.wakes.digestToSend(r, true);
+    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true);
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
@@ -1216,6 +1217,7 @@ export class Leads {
       throw new ToolError("failed", "The lead selection changed during launch.");
     }
     this.wakes.idleSent(r, idleSince);
+    if (!ahead && !restored) redTaken(this.hub, red);
     if (mcp !== undefined) this.records.leadMcpPut(r, threadId, mcp);
     let textSha = "";
     try {
