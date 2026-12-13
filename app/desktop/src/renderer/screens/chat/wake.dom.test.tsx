@@ -2,7 +2,7 @@
 // A cloud bot waking (W792): a start its team's billing holds says so, with no Try again.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { Activity, ProjectRef, RawCall } from "../../../shared/contracts";
+import type { Activity, ActivityNow, ProjectRef, RawCall, Spark } from "../../../shared/contracts";
 import { emptyChat } from "../../src/data/chat";
 import { AT, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
@@ -162,6 +162,74 @@ it("recovers on a resumed snapshot even with a lost response and the same activi
   await update(() => lost.resolve(ok({ steps: [action("cat late.ts")], running: true })));
   expect(steps()).not.toContain("late.ts");
   expect(steps()).toContain("fresh.ts");
+});
+
+it("a full reconnect during the next request discards the pre-gap turn start on the same thread", async () => {
+  const page = [action("cat previous.ts", 4)];
+  const { push, layer, state } = await openSteps((tool) => tool === "agents_list" ? agents() : ok({ steps: page, running: true }));
+  await update(() => {
+    for (const seq of [2, 3]) {
+      push({ t: "event", event: { ...project, seq, type: "chat.waiting", at: at(seq), summary: "", data: { ...state, leadWorking: seq === 3 } } });
+    }
+  });
+  expect(steps()).toContain("previous.ts");
+  await update(() => push({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "offline", retryAt: 0 } }));
+  page.push(action("pnpm test", 24));
+  const full = snapshot(250);
+  if (full.t !== "snapshot") throw new Error("expected a snapshot");
+  await update(() => {
+    push(live());
+    push({ ...full, snapshot: { ...full.snapshot, chats: [{ ...state, lastSeq: 3 }] } });
+    const first = { ...ASK, author: "human", state: "final" } as const;
+    layer.store.setState({ chats: { [projectKey(project)]: { ...emptyChat, loaded: true, messages: [
+      first,
+      { ...first, messageId: "m2", author: "lead", seq: 2, createdAt: at(10) },
+      { ...first, messageId: "m3", seq: 3, createdAt: at(20) },
+    ] } } });
+  });
+  expect(steps()).toContain("Ran the tests");
+  expect(steps()).not.toContain("previous.ts");
+  expect(steps()).toContain("0:04");
+});
+
+it("shows an older overlapping command failing while the newer one keeps running", async () => {
+  const modules = import.meta.glob<{ ActivityTracker: new () => {
+    apply(event: unknown, now: number): void;
+    now(now: number): ActivityNow;
+    spark(now: number): Spark;
+  } }>("../../../../../../fleetd/src/hub/executor/activity_tracker.ts", { eager: true });
+  const [executor] = Object.values(modules);
+  if (!executor) throw new Error("missing activity tracker");
+  const { ActivityTracker } = executor;
+  const tracker = new ActivityTracker();
+  tracker.apply({ type: "run", id: "active", status: "running", ordinal: 1 }, Date.parse(AT));
+  const item = (command: string, seconds: number, failed = false) => {
+    const step = action(command, seconds);
+    const status = failed ? "failed" : "running";
+    tracker.apply({ type: "item", id: command, runId: "active", kind: { type: "command", command }, status }, Date.parse(step.at));
+    return { ...step, action: { ...step.action, status, failed } };
+  };
+  const page = [item("pnpm test", 1), item("pnpm build", 2)];
+  let reads = 0;
+  const { push } = await openSteps((tool) => {
+    if (tool === "agents_list") return agents();
+    reads++;
+    return ok({ steps: page, running: true });
+  });
+  const frame = (seconds: number) => update(() => {
+    const now = Date.parse(at(seconds));
+    const lane = liveLane(laneId, "working", { activity: tracker.now(now), spark: tracker.spark(now) });
+    push({ t: "live", frame: { at: at(seconds), full: true, lanes: [lane] } });
+  });
+  await frame(4);
+  expect(steps()).toContain("Running the tests");
+  page[0] = item("pnpm test", 5, true);
+  await frame(11);
+  expect(steps()).toContain("failed");
+  expect(steps()).toContain("Building the app");
+  const settled = reads;
+  await frame(29);
+  expect(reads).toBe(settled);
 });
 
 it("keeps a previous turn and a late answer from another chat out of the open list", async () => {

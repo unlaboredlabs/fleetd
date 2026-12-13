@@ -79,8 +79,14 @@ export function watchTurnSteps(layer: DataLayer, projectRef: ProjectRef, since: 
     if (changed || moved(prev.live.lanes[lane], next.live.lanes[lane])) void refresh();
   });
   void refresh();
-  return () => {
-    stopped = true;
-    off();
+  return {
+    recheckOverlap() {
+      if (reading || stopped || view.error !== undefined || view.steps === undefined) return;
+      if (view.steps.filter((step) => step.running).length > 1) void refresh();
+    },
+    stop() {
+      stopped = true;
+      off();
+    },
   };
 }

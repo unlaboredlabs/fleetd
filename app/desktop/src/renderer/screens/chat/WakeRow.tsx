@@ -9,7 +9,7 @@
 // it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word beside it that rises
 // out as the next rises in. A failed try slumps, with one plain reason and a Try again that counts down to the start's
 // own retry and goes at once when pressed; a press that starts nothing says why beside it.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { TransientStatus } from "../../../shared/chatActivity";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
@@ -90,6 +90,7 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     const start = leadTurnSince(state, key);
     const idle = endedAt(state.chatStates[key]?.leadIdleAt, state.chatTurnEnds?.[key]);
     if (start !== undefined && (idle === undefined || start >= idle)) return start;
+    if (state.chats[key]?.cached === true) return undefined;
     const messages = state.chats[key]?.messages;
     const asked = waitingFor(messages, false) ? askedAt(messages) : undefined;
     return asked === undefined ? undefined : Math.max(asked, idle ?? 0);
@@ -188,7 +189,14 @@ function StepList({ project, since, now, doing, retry }: StepProps & { since: nu
   const layer = useDataLayer();
   const { machineId, projectId } = project;
   const [{ steps, error }, show] = useState<StepView>({});
-  useEffect(() => watchTurnSteps(layer, { machineId, projectId }, since, show), [layer, machineId, projectId, since]);
+  const reader = useRef<ReturnType<typeof watchTurnSteps>>(undefined);
+  useEffect(() => {
+    const watch = watchTurnSteps(layer, { machineId, projectId }, since, show);
+    reader.current = watch;
+    return () => watch.stop();
+  }, [layer, machineId, projectId, since]);
+  const tick = Math.floor(now / 5_000);
+  useEffect(() => reader.current?.recheckOverlap(), [tick]);
   if (error === undefined && steps === undefined) return <div className={s.stepsNote} aria-busy="true">{doing ?? "Reading its steps…"}</div>;
   const empty = steps === undefined || steps.length === 0;
   if (error === undefined && empty) return <div className={s.stepsNote}>{doing ?? "No steps yet."}</div>;

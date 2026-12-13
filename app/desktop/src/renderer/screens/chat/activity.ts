@@ -44,8 +44,8 @@ const refOf = (key: ProjectKey): ProjectRef => {
 /** When the lead's current turn began, hub epoch ms. */
 export const leadTurnSince = (s: DataState, key: ProjectKey): number | undefined => {
   const turn = leadTurn(s.events, refOf(key));
-  const at = turn?.end === -1 ? s.events[turn.start]?.at : undefined;
-  return at === undefined ? undefined : Date.parse(at);
+  const start = turn?.end === -1 ? s.events[turn.start] : undefined;
+  return start !== undefined && start.seq > (s.lastEventGap ?? 0) ? Date.parse(start.at) : undefined;
 };
 
 /** When the lead's latest turn ended, hub epoch ms; undefined while it runs. */
