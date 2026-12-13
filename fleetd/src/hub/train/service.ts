@@ -54,6 +54,7 @@ import {
   unlinked,
 } from "./rules.ts";
 import { scheduledPass } from "./scheduled.ts";
+import { observeStranded, STRANDED } from "./stranded.ts";
 import { rerunStale, type StaleHead } from "./stale.ts";
 import { type FreshLike, freshGithub, freshTrain, GITHUB_STALE_MS, isoMs, parseMs, sleep, TRAIN_STALE_MS } from "./seams.ts";
 import type { TrainError } from "./tools.ts";
@@ -1853,7 +1854,7 @@ export class Train {
   async refresh(repo: string): Promise<void> {
     const changes = this.records.inTrain(repo, ["queued", "reviewing", "ready", "needs_rebase", "ci_failed"]);
     const ids = new Set(changes.map((c) => c.changeId));
-    this.records.keepWaits(repo, [WAIT_UNSTARTED, WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED], [...ids]);
+    this.records.keepWaits(repo, [WAIT_UNSTARTED, WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED], [...ids]);
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     person.forget(this, repo, ids);
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
@@ -1869,7 +1870,9 @@ export class Train {
       }
       this.guardBase(repo, pull.base.ref);
       const moved = pull.head.sha.toLowerCase() !== change.headSha;
+      if (moved || pull.merged || pull.state !== "open") this.records.endWait(change.changeId, STRANDED);
       const inLine = !moved && !pull.draft && ["queued", "reviewing", "ready"].includes(change.state);
+      let blocked = change.state === "needs_rebase" || change.state === "ci_failed";
       if (pull.merged) await this.mergedOnGitHub(change, pull);
       else if (pull.state !== "open") {
         await this.closed(change).catch((error: unknown) => {
@@ -1877,7 +1880,10 @@ export class Train {
         });
       }
       // On a branch that landed: pointed at its base and rebased onto it first, never bounced for the old branch's conflict.
-      else if (await restack(this, change, pull)) continue;
+      else if (await restack(this, change, pull)) {
+        this.records.endWait(change.changeId, STRANDED);
+        continue;
+      }
       else if (change.state === "queued" && pull.draft) this.holdDraft(change, pull);
       else if (inLine && conflicts(pull)) {
         // On the branch of a PR it waits on, which the train rebased: it moves onto that one's base once it lands.
@@ -1896,6 +1902,7 @@ export class Train {
         }
       } else if (change.state === "reviewing") {
         const v = await this.gate.again(change);
+        blocked = v.kind === "blocked";
         if (v.kind === "ready") this.setReady(change, v.reviews);
         else if (heldFor(change) !== "review") {
           await this.stillBlocked(change, v.kind === "blocked");
@@ -1909,6 +1916,10 @@ export class Train {
       }
       else if (inLine) await this.unstartedChecks(change, pull.base.ref);
       else if (change.state === "needs_rebase" || change.state === "ci_failed") await back.stillBack(this, change);
+      if (!moved && !pull.merged && pull.state === "open" && back.isBack(change)) {
+        const current = this.records.get(change.changeId);
+        if (current?.headSha === change.headSha) await observeStranded(this, current, pull, blocked);
+      }
     }
   }
 

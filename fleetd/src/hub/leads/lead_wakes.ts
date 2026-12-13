@@ -19,7 +19,7 @@ import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
 import { incidentStalls } from "./incident.ts";
-import { stalledLines } from "./stalled.ts";
+import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 import { OWED_LINE, wakeFacts } from "./owed_rules.ts";
 import { asksToGo, askTaken } from "./owed.ts";
@@ -231,7 +231,7 @@ export class LeadWakes {
 
   /** The lead digest as of now: the state block at the top of its first message and of every wake. */
   digest(r: ProjectRef): string {
-    return this.digestToSend(r).text;
+    return [this.digestToSend(r).text, ...recoveryLines(this.hub, r)].join("\n");
   }
 
   /** The idle line of stretch `since` reached the lead: later digests leave it out until the next stretch. */
@@ -427,7 +427,7 @@ export class LeadWakes {
         const run = sendRunId(thread, id);
         bindInput(this.hub, r, thread, run, input);
         if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
-        queued = await wiring.ports.send(thread, message, id);
+        queued = await withRecovery(this.hub, r, input, id, message, text => wiring.ports.send(thread, text, id));
         if (input.kind === "unknown" && input.asked) confirmAsk(this.hub, r, run);
         request = id;
         this.idleSent(r, idleSince);

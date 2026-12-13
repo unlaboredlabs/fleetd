@@ -83,6 +83,12 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
     if (!row) return unknown;
     inputs.push(JSON.parse(row.input) as LeadInput);
   }
+  return inputOrigin(hub, r, inputs);
+}
+
+export function inputOrigin(hub: Hub, r: ProjectRef, inputs: LeadInput[]): LeadOrigin {
+  const unknown = { kind: "unknown" } as const;
+  if (!inputs.length) return unknown;
   const first = inputs[0]!;
   if (first.kind === "order" && inputs.every((i) => i.kind === "order" && i.workstreamId === first.workstreamId)) {
     return localOrder(hub, r, first.workstreamId) ? first : unknown;

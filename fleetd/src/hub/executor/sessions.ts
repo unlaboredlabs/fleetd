@@ -33,7 +33,7 @@ import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type S
 export { type LaunchGot, type LaunchInput, launchCall, type LaunchOptions, oldNodeLaunch, type SessionRules } from "./launch_call.ts";
 
 export type SendOpts = { mode?: SendMode; steer?: string; riders?: string[] };
-export type SendOutcome = { runId?: string; queued: boolean };
+export type SendOutcome = { runId?: string; queued: boolean; differentText?: true };
 
 /**
  * The project policy file's tool rules (hub/policy `Policies::get(r).tools`), set by the policy area when it starts;
@@ -390,7 +390,7 @@ async function sendWithin(
   const out = await sending;
   if (mcpSent) s.mcp.set(threadKey(r), mcpSent);
   if (skillsNow) s.skills.set(threadKey(r), skillsNow);
-  return out.kind === "sent" ? { runId: out.runId, queued: out.queued } : { runId, queued: false };
+  return out.kind === "sent" ? { runId: out.runId, queued: out.queued, ...(out.differentText ? { differentText: true } : {}) } : { runId, queued: false };
 }
 
 export const send = (hub: Hub, r: ThreadRef, message: string, clientRequestId: string) => sendWith(hub, r, message, clientRequestId);

@@ -14,6 +14,12 @@ import { readWorkstream } from "./records.ts";
 
 type Source = CallerAgent | { kind: "human"; caller: Caller } | { kind: "agent"; from: Task };
 
+export class OrderScopeRefusal extends ToolError {
+  constructor(readonly order: string, message: string, fix: string) {
+    super("forbidden", message, fix);
+  }
+}
+
 /** The train and reviewer locks may outlast the calling turn. Capture its origin now; check the
  * actual stored order and writer selected under the lock, not a PR URL or the next turn's requester. */
 export function reviewAccountGuard(hub: Hub, caller: LeadCaller) {
@@ -53,7 +59,7 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
     if ("person" in origin && origin.person.personId !== starter) other = origin.person;
     // A turn without the starter's own message (a notice, a reminder, a digest line) only lacks this order's
     // scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
-    else throw new ToolError("forbidden",
+    else throw new OrderScopeRefusal(order,
       "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
     continues(hub, starter, "Never ask anyone to resend it, type a set phrase or start a new order. If its starter has a real choice to make, say what is waiting and ask that in your own words."));
   } else if (source.kind === "human" && isHuman(source.caller) && source.caller.person?.personId === starter) {
@@ -63,7 +69,7 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
     if (from?.projectRef.machineId === r.machineId && from.projectRef.projectId === r.projectId && from.startedBy?.personId === starter) return;
   }
   if (other) {
-    throw new ToolError("forbidden", "This turn is another person's, not the order's starter's, so it can't use the starter's personal account.",
+    throw new OrderScopeRefusal(order, "This turn is another person's, not the order's starter's, so it can't use the starter's personal account.",
       continues(hub, starter, "Never ask anyone to resend it or type a set phrase. Work this person wants on their own account goes in an order they start themselves; never duplicate or reassign this one."));
   }
   throw new ToolError(
