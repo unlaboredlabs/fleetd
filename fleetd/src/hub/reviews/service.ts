@@ -642,11 +642,11 @@ export class Reviews implements ReviewGate {
         this.train.kick(change.repo);
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
       }
-      if (run.deliveryError && !run.settled && pending.kind === "dispute") {
-        if (action !== "fix" || !change.taskId || change.taskId !== run.writer || !this.eligibleWriter(change, change.taskId)) {
+      const retryWriter = !!run.deliveryError && !run.settled && pending.kind === "dispute";
+      if (retryWriter) {
+        if (action !== "fix" || !change.taskId || change.taskId !== run.writer || !this.eligibleWriter(change, change.taskId, true)) {
           throw new ToolError("invalid", "Only retry delivery to the original writer with fix.");
         }
-        delete run.deliveryError;
       } else if (pending.kind === "dispute") {
         const error = groupError(groups, openFindings(run));
         if (error) throw new ToolError("invalid", error);
@@ -693,7 +693,7 @@ export class Reviews implements ReviewGate {
       if (!this.current(change)) return { next: "The PR changed. The train will review the new head." };
       const handoff = action === "fix" && !change.taskId;
       this.note(change.changeId, handoff ? `${BLOCKED}the lead is arranging a fix` : `Lead chose ${action}.${reason ? ` ${redact(oneLine(reason, 300))}` : ""}`);
-      await this.evaluate(change.changeId);
+      await this.evaluate(change.changeId, retryWriter);
       this.train.kick(change.repo);
       return { next: handoff ? "Arrange a fix for all open findings. The train will review the new head." : "The train continues the review. No action needed unless another request arrives." };
     });
@@ -747,16 +747,16 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  private eligibleWriter(change: Change, author: string) {
+  private eligibleWriter(change: Change, author: string, retry: boolean) {
     const writer = this.host.task(author);
-    return writer?.kind === "write" && writer.state !== "cancelled" && writer.state !== "failed" &&
+    return writer?.kind === "write" && writer.state !== "cancelled" && (retry || writer.state !== "failed") &&
       writer.workstreamId === change.workstreamId && sameRef(writer.projectRef, change.projectRef) &&
       this.host.workstream(change.workstreamId)?.open;
   }
 
-  private async sendWhileWaiting(change: Change, run: Run, reports: LaneVerdict[]) {
+  private async sendWhileWaiting(change: Change, run: Run, reports: LaneVerdict[], retry: boolean) {
     const author = change.taskId;
-    if (!author || (run.writer !== undefined && run.writer !== author) || run.deliveryError || !reports.length || dissent(reports)) return;
+    if (!author || (run.writer !== undefined && run.writer !== author) || (run.deliveryError && !retry) || !reports.length || dissent(reports)) return;
     const { merged, disputed } = evaluateRound(reports, run.earlier);
     if (disputed) return;
     const delivered = new Set(run.delivered);
@@ -772,7 +772,7 @@ export class Reviews implements ReviewGate {
     const live = this.train.records.get(change.changeId);
     if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== run.headSha ||
         pull.head.ref !== change.branch || !live || live.taskId !== author || live.headSha !== run.headSha || live.patchId !== run.patchId ||
-        !["reviewing", "ci", "rebasing"].includes(live.state) || !this.eligibleWriter(live, author)) return;
+        !["reviewing", "ci", "rebasing"].includes(live.state) || !this.eligibleWriter(live, author, retry)) return;
     if (!run.slots.some(s => s.waiting && s.taskId && this.host.task(s.taskId)?.parked) || run.slots.some(s =>
       s.taskId && this.db.query<{ n: number }, [string]>("SELECT n FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(s.taskId)?.n !== s.reportId)) return;
     const message = this.message(live, run, author, fixes);
@@ -805,7 +805,7 @@ export class Reviews implements ReviewGate {
     this.save(change, run);
   }
 
-  private async round(change: Change): Promise<Verdict> {
+  private async round(change: Change, retryWriter = false): Promise<Verdict> {
     const patchId = change.patchId!;
     const id = change.changeId;
     if (!this.current(change)) return { kind: "pending" };
@@ -880,7 +880,7 @@ export class Reviews implements ReviewGate {
             return { kind: "blocked" };
           }
         } else if (run.slots.some(slot => slot.waiting) && (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 < MAX_ROUNDS + (record?.extraRounds ?? 0)) {
-          await this.sendWhileWaiting(change, run, reports);
+          await this.sendWhileWaiting(change, run, reports, retryWriter);
           if (!this.current(change)) return { kind: "pending" };
         }
       }
@@ -923,10 +923,10 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  private async evaluate(changeId: string): Promise<void> {
+  private async evaluate(changeId: string, retryWriter = false): Promise<void> {
     const change = this.train.records.get(changeId);
     if (!change?.patchId || !["reviewing", "ci", "rebasing"].includes(change.state)) return;
-    const outcome = await this.round(change);
+    const outcome = await this.round(change, retryWriter);
     if (outcome.kind === "ready" && this.current(change) && this.train.records.get(changeId)?.state === "reviewing") {
       this.train.markReady(changeId, outcome.reviews);
     }

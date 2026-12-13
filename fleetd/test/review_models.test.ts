@@ -864,7 +864,9 @@ test("a refused handoff remains pending until authorized recovery sends once to 
   const attempts: unknown[] = [];
   hub.area("tasks", () => ({ message: async (caller: unknown, taskId: string, text: string) => {
     attempts.push({ caller, taskId, text });
-    return { state: attempts.length === 1 ? "failed" : "running" };
+    const task = l.k.host.tasks.get(taskId)!;
+    task.state = attempts.length === 1 ? "failed" : "running";
+    return task;
   } }));
   l.k.host.messageTask = host.messageTask.bind(host);
   Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
