@@ -4,6 +4,8 @@
 import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
+import { turnDismissed } from "../chat/answers.ts";
+import { askLine } from "../chat/unanswered.ts";
 import { executors } from "../executor/index.ts";
 import { bindInput, moveInput, runInput } from "../leads/inputs.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
@@ -226,6 +228,19 @@ export class WriteQueue {
     this.enqueue(target, message, request, undefined, {});
   }
 
+  prependDraft(r: ProjectRef, thread: ThreadRef, order: string, digest: string): boolean {
+    const pending = this.hub.db.all<Pick<Row, "write_id" | "client_request_id">>(
+      "SELECT write_id, client_request_id FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id",
+      [thread.machineId, thread.threadId]);
+    for (const row of pending) {
+      const input = runInput(this.hub, r, thread, sendRunId(thread, row.client_request_id));
+      if (input?.kind !== "order" || input.workstreamId !== order) continue;
+      this.hub.db.conn.query("UPDATE queued_writes SET message = ? || message WHERE write_id = ?").run(`${digest}\n\n`, row.write_id);
+      return true;
+    }
+    return false;
+  }
+
   private chatIds(r: ProjectRef, thread: ThreadRef, request: string): string[] {
     const id = /^chat:(m\d+)(?::again:|$)/.exec(request)?.[1];
     if (id) return [id];
@@ -234,17 +249,19 @@ export class WriteQueue {
     return input?.kind === "unknown" ? input.unanswered ?? [] : [];
   }
 
-  queuedChat(r: ProjectRef, thread: ThreadRef): Map<string, boolean> {
-    const queued = new Map<string, boolean>();
+  queuedChat(r: ProjectRef, thread: ThreadRef): Map<string, string | null> {
+    const queued = new Map<string, string | null>();
     const rows = this.hub.db.all<Pick<Row, "client_request_id" | "sent_ms">>(
       "SELECT client_request_id, sent_ms FROM queued_writes WHERE machine_id = ? AND thread_id = ? ORDER BY write_id", [thread.machineId, thread.threadId]);
     for (const row of rows) {
-      for (const id of this.chatIds(r, thread, row.client_request_id)) queued.set(id, row.sent_ms !== null);
+      const request = row.client_request_id;
+      const direct = request.startsWith("chat:") || runInput(this.hub, r, thread, sendRunId(thread, request))?.kind === "chat";
+      for (const id of this.chatIds(r, thread, request)) queued.set(id, row.sent_ms === null && direct ? request : null);
     }
     return queued;
   }
 
-  retireHanded(r: ProjectRef, previous: ThreadRef): void {
+  private retireHanded(r: ProjectRef, previous: ThreadRef): void {
     const db = this.hub.db;
     const conversation = chat(this.hub);
     const rows = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? ORDER BY write_id", [previous.machineId, previous.threadId]);
@@ -262,7 +279,7 @@ export class WriteQueue {
       const label = `The previous computer may have received ${what} before the lead moved. Check what ran before sending it again.`;
       for (const message of messages) conversation.setTurnEnd(conversation.setWaitingOn(message, undefined), { turnFailed: runId });
       const steer = row.steer_id && steers.get(db, row.steer_id)?.steer;
-      if (steer && steer.stage === "queued") steers.put(db, { ...steer, detail: label });
+      if (steer && steer.stage === "queued") steers.put(db, { ...steer, held: true, detail: label });
       const last = conversation.lastHuman(r);
       conversation.activity(r, {
         kind: "lead", tone: "warning", source: `lead_moved:${runId}`, label,
@@ -272,21 +289,35 @@ export class WriteQueue {
   }
 
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
-  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[]): void {
+  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[], replacements?: ReadonlyMap<string, string>): void {
     // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.
     const db = this.hub.db;
     // Confirmed replies have already been reconciled. Keep the remaining uncertain sends until their
     // unanswered IDs are committed with the replacement, so a failed launch can still recover them.
-    db.conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND client_request_id LIKE 'chat:%' AND sent_ms IS NOT NULL")
+    if (replacements) this.retireHanded(r, previous);
+    else db.conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND client_request_id LIKE 'chat:%' AND sent_ms IS NOT NULL")
       .run(previous.machineId, previous.threadId);
     const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id", [previous.machineId, previous.threadId]);
     for (const row of pending) {
       const runId = sendRunId(target, row.client_request_id);
       const prior = sendRunId(previous, row.client_request_id);
+      const input = replacements ? runInput(this.hub, r, previous, prior) : undefined;
+      row.message = replacements?.get(row.client_request_id) ?? row.message;
+      if (input?.kind === "unknown" && input.asked?.length) {
+        const retired = input.asked.flatMap(id => chat(this.hub).byId(id) ?? []).filter(turnDismissed);
+        if (retired.length === input.asked.length && input.askOnly) {
+          this.take(row);
+          continue;
+        }
+        for (const message of retired) row.message = row.message.replace(askLine(message), "");
+        input.asked = input.asked.filter(id => !retired.some(message => message.messageId === id));
+        if (!input.asked.length) delete input.asked;
+      }
       if (unanswered.length && row === pending[0]) bindInput(this.hub, r, target, runId, { kind: "unknown", unanswered });
+      else if (input) bindInput(this.hub, r, target, runId, input);
       else moveInput(this.hub, r, previous, prior, target, runId);
       db.conn.query("UPDATE chat_unanswered SET run_id = ? WHERE machine_id = ? AND project_id = ? AND state = 'queued' AND run_id = ?").run(runId, r.machineId, r.projectId, prior);
-      db.conn.query("UPDATE queued_writes SET machine_id = ?, thread_id = ? WHERE write_id = ?").run(target.machineId, target.threadId, row.write_id);
+      db.conn.query("UPDATE queued_writes SET machine_id = ?, thread_id = ?, message = ? WHERE write_id = ?").run(target.machineId, target.threadId, row.message, row.write_id);
       if (!row.steer_id) continue;
       const steer = steers.get(db, row.steer_id)?.steer;
       if (steer) steers.bind(db, { ...steer, thread: target, runId });

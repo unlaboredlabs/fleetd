@@ -44,7 +44,7 @@ import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
 import { writer as writerName } from "../people/store.ts";
-import { prompts } from "../prompts/store.ts";
+import { prompts, type PromptSet } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
@@ -839,15 +839,25 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const input = sentInput(hub, message);
   bindInput(hub, r, thread, sendRunId(thread, id), input);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
+  const text = chatPrompt(hub, message, set, files, cut);
+  const out = await withRecovery(hub, r, input, id, text, prompt => writeQueue(hub).send(thread, prompt, id, undefined, { mode: now ? "now" : mode }));
+  return out.queued;
+}
+
+export async function movedChatPrompt(hub: Hub, r: ProjectRef, message: ChatMessage, machine: MachineId): Promise<string> {
+  const files = (await filesOf(hub, r, message, machine)) + skillsOf(hub, r, message);
+  const cut = (message.interrupted ?? []).flatMap(id => chat(hub).byId(id) ?? []).filter(ask => !ask.turnStopped && !ask.turnFailed);
+  return chatPrompt(hub, message, prompts(hub.db).current(r), files, cut);
+}
+
+function chatPrompt(hub: Hub, message: ChatMessage, set: PromptSet, files: string, cut: ChatMessage[]): string {
   const writer = writerName(hub.db, message.person);
   const aside = cut.map((m) => {
     const by = writerName(hub.db, m.person);
     return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };
   });
   const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside, message.messageId)}` : files;
-  const text = forLead(set, message, replied(hub, message), told, writer, when(hub, message));
-  const out = await withRecovery(hub, r, input, id, text, prompt => writeQueue(hub).send(thread, prompt, id, undefined, { mode: now ? "now" : mode }));
-  return out.queued;
+  return forLead(set, message, replied(hub, message), told, writer, when(hub, message));
 }
 
 /** The message's files placed on the lead's running machine, as the lines the lead reads after its text. */

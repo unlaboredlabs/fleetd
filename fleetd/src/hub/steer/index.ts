@@ -488,6 +488,7 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   const receipt = steer.held && r.stage === "acknowledged" ? r : confirmed(hub, steer, r);
   if (!receipt) return;
   r = receipt;
+  if (steer.held && "workstreamId" in steer.target) delete steer.detail;
   delete steer.held;
   // When the hub heard it, so the sweep's grace runs on the hub's own clock.
   const at = nowMs(hub.clock);
