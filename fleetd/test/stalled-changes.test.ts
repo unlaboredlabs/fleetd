@@ -295,22 +295,31 @@ async function freshDelivery() {
   return { ...kit, input, capable };
 }
 
-test("moving a fresh lead releases a discarded unsent recovery for the next eligible turn", async () => {
+test.each(["accepted", "refused"])("moving a fresh lead keeps the update and releases its recovery only if refused: %s", async outcome => {
   const kit = await freshDelivery();
   const { hub, input, order, wiring } = kit;
   kit.capable(hub, "devbox");
+  const received: string[] = [];
   const queue = hub.area("write_queue", () => new WriteQueue(hub, {
-    isConnected: () => false,
+    isConnected: machine => machine === "devbox",
     awaitLive: async (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve())),
-    sendWith: async () => { throw new Error("offline"); },
+    sendWith: async (_, text) => {
+      received.push(text);
+      if (outcome === "refused") throw new Error("refused");
+      return {};
+    },
   }));
   wiring.ports.launch = async machine => `${machine}-fresh`;
   try {
     await leads(hub).freshIfDue(PROJECT, "Update", input);
     expect(hub.db.all("SELECT sent_ms FROM queued_writes")).toEqual([{ sent_ms: null }]);
     expect(await leads(hub).moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toContain("Update\n\nRecovery needed: acme/web#7");
     expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
-    expect((await kit.wake(order.workstreamId)).text).toContain("Recovery needed: acme/web#7");
+    recoveryExpired(hub);
+    if (outcome === "refused") expect((await kit.wake(order.workstreamId)).text).toContain("Recovery needed: acme/web#7");
     expect((await kit.wake(order.workstreamId)).text).not.toContain("Recovery needed:");
   } finally {
     queue.stop();
