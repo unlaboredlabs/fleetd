@@ -3,7 +3,7 @@
 // behaviour older hubs had (Effect's `McpServer.layerHttp`): sessions from `initialize`, protocol negotiation, 202 for
 // notifications, and the same JSON-RPC errors. Bodies go out with their keys sorted, as serde_json writes them.
 import schemaText from "../../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
-import { TOOLS, type ToolName } from "../api/tool_roles.ts";
+import { APP_ONLY, TOOLS, type ToolName } from "../api/tool_roles.ts";
 import { VERSION } from "../../shared/version.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -38,7 +38,7 @@ export function toolsList(tools: Registry): { tools: JsonObject[] } {
     .sort();
   names.push(...rest);
   return {
-    tools: names.map((name) => ({
+    tools: names.filter(name => !APP_ONLY.has(name)).map((name) => ({
       name,
       description: described.get(name) ?? "",
       inputSchema: inputSchema(doc, name),
@@ -171,6 +171,10 @@ export class McpEndpoint {
         const name = isObject(params) && typeof params.name === "string" ? params.name : undefined;
         if (name === undefined) {
           body = rpcError(id, -32602, "Invalid method parameters", "InvalidParams");
+          break;
+        }
+        if (APP_ONLY.has(name)) {
+          body = rpcError(id, -32602, `Tool '${name}' not found`);
           break;
         }
         const input = isObject(params) ? (params.arguments ?? null) : null;

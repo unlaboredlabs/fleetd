@@ -5,7 +5,7 @@
 // Read as text and joined to the shared defs, as the hub reads it (src/shared/contract_schema.ts says why).
 import schemaText from "../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
 import type { Role } from "../shared/contracts.ts";
-import { TOOLS, type ToolName } from "../hub/api/tool_roles.ts";
+import { APP_ONLY, TOOLS, type ToolName } from "../hub/api/tool_roles.ts";
 import { DESCRIPTIONS } from "../hub/mcp/descriptions.ts";
 import { contractSchema } from "../shared/contract_schema.ts";
 
@@ -41,7 +41,7 @@ const names = Object.keys(TOOLS) as ToolName[];
 export const TOOL_LIST: Tool[] = [
   ...DESCRIPTIONS.map(([name]) => name as ToolName).filter((name) => name in TOOLS),
   ...names.filter((name) => !described.has(name)).sort(),
-].map((name) => ({
+].filter(name => !APP_ONLY.has(name)).map((name) => ({
   name,
   description: described.get(name) ?? "",
   scope: TOOLS[name].scope,
