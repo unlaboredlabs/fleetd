@@ -240,6 +240,7 @@ import m236 from "../hub/store/migrations/202612121140_task_questions.sql" with 
 import m237 from "../hub/store/migrations/202612121330_incident_wakes.sql" with { type: "text" };
 import m238 from "../hub/store/migrations/202612121917_task_funding.sql" with { type: "text" };
 import m239 from "../hub/store/migrations/202612121940_research_owed.sql" with { type: "text" };
+import m240 from "../hub/store/migrations/202612122330_chat_unanswered.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -482,4 +483,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612121330_incident_wakes", sql: m237 },
   { name: "202612121917_task_funding", sql: m238 },
   { name: "202612121940_research_owed", sql: m239 },
+  { name: "202612122330_chat_unanswered", sql: m240 },
 ];

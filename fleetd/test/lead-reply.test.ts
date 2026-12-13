@@ -2,17 +2,21 @@
 // that entered the running turn (the node's run list and dispatch's bindings, never the text) and that no lead
 // message answers yet (recap's `unanswered`), and always names them, so a newer message stays waiting.
 import { afterEach, expect, test } from "bun:test";
-import { mirror, reachOf, send } from "../src/hub/chat/flow.ts";
+import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { dueAskOf, unanswered as checkUnanswered } from "../src/hub/chat/unanswered.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { unanswered } from "../src/hub/leads/recap.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import type { RunInfo } from "../src/shared/sessions.ts";
@@ -687,4 +691,74 @@ test("a replacement's first turn took in recovered A, joined by B: after a reply
   chat(hub).add(bot, { author: "lead", text, source: "lead:lead:final", reach: reachOf(thread, runs, { id: "final", role: "assistant", text, createdAt: at(), runId: b.run }) });
   expect(leadBubbles().map((m) => m.addressed ?? null)).toEqual([[a.messageId], []]);
   expect([...open()]).toEqual([b.message.messageId]);
+});
+
+test("a failed turn's message sent again in the same words is the same one, waiting on the lead again; in new words it is a new one", async () => {
+  const { hub, say, open } = setup();
+  const f1 = await say("Why is sign-in down?");
+  // The turn fails before it replies: the chat's line says so and asks for the message again.
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${f1.run}` });
+  await failedHeld(hub, bot, thread, f1.run);
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBe(f1.run);
+  expect([...open()]).toEqual([]);
+  const again = await say("Why is sign-in down?");
+  expect(again.message.messageId).toBe(f1.message.messageId);
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
+  expect([...open()]).toEqual([f1.message.messageId]);
+  // It fails again; the person asks in other words: that is a new message, and the failed one stays with the failure.
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: "lead_failed:again" });
+  await failedHeld(hub, bot, thread, again.run);
+  const f2 = await say("Sign-in is still down, why?");
+  expect(f2.message.messageId).not.toBe(f1.message.messageId);
+  expect([...open()]).toEqual([f2.message.messageId]);
+});
+
+test("a failed reminder cannot consume the reminder for a same-words resend", async () => {
+  const { hub, say, clock, open } = setup();
+  const end = (runId: string, type = "thread.completed") => events(hub).append({
+    ...bot, ...thread, type, at: new Date(clock.ms += 1000).toISOString(), summary: "done", data: { runId },
+  }).seq;
+  const wakes: Parameters<LeadWakes["trigger"]>[1][] = [];
+  leads(hub).wakes.trigger = (_ref, trigger) => void wakes.push(trigger);
+  leads(hub).wakes.pending = () => wakes.length > 0;
+  const first = await say("Why is sign-in down?");
+  checkUnanswered(hub, bot, thread, end(first.run));
+  let ask = "";
+  leadWiring(hub).ports.send = async (target, _text, id) => {
+    ask = sendRunId(target, id);
+    return false;
+  };
+  await new LeadWakes(hub)["flushInner"](bot, [wakes.shift()!]);
+  expect(ask).not.toBe("");
+  end(ask, "thread.failed");
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${ask}` });
+  await failedHeld(hub, bot, thread, ask);
+  expect([...open()]).toEqual([]);
+  const resent = await say(first.message.text);
+  expect(resent.message.messageId).toBe(first.message.messageId);
+  checkUnanswered(hub, bot, thread, end(resent.run));
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([first.message.messageId]);
+  expect(checkUnanswered(hub, bot, thread, end("background"))).toBe(false);
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([first.message.messageId]);
+  expect(wakes).toHaveLength(1);
+  const failed = ask;
+  await new LeadWakes(hub)["flushInner"](bot, [wakes.shift()!]);
+  expect(ask).not.toBe(failed);
+  expect(checkUnanswered(hub, bot, thread, end(ask))).toBe(true);
+  expect(checkUnanswered(hub, bot, thread, end("later"))).toBe(false);
+});
+
+test("a same-words resend that lands while the failed turn's runs are still being read is a new attempt the failure never marks", async () => {
+  const { hub, say, open } = setup();
+  const f1 = await say("Which model?");
+  const read = Promise.withResolvers<RunInfo[]>();
+  executors(hub).views.runs = () => read.promise;
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${f1.run}` });
+  const marking = failedHeld(hub, bot, thread, f1.run);
+  const again = await say("Which model?");
+  expect(again.message.messageId).toBe(f1.message.messageId);
+  read.resolve([{ id: f1.run, ordinal: 1, status: "failed" }, { id: again.run, ordinal: 2, status: "running" }]);
+  await marking;
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
+  expect([...open()]).toEqual([f1.message.messageId]);
 });
