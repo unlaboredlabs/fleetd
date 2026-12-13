@@ -8,6 +8,7 @@ import { chat } from "../chat/index.ts";
 import { turnDismissed } from "../chat/answers.ts";
 import { askLine } from "../chat/unanswered.ts";
 import { executors } from "../executor/index.ts";
+import { draftLines } from "../leads/digest.ts";
 import { bindInput, moveInput, runInput } from "../leads/inputs.ts";
 import { triggerLines } from "../leads/lead_wakes.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
@@ -38,6 +39,7 @@ export type Sent = { runId?: string; behindRun?: boolean; differentText?: true }
 
 export type SendResult = {
   runId?: string;
+  chatReleased?: () => void;
   /** True when the message waits in this queue rather than having reached the node. */
   queued: boolean;
   queuedUntil?: string;
@@ -231,17 +233,21 @@ export class WriteQueue {
       (SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ?1 AND thread_id = ?2)`;
     if (binding) this.hub.db.conn.query(`UPDATE lead_run_inputs SET input = json_set(input, '$.sending', ?4) WHERE ${match}`)
       .run(...binding, clientRequestId);
+    const clear = binding ? () => this.hub.db.conn.query(`UPDATE lead_run_inputs SET input = json_remove(input, '$.sending') WHERE ${match}`)
+      .run(...binding) : undefined;
+    let acknowledged = false;
     try {
       sent = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, clientRequestId, opts));
       if (sent === TIMED_OUT) return this.enqueue(target, message, clientRequestId, wakeId, opts, true);
+      acknowledged = true;
     } catch (error) {
       if (error instanceof WriteError && error.kind === "MachineNotConnected") return this.enqueue(target, message, clientRequestId, wakeId, opts, error.handed);
       throw error;
     } finally {
-      if (binding) this.hub.db.conn.query(`UPDATE lead_run_inputs SET input = json_remove(input, '$.sending') WHERE ${match}`)
-        .run(...binding);
+      if (!acknowledged) clear?.();
     }
-    return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}) };
+    return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}),
+      ...(clear ? { chatReleased: clear } : {}) };
   }
 
   firstTurn(target: ThreadRef, message: string, request: string): void {
@@ -457,7 +463,8 @@ export class WriteQueue {
     this.hub.db.conn.query("SELECT 1 FROM queued_writes WHERE write_id = ?").get(writeId) !== null;
 
   private currentWake(row: Row): boolean {
-    if (!row.client_request_id.startsWith("fleetd-wake:")) return true;
+    const first = row.client_request_id.startsWith("fleetd-lead:") && row.client_request_id.endsWith(":first");
+    if (!first && !row.client_request_id.startsWith("fleetd-wake:")) return true;
     const db = this.hub.db;
     const thread = { machineId: row.machine_id, threadId: row.thread_id };
     const project = db.all<ProjectRef>(`SELECT machine_id AS machineId, project_id AS projectId FROM leads
@@ -468,13 +475,14 @@ export class WriteQueue {
     if (!input || input.kind === "chat" || input.kind === "steer" || !input.intents) return true;
     const closed = new Set(input.intents.filter(id => readWorkstream(db.conn, id)?.state !== "open"));
     if (!closed.size) return true;
-    let events: string;
     if (input.wakeEvents) {
       const parts = input.wakeEvents.filter(part => !part.intent || !closed.has(part.intent));
-      events = parts.map(part => {
+      const events = parts.map(part => {
         const start = row.message.length - part.fromEnd;
         return row.message.slice(start, start + part.length);
       }).join("\n");
+      if (!events.trim()) return false;
+      row.message = `## Events\n${events}`;
       let fromEnd = events.length;
       for (const part of parts) {
         part.fromEnd = fromEnd;
@@ -482,21 +490,15 @@ export class WriteQueue {
       }
       input.wakeEvents = parts;
     } else {
-      const frame = "## Events\n";
-      const start = row.message.indexOf(frame);
-      if (start < 0) return false;
-      events = row.message.slice(start + frame.length);
+      const remaining = input.intents.some(id => !closed.has(id));
+      if (!remaining && (input.kind === "order" || (first && !(input.kind === "unknown" && input.unanswered?.length)))) return false;
       for (const id of closed) {
         const order = readWorkstream(db.conn, id);
         if (!order) return false;
         const line = triggerLines([{ kind: "intent", workstreamId: id, text: order.source.text }])[0]!;
-        const framed = `\n${events}\n`;
-        if (!framed.includes(`\n${line}\n`)) return false;
-        events = framed.replace(`\n${line}\n`, "\n\n").slice(1, -1);
+        row.message = row.message.replace(draftLines(order, "open"), "").replace(line, "");
       }
     }
-    if (!events.trim()) return false;
-    row.message = `## Events\n${events}`;
     input.intents = input.intents.filter(id => !closed.has(id));
     if (input.kind === "background") input.continuations = input.continuations?.filter(id => !closed.has(id));
     const remaining = input.kind === "order" ? { kind: "unknown" } : input;

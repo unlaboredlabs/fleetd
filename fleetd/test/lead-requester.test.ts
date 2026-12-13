@@ -30,6 +30,7 @@ import { answer as memoryCall } from "../src/hub/memory/calls.ts";
 import { Memory, userTarget } from "../src/hub/memory/index.ts";
 import { personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
+import { entryOr, prompts as settings } from "../src/hub/prompts/store.ts";
 import { onReceipt, RECEIPT_GRACE_MS, send as steer, sweep } from "../src/hub/steer/index.ts";
 import { get as receipt } from "../src/hub/steer/store.ts";
 import { WriteError, WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
@@ -216,16 +217,29 @@ test.each(["offline", "no_agents", "removed"] as const)("%s move keeps lost ackn
   queue.stop();
 });
 
-test("restart between machine_remove and acknowledgement of an immediate chat send", async () => {
+test.each(["before", "after"])("restart after machine_remove %s acknowledgement of a still-held immediate chat send", async timing => {
   const { hub, old, area, queue, ask, clock } = movingLead();
   area.machines = () => [];
   const accepted = Promise.withResolvers<void>();
   const late = Promise.withResolvers<void>();
+  const returned = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const dispatch = queue["sendNow"].bind(queue);
+  queue["sendNow"] = async (...args) => {
+    const result = await dispatch(...args);
+    returned.resolve();
+    await finish.promise;
+    return result;
+  };
   const text = "Direct request with uncertain receipt";
   queue.writer.sendWith = async () => { accepted.resolve(); await late.promise; return {}; };
   const sending = ask(admin, text);
   await accepted.promise;
   await removeMachine(hub, old.machineId);
+  if (timing === "after") {
+    late.resolve();
+    await returned.promise;
+  }
   queue.stop();
   hub.shutdown.abort();
   const restarted = new Hub(hub.config, hub.db, clock);
@@ -246,14 +260,17 @@ test("restart between machine_remove and acknowledgement of an immediate chat se
     expect(hub.db.all("SELECT 1 FROM events WHERE json_extract(data, '$.type') = 'chat.activity' AND data LIKE '%Check what ran%'")).toHaveLength(1);
   } finally {
     late.resolve();
+    finish.resolve();
     await sending;
     resumed.stop();
     restarted.shutdown.abort();
   }
 });
 
-test.each(["alone", "with an update", "with another order", "before upgrade"])("stop a queued order between removal and placement: %s", async variant => {
+test.each(["alone", "with an update", "with another order", "before upgrade", "custom heading", "custom heading and another order"])("stop a queued order between removal and placement: %s", async variant => {
   const { hub, prompts, runs, old, area, queue, node, clock } = movingLead();
+  const custom = variant.startsWith("custom");
+  if (custom) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n\n## Updates\n{{events}}");
   node.online = false;
   area.machines = () => [];
   leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
@@ -262,9 +279,9 @@ test.each(["alone", "with an update", "with another order", "before upgrade"])("
   const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
   const { workstreamId } = order("Generate the quarterly report");
   if (variant !== "alone") batch.push({ kind: "line", line: "factory", text: "Other update" });
-  if (variant === "with another order") order("Retained report\nCheck totals");
+  if (variant.endsWith("another order")) order("Retained report\nCheck totals");
   await area.wakes["flush"](bot, batch.splice(0));
-  if (variant === "before upgrade") hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+  if (custom || variant === "before upgrade") hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
   await removeMachine(hub, old.machineId);
   await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
   clock.ms += 1000;
@@ -275,7 +292,30 @@ test.each(["alone", "with an update", "with another order", "before upgrade"])("
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(prompts.some(text => text.includes(`new order ${workstreamId}`) || text.includes(`${workstreamId} open:`))).toBe(false);
   expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(variant === "alone" ? 0 : 1);
-  expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(variant === "with another order" ? 1 : 0);
+  expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(variant.endsWith("another order") ? 1 : 0);
+  for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
+  queue.stop();
+});
+
+test.each(["alone", "with another order", "title only"])("stop a deferred first order between removal and placement: %s", async variant => {
+  const { hub, prompts, runs, area, queue, node, clock } = movingLead();
+  node.online = false;
+  area.machines = () => [];
+  const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
+  const { workstreamId } = order(variant === "title only" ? "Quarterly report" : "Quarterly report\nCheck totals");
+  if (variant !== "alone") order("Retained report\nCheck receipts");
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  clock.ms += 500;
+  expect(await area.moveLead(bot, "devbox-next", "offline")).toBe(true);
+  expect(hub.db.all("SELECT 1 FROM queued_writes WHERE sent_ms IS NULL AND client_request_id LIKE 'fleetd-lead:%:first'")).toHaveLength(1);
+  await removeMachine(hub, "devbox-next");
+  await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.some(text => text.includes("Quarterly report") || text.includes(`new order ${workstreamId}`))).toBe(false);
+  expect(prompts.filter(text => text.includes("Check receipts"))).toHaveLength(variant === "alone" ? 0 : 1);
   for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
   queue.stop();
 });
