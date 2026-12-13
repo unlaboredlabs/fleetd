@@ -56,7 +56,7 @@ describe("phone inspection", () => {
   it("measures the new dock layout before fitting a landscape pose", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
-    const body = bodyOf("ios", "iPhone 17");
+    const body = bodyOf("ios", "iPhone 17", undefined);
     if (body === undefined) throw new Error("Missing phone");
     const render = (roll: 0 | 90) => act(() => root.render(
       <DeviceStage body={body} pose={{ ...pose, roll }} surface={undefined} flatOnly={false} screen={() => null} rail={() => null} input={undefined} placeRef={place} label="Phone" />,
