@@ -208,6 +208,13 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       (error) => console.info(`lead profile switch: ${r.projectId} on ${r.machineId} waits: ${error instanceof Error ? error.message : String(error)}`),
     );
   switchLeads();
+  follow(hub, ["usage.resumed"], (event) => {
+    const data = event.data as Record<string, unknown> | undefined;
+    if (!event.machineId || data?.breakerCleared !== true) return;
+    for (const project of area.records.leadsSwitchDue()) {
+      if (area.usageCleared(project, event.machineId)) void switchLead(project);
+    }
+  });
   const sleep = o.sleep ?? hubSleep(hub);
   // Track already-offline machines at hub start and check failover once online machines link.
   for (const m of store(hub).machinesList()) {

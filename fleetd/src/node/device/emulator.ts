@@ -6,6 +6,7 @@ import { totalmem } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { adb, AVD, kvm, type KvmCheck, quoted, type Sdk, sdkEnv } from "./sdk.ts";
+import { dropRun, endRun, newRun, type Owner, ownerOf, writeOwner } from "./runs.ts";
 import { pushServer } from "./scrcpy.ts";
 import { agentSpawn } from "../oom.ts";
 import { command as scopeCommand, current as currentScope, failed as scopeFailed, memoryCap, type Scope, scopedHandover, swapTotal } from "../runner/scope.ts";
@@ -39,11 +40,14 @@ export class Emulator {
   constructor(
     private readonly child: Subprocess<"ignore", "pipe", "pipe">,
     readonly port: number,
+    /** Its own temporary folder (runs.ts) and the node's record of it: removed once its process group is proven gone. */
+    readonly run?: { dir: string; owner?: Owner },
   ) {
     this.serial = `emulator-${port}`;
     // Keep draining its output, or the emulator blocks once a pipe fills; its errors say why a boot failed.
     const drains = [child.stdout, child.stderr].map((out) => this.drain(out));
     this.exited = Promise.all([child.exited, ...drains]).then(([code]) => {
+      if (run) endRun(run.dir, run.owner);
       const how = child.signalCode ? `killed by ${child.signalCode}` : `exited with code ${code}`;
       const said = this.saidText();
       return said ? `${how}: ${said}` : how;
@@ -133,6 +137,7 @@ export function emulatorCommand(sdk: Sdk, args: string[], how: "direct" | "sg" |
 export function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmCheck: KvmCheck = kvm, scope?: Scope): Emulator {
   const k = kvmCheck();
   const how = "ok" in k ? k.ok : undefined;
+  const tmp = newRun(sdk, port);
   let child: Subprocess<"ignore", "pipe", "pipe">;
   try {
     // At the agent OOM score, and in its own scope inside the shared agents slice (../runner/scope.ts) where systemd
@@ -141,16 +146,26 @@ export function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmChec
     const scoped = scope && existsSync(scope.program) ? scope : undefined;
     const [program, argv] = scoped ? scopeCommand(exe!, rest, scoped, `android-${port}`) : [exe!, rest];
     child = Bun.spawn(agentSpawn(program, argv).flat(), {
-      env: { ...process.env, ...sdkEnv(sdk), ...(scoped ? scoped.env : {}) },
+      env: { ...process.env, ...sdkEnv(sdk), ANDROID_TMP: tmp, ...(scoped ? scoped.env : {}) },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       detached: true,
     });
   } catch (e) {
+    dropRun(tmp);
     throw new Error(`cannot start ${sdk.emulator}: ${(e as Error).message}`);
   }
-  return new Emulator(child, port);
+  // Its start time, boot and namespace, so a later node can tell it is gone rather than merely out of sight.
+  const owner = ownerOf(child.pid);
+  if (owner) {
+    try {
+      writeOwner(tmp, owner);
+    } catch (e) {
+      console.warn(`${tmp}: the emulator's record not written; its folder stays if the node stops first: ${(e as Error).message}`);
+    }
+  }
+  return new Emulator(child, port, { dir: tmp, owner });
 }
 
 /** Waits until Android says it finished booting, or the emulator quits, or `timeoutMs` passes, or `stop` says so. */

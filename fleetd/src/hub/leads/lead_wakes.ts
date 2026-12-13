@@ -256,7 +256,12 @@ export class LeadWakes {
     let idle: string | undefined;
     let idleSince: number | undefined;
     if (agents) {
-      const line = idleLine(agents, workstreams, requests, usage !== undefined);
+      // An agent the disk guard holds is queued with no slot claim yet, so `agents.queued` doesn't count it.
+      const held = new Set(this.hub.db.all<{ id: string }>(
+        "SELECT DISTINCT workstream_id AS id FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND state = 'queued'",
+        [r.machineId, r.projectId],
+      ).map((t) => t.id));
+      const line = idleLine(agents, workstreams, requests, usage !== undefined, held);
       if (line !== undefined && this.idleShown.get(keyOf(r)) !== agents.idleSinceMs) {
         idle = line;
         idleSince = agents.idleSinceMs;

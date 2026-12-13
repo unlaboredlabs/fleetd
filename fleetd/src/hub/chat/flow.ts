@@ -621,7 +621,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     // before delivering (holding the sending lock ensures the message gets answered exactly once).
     const existingLead = area.records.leadGet(r);
     if (existingLead) {
-      const machines = area.machines();
+      // Never onto a computer whose release can't run the lead's model (leads/index.ts placementFor).
+      const machines = area.placementFor(r).list;
       if (machines.length > 0) {
         const curMachine = threadMachineOf(existingLead);
         const decision = placeLead(machines, curMachine, {
@@ -629,7 +630,10 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           nowMs: nowMs(hub.clock),
           moveAfterMs: area.moveAfterMs,
         });
-        if (decision.kind === "wait" && decision.reason === "no_machine") return { message, waiting: noMachineWaiting(hub) };
+        if (decision.kind === "wait" && decision.reason === "no_machine") {
+          const update = area.runtimeBlock(r);
+          return { message, waiting: update ? waitingReason(update) : noMachineWaiting(hub) };
+        }
         if (decision.kind === "move" && !triedMove) {
           // Release sending lock briefly so moveLead can acquire it and deliver this held message atomically.
           release();
@@ -650,22 +654,16 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
         }
       }
     }
-    // Files that can't be placed yet leave the message to `deliver`, which says why it waits. A lead due a fresh
-    // session (cold, or its MCP servers changed) takes it as the first message of one, as a lead that doesn't exist
-    // yet does.
     let starts: boolean;
     try {
       starts = area.records.leadGet(r) === undefined || area.freshDue(r);
     } catch {
       starts = false;
     }
-    let first: string | undefined;
-    if (starts) {
-      const files = await filesOf(hub, r, message).catch(() => undefined);
-      if (files !== undefined) {
-        first = forLead(prompts(hub.db).current(r), message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
-      }
-    }
+    const first = starts ? async (machine: MachineId) => {
+      const files = await filesOf(hub, r, message, machine);
+      return forLead(prompts(hub.db).current(r), message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
+    } : undefined;
     if (first !== undefined && (await area.freshIfDue(r, first, sentInput(hub, message)).catch(() => undefined))) {
       return { message: sent(hub, message, "turn") };
     }
@@ -833,11 +831,10 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
 }
 
 /** The message's files placed on the lead's running machine, as the lines the lead reads after its text. */
-async function filesOf(hub: Hub, r: ProjectRef, message: ChatMessage, targetMachine?: MachineId): Promise<string> {
+async function filesOf(hub: Hub, r: ProjectRef, message: ChatMessage, targetMachine: MachineId): Promise<string> {
   const ids = (message.attachments ?? []).map((a) => a.attachmentId);
   if (ids.length === 0) return "";
-  const runM = targetMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
-  const files = await attachments.place(hub, ids, r, "chat", undefined, runM);
+  const files = await attachments.place(hub, ids, r, "chat", undefined, targetMachine);
   return files.length === 0 ? "" : `\n\nAttached:\n${files.join("\n")}`;
 }
 
