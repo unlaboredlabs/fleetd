@@ -395,6 +395,7 @@ export class Leads {
    */
   async moveLead(r: ProjectRef, targetMachine: MachineId, reason: "offline" | "removed" | "no_agents"): Promise<boolean> {
     const releaseSend = await chat(this.hub).sending(r);
+    let resume: (() => void) | undefined;
     try {
       return await this.locked(r, async () => {
         const existing = this.records.leadGet(r);
@@ -407,6 +408,8 @@ export class Leads {
         if (refused) return false;
 
         const oldThread = threadOf(existing);
+        const queue = writeQueue(this.hub);
+        if (reason !== "removed") resume = await queue.pauseLead(oldThread);
 
         // Prepare target checkout/folder before touching or orphaning the old thread so a prepare failure leaves
         // the still-active lead intact if its machine comes back online.
@@ -416,16 +419,28 @@ export class Leads {
           noRepo = prep.noRepo;
         }
 
-        // Rescue any chat messages that were queued for the old offline machine so the old machine never replays them
-        // and the moved lead answers each one exactly once.
-        const rescuedIds = drainQueuedChatWrites(this.hub, oldThread, this.records.handingOff(r));
-        for (const msgId of rescuedIds) {
-          const msg = chat(this.hub).byId(msgId);
-          if (msg) chat(this.hub).hold(msg);
+        const queued = resume ? queue.queuedChat(r, oldThread) : undefined;
+        if (!queued) {
+          for (const msgId of drainQueuedChatWrites(this.hub, oldThread, this.records.handingOff(r))) {
+            const msg = chat(this.hub).byId(msgId);
+            if (msg) chat(this.hub).hold(msg);
+          }
+        } else {
+          for (const [id, handed] of queued) {
+            const message = chat(this.hub).byId(id);
+            if (!message) continue;
+            chat(this.hub).release(message);
+            if (handed || message.turnStopped) continue;
+            const ids = message.attachments?.map(file => file.attachmentId);
+            if (ids?.length) await attachments.place(this.hub, ids, r, "chat", undefined, targetMachine);
+          }
         }
 
+        const transfer = queued && new Set(queued.keys());
         const held = chat(this.hub).held(r);
-        const firstHeld = held.find(message => leadGroup(this.hub, r, sentInput(this.hub, message))) ?? held[0];
+        const recent = this.chatRows(r, transfer);
+        const openIds = unanswered(recent);
+        const firstHeld = queued && openIds.size ? undefined : held.find(message => leadGroup(this.hub, r, sentInput(this.hub, message))) ?? held[0];
         const formatMsg = async (msg: ChatMessage): Promise<string> => {
           const ids = (msg.attachments ?? []).map((a) => a.attachmentId);
           const placed = ids.length > 0 ? await attachments.place(this.hub, ids, r, "chat", undefined, targetMachine).catch(() => []) : [];
@@ -441,8 +456,6 @@ export class Leads {
         } else {
           // If a human message was delivered right before the old machine crashed mid-turn, it isn't in the last
           // turn-end transcript copy yet: forward unanswered human messages so the moved lead replies once.
-          const recent = this.chatRows(r);
-          const openIds = unanswered(recent);
           if (openIds.size > 0) {
             const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
             recovered = pending.map((m) => m.messageId);
@@ -470,9 +483,10 @@ export class Leads {
 
         const switching = this.records.handingOff(r);
         const quiet = firstText === undefined && link(this.hub).can(targetMachine, CAP_LAUNCH_AHEAD);
-        const recovery = switching ? this.recovery(r, oldThread) : undefined;
+        const recovery = switching ? this.recovery(r, oldThread, undefined, undefined, transfer) : undefined;
         await this.launch(r, project, existing.sessionGeneration + 1, recovery?.first ?? firstText, switching || quiet, {
           switching,
+          transfer,
           unanswered: recovery?.ids ?? recovered,
           targetMachine,
           move: true,
@@ -492,11 +506,6 @@ export class Leads {
           }
         }
 
-        if (!switching && firstHeld) {
-          const delivered = chat(this.hub).setDelivery(firstHeld, "turn");
-          chat(this.hub).release(delivered);
-        }
-
         try {
           chat(this.hub).activity(r, { kind: "lead", label: LEAD_MOVED_ACTIVITY });
         } catch (error) {
@@ -505,6 +514,7 @@ export class Leads {
         return true;
       });
     } finally {
+      resume?.();
       releaseSend();
     }
   }
@@ -988,8 +998,8 @@ export class Leads {
   }
 
   /** A replacement, whether here or on another computer, takes the same complete outstanding questions. */
-  private recovery(r: ProjectRef, thread: ThreadRef, unfinished?: ReadonlySet<string>, completed?: ReadonlySet<string>): { first: string; ids: string[] } {
-    const messages = this.chatRows(r);
+  private recovery(r: ProjectRef, thread: ThreadRef, unfinished?: ReadonlySet<string>, completed?: ReadonlySet<string>, queued?: ReadonlySet<string>): { first: string; ids: string[] } {
+    const messages = this.chatRows(r, queued);
     const open = unanswered(messages);
     const previous = new Set(recoveryQuestions(this.hub, r, thread));
     // A reply to an earlier question may have landed after these sends. Check each one's own deterministic
@@ -1039,14 +1049,15 @@ export class Leads {
   }
 
   /** The project's chat newest first, none held for the lead. */
-  private chatRows(r: ProjectRef): ChatMessage[] {
+  private chatRows(r: ProjectRef, queued?: ReadonlySet<string>): ChatMessage[] {
     const rows = this.hub.db.all<{ data: string }>(
       "SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3",
       [r.machineId, r.projectId, RECENT_CHAT_ROWS],
     );
     return rows.flatMap((row) => {
       try {
-        return [JSON.parse(row.data) as ChatMessage];
+        const message = JSON.parse(row.data) as ChatMessage;
+        return message.turnFailed || queued?.has(message.messageId) ? [] : [message];
       } catch {
         return [];
       }
@@ -1054,8 +1065,8 @@ export class Leads {
   }
 
   /** The project's recent chat for a fresh lead session (recap.ts), the person's unanswered messages marked. */
-  private recentChat(r: ProjectRef): string | undefined {
-    const messages = this.chatRows(r);
+  private recentChat(r: ProjectRef, queued?: ReadonlySet<string>): string | undefined {
+    const messages = this.chatRows(r, queued);
     return recap(messages, ofChat(this.hub.db, r), { unanswered: unanswered(messages) });
   }
 
@@ -1089,7 +1100,7 @@ export class Leads {
     sessionGeneration: number,
     first?: FirstMessage,
     ahead = false,
-    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[]; follow?: FollowUp | undefined } = {},
+    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[]; follow?: FollowUp | undefined; transfer?: ReadonlySet<string> | undefined } = {},
   ): Promise<Lead> {
     const earlyRefusal = this.refusal(r, "started", undefined, { skipUsage: true });
     if (earlyRefusal) throw earlyRefusal;
@@ -1155,6 +1166,7 @@ export class Leads {
 
     let input: LeadInput = opts.input ?? { kind: "background" };
     let separateDrafts = false;
+    let separateRecap = !!(opts.transfer && opts.switching && opts.unanswered?.length);
     let prompt: string;
     if (restored) {
       prompt = leadMovedPrompt({ noRepo });
@@ -1170,9 +1182,12 @@ export class Leads {
         input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId], funding: [] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
-      if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;
+      if (waiting !== undefined && opts.transfer && ahead) {
+        first = [waiting, first].filter(Boolean).join("\n\n");
+        separateRecap = true;
+      } else if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;
       if (opts.move === true) {
-        const tail = opts.switching ? undefined : this.recentChat(r);
+        const tail = opts.switching ? undefined : this.recentChat(r, opts.transfer);
         if (tail !== undefined) prompt = `${prompt.trimEnd()}\n\n${tail}`;
         prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo })}`;
       }
@@ -1180,7 +1195,7 @@ export class Leads {
     if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };
     const recovery = !ahead && first?.trim() && link(this.hub).can(runMachine, CAP_LAUNCH_AHEAD)
       ? eligibleRecovery(this.hub, r, input) : [];
-    const deferred = separateDrafts || recovery.length ? first?.trimEnd() : undefined;
+    const deferred = separateDrafts || recovery.length || separateRecap ? first?.trimEnd() : undefined;
     if (first !== undefined && deferred === undefined) prompt = restored ? withMoved(prompt, first.trimEnd()) : `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
 
     // Read before the launch: a change that lands meanwhile starts the next turn fresh again.
@@ -1264,10 +1279,16 @@ export class Leads {
         writeQueue(this.hub).firstTurn(target, deferred, request);
       } else if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
-      if (opts.switching && existing) {
-        const ids = opts.unanswered ?? [];
-        const needsTurn = ids.length > 0 || chat(this.hub).held(r).length === 0;
-        writeQueue(this.hub).activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids);
+      if (opts.move && !opts.switching && opts.input?.kind === "chat") {
+        const message = chat(this.hub).byId(opts.input.messageIds[0]!);
+        if (message) chat(this.hub).release(chat(this.hub).setDelivery(message, "turn"));
+      }
+      if ((opts.transfer || opts.switching) && existing) {
+        const queue = writeQueue(this.hub);
+        if (opts.transfer) queue.retireHanded(r, threadOf(existing));
+        const ids = opts.transfer ? [] : opts.unanswered ?? [];
+        const needsTurn = !!opts.switching && !separateRecap && (ids.length > 0 || chat(this.hub).held(r).length === 0);
+        queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids);
       }
     });
     this.failures.delete(projectKey(r));

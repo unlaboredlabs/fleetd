@@ -233,6 +233,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     ...(to.task ? { taskId: to.task.taskId } : {}),
   });
   let steer = ins.steer;
+  if (!ins.created && !to.task && (steer.thread.machineId !== to.thread.machineId || steer.thread.threadId !== to.thread.threadId)) return steer;
   if (!ins.created && !cut(hub, steer, crid)) return steer;
   if (ins.created) {
     emit(hub, steer, "steer.queued");
