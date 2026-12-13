@@ -6,7 +6,7 @@ import { renderEvent } from "../leads/events.ts";
 import { leadWakes, requireHuman, unknownProject } from "../leads/seams.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
-import { changed, read, remove } from "./index.ts";
+import { changed, checklistRead, remove } from "./index.ts";
 import { checklistView } from "./list.ts";
 
 export function register(tools: Registry): void {
@@ -14,7 +14,7 @@ export function register(tools: Registry): void {
     const r = input.projectRef;
     requireRole(caller, "read", r.machineId);
     if (!store(hub).projectGet(r)) throw unknownProject(r);
-    const list = read(hub.db, r);
+    const list = checklistRead(hub, r);
     return {
       projectRef: r,
       ...checklistView(list),
@@ -38,6 +38,6 @@ export function register(tools: Registry): void {
         text: renderEvent({ kind: "checklist_removed", items: removed.map((i) => [i.id, i.text]) }),
       });
     }
-    return { projectRef: r, ...checklistView(list), ...(list.updatedMs === undefined ? {} : { updatedAt: isoMs(list.updatedMs) }) };
+    return { projectRef: r, ...checklistView(checklistRead(hub, r, list)), ...(list.updatedMs === undefined ? {} : { updatedAt: isoMs(list.updatedMs) }) };
   });
 }

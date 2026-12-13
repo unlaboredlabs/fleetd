@@ -2,6 +2,7 @@ import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
+import { openFor } from "../chat/unanswered.ts";
 import { leadWiring, openRequests } from "../leads/ports.ts";
 import { LeadRecords, threadOf } from "../leads/records.ts";
 import { orderActivity, STALLED_MS } from "../leads/stalled.ts";
@@ -10,7 +11,7 @@ import { store } from "../store/hub_store.ts";
 import { liveness, read } from "./index.ts";
 import { linkEmpty, linkLive } from "./list.ts";
 
-type Due = { obligation: string; evidence: string; detail: string };
+type Due = { obligation: string; evidence: string; detail: string; retry?: string };
 type Receipt = Pick<Due, "obligation" | "evidence"> & { request: string | null };
 
 function available(hub: Hub, project: ProjectRef): boolean {
@@ -41,12 +42,14 @@ function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
   const pending: Due[] = [];
   function add(obligation: string, evidence: string, detail: string) {
     const prior = receipts.get(obligation);
+    let retry: string | undefined;
     if (claiming) {
       if (prior?.request !== claiming || prior.evidence !== evidence) return;
     } else if (prior?.evidence === evidence && prior.request !== "") {
       if (!prior.request?.startsWith("pending:") || Number(prior.request.split(":")[1]) >= before) return;
+      retry = prior.request.split(":").slice(3).join(":");
     }
-    pending.push({ obligation, evidence, detail: oneLine(detail, 120) });
+    pending.push({ obligation, evidence, detail: oneLine(detail, 120), ...(retry ? { retry } : {}) });
   }
   const held = new Set(openRequests(hub, project, Number.MAX_SAFE_INTEGER).map(request => request.workstreamId));
   let possibleOwner = held.size > 0;
@@ -66,7 +69,7 @@ function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
   );
   const seen = new Set<string>();
   for (const decision of decisions) {
-    if (decision.running) possibleOwner = true;
+    if (decision.running || Date.parse(decision.at) >= before) possibleOwner = true;
     if (decision.state === "denied" || decision.state === "withdrawn") stoppedAt = Math.max(stoppedAt, Date.parse(decision.at));
     if (!decision.id || (seen.has(decision.id) && !decision.running)) continue;
     seen.add(decision.id);
@@ -76,22 +79,24 @@ function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
     "SELECT workstream_id FROM research_owed WHERE machine_id = ? AND project_id = ? AND settled_ms IS NULL", [machineId, projectId],
   );
   for (const row of owed) held.add(row.workstream_id);
+  if (owed.length) possibleOwner = true;
   for (const order of open) {
     const id = order.workstreamId;
-    if (held.has(id) || linkLive({ workstreamId: id }, live) || order.brief?.incident) {
+    if (linkLive({ workstreamId: id }, live) || order.brief?.incident) {
       possibleOwner = true;
       continue;
     }
-    const last = hub.db.all<{ n: number; state: string }>(
-      `SELECT n, state FROM tasks WHERE workstream_id = ? AND machine_id = ? AND project_id = ?
+    const last = hub.db.all<{ n: number; state: string; ended_at: string | null }>(
+      `SELECT n, state, ended_at FROM tasks WHERE workstream_id = ? AND machine_id = ? AND project_id = ?
        ORDER BY ended_at DESC, n DESC LIMIT 1`, [id, machineId, projectId],
     )[0];
     if (last?.state === "cancelled") {
       held.add(id);
-      possibleOwner = true;
+      if (last.ended_at) stoppedAt = Math.max(stoppedAt, Date.parse(last.ended_at));
+      else possibleOwner = true;
       continue;
     }
-    if (!order.brief) continue;
+    if (held.has(id) || !order.brief) continue;
     const activity = orderActivity(hub.db, project, order);
     if (activity.lastMovedMs >= before) continue;
     const reason = !last ? "no agent started" : last.state === "failed" ? `T${last.n} failed` : "no active agent or wait";
@@ -113,8 +118,9 @@ function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
       add(`checklist:${item.id}`, JSON.stringify([link.workstreamId, link.taskId, link.pr, outcome.at]), `linked work ended; verify outcome: ${item.text}`);
     }
   }
-  if (!pending.length || chat(hub).held(project).length || chat(hub).open(project).length) return [];
-  return pending.slice(0, 50);
+  if (!pending.length || chat(hub).held(project).length || openFor(hub, project).length) return [];
+  const retry = pending.find(item => item.retry)?.retry;
+  return pending.filter(item => item.retry === retry).slice(0, 50);
 }
 
 export function wakeUnattended(hub: Hub): void {
@@ -129,12 +135,14 @@ function reminder(batch: Due[]): string {
   return `Follow up once. Verify outcomes and update the checklist or identify the blocker. This is not authorization to start, fund or retry work. Respect stops, denials and waits. Stay quiet if there is no news.\n${details.join("\n")}`;
 }
 
-export type FollowUp = { text: string; current(): boolean; accepted(request?: string): void };
+export type FollowUp = { text: string; retry?: string; current(): boolean; identify(request: string): string; accepted(request?: string): void };
 
 export async function dispatchFollowUp(hub: Hub, project: ProjectRef, deliver: (follow: FollowUp) => Promise<void>): Promise<boolean> {
-  const token = `pending:${hub.clock.now()}:${crypto.randomUUID()}`;
+  const lease = `pending:${hub.clock.now()}:${crypto.randomUUID()}`;
+  let token = lease;
   const batch = hub.db.transaction(db => {
     const items = due(hub, project);
+    if (items[0]?.retry) token = `${lease}:${items[0].retry}`;
     const claim = db.query(`INSERT INTO lead_follow_up (machine_id, project_id, obligation, evidence, request) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (machine_id, project_id, obligation) DO UPDATE SET evidence = excluded.evidence, request = excluded.request`);
     for (const item of items) claim.run(project.machineId, project.projectId, item.obligation, item.evidence, token);
@@ -142,11 +150,20 @@ export async function dispatchFollowUp(hub: Hub, project: ProjectRef, deliver: (
   });
   if (!batch.length) return false;
   const text = reminder(batch);
+  const retry = batch[0]?.retry;
   let sent = false;
   try {
     await deliver({
       text,
+      ...(retry ? { retry } : {}),
       current: () => reminder(due(hub, project, token)) === text,
+      identify: request => {
+        if (retry) return retry;
+        const next = `${lease}:${request}`;
+        hub.db.conn.query("UPDATE lead_follow_up SET request = ? WHERE request = ?").run(next, token);
+        token = next;
+        return request;
+      },
       accepted: request => {
         hub.db.conn.query("UPDATE lead_follow_up SET request = ? WHERE request = ?").run(request ?? null, token);
         sent = true;
@@ -154,6 +171,6 @@ export async function dispatchFollowUp(hub: Hub, project: ProjectRef, deliver: (
     });
     return sent;
   } finally {
-    hub.db.conn.query("DELETE FROM lead_follow_up WHERE request = ?").run(token);
+    if (!retry && !sent) hub.db.conn.query("DELETE FROM lead_follow_up WHERE request = ?").run(token);
   }
 }

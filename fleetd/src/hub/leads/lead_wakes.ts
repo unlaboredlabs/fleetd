@@ -177,7 +177,7 @@ export class LeadWakes {
   /** The idle stretch whose idle line the project's lead was shown: one line per stretch. */
   private readonly idleShown = new Map<string, number>();
   /** A wake to a cold lead, or one whose MCP servers changed, starts a fresh session (set by the leads area). */
-  freshIfDue: (r: ProjectRef, first: string, input: LeadInput) => Promise<boolean> = async () => false;
+  freshIfDue: (r: ProjectRef, first: string, input: LeadInput, follow?: FollowUp) => Promise<boolean> = async () => false;
 
   constructor(
     private readonly hub: Hub,
@@ -461,8 +461,11 @@ export class LeadWakes {
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
     try {
-      fresh = await this.freshIfDue(r, renderWake(prompts(this.hub.db).current(r), "", triggers), input);
+      if (!follow?.retry?.startsWith("fleetd-wake:")) {
+        fresh = await this.freshIfDue(r, renderWake(prompts(this.hub.db).current(r), "", triggers), input, follow);
+      }
     } catch (error) {
+      if (follow) return;
       console.warn(`fresh lead of ${key} not started; resuming it:`, error);
     }
     const at = this.nowIso();
@@ -477,7 +480,7 @@ export class LeadWakes {
       current = this.records.leadGet(r) ?? lead;
       if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "asked");
     } else {
-      if (follow && !follow.current()) return;
+      if (follow && (!follow.current() || follow.retry?.startsWith("fleetd-lead:"))) return;
       if (this.records.handingOff(r) || this.records.leadGet(r)?.threadId !== lead.threadId) {
         for (const trigger of triggers) this.trigger(r, trigger);
         return;
@@ -486,7 +489,8 @@ export class LeadWakes {
       const message = renderWake(set, digest, triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed)));
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
-        const id = wakeRequestId(r, lead.sessionGeneration, at);
+        const proposed = wakeRequestId(r, lead.sessionGeneration, at);
+        const id = follow ? follow.identify(proposed) : proposed;
         const run = sendRunId(thread, id);
         this.hub.db.transaction(() => {
           bindInput(this.hub, r, thread, run, input);

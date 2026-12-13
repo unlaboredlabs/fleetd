@@ -12,6 +12,7 @@ import { answering, turnDismissed } from "../chat/answers.ts";
 import { mirror } from "../chat/flow.ts";
 import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
+import type { FollowUp } from "../checklist/follow_up.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
@@ -110,7 +111,7 @@ export class Leads {
   constructor(private readonly hub: Hub) {
     this.records = new LeadRecords(hub.db);
     this.wakes = new LeadWakes(hub);
-    this.wakes.freshIfDue = async (r, first, input) => (await this.freshIfDue(r, first, input)) !== undefined;
+    this.wakes.freshIfDue = async (r, first, input, follow) => (await this.freshIfDue(r, first, input, follow)) !== undefined;
   }
 
   private async locked<T>(r: ProjectRef, f: () => Promise<T>): Promise<T> {
@@ -802,9 +803,9 @@ export class Leads {
   }
 
   /** When fresh is due: a fresh lead session instead, from the digest (and memory), then the chat's tail and `first`. */
-  freshIfDue(r: ProjectRef, first: FirstMessage, input?: LeadInput): Promise<Lead | undefined> {
+  freshIfDue(r: ProjectRef, first: FirstMessage, input?: LeadInput, follow?: FollowUp): Promise<Lead | undefined> {
     return this.locked(r, async () => {
-      if (this.records.handingOff(r)) return undefined;
+      if (this.records.handingOff(r) || (follow && !follow.current())) return undefined;
       const changed = this.mcpChanged(r);
       const existing = this.records.leadGet(r);
       if (!existing || (!changed && !this.cold(r) && !this.accountMoved(r) && !this.switchReady(r) && !this.aheadStale(r))) return undefined;
@@ -815,7 +816,7 @@ export class Leads {
         const message = (typeof first === "string" ? first : await first(machine)).trim();
         return chatTail === undefined ? message : `${chatTail}\n\n${message}`;
       };
-      const lead = await this.launch(r, project, existing.sessionGeneration + 1, text, false, { input });
+      const lead = await this.launch(r, project, existing.sessionGeneration + 1, text, false, { input, follow });
       if (changed) {
         const names = newSince(changed.now, changed.before);
         // Working connections pass as a transient status + Activity; broken ones also wake the lead with the facts.
@@ -1090,7 +1091,7 @@ export class Leads {
     sessionGeneration: number,
     first?: FirstMessage,
     ahead = false,
-    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[] } = {},
+    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[]; follow?: FollowUp | undefined } = {},
   ): Promise<Lead> {
     const earlyRefusal = this.refusal(r, "started", undefined, { skipUsage: true });
     if (earlyRefusal) throw earlyRefusal;
@@ -1117,7 +1118,7 @@ export class Leads {
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
-    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true);
+    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow);
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
@@ -1142,7 +1143,8 @@ export class Leads {
       ownWork ? workspaceRoot : undefined,
     );
     const launchedMs = nowMs(this.hub.clock);
-    const clientRequestId = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}` + (opts.switching ? `:${crypto.randomUUID()}` : "");
+    const proposed = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}` + (opts.switching ? `:${crypto.randomUUID()}` : "");
+    const clientRequestId = opts.follow ? opts.follow.identify(proposed) : proposed;
     const expectedSessionId = uuidFrom(`session\n${runMachine}\n${clientRequestId}`);
 
     let restored = false;
@@ -1189,6 +1191,7 @@ export class Leads {
     }
     const refused = this.refusal(r, "started", runMachine, { model: choice.model });
     if (refused) throw refused;
+    if (opts.follow && !opts.follow.current()) throw new ToolError("invalid", "This follow-up is no longer due.");
     const threadId = await wiring.ports.launch(
       runMachine,
       {
@@ -1230,6 +1233,7 @@ export class Leads {
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
+      opts.follow?.accepted();
       if (deferred !== undefined) {
         const target = threadOf(lead);
         const request = `${clientRequestId}:first`;

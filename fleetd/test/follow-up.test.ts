@@ -3,8 +3,9 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { apply, read, remove } from "../src/hub/checklist/index.ts";
+import { apply, digestLines, read, remove } from "../src/hub/checklist/index.ts";
 import { wakeStalledIncidents } from "../src/hub/leads/incident.ts";
+import { leads } from "../src/hub/leads/index.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
@@ -13,12 +14,13 @@ import { WriteQueue } from "../src/hub/queue/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
-import { AT, kit, project, workstream } from "./work-kit.ts";
+import type { ChecklistGetOutput } from "../src/shared/contracts.ts";
+import { AT, key, kit, project, workstream } from "./work-kit.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
 
 function fixture() {
-  const { hub, clock } = kit();
+  const { hub, clock, ok } = kit();
   project(hub, bot);
   const records = new LeadRecords(hub.db);
   records.leadPut({ projectRef: bot, threadId: "lead", startedAt: AT, sessionGeneration: 1 });
@@ -43,14 +45,134 @@ function fixture() {
     const sweep = () => { wakeStalledIncidents(instance); return pending; };
     const wakes = new LeadWakes(instance);
     const flush = () => wakes["flushInner"](bot, pending.splice(0));
-    return { sweep, flush, wakes };
+    return { sweep, flush, wakes, ports: leadWiring(instance).ports };
   };
   const restart = () => host(new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, hub.db, clock));
   const requests = new Requests(hub.db);
   const approval = (workstreamId: string) => requests.create({ projectRef: bot, workstreamId, kind: "approval", text: "Publish?", at: AT, atMs: clock.ms,
     permission: { requestId: "publish", threadId: "review", toolName: "publish", summary: "Publish the report" } });
-  return { ...host(hub), hub, clock, sent, open, task, restart, approval, requests };
+  const get = () => ok<ChecklistGetOutput>(key("admin", { human: true }), "checklist_get", { projectRef: bot });
+  return { ...host(hub), hub, clock, sent, open, task, restart, approval, requests, get };
 }
+
+test("an earlier denial or cancellation holds that order but not a later unlinked obligation", async () => {
+  for (const reason of ["denied", "cancelled"]) {
+    const { hub, clock, open, task, requests, approval, sweep, flush, sent } = fixture();
+    const id = open("Past work");
+    if (reason === "denied") requests.update(approval(id).requestId, request => { request.state = "denied"; request.answeredAt = AT; });
+    else task(id, "cancelled");
+    apply(hub.db, bot, { items: [{ text: "Earlier item", state: "doing" }] }, clock.ms);
+    clock.ms += 10 * STALLED_MS;
+    expect(sweep()).toHaveLength(0);
+    apply(hub.db, bot, { items: [{ text: "New work", state: "doing" }] }, clock.ms);
+    clock.ms += STALLED_MS + 1;
+    expect(sweep()).toHaveLength(1);
+    await flush();
+    const notice = sent[0]!.split("Follow up once.")[1]!;
+    expect(notice).toContain("New work");
+    expect(notice).not.toMatch(/Past work|Earlier item/);
+  }
+});
+
+test("an origin-side teammate mention does not preempt a reminder", () => {
+  const { hub, clock, open, sweep } = fixture();
+  open("Never started");
+  chat(hub).add(bot, { author: "human", text: "@Dana FYI", mentions: [{ kind: "person", personId: "dana", name: "Dana" }] });
+  clock.ms += STALLED_MS + 1;
+  expect(sweep()).toHaveLength(1);
+});
+
+test("a new doing episode on the same item re-arms, a wording change does not", async () => {
+  const { hub, clock, sweep, flush, restart } = fixture();
+  apply(hub.db, bot, { items: [{ text: "Verify", state: "doing" }] }, clock.ms);
+  clock.ms += STALLED_MS + 1;
+  expect(sweep()).toHaveLength(1);
+  await flush();
+  apply(hub.db, bot, { items: [{ id: 1, text: "Verify again" }] }, ++clock.ms);
+  clock.ms += STALLED_MS + 1;
+  expect(sweep()).toHaveLength(0);
+  apply(hub.db, bot, { items: [{ id: 1, state: "done" }] }, ++clock.ms);
+  apply(hub.db, bot, { items: [{ id: 1, state: "doing" }] }, ++clock.ms);
+  clock.ms += STALLED_MS + 1;
+  const next = restart();
+  expect(next.sweep()).toHaveLength(1);
+  await next.flush();
+  expect(restart().sweep()).toHaveLength(0);
+});
+
+test("a cold lead rechecks the item under its launch lock and never gets start instructions", async () => {
+  for (const deleted of [true, false]) {
+    const { hub, clock, open, sweep, sent } = fixture();
+    const wiring = leadWiring(hub);
+    wiring.hooks.tasks = {
+      agents: () => ({ running: 0, cap: 2, queued: 0, source: "test", idleSinceMs: Date.parse(AT), idleMinutes: 90 }),
+      digestLines: () => [], cancel: async () => {}, leftovers: () => [],
+    };
+    wiring.ports.launch = async (_, input) => { sent.push(input.prompt); return "second"; };
+    if (deleted) apply(hub.db, bot, { items: [{ state: "doing", text: "Deleted item" }] }, clock.ms);
+    else open("Stalled");
+    clock.ms += 3 * STALLED_MS;
+    const result = leads(hub).wakes["flushInner"](bot, sweep());
+    if (deleted) remove(hub.db, bot, [1], ++clock.ms);
+    await result;
+    if (deleted) expect(sent).toHaveLength(0);
+    else {
+      expect(leads(hub).get(bot)?.threadId).toBe("second");
+      expect(sent[0]).toContain("Follow up once.");
+      expect(sent[0]).not.toContain("spawn them now");
+    }
+  }
+});
+
+test("a hub lost after acceptance retries only the uncertain batch with the same node request", async () => {
+  const { hub, clock, open, sweep, flush, restart } = fixture();
+  open("First");
+  clock.ms += STALLED_MS + 1;
+  const ids: string[] = [];
+  leadWiring(hub).ports.send = async (_, _text, id) => {
+    ids.push(id);
+    hub.db.conn.run("CREATE TEMP TABLE at_acceptance AS SELECT * FROM lead_follow_up");
+    return false;
+  };
+  sweep();
+  await flush();
+  hub.db.conn.run("INSERT OR REPLACE INTO lead_follow_up SELECT * FROM at_acceptance");
+  open("Second");
+  clock.ms += STALLED_MS + 1;
+  const next = restart();
+  next.ports.send = async (_, _text, id) => { ids.push(id); return false; };
+  expect(next.sweep()).toHaveLength(1);
+  await next.flush();
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).toBe(ids[0]);
+  expect(next.sweep()).toHaveLength(1);
+  await next.flush();
+  expect(ids[2]).not.toBe(ids[0]);
+  expect(next.sweep()).toHaveLength(0);
+});
+
+test("a closed plan no longer looks active; only a proven recovery of the exact item reads done", async () => {
+  const { hub, clock, open, get } = fixture();
+  const records = new LeadRecords(hub.db);
+  const titles = ["Report", "Dropped", "Superseded", "Cancelled", "Restored", "Blocked", "Changed"];
+  const ids = titles.map(open);
+  apply(hub.db, bot, { items: titles.map((text, index) => ({ text, state: "doing", link: { workstreamId: ids[index]! } })) }, clock.ms);
+  const at = new Date(++clock.ms).toISOString();
+  for (const id of ids) {
+    const order = records.workstreamGet(id)!;
+    const incident = order.title === "Restored" || order.title === "Blocked";
+    records.workstreamPut({ ...order, state: "done", updatedAt: at, ...(incident ? {
+      brief: { ...order.brief!, incident: { report: "Offline", retry: "Run the check" } },
+      recovery: order.title === "Restored" ? { at, recovered: "Check passed" } : { at, blocker: "Check failed" },
+    } : {}) });
+  }
+  apply(hub.db, bot, { items: [{ id: 7, text: "Edited later" }] }, ++clock.ms);
+  const { items } = await get();
+  expect(items.map(item => item.state)).toEqual(["todo", "todo", "todo", "todo", "done", "todo", "doing"]);
+  expect(items[0]?.text).toBe("Verify: Report");
+  expect(digestLines(hub, bot, clock.ms)?.join("\n")).toContain("todo: Verify: Report");
+  expect(read(hub.db, bot).items.every(item => item.state === "doing")).toBe(true);
+});
 
 test("the existing sweep finds a never-started order behind fifty others and a failed handoff, once across hosts", async () => {
   const { clock, open, task, sweep, restart, flush, sent, approval, requests } = fixture();

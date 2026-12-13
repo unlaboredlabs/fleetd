@@ -33,7 +33,7 @@ test("a missed tick survives close and a busy digest until the lead confirms the
     const { list } = apply(hub.db, PROJECT, { items: [...full(), { text: order.title, state: "doing", link }] }, clock.ms);
     clock.ms += 60_000;
     const closed = await workstreams(hub).close(PROJECT, order.workstreamId, "Report delivered, 40 of 40", lead.by);
-    expect(closed.next).toContain("50 doing: Forty runs");
+    expect(closed.next).toContain("50 todo: Verify: Forty runs");
     const busy = () => renderLeadDigest({
       projectRef: PROJECT, title: "Bench", at: new Date(clock.ms).toISOString(), openRequests: [], decisions: [], facts: new Map(),
       workstreams: Array.from({ length: 12 }, (_, index) => ({ ...order, title: `Sibling ${index}`, workstreamId: `W${index + 2}`,
@@ -42,10 +42,10 @@ test("a missed tick survives close and a busy digest until the lead confirms the
       checklist: digestLines(hub, PROJECT, clock.ms)!,
     });
     expect(busy().length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
-    expect(busy()).toContain("50 doing: Forty runs");
+    expect(busy()).toContain("50 todo: Verify: Forty runs");
     expect(read(hub.db, PROJECT)).toEqual(list);
     expect(() => answer(hub, lead, call({ items: [{ id: 50, state: "done" }, { id: 51, state: "done" }] }))).toThrow("No item 51");
-    expect(busy()).toContain("50 doing: Forty runs");
+    expect(busy()).toContain("50 todo: Verify: Forty runs");
     answer(hub, lead, call({ items: [{ id: 50, state: "done" }] }));
     expect(busy()).not.toContain("Forty runs");
     const after = read(hub.db, PROJECT).items;
@@ -114,7 +114,10 @@ test("an agent question protects both order and task links only while the order 
     expect(digest()).not.toContain("Reconcile");
     const closed = await workstreams(hub).close(PROJECT, workstreamId, "Stopped", lead.by);
     clock.ms += STALE_MS;
-    for (const text of [closed.next, digest()]) expect(text.match(/- Reconcile \d+ doing/g)).toHaveLength(3);
+    for (const text of [closed.next, digest()]) {
+      expect(text).toContain("Reconcile 1 todo: Verify: Order");
+      expect(text.match(/- Reconcile \d+ doing/g)).toHaveLength(2);
+    }
   } finally { done(); }
 });
 

@@ -14,7 +14,7 @@ import { isoMs } from "../store/time.ts";
 import { ENDED_STATES, numberOf, TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
 import { parsePrUrl, TERMINAL_STATES } from "../train/states.ts";
-import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness } from "./list.ts";
+import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness, presentChecklist } from "./list.ts";
 
 export { type Checklist, CHECKLIST_MAX, CHECKLIST_OPEN_MAX, type ChecklistCall, doneCount, edited, type TodoEdit } from "./list.ts";
 
@@ -46,6 +46,13 @@ export function apply(db: HubDb, r: ProjectRef, call: ChecklistCall, nowMs: numb
     const next = edited(list, call, isoMs(nowMs));
     if (JSON.stringify(next.items.map(item)) === JSON.stringify(list.items.map(item)) && list.updatedMs !== undefined) {
       return { list, changed: false };
+    }
+    const doing = new Set(list.items.filter(entry => entry.state === "doing").map(entry => entry.id));
+    for (const entry of next.items) {
+      if (entry.state === "doing" && !doing.has(entry.id) && entry.id < list.nextId) {
+        c.query("DELETE FROM lead_follow_up WHERE machine_id = ? AND project_id = ? AND obligation = ?")
+          .run(r.machineId, r.projectId, `checklist:${entry.id}`);
+      }
     }
     return { list: writeOn(c, r, next, nowMs), changed: true };
   });
@@ -172,6 +179,7 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
   };
   return {
     order: (id) => order(id) === "busy",
+    orderRecord: id => order(id) === "closed" && !busy(hub.db, r, id, now) ? readWorkstream(db, id) : undefined,
     task: (id) => active(task(id)),
     pr: (url) => onTrain(change(url)),
     closed: (id) => order(id) === "closed",
@@ -203,7 +211,8 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
 
 export function onClose(hub: Hub, r: ProjectRef, workstreamId: string): string | undefined {
   try {
-    return closeReminder(read(hub.db, r), workstreamId, liveness(hub, r));
+    const live = liveness(hub, r);
+    return closeReminder(presentChecklist(read(hub.db, r), live), workstreamId, live);
   } catch (error) {
     console.warn("checklist read after close:", error);
     return undefined;
@@ -213,7 +222,8 @@ export function onClose(hub: Hub, r: ProjectRef, workstreamId: string): string |
 /** The digest's Checklist section at `nowMs`: how far along it is, stale items first, then the rest not done. Undefined while empty. */
 export function digestLines(hub: Hub, r: ProjectRef, nowMs: number): string[] | undefined {
   try {
-    return digestOf(read(hub.db, r), nowMs, liveness(hub, r, nowMs));
+    const live = liveness(hub, r, nowMs);
+    return digestOf(presentChecklist(read(hub.db, r), live), nowMs, live);
   } catch (error) {
     console.warn("checklist read for the digest:", error);
     return undefined;
@@ -221,4 +231,4 @@ export function digestLines(hub: Hub, r: ProjectRef, nowMs: number): string[] | 
 }
 
 /** A project's list, for other areas (the project bridge). */
-export const checklistRead = (hub: Hub, r: ProjectRef) => read(hub.db, r);
+export const checklistRead = (hub: Hub, r: ProjectRef, list = read(hub.db, r)) => presentChecklist(list, liveness(hub, r));
