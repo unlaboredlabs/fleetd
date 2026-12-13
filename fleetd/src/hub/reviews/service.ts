@@ -1,6 +1,6 @@
 // The train owns merge authority. A lead assigns a roster; only its independent verdicts settle a round.
 import type { Database } from "bun:sqlite";
-import type { Change, ChangeReview, PrCouncil, ProjectRef } from "../../shared/contracts.ts";
+import type { Change, ChangeReview, PrCouncil, ProjectRef, ReviewAmendInput, ReviewAssignment } from "../../shared/contracts.ts";
 import { companyOf, autoGuide } from "../../shared/ai_models.ts";
 import { redact } from "../../shared/redact.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -20,7 +20,8 @@ import { compare, type Rebase } from "./rebase.ts";
 import { carries, carryOutcome, type Rebased } from "./carry.ts";
 import { findingsMessage, oneLine, reviewPrompt, reviewTitle } from "./rules.ts";
 import { findingText, where } from "./finding_text.ts";
-import { BLOCKED_WAKE_MS, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
+import { BLOCKED_WAKE_MS, heldFor, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
+import { WAIT_BLOCKED } from "../train/records.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
 import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replanError, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
@@ -312,6 +313,7 @@ export class Reviews implements ReviewGate {
       }
       run.headSha = change.headSha;
       run.patchId = change.patchId!;
+      run.generation = crypto.randomUUID();
       this.save(change, run);
     })();
     return true;
@@ -332,7 +334,7 @@ export class Reviews implements ReviewGate {
   }
 
   /** A reported claim survives a superseding push, even if the remaining reviewers never got to report. */
-  private prior(id: string, run?: Run): StoredFinding[] {
+  private prior(id: string, run?: Run, retain?: StoredFinding[]): StoredFinding[] {
     if (run?.settled) return openFindings(run);
     const rounds = listRounds(this.db, id);
     const last = rounds.at(-1);
@@ -348,13 +350,14 @@ export class Reviews implements ReviewGate {
     const claims = rows.flatMap(r => {
       const v: ReviewVerdict = JSON.parse(r.data);
       const findings = v.findings ?? (v.blocking ? [{ severity: "blocking" as const, claim: v.summary }] : []);
-      return evaluateRound([{ taskId: r.task_id, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged
-        .filter(m => m.counts).map(toStoredFinding);
+      return evaluateRound([{ taskId: r.task_id, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged.map(toStoredFinding);
     });
     // A legacy stored round can already include the same task's report. Keep distinct evidence.
-    const fresh = claims.filter(f => !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
-      a.by === f.by && a.evidence === f.evidence && JSON.stringify(a.repro) === JSON.stringify(f.repro)));
-    return assignMustFixIds([...earlier, ...fresh], rounds);
+    const fresh = claims.filter(f => f.bucket === "must" && (retain || !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
+      a.by === f.by && a.evidence === f.evidence && JSON.stringify(a.repro) === JSON.stringify(f.repro))));
+    const open = assignMustFixIds([...earlier, ...fresh], rounds);
+    retain?.push(...open.slice(earlier.length), ...claims.filter(f => f.bucket === "note"));
+    return open;
   }
 
   private inheritedFunding(slot?: Slot): Slot["funding"] {
@@ -380,7 +383,8 @@ export class Reviews implements ReviewGate {
       const requesters = funding ?? this.inheritedFunding(inherited?.[index]);
       if (requesters) slot.funding = requesters;
     }
-    const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
+    const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
+      amended: prior?.amended, retained: prior?.retained, retiring: prior?.retiring,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
     const retired = reopened ? [change.changeId, reopened] : [change.changeId];
@@ -407,12 +411,23 @@ export class Reviews implements ReviewGate {
   }
 
   private async cancel(change: Change, ids: string[]) {
+    const remaining: string[] = [];
     await Promise.all(ids.map(async task_id => {
       const task = this.host.task(task_id);
-      if (!task || !["running", "queued", "idle"].includes(task.state)) return;
+      if (!task || (!["running", "queued", "idle"].includes(task.state) && !this.host.waitingOn?.(task_id))) return;
       try { await this.host.cancelTask(change.projectRef, REVIEWS_BY, task_id, "A new review superseded this one."); }
-      catch (error) { console.warn(`reviews: could not stop ${task_id}: ${error}`); }
+      catch (error) {
+        remaining.push(task_id);
+        console.warn(`reviews: could not stop ${task_id}: ${error}`);
+      }
     }));
+    return remaining;
+  }
+
+  private async retire(change: Change, run: Run) {
+    if (!run.retiring?.length) return;
+    run.retiring = await this.cancel(change, run.retiring);
+    this.save(change, run);
   }
 
   private async startSlots(change: Change, run: Run) {
@@ -524,6 +539,68 @@ export class Reviews implements ReviewGate {
     run.pending = { request: crypto.randomUUID(), kind, why };
   }
 
+  assignment(change: Change, run = runOf(this.db, change.changeId)): ReviewAssignment | undefined {
+    if (!run?.slots.length || !change.patchId || run.headSha !== change.headSha || run.patchId !== change.patchId ||
+        !(change.state === "reviewing" || (change.state === "ready" && !heldFor(change))) ||
+        change.lastError?.startsWith(ROUND_LIMIT_PREFIX) || !this.host.workstream(change.workstreamId)?.open) return;
+    const council = getCouncil(this.db, change.changeId);
+    if (!council || council.needsYou || council.choice?.choice === "merge") return;
+    const models = this.offered(change).filter(model => !model.fast && !model.off && model.refused === undefined && model.efforts.length);
+    if (!models.length) return;
+    const revision = new Bun.CryptoHasher("sha256").update(JSON.stringify([
+      change.changeId, change.projectRef, change.workstreamId, change.state, run,
+    ])).digest("hex");
+    return { headSha: run.headSha, reviewers: roster(run.slots), revision, models };
+  }
+
+  async amend(input: ReviewAmendInput, authorize: (change: Change) => Slot["funding"],
+    audit: (change: Change, before: Reviewer[], after: Reviewer[]) => void) {
+    const stale = () => new ToolError("invalid", "This review changed or is no longer available. Reload the PR and check its reviewers.");
+    const current = () => {
+      const change = this.train.records.openFor(input.repo, input.number);
+      if (!change || change.headSha !== input.headSha || input.confirm !== true) throw stale();
+      const funding = authorize(change);
+      const run = runOf(this.db, change.changeId);
+      const assignment = this.assignment(change, run);
+      if (!run || !assignment || assignment.revision !== input.revision) throw stale();
+      return { change, run, assignment, funding };
+    };
+    await this.lock.run(async () => {
+      const { change } = current();
+      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== input.headSha) throw stale();
+      const replacement = this.db.transaction(() => {
+        const { change, run, assignment, funding } = current();
+        const issue = reviewerError(input.reviewers, assignment.models);
+        if (issue) throw new ToolError("invalid", issue);
+        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort]).sort());
+        if (picks(assignment.reviewers) === picks(input.reviewers)) throw new ToolError("invalid", "Choose a different reviewer list.");
+        const slots: Slot[] = input.reviewers.map(({ model, effort }) => ({ model, effort, mandate: "exact", funding }));
+        const retained = [...(run.retained ?? []), ...(run.settled?.filter(f => f.bucket === "note") ?? [])];
+        const earlier = this.prior(change.changeId, run, retained);
+        const retiring = [...(run.retiring ?? [])];
+        for (const slot of run.slots) {
+          if (!slot.taskId) continue;
+          const retired = this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND task_id = ? AND role = 'reviewer'")
+            .run(change.changeId, slot.taskId);
+          if (retired.changes) retiring.push(slot.taskId);
+        }
+        const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
+          slots, earlier, retained, retiring };
+        this.save(change, next);
+        this.snapshot(change, next);
+        this.train.records.endWait(change.changeId, WAIT_BLOCKED);
+        audit(change, assignment.reviewers, roster(slots));
+        this.train.update(change.changeId, [change.state], live => ({ ...live, state: "reviewing", reviews: [],
+          lastError: live.lastError?.startsWith(NEEDS_YOU_PREFIX) || live.lastError?.startsWith(BLOCKED) ? undefined : live.lastError }));
+        return next;
+      }).immediate();
+      this.notified.delete(change.changeId);
+      await this.retire(change, replacement);
+      this.train.kick(change.repo);
+    });
+  }
+
   async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => Slot["funding"]) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
@@ -585,6 +662,7 @@ export class Reviews implements ReviewGate {
       this.notified.delete(change.changeId);
       delete next.pending;
       next.answered = input.request;
+      next.generation = crypto.randomUUID();
       this.db.transaction(() => {
         for (const id of stopped) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
         this.save(change, next);
@@ -612,7 +690,7 @@ export class Reviews implements ReviewGate {
       return { company: companyOf(slot.model), model: slot.model, verdict };
     });
     const council = buildCouncil({ round: Math.max(1, rounds.length, rec?.round ?? 0), extraRounds: rec?.extraRounds ?? 0, lanes, rounds,
-      ...(run.settled ? {} : { currentFindings: run.earlier }),
+      retained: run.retained, ...(run.settled ? {} : { currentFindings: run.earlier }),
       settled: !!run.settled && !run.pending && run.headSha === change.headSha && run.patchId === change.patchId,
       mergedAsIs: this.override(change), needsYou: rec?.needsYou, followups: listFollowups(this.db, change.changeId),
       commentUrl: reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl)), repo: change.repo, headSha: change.headSha });
@@ -662,6 +740,10 @@ export class Reviews implements ReviewGate {
     const id = change.changeId;
     if (!this.current(change)) return { kind: "pending" };
     let run = runOf(this.db, id);
+    if (run?.retiring?.length) {
+      await this.retire(change, run);
+      if (!this.current(change)) return { kind: "pending" };
+    }
     let record = getCouncil(this.db, id);
     if (!run && !record?.needsYou) {
       // Restore a reopened PR's outstanding decision before either reviews or screen checks start.

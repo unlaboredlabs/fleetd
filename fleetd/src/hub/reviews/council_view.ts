@@ -86,6 +86,7 @@ export type BuildCouncilInput = {
   rounds: readonly StoredRound[];
   /** Current round's live merged findings (when not yet stored in `rounds`, or overriding the latest round). */
   currentFindings?: readonly StoredFinding[];
+  retained?: readonly StoredFinding[];
   /** Whether the current round has settled (all assigned reviewers reported). */
   settled: boolean;
   /** Whether a person chose "Merge as is" (turns open must-fixes into follow-ups and clears the round-limit hold). */
@@ -281,7 +282,7 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
 
   // 2. Previously open must-fixes that are fixed in the current round (kept on the PR, marked fixed).
   const fixedSeen: StoredFinding[] = [];
-  for (const r of earlierRounds) {
+  for (const r of [...earlierRounds, { findings: input.retained ?? [] }]) {
     for (const prev of r.findings) {
       if (prev.bucket !== "must") continue;
       if (currentMusts.some((c) => sameMustFix(c, prev))) continue;
@@ -310,8 +311,7 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     );
   }
 
-  // 4. Notes from the current/latest round only (never carried from earlier rounds).
-  for (const f of current) {
+  for (const f of [...current, ...(input.retained ?? [])]) {
     if (f.bucket !== "note") continue;
     findings.push(toCouncilFinding(f, {}, input.commentUrl, input.repo, input.headSha));
   }
