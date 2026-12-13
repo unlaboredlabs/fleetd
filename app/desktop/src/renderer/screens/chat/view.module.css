@@ -441,6 +441,17 @@
 .replySpace {
   width: var(--control);
 }
+.mine .time {
+  text-align: end;
+}
+.time[data-clock-space]::before {
+  content: attr(data-clock-space);
+  display: block;
+  white-space: pre;
+  height: 0;
+  overflow: clip;
+  visibility: hidden;
+}
 .line:hover > .aside,
 .line:focus-within > .aside {
   opacity: 1;
