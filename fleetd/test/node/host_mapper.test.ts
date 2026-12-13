@@ -9,6 +9,7 @@ import type { ItemStatus, PermissionDecision, RunFailure, SendMode, ThreadItem }
 import type { ExitInfo, RunnerEvent, RunOutcome } from "../../src/node/runner/host/events.ts";
 import { classify, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
 import { StreamMapper, type Classify, type Now } from "../../src/node/runner/host/mapper.ts";
+import { claudeDriver } from "../../src/node/runner/host/session.ts";
 import { decode, type Input, type Line } from "../../src/node/runner/host/protocol.ts";
 import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { sessionInUse } from "../../src/node/runner/claude.ts";
@@ -19,6 +20,37 @@ const AT = "2026-10-18T10:00:00.000Z";
 /** The recorded line's time: fixtures carry ms since the process started. */
 const nowAt = (ms = 0): Now => ({ at: AT, ms: 1_792_000_000_000 + ms });
 const now = () => nowAt(0);
+
+test("plain Claude lead messages cannot join unrelated turns, nor starve a waiting person or wake", () => {
+  const host = claudeDriver(new StreamMapper("lead", classify));
+  const send = (id: string, group?: string) => host.send(id, id, "plain", undefined, group).replies;
+  const finish = (id: string) => host.line(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: id }), now())?.replies;
+  expect(send("first")).toMatchObject([{ uuid: "first" }]);
+  expect(send("person", "ada")).toEqual([]);
+  for (const id of ["wake", "later", "last"]) expect(send(id)).toEqual([]);
+  for (const id of ["two", "three", "four", "five"]) expect(send(id, id)).toEqual([]);
+  const order = ["first", "person", "two", "three", "four", "wake", "five", "later", "last"];
+  for (const [index, id] of order.entries()) {
+    host.line(JSON.stringify({ type: "command_lifecycle", command_uuid: id, state: "started" }), now());
+    const next = order[index + 1];
+    expect(finish(id)).toMatchObject(next ? [{ uuid: next }] : []);
+  }
+  expect(host.hasOpenRun()).toBe(false);
+});
+
+test("Claude keeps same-person delivery and immediate interrupts, without releasing withdrawn work", () => {
+  const host = claudeDriver(new StreamMapper("lead", classify));
+  host.send("first", "first", "plain", [], "ada");
+  host.line(JSON.stringify({ type: "command_lifecycle", command_uuid: "first", state: "started" }), now());
+  expect(host.send("wake", "wake", "plain").replies).toEqual([]);
+  expect(host.send("clarify", "more", "plain", [], "ada").replies).toMatchObject([{ uuid: "clarify" }]);
+  expect(host.send("other", "other", "plain", [], "bo").replies).toEqual([]);
+  expect(host.withdraw("other")?.events[0]).toMatchObject({ Withdrawn: { cancelled: true, by_stop: false } });
+  expect(host.send("now", "now", "now", [], "bo").replies[0]).toMatchObject({ request: { subtype: "interrupt" } });
+  const stop = host.stop();
+  expect(stop.replies[0]).toMatchObject({ request: { subtype: "interrupt" } });
+  expect(stop.events).toContainEqual({ Withdrawn: { run_id: "wake", cancelled: true, by_stop: true } });
+});
 
 type Replay = {
   /** Everything but the time spans, which are in `spans`. */

@@ -26,10 +26,10 @@ function session(options: Partial<CodexOptions> = {}, resume?: string, passes?: 
   }
   const line = (msg: Wire) => take(driver.line(JSON.stringify(msg), systemNow()));
   const event = (method: string, params: Wire, id?: number) => line({ id, method, params: { threadId: "t", turnId: "turn", ...params } });
-  const send = (run: string, mode: "plain" | "boundary" | "now" = "plain") => take(driver.send(run, run, mode));
-  const start = () => {
+  const send = (run: string, mode: "plain" | "boundary" | "now" = "plain", group?: string) => take(driver.send(run, run, mode, [], group));
+  const start = (group?: string) => {
     take(driver.start());
-    send("one");
+    send("one", "plain", group);
     line({ id: 1, result: {} });
     line({ id: 2, result: opened });
     line({ id: 3, result: { turn: { id: "turn" } } });
@@ -38,6 +38,30 @@ function session(options: Partial<CodexOptions> = {}, resume?: string, passes?: 
   const finish = (status = "completed", items: Wire[] = []) => event("turn/completed", { turn: { id: "turn", status, items } });
   return { driver, kept, events, requests, line, event, take, send, start, ends, finish };
 }
+
+test("lead groups follow a consumed steer but never another person, a wake, or a concurrent host", () => {
+  const first = session();
+  const second = session();
+  first.start("ada");
+  second.start("bo");
+  expect(first.send("wake")?.replies).toEqual([]);
+  expect(first.send("clarify", "boundary", "ada")?.replies).toMatchObject([{ method: "turn/steer" }]);
+  first.event("item/completed", { item: { type: "userMessage", clientId: "clarify", id: "seen" } });
+  expect(first.send("new question", "boundary", "bo")?.replies).toEqual([]);
+  expect(second.send("clarify", "boundary", "ada")?.replies).toEqual([]);
+  expect(first.finish("completed", [final])?.replies).toMatchObject([{ method: "turn/start", params: { clientUserMessageId: "new question" } }]);
+  expect(second.finish("completed", [final])?.replies).toMatchObject([{ method: "turn/start", params: { clientUserMessageId: "clarify" } }]);
+  expect(first.ends().map(end => end.run_id)).toEqual(["one", "clarify"]);
+});
+
+test("Send Now interrupts an incompatible lead turn and Stop withdraws held work", () => {
+  const active = session();
+  active.start();
+  expect(active.send("waiting", "boundary", "ada")?.replies).toEqual([]);
+  expect(active.send("stop now", "now", "bo")?.replies).toMatchObject([{ method: "turn/interrupt" }]);
+  expect(active.finish("interrupted")?.replies).toMatchObject([{ method: "turn/start", params: { clientUserMessageId: "stop now" } }]);
+  expect(active.driver.stop().events).toContainEqual({ Withdrawn: { run_id: "waiting", cancelled: true, by_stop: true } });
+});
 
 test("resume supplies the current instructions and effort, never replays text or historical usage, counts reasoning once", () => {
   const s = session({ systemPrompt: "current", serviceTier: "priority" }, "t");

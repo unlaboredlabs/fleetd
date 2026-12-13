@@ -177,10 +177,11 @@ test("an acknowledged stop still separates the next turn after node adoption", a
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   await ok("launch", {
     sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" },
-    prompt: "ask: stop on adoption", runId: "first", role: "lead",
+    prompt: "ask: stop on adoption", runId: "first", role: "lead", leadGroup: "ada",
   });
   await until("the first turn", () => summary(sessionId)?.pendingPermission);
-  expect(await ok("send", { sessionId, runId: "second", text: "fresh", mode: "now" })).toMatchObject({ sendNow: "stopped" });
+  expect(service.store.session(sessionId)?.local.leadGroups).toEqual([["first", "ada"]]);
+  expect(await ok("send", { sessionId, runId: "second", text: "fresh", mode: "now", leadGroup: "bo" })).toMatchObject({ sendNow: "stopped" });
   const pid = service.store.session(sessionId)?.local.pid;
   await service.shutdown();
   service = await SessionService.start(config());
@@ -189,6 +190,32 @@ test("an acknowledged stop still separates the next turn after node adoption", a
   await until("the second turn", () => summary(sessionId)?.activeRunId === "second" && summary(sessionId)?.latestRun?.status === "running");
   expect(service.store.runs(sessionId)[0]).toMatchObject({ supersededBy: "second", supersededByStop: true });
   expect(service.store.session(sessionId)?.local.stoppedFor).toBeUndefined();
+  expect(service.store.session(sessionId)?.local.leadGroups).toEqual([["second", "bo"]]);
+  await ok("stop", { sessionId });
+});
+
+test("total host loss keeps an old queued wake for recovery, not a fresh direct send", async () => {
+  const sessionId = "devbox-recovery";
+  const at = new Date().toISOString();
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  service.store.commit({
+    summary: { sessionId, projectId: "p1", title: "Lead", status: "running", activeRunId: "old", model: "claude-opus-5-5", effort: "high", runtimeMode: "full-access", createdAt: at, updatedAt: at },
+    local: { role: "lead", started: true, cwd: repo, workspaceRoot: repo, addDirs: [], configDir: join(home.dir, ".claude") },
+  }, [
+    { id: "old", status: "running", ordinal: 1, startedAt: at },
+    { id: "wake", status: "queued", ordinal: 2, carriedRunIds: [] },
+  ], false);
+  for (const id of ["old", "wake"]) service.store.putMessage(sessionId, { id, runId: id, text: id, role: "user", createdAt: at });
+  await service.shutdown();
+  service = await SessionService.start(config());
+  service.attach(frame => frames.push(frame));
+  expect(service.store.session(sessionId)?.local.unsent).toEqual(["wake"]);
+  await ok("send", { sessionId, runId: "direct", text: "New request", leadGroup: "ada" });
+  expect(service.store.runs(sessionId).at(-1)?.carriedRunIds).toEqual([]);
+  expect(service.store.session(sessionId)?.local.unsentRunIds).toEqual(["wake"]);
+  await ok("send", { sessionId, runId: "recovery", text: "Continue" });
+  expect(service.store.runs(sessionId).at(-1)?.carriedRunIds).toEqual(["wake"]);
+  expect(service.store.session(sessionId)?.local.unsent).toBeUndefined();
   await ok("stop", { sessionId });
 });
 

@@ -28,7 +28,7 @@ export type Registration = {
 export type RunnerEvent = Record<string, any> | string;
 /** Commands to a session's process (`SessionCommand`). */
 export type SessionCommand =
-  | { Send: { run_id: string; text: string; mode: "plain" | "boundary" | "now" } }
+  | { Send: { run_id: string; text: string; mode: "plain" | "boundary" | "now"; leadGroup?: string } }
   | { Withdraw: { run_id: string } }
   | "Interrupt"
   | { Answer: { request_id: string; decision: unknown; by: string | null } }

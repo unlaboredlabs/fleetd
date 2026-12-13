@@ -26,6 +26,7 @@ import type { PermissionDecision, SendMode } from "../../../shared/sessions.ts";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
+import { separateLeadInputs } from "./lead_inputs.ts";
 import { decodeLine } from "./protocol.ts";
 import { AcpDriver, type AcpSpec } from "./acp.ts";
 import { coldStart } from "./cold.ts";
@@ -109,7 +110,7 @@ export type Driver = {
   start(): Out;
   /** One stdout line; undefined when it isn't the agent's protocol (a warning printed to stdout). */
   line(raw: string, now: Now): Out | undefined;
-  send(runId: string, text: string, mode: SendMode, images?: string[]): Out;
+  send(runId: string, text: string, mode: SendMode, images?: string[], leadGroup?: string): Out;
   stop(): Out;
   /** Undefined when the send can no longer be withdrawn. */
   withdraw(runId: string): Out | undefined;
@@ -131,7 +132,7 @@ type Out = { events: RunnerEvent[]; replies: unknown[]; close?: true };
 /** Claude's mapper as a Driver. */
 export function claudeDriver(mapper: StreamMapper): Driver {
   const only = (replies: unknown[]): Out => ({ events: [], replies });
-  return {
+  return separateLeadInputs({
     start: () => only([]),
     line: (raw, now) => {
       const decoded = decodeLine(raw);
@@ -153,7 +154,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
     stderr: (line) => mapper.stderr(line),
     stderrTail: () => mapper.stderrTail(),
     exited: (exit, now) => mapper.exited(exit, now),
-  };
+  });
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
@@ -184,7 +185,7 @@ function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Drive
     lastPromptSha,
     (sha) => writeFileSync(promptShaFile, sha),
   );
-  return {
+  return separateLeadInputs({
     start: () => acp.start(),
     line: (raw, now) => acp.line(raw, now),
     send: (runId, text, mode) => acp.send(runId, text, mode, systemNow()),
@@ -199,7 +200,7 @@ function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Drive
     stderr: (line) => acp.stderr(line),
     stderrTail: () => acp.stderrTail(),
     exited: (exit, now) => acp.exited(exit, now),
-  };
+  });
 }
 
 /** Attach the current host's socket on every start and resume. It belongs to fleetd's worker MCP only,
@@ -408,7 +409,7 @@ class Live {
         this.#lastMonitor = seq;
       }
       // stdin closed: the run can never start, and ends with the exit like any other open run.
-      if (!this.#take(this.mapper.send(run_id, text, mode, this.mapper instanceof CodexDriver ? attachedImages(this.cwd, text) : undefined))) warn(`send ${run_id} after stdin closed`);
+      if (!this.#take(this.mapper.send(run_id, text, mode, this.mapper instanceof CodexDriver ? attachedImages(this.cwd, text) : undefined, cmd.Send.leadGroup))) warn(`send ${run_id} after stdin closed`);
     } else if ("Withdraw" in cmd) {
       const out = this.mapper.withdraw(cmd.Withdraw.run_id);
       if (!out || !this.#take(out)) this.#push([{ Withdrawn: { run_id: cmd.Withdraw.run_id, cancelled: false, by_stop: false } }]);

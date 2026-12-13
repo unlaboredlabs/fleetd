@@ -968,8 +968,10 @@ export class SessionService {
         row.local.carriedInputs = row.local.carriedInputs.filter((input) => !changed.some((r) => r.id === input.runId && r.status !== "queued" && r.status !== "starting"));
         if (!row.local.carriedInputs.length) delete row.local.carriedInputs;
       }
-      if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
+      if (changed.length && (row.local.leadGroups || row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        if (row.local.leadGroups) row.local.leadGroups = row.local.leadGroups.filter(([id]) => active.has(id));
+        if (!row.local.leadGroups?.length) delete row.local.leadGroups;
         if (row.local.pumpRunId && !active.has(row.local.pumpRunId)) delete row.local.pumpRunId;
         if (row.local.retryWaits) row.local.retryWaits = row.local.retryWaits.filter((w) => active.has(w.runId));
         if (!row.local.retryWaits?.length) delete row.local.retryWaits;
@@ -1112,7 +1114,7 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer);
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1673,11 +1675,11 @@ export class SessionService {
       }
       stages.done("ahead");
     } else if (plan && !launch.steer) {
-      if (this.#recordRun(id, launch.runId, prompt)) this.#setUpThenSend(id, launch.runId, prompt, "plain", plan);
+      if (this.#recordRun(id, launch.runId, prompt, launch.leadGroup)) this.#setUpThenSend(id, launch.runId, prompt, "plain", plan);
       stages.done("setup queued");
     } else {
       // A tagged handoff goes through the normal receipt path, including any setup still due.
-      await this.#beginRun(id, launch.runId, prompt, "plain", launch.steer);
+      await this.#beginRun(id, launch.runId, prompt, "plain", launch.steer, launch.leadGroup);
       stages.done("run");
     }
     stages.end();
@@ -1697,26 +1699,32 @@ export class SessionService {
   }
 
   /** Records a run and its user message; false when it was recorded before (a retry). */
-  #recordRun(id: string, runId: string, text: string): boolean {
+  #recordRun(id: string, runId: string, text: string, leadGroup?: string): boolean {
     return this.update(id, (c) => {
       if (c.runs.some((r) => r.id === runId)) return false;
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       return true;
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<{ queued: boolean; differentText?: true }> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string): Promise<{ queued: boolean; differentText?: true }> {
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
+      const { local } = c.row;
+      if (leadGroup && !local.started && local.unsent?.length && local.unsentRunIds?.length !== 0) {
+        throw invalid("The lead's startup instructions may include an earlier request. Resume the interrupted work before sending a new request.");
+      }
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
@@ -1916,7 +1924,10 @@ export class SessionService {
     }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
-    const unsent = this.store.session(id)?.local.unsent ?? [];
+    const local = this.#session(id).local;
+    const group = local.leadGroups?.find(([id]) => id === runId)?.[1];
+    const unsent = group && local.unsentRunIds?.length !== 0 ? [] : local.unsent ?? [];
+    if (group) command.Send.leadGroup = group;
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     // Record provenance before handoff: a replacement node can adopt the host immediately after send.
@@ -2552,18 +2563,7 @@ export class SessionService {
                 run = { id: started, status: "running", ordinal: c.runs.length + 1, startedAt: c.at };
                 c.runs.push(run);
               }
-              if (run.status === "queued" || run.status === "starting") {
-                // A steer can start ahead of waiting wakes. Put it in the first waiting slot, shifting only
-                // queued runs: settle, adoption and the final outcome must follow the actual order of turns.
-                let slot = run.ordinal;
-                for (let i = c.runs.indexOf(run) - 1; i >= 0; i--) {
-                  const waiting = c.runs[i]!;
-                  if (waiting.status === "queued") [slot, waiting.ordinal] = [waiting.ordinal, slot];
-                }
-                run.ordinal = slot;
-                run.status = "running";
-                run.startedAt ??= c.at;
-              }
+              state.started(c.runs, run, c.at);
               this.#dropRunOut(c, live);
             });
             break;

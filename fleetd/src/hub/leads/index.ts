@@ -36,7 +36,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
-import { bindInput, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
+import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
@@ -1203,10 +1203,12 @@ export class Leads {
       }
     };
     checkFollow();
+    const group = !ahead && deferred === undefined && leadGroup(this.hub, r, input);
     const threadId = await wiring.ports.launch(
       runMachine,
       {
         projectId: nodeProjectId,
+        ...(group ? { leadGroup: group } : {}),
         prompt,
         systemPrompt: start.system,
         profile: leadProfile.name,

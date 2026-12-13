@@ -4,6 +4,7 @@ import type { ChatMessage, PersonRef, ProjectRef, ThreadRef, Workstream } from "
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
+import { uuidFrom } from "../executor/ids.ts";
 import type { Funding } from "../executor/launch_call.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { store } from "../store/hub_store.ts";
@@ -64,6 +65,20 @@ const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.
 export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
   const w = readWorkstream(hub.db.conn, id);
   return w?.workstreamId === id && same(w.projectRef, r);
+}
+
+export function leadGroup(hub: Hub, project: ProjectRef, input: LeadInput | undefined): string | undefined {
+  let personId: string | undefined;
+  if (input?.kind === "steer") personId = input.personId;
+  if (input?.kind === "chat") {
+    for (const id of input.messageIds) {
+      const message = chat(hub).byId(id);
+      if (!message?.person || message.author !== "human" || !same(message.projectRef, project) || message.history || message.turnStopped ||
+        message.client === "share" || message.client === "shortcuts" || (personId && message.person.personId !== personId)) return;
+      personId = message.person.personId;
+    }
+  }
+  if (personId) return uuidFrom(JSON.stringify([project.machineId, project.projectId, personId]));
 }
 
 export function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): LeadInput | undefined {
