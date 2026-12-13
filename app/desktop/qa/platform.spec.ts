@@ -7,10 +7,46 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
-import { launch, show } from "./harness.ts";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { CHAT_SENDS } from "../fixtures/composer/sends.ts";
+import { launch, setView, show } from "./harness.ts";
 
 test.describe.configure({ mode: "parallel" });
+
+test("wrapping sends keep their width across 9:59 to 10:03, confirmation, later sends and failure", async () => {
+  const { page, settled, close } = await launch("composer-sends");
+  try {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Emulation.setLocaleOverride", { locale: "en-US" });
+    await session.send("Emulation.setTimezoneOverride", { timezoneId: "Europe/London" });
+    await page.clock.setFixedTime(new Date("2026-10-19T08:59:59.900Z"));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await settled();
+    await show(page, "chat", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+    const box = page.getByRole("textbox", { name: "Message the lead" });
+    const send = async (text: string, receipt: string) => {
+      await box.fill(text);
+      await box.press("Enter");
+      const row = page.locator("[data-mine]").filter({ hasText: text });
+      await expect(row.locator(receipt)).toBeVisible();
+      return row;
+    };
+    const width = (row: Locator) => row.locator("[data-bubble]").evaluate((bubble) => bubble.getBoundingClientRect().width);
+    const sent = await send(CHAT_SENDS.queued, '[data-mark="delivered"]');
+    await expect(sent.locator("[data-line-actions]")).toHaveText("10:03 AM");
+    const confirmed = await width(sent);
+    const pending = await send(CHAT_SENDS.sending, '[data-mark="sending"]');
+    await expect(pending.locator("[data-line-actions]")).toHaveText("9:59 AM");
+    const failed = await send(CHAT_SENDS.refused, '[data-receipt="failed"]');
+    await expect(sent.locator("[data-mark]")).toHaveCount(0);
+    await expect(sent.getByRole("button", { name: "Reply" })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Reply" })).toHaveCount(0);
+    for (const row of [pending, sent, failed]) expect(await width(row)).toBe(confirmed);
+  } finally {
+    await close();
+  }
+});
 
 test("the macOS app menu has an Edit menu wired to the text actions", async () => {
   test.skip(process.platform !== "darwin", "macOS only");
@@ -177,6 +213,55 @@ test("a chat read scrolled back opens at the same line after a reload and after 
     }
   } finally {
     rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test("Check for Updates explains a local build without reloading or disturbing a chat draft", async () => {
+  const { app, page, settled, close } = await launch("settings-local", undefined, { realClock: true });
+  try {
+    await setView(app, page, "medium", "light");
+    await settled();
+    const openChat = async (name: RegExp) => {
+      const bot = page.getByRole("region", { name: "Bots" }).getByRole("button", { name });
+      await bot.click();
+      await expect(bot).toHaveAttribute("aria-current", "page");
+    };
+    await openChat(/^storefront/);
+    const composer = page.locator('[data-screen="chat"]').getByRole("textbox", { name: "Message the lead" });
+    const draft = "Cobalt kite 719: compare checkout notes";
+    const more = " after the menu check";
+    await composer.click();
+    await composer.pressSequentially(draft);
+    await expect(composer).toHaveValue(draft);
+    const opened = await page.evaluate(() => performance.timeOrigin);
+
+    await app.evaluate(({ Menu, BrowserWindow }) => {
+      const menu = Menu.getApplicationMenu();
+      const parent = process.platform === "darwin" ? menu?.items[0] : menu?.items.find((item) => item.role === "help");
+      const check = parent?.submenu?.items.find((item) => item.label === "Check for Updates…");
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!check?.enabled || !check.visible || !win) throw new Error("Check for Updates is unavailable");
+      Reflect.apply(check.click, check, [{ triggeredByAccelerator: false }, win, win.webContents]);
+    });
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const status = settings.locator("[data-update-status]");
+    await expect(status.getByText("The workspace runs a local build, which doesn't update itself.")).toBeVisible();
+    await expect(status.getByRole("button")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /install|restart/i })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    await expect(composer).toHaveValue(draft);
+    await composer.press("End");
+    await composer.pressSequentially(more);
+    await expect(composer).toHaveValue(draft + more);
+
+    await openChat(/^checkout/);
+    await expect(composer).toHaveValue("");
+    await openChat(/^storefront/);
+    await expect(composer).toHaveValue(draft + more);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(opened);
+  } finally {
+    await close();
   }
 });
 

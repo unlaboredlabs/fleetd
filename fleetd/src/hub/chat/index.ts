@@ -347,7 +347,11 @@ export class Chat {
    * check-in offer the hub posts in the lead's name answers nobody.
    */
   private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
-    if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
+    if (m.author !== "lead" || m.state !== "final") return;
+    if (m.history !== undefined) {
+      if (m.history === "lead_message" && m.text.includes("[reply:")) markAnswers(m, () => undefined);
+      return;
+    }
     const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
@@ -421,13 +425,14 @@ export class Chat {
    * The person's messages in the session that no lead answer covers (answers.ts `openIds`), oldest first, of the
    * project's recent chat. Held ones aren't in the session yet; history isn't the person's.
    */
-  open(r: ProjectRef): ChatMessage[] {
+  open(r: ProjectRef, limit = 100): ChatMessage[] {
     const recent = this.many(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
        AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
-       ORDER BY seq DESC LIMIT 100`,
+       ORDER BY seq DESC LIMIT ?3`,
       r.machineId,
       r.projectId,
+      limit,
     );
     const ids = openIds(recent);
     return recent.filter((m) => m.author === "human" && ids.has(m.messageId)).reverse();
@@ -602,11 +607,11 @@ export class Chat {
     return message;
   }
 
-  /** The failed turn's run that held `message` (`ChatMessage.turnFailed`), or none, in place. */
-  setTurnFailed(message: ChatMessage, runId: string | undefined): ChatMessage {
-    if (message.turnFailed === runId) return message;
-    if (runId === undefined) delete message.turnFailed;
-    else message.turnFailed = runId;
+  setTurnEnd(message: ChatMessage, outcome: { turnFailed: string } | { turnStopped: true } | undefined): ChatMessage {
+    if (!outcome && !message.turnFailed && !message.turnStopped) return message;
+    delete message.turnFailed;
+    delete message.turnStopped;
+    Object.assign(message, outcome);
     message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
     this.put(message);
     this.announce(message);
@@ -657,7 +662,7 @@ export class Chat {
 
   /** A human message waits for the project's lead to start. */
   hold(message: ChatMessage): void {
-    this.setHeld(message, true);
+    if (!message.turnStopped) this.setHeld(message, true);
   }
 
   /** The held message went to the lead. */

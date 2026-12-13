@@ -49,11 +49,12 @@ export function ModelMenu(props: {
   /** A bot's: the workspace's pick in words; Workspace's comes first and `value` undefined is it. */
   workspace?: string | undefined;
   disabled: boolean;
+  reviewer?: boolean;
   /** Choosing the current row sends it again (a lead whose switch to it failed: choosing it again retries). */
   again?: boolean | undefined;
   onChange: (p: AiPick | null) => void;
 }) {
-  const { models, value } = props;
+  const { models, value, reviewer } = props;
   const again = props.again === true;
   const unconnected = props.unconnected ?? NONE;
   const [open, setOpen] = useState(false);
@@ -67,11 +68,11 @@ export function ModelMenu(props: {
   const entries = useMemo<Entry[]>(() => {
     const out: Entry[] = [];
     if (props.workspace !== undefined) out.push({ key: WORKSPACE, kind: "workspace", name: "Workspace's" });
-    out.push({ key: AUTO, kind: "auto", name: "Auto" });
+    if (!reviewer) out.push({ key: AUTO, kind: "auto", name: "Auto" });
     // The hub lists every pick's model that is off; a menu offers only its own (the hub refuses a new pick on one).
     const listed = models.filter((x) => x.off !== true || modelKey(x) === current);
     // A pin on a model the hub doesn't list now (its company signed out) still shows as what it is.
-    if (pinned !== undefined && pinnedRow === undefined) {
+    if (!reviewer && pinned !== undefined && pinnedRow === undefined) {
       const efforts = effortsFor(models, pinned);
       const speed = speedOf(pinned);
       listed.push({ id: pinned.model, name: nameOf(models, pinned), company: guessCompany(pinned.model), efforts, defaultEffort: pinned.reasoning, off: true, ...(speed === undefined ? {} : { speeds: [speed] }) });
@@ -81,7 +82,7 @@ export function ModelMenu(props: {
     listed.sort((a, b) => order.indexOf(a.company) - order.indexOf(b.company));
     for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, note: modelNote(model, unconnected), model });
     return out;
-  }, [models, pinned, pinnedRow, current, unconnected, props.workspace]);
+  }, [models, pinned, pinnedRow, current, unconnected, props.workspace, reviewer]);
   const shown = useMemo(() => entries.filter((e) => matches(e, query)), [entries, query]);
 
   // The row under the keys: the current pick's when the menu opens or the search empties, the first match as it narrows.
@@ -163,8 +164,9 @@ export function ModelMenu(props: {
     }
   };
 
-  const trigger =
-    value === undefined
+  const trigger = reviewer
+    ? pinned === undefined ? props.label : quiet(nameOf(models, pinned), EFFORT_WORD[pinned.reasoning])
+    : value === undefined
       ? "Workspace's"
       : pinned === undefined
         ? quiet("Auto", props.auto)
@@ -274,7 +276,7 @@ export function ModelMenu(props: {
                       ))}
                     </span>
                   )}
-                  {e.kind !== "model" || level === undefined ? null : i === lit && levels.length > 1 ? (
+                  {e.kind !== "model" || level === undefined ? null : reviewer || (i === lit && levels.length > 1) ? (
                     <span className={m.levels} role="group" aria-label={`${e.name}'s reasoning`}>
                       {levels.map((l) => (
                         <button

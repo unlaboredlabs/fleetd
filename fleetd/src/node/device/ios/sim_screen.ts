@@ -338,6 +338,10 @@ export class SimScreen {
     return this.hands.send(input);
   }
 
+  cancelInput(): void {
+    this.hands.cancel();
+  }
+
   control(): BrowserControl {
     return this.controlNow;
   }
@@ -359,11 +363,9 @@ export class SimScreen {
       }
       this.step("takeover", { by }, true, undefined, 0);
     } else {
+      if (before === "human") this.hands.release(!this.tools.noDirect);
       rmSync(this.controlFile, { force: true });
-      if (before === "human") {
-        this.hands.release();
-        this.step("handback", { by }, true, undefined, 0);
-      }
+      if (before === "human") this.step("handback", { by }, true, undefined, 0);
     }
   }
 
@@ -401,8 +403,8 @@ export class SimScreen {
   letGo(): void {
     this.closed = true;
     this.closeVideo();
-    this.shooter.stop();
     this.hands.stop();
+    this.shooter.stop();
     this.watchers.clear();
     this.newest = undefined;
   }
@@ -583,7 +585,13 @@ export class SimScreens {
   watch(frame: BrowserWatchFrame): void {
     const screen = this.byId(frame.sessionId);
     if (!screen) return;
-    if (!frame.on) return this.unwatch(screen.id);
+    if (!frame.on) {
+      if (!this.tools.noDirect) {
+        this.pressed.delete(screen.id);
+        screen.cancelInput();
+      }
+      return this.unwatch(screen.id);
+    }
     const switched = screen.want(frame.video === true, frame.kbps, frame.fps);
     const on = this.pumps.get(screen.id);
     if (on) {
@@ -608,6 +616,11 @@ export class SimScreens {
     on.stop();
     on.pump.stop();
     this.pumps.delete(id);
+  }
+
+  disconnect(): void {
+    this.pressed.clear();
+    for (const screen of this.screens.values()) screen.cancelInput();
   }
 
   input(frame: BrowserInputFrame): void {
@@ -668,6 +681,7 @@ export class SimScreens {
     const now = screen.control();
     const next: BrowserControl = to === "human" ? "human" : now === "human" ? "handing_back" : now;
     this.pressed.delete(screen.id);
+    if (!this.tools.noDirect && now === "human" && next === "human") screen.cancelInput();
     screen.setControl(next, frame.by);
     // A watched screen says the new control in a frame at once, still or not: a window's peer takes a person's input
     // only once the screen's newest frame says they have control (../../rtc), and a still simulator sends none of itself.

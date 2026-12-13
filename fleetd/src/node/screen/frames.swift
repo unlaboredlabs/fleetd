@@ -40,7 +40,7 @@
 // <width> <height>` (UIDeviceOrientation: 1 portrait, 2 upside down, 3 landscape left, 4 landscape right; the upright
 // size in pixels). It also takes a person's input straight into the simulator's HID service (dtuhidd), as
 // Simulator.app's own does: a word `input` says it can from then on, `noinput <why>` that it can't (the node then sends
-// input through agent-device). `touch down|move|up <x> <y> <edge>` moves one finger, in the upright screen's pixels
+// input through agent-device). `touch down|move|up|cancel <x> <y> <edge>` moves one finger, in the upright screen's pixels
 // (`edge` 0, or 1 top, 2 left, 3 bottom, 4 right for a touch that starts at that edge: the system's edge gestures; a
 // down's holds until its finger lifts), on the display shown, `keyboard <usage> down|up` a key (a USB HID keyboard
 // usage), `button home` presses the home button.
@@ -745,6 +745,7 @@ final class Hid {
       case "down": phase = 0; down = true; edge = framebufferEdge(UInt64(words[4]) ?? 0, turn)
       case "move": phase = down ? 1 : 0; if !down { edge = 0 }; down = true
       case "up" where down: phase = 2; down = false
+      case "cancel" where down: phase = 3; down = false
       default: lock.unlock(); return
       }
       let edge = self.edge

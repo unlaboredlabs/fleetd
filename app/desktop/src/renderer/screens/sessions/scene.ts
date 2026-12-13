@@ -34,6 +34,7 @@ import {
 } from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { webgl } from "./webgl";
+import { FIT, magnify, pan } from "./inspection";
 import { COVER_CAMERA, type Body, type DuoBody, type Panel, type PhoneBody, type Pose, uvOf } from "./deviceModel";
 
 /** A rounded rectangle centred on the origin, each corner its own radius (upper left, upper right, lower right, lower left). */
@@ -353,6 +354,10 @@ export function createStage(canvas: HTMLCanvasElement) {
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1;
   const scene = new Scene();
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let view = FIT;
+  let target = FIT;
+  const extent = new Vector2(1, 1);
   const pmrem = new PMREMGenerator(renderer);
   const room = new RoomEnvironment();
   const environment = pmrem.fromScene(room, 0.04).texture;
@@ -372,7 +377,7 @@ export function createStage(canvas: HTMLCanvasElement) {
     stale = false;
     if (source === undefined || source.width === 0 || source.height === 0 || scaledContext === null) return;
     const buffer = renderer.getDrawingBufferSize(new Vector2());
-    const k = Math.min(1, Math.max(buffer.x, buffer.y) / Math.max(source.width, source.height));
+    const k = Math.min(1, (Math.max(buffer.x, buffer.y) * Math.ceil(target.zoom)) / Math.max(source.width, source.height));
     const w = Math.max(1, Math.round(source.width * k));
     const h = Math.max(1, Math.round(source.height * k));
     if (scaled.width !== w || scaled.height !== h) {
@@ -433,13 +438,15 @@ export function createStage(canvas: HTMLCanvasElement) {
     const fitH = s.y / 2 / Math.tan(fov / 2);
     const fitW = s.x / 2 / Math.tan(fov / 2) / aspect;
     distanceTo = Math.max(fitH, fitW) * 1.12 + s.z / 2;
+    extent.set(fitW / (distanceTo - s.z / 2), fitH / (distanceTo - s.z / 2));
+    target = pan(target, 0, 0, extent);
   };
 
   const step = (now: number) => {
     frame = null;
     const dt = Math.min(0.05, last === 0 ? 1 / 60 : (now - last) / 1000);
     last = now;
-    const k = 1 - Math.exp(-SETTLE * dt);
+    const k = reduced.matches ? 1 : 1 - Math.exp(-SETTLE * dt);
     const still = { moving: false };
     const ease = (from: number, to: number) => {
       const next = from + (to - from) * k;
@@ -456,6 +463,15 @@ export function createStage(canvas: HTMLCanvasElement) {
     turn.yaw = ease(turn.yaw, turnTo.yaw);
     turn.pitch = ease(turn.pitch, turnTo.pitch);
     distance = ease(distance, distanceTo);
+    if (view !== target) {
+      view = {
+        zoom: ease(view.zoom * 1000, target.zoom * 1000) / 1000,
+        x: ease(view.x * size.width, target.x * size.width) / size.width,
+        y: ease(view.y * size.height, target.y * size.height) / size.height,
+      };
+      if (!still.moving) view = target;
+    }
+    camera.setViewOffset(size.width * view.zoom, size.height * view.zoom, size.width * ((view.zoom - 1) / 2 - view.x), size.height * ((view.zoom - 1) / 2 - view.y), size.width, size.height);
     rollGroup.rotation.z = (roll * Math.PI) / 180;
     // A laptop is tipped back so its lower half lies flat (its halves at ±25° from upright).
     const q = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), (turn.yaw * Math.PI) / 180);
@@ -475,6 +491,10 @@ export function createStage(canvas: HTMLCanvasElement) {
   return {
     /** The body and pose to show; a new body is built, a new pose is moved to. */
     set(input: StageInput) {
+      if (input.body !== builtFor || pose?.roll !== input.pose.roll || pose.panel !== input.pose.panel || pose.hinge !== input.pose.hinge) {
+        if (target.zoom !== 1) stale = true;
+        target = FIT;
+      }
       if (input.body !== builtFor) {
         if (built !== undefined) {
           rollGroup.remove(built.root);
@@ -543,17 +563,32 @@ export function createStage(canvas: HTMLCanvasElement) {
       turn.pitch = turnTo.pitch;
       draw();
     },
+    zoomBy(factor: number, clientX: number, clientY: number) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0 || !Number.isFinite(factor)) return;
+      const next = magnify(view, factor, (clientX - rect.left) / rect.width - 0.5, (clientY - rect.top) / rect.height - 0.5, extent);
+      if (Math.ceil(next.zoom) !== Math.ceil(target.zoom)) stale = true;
+      view = target = next;
+      draw();
+    },
+    panBy(dx: number, dy: number) {
+      view = target = pan(view, dx / size.width, dy / size.height, extent);
+      draw();
+    },
+    zoom: () => target.zoom,
     /** Back to facing you, fitted. */
     face() {
       // The short way round.
       turnTo.yaw = 0;
       turn.yaw = ((((turn.yaw % 360) + 540) % 360) - 180);
       turnTo.pitch = 0;
+      if (target.zoom !== 1) stale = true;
+      target = FIT;
       fit();
       draw();
     },
     /** Whether it is turned away from facing you. */
-    turned: () => Math.abs(turnTo.yaw % 360) > 0.5 || Math.abs(turnTo.pitch) > 0.5,
+    turned: () => target.zoom !== 1 || Math.abs(turnTo.yaw % 360) > 0.5 || Math.abs(turnTo.pitch) > 0.5,
     /**
      * The picture's point under the viewport point (`x`, `y` from 0 to 1, from the top left), as fractions of the
      * picture (0 to 1 from its top left); null off the lit display.

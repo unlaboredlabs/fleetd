@@ -181,6 +181,7 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   if (isAgentsMac(node)) sims.diskRoom = () => h.free() >= LOW_FREE;
   sims.screens = simScreens(node, simctlTools(simulators.clones, join(iosDir(node.home), "shots")));
   const screens = sims.screens;
+  node.area("link").onEnded(() => screens.disconnect());
   // A screen's video starting is kept at once: a node that dies without its stop still leaves it to the next.
   screens.changed = () => sims.save();
   // The simulators the node before left held are their agents' again, screens too, before the sweep below looks for

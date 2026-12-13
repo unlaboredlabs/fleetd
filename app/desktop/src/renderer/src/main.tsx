@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { addLaterFonts, afterShown, applySeeThrough, applyTheme, followScrolling, preloadMarkdown, storedMode, toast, UiProvider, type ThemeMode } from "../ui";
 import { onWeb } from "./web";
 import { App } from "./App";
+import { benignError } from "./benignError";
 import { Boundary, reportError } from "./Boundary";
 import { FIRST_HUB } from "../../shared/hubs";
 import { createHubSet } from "./data/hubs";
@@ -33,8 +34,11 @@ applyTheme();
 const mirrorTheme = (mode: ThemeMode) => void window.fleetd.app.setTheme(mode);
 if (storedMode() !== "system") mirrorTheme(storedMode());
 
-// Errors outside React's render (handlers, timers, promises) don't unmount anything, but they go to the app log too.
-window.addEventListener("error", (e) => reportError("Uncaught error", e.error ?? e.message));
+// Errors outside React's render (handlers, timers, promises) don't unmount anything, but they go to the app log too;
+// Chromium's ResizeObserver notice isn't one (benignError).
+window.addEventListener("error", (e) => {
+  if (!benignError(e)) reportError("Uncaught error", e.error ?? e.message);
+});
 window.addEventListener("unhandledrejection", (e) => reportError("Unhandled rejection", e.reason));
 
 // One data layer per hub the app is paired with; main always has at least one.

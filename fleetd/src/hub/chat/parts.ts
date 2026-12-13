@@ -7,6 +7,7 @@
 import chatBlockText from "../../../../app/desktop/src/shared/contracts/schema/ChatBlock.json" with { type: "text" };
 import { contractSchema } from "../../shared/contract_schema.ts";
 import type { ChatBlock, ChatMessage, ChatPart } from "../../shared/contracts.ts";
+import { bubbleMarker } from "./answers.ts";
 import { SchemaCheck } from "./schema.ts";
 
 export const BLOCK_FENCE = "fleetd-block";
@@ -180,8 +181,9 @@ function bubbles(text: string): Bubble[] {
       gap = open !== undefined;
       continue;
     }
-    const now = kind(line);
-    const joins = !gap || (now === last && now !== "prose");
+    const marker = !open || gap ? bubbleMarker(line) : undefined;
+    const now = kind(marker ? line.slice(marker.cut) : line);
+    const joins = !gap || (!marker && now === last && now !== "prose");
     if (open && joins) open.end = end;
     else {
       if (open) out.push(open);

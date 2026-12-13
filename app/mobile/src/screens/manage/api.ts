@@ -123,19 +123,34 @@ export const readInfo = async (hub: Hub, p: ProjectRef, nowMs: number, has: { re
   const projectRef = ref(p);
   const since = new Date(nowMs - MERGES_DAYS * 86_400_000).toISOString();
   let all: Info = {};
+  const publish = (got: Info) => {
+    all = withPart(all, got);
+    part?.(got);
+  };
   const land = <T,>(read: Promise<T>, piece: (r: T) => Info): Promise<void> =>
-    read.then((r) => {
-      const got = piece(r);
-      all = withPart(all, got);
-      part?.(got);
-    });
+    read.then((r) => publish(piece(r)));
   const failed = (r: { ok: false; error: HubError }): Info => ({ error: r.error });
+  const shipping = async () => {
+    const rows = new Map<string, PrRow>();
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await hub.call("pr_list", { projectRef, closedSince: since, ...(cursor ? { cursor } : {}) });
+      if (!page.ok) return publish(failed(page));
+      const { prs, nextCursor } = page.output;
+      for (const pr of prs) rows.set(`${pr.repo}:${pr.number}`, pr);
+      publish({ prs: [...rows.values()] });
+      if (!nextCursor || seen.has(nextCursor) || prs.some((pr) => pr.state === "merged" || pr.state === "closed")) return;
+      seen.add(nextCursor);
+      cursor = nextCursor;
+    } while (cursor);
+  };
   await Promise.all([
     // Those that ended in the last day too: each opens the record the workspace kept of it.
     land(hub.call("agents_list", { projectRef, endedSince: new Date(nowMs - 86_400_000).toISOString() }), (r) => (r.ok ? { agents: r.output.agents } : failed(r))),
     land(hub.call("checklist_get", { projectRef }), (r) => (r.ok ? { checklist: r.output.items } : failed(r))),
     land(hub.call("orders_board", { projectRef }), (r) => (r.ok ? { orders: r.output.orders } : failed(r))),
-    land(hub.call("pr_list", { projectRef, closedSince: since }), (r) => (r.ok ? { prs: r.output.prs } : failed(r))),
+    shipping(),
     ...(has.skills ? [land(hub.call("skills_list", { projectRef }), (r) => (r.ok ? { skills: r.output.skills } : failed(r)))] : []),
     ...(has.dms ? [land(hub.call("agent_messages", { projectRef, limit: 1 }), (r) => (r.ok ? { dms: r.output.total } : failed(r)))] : []),
   ]);
