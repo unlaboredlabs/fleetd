@@ -185,7 +185,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   }
   const agents = agentLines(v?.agents ?? []);
   const ended = recentlyEnded(v?.agents ?? [], now.nowMs);
-  const list = checklist(v?.checklist ?? []);
+  const list = checklist(v?.checklist ?? [], v?.checklistTruncated);
   const changes = openChanges(v?.prs ?? []);
 
   const remove = async () => {
