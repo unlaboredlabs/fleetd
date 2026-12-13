@@ -12,6 +12,7 @@ import { TERMINAL_STATES } from "../train/states.ts";
 import { incidentStall, type IncidentMotion, type IncidentStall } from "./incident_rules.ts";
 import { openRequests } from "./ports.ts";
 import { workstreamNumber } from "./records.ts";
+import { wakeUnattended } from "../checklist/follow_up.ts";
 
 export { INCIDENT_STALL_MS } from "./incident_rules.ts";
 
@@ -114,6 +115,7 @@ export function wakeStalledIncidents(hub: Hub): IncidentStall[] {
       woken.push(s);
     }
   }
+  wakeUnattended(hub);
   return woken;
 }
 

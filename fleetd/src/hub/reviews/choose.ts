@@ -42,7 +42,7 @@ export async function hubReviewChoose(hub: Hub, caller: Caller, input: Record<st
   const council = await trainArea(hub).reviews.choose(repo, number, choice, {
     by: whoOf(caller), isPerson: person,
     authorize: project => requireRole(caller, "operate", project.machineId),
-  });
+  }, typeof input.revision === "string" ? input.revision : undefined);
   return { choice, council, next: nextLine(choice, repo, number) };
 }
 

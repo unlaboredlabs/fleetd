@@ -8,6 +8,7 @@ export type StoredLead = {
   threadId: string;
   /** Where the lead's thread currently runs; undefined means `projectRef.machineId` (migrated bots). */
   threadMachine?: MachineId;
+  removed?: true;
   startedAt: string;
   lastWakeAt?: string;
   sessionGeneration: number;

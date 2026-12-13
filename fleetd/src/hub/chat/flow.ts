@@ -34,9 +34,9 @@ import { executors } from "../executor/index.ts";
 import { fromExecutor, READ_TIMEOUT_MS } from "../executor/rules.ts";
 import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
-import { leads } from "../leads/index.ts";
+import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
-import { CONNECT_MODEL, placeLead } from "../leads/placement.ts";
+import { CONNECT_MODEL } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
@@ -44,11 +44,11 @@ import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
 import { writer as writerName } from "../people/store.ts";
-import { prompts } from "../prompts/store.ts";
-import { writeQueue } from "../queue/index.ts";
+import { prompts, type PromptSet } from "../prompts/store.ts";
+import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
-import { bindInput, sentInput } from "../leads/inputs.ts";
+import { bindInput, recoveryQuestions, sentInput } from "../leads/inputs.ts";
 import { latestRun, sendRunId } from "../executor/sessions.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -65,9 +65,10 @@ import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
-import { dueAskOf, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
+import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerQuote } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
+import { recoveryExpired, withRecovery } from "../leads/stalled.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -321,19 +322,36 @@ function turnIncludes(runs: RunInfo[], first: string, matches: (id: string) => b
  * failed one, as a Codex turn closes each run when it takes a steer. Read from the node's runs alone; with none read,
  * only a message the failed run itself took in.
  */
-export async function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+export function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+  return withHeldByRun(hub, r, thread, runId, (held) => {
+    for (const message of held) chat(hub).setTurnEnd(message, { turnFailed: runId });
+  });
+}
+
+export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, take: (held: ChatMessage[], turn: Set<string> | undefined) => void): Promise<void> {
   // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
   // this failure never marks.
   const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  const runs = await executors(hub).views.runs(thread).catch((): RunInfo[] => []);
+  const turn = new Set([runId]);
+  if (!attempts.size) return take([], turn);
+  const runs = await executors(hub).views.runs(thread).catch(() => undefined);
   if (hub.shutdown.signal.aborted) return;
-  const c = chat(hub);
-  const open = c.open(r).filter((m) => attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
-  const bound = c.runsBound(r, open.map((m) => m.messageId));
-  for (const m of open) {
-    const ids = [sendRunId(thread, `chat:${m.messageId}`), ...(bound.get(m.messageId) ?? [])];
-    if (ids.some((id) => sameTurn(runs, id, runId))) c.setTurnFailed(m, runId);
+  const prior = new Map<string, string[]>();
+  for (const run of runs ?? []) {
+    if (!run.supersededBy || run.supersededByStop) continue;
+    const ids = prior.get(run.supersededBy) ?? [];
+    ids.push(run.id);
+    prior.set(run.supersededBy, ids);
   }
+  for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
+  const c = chat(hub);
+  const bound = c.runsBound(r, [...attempts.keys()]);
+  const held = [...attempts.keys()].filter((id) => {
+    const ids = [sendRunId(thread, `chat:${id}`), ...(bound.get(id) ?? [])];
+    return ids.some((run) => turn.has(run));
+  });
+  const open = c.open(r).filter((m) => held.includes(m.messageId) && attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
+  if (!held.length || open.length) take(open, runs ? turn : undefined);
 }
 
 /** Reads the project's past into its chat, once. */
@@ -485,7 +503,7 @@ async function sendAgain(hub: Hub, r: ProjectRef, message: ChatMessage, request:
   let out: Gone = { message };
   // Sent again as the failure's line asked: it waits on the lead once more.
   resends(hub).set(message.messageId, (resends(hub).get(message.messageId) ?? 0) + 1);
-  chat(hub).setTurnFailed(message, undefined);
+  chat(hub).setTurnEnd(message, undefined);
   // A new attempt: no turn's end has checked it yet.
   dropFact(hub, r, message.messageId);
   if (!chatState(hub, r).leadWorking) {
@@ -623,13 +641,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     if (existingLead) {
       // Never onto a computer whose release can't run the lead's model (leads/index.ts placementFor).
       const machines = area.placementFor(r).list;
-      if (machines.length > 0) {
-        const curMachine = threadMachineOf(existingLead);
-        const decision = placeLead(machines, curMachine, {
-          offlineSinceMs: area.offlineSinceOf(curMachine),
-          nowMs: nowMs(hub.clock),
-          moveAfterMs: area.moveAfterMs,
-        });
+      if (machines.length > 0 || existingLead.removed) {
+        const decision = area.placement(machines, existingLead);
         if (decision.kind === "wait" && decision.reason === "no_machine") {
           const update = area.runtimeBlock(r);
           return { message, waiting: update ? waitingReason(update) : noMachineWaiting(hub) };
@@ -676,7 +689,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
     const stopStep = now && lead.state === "working";
     try {
-      const queued = await deliver(hub, r, thread, message, stopStep, again);
+      const { queued, chatReleased } = await deliver(hub, r, thread, message, stopStep, again);
       const delivery: ChatDelivery = queued
         ? "queued"
         : lead.state === "working"
@@ -686,7 +699,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           : lead.state === "starting"
             ? "queued"
             : "turn";
-      return { message: sent(hub, message, delivery) };
+      return { message: sent(hub, message, delivery, chatReleased) };
     } catch (error) {
       return { message, waiting: notSentYet(error) };
     }
@@ -741,11 +754,14 @@ export function machineAway(hub: Hub, m: MachineId): string | undefined {
 }
 
 /** Records how a message went in and releases it. */
-function sent(hub: Hub, message: ChatMessage, delivery: ChatDelivery): ChatMessage {
+function sent(hub: Hub, message: ChatMessage, delivery: ChatDelivery, chatReleased?: () => void): ChatMessage {
   let out: ChatMessage = { ...message, delivery };
   try {
-    out = chat(hub).setDelivery(message, delivery);
-    chat(hub).release(out);
+    hub.db.transaction(() => {
+      out = chat(hub).setDelivery(chat(hub).byId(message.messageId) ?? message, delivery);
+      chat(hub).release(out);
+      chatReleased?.();
+    });
   } catch (error) {
     console.warn("chat: sent message not released:", error);
   }
@@ -796,10 +812,9 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
 
 /**
  * Into the lead's session, with its files: a plain send, which starts a turn or joins the running one, or with `now`
- * steer_send's own interrupt, which stops the running step first. True when it waits for the machine in the offline
- * queue.
+ * steer_send's own interrupt, which stops the running step first.
  */
-async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<boolean> {
+async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<SendResult> {
   // OpenAI can take a person's steer before queued wakes without interrupting the turn. On the other
   // runners a boundary can supersede the turn, so keep their ordinary chat sends plain.
   const steer = message.author === "human" && providerOf(store(hub).threadGet(thread)?.thread.model)?.name === "openai";
@@ -808,8 +823,9 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   // A resend has its own run, but answers the same authenticated input.
   if (again !== undefined) {
     // What its Send Now carried of another person's still goes in with it.
-    bindInput(hub, r, thread, sendRunId(thread, id), sentInput(hub, message));
-    return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
+    const input = sentInput(hub, message);
+    bindInput(hub, r, thread, sendRunId(thread, id), input);
+    return withRecovery(hub, r, input, id, againLine(message), text => writeQueue(hub).send(thread, text, id, undefined, { mode }));
   }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
@@ -817,17 +833,27 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const cut = now ? interrupting(hub, r, thread, message) : [];
   // Another person's ask it carries goes in with it, so the turn has no single requester (leadOrigin): the lead never
   // acts on that ask with this sender's authority.
-  bindInput(hub, r, thread, sendRunId(thread, id), sentInput(hub, message));
+  const input = sentInput(hub, message);
+  bindInput(hub, r, thread, sendRunId(thread, id), input);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
+  const text = chatPrompt(hub, message, set, files, cut);
+  return withRecovery(hub, r, input, id, text, prompt => writeQueue(hub).send(thread, prompt, id, undefined, { mode: now ? "now" : mode }));
+}
+
+export async function movedChatPrompt(hub: Hub, r: ProjectRef, message: ChatMessage, machine: MachineId): Promise<string> {
+  const files = (await filesOf(hub, r, message, machine)) + skillsOf(hub, r, message);
+  const cut = (message.interrupted ?? []).flatMap(id => chat(hub).byId(id) ?? []).filter(ask => !ask.turnStopped && !ask.turnFailed);
+  return chatPrompt(hub, message, prompts(hub.db).current(r), files, cut);
+}
+
+function chatPrompt(hub: Hub, message: ChatMessage, set: PromptSet, files: string, cut: ChatMessage[]): string {
   const writer = writerName(hub.db, message.person);
   const aside = cut.map((m) => {
     const by = writerName(hub.db, m.person);
     return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };
   });
   const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside, message.messageId)}` : files;
-  const text = forLead(set, message, replied(hub, message), told, writer, when(hub, message));
-  const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
-  return out.queued;
+  return forLead(set, message, replied(hub, message), told, writer, when(hub, message));
 }
 
 /** The message's files placed on the lead's running machine, as the lines the lead reads after its text. */
@@ -966,11 +992,42 @@ export async function startNow(hub: Hub, r: ProjectRef): Promise<boolean> {
   }
 }
 
+function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
+  const c = chat(hub);
+  const node = executors(hub);
+  const current = node.synchronizedThread(thread) ?? node.tracked(thread);
+  const liveRun = current?.activeRunId ?? current?.runId;
+  const stored = liveRun ? undefined : store(hub).threadGet(thread);
+  const run = liveRun ?? stored?.lastRunId;
+  if (!run) {
+    const last = c.lastHuman(r);
+    if (!last || last.delivery === "queued" || standing(hub, r, last.messageId) !== "unchecked") return [];
+    if ((parseMs(last.createdAt) ?? 0) < (leadEnds(hub).of(r, thread) ?? 0)) return [];
+    return openFor(hub, r).filter((m) => m.messageId === last.messageId);
+  }
+  const runs = new Set([run, ...(current?.turnRunIds ?? stored?.turnRunIds ?? [])]);
+  const open = openFor(hub, r, new Set(recoveryQuestions(hub, r, thread, runs)));
+  open.push(...c.held(r).filter((m) => m.author === "human"));
+  const bound = c.runsBound(r, open.map((m) => m.messageId));
+  return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
+}
+
 /** Interrupts the lead's turn now, also one held on a permission prompt. True when it had one. */
 export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
   const thread = leadThread(hub, r);
   if (!thread || !midTurn(hub, thread)) return false;
+  const attempts = new Map(stopping(hub, r, thread).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
   await interruptNow(hub, thread);
+  const c = chat(hub);
+  hub.db.transaction(() => {
+    for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
+      if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
+      writeQueue(hub).retireChat(thread, m.messageId);
+      c.release(m);
+      delete m.waitingOn;
+      c.setTurnEnd(m, { turnStopped: true });
+    }
+  });
   return true;
 }
 
@@ -1199,7 +1256,7 @@ function madeUp(hub: Hub, r: ProjectRef, source: string, reply: string, createdM
 function leadProject(hub: Hub, thread: ThreadRef): ProjectRef | undefined {
   return leads(hub)
     .records.leadsList()
-    .find((l) => l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
+    .find((l) => !l.removed && l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
 }
 
 /**
@@ -1280,7 +1337,10 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     case "write.expired": {
       // A research ask in a send that never reached the lead may go again.
       const request = (event.data as { clientRequestId?: unknown } | undefined)?.clientRequestId;
-      if (typeof request === "string") askExpired(hub, request);
+      if (typeof request === "string") {
+        askExpired(hub, request);
+        recoveryExpired(hub, request);
+      }
       return expired(hub, event.data);
     }
     case "write.waiting":
@@ -1398,6 +1458,7 @@ export async function run(hub: Hub): Promise<void> {
   // replies it missed landed and were checked.
   try {
     resumeOwed(hub);
+    recoveryExpired(hub);
   } catch (error) {
     console.warn("chat: owed research not resumed:", error);
   }

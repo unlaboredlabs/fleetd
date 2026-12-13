@@ -11,12 +11,11 @@
 // has Safari's moves too: tap its site at the top to type where it goes (screen.ts addressOf), reload beside it, and
 // back and forward by the keyboard button. A phone screen of yours has its control strip over those actions
 // (DeviceStrip), and when its device turns or a Duo opens, the page turns or grows to its new shape (turn.ts). A phone
-// screen shows inside its own device (DeviceFrame): in 3D by default, a drag while you watch turning it, which springs
-// back to face you when you let go.
+// screen shows inside its own device (DeviceFrame): in 3D by default, a drag while you watch turning it.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, Image, Platform, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures } from "react-native-gesture-handler";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
@@ -33,6 +32,11 @@ import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { DeviceFrame } from "./DeviceFrame";
 import { DeviceStrip } from "./DeviceStrip";
+import { PhoneDock } from "./PhoneDock";
+import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale, turnTransform, type FrameSlots } from "./phoneView";
+import { usePhonePane } from "./usePhonePane";
+import { useReduceMotion } from "../ui/motion";
+import type { MenuItem } from "../ui/Menu";
 import { useAskAgain } from "./ScreenCards";
 import { PerfStrip } from "./PerfCard";
 import { PerfMeter, setPerfOpen, usePerfOpen, useScreenPerf } from "../screenPerf";
@@ -42,17 +46,17 @@ const SETTLE = { damping: 26, stiffness: 260, mass: 1 } as const;
  * Where the page goes in `box` for a picture of `size`: a phone screen's device (its body, pose and frame, the picture
  * inside its bezel), else the picture itself fitted to the box; and the picture's points per pixel there.
  */
-function layoutOf(kind: "ios" | "android" | undefined, model: string | undefined, fold: string | undefined, orientation: string | undefined, size: Size | undefined, box: Size) {
+function layoutOf(kind: "ios" | "android" | undefined, model: string | undefined, fold: string | undefined, orientation: string | undefined, size: Size | undefined, box: Size, flat: boolean) {
   const frame = size ?? { width: 1280, height: 800 };
   const body = bodyOf(kind, model, size);
   const pose = body === undefined ? undefined : poseOf(body, fold, orientation, size);
-  const shape = body === undefined || pose === undefined ? undefined : flatOf(body, pose);
+  const shape = flat || body === undefined || pose === undefined ? undefined : flatOf(body, pose);
   const deviceWidth = shape === undefined ? 0 : Math.min(box.width, box.height * shape.aspect);
   const device = shape === undefined ? undefined : { width: deviceWidth, height: deviceWidth / shape.aspect };
   const bezel = shape === undefined ? 0 : deviceWidth * shape.bezelX;
   const fitted = Math.min(box.width / frame.width, box.height / frame.height);
   const page = device === undefined ? { width: frame.width * fitted, height: frame.height * fitted } : { width: device.width - 2 * bezel, height: device.height - 2 * bezel };
-  return { body, pose, shape, device, page, fit: page.width / frame.width };
+  return { body, pose, device: flat ? page : device, page, fit: page.width / frame.width };
 }
 
 /** A device pose's turn (deviceModel's roll, anticlockwise) as the orientation word turn.ts reads. */
@@ -72,6 +76,30 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const project = state.projects?.[key];
   const who = project?.title ?? "Its agent";
   const listed = state.screens[key]?.find((s) => s.sessionId === sessionId);
+  const card = listed === undefined ? undefined : cardOf(listed);
+  const ended = listed !== undefined && listed.state !== "live";
+  const phoneKind = card?.kind === "ios" || card?.kind === "android" ? card.kind : undefined;
+  const simulator = phoneKind !== undefined && listed?.phone !== true;
+  const pane = usePhonePane(simulator && !ended);
+  const reduce = useReduceMotion();
+  const [active, setActive] = useState(AppState.currentState === "active");
+  const [fresh, setFresh] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [delayed, setDelayed] = useState(false);
+  const connected = active && state.hub.phase === "live";
+  const watching = !ended && (!simulator || connected);
+  useEffect(() => {
+    if (!simulator) return;
+    const sub = AppState.addEventListener("change", (phase) => setActive(phase === "active"));
+    setActive(AppState.currentState === "active");
+    return () => sub.remove();
+  }, [simulator]);
+  useEffect(() => {
+    setDelayed(false);
+    if (!simulator || !watching || fresh) return;
+    const timer = setTimeout(() => setDelayed(true), 5000);
+    return () => clearTimeout(timer);
+  }, [simulator, watching, fresh, attempt]);
 
   // Read its screens when they aren't known yet (a push opened it straight away).
   useEffect(() => {
@@ -79,7 +107,8 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   }, [session, key, state.screens]);
 
   // The frames: watched while this is open, drawn at most MAX_FPS a second, into whichever image isn't on top.
-  const [slots, setSlots] = useState<{ readonly a?: BrowserFrame; readonly b?: BrowserFrame; readonly top: "a" | "b" }>({ top: "a" });
+  const [slots, setSlots] = useState<FrameSlots>({ top: "a" });
+  const watchId = useRef(0);
   const [newest, setNewest] = useState<BrowserFrame | undefined>(undefined);
   const newestRef = useRef<BrowserFrame | undefined>(undefined);
   // The performance card's counts, only while it is open.
@@ -91,10 +120,12 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   // Every measure under the strip, while the person keeps it open.
   const [perfMore, setPerfMore] = useState(false);
   useEffect(() => {
+    if (!watching) return;
+    const watch = ++watchId.current;
     const pacer = new FramePacer<BrowserFrame>((f) => {
       newestRef.current = f;
       setNewest(f);
-      setSlots((s) => (s.top === "a" ? { ...s, b: f } : { ...s, a: f }));
+      setSlots((s) => stageFrame(s, f, watch));
     });
     const off = session.onFrame((f) => {
       if (f.sessionId !== sessionId) return;
@@ -105,12 +136,14 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     return () => {
       off();
       pacer.stop();
+      newestRef.current = undefined;
+      setFresh(false);
       session.watch(null);
     };
-  }, [session, sessionId]);
+  }, [session, sessionId, watching, attempt]);
   // A slot goes on top once its frame has drawn, and only while that frame is the newest: an older one loads again when
   // the page changes size (a Duo opened), and must not cover the frame that did.
-  // A device whose display is drawn in two halves (an iPhone Duo's inner one, DeviceFrame) has each picture twice: it
+  // A Duo keeps both display copies mounted even on its cover and in flat mode (DeviceFrame). A picture
   // goes on top once both have drawn, or one half would show the picture before it for a moment.
   const copies = useRef(1);
   const loads = useRef(new WeakMap<BrowserFrame, number>());
@@ -121,16 +154,23 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     if (n === copies.current) meterRef.current?.drawn(frame);
     // Its move to the new shape is set up now, as it goes on top, so the first frame at the new size already starts
     // from the old one.
-    if (frame === newestRef.current) moveTo.current(frame);
-    setSlots((s) => (s[slot] === frame && s.top !== slot && frame === newestRef.current ? { ...s, top: slot } : s));
+    if (frame === newestRef.current) {
+      moveTo.current(frame);
+      setFresh(true);
+    }
+    setSlots((s) => (s[slot]?.frame === frame && s.top !== slot && frame === newestRef.current ? { ...s, top: slot, loading: false } : s));
   };
   const moveTo = useRef<(frame: BrowserFrame) => void>(() => {});
-  const shownFrame = slots[slots.top] ?? slots.a ?? slots.b;
+  const shownFrame = (slots[slots.top] ?? slots.a ?? slots.b)?.frame;
 
-  const card = listed === undefined ? undefined : cardOf(listed);
   const control = controlOf(listed, newest);
   const yours = control === "human";
-  const ended = listed !== undefined && listed.state !== "live";
+  const [inspecting, setInspecting] = useState(false);
+  const mode = phoneMode(control, fresh && connected && !ended, inspecting);
+  const driving = simulator ? mode === "drive" : yours && !ended;
+  useEffect(() => {
+    if (!yours) setInspecting(false);
+  }, [yours]);
   const own = card?.own === true;
   // It ended while it asked you, before you took it over: Ask Again, until you did.
   const endedAsking = ended ? card?.endedAsking : undefined;
@@ -193,12 +233,11 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const frameSize: Size = useMemo(() => ({ width: sized?.width ?? 1280, height: sized?.height ?? 800 }), [sized?.width, sized?.height]);
   // A phone screen's device around its picture (DeviceFrame): the frame fits the box, the picture inside its bezel;
   // any other screen's picture fits the box itself. The picture's shape says which device and how it stands.
-  const phoneKind = card?.kind === "ios" || card?.kind === "android" ? card.kind : undefined;
-  const placed = (size: Size | undefined) => layoutOf(phoneKind, listed?.model, listed?.fold, listed?.orientation, size, box);
-  const { body, pose, shape, device, page, fit } = placed(sized === undefined ? undefined : frameSize);
-  // 3D (the default) or flat, and a drag's turn while you watch.
   const [three, setThree] = useState(true);
-  copies.current = three && body?.kind === "duo" && pose?.panel === "inner" ? 2 : 1;
+  const flat = simulator && !three;
+  const placed = (size: Size | undefined) => layoutOf(phoneKind, listed?.model, listed?.fold, listed?.orientation, size, box, flat);
+  const { body, pose, device, page, fit } = placed(sized === undefined ? undefined : frameSize);
+  copies.current = body?.kind === "duo" ? 2 : 1;
   const yaw = useSharedValue(0);
   const pitch = useSharedValue(0);
   const turnsV = useSharedValue(false);
@@ -206,10 +245,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     turnsV.value = three && device !== undefined;
   }, [turnsV, three, device]);
   const boxV = useSharedValue<Size>(box);
-  const frameV = useSharedValue<Size>(frameSize);
-  useEffect(() => {
-    frameV.value = frameSize;
-  }, [frameV, frameSize]);
+  const frameV = useSharedValue({ ...frameSize, fit });
   const onLayout = (e: LayoutChangeEvent) => {
     const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
     setBox(next);
@@ -218,14 +254,31 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const zoom = useSharedValue(1);
   const x = useSharedValue(0);
   const y = useSharedValue(0);
+  const front = useCallback((animate: boolean) => {
+    const reset = (to: number) => animate && !reduce ? withSpring(to, SETTLE) : to;
+    yaw.value = reset(0);
+    pitch.value = reset(0);
+    zoom.value = reset(1);
+    x.value = reset(0);
+    y.value = reset(0);
+  }, [reduce, yaw, pitch, zoom, x, y]);
+  useLayoutEffect(() => {
+    frameV.value = { ...frameSize, fit };
+    if (simulator) front(false);
+  }, [frameV, frameSize, fit, simulator, front, three]);
   const settle = () => {
     "worklet";
-    const v = clampView(boxV.value, frameV.value, { zoom: zoom.value, x: x.value, y: y.value });
+    const v = clampView(boxV.value, frameV.value, { zoom: zoom.value, x: x.value, y: y.value }, frameV.value.fit);
     zoom.value = withSpring(v.zoom, SETTLE);
     x.value = withSpring(v.x, SETTLE);
     y.value = withSpring(v.y, SETTLE);
   };
+  const multi = useSharedValue(false);
   const pinch = usePinchGesture({
+    onActivate: () => {
+      "worklet";
+      multi.value = true;
+    },
     onUpdate: (e) => {
       "worklet";
       const to = Math.min(MAX_ZOOM * OVERZOOM, Math.max(1 / OVERZOOM, zoom.value * e.scaleChange));
@@ -254,16 +307,17 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   // One finger. Its gesture runs on the UI thread, where what it captured stays as the view first drew it (the page
   // not yet yours): it only moves the zoomed page while you watch (yoursV, a shared value) and hands each touch to the
   // JS thread, where PageTouches (screen.ts) reads whether the page is yours as the touch lands.
-  const latest = useRef({ yours, box, frameSize, fit });
-  latest.current = { yours, box, frameSize, fit };
-  const yoursV = useSharedValue(yours);
-  useEffect(() => {
-    yoursV.value = yours;
-  }, [yoursV, yours]);
+  const latest = useRef({ driving, box, frameSize, fit });
+  latest.current = { driving, box, frameSize, fit };
+  const yoursV = useSharedValue(driving);
+  useLayoutEffect(() => {
+    yoursV.value = driving;
+    if (driving && simulator) front(false);
+  }, [yoursV, driving, simulator, front]);
   const touches = useMemo(
     () =>
       new PageTouches({
-        yours: () => latest.current.yours,
+        yours: () => latest.current.driving,
         where: (px, py) => {
           const { box: b, frameSize: f, fit: k } = latest.current;
           return { at: { x: px, y: py }, frame: toFrame({ x: px, y: py }, b, f, { zoom: zoom.value, x: x.value, y: y.value }, k), t: Date.now() };
@@ -286,39 +340,56 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     // A second finger ends this gesture before any update counts two: its touch says so first.
     onTouchesDown: (e) => {
       "worklet";
-      if (e.numberOfTouches > 1) scheduleOnRN(touchPinch);
+      multi.value = e.numberOfTouches > 1;
+      if (multi.value) scheduleOnRN(touchPinch);
+    },
+    onTouchesCancel: () => {
+      "worklet";
+      scheduleOnRN(touchPinch);
     },
     onBegin: (e) => {
       "worklet";
-      scheduleOnRN(touchDown, e.x, e.y);
+      if (yoursV.value && e.numberOfPointers === 1) scheduleOnRN(touchDown, e.x, e.y);
     },
     onUpdate: (e) => {
       "worklet";
+      if (multi.value || e.numberOfPointers > 1) return;
       if (yoursV.value) {
         scheduleOnRN(touchMove, e.x, e.y, e.numberOfPointers);
         return;
       }
       // A device in 3D at rest turns under the finger; zoomed in, the finger moves the page.
       if (turnsV.value && zoom.value < 1.01) {
+        if (simulator) {
+          const angle = orbit(yaw.value, pitch.value, e.changeX, e.changeY);
+          yaw.value = angle.yaw;
+          pitch.value = angle.pitch;
+          return;
+        }
         yaw.value = Math.max(-80, Math.min(80, yaw.value + e.changeX * 0.5));
         pitch.value = Math.max(-50, Math.min(50, pitch.value - e.changeY * 0.5));
         return;
       }
-      x.value += e.changeX;
-      y.value += e.changeY;
+      if (!simulator || zoom.value > 1) {
+        x.value += e.changeX;
+        y.value += e.changeY;
+      }
     },
     onFinalize: (e) => {
       "worklet";
-      scheduleOnRN(touchUp, e.x, e.y);
-      if (!yoursV.value) settle();
-      yaw.value = withSpring(0, SETTLE);
-      pitch.value = withSpring(0, SETTLE);
+      if (multi.value) scheduleOnRN(touchPinch);
+      else scheduleOnRN(touchUp, e.x, e.y);
+      if (!yoursV.value && !multi.value) settle();
+      if (!simulator) {
+        yaw.value = withSpring(0, SETTLE);
+        pitch.value = withSpring(0, SETTLE);
+      }
     },
   });
   // Handed back, ended or closed mid-touch: the finger lets go.
   useEffect(() => {
-    if (!yours) touches.release();
-  }, [yours, touches]);
+    if (!driving) touches.release();
+  }, [driving, touches]);
   useEffect(() => () => touches.release(), [touches]);
   const gestures = useSimultaneousGestures(pinch, pan, one);
   const moved = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }, { translateY: y.value }, { scale: zoom.value }] }));
@@ -334,11 +405,12 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     else keys.current?.focus();
   };
   const send = (inputs: readonly BrowserInput[]) => {
+    if (!driving) return;
     for (const input of inputs) session.input(sessionId, input);
   };
   useEffect(() => {
-    if (!yours) keys.current?.blur();
-  }, [yours]);
+    if (!driving) keys.current?.blur();
+  }, [driving]);
 
   // The address bar: the site at the top becomes a field while you type where the page goes.
   const [editing, setEditing] = useState(false);
@@ -374,11 +446,11 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   // The touch hint, once each time the page becomes yours.
   const [hint, setHint] = useState(false);
   useEffect(() => {
-    if (!yours) return setHint(false);
+    if (!yours || simulator) return setHint(false);
     setHint(true);
     const timer = setTimeout(() => setHint(false), HINT_MS);
     return () => clearTimeout(timer);
-  }, [yours]);
+  }, [yours, simulator]);
 
   // The page at rest: the whole frame, fit in the box, its corners rounded. When its device turns or a Duo opens, it
   // turns or grows to its new shape from where it stood (the orientation, a moment ahead of the frame, says which way).
@@ -396,9 +468,9 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   });
   moveTo.current = (frame) => {
     const was = stood.current;
+    if (was === null || reduce || flat) return;
     const next = placed({ width: frame.width, height: frame.height });
     const turnedTo = next.pose === undefined ? listed?.orientation : ROLL_WORD[next.pose.roll];
-    if (was === null) return;
     const move = moveOf(was.page, next.page, turnBetween(was.orientation, turnedTo));
     if (move === null) return;
     if (move.kind === "turn") {
@@ -416,7 +488,11 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     growX.value = withSpring(1, SETTLE);
     growY.value = withSpring(1, SETTLE);
   };
-  const turning = useAnimatedStyle(() => ({ transform: [{ rotate: `${String(spin.value)}deg` }, { scaleX: growX.value }, { scaleY: growY.value }] }));
+  const turningDuo = simulator && pose?.panel === "inner" ? device : undefined;
+  const turning = useAnimatedStyle(() => {
+    const scale = turningDuo && turnScale(boxV.value, turningDuo, spin.value, growX.value);
+    return { transform: turnTransform(flat, spin.value, scale ?? growX.value, scale ?? growY.value) };
+  });
   const host = hostOf(newest?.url);
   const canGo = addressable(state.hub.phase === "live" && state.hub.features?.includes(NAVIGATE) === true, card?.kind, control, ended);
   const keyboardUp = typing || editing;
@@ -424,23 +500,77 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     if (!canGo) setEditing(false);
   }, [canGo]);
   const kind = card === undefined ? "screen" : KIND_WORD[card.kind];
-  const status = ended ? "Ended" : control === "agent" && card?.reason === undefined && newest === undefined ? "Connecting…" : controlLine(control, who, own);
+  const connecting = simulator ? !fresh : control === "agent" && card?.reason === undefined && newest === undefined;
+  let status = controlLine(control, who, own);
+  if (ended) status = "Ended";
+  else if (simulator && !connected) status = "Reconnecting…";
+  else if (connecting) status = simulator && delayed ? "Waiting for a frame…" : "Connecting…";
+  else if (simulator && mode === "inspect") status = "Inspecting · Touches stay here";
   useAnnounce(status);
   const ground = t.dark ? "#000000" : t.grouped;
   // The iPhone Duo unfolded has no top inset (its status is a column at the side): the bar stands where iOS stands its
   // own bars there, not against the window's edge.
   const barTop = insets.top > 0 ? insets.top : BAR_TOP_BARE;
   // A phone screen of yours has its control strip over the actions, which the touch hint stands clear of.
-  const strip = yours && !ended && listed !== undefined && (card?.kind === "ios" || card?.kind === "android") && (listed.controls?.length ?? 0) > 0;
+  const strip = !simulator && yours && !ended && listed !== undefined && phoneKind !== undefined && (listed.controls?.length ?? 0) > 0;
+  const model = listed?.model ?? (phoneKind === "ios" ? "iPhone" : "Android");
+  const togglePerf = () => {
+    haptics.tap();
+    setPerfOpen(!perfOn);
+    setPerfMore(false);
+  };
+  const toggleMode = () => {
+    haptics.tap();
+    setThree(!three);
+  };
+  const angle = (degrees: number) => {
+    front(false);
+    yaw.value = reduce ? degrees : withSpring(degrees, SETTLE);
+  };
+  const viewItems: MenuItem[] = [];
+  if (!driving && three) {
+    viewItems.push({ label: "View Left Side", icon: "rotateLeft", onPress: () => angle(42) }, { label: "View Right Side", icon: "rotateRight", onPress: () => angle(-42) });
+  }
+  if (driving) viewItems.push({ label: three ? "Show Flat" : "Show in 3D", icon: three ? "flat" : "threeD", onPress: toggleMode });
+  viewItems.push(
+    { label: "Zoom In", icon: "plus", onPress: () => { front(false); zoom.value = reduce ? 2 : withSpring(2, SETTLE); } },
+    { label: "Fit Display", icon: "scan", onPress: () => front(true) },
+    { label: perfOn ? "Hide Performance" : "Performance", icon: "perf", onPress: togglePerf },
+  );
+  if (showEndInMenu(own, connected, driving) && asking === null) {
+    viewItems.push({ label: "End Screen", icon: "stop", destructive: true, onPress: () => void end() });
+  }
+  const phoneAction = () => {
+    if (mode === "waiting") {
+      if (delayed && connected) return { label: "Retry", press: () => { setAttempt((value) => value + 1); void session.readScreens(key); } };
+      return undefined;
+    }
+    if (mode === "inspect") return { label: "Control", press: () => setInspecting(false) };
+    if (driving) return own
+      ? { label: "End Screen", press: () => void end(), busy: asking === "end", destructive: true }
+      : { label: "Hand Back", press: () => void setControl("agent"), busy: asking === "agent" };
+    if (control === "handing_back") return undefined;
+    return { label: "Take Over", press: () => void setControl("human"), busy: asking === "human" };
+  };
+  const hintLine = driving ? "Tap or swipe to control. Pinch to zoom." : flat ? "Pinch to zoom. Drag to pan." : "Drag to turn. Pinch to zoom.";
+  const paneEdge = pane === undefined ? undefined : { left: pane.left + pane.gap + space.lg };
+  const laptopBar = simulator && !pane && insets.top === 0 && box.width >= 500 && (insets.left > 0 || insets.right > 0);
 
   const image = (slot: "a" | "b") => {
-    const f = slots[slot];
-    if (f === undefined) return null;
+    const imageSlot = slots[slot];
+    if (imageSlot === undefined) return null;
+    const f = imageSlot.frame;
     return (
       <Image
-        key={slot}
+        key={`${slot}:${imageSlot.key}`}
         source={{ uri: `data:image/jpeg;base64,${f.jpegB64}` }}
         onLoad={() => loaded(slot, f)}
+        onError={() => {
+          if (simulator && f === newestRef.current) {
+            setFresh(false);
+            setDelayed(true);
+          }
+        }}
         fadeDuration={0}
         style={[StyleSheet.absoluteFill, { zIndex: slots.top === slot ? 1 : 0 }]}
         accessibilityIgnoresInvertColors
@@ -466,25 +596,25 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     <View style={[styles.fill, { backgroundColor: ground }]}>
       <StatusBar style={t.dark ? "light" : "dark"} />
       <KeyboardAvoidingView behavior="padding" style={styles.fill}>
-        <View style={[styles.stage, { paddingTop: barTop + BAR + space.sm, paddingBottom: space.sm }]}>
+        <View style={[styles.stage, { paddingTop: barTop + BAR + space.sm, paddingBottom: space.sm }, simulator && { paddingTop: barTop + 50, paddingHorizontal: 4, paddingBottom: 4 }, pane && { paddingTop: Math.max(insets.top, space.md), paddingBottom: Math.max(insets.bottom, space.md), marginRight: pane.right + pane.gap }]}>
           <GestureDetector gesture={gestures}>
             <View
               style={styles.box}
               onLayout={onLayout}
               accessible
-              accessibilityLabel={`${who}'s ${kind}${host === "" ? "" : `, ${host}`}. ${yours ? "Tap to click, drag to scroll, touch and hold to drag." : "Pinch to zoom."}`}
+              accessibilityLabel={`${who}'s ${kind}${host === "" ? "" : `, ${host}`}. ${simulator ? hintLine : yours ? "Tap to click, drag to scroll, touch and hold to drag." : "Pinch to zoom."}`}
             >
               <Animated.View style={[device ?? page, moved]}>
                 {device !== undefined && body !== undefined && pose !== undefined ? (
                   <Animated.View style={turning}>
-                    <DeviceFrame body={body} pose={pose} size={device} three={three} folds={!yours} yaw={yaw} pitch={pitch} screen={<View style={styles.fill}>{pageContent}</View>} />
+                    <DeviceFrame body={body} pose={pose} size={device} three={three} folds={!driving} yaw={yaw} pitch={pitch} screen={<View style={styles.fill}>{pageContent}</View>} />
                   </Animated.View>
                 ) : (
                   <Animated.View
                     style={[
                       styles.page,
                       { borderRadius: PAGE_RADIUS, backgroundColor: t.dark ? "#1C1C1E" : "#FFFFFF" },
-                      yours && { borderColor: t.accent, borderWidth: 2 },
+                      flat ? { borderRadius: 0 } : yours && { borderColor: t.accent, borderWidth: 2 },
                       turning,
                     ]}
                   >
@@ -500,7 +630,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
                 <Text style={[type.headline, styles.centerText, { color: t.label }]}>{endedAsking === undefined ? "This screen has ended" : `${ENDED_ASKING}.`}</Text>
                 <Text style={[type.footnote, styles.centerText, { color: t.secondary }]}>
                   {endedAsking === undefined
-                    ? "Its recording is in the desktop app, under Screens."
+                    ? simulator ? recordingLine(listed) : "Its recording is in the desktop app, under Screens."
                     : endedAsking.askedAgain
                       ? `${ASKED_AGAIN}.`
                       : "Ask its agent to open a new one and ask you again."}
@@ -512,7 +642,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
 
         {/* What it asks of you, under the bar, while it waits for you. */}
         {card?.reason !== undefined && !ended ? (
-          <View style={[styles.ask, { top: barTop + BAR + space.md }]}>
+          <View style={[styles.ask, { top: barTop + BAR + space.md }, paneEdge]}>
             <Glass appear style={styles.askGlass}>
               <View style={styles.askIcon}>
                 <Icon name="hand" size={ASK_ICON} color={t.warning} />
@@ -528,19 +658,24 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
         {/* The performance strip, over the page under the bar: the page stays where it is. Opened, a tap outside closes it. */}
         {perfOn && !ended && perfMore ? <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Close the measures" onPress={() => setPerfMore(false)} /> : null}
         {perfOn && !ended ? (
-          <View style={[styles.perf, { top: barTop + BAR + space.sm }]} pointerEvents="box-none">
+          <View style={[styles.perf, { top: barTop + BAR + space.sm }, paneEdge]} pointerEvents="box-none">
             <PerfStrip now={perfNow} kind={card?.kind} open={perfMore} onOpen={setPerfMore} />
           </View>
         ) : null}
 
         {/* The bar: close, and who it is and who drives. */}
-        <View style={[styles.bar, { top: barTop }]} pointerEvents="box-none">
-          <Glass interactive style={styles.round}>
+        <View style={[styles.bar, { top: barTop }, simulator && styles.phoneBar, laptopBar && styles.laptopBar, paneEdge]} pointerEvents="box-none">
+          <Glass interactive style={simulator ? styles.phoneRound : styles.round}>
             <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.roundHit} onPress={close}>
               <Icon name="close" size={20} color={t.label} weight="semibold" />
             </Pressable>
           </Glass>
-          {editing ? (
+          {simulator ? (
+            <View accessible accessibilityRole="header" style={styles.phoneTitle}>
+              <Text style={[type.callout, styles.strong, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.2}>{model}</Text>
+              <Text style={[type.caption, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.2} accessibilityLiveRegion="polite">{status}</Text>
+            </View>
+          ) : editing ? (
             <Glass style={[styles.title, styles.field]}>
               <TextInput
                 value={address}
@@ -591,18 +726,16 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
               </Glass>
             </Pressable>
           )}
-          {editing || ended ? null : (
+          {simulator && !ended && listed !== undefined ? (
+            <DeviceStrip screen={listed} name={model} three={three} onThree={setThree} onChanged={() => void session.readScreens(key)} menu={{ driving, items: viewItems }} />
+          ) : editing || ended ? null : (
             <Glass interactive style={styles.round}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Performance"
                 accessibilityState={{ selected: perfOn }}
                 style={styles.roundHit}
-                onPress={() => {
-                  haptics.tap();
-                  setPerfOpen(!perfOn);
-                  setPerfMore(false);
-                }}
+                onPress={togglePerf}
               >
                 <Icon name="perf" size={19} color={perfOn ? t.accent : t.label} weight="semibold" />
               </Pressable>
@@ -621,7 +754,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
 
         {/* An input the hub refused. */}
         {refused === null ? null : (
-          <View style={[styles.ask, { top: barTop + BAR + space.md }]} accessibilityLiveRegion="assertive">
+          <View style={[styles.ask, { top: barTop + BAR + space.md }, paneEdge]} accessibilityLiveRegion="assertive">
             <Glass appear style={styles.askGlass}>
               <View style={styles.askIcon}>
                 <Icon name="error" size={ASK_ICON} color={t.danger} />
@@ -644,7 +777,8 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
         ) : null}
 
         {/* The one control, and the keyboard while it's yours. */}
-        <View style={[styles.toolbar, { paddingBottom: keyboardUp ? space.sm : Math.max(insets.bottom, space.md) }]} pointerEvents="box-none">
+        <View style={[styles.toolbar, { paddingBottom: keyboardUp ? space.sm : Math.max(insets.bottom, space.md) }, pane && { position: "absolute", right: 0, bottom: 0, width: pane.right }]} pointerEvents="box-none">
+          {pane && !typing ? <Text style={[type.subhead, styles.paneHint, { color: t.secondary }]}>{hintLine}</Text> : null}
           {strip && listed !== undefined && card !== undefined ? (
             <DeviceStrip screen={listed} name={listed.model ?? (card.kind === "ios" ? "iPhone" : "Android")} three={three} onThree={setThree} onChanged={() => void session.readScreens(key)} />
           ) : null}
@@ -652,6 +786,17 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
             <Action label="Ask Again" icon="hand" prominent busy={askAgain.busy} onPress={() => void askAgain.run(sessionId).then((ok) => ok && navigation.goBack())} />
           ) : ended ? (
             <Action label="Done" onPress={() => navigation.goBack()} prominent />
+          ) : simulator ? (
+            <PhoneDock
+              three={three}
+              driving={driving}
+              typing={typing}
+              onFront={() => { haptics.tap(); front(true); }}
+              onMode={toggleMode}
+              onInspect={() => { haptics.tap(); setInspecting(true); }}
+              onKeys={toggleKeys}
+              action={phoneAction()}
+            />
           ) : yours ? (
             <GlassGroup style={styles.row} spacing={10}>
               {canGo ? (
@@ -758,6 +903,11 @@ const styles = StyleSheet.create({
   endedGlass: { borderRadius: 22, borderCurve: "continuous", paddingHorizontal: space.xl, paddingVertical: space.lg, alignItems: "center", gap: space.xs, maxWidth: 300 },
   bar: { position: "absolute", left: space.lg, right: space.lg, height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
   round: { width: 48, height: 48, borderRadius: 24 },
+  phoneBar: { height: 44, left: space.md, right: space.md },
+  laptopBar: { left: 64, right: 64 },
+  phoneRound: { width: 44, height: 44, borderRadius: 22 },
+  phoneTitle: { flex: 1, alignItems: "center" },
+  paneHint: { textAlign: "center", margin: space.lg },
   roundHit: { flex: 1, alignItems: "center", justifyContent: "center" },
   titleHit: { flexShrink: 1 },
   field: { flex: 1, paddingLeft: space.lg },

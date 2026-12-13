@@ -12,9 +12,12 @@ import type {
   Timestamp,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { sendRunId } from "../executor/ids.ts";
+import type { Executors } from "../executor/index.ts";
 import * as projectSettings from "../project_lead/store.ts";
 import * as avatar from "../projects/avatar.ts";
 import * as icon from "../projects/icon.ts";
+import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import type { HubDb } from "./db.ts";
 
@@ -24,12 +27,13 @@ export type StoredThread = {
   lastSequence?: number;
   /** The session's latest run id when this row was written. */
   lastRunId?: string;
+  turnRunIds?: string[];
   /** That run's phase: a ThreadStatus, or "usage_limited". */
   lastRunStatus?: string;
 };
 
 /** The hub's one store, `hub.area("store")`. */
-export const store = (hub: Hub) => hub.area("store", (h) => new HubStore(h.db));
+export const store = (hub: Hub) => hub.area("store", (h) => new HubStore(h.db, (thread) => h.peek<Executors>("executors")?.tracked(thread)?.turnRunIds));
 
 /**
  * The machine-owned tables `machineRemove` clears by `machine_id`: the machine itself, its keys/roles/caps,
@@ -83,6 +87,7 @@ export const BOT_TABLES = [
   "leads",
   "lead_mcp",
   "lead_run_inputs",
+  "lead_follow_up",
   // Research orders whose answer the person is owed (leads/owed.ts).
   "research_owed",
   // What the unanswered check knows of each of the person's messages (chat/unanswered.ts).
@@ -155,9 +160,33 @@ export const MACHINE_KEEPS = [
 ] as const;
 
 /** `machineRemove`'s deletes, in the caller's transaction. Only machine-owned rows go; bots stay. How many rows went. */
-function forgetMachine(conn: Database, m: string): number {
+function forgetMachine(db: HubDb, m: string): number {
+  const { conn } = db;
   let n = 0;
-  for (const table of MACHINE_TABLES) n += conn.query(`DELETE FROM ${table} WHERE machine_id = ?`).run(m).changes;
+  conn.query("UPDATE leads SET switch_due = 4 WHERE coalesce(thread_machine, machine_id) = ?").run(m);
+  const pending = conn.query<{ write_id: number; thread_id: string; client_request_id: string; steer_id: string | null; sent_ms: number | null; machine_id: string; project_id: string }, [string]>(
+    `SELECT q.write_id, q.thread_id, q.client_request_id, q.steer_id, q.sent_ms, l.machine_id, l.project_id FROM queued_writes q
+     JOIN leads l ON coalesce(l.thread_machine, l.machine_id) = q.machine_id AND l.thread_id = q.thread_id
+     JOIN projects p ON p.machine_id = l.machine_id AND p.project_id = l.project_id
+     WHERE q.machine_id = ? AND q.wake_id IS NULL`).all(m);
+  const keep = pending.filter(row => {
+    const run = sendRunId({ machineId: m, threadId: row.thread_id }, row.client_request_id);
+    if (row.steer_id) return conn.query(`SELECT 1 FROM steers s JOIN workstreams w ON w.n = CAST(substr(s.workstream_id, 2) AS INTEGER)
+      WHERE s.n = CAST(substr(?, 2) AS INTEGER) AND s.run_id = ? AND s.task_id IS NULL AND w.machine_id = ? AND w.project_id = ?`)
+      .get(row.steer_id, run, row.machine_id, row.project_id);
+    const binding = [row.machine_id, row.project_id, m, row.thread_id, run] as const;
+    const match = `machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`;
+    const input = conn.query(`SELECT json_type(input, '$.intents') IS NOT NULL AND json_type(input, '$.wakeEvents') IS NULL
+      AND json_type(input, '$.wakeTemplate') IS NULL AS legacy FROM lead_run_inputs WHERE ${match}`).get(...binding) as { legacy: number } | null;
+    if (input?.legacy && row.sent_ms === null && row.client_request_id.startsWith("fleetd-wake:")) {
+      const template = prompts(db).forThread(m, row.thread_id).get("lead.wake").text;
+      conn.query(`UPDATE lead_run_inputs SET input = json_insert(input, '$.wakeTemplate', ?) WHERE ${match}`).run(template, ...binding);
+    }
+    return input;
+  });
+  n += conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND write_id NOT IN (SELECT value FROM json_each(?))")
+    .run(m, JSON.stringify(keep.map(row => row.write_id))).changes;
+  for (const table of MACHINE_TABLES) if (table !== "queued_writes") n += conn.query(`DELETE FROM ${table} WHERE machine_id = ?`).run(m).changes;
   for (const sql of [
     "DELETE FROM project_checkouts WHERE run_machine_id = ?1",
     "DELETE FROM session_places WHERE origin_machine = ?1 OR runner_id = ?1",
@@ -165,6 +194,12 @@ function forgetMachine(conn: Database, m: string): number {
     n += conn.query(sql).run(m).changes;
   }
   return n;
+}
+
+export function forgetRemovedLeadWrites(conn: Database, r: ProjectRef): number {
+  return conn.query(`DELETE FROM queued_writes WHERE (machine_id, thread_id) IN (
+    SELECT coalesce(thread_machine, machine_id), thread_id FROM leads WHERE machine_id = ? AND project_id = ? AND switch_due = 4)`)
+    .run(r.machineId, r.projectId).changes;
 }
 
 /** A person's saved list of project refs without `r` (hub/sidebar_order and hub/chat_pins `forget`). */
@@ -281,10 +316,10 @@ const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const MACHINE_UPSERT =
   "INSERT INTO machines (machine_id, data) VALUES (?, ?) ON CONFLICT (machine_id) DO UPDATE SET data = excluded.data";
 
-type ThreadRow = { data: string; last_sequence: number | null; last_run_id: string | null; last_run_status: string | null };
+type ThreadRow = { data: string; last_sequence: number | null; last_run_id: string | null; last_run_status: string | null; turn_run_ids: string | null };
 
 export class HubStore {
-  constructor(readonly db: HubDb) {}
+  constructor(readonly db: HubDb, private readonly turnRuns?: (thread: ThreadRef) => string[] | undefined) {}
 
   private get conn(): Database {
     return this.db.conn;
@@ -348,7 +383,7 @@ export class HubStore {
    * under the same project ids stay. Safe to run again. How many rows went.
    */
   machineRemove(machineId: MachineId): number {
-    return this.db.transaction((conn) => forgetMachine(conn, machineId));
+    return this.db.transaction(() => forgetMachine(this.db, machineId));
   }
 
   /**
@@ -365,6 +400,7 @@ export class HubStore {
                        (SELECT automation_id FROM automations WHERE machine_id = ? AND project_id = ?)`,
         )
         .run(m, p).changes;
+      n += forgetRemovedLeadWrites(conn, r);
       const byProject: string[] = [];
       for (const table of [...BOT_TABLES, ...MACHINE_TABLES]) {
         const columns = conn
@@ -619,15 +655,18 @@ export class HubStore {
   /** An absent `lastSequence`, `lastRunId` or `lastRunStatus` keeps the stored one. */
   threadUpsert(stored: StoredThread): void {
     const t = stored.thread;
+    const runs = stored.turnRunIds ?? this.turnRuns?.(t);
+    const joined = stored.lastRunId && runs && runs.length > 1 && runs.includes(stored.lastRunId);
     this.conn
       .query(
-        `INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, last_sequence, last_run_id, last_run_status, data)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, last_sequence, last_run_id, last_run_status, data, turn_run_ids)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (machine_id, thread_id) DO UPDATE SET
          project_id = excluded.project_id, last_progress_at = excluded.last_progress_at,
          last_sequence = COALESCE(excluded.last_sequence, threads.last_sequence),
          last_run_id = COALESCE(excluded.last_run_id, threads.last_run_id),
-         last_run_status = COALESCE(excluded.last_run_status, threads.last_run_status), data = excluded.data`,
+         last_run_status = COALESCE(excluded.last_run_status, threads.last_run_status), data = excluded.data,
+         turn_run_ids = excluded.turn_run_ids`,
       )
       .run(
         t.machineId,
@@ -638,19 +677,21 @@ export class HubStore {
         stored.lastRunId ?? null,
         stored.lastRunStatus ?? null,
         JSON.stringify(t),
+        joined ? JSON.stringify(runs) : null,
       );
   }
 
   threadGet(r: ThreadRef): StoredThread | undefined {
     const row = this.conn
       .query<ThreadRow, [string, string]>(
-        "SELECT data, last_sequence, last_run_id, last_run_status FROM threads WHERE machine_id = ? AND thread_id = ?",
+        "SELECT data, last_sequence, last_run_id, last_run_status, turn_run_ids FROM threads WHERE machine_id = ? AND thread_id = ?",
       )
       .get(r.machineId, r.threadId);
     if (!row) return undefined;
     const out: StoredThread = { thread: JSON.parse(row.data) as ThreadSummary };
     if (row.last_sequence !== null) out.lastSequence = row.last_sequence;
     if (row.last_run_id !== null) out.lastRunId = row.last_run_id;
+    if (row.turn_run_ids !== null) out.turnRunIds = JSON.parse(row.turn_run_ids) as string[];
     if (row.last_run_status !== null) out.lastRunStatus = row.last_run_status;
     return out;
   }

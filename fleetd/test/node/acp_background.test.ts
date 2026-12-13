@@ -2,7 +2,9 @@
 // scripted Gemini endpoint, trimmed): fleetd waits on it as on a command Claude runs in the background, never cutting
 // it off as the turn ends nor taking the quiet wait for a stall, and the agent's own turn when it exits shows it ended.
 import { expect, test } from "bun:test";
-import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, COMPACTED_FROM, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, CLOSED_TEXT, COMPACTED_FROM, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
+import { acpDriver } from "../../src/node/runner/host/session.ts";
+import { tempHome } from "../helpers.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import type { ThreadItem } from "../../src/shared/sessions.ts";
@@ -310,6 +312,30 @@ test("agy compacting its context, which ACP tells only as the context's fall, is
   s.update(5, { sessionUpdate: "usage_update", used: 60_000, size: 1048576 });
   expect(compactions()).toEqual([["completed", { type: "compaction", trigger: "auto", preTokens: 250_000, postTokens: 60_000 }]]);
   expect(COMPACTED_FROM).toBeLessThan(250_000);
+});
+
+test("ACP retirement preserves a grouped unread send for the replacement host", () => {
+  const home = tempHome();
+  try {
+    const host = acpDriver("lead", { cwd: home.dir, addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: `${home.dir}/state` }, "");
+    const line = (message: object) => host.line(JSON.stringify({ jsonrpc: "2.0", ...message }), at(1))!;
+    const respond = (replies: unknown[]) => {
+      for (const request of replies as { id?: number; method?: string }[]) {
+        if (request.id !== undefined) respond(line({ id: request.id, result: request.method === "session/new" ? { sessionId: "s1" } : {} }).replies);
+      }
+    };
+    respond(host.start().replies);
+    const [prompt] = host.send("wake", "wake", "plain").replies as { id: number }[];
+    expect(host.send("human", "direct", "plain", [], "ada").replies).toEqual([]);
+    line({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call_update", toolCallId: "tool", name: "run_workflow", status: "in_progress" } } });
+    expect(line({ id: prompt!.id, result: { stopReason: "cancelled" } })).toMatchObject({ close: true, replies: [] });
+    const exit = host.exited({ code: 0, signal: null, stderr_tail: "" }, at(2));
+    expect(exit.flatMap(event => "RunEnded" in event ? [event.RunEnded] : [])).toMatchObject([
+      { run_id: "human", outcome: { Failed: { message: expect.stringContaining(CLOSED_TEXT) } } },
+    ]);
+  } finally {
+    home.done();
+  }
 });
 
 test("agy ending mid-turn is named as itself in the failure, never as claude", () => {

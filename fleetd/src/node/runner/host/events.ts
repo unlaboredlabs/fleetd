@@ -9,7 +9,7 @@ export type DecidedBy = "policy" | "hub_rule" | "lead" | "human";
 
 /** Commands to a live session's process. */
 export type SessionCommand =
-  | { Send: { run_id: string; text: string; mode: SendMode } }
+  | { Send: { run_id: string; text: string; mode: SendMode; leadGroup?: string } }
   | { Withdraw: { run_id: string } }
   | "Interrupt"
   | { Answer: { request_id: string; decision: PermissionDecision; by: DecidedBy | null } }

@@ -794,6 +794,16 @@ export class Tasks {
     return `Waiting for a fleetd update on ${machine}: its node's release can't run ${runtime}, which this task's model needs. Run fleetd update there; the task starts by itself once it reconnects updated.`;
   }
 
+  private usageFor(task: Task, machine: MachineId) {
+    const account = this.ports.claudeAccountKey(task.projectRef, task.workstreamId, machine, task.profile);
+    return { account, usagePaused: this.ports.usageGate(machine, account) };
+  }
+
+  queuedForUsage(task: Task): boolean {
+    return task.state === "queued" && this.hub.peek<{ hold(): string | undefined }>("hub_move")?.hold() === undefined &&
+      this.usageFor(task, this.runsOn(task)).usagePaused !== undefined;
+  }
+
   /** A start's first part, under the lock: every check, then the slot. */
   private reserve(stored: StoredTask, fromQueue: boolean): Reserved {
     // Its start in flight goes on; another adds nothing to it.
@@ -810,8 +820,7 @@ export class Tasks {
     const waiting = this.waitForNodeUpdate(stored, machine);
     if (waiting) return { now: waiting };
     // M4 usage: a paused login takes no new turns; usage.resumed runs the queue again.
-    const account = this.ports.claudeAccountKey(r, task.workstreamId, machine, task.profile);
-    const usagePaused = this.ports.usageGate(machine, account);
+    const { account, usagePaused } = this.usageFor(task, machine);
     if (usagePaused !== undefined) return { now: this.queue(stored, "usage", usagePaused) };
     // A recovery due now goes on as its mode says: in its thread, `/compact` first, or in a fresh thread.
     // If the task moved to a different machine, it must restart fresh there with a handoff naming what it lost.

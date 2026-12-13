@@ -7,12 +7,20 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import type { CallerAgent, LeadCaller } from "../lead_calls/types.ts";
 import { getOn } from "../people/store.ts";
-import { type Funding, requireSharedThread } from "../tasks/funding.ts";
+import * as repos from "../repos/store.ts";
+import { type Funding, requireSharedModel, requireSharedThread, SharedFundingRefusal } from "../tasks/funding.ts";
+import { holdsPr } from "../tasks/pr.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { leadOrigin, type LeadOrigin } from "./inputs.ts";
 import { readWorkstream } from "./records.ts";
 
 type Source = CallerAgent | { kind: "human"; caller: Caller } | { kind: "agent"; from: Task };
+
+export class OrderScopeRefusal extends ToolError {
+  constructor(readonly order: string, message: string, fix: string) {
+    super("forbidden", message, fix);
+  }
+}
 
 /** The train and reviewer locks may outlast the calling turn. Capture its origin now; check the
  * actual stored order and writer selected under the lock, not a PR URL or the next turn's requester. */
@@ -23,7 +31,23 @@ export function reviewAccountGuard(hub: Hub, caller: LeadCaller) {
     const funding = requireOrderAccount(hub, r, change.workstreamId, caller.agent, origin, "spawn");
     const writer = change.taskId && TaskRecords.get(hub.db.conn, change.taskId)?.task;
     if (writer && writer.workstreamId !== change.workstreamId) requireOrderAccount(hub, r, writer.workstreamId, caller.agent, origin);
-    return funding;
+    const retry = (model: string, previous: Funding | undefined) => {
+      if (readWorkstream(hub.db.conn, change.workstreamId)?.startedBy) return previous;
+      const requesters = origin?.kind === "person" ? funding : [...new Set([...(previous ?? [null]), ...(funding ?? [])])];
+      const fix = "The review request is still open. Keep its assigned reviewers. Only retry on a direct request from someone authorized for this account. Don't ask anyone to repeat an instruction.";
+      if (!requesters?.length || requesters.includes(null)) {
+        throw new SharedFundingRefusal("forbidden", "This review retry has no verified requester for the shared account.", fix);
+      }
+      const repo = repos.of(hub.db.conn, r).find(repo => holdsPr(repo, change.prUrl));
+      try {
+        requireSharedModel(hub, requesters, model, repo?.checkout.machineId ?? r.machineId);
+      } catch (error) {
+        if (error instanceof SharedFundingRefusal) throw new SharedFundingRefusal(error.code, error.message, fix);
+        throw error;
+      }
+      return requesters;
+    };
+    return { funding, retry };
   };
 }
 
@@ -53,7 +77,7 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
     if ("person" in origin && origin.person.personId !== starter) other = origin.person;
     // A turn without the starter's own message (a notice, a reminder, a digest line) only lacks this order's
     // scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
-    else throw new ToolError("forbidden",
+    else throw new OrderScopeRefusal(order,
       "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
     continues(hub, starter, "Never ask anyone to resend it, type a set phrase or start a new order. If its starter has a real choice to make, say what is waiting and ask that in your own words."));
   } else if (source.kind === "human" && isHuman(source.caller) && source.caller.person?.personId === starter) {
@@ -63,7 +87,7 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
     if (from?.projectRef.machineId === r.machineId && from.projectRef.projectId === r.projectId && from.startedBy?.personId === starter) return;
   }
   if (other) {
-    throw new ToolError("forbidden", "This turn is another person's, not the order's starter's, so it can't use the starter's personal account.",
+    throw new OrderScopeRefusal(order, "This turn is another person's, not the order's starter's, so it can't use the starter's personal account.",
       continues(hub, starter, "Never ask anyone to resend it or type a set phrase. Work this person wants on their own account goes in an order they start themselves; never duplicate or reassign this one."));
   }
   throw new ToolError(

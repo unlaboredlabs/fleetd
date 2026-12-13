@@ -161,6 +161,9 @@ export const otherPersonOf = (item: Pick<ChatItem, "author" | "message">, me?: s
 export const isBotRelay = (item: Pick<ChatItem, "author" | "message">): boolean =>
   item.author === "agent" && item.message?.lead !== undefined;
 
+export const directReplyOf = (item: Pick<ChatItem, "author" | "message">) =>
+  item.author === "agent" && item.message?.lead === undefined ? item.message?.mentionFrom : undefined;
+
 /**
  * Who else wrote in the chat: another bot's lead texting this one, this bot's lead texting another's (its copy, "to"),
  * or an agent or integration. Undefined for the chat's own lead and human messages (use `otherPersonOf` for teammates).
@@ -488,8 +491,10 @@ const msOf = (at: string): number => {
 };
 
 /** Who wrote it, as grouping sees it: two agents' or two teammates' messages don't group, nor the lead's with theirs. */
-const voice = (item: ChatItem): string =>
-  `${item.author}:${item.author === "agent" ? agentName(item.message) : item.author === "human" ? (item.message?.person?.personId ?? "") : ""}`;
+const voice = (item: ChatItem): string => {
+  if (directReplyOf(item) !== undefined) return `direct:${item.id}`;
+  return `${item.author}:${item.author === "agent" ? agentName(item.message) : item.author === "human" ? (item.message?.person?.personId ?? "") : ""}`;
+};
 
 const joins = (a: ChatItem | undefined, b: ChatItem | undefined, me?: string): boolean =>
   a !== undefined && b !== undefined && sideOf(a, me) !== "center" && sideOf(a, me) === sideOf(b, me) && voice(a) === voice(b) && msOf(b.at) - msOf(a.at) < GROUP_MS;

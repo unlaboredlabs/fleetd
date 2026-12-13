@@ -35,7 +35,7 @@ export const STARTED_AGAIN_UNANSWERED =
   "This is your session starting again, and the one before it stopped before it answered the person: their messages marked unanswered above still wait for your answer, so answer them now. The other chat messages above were already seen and handled. The state and any orders waiting above still stand: act on them, and never write a message for the person.";
 
 /** The ids of the person's messages no lead answer covers, of `messages` newest first (answers.ts `openIds`). */
-export const unanswered = (messages: readonly ChatMessage[]): Set<string> => openIds(messages);
+export const unanswered = (messages: readonly ChatMessage[]): Set<string> => openIds(messages.filter((m) => m.history === undefined));
 
 /** A fleetd-block as the recap says it: `[kind: caption]`, an ask with its options. */
 function blockLine(json: string): string {
@@ -83,7 +83,7 @@ function whoOf(m: ChatMessage): string | undefined {
 
 /** The message's line, its words cut to its kind's share; undefined when it says nothing. */
 function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>, whole = false): string | undefined {
-  if (personalMemory(m)) return undefined;
+  if (personalMemory(m) || m.turnStopped) return undefined;
   const who = whoOf(m);
   if (who === undefined) return undefined;
   // Its files by id and name only: the lead saves one with attachment_read, or names its id to an agent.

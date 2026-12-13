@@ -10,6 +10,9 @@ import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import { isCallId } from "../../shared/lead_once.ts";
 import type { Hub } from "../api/hub.ts";
 import { callOrder, TOUCHING_OPS, touched } from "../chat/about.ts";
+import { OrderScopeRefusal } from "../leads/order_account.ts";
+import { recoveryForCall } from "../leads/stalled.ts";
+import { SharedFundingRefusal } from "../tasks/funding.ts";
 import { outsideEveryProject, projectIndexForCwd } from "./cwd.ts";
 import { decodeFrame } from "./decode.ts";
 import { checkCall } from "./policy.ts";
@@ -252,7 +255,18 @@ export class LeadCalls {
     checkCall(agent, frame.call);
     const caller: LeadCaller = { by: leadBy(projectRef), projectRef, agent, via: machineId };
     if (frame.threadId !== undefined) caller.threadId = frame.threadId;
-    const result = await handler(caller, frame.call);
+    const recovery = agent.kind === "lead" && thread ? recoveryForCall(this.hub, projectRef, thread, frame.call) : undefined;
+    let result;
+    try {
+      result = await handler(caller, frame.call);
+    } catch (error) {
+      if (error instanceof OrderScopeRefusal) recovery?.(error.order);
+      if (error instanceof SharedFundingRefusal && recovery) {
+        const order = callOrder(this.hub, frame.call as Record<string, unknown>, undefined);
+        if (order) recovery(order);
+      }
+      throw error;
+    }
     // What the lead's turn did for an order is what its chat messages are about (chat/about.ts).
     if (agent.kind === "lead" && TOUCHING_OPS.includes(frame.call.op)) {
       const order = callOrder(this.hub, frame.call as Record<string, unknown>, result);

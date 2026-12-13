@@ -37,12 +37,12 @@ const settle = async () => {
 };
 
 /** A hub with `items` on storefront's list; checklist_remove takes them off and is kept. Unconnected with `offline`. */
-async function mount(items: TodoItem[], { offline = false, launch }: { offline?: boolean; launch?: (layer: ReturnType<typeof createDataLayer>) => void } = {}) {
+async function mount(items: TodoItem[], { offline = false, truncated = false, launch }: { offline?: boolean; truncated?: boolean; launch?: (layer: ReturnType<typeof createDataLayer>) => void } = {}) {
   const hub = { items, removes: [] as ChecklistRemoveInput[] };
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const api: HubApi = {
     call: (tool, input) => {
-      if (tool === "checklist_get") return Promise.resolve({ ok: true, output: { projectRef: project, items: hub.items, updatedAt: AT } });
+      if (tool === "checklist_get") return Promise.resolve({ ok: true, output: { projectRef: project, items: hub.items, updatedAt: AT, truncated } });
       if (tool === "checklist_remove") {
         const remove = input as ChecklistRemoveInput;
         hub.removes.push(remove);
@@ -58,15 +58,16 @@ async function mount(items: TodoItem[], { offline = false, launch }: { offline?:
   };
   const layer = createDataLayer(api);
   launch?.(layer);
-  act(() => {
+  const show = (open: boolean) => act(() => {
     root.render(
       <UiProvider>
         <DataProvider layer={layer}>
-          <ChecklistPane project={project} />
+          {open && <ChecklistPane project={project} />}
         </DataProvider>
       </UiProvider>,
     );
   });
+  show(true);
   const connect = async () => {
     act(() => {
       send(live());
@@ -74,12 +75,12 @@ async function mount(items: TodoItem[], { offline = false, launch }: { offline?:
     });
     await settle();
   };
-  if (offline) return { hub, connect, send: (f: Parameters<typeof send>[0]) => act(() => send(f)) };
+  if (offline) return { hub, connect, show, send: (f: Parameters<typeof send>[0]) => act(() => send(f)) };
   await connect();
   // Done unfolded, so its rows are on screen.
   const fold = [...host.querySelectorAll("button")].find((b) => b.textContent.startsWith("Done"));
   if (fold?.getAttribute("aria-expanded") === "false") act(() => fold.click());
-  return { hub, connect, send: (f: Parameters<typeof send>[0]) => act(() => send(f)) };
+  return { hub, connect, show, send: (f: Parameters<typeof send>[0]) => act(() => send(f)) };
 }
 
 const rows = () => [...host.querySelectorAll<HTMLElement>("[data-item]")].map((r) => r.dataset["item"]);
@@ -98,6 +99,31 @@ const undoGone = async () => {
 };
 
 const LIST = [todo(1, "done", "Receipts"), todo(2, "doing", "Dark mode"), todo(3, "todo", "Release notes"), todo(4, "done", "Gift cards")];
+
+it("rechecks a cached doing item on reopen when a closed order's Monitor expires without a checklist event", async () => {
+  const link = { workstreamId: "W1" };
+  const { hub, show } = await mount([{ ...todo(1, "doing", "Report"), link }]);
+  expect(host.textContent).toContain("Doing");
+  show(false);
+  show(true);
+  await settle();
+  expect(host.textContent).toContain("Doing");
+  show(false);
+  hub.items = [{ ...todo(1, "todo", "Verify: Report"), link }];
+  show(true);
+  await settle();
+  expect(host.textContent).toContain("Verify: Report");
+  expect(hub.removes).toEqual([]);
+});
+
+it("marks a partial history instead of counting it as the whole plan and clears only the done items shown", async () => {
+  const { hub } = await mount(LIST, { truncated: true });
+  expect(host.textContent).toContain("Older completions are kept");
+  expect(host.querySelector('[role="progressbar"]')).toBeNull();
+  await click("Clear shown done items");
+  await undoGone();
+  expect(hub.removes).toEqual([{ projectRef: project, ids: [1, 4] }]);
+});
 
 it("deletes an item from its hover button at once, and Undo puts it back without the hub hearing", async () => {
   const { hub } = await mount(LIST);

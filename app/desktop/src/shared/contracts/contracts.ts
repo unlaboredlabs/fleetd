@@ -2838,6 +2838,7 @@ export type ChatMessage = {
    * so and asked them to send it again, so it waits on the lead no more. Sending the same words again takes it off.
    */
   turnFailed?: string;
+  turnStopped?: true;
   /** Set when the text was last appended to, or an item's state changed. */
   updatedAt?: Timestamp;
   /**
@@ -7696,6 +7697,7 @@ export type PrCouncilChoice = {
 export type PrCouncilAsk = {
   choices: PrCouncilChoice[];
   limit: PrCouncilLimit;
+  revision?: string;
   why: string;
 };
 
@@ -7757,6 +7759,7 @@ export type ReviewChooseInput = {
   choice: ReviewChoice;
   number: number;
   repo: GitHubRepo;
+  revision?: string;
 };
 
 export type ReviewChooseOutput = {

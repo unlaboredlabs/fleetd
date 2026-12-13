@@ -4,7 +4,7 @@
 // councilWords.ts, which the phone shares. An error in here shows a line with Try again, never a blank PR.
 import { Check, CornerDownRight, ExternalLink, X } from "lucide-react";
 import { Component, useCallback, useState, type ReactNode } from "react";
-import type { PrCouncil, PrCouncilChoice, PrCouncilFinding, ProjectRef, ReviewChoice } from "../../../shared/contracts";
+import type { PrCouncil, PrCouncilAsk, PrCouncilFinding, ProjectRef, ReviewChoice } from "../../../shared/contracts";
 import { reportError } from "../../src/Boundary";
 import { Button, Text, Tooltip, cx } from "../../ui";
 import { navigate } from "../shell/navigation";
@@ -55,7 +55,7 @@ function CouncilBody({ council, repo, number, project }: CouncilProps) {
           ))}
         </ul>
       ) : null}
-      {council.ask !== undefined ? <Ask why={council.ask.why} choices={council.ask.choices} repo={repo} number={number} /> : null}
+      {council.ask !== undefined ? <Ask key={council.ask.revision} {...council.ask} repo={repo} number={number} /> : null}
       {groups.map((g) =>
         g.bucket === "note" ? <Notes key={g.bucket} group={g} project={project} /> : <FindingGroup key={g.bucket} group={g} project={project} />,
       )}
@@ -64,7 +64,7 @@ function CouncilBody({ council, repo, number, project }: CouncilProps) {
 }
 
 /** review_choose for one PR: the call, whether it's on its way, and the workspace's refusal. */
-export function useChoose(repo: string, number: number) {
+export function useChoose(repo: string, number: number, revision?: string) {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [pending, setPending] = useState<ReviewChoice | null>(null);
@@ -74,7 +74,7 @@ export function useChoose(repo: string, number: number) {
     (choice: ReviewChoice) => {
       setPending(choice);
       setProblem(null);
-      hubCall("review_choose", { repo, number, choice }).then(
+      hubCall("review_choose", { repo, number, choice, ...(revision !== undefined ? { revision } : {}) }).then(
         () => {
           setPending(null);
           setChosen(choice);
@@ -86,14 +86,14 @@ export function useChoose(repo: string, number: number) {
         },
       );
     },
-    [hubCall, refetch, repo, number],
+    [hubCall, refetch, repo, number, revision],
   );
   return { choose, pending, chosen, problem };
 }
 
-function Ask({ why, choices, repo, number }: { why: string; choices: readonly PrCouncilChoice[]; repo: string; number: number }) {
+function Ask({ why, choices, revision, repo, number }: PrCouncilAsk & { repo: string; number: number }) {
   const live = useLive();
-  const { choose, pending, chosen, problem } = useChoose(repo, number);
+  const { choose, pending, chosen, problem } = useChoose(repo, number, revision);
   return (
     <div className={c.ask} role="group" aria-label="Review limit">
       <Text size="sm">{why}</Text>

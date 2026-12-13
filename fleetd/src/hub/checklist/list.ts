@@ -1,10 +1,12 @@
 // A project's checklist as the lead keeps it, without the database (index.ts stores it): an edit and a call checked
 // as the contracts do, the list after an edit, and its lines in the lead's digest.
-import type { TodoItem, TodoLink, TodoState } from "../../shared/contracts.ts";
+import type { TodoItem, TodoLink, TodoState, Workstream } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { LeadCall } from "../lead_calls/types.ts";
+import { oneLine } from "../leads/text.ts";
 
 export const CHECKLIST_MAX = 50;
+export const CHECKLIST_OPEN_MAX = 50;
 
 /** One change: without `id` it adds an item, with `id` it sets that item's text, state or link, or removes it. */
 export type TodoEdit = { id?: number; text?: string; state?: TodoState; link?: TodoLink; remove?: boolean };
@@ -21,6 +23,28 @@ export type Checklist = {
 
 export const doneCount = (list: Checklist) => list.items.filter((i) => i.state === "done").length;
 
+export function checklistView(list: Checklist): { items: TodoItem[]; truncated?: boolean; next?: string } {
+  if (list.items.length <= CHECKLIST_MAX) return { items: list.items };
+  const open = list.items.filter((entry) => entry.state !== "done");
+  const recent = list.items.filter((entry) => entry.state === "done")
+    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt) || right.id - left.id)
+    .slice(0, CHECKLIST_MAX - open.length);
+  return {
+    items: [...open, ...recent],
+    truncated: true,
+    next: `Showing all open items and ${recent.length} of ${list.items.length - open.length} done. Older completions are kept.`,
+  };
+}
+
+export function checklistReply(list: Checklist, at: string, next: string) {
+  const view = checklistView(list);
+  const items = view.items.filter((entry) => entry.state !== "done" || entry.updatedAt === at);
+  const doneIds = view.items.filter((entry) => entry.state === "done" && entry.updatedAt !== at).map((entry) => entry.id);
+  if (view.truncated) next += ` ${view.next} Edit by id, not replace.`;
+  if (doneIds.length) next += " Earlier done items shown by id only in doneIds.";
+  return { items, ...(doneIds.length ? { doneIds } : {}), ...(view.truncated ? { truncated: true } : {}), next };
+}
+
 export const linkEmpty = (l: TodoLink) => l.pr === undefined && l.taskId === undefined && l.workstreamId === undefined;
 
 /** Keys in the Rust struct's order, absent fields left out, so stored rows read the same. */
@@ -34,14 +58,18 @@ export function item(i: TodoItem): TodoItem {
 
 export function idsFix(list: Checklist): string {
   if (list.items.length === 0) return "The checklist is empty: add items without an id.";
-  return `Its items are ${list.items.map((i) => i.id).join(", ")}.`;
+  const view = checklistView(list);
+  return `Its visible items are ${view.items.map((entry) => entry.id).join(", ")}.${view.next ? ` ${view.next}` : ""}`;
 }
 
 /**
  * The call's edits, in order, on `list`; a refusal (thrown) leaves it as it was. Ids are never reused, so an id the
  * lead still holds from a removed item can't name a new one.
  */
-export function edited(list: Checklist, call: ChecklistCall, at: string): Checklist {
+export function edited(list: Checklist, call: ChecklistCall, at: string, live?: Liveness): Checklist {
+  if (call.replace && list.items.length > CHECKLIST_MAX) {
+    throw new ToolError("invalid", "Cannot replace a checklist with hidden completions.", "Edit or remove items by id instead.");
+  }
   const next: Checklist = { ...list, items: call.replace === true ? [] : list.items.map((i) => ({ ...i })) };
   for (const edit of call.items) {
     if (edit.id === undefined) {
@@ -71,11 +99,13 @@ export function edited(list: Checklist, call: ChecklistCall, at: string): Checkl
     }
     next.items[at_] = item(after);
   }
-  if (next.items.length > CHECKLIST_MAX) {
+  let open = next.items.length - doneCount(next);
+  if (open > CHECKLIST_OPEN_MAX && live) open = next.items.length - doneCount(presentChecklist(next, live));
+  if (open > CHECKLIST_OPEN_MAX) {
     throw new ToolError(
       "invalid",
-      `The checklist holds ${CHECKLIST_MAX} items; this would make it ${next.items.length}.`,
-      "Remove done items, or merge small ones into one.",
+      `The checklist holds ${CHECKLIST_OPEN_MAX} open items; this would make it ${open}.`,
+      "Update outcomes you have verified, or combine related items. Done items don't count.",
     );
   }
   return next;
@@ -100,7 +130,30 @@ export const STALE_MS = 3 * DAY_MS;
 export const STALE_SHOWN = 10;
 
 /** What runs behind a link, as the hub stores it: an open order with a queued, running or idle agent, a live task, a PR on the train. */
-export type Liveness = { order(workstreamId: string): boolean; task(taskId: string): boolean; pr(url: string): boolean };
+export type Liveness = {
+  order(workstreamId: string): boolean;
+  orderRecord?(workstreamId: string): Workstream | undefined;
+  task(taskId: string): boolean;
+  pr(url: string): boolean;
+  closed?(workstreamId: string): boolean;
+  ended?(link: TodoLink): boolean;
+  waiting?(link: TodoLink): boolean;
+  belongs?(link: TodoLink, workstreamId: string): boolean;
+};
+
+export function presentChecklist(list: Checklist, live: Liveness): Checklist {
+  const items = list.items.map((entry): TodoItem => {
+    const link = entry.link;
+    if (entry.state !== "doing" || entry.person || !link?.workstreamId || link.taskId || link.pr) return entry;
+    const order = live.orderRecord?.(link.workstreamId);
+    if (order?.state !== "done" || !(Date.parse(entry.updatedAt) < Date.parse(order.updatedAt)) || linkLive(link, live)) return entry;
+    if (order.brief?.incident && order.recovery?.recovered?.trim() && !order.recovery.blocker && order.title === entry.text) {
+      return { ...entry, state: "done" };
+    }
+    return { ...entry, state: "todo", text: oneLine(`Verify: ${entry.text}`, 200) };
+  });
+  return { ...list, items };
+}
 
 /** Whether any part of the item's link has something live behind it; no link has nothing. */
 export function linkLive(link: TodoLink | undefined, live: Liveness): boolean {
@@ -108,33 +161,71 @@ export function linkLive(link: TodoLink | undefined, live: Liveness): boolean {
   return (
     (link.workstreamId !== undefined && live.order(link.workstreamId)) ||
     (link.taskId !== undefined && live.task(link.taskId)) ||
-    (link.pr !== undefined && live.pr(link.pr))
+    (link.pr !== undefined && live.pr(link.pr)) ||
+    live.waiting?.(link) === true
   );
 }
 
 /** Whole days the item has been unchanged at `nowMs` when it is stale; undefined when it isn't. */
 export function staleDays(i: TodoItem, nowMs: number, live: Liveness): number | undefined {
-  if (i.state === "done") return undefined;
+  if (i.state === "done" || linkLive(i.link, live)) return undefined;
+  return ageDays(i, nowMs);
+}
+
+function ageDays(i: TodoItem, nowMs: number): number | undefined {
   const age = nowMs - Date.parse(i.updatedAt);
-  if (!(age >= STALE_MS) || linkLive(i.link, live)) return undefined;
-  return Math.floor(age / DAY_MS);
+  return age >= STALE_MS ? Math.floor(age / DAY_MS) : undefined;
 }
 
 const itemLine = (i: TodoItem) => `- ${i.id} ${i.state === "doing" ? "doing" : "todo"}: ${i.text}${linkWords(i.link)}`;
 
-/**
- * The digest's Checklist section of `list`: how far along it is, then the stale items not done (at most STALE_SHOWN,
- * then a count of the rest), then every other item not done, in order. Undefined while empty.
- */
+function reconcile(entry: TodoItem, reason: string) {
+  const link = oneLine(linkWords(entry.link), 80);
+  return `- Reconcile ${entry.id} ${entry.state}: ${oneLine(entry.text, 100)}${link ? ` ${link}` : ""} (${reason})`;
+}
+
+const verify = "Check the outcome. Use `checklist` to mark verified items done or correct stale links and states. Ending work is not proof.";
+
+export function closeReminder(list: Checklist, workstreamId: string, live: Liveness): string | undefined {
+  const pending = list.items.filter(({ state, link }) => state !== "done" && link &&
+    (link.workstreamId === workstreamId || live.belongs?.(link, workstreamId)) && !linkLive(link, live));
+  if (!pending.length) return undefined;
+  const lines = pending.slice(0, STALE_SHOWN).map((entry) => reconcile(entry, "order closed"));
+  if (pending.length > lines.length) lines.push(`Also check items ${pending.slice(lines.length).map((entry) => entry.id).join(", ")}.`);
+  return [verify, ...lines].join("\n");
+}
+
 export function digestOf(list: Checklist, nowMs: number, live: Liveness): string[] | undefined {
   if (list.items.length === 0) return undefined;
-  const lines = [`${doneCount(list)} of ${list.items.length} done; keep it current with \`checklist\``];
-  const open = list.items.filter((i) => i.state !== "done").map((i) => ({ i, days: staleDays(i, nowMs, live) }));
-  const stale = open.filter((x) => x.days !== undefined);
-  for (const { i, days } of stale.slice(0, STALE_SHOWN)) lines.push(`${itemLine(i)} (unchanged ${days} d, nothing running)`);
-  if (stale.length > STALE_SHOWN) lines.push(`(+${stale.length - STALE_SHOWN} more stale items)`);
-  for (const { i } of open.filter((x) => x.days === undefined)) lines.push(itemLine(i));
-  return lines;
+  const ended: { entry: TodoItem; reason: string }[] = [];
+  const stale: typeof ended = [];
+  const rest: string[] = [];
+  for (const entry of list.items) {
+    if (entry.state === "done") continue;
+    const link = entry.link;
+    if (!linkLive(link, live)) {
+      if (link?.workstreamId && live.closed?.(link.workstreamId)) {
+        ended.push({ entry, reason: "order closed" });
+        continue;
+      }
+      if (link && live.ended?.(link)) {
+        ended.push({ entry, reason: "linked work ended" });
+        continue;
+      }
+      const days = ageDays(entry, nowMs);
+      if (days !== undefined) {
+        stale.push({ entry, reason: `unchanged ${days} d, nothing running` });
+        continue;
+      }
+    }
+    rest.push(itemLine(entry));
+  }
+  const flagged = [...ended, ...stale];
+  const others = flagged.slice(1).map(({ entry }) => entry.id);
+  const also = others.length ? ` Also check: ${others.join(", ")}.` : "";
+  const lines = [`${doneCount(list)} of ${list.items.length} done; ${flagged.length ? verify + also : "keep it current with `checklist`"}`];
+  for (const { entry, reason } of flagged.slice(0, STALE_SHOWN)) lines.push(reconcile(entry, reason));
+  return [...lines, ...rest];
 }
 
 export const invalid = (why: string) => new ToolError("invalid", `Invalid checklist call: ${why}.`);

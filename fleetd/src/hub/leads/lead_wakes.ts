@@ -1,25 +1,31 @@
 // Wakes to a lead: triggers for one lead are debounced and coalesced into a
 // single message, the code-rendered digest then one event line per trigger (`events`).
 import { confirmAsk, setFact } from "../chat/asks.ts";
+import { chat } from "../chat/index.ts";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
+import { dispatchFollowUp, type FollowUp } from "../checklist/follow_up.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
+import { writeQueue } from "../queue/index.ts";
 import * as repos from "../repos/store.ts";
 import { digestLine as steerLine } from "../steer/index.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
+import { RedDeferred, type RedNotice, redNotices, redPending, redTaken, withoutRed } from "../train/main_red.ts";
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
 import { taskOrder } from "../chat/about.ts";
 import { sendRunId } from "../executor/sessions.ts";
+import { executors } from "../executor/index.ts";
+import { failedDispatch, finishRecovery, resolveRecovery } from "./recovery.ts";
 import { bindInput, localOrder, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
 import { incidentStalls } from "./incident.ts";
-import { stalledLines } from "./stalled.ts";
+import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 import { OWED_LINE, wakeFacts } from "./owed_rules.ts";
 import { asksToGo, askTaken } from "./owed.ts";
@@ -39,6 +45,9 @@ const ORDER_LINE = 300;
 /** One event line per trigger, in the order they came. */
 export function triggerLines(triggers: Trigger[]): string[] {
   return triggers.map((t) => {
+    if (t.kind === "line" && t.cutOff?.messageIds?.length) {
+      return `${t.text} Answer the still-open messages ${t.cutOff.messageIds.map((id) => `[${id}]`).join(" ")} by id.`;
+    }
     if (t.kind === "line") return t.text;
     if (t.text.includes("\n") || [...t.text].length > ORDER_LINE) {
       // An order that says more than a line goes in whole: the one line would cut it.
@@ -136,7 +145,7 @@ export const wakeRequestId = (r: ProjectRef, sessionGeneration: number, at: stri
 function displayOrders(hub: Hub, r: ProjectRef, triggers: Trigger[], explicit: string[]): string[] {
   const orders = new Set(explicit);
   for (const t of triggers) {
-    if (t.kind !== "line" || t.workstreamId || t.line === "factory") continue;
+    if (t.kind !== "line" || t.workstreamId || t.mainRed || t.line === "factory") continue;
     for (const [id] of t.text.matchAll(/\b[WT][1-9][0-9]*\b/g)) {
       const order = id.startsWith("T") ? taskOrder(hub, id) : id;
       if (order && localOrder(hub, r, order)) orders.add(order);
@@ -169,7 +178,7 @@ export class LeadWakes {
   /** The idle stretch whose idle line the project's lead was shown: one line per stretch. */
   private readonly idleShown = new Map<string, number>();
   /** A wake to a cold lead, or one whose MCP servers changed, starts a fresh session (set by the leads area). */
-  freshIfDue: (r: ProjectRef, first: string, input: LeadInput) => Promise<boolean> = async () => false;
+  freshIfDue: (r: ProjectRef, first: string, input: LeadInput, follow?: FollowUp) => Promise<boolean> = async () => false;
 
   constructor(
     private readonly hub: Hub,
@@ -231,7 +240,7 @@ export class LeadWakes {
 
   /** The lead digest as of now: the state block at the top of its first message and of every wake. */
   digest(r: ProjectRef): string {
-    return this.digestToSend(r).text;
+    return [this.digestToSend(r).text, ...recoveryLines(this.hub, r)].join("\n");
   }
 
   /** The idle line of stretch `since` reached the lead: later digests leave it out until the next stretch. */
@@ -243,11 +252,14 @@ export class LeadWakes {
    * The digest, and the idle stretch whose line it carries. `clean`: as of no wake, for a new session's first message,
    * whatever wakes the session before it had.
    */
-  digestToSend(r: ProjectRef, clean = false): { text: string; idleSince?: number } {
+  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true, queuedDrafts?: ReadonlySet<string>): { text: string; idleSince?: number; red: RedNotice[] } {
     const hooks = leadWiring(this.hub).hooks;
     const project = store(this.hub).projectGet(r);
-    const workstreams = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
-    const since = clean ? undefined : this.records.leadGet(r)?.lastWakeAt;
+    const lead = clean ? undefined : this.records.leadGet(r);
+    const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
+    if (!queuedDrafts && open.some(work => !work.brief)) queuedDrafts = writeQueue(this.hub).queuedDrafts(r, lead && threadOf(lead));
+    const workstreams = open.filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
+    const since = lead?.lastWakeAt;
     const requests = openRequests(this.hub, r, 50);
     const decisions = decisionsInProject(this.hub, r, 500);
     const tasks = hooks.tasks?.digestLines(r, since, 50);
@@ -255,7 +267,7 @@ export class LeadWakes {
     const usage = hooks.usageGate?.(r);
     let idle: string | undefined;
     let idleSince: number | undefined;
-    if (agents) {
+    if (agents && suggestStarts) {
       // An agent the disk guard holds is queued with no slot claim yet, so `agents.queued` doesn't count it.
       const held = new Set(this.hub.db.all<{ id: string }>(
         "SELECT DISTINCT workstream_id AS id FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND state = 'queued'",
@@ -267,6 +279,7 @@ export class LeadWakes {
         idleSince = agents.idleSinceMs;
       }
     }
+    const red = includeRed ? redNotices(this.hub, r) : [];
     const text = renderLeadDigest({
       projectRef: r,
       title: project?.title ?? r.projectId,
@@ -287,7 +300,7 @@ export class LeadWakes {
       ...(tasks ? { tasks } : {}),
       ...(() => {
         const train = hooks.trainLines?.(r, since);
-        return train ? { train } : {};
+        return red.length ? { train: [...red.map((notice) => notice.text), ...(train ?? [])] } : train ? { train } : {};
       })(),
       ...(() => {
         const elsewhere = hooks.elsewhere?.(r);
@@ -300,7 +313,7 @@ export class LeadWakes {
       facts: this.workstreamFacts(workstreams),
       proofByUse: proofOn(this.hub, r),
     });
-    return { text, ...(idleSince === undefined ? {} : { idleSince }) };
+    return { text, red: red.filter((notice) => text.includes(notice.text)), ...(idleSince === undefined ? {} : { idleSince }) };
   }
 
   /** Per workstream with a brief: its steers. */
@@ -334,22 +347,70 @@ export class LeadWakes {
   private async flushInner(r: ProjectRef, all: Trigger[]): Promise<void> {
     // A flush due after the hub stopped has no store to read.
     if (this.hub.shutdown.signal.aborted) return;
+    const other = all.filter(t => t.kind !== "line" || t.line !== "follow_up");
+    if (other.length !== all.length && other.every(isQuiet)) {
+      const sent = await dispatchFollowUp(this.hub, r, follow => this.deliver(r, [...other, { kind: "line", line: "follow_up", text: follow.text }], follow));
+      if (!sent) for (const quiet of other) this.trigger(r, quiet);
+      return;
+    }
+    return this.deliver(r, other);
+  }
+
+  private async deliver(r: ProjectRef, all: Trigger[], follow?: FollowUp): Promise<void> {
+    const signal = this.hub.shutdown.signal;
     const key = keyOf(r);
     if (archivedNote(this.hub, r)) return void console.info(`lead wake of ${key} dropped: archived`);
+    for (const trigger of all) {
+      if (trigger.kind !== "line" || !trigger.cutOff || trigger.cutOff.messageIds) continue;
+      const read = await resolveRecovery(this.hub, r, trigger.cutOff);
+      if (signal.aborted) return;
+      if (!read) continue;
+      if (read.messageIds) {
+        trigger.cutOff = read;
+        continue;
+      }
+      const node = executors(this.hub);
+      if (node.isConnected(read.thread.machineId)) {
+        chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: "Waiting for the lead’s computer to send its run history before resuming." });
+      }
+      void node.awaitRunHistory(read.thread, read.runId, signal).then(() => {
+        if (!signal.aborted) this.trigger(r, trigger);
+      });
+    }
     const lead = this.records.leadGet(r);
     // No lead yet: its first message carries the digest, which shows the same state.
     if (!lead) return void console.info(`lead wake of ${key} dropped: project has no lead`);
     // An archived project's lead takes no turns.
     if (store(this.hub).projectGet(r)?.archivedAt !== undefined) return;
     const wiring = leadWiring(this.hub);
+    const thread = threadOf(lead);
+    const online = wiring.ports.isOnline?.(thread.machineId) !== false;
     // The lead's first message listed every intent made before it started; a wake would say it twice.
     // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped,
     // and one answered for some of its messages asks only for the rest.
     let ask: { text: string; ids: string[] } | undefined | null = null;
+    const alerts: RedNotice[] = [];
     const passed = all.flatMap((t): Trigger[] => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
         return !w || w.createdAt >= lead.startedAt ? [t] : [];
+      }
+      if (t.cutOff) {
+        const { thread: from, messageIds } = t.cutOff;
+        if (!messageIds || from.threadId !== thread.threadId || from.machineId !== thread.machineId) return [];
+        const open = chat(this.hub).open(r).filter((message) => messageIds.includes(message.messageId));
+        if (messageIds.length && !open.length) {
+          finishRecovery(this.hub, r, t.cutOff);
+          return [];
+        }
+        return [{ ...t, cutOff: { ...t.cutOff, messageIds: open.map((message) => message.messageId) } }];
+      }
+      if (t.mainRed !== undefined) {
+        if (!online) return [];
+        const notice = redPending(this.hub, r, t.mainRed);
+        if (!notice) return [];
+        alerts.push(notice);
+        return [{ ...t, text: notice.text }];
       }
       if (t.line === "unanswered" && wiring.hooks.unansweredAsk) {
         if (ask === null) ask = wiring.hooks.unansweredAsk(r);
@@ -358,9 +419,8 @@ export class LeadWakes {
       return [t];
     });
     // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
-    const triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
+    let triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
-    const thread = threadOf(lead);
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
     if (wiring.hooks.usageHold?.(thread) !== undefined) {
       const clear = wiring.hooks.whenClear?.(thread) ?? Promise.resolve();
@@ -387,6 +447,8 @@ export class LeadWakes {
       // (`ask` is set inside the triggers' callback, which TypeScript doesn't follow.)
       const asked = (ask as { ids: string[] } | undefined | null)?.ids;
       input = asked ? { kind: "unknown", asked } : { kind: "unknown" };
+      const cutOff = [...new Set(triggers.flatMap((trigger) => trigger.kind === "line" ? trigger.cutOff?.messageIds ?? [] : []))];
+      if (cutOff.length) input.cutOff = cutOff;
     } else {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.
@@ -398,43 +460,91 @@ export class LeadWakes {
         input = { kind: "background", continuations, funding: [...new Set(funding)] };
       }
     }
+    const intents = triggers.flatMap(trigger => trigger.kind === "intent" ? [trigger.workstreamId] : []);
+    if (intents.length) input.intents = intents;
+    const updates = triggers.filter(trigger => trigger.kind !== "line" || !trigger.startRetry);
+    if (updates.length) triggers = updates;
     // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
     this.sending.set(key, triggers);
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
     try {
-      fresh = await this.freshIfDue(r, renderWake(prompts(this.hub.db).current(r), "", triggers), input);
+      if (!follow?.retry?.startsWith("fleetd-wake:")) {
+        fresh = await this.freshIfDue(r, renderWake(prompts(this.hub.db).current(r), "", triggers), input, follow);
+      }
     } catch (error) {
+      if (follow) return;
       console.warn(`fresh lead of ${key} not started; resuming it:`, error);
     }
     const at = this.nowIso();
     let current = lead;
     let queued = false;
     let request: string | undefined;
+    const recovered = () => {
+      for (const trigger of triggers) if (trigger.kind === "line" && trigger.cutOff) finishRecovery(this.hub, r, trigger.cutOff);
+    };
     if (fresh) {
+      recovered();
       current = this.records.leadGet(r) ?? lead;
       if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "asked");
     } else {
+      if (follow && (!follow.current() || follow.retry?.startsWith("fleetd-lead:"))) return;
       if (this.records.handingOff(r) || this.records.leadGet(r)?.threadId !== lead.threadId) {
         for (const trigger of triggers) this.trigger(r, trigger);
         return;
       }
-      const { text: digest, idleSince } = this.digestToSend(r);
-      const message = renderWake(set, digest, triggers);
+      const { text: digest, idleSince, red } = this.digestToSend(r, false, online, !follow);
+      if (!updates.length && !red.length && input.kind === "unknown") input.startRetry = true;
+      if (input.kind === "unknown" && input.asked && !red.length && triggers.every(trigger => trigger.kind === "line" && trigger.line === "unanswered")) input.askOnly = true;
+      const included = triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed));
+      const message = renderWake(set, digest, included);
+      if (intents.length) {
+        const lines = triggerLines(included);
+        let fromEnd = message.length - message.lastIndexOf(lines.join("\n"));
+        input.wakeEvents = lines.map((line, index) => {
+          const trigger = included[index]!;
+          const part = { fromEnd, length: line.length, ...(trigger.kind === "intent" ? { intent: trigger.workstreamId } : {}) };
+          fromEnd -= line.length + 1;
+          return part;
+        });
+      }
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
-        const id = wakeRequestId(r, lead.sessionGeneration, at);
+        const proposed = wakeRequestId(r, lead.sessionGeneration, at);
+        const id = follow ? follow.identify(proposed, thread.machineId) : proposed;
         const run = sendRunId(thread, id);
-        bindInput(this.hub, r, thread, run, input);
+        this.hub.db.transaction(() => {
+          bindInput(this.hub, r, thread, run, input);
+          recovered();
+        });
         if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
-        queued = await wiring.ports.send(thread, message, id);
+        alerts.push(...red.filter((notice) => !alerts.some((alert) => alert.key === notice.key)));
+        if (follow || alerts.length) withoutRed(this.hub).set(id, () => {
+          if (follow) throw new RedDeferred();
+          triggers = triggers.filter((trigger) => trigger.kind !== "line" || trigger.mainRed === undefined);
+          if (!triggers.length) throw new RedDeferred();
+          alerts.length = 0;
+          return renderWake(set, this.digestToSend(r, false, false).text, triggers);
+        });
+        try {
+          queued = await withRecovery(this.hub, r, input, id, message, text => wiring.ports.send(thread, text, id));
+          follow?.dispatched();
+        } catch (error) {
+          if (!signal.aborted && input.kind === "unknown" && input.cutOff) failedDispatch(this.hub, r, thread, run, input.cutOff, error);
+          throw error;
+        } finally {
+          withoutRed(this.hub).delete(id);
+        }
         if (input.kind === "unknown" && input.asked) confirmAsk(this.hub, r, run);
         request = id;
         this.idleSent(r, idleSince);
       } catch (error) {
+        if (error instanceof RedDeferred) return;
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }
+    follow?.accepted(request);
+    redTaken(this.hub, alerts, request);
     // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.
     const asks = triggers.flatMap((t) => (t.kind === "line" && t.line === OWED_LINE && t.workstreamId !== undefined ? [t.workstreamId] : []));
     if (asks.length > 0) askTaken(this.hub, asks, request);

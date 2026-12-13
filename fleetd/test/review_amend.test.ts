@@ -7,7 +7,7 @@ import { PrsGitHub } from "../src/hub/prs/github.ts";
 import { register } from "../src/hub/prs/tools.ts";
 import { getCouncil, recordChoice, setNeedsYou } from "../src/hub/reviews/council_store.ts";
 import { replanError, roster } from "../src/hub/reviews/plan.ts";
-import { runOf } from "../src/hub/reviews/run.ts";
+import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { record, type ReviewVerdict } from "../src/hub/reviews/verdicts.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
@@ -26,7 +26,7 @@ const pr = { repo: REPO, number: 7 };
 const grants = [{ role: "admin", machines: "*" }] as const;
 const summary = "Checked the complete change and the focused test cases on this head.";
 
-async function lab() {
+async function lab(initial = [first, second]) {
   const kit = new Kit();
   kits.push(kit);
   const { db, train, host } = kit;
@@ -34,14 +34,15 @@ async function lab() {
   const owner = hub.auth.keys.createKey("Owner device", [...grants], "human").info;
   project(hub, PROJECT);
   const order = workstream(hub, PROJECT, "Test order");
-  host.picked = [first, second].map(slot => ({ ...slot, fast: false, mandate: "exact" }));
+  host.picked = [first, second].map(slot => ({ ...slot, fast: false }));
+  host.assignedReviewers = () => initial.map(slot => ({ ...slot, fast: false, mandate: "exact" }));
   const reviews = withReviews(train, host);
   hub.area("merge_train", () => ({ train, reviews, host: new HubHost(hub) }));
   kit.pr(7, "fleetd/T7-example", { "file.md": "new version\n" });
   const change = await kit.enqueue(7);
-  const { changeId, headSha } = change;
+  const { changeId } = change;
   hub.area("prs", () => new PrsGitHub({ run: async () => ({ exitCode: 0, stderr: "", stdout: JSON.stringify({
-    number: 7, state: "OPEN", title: "Example", headRefOid: headSha, headRefName: change.branch,
+    number: 7, state: "OPEN", title: "Example", headRefOid: kit.change(7).headSha, headRefName: change.branch,
   }) }) }, kit.clock));
   const tools = new Registry();
   register(tools);
@@ -51,10 +52,11 @@ async function lab() {
     return result.output as PrGetOutput;
   };
   const run = () => runOf(db.conn, changeId)!;
-  const input = async (): Promise<ReviewAmendInput> => ({ ...pr, headSha, confirm: true, reviewers: [second],
+  const input = async (): Promise<ReviewAmendInput> => ({ ...pr, headSha: kit.change(7).headSha, confirm: true, reviewers: [second],
     revision: (await read()).reviewAssignment!.revision });
   const amend = (body: unknown, caller: Caller = owner) => tools.call(hub, caller, "review_amend", body);
   const write = (taskId: string, extra: Partial<ReviewVerdict> = {}) => {
+    const { headSha } = kit.change(7);
     const data = { taskId, prHeadSha: headSha, blocking: 0, nonBlocking: 0, summary, findings: [], ...extra };
     db.conn.query("INSERT INTO review_verdicts (task_id, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, ?)")
       .run(taskId, headSha, data.blocking, kit.clock.ms, JSON.stringify(data));
@@ -132,14 +134,18 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   const unrelated = runOf(db.conn, other.changeId);
   host.tasks.get("T50")!.parked = true;
   await reviews.again(change);
-  const request = run().pending!.request;
-  const body = await input();
+  expect(run().pending).toBeUndefined();
   const before = roster(run().slots);
   const proof = { command: "bun test", output: "not equal" };
   write("T51", { blocking: 1, nonBlocking: 1, findings: [
     { severity: "blocking", claim: "Broken result", evidence: "trace", repro: proof },
     { severity: "nonBlocking", claim: "Note to author" },
   ] });
+  await reviews.again(change);
+  expect(host.sends).toHaveLength(1);
+  const request = "legacy-usage-retry";
+  saveRun(db.conn, changeId, { ...run(), pending: { request, kind: "failure", why: run().slots[0]!.waiting! } }, kit.clock.ms);
+  const body = await input();
   train.records.startWait(change, WAIT_CI, headSha, 1, "waiting");
   train.records.startWait(change, WAIT_BLOCKED, headSha, 1, "waiting");
   const cancel = host.cancelTask.bind(host);
@@ -150,6 +156,7 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   const results = await Promise.all([amend(body), amend({ ...body, reviewers: [first] })]);
   host.cancelTask = cancel;
   expect(run().retiring).toEqual(["T50"]);
+  expect(reviewCanResume(db, "T50")).toBe(false);
   expect(host.task("T51")?.state).toBe("cancelled");
   expect(results[0]).toHaveProperty("output");
   expect(results[1]).toHaveProperty("error");
@@ -183,6 +190,7 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   write("T54", { resolved: [{ id: "M1", status: "open" }] });
   await restarted.handle({ seq: 1, eventType: "review.verdict", data: { taskId: "T54" } });
   expect(restarted.gateReady(change)).toBe(false);
+  expect(host.sends).toHaveLength(1);
   expect(getCouncil(db.conn, changeId)?.snapshot?.findings).toMatchObject([{ state: "open", claim: "Broken result" }, { claim: "Note to author" }]);
 });
 
@@ -197,6 +205,107 @@ test("a fixed partial finding keeps its ID when the replacement reports a differ
   expect(run().settled).toMatchObject([{ id: "M2", claim: "Different defect" }]);
   expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
     { state: "open", claim: "Different defect" }, { state: "fixed", claim: "Original defect" },
+  ]);
+});
+
+async function roundLimit() {
+  const fixture = await lab([first]);
+  const { kit, reviews, change, write } = fixture;
+  const council = () => getCouncil(kit.db.conn, change.changeId)!;
+  const resolved = [{ id: "M1", status: "open" as const }];
+  write("T50", { blocking: 1, findings: [{ severity: "blocking", claim: "Original defect" }] });
+  await reviews.again(change);
+  for (const taskId of ["T51", "T52"]) {
+    kit.pr(7, change.branch, { "file.md": `revision for ${taskId}\n` });
+    await kit.train.step(REPO);
+    write(taskId, { resolved });
+    await reviews.again(kit.change(7));
+  }
+  expect(council()).toMatchObject({ round: 3, needsYou: { limit: "rounds" } });
+  const revision = (await fixture.read()).pr.council!.ask!.revision;
+  await reviews.choose(REPO, 7, "round", { by: "lead", isPerson: false, authorize: project => expect(project).toEqual(PROJECT) });
+  return { ...fixture, council, resolved, revision };
+}
+
+test("an old One more round click cannot override a grant after a same-head reviewer change", async () => {
+  const { kit, hub, owner, tools, reviews, write, input, amend, run, council, resolved } = await roundLimit();
+  const grant = council().choice;
+  expect(grant).toMatchObject({ choice: "round", by: "lead", headSha: kit.change(7).headSha });
+  expect(await amend({ ...await input(), reviewers: [first, second] })).toHaveProperty("output");
+  await reviews.again(kit.change(7));
+  write("T53", { resolved, blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  await reviews.again(kit.change(7));
+  const replacement = run();
+  const stale = await tools.call(hub, owner, "review_choose", { ...pr, choice: "round" });
+  expect(run()).toEqual(replacement);
+  for (const taskId of ["T53", "T54"]) expect(kit.host.task(taskId)?.state).toBe("running");
+  expect(await amend(await input())).toHaveProperty("output");
+  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original defect" }, { id: "M2", claim: "Replacement defect" }]);
+  expect(council().extraRounds).toBe(1);
+  expect(stale).toMatchObject({ error: { error: { code: "invalid" } } });
+  const audit = kit.db.conn.query<{ data: string }, []>("SELECT data FROM audit_log ORDER BY n LIMIT 1").get();
+  expect(JSON.parse(audit!.data).supersededChoice).toEqual(grant);
+});
+
+test("only the displayed replacement verdict can be accepted at the next same-head limit", async () => {
+  const { kit, hub, owner, tools, reviews, write, input, amend, run, read, revision } = await roundLimit();
+  expect(await amend(await input())).toHaveProperty("output");
+  const live = kit.change(7);
+  await reviews.again(live);
+  write("T53", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  await reviews.again(live);
+  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
+  for (const choice of ["merge", "round"]) {
+    for (const click of [{ ...pr, choice }, { ...pr, choice, revision }]) {
+      expect(await tools.call(hub, owner, "review_choose", click)).toMatchObject({ error: { error: { code: "invalid" } } });
+      expect(reviews.gateReady(live)).toBe(false);
+    }
+  }
+  const current = (await read()).pr.council!.ask!.revision;
+  expect(revision).toBeDefined();
+  expect(current).not.toBe(revision);
+  expect(await tools.call(hub, owner, "review_choose", { ...pr, choice: "merge", revision: current })).toHaveProperty("output");
+  expect(reviews.gateReady(live)).toBe(true);
+});
+
+test("an amendment reserves a partial finding inherited from a push before the first roster change", async () => {
+  const { kit, reviews, change, write, input, amend, run } = await lab();
+  write("T50", { blocking: 1, findings: [{ severity: "blocking", claim: "Original partial defect" }] });
+  await reviews.again(change);
+  kit.pr(7, change.branch, { "file.md": "new diff after partial report\n" });
+  await kit.train.step(REPO);
+  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original partial defect" }]);
+  expect(await amend(await input())).toHaveProperty("output");
+  const live = kit.change(7);
+  await reviews.again(live);
+  write("T54", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  await reviews.again(live);
+  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
+  expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
+    { state: "open", claim: "Replacement defect" }, { state: "fixed", claim: "Original partial defect" },
+  ]);
+});
+
+test("a push during replacement review reserves the partial blocker's ID after both reviewers resolve it", async () => {
+  const { kit, reviews, change, write, input, amend, run } = await lab([first]);
+  expect(await amend({ ...await input(), reviewers: [first, second] })).toHaveProperty("output");
+  await reviews.again(change);
+  write("T51", { blocking: 1, findings: [{ severity: "blocking", claim: "Partial defect" }] });
+  await reviews.again(change);
+  kit.pr(7, change.branch, { "file.md": "a different diff\n" });
+  await kit.train.step(REPO);
+  const live = kit.change(7);
+  expect(live.patchId).not.toBe(change.patchId);
+  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Partial defect" }]);
+  const restarted = withReviews(kit.restarted(), kit.host);
+  const resolved = [{ id: "M1", status: "fixed" as const }];
+  write("T53", { resolved, blocking: 1, findings: [{ severity: "blocking", claim: "Unrelated defect" }] });
+  write("T54", { resolved });
+  await restarted.again(live);
+  expect(restarted.gateReady(live)).toBe(false);
+  expect(run().settled).toMatchObject([{ id: "M2", claim: "Unrelated defect" }]);
+  expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
+    { state: "open", claim: "Unrelated defect" }, { state: "fixed", claim: "Partial defect" },
   ]);
 });
 

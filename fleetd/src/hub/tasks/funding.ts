@@ -10,8 +10,10 @@ import { numberOf, TaskRecords } from "./records.ts";
 
 export type { Funding };
 
+export class SharedFundingRefusal extends ToolError {}
+
 function refused(): never {
-  throw new ToolError("forbidden", "This request can't use the account that runs this shared work.",
+  throw new SharedFundingRefusal("forbidden", "This request can't use the account that runs this shared work.",
     "Keep the shared work as it is. New work can run in the requester's own order.");
 }
 
@@ -31,7 +33,11 @@ function check(accounts: Setup, funding: Funding, key: string | undefined) {
 }
 
 export function requireSharedProfile(hub: Hub, funding: Funding, profile: string, machine: string) {
-  const accounts = setup(hub, providerOf(profiles(hub).chosen(profile).model));
+  requireSharedModel(hub, funding, profiles(hub).chosen(profile).model, machine);
+}
+
+export function requireSharedModel(hub: Hub, funding: Funding, model: string | undefined, machine: string) {
+  const accounts = setup(hub, providerOf(model));
   const on = accounts.runsOn({ hub: true }, machine);
   if (on.kind === "refused") refused();
   check(accounts, funding, on.kind === "account" ? accountKey(on.account) : undefined);

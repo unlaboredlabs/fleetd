@@ -412,8 +412,9 @@ export class Chat {
     const rows = c
       .query<{ run_id: string; id: string }, [string, string, string]>(
         `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
-         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', iif(json_type(l.input, '$.asked') IS NULL, '$.unanswered', '$.asked'))) j
+         json_each(l.input) field, json_each(l.input, '$.' || field.key) j
          WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
+         AND field.key IN ('messageIds', 'unanswered', 'asked', 'cutOff')
          AND j.value IN (SELECT value FROM json_each(?3))`,
       )
       .all(r.machineId, r.projectId, JSON.stringify(ids));
@@ -425,13 +426,14 @@ export class Chat {
    * The person's messages in the session that no lead answer covers (answers.ts `openIds`), oldest first, of the
    * project's recent chat. Held ones aren't in the session yet; history isn't the person's.
    */
-  open(r: ProjectRef): ChatMessage[] {
+  open(r: ProjectRef, limit = 100): ChatMessage[] {
     const recent = this.many(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
        AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
-       ORDER BY seq DESC LIMIT 100`,
+       ORDER BY seq DESC LIMIT ?3`,
       r.machineId,
       r.projectId,
+      limit,
     );
     const ids = openIds(recent);
     return recent.filter((m) => m.author === "human" && ids.has(m.messageId)).reverse();
@@ -565,6 +567,7 @@ export class Chat {
    * kept a delivered message drawn as queued (2026-11-11).
    */
   setDelivery(message: ChatMessage, delivery: ChatDelivery): ChatMessage {
+    if (delivery === "turn" && this.db.conn.query("SELECT 1 FROM queued_writes WHERE client_request_id = ?").get(`chat:${message.messageId}`)) delivery = "queued";
     if (message.delivery === delivery) return message;
     const before = parseMs(message.updatedAt ?? message.createdAt) ?? 0;
     const out = { ...message, delivery, updatedAt: isoMs(Math.max(this.now(), before + 1)) };
@@ -606,11 +609,11 @@ export class Chat {
     return message;
   }
 
-  /** The failed turn's run that held `message` (`ChatMessage.turnFailed`), or none, in place. */
-  setTurnFailed(message: ChatMessage, runId: string | undefined): ChatMessage {
-    if (message.turnFailed === runId) return message;
-    if (runId === undefined) delete message.turnFailed;
-    else message.turnFailed = runId;
+  setTurnEnd(message: ChatMessage, outcome: { turnFailed: string } | { turnStopped: true } | undefined): ChatMessage {
+    if (!outcome && !message.turnFailed && !message.turnStopped) return message;
+    delete message.turnFailed;
+    delete message.turnStopped;
+    Object.assign(message, outcome);
     message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
     this.put(message);
     this.announce(message);
@@ -661,7 +664,7 @@ export class Chat {
 
   /** A human message waits for the project's lead to start. */
   hold(message: ChatMessage): void {
-    this.setHeld(message, true);
+    if (!message.turnStopped) this.setHeld(message, true);
   }
 
   /** The held message went to the lead. */

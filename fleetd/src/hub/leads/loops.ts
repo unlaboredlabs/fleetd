@@ -36,6 +36,7 @@ import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
 import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
+import { beginRecovery, pendingRecoveries } from "./recovery.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
 import { stopOrphans, syncAfterTurn } from "./sync.ts";
@@ -264,7 +265,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   }
   // Leads whose start didn't come up are started again by themselves; after a restart, at the time they were due.
   const retryLater = (r: ProjectRef, lead: StoredLead, seq?: number) =>
-    retryWhenDue(hub, r, lead, (p, line) => area.wakes.trigger(p, { kind: "line", line: "cut_off", text: line }), sleep, () => area.records.leadGet(r), seq);
+    retryWhenDue(hub, r, lead, (p, line) => area.wakes.trigger(p, { kind: "line", line: "cut_off", text: line, startRetry: true }), sleep, () => area.records.leadGet(r), seq);
   for (const lead of area.records.leadsList()) retryLater(lead.projectRef, lead);
   executorHooks(hub).onMcpSkipped((thread, change, at) => mcpSkipped(hub, thread, change, at));
   // A lead whose run the stall watchdog stopped, still on after STALL_GRACE_MS on its machine: started again.
@@ -298,11 +299,18 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   };
   // Leads whose turn was cut off carry on; one woken after its own turn ended badly waits for a completed turn.
   const carriedOn = new Set<string>();
+  for (const lead of area.records.leadsList()) {
+    if (lead.removed) continue;
+    for (const trigger of pendingRecoveries(hub, lead)) {
+      carriedOn.add(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`);
+      area.wakes.trigger(lead.projectRef, trigger);
+    }
+  }
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed"], (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     if (e.machineId !== undefined && e.threadId !== undefined) {
       const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
-      if (matched && area.records.handingOff(matched.projectRef)) return;
+      if (matched && (matched.removed || area.records.handingOff(matched.projectRef))) return;
       if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }
@@ -385,9 +393,9 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     if (found.end.kind === "own") {
       const carries = !carriedOn.has(key);
       // A turn the stall watchdog stopped: status + Activity say so, once per run, never "working" with nothing.
-      const stalled = e.data as { reason?: unknown; runId?: unknown } | undefined;
-      if (e.type === "thread.failed" && stalled?.reason === "stalled") {
-        const run = typeof stalled.runId === "string" ? stalled.runId : String(e.seq);
+      const failure = e.data as { reason?: unknown; runId?: unknown; error?: { class?: unknown } } | undefined;
+      if (e.type === "thread.failed" && failure?.reason === "stalled") {
+        const run = typeof failure.runId === "string" ? failure.runId : String(e.seq);
         const r = found.project;
         // Started again STALL_RESTARTS_MAX times in a row for the same message of the person's, and stalled each time:
         // its machine is the trouble. Nothing more starts by itself, and status + Activity say so.
@@ -404,6 +412,16 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));
+      } else if (typeof failure?.runId === "string" && (failure.error?.class === "overloaded" || failure.error?.class === "network")) {
+        const lead = area.records.leadGet(found.project);
+        if (!lead) return;
+        const thread = threadOf(lead);
+        const runId = failure.runId;
+        carriedOn.add(key);
+        void beginRecovery(hub, found.project, { thread, runId, carries }, found.end.text).then((trigger) => {
+          if (trigger) area.wakes.trigger(found.project, trigger);
+        }).catch((error) => console.warn("interrupted lead's messages not read:", error));
+        return;
       }
       if (!carries) return;
       carriedOn.add(key);

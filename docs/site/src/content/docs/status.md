@@ -53,6 +53,8 @@ Each piece of work sits in one group:
 
 A check failing on the main branch doesn't block the bot. Status shows a warning instead, such as "`ios sessions` is red on main, fix in progress", and the sidebar marks the bot **CI red**.
 
+If the same push check is still failing on the same commit after 15 minutes, with no fix or post-merge watch under way, fleetd alerts the merge train's lead once. The lead keeps seeing the failure in its updates until it's addressed. The alert doesn't open another order or rerun CI.
+
 ## Machines {#machines}
 
 A bot whose machine is offline shows as **blocked**, with the machine named. Its messages wait and go in once the machine is back. See [Machines](/docs/machines).

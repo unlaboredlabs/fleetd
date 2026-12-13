@@ -1,17 +1,20 @@
 // What actually entered the lead's current turn. Dispatch supplies the references, the node says which runs
 // started together. Neither the model's calls nor chat's recipient hints can select a person or an order here.
-import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { ChatMessage, PersonRef, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
+import { uuidFrom } from "../executor/ids.ts";
 import type { Funding } from "../executor/launch_call.ts";
 import { getOn, refOf } from "../people/store.ts";
+import { store } from "../store/hub_store.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[] };
-export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[]; askOnly?: true; cutOff?: string[]; startRetry?: true };
+export type LeadInput = (Unattended & { intents?: string[]; wakeTemplate?: string; wakeEvents?: { fromEnd: number; length: number; intent?: string }[] })
+  | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
 export const chatInput = (...messages: ChatMessage[]): LeadInput => ({ kind: "chat", messageIds: messages.map((m) => m.messageId) });
@@ -47,13 +50,14 @@ export function moveInput(hub: Hub, r: ProjectRef, from: ThreadRef, prior: strin
 
 /** Outstanding questions passed to this session by a prior handoff. These IDs describe recovery work only, never
  * authority. Once the session has posted a reply the normal chat tail determines what still waits. */
-export function recoveryQuestions(hub: Hub, r: ProjectRef, thread: ThreadRef): string[] {
+export function recoveryQuestions(hub: Hub, r: ProjectRef, thread: ThreadRef, runs?: ReadonlySet<string>): string[] {
   const row = hub.db.all<{ ids: string }>(`SELECT json_extract(input, '$.unanswered') AS ids FROM lead_run_inputs
     WHERE machine_id = ?1 AND project_id = ?2 AND thread_machine = ?3 AND thread_id = ?4
       AND json_extract(input, '$.kind') = 'unknown' AND json_type(input, '$.unanswered') = 'array'
-      AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-        AND substr(source, 1, length(?5)) = ?5 AND json_extract(data, '$.state') = 'final') LIMIT 1`,
-    [r.machineId, r.projectId, thread.machineId, thread.threadId, `lead:${thread.threadId}:`])[0];
+      AND CASE WHEN ?6 IS NOT NULL THEN run_id IN (SELECT value FROM json_each(?6))
+        ELSE NOT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+          AND substr(source, 1, length(?5)) = ?5 AND json_extract(data, '$.state') = 'final') END LIMIT 1`,
+    [r.machineId, r.projectId, thread.machineId, thread.threadId, `lead:${thread.threadId}:`, runs ? JSON.stringify([...runs]) : null])[0];
   return row ? JSON.parse(row.ids) as string[] : [];
 }
 
@@ -64,25 +68,69 @@ export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
   return w?.workstreamId === id && same(w.projectRef, r);
 }
 
+export function leadGroup(hub: Hub, project: ProjectRef, input: LeadInput | undefined): string | undefined {
+  let personId: string | undefined;
+  if (input?.kind === "steer") personId = input.personId;
+  if (input?.kind === "chat") {
+    for (const id of input.messageIds) {
+      const message = chat(hub).byId(id);
+      if (!message?.person || message.author !== "human" || !same(message.projectRef, project) || message.history || message.turnStopped ||
+        message.client === "share" || message.client === "shortcuts" || (personId && message.person.personId !== personId)) return;
+      personId = message.person.personId;
+    }
+  }
+  if (personId) return uuidFrom(JSON.stringify([project.machineId, project.projectId, personId]));
+}
+
+export function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): LeadInput | undefined {
+  const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+    WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+    [r.machineId, r.projectId, thread.machineId, thread.threadId, runId])[0];
+  return row ? JSON.parse(row.input) as LeadInput : undefined;
+}
+
+export function taskMessageContinuation(hub: Hub, thread: ThreadRef, order: Workstream): LeadOrigin | undefined {
+  const progress = executors(hub).pendingProgress(thread);
+  if (!progress || !order.startedBy) return;
+  const starter = getOn(hub.db.conn, order.startedBy.personId);
+  if (!starter || starter.removedAt) return;
+  const { projectRef, workstreamId } = order;
+  const records = new LeadRecords(hub.db);
+  const lead = records.leadGet(projectRef);
+  if (!lead || lead.removed || records.handingOff(projectRef) || lead.threadId !== thread.threadId || threadOf(lead).machineId !== thread.machineId) return;
+  const checkout = store(hub).checkoutGet(projectRef, thread.machineId);
+  const projectId = checkout?.nodeProjectId ?? (thread.machineId === projectRef.machineId ? projectRef.projectId : undefined);
+  if (!projectId || progress.projectId !== projectId) return;
+  const input = runInput(hub, projectRef, thread, progress.runId);
+  if ((input?.kind === "order" && input.workstreamId === workstreamId) ||
+      (input?.kind === "background" && !input.funding?.length && input.continuations?.length === 1 && input.continuations[0] === workstreamId)) {
+    return inputOrigin(hub, projectRef, [input]);
+  }
+}
+
 /** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
 export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
   const unknown = { kind: "unknown" } as const;
   const records = new LeadRecords(hub.db);
   if (records.handingOff(r)) return unknown;
   const lead = records.leadGet(r);
-  if (!lead || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
+  if (!lead || lead.removed || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
   const thread = threadOf(lead);
   const active = executors(hub).synchronizedThread(thread);
   const runs = active?.turnRunIds;
   if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return unknown;
   const inputs: LeadInput[] = [];
   for (const id of runs) {
-    const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
-      WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
-      [r.machineId, r.projectId, thread.machineId, thread.threadId, id])[0];
-    if (!row) return unknown;
-    inputs.push(JSON.parse(row.input) as LeadInput);
+    const input = runInput(hub, r, thread, id);
+    if (!input) return unknown;
+    inputs.push(input);
   }
+  return inputOrigin(hub, r, inputs);
+}
+
+export function inputOrigin(hub: Hub, r: ProjectRef, inputs: LeadInput[]): LeadOrigin {
+  const unknown = { kind: "unknown" } as const;
+  if (!inputs.length) return unknown;
   const first = inputs[0]!;
   if (first.kind === "order" && inputs.every((i) => i.kind === "order" && i.workstreamId === first.workstreamId)) {
     return localOrder(hub, r, first.workstreamId) ? first : unknown;
@@ -100,7 +148,7 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
     if (input.kind !== "chat" || !input.messageIds.length) return unknown;
     for (const id of input.messageIds) {
       const m = chat(hub).byId(id);
-      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || chat(hub).isHeld(m)) return unknown;
+      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || m.turnStopped || chat(hub).isHeld(m)) return unknown;
       messages.push(m);
     }
   }
@@ -132,7 +180,7 @@ export function turnMessages(hub: Hub, r: ProjectRef, thread: ThreadRef): { turn
     const input = row ? (JSON.parse(row.input) as LeadInput) : undefined;
     // A recovery wake hands the model the person's messages a restart left open: those entered this turn too.
     if (input?.kind === "chat") messageIds.push(...input.messageIds);
-    else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []));
+    else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []), ...(input.cutOff ?? []));
   }
   return { turn: runs[0]!, messageIds };
 }

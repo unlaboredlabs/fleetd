@@ -17,7 +17,7 @@ import { renderEvent } from "../leads/events.ts";
 import type { CallerAgent } from "../lead_calls/types.ts";
 import { requireOrderAccount } from "../leads/order_account.ts";
 import type { Funding } from "../tasks/funding.ts";
-import { bindInput } from "../leads/inputs.ts";
+import { bindInput, taskMessageContinuation } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
 import { threadOf } from "../leads/stored.ts";
@@ -38,7 +38,7 @@ export const RECEIPT_GRACE_MS = 120_000;
 
 /** Who sends a steer: a person's key, a lead for a task of its own project, or a task's agent for another agent of its
  * project (one recipient of its agent message, `dm.ts`). */
-export type By = { kind: "human"; caller: Caller } | { kind: "lead"; project: ProjectRef; agent: CallerAgent } | { kind: "agent"; from: Task; message: string };
+export type By = { kind: "human"; caller: Caller } | { kind: "lead"; project: ProjectRef; agent: CallerAgent; thread?: ThreadRef } | { kind: "agent"; from: Task; message: string };
 
 const stored = (by: By) => (by.kind === "human" ? `key:${by.caller.keyId}` : by.kind === "lead" ? "lead" : `agent:${by.from.taskId}`);
 const steerBy = (by: By): SteerBy =>
@@ -140,10 +140,13 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
   } else if (by.from.taskId === target.taskId) {
     throw invalid(`${target.taskId} is you.`, "Call `agents` to find the agent you mean, or ask your lead with ask_lead.");
   }
-  const funding = requireOrderAccount(hub, r, task.workstreamId, by.kind === "lead" ? by.agent : by, undefined, task);
+  const order = records.workstreamGet(task.workstreamId);
+  const continuation = order && by.kind === "lead" && by.agent.kind === "lead" && by.thread
+    ? taskMessageContinuation(hub, by.thread, order) : undefined;
+  const funding = requireOrderAccount(hub, r, task.workstreamId, by.kind === "lead" ? by.agent : by, continuation, task);
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
-  return { projectRef: r, workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef, funding };
+  return { projectRef: r, workstreamId: task.workstreamId, title: order?.title ?? "", task, thread: task.threadRef, funding };
 }
 
 function oneLine(text: string, max: number): string {
@@ -230,6 +233,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     ...(to.task ? { taskId: to.task.taskId } : {}),
   });
   let steer = ins.steer;
+  if (!ins.created && !to.task && (steer.thread.machineId !== to.thread.machineId || steer.thread.threadId !== to.thread.threadId)) return steer;
   if (!ins.created && !cut(hub, steer, crid)) return steer;
   if (ins.created) {
     emit(hub, steer, "steer.queued");
@@ -286,7 +290,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     const sent = await writeQueue(hub).send(to.thread, body, crid, undefined, { mode: req.mode === "now" ? "now" : "boundary", steer: steer.id, riders: [] });
     // A receipt can race the transport response (including a timeout).
     steer = steers.get(hub.db, steer.id)?.steer ?? steer;
-    if (sent.queued && steer.stage === "queued") {
+    if (sent.queued && steer.stage === "queued" && !steer.held) {
       steer = { ...steer, detail: `waiting for ${to.thread.machineId} (until ${sent.queuedUntil ? hhmm(sent.queuedUntil) : ""})` };
       steers.put(hub.db, steer);
     }
@@ -484,6 +488,7 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   const receipt = steer.held && r.stage === "acknowledged" ? r : confirmed(hub, steer, r);
   if (!receipt) return;
   r = receipt;
+  if (steer.held && "workstreamId" in steer.target) delete steer.detail;
   delete steer.held;
   // When the hub heard it, so the sweep's grace runs on the hub's own clock.
   const at = nowMs(hub.clock);

@@ -127,6 +127,7 @@ export type TrackedThread = {
   /** The session's latest run: undefined is unknown (after a hub restart), null is the node saying it has none. */
   runId: string | null | undefined;
   activeRunId?: string;
+  runningSession?: SessionSummary;
   /** Complete contributors, or an empty list when the turn cannot be attributed. */
   turnRunIds?: string[];
   /** Older nodes may omit inputs even when the last run appears to be the only one. */
@@ -404,6 +405,7 @@ class Applier {
       summary,
       runId: currentRun ?? null,
       ...(activeRunId !== undefined ? { activeRunId } : {}),
+      ...(activeRunId && activeRunId === latestRun && activeStatus === "running" ? { runningSession: session } : {}),
       activeRunStarting: starting,
       // Without complete input tracking only a lone first run can stand on its summary alone.
       ...(activeRunId && (activeStatus === "running" || activeStatus === "waiting")
@@ -428,7 +430,8 @@ class Applier {
     const runChanged = stored !== undefined && (stored.lastRunId !== currentRun || stored.lastRunStatus !== runStatus);
     // An unknown run always differs, even from a known absent one.
     const prevRunDiffers = !prev || prev[1] === undefined || (prev[1] ?? undefined) !== currentRun;
-    if (!prev || runChanged || prevRunDiffers || !sameSummary(prev[0], summary)) {
+    const inputsChanged = JSON.stringify(known?.turnRunIds) !== JSON.stringify(next.turnRunIds);
+    if (!prev || runChanged || prevRunDiffers || inputsChanged || !sameSummary(prev[0], summary)) {
       this.threads.push({
         summary,
         ...(sequence !== undefined ? { lastSequence: sequence } : {}),

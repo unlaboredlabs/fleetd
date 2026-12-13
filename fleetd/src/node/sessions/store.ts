@@ -77,12 +77,15 @@ export type SessionLocal = {
   carriedInputs?: { runId: string; text: string }[];
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
+  leadGroups?: [runId: string, group: string][];
+  legacyWaiting?: { ids: string[]; passes: number; startRetries?: string[] };
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
   stoppedFor?: { run: string; next: string };
   /** Tagged inputs still waiting for a receipt, including riders. */
   steerTracks?: Track[];
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
   retryAliases?: [string, string][];
+  stoppedRetryIds?: string[];
   /** The run writing host text, independent of other runs waiting out retry delays. */
   pumpRunId?: string;
   /** Scheduled network retries not yet handed to the host. */

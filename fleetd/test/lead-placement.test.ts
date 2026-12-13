@@ -346,7 +346,7 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(threadMachineOf(leadRow2)).toBe("beta");
       expect(leadRow2.threadId).not.toBe(started.threadId);
 
-      // Target beta received folder_restore + session_restore + launch(restore: true) containing the mid-move message once.
+      // Target beta restored the folder and session before receiving the mid-move message once.
       expect(policyReads).toEqual(["beta"]);
       expect(k.beta.restoredTranscripts.size).toBe(1);
       expect(k.beta.restoredFolders.size).toBe(1);
@@ -354,7 +354,13 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(launches).toHaveLength(1);
       const betaLaunch = launches[0] as Extract<SessionCall, { op: "launch" }>;
       expect(betaLaunch.restore).toBe(true);
-      expect(betaLaunch.prompt).toContain("What was our secret word?");
+      expect(betaLaunch.prompt).not.toContain("What was our secret word?");
+      expect(betaLaunch.ahead).toBe(true);
+      executors(k.hub).setRunnerReady("beta", true);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const sends = k.beta.calls.filter(call => call.op === "send");
+      expect(sends).toHaveLength(1);
+      expect(sends[0]!.text).toContain("What was our secret word?");
       // Mid-move message was released so it is never delivered a second time.
       expect(chat(k.hub).held(bot)).toEqual([]);
 
