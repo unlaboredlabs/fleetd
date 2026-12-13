@@ -13,7 +13,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
 import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
-import { runOf } from "../src/hub/reviews/run.ts";
+import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
@@ -26,6 +26,7 @@ import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
 import { project, workstream } from "./work-kit.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
+import { UsageState } from "../src/hub/usage/state.ts";
 import { turnFor } from "./lead-input.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
@@ -794,15 +795,216 @@ test("entering the update hold gives back a queued slot claim so other work can 
   } finally { k.hub.shutdown.abort(); await loop; }
 });
 
-test("a reviewer parked on a usage limit stays assigned: the lead is asked, and its verdict after resuming counts once", async () => {
+function legacyRetry(fixture: ReturnType<typeof lab>) {
+  const run = fixture.run();
+  run.pending = { kind: "failure", request: "old-request", why: run.slots.filter(slot => slot.failure || slot.waiting).map(slot => `${slot.model} (${slot.effort}): ${slot.failure ?? slot.waiting}`).join("; ") };
+  delete run.writer;
+  fixture.k.train.records.note(fixture.change().changeId, NEEDS_YOU_PREFIX + run.pending.why);
+  saveRun(fixture.k.db.conn, fixture.change().changeId, run, fixture.k.clock.ms);
+  return fixture.decide("retry");
+}
+
+test("two confirmed blockers reach the writer once while a required reviewer waits for usage", async () => {
+  const l = lab();
+  l.k.host.picked = pair.map(pick => ({ ...pick, mandate: "exact", fast: false }));
+  const change = await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("duplicate refund"), { ...bug("lost receipt"), repro: { command: "bun test", output: "receipt missing" } },
+    { ...bug("unrelated"), outOfScope: true }, { ...bug("styling"), severity: "nonBlocking" }]);
+  l.k.host.tasks.get("T51")!.state = "failed";
+  l.restart();
+  await l.reviews.again(l.change());
+  await l.reviews.again(l.change());
+  expect({ requests: l.k.host.wakes.length, sends: l.k.host.sends.length }).toEqual({ requests: 0, sends: 1 });
+  expect(l.k.host.sends[0]![0]).toBe(change.taskId!);
+  for (const claim of ["duplicate refund", "lost receipt"]) expect(l.k.host.sends[0]![1]).toContain(`trace: ${claim}`);
+  expect(l.k.host.sends[0]![1]).toContain("receipt missing");
+  expect(l.k.host.sends[0]![1]).not.toMatch(/trace: unrelated|styling/);
+  expect(l.run().earlier).toEqual([]);
+  expect(l.run().slots.map(slot => slot.mandate)).toEqual(["exact", "exact"]);
+  expect(getCouncil(l.k.db.conn, change.changeId)?.snapshot).toMatchObject({ short: "Waiting for usage", verdict: "reviewing", findings: [] });
+  expect(l.run().pending).toBeUndefined();
+  expect(l.run().settled).toBeUndefined();
+  expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(0);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  expect(l.k.host.spawns).toHaveLength(2);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  await l.report("T50", [bug("wrong customer")]);
+  expect(l.k.host.sends).toHaveLength(2);
+  expect(l.k.host.sends[1]![1]).toContain("trace: wrong customer");
+  expect(l.k.host.sends[1]![1]).not.toMatch(/duplicate refund|lost receipt/);
+  expect(openFindings(l.run())).toHaveLength(3);
+  expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(1);
+});
+
+test("a queued review uses the scheduler gate, not its stored reason, and cannot read its sibling's evidence", async () => {
+  const { l, hub, ports, accounts, change } = await sharedReview();
+  const host = new HubHost(hub);
+  l.k.host.task = id => host.task(id) ?? l.k.host.tasks.get(id);
+  accounts.setSettings({ membersUseHubApi: true });
+  ports.usagePaused = "Paused";
+  await l.reviews.decide(PROJECT, l.decide("plan", { reviewers: pair }));
+  const [first, second] = l.run().slots;
+  expect(first!.waiting).toBeDefined();
+  ports.usagePaused = undefined;
+  expect(host.task(first!.taskId!)?.parked).toBeUndefined();
+  ports.usagePaused = "Paused";
+  await l.report(second!.taskId!, [bug("lost receipt")]);
+  expect(l.k.host.sends).toHaveLength(1);
+  const reviewer = { projectRef: PROJECT, by: "reviewer", agent: { kind: "task" as const, taskId: first!.taskId! } };
+  expect(reviewRead(hub, reviewer, { pr: change.prUrl })).toMatchObject({ prs: [{ open: [], reviews: [] }] });
+  hub.shutdown.abort();
+});
+
+test("a refused handoff remains pending until authorized recovery sends once to the same writer", async () => {
+  const l = lab();
+  const change = await l.start();
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  const host = new HubHost(hub);
+  const attempts: unknown[] = [];
+  hub.area("tasks", () => ({ message: async (caller: unknown, taskId: string, text: string) => {
+    attempts.push({ caller, taskId, text });
+    return { state: attempts.length === 1 ? "failed" : "running" };
+  } }));
+  l.k.host.messageTask = host.messageTask.bind(host);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("lost receipt")]);
+  const fix = l.decide("fix");
+  l.restart();
+  await l.reviews.again(l.change());
+  await expect(l.reviews.decide(PROJECT, fix, () => { throw new Error("refused"); })).rejects.toThrow("refused");
+  expect(l.run().pending).toMatchObject({ kind: "dispute", request: fix.request });
+  expect(l.run().delivered).toBeUndefined();
+  expect(l.run().sent).toBeUndefined();
+  expect(attempts).toHaveLength(1);
+  await l.reviews.decide(PROJECT, fix, () => ["not-the-writer"]);
+  await l.reviews.decide(PROJECT, fix);
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual({ caller: { projectRef: PROJECT, by: "hub:reviews" }, taskId: change.taskId, text: expect.stringContaining("trace: lost receipt") });
+  expect(l.run().delivered).toHaveLength(1);
+  expect(l.run().pending).toBeUndefined();
+  expect(l.k.host.spawns).toHaveLength(2);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  hub.shutdown.abort();
+});
+
+test("a parked review resumes once, preserves dissent, and a lead fix cannot redeliver the same evidence", async () => {
+  const l = lab();
+  const change = await l.start();
+  const usage = new UsageState();
+  const reset = l.k.clock.ms + 1000;
+  usage.apply({ seq: 1, type: "thread.usage_limited", at: new Date(l.k.clock.ms).toISOString(), machineId: "devbox",
+    threadId: "review", summary: "paused", data: { usageClass: "usage_limit", resumeAt: new Date(reset).toISOString() } },
+  { kind: "review", taskId: "T50" }, undefined);
+  const resume = () => usage.due(reset).flatMap(due => usage.takeInOrder(due.threads))
+    .filter(thread => reviewCanResume(l.k.db, thread.taskId!)).map(thread => thread.taskId);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.reviews.again(change);
+  const stale = legacyRetry(l);
+  l.write("T51", [bug("lost refund")]);
+  l.restart();
+  await Promise.all([l.reviews.again(l.change()), l.reviews.again(l.change())]);
+  expect(l.k.host.sends).toHaveLength(1);
+  expect(l.k.host.wakes).toHaveLength(0);
+  await expect(l.reviews.decide(PROJECT, stale)).rejects.toThrow("no longer open");
+  expect(resume()).toEqual(["T50"]);
+  expect(resume()).toEqual([]);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  await l.report("T50");
+  expect(reviewCanResume(l.k.db, "T50")).toBe(false);
+  expect(l.run().pending?.kind).toBe("dispute");
+  await l.reviews.decide(PROJECT, l.decide("fix"));
+  expect(l.k.host.sends).toHaveLength(1);
+  expect(l.run().sent).toBe(true);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+});
+
+test("a push retires the wait, carries the evidence and requires both exact assignments anew", async () => {
+  const l = lab();
+  l.k.host.assignedReviewers = () => pair.map(pick => ({ ...pick, mandate: "exact", fast: false }));
+  const change = await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("lost receipt")]);
+  expect(l.k.host.sends).toHaveLength(1);
+  l.k.pr(32, change.branch, { "a.ts": "export const a = 2;\n" });
+  await l.k.train.refresh(REPO);
+  expect(reviewCanResume(l.k.db, "T50")).toBe(false);
+  expect(l.run().slots).toMatchObject(pair.map(pick => ({ ...pick, mandate: "exact" })));
+  expect(l.run().earlier).toMatchObject([{ id: "M1", evidence: "trace: lost receipt" }]);
+  expect(l.run().delivered).toBeUndefined();
+  l.write("T50", [bug("late")], [], change.headSha);
+  await l.reviews.handle({ seq: 2, eventType: "review.verdict", data: { taskId: "T50" } });
+  await l.report("T52", [], [{ id: "M1", status: "fixed" }]);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  await l.report("T53", [], [{ id: "M1", status: "fixed" }]);
+  expect(l.reviews.gateReady(l.change())).toBe(true);
+  expect(l.k.host.spawns).toHaveLength(4);
+  expect(l.k.host.sends).toHaveLength(1);
+});
+
+test("partial delivery requires the original eligible writer, fresh head and no known dissent", async () => {
+  const l = lab();
+  l.k.host.picked.push(l.k.host.picked[0]!);
+  const change = await l.start();
+  const writer = l.k.host.tasks.get(change.taskId!)!;
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  writer.state = "cancelled";
+  await l.report("T51", [bug("lost receipt")]);
+  expect(l.k.host.writerSpawns).toHaveLength(0);
+  writer.state = "done";
+  l.k.host.tasks.set("T33", { ...writer, taskId: "T33" });
+  l.k.train.records.put({ ...change, taskId: "T33" });
+  await l.reviews.again(change);
+  await l.reviews.again(l.change());
+  l.k.train.records.put(change);
+  await l.report("T52");
+  expect(l.k.host.sends).toHaveLength(0);
+  expect(l.reviews.gateReady(change)).toBe(false);
+
+  const moved = lab();
+  const before = await moved.start();
+  Object.assign(moved.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  moved.k.pr(32, before.branch, { "a.ts": "new version\n" });
+  await moved.report("T51", [bug("stale")]);
+  expect(moved.k.host.sends).toHaveLength(0);
+});
+
+test("only confirmed open evidence goes early, never at the round limit", async () => {
+  const l = lab();
+  const change = await l.start();
+  await l.report("T50", [bug("resolved")]);
+  await l.report("T51", [bug("still broken")]);
+  const answers = [{ id: "M1", status: "fixed" as const }, { id: "M2", status: "open" as const }];
+  l.k.pr(32, change.branch, { "a.ts": "second revision\n" });
+  await l.k.train.refresh(REPO);
+  Object.assign(l.k.host.tasks.get("T52")!, { state: "idle", parked: true });
+  await l.report("T53", [], answers);
+  expect(l.k.host.sends[1]![1]).toContain("trace: still broken");
+  expect(l.k.host.sends[1]![1]).not.toContain("trace: resolved");
+  await l.report("T52", [], answers);
+  expect(l.k.host.sends).toHaveLength(2);
+  l.k.pr(32, change.branch, { "a.ts": "third revision\n" });
+  await l.k.train.refresh(REPO);
+  Object.assign(l.k.host.tasks.get("T54")!, { state: "idle", parked: true });
+  await l.report("T55", [], [answers[1]!]);
+  expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(2);
+  expect(l.run().pending).toBeUndefined();
+  await l.report("T54", [], [answers[1]!]);
+  expect(getCouncil(l.k.db.conn, change.changeId)?.needsYou?.limit).toBe("rounds");
+  expect(l.k.host.sends).toHaveLength(2);
+});
+
+test("a reviewer parked on a usage limit stays assigned without a retry request, and its verdict after resuming counts once", async () => {
   const l = lab();
   await l.start();
   // One starts queued behind the usage pause, the other is parked mid-review.
   Object.assign(l.k.host.tasks.get("T50")!, { state: "queued", parked: true });
   Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  expect(l.run().pending?.kind).toBe("failure");
-  const stale = l.decide("retry");
+  expect(l.run().pending).toBeUndefined();
+  const stale = legacyRetry(l);
   // Persisted across a restart, then both continue at the reset.
   l.restart();
   for (const id of ["T50", "T51"]) Object.assign(l.k.host.tasks.get(id)!, { state: "running", parked: undefined });
@@ -816,14 +1018,14 @@ test("a reviewer parked on a usage limit stays assigned: the lead is asked, and 
   expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T51"]);
 });
 
-test("a parked reviewer that ends before the lead answers is asked about again with its real reason, also after a restart", async () => {
+test("a parked reviewer that ends without reporting requires a decision for the real reason, also after a restart", async () => {
   for (const end of [{ state: "cancelled" }, { state: "failed", resultTail: "Stopped" }, { state: "done" }] as const) {
     const l = lab();
     await l.start();
     await l.report("T50");
     Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
     await l.reviews.again(l.change());
-    const wait = l.decide("retry");
+    const wait = legacyRetry(l);
     Object.assign(l.k.host.tasks.get("T51")!, { ...end, parked: undefined });
     await l.reviews.again(l.change());
     l.restart();
@@ -846,7 +1048,7 @@ test("a lead's retry keeps a parked reviewer that has since reported, and replac
   Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
   Object.assign(l.k.host.tasks.get("T51")!, { state: "failed", resultTail: "Stopped" });
   await l.reviews.again(l.change());
-  const both = l.decide("retry");
+  const both = legacyRetry(l);
   Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
   await l.report("T50");
   await expect(l.reviews.decide(PROJECT, both)).rejects.toThrow("no longer open");
@@ -863,7 +1065,7 @@ test("a retry sent after the parked reviewer's verdict is stored, before the tra
   await l.report("T50");
   Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  const retry = l.decide("retry");
+  const retry = legacyRetry(l);
   Object.assign(l.k.host.tasks.get("T51")!, { state: "running", parked: undefined });
   l.write("T51");
   await expect(l.reviews.decide(PROJECT, retry)).rejects.toThrow("no longer open");
@@ -880,7 +1082,7 @@ test("a retry refused because the parked reviewer went on releases the hold, and
   const task = l.k.host.tasks.get("T51")!;
   Object.assign(task, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  const retry = l.decide("retry");
+  const retry = legacyRetry(l);
   Object.assign(task, { state: "running", parked: undefined });
   await expect(l.reviews.decide(PROJECT, retry)).rejects.toThrow("no longer open");
   l.restart();
@@ -891,16 +1093,25 @@ test("a retry refused because the parked reviewer went on releases the hold, and
   expect(l.change().lastError).toBe(NEEDS_YOU_PREFIX + l.run().pending!.why);
 });
 
-test("a lead's retry still replaces a parked reviewer, and the replaced one's late verdict never counts", async () => {
+test("a legacy retry cannot replace a parked reviewer; retrying a real failure leaves the parked slot alone", async () => {
   const l = lab();
   await l.start();
-  await l.report("T50");
   Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  expect(l.run().pending?.kind).toBe("failure");
+  const stale = legacyRetry(l);
+  l.restart();
+  await expect(l.reviews.decide(PROJECT, stale)).rejects.toThrow("no longer open");
+  expect(l.run().pending).toBeUndefined();
+  expect(l.k.host.wakes).toHaveLength(0);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "failed", resultTail: "usage limit" });
+  await l.reviews.again(l.change());
+  expect(l.run().pending?.why).not.toContain(pair[1]!.model);
   await l.reviews.decide(PROJECT, l.decide("retry"));
   expect(l.k.host.spawns).toHaveLength(3);
-  expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T52"]);
+  expect(l.run().slots.map(s => s.taskId)).toEqual(["T52", "T51"]);
+  expect(l.k.host.tasks.get("T51")?.state).toBe("idle");
+  await l.report("T50", [bug("late")]);
+  expect(l.k.host.sends).toHaveLength(0);
   Object.assign(l.k.host.tasks.get("T51")!, { state: "running", parked: undefined });
   await l.report("T51");
   expect(l.reviews.gateReady(l.change())).toBe(false);

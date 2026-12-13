@@ -10,6 +10,7 @@ import { queuePorts } from "../leads/seams.ts";
 import { runningLogin } from "../leads/usage.ts";
 import { localUsageKey } from "../model_accounts/index.ts";
 import { prompts } from "../prompts/store.ts";
+import { reviewCanResume } from "../reviews/run.ts";
 import { events } from "../store/events.ts";
 import { ENDED_STATES, TaskRecords } from "../tasks/records.ts";
 import { type Reading, Usage } from "./service.ts";
@@ -113,7 +114,10 @@ export const usage = (hub: Hub): Usage =>
           if (p.taskId === undefined) return false;
           try {
             const stored = TaskRecords.get(h.db.conn, p.taskId as TaskId);
-            return stored !== undefined && !ENDED_STATES.includes(stored.task.state);
+            if (!stored || ENDED_STATES.includes(stored.task.state)) return false;
+            const task = stored.task;
+            return task.kind !== "review" || (task.threadRef?.threadId === p.thread.threadId &&
+              task.threadRef.machineId === p.thread.machineId && reviewCanResume(h.db, task.taskId));
           } catch (error) {
             console.warn("usage: reading a task failed:", error);
             return false;

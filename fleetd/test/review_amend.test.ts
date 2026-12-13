@@ -7,7 +7,7 @@ import { PrsGitHub } from "../src/hub/prs/github.ts";
 import { register } from "../src/hub/prs/tools.ts";
 import { getCouncil, recordChoice, setNeedsYou } from "../src/hub/reviews/council_store.ts";
 import { replanError, roster } from "../src/hub/reviews/plan.ts";
-import { runOf } from "../src/hub/reviews/run.ts";
+import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { record, type ReviewVerdict } from "../src/hub/reviews/verdicts.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
@@ -134,14 +134,18 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   const unrelated = runOf(db.conn, other.changeId);
   host.tasks.get("T50")!.parked = true;
   await reviews.again(change);
-  const request = run().pending!.request;
-  const body = await input();
+  expect(run().pending).toBeUndefined();
   const before = roster(run().slots);
   const proof = { command: "bun test", output: "not equal" };
   write("T51", { blocking: 1, nonBlocking: 1, findings: [
     { severity: "blocking", claim: "Broken result", evidence: "trace", repro: proof },
     { severity: "nonBlocking", claim: "Note to author" },
   ] });
+  await reviews.again(change);
+  expect(host.sends).toHaveLength(1);
+  const request = "legacy-usage-retry";
+  saveRun(db.conn, changeId, { ...run(), pending: { request, kind: "failure", why: run().slots[0]!.waiting! } }, kit.clock.ms);
+  const body = await input();
   train.records.startWait(change, WAIT_CI, headSha, 1, "waiting");
   train.records.startWait(change, WAIT_BLOCKED, headSha, 1, "waiting");
   const cancel = host.cancelTask.bind(host);
@@ -152,6 +156,7 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   const results = await Promise.all([amend(body), amend({ ...body, reviewers: [first] })]);
   host.cancelTask = cancel;
   expect(run().retiring).toEqual(["T50"]);
+  expect(reviewCanResume(db, "T50")).toBe(false);
   expect(host.task("T51")?.state).toBe("cancelled");
   expect(results[0]).toHaveProperty("output");
   expect(results[1]).toHaveProperty("error");
@@ -185,6 +190,7 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   write("T54", { resolved: [{ id: "M1", status: "open" }] });
   await restarted.handle({ seq: 1, eventType: "review.verdict", data: { taskId: "T54" } });
   expect(restarted.gateReady(change)).toBe(false);
+  expect(host.sends).toHaveLength(1);
   expect(getCouncil(db.conn, changeId)?.snapshot?.findings).toMatchObject([{ state: "open", claim: "Broken result" }, { claim: "Note to author" }]);
 });
 
