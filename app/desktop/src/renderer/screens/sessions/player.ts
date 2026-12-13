@@ -67,7 +67,7 @@ export class Surface implements ScreenSurface {
   height = 0;
   panel?: "inner" | "outer";
 
-  constructor(readonly element: HTMLCanvasElement) {}
+  constructor(readonly element: HTMLCanvasElement, private readonly demand?: (taken: boolean) => void) {}
 
   /** Draws `image` (a VideoFrame, an ImageBitmap) at its size: the canvas is resized only when the size changes, in the
    * same task as the drawing, so it never shows cleared. */
@@ -83,14 +83,12 @@ export class Surface implements ScreenSurface {
     for (const fn of this.listeners) fn();
   }
 
-  /** Whether anyone takes its pictures (a 3D frame's texture): a hidden canvas nobody takes needs none drawn. */
-  taken(): boolean {
-    return this.listeners.size > 0;
-  }
-
   onPicture(cb: () => void): () => void {
     this.listeners.add(cb);
-    return () => this.listeners.delete(cb);
+    if (this.listeners.size === 1) this.demand?.(true);
+    return () => {
+      if (this.listeners.delete(cb) && this.listeners.size === 0) this.demand?.(false);
+    };
   }
 
   /** Puts the canvas in `host` (the page's place in a frame); the returned function takes it out. */
@@ -202,10 +200,23 @@ export class Replay {
     return this.clock.playing;
   }
 
-  play(): void {
+  adjacent(direction: -1 | 1): number {
+    const samples = this.track.samples;
+    const current = shownAt(samples, this.time());
+    if (current === undefined) return this.time();
+    let nearest = current.pts;
+    for (const { pts } of samples) {
+      if ((pts - current.pts) * direction > 0 && (nearest === current.pts || (pts - nearest) * direction < 0)) nearest = pts;
+    }
+    return nearest;
+  }
+
+  play(mode: "start" | "resume" = "start"): void {
     if (this.clock.playing || this.closed || this.failed) return;
     // At its end it starts again from the start; at the end of what is here so far, it plays on from there.
-    const from = this.time() >= this.track.endMs && this.complete ? 0 : this.time();
+    const ended = this.complete && this.time() >= this.track.endMs;
+    if (ended && mode === "resume") return;
+    const from = ended ? 0 : this.time();
     // After a paused seek the decoder was flushed: it starts again at the keyframe before.
     if (this.flushed || this.wanted !== undefined || from === 0) this.restart(from);
     this.clock = { at: from, since: this.now(), speed: this.clock.speed, playing: true };

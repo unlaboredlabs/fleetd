@@ -48,7 +48,8 @@ export function useVideo(
 ) {
   const layer = useDataLayer();
   const video = useData((st) => (on && st.browserVideo?.sessionId === sessionId ? st.browserVideo : undefined));
-  const surface = useMemo(() => new Surface(document.createElement("canvas")), []);
+  const [taken, setTaken] = useState(false);
+  const surface = useMemo(() => new Surface(document.createElement("canvas"), setTaken), []);
   const decoder = useRef<VideoDecoder | null>(null);
   const keyed = useRef(false);
   const decoded = useRef(-1);
@@ -91,7 +92,7 @@ export function useVideo(
   const jpegB64 = picture?.jpegB64;
   const jpegSeq = picture?.seq;
   const shows = drawn !== undefined && drawn.sessionId === sessionId && drawn.seq > (under ?? 0);
-  const wanted = shows || surface.taken();
+  const wanted = shows || taken;
   useEffect(() => {
     if (picture === undefined || jpegB64 === undefined || jpegSeq === undefined || !wanted || typeof createImageBitmap === "undefined") return undefined;
     if (!shows && jpegSeq < onCanvas.current) onCanvas.current = -1;

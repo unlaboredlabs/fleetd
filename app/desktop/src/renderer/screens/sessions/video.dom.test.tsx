@@ -55,7 +55,7 @@ afterEach(() => {
 });
 
 describe("useVideo steady-state fast path", () => {
-  it("keeps the live VideoDecoder open across metadata changes (Take Over, URL, resize) on delta frames, and resets only on real link changes", () => {
+  it("draws a still JPEG on first texture demand, then keeps the decoder open across metadata changes until a real link change", async () => {
     vi.stubGlobal("VideoDecoder", StubVideoDecoder);
     vi.stubGlobal("EncodedVideoChunk", StubEncodedVideoChunk);
     const drawImage = vi.fn();
@@ -77,12 +77,16 @@ describe("useVideo steady-state fast path", () => {
     const again = vi.fn();
     const jpeg = vi.fn();
     let showing = false;
+    let surface: ReturnType<typeof useVideo>["surface"] | undefined;
+    const bitmap = vi.fn(() => Promise.resolve({ width: 800, height: 600, close: vi.fn() }));
+    vi.stubGlobal("createImageBitmap", bitmap);
 
     let lastJpeg: Extract<HubFrame, { t: "browser_frame" }>["frame"] | undefined;
     function Viewer() {
       const frame = useData((st) => (st.browserFrame?.sessionId === S ? st.browserFrame : undefined));
       if (frame?.jpegB64 !== undefined) lastJpeg = frame;
-      const { on } = useVideo(S, true, lastJpeg?.seq, again, jpeg, lastJpeg);
+      const { on, surface: current } = useVideo(S, true, lastJpeg?.seq, again, jpeg, lastJpeg);
+      surface = current;
       showing = on;
       return <div data-on={String(on)} />;
     }
@@ -108,6 +112,15 @@ describe("useVideo steady-state fast path", () => {
       });
     });
     expect(showing).toBe(false);
+    expect(bitmap).not.toHaveBeenCalled();
+    const picture = vi.fn();
+    let off: (() => void) | undefined;
+    act(() => {
+      off = surface?.onPicture(picture);
+    });
+    await Promise.resolve();
+    expect(picture).toHaveBeenCalledOnce();
+    act(() => off?.());
 
     // 2. Steady-state H.264 keyframe + delta via direct fast path (metadata unchanged -> store.browserVideo stays undefined).
     act(() => {
