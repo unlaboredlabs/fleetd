@@ -342,6 +342,9 @@ export function createStage(canvas: HTMLCanvasElement) {
   if (found === "none") throw new Error("no WebGL");
   const software = found === "software";
   const renderer = new WebGLRenderer({ canvas, antialias: !software, alpha: true, powerPreference: "low-power" });
+  const context = renderer.getContext();
+  const softwareQueue = software && context instanceof WebGL2RenderingContext ? context : undefined;
+  let pending: WebGLSync | null = null;
   renderer.setPixelRatio(software ? 1 : Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = SRGBColorSpace;
   const scene = new Scene();
@@ -447,6 +450,14 @@ export function createStage(canvas: HTMLCanvasElement) {
 
   const step = (now: number) => {
     frame = null;
+    if (softwareQueue !== undefined && pending !== null) {
+      if (softwareQueue.clientWaitSync(pending, 0, 0) === softwareQueue.TIMEOUT_EXPIRED) {
+        frame = requestAnimationFrame(step);
+        return;
+      }
+      softwareQueue.deleteSync(pending);
+      pending = null;
+    }
     const dt = Math.min(0.05, last === 0 ? 1 / 60 : (now - last) / 1000);
     last = now;
     const k = reduced.matches ? 1 : 1 - Math.exp(-SETTLE * dt);
@@ -484,6 +495,7 @@ export function createStage(canvas: HTMLCanvasElement) {
     camera.lookAt(0, 0, 0);
     if (stale) refresh();
     renderer.render(scene, camera);
+    if (softwareQueue !== undefined) pending = softwareQueue.fenceSync(softwareQueue.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (still.moving) frame = requestAnimationFrame(step);
     else last = 0;
   };
@@ -606,10 +618,12 @@ export function createStage(canvas: HTMLCanvasElement) {
     software: () => software,
     dispose() {
       if (frame !== null) cancelAnimationFrame(frame);
+      if (pending !== null) softwareQueue?.deleteSync(pending);
       built?.dispose();
       texture?.dispose();
       screenMaterial.dispose();
       renderer.dispose();
+      if (!canvas.isConnected) renderer.forceContextLoss();
     },
   };
 }
