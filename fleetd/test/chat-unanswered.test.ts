@@ -3,14 +3,17 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { chatStop, mirror, projectStop, reachOf, run } from "../src/hub/chat/flow.ts";
+import { chatStop, mirror, projectStop, reachOf, run, send, stopLead } from "../src/hub/chat/flow.ts";
 import { isAsk, setFact, standing } from "../src/hub/chat/asks.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAsk, dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { launchRunId } from "../src/hub/executor/launch_call.ts";
 import { leads } from "../src/hub/leads/index.ts";
+import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
@@ -673,6 +676,103 @@ async function restartRig() {
   };
   return { hub: () => hub, thread, wakes, end, restart, deliver, at, done };
 }
+
+function running(hub: Hub, thread: ThreadRef, run: string) {
+  store(hub).threadUpsert({
+    thread: { ...PROJECT, ...thread, status: "running", model: "claude-opus-5-5", lastProgressAt: new Date(hub.clock.now()).toISOString() } as never,
+    lastRunId: run,
+  });
+  executors(hub).call = async () => ({ kind: "done" });
+}
+
+test.each(["node", "hub", "active", "active with lost ack"])("Stop respects the second send's actual state: %s", async (where) => {
+  const { hub, thread, restart, done } = await restartRig();
+  try {
+    const first = chat(hub()).add(PROJECT, { author: "human", text: "Export the report", delivery: "turn" }).message;
+    const run = sendRunId(thread, `chat:${first.messageId}`);
+    running(hub(), thread, run);
+    restart();
+    executors(hub()).call = async () => ({ kind: "done" });
+    const writer = writeQueue(hub()).writer;
+    const active = where.startsWith("active");
+    let sends = 0;
+    writer.isConnected = () => where !== "hub";
+    writer.awaitLive = () => new Promise(() => {});
+    writer.sendWith = async (target, _text, id) => {
+      if (++sends === 1 && active) {
+        nodeTurn(hub(), thread, [run, sendRunId(target, id)]);
+        await stopLead(hub(), PROJECT);
+        if (where === "active with lost ack") throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+      }
+      return { behindRun: where === "node" };
+    };
+    const { message } = await send(hub(), caller("operate", true), { projectRef: PROJECT, text: "What's blocked?", clientRequestId: "second" });
+    if (!active) expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(sends).toBe(where === "hub" ? 0 : 1);
+    expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual(active ? [] : [message.messageId]);
+    if (active) expect(message).toMatchObject({ turnStopped: true, delivery: "steer" });
+    expect(chat(hub()).held(PROJECT)).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test.each(["restart", "switch", "move"])("Stop during %s recovery retires the recovered ask without granting authority", async (how) => {
+  const { hub, done } = await restartRig();
+  try {
+    const area = leads(hub());
+    const active = chat(hub()).add(PROJECT, { author: "human", text: "Export the report", delivery: "turn" }).message;
+    const prompts: string[] = [];
+    leadWiring(hub()).ports.launch = async (machine, input) => {
+      prompts.push(input.prompt);
+      const thread = { machineId: machine, threadId: `fresh-${prompts.length}` };
+      const run = launchRunId(machine, input.clientRequestId);
+      running(hub(), thread, run);
+      nodeTurn(hub(), thread, [run]);
+      return thread.threadId;
+    };
+    if (how === "restart") await area.restart(PROJECT);
+    else if (how === "switch") await area.switchSoon(PROJECT);
+    else expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    expect(prompts[0]).toContain(active.text);
+    expect(leadOrigin(hub(), PROJECT).kind).toBe("unknown");
+    expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(chat(hub()).open(PROJECT)).toEqual([]);
+    await area.restart(PROJECT);
+    expect(prompts[1]).not.toContain(`${active.messageId}; unanswered`);
+  } finally {
+    done();
+  }
+});
+
+test("Stop retires a handed chat write before an offline move can replay it", async () => {
+  const { hub, thread, done } = await restartRig();
+  try {
+    const writer = writeQueue(hub()).writer;
+    writer.isConnected = () => true;
+    writer.awaitLive = () => new Promise(() => {});
+    writer.sendWith = async () => {
+      writer.isConnected = () => false;
+      throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+    };
+    const { message } = await send(hub(), caller("operate", true), { projectRef: PROJECT, text: "Export the report", clientRequestId: "one" });
+    const run = sendRunId(thread, `chat:${message.messageId}`);
+    running(hub(), thread, run);
+    nodeTurn(hub(), thread, [run]);
+    expect(hub().db.all("SELECT 1 FROM queued_writes WHERE sent_ms IS NOT NULL")).toHaveLength(1);
+    expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(hub().db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+    let prompt = "";
+    leadWiring(hub()).ports.launch = async (_machine, input) => {
+      prompt = input.prompt;
+      return "fresh";
+    };
+    expect(await leads(hub()).moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    expect(prompt).not.toContain(message.text);
+  } finally {
+    done();
+  }
+});
 
 test("project Stop retires just the active inputs across restart, not other deferred or queued messages", async () => {
   const { hub, thread, wakes, end, restart, done } = await restartRig();

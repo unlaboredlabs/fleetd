@@ -83,7 +83,7 @@ function whoOf(m: ChatMessage): string | undefined {
 
 /** The message's line, its words cut to its kind's share; undefined when it says nothing. */
 function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>, whole = false): string | undefined {
-  if (personalMemory(m)) return undefined;
+  if (personalMemory(m) || m.turnStopped) return undefined;
   const who = whoOf(m);
   if (who === undefined) return undefined;
   // Its files by id and name only: the lead saves one with attachment_read, or names its id to an agent.

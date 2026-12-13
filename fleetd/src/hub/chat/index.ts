@@ -661,7 +661,7 @@ export class Chat {
 
   /** A human message waits for the project's lead to start. */
   hold(message: ChatMessage): void {
-    this.setHeld(message, true);
+    if (!message.turnStopped) this.setHeld(message, true);
   }
 
   /** The held message went to the lead. */

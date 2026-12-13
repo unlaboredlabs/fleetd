@@ -745,7 +745,7 @@ export function machineAway(hub: Hub, m: MachineId): string | undefined {
 function sent(hub: Hub, message: ChatMessage, delivery: ChatDelivery): ChatMessage {
   let out: ChatMessage = { ...message, delivery };
   try {
-    out = chat(hub).setDelivery(message, delivery);
+    out = chat(hub).setDelivery(chat(hub).byId(message.messageId) ?? message, delivery);
     chat(hub).release(out);
   } catch (error) {
     console.warn("chat: sent message not released:", error);
@@ -974,7 +974,7 @@ function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
   const open = openFor(hub, r);
   const node = executors(hub);
   const current = node.synchronizedThread(thread) ?? node.tracked(thread);
-  const run = current?.activeRunId ?? current?.runId;
+  const run = current?.activeRunId ?? current?.runId ?? store(hub).threadGet(thread)?.lastRunId;
   if (!run) {
     const last = c.lastHuman(r);
     if (!last || last.delivery === "queued" || standing(hub, r, last.messageId) !== "unchecked") return [];
@@ -982,6 +982,7 @@ function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
     return open.filter((m) => m.messageId === last.messageId);
   }
   const runs = new Set([run, ...(current?.turnRunIds ?? [])]);
+  open.push(...c.held(r).filter((m) => m.author === "human"));
   const bound = c.runsBound(r, open.map((m) => m.messageId));
   return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
 }
@@ -993,9 +994,15 @@ export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
   const attempts = new Map(stopping(hub, r, thread).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
   await interruptNow(hub, thread);
   const c = chat(hub);
-  for (const m of c.open(r)) {
-    if (attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0)) c.setTurnEnd(m, { turnStopped: true });
-  }
+  hub.db.transaction(() => {
+    for (const m of [...c.open(r), ...c.held(r)]) {
+      if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
+      writeQueue(hub).retireChat(thread, m.messageId);
+      c.release(m);
+      delete m.waitingOn;
+      c.setTurnEnd(m, { turnStopped: true });
+    }
+  });
   return true;
 }
 

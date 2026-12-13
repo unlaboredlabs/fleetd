@@ -432,7 +432,7 @@ export class Leads {
           return forLead(prompts(this.hub.db).current(r), msg, undefined, files, writerName(this.hub.db, msg.person), whenStr);
         };
         let firstText: string | undefined;
-        let recovered = false;
+        let recovered: string[] | undefined;
         if (held.length > 0) {
           const parts: string[] = [];
           for (const msg of held) parts.push(await formatMsg(msg));
@@ -444,7 +444,7 @@ export class Leads {
           const openIds = unanswered(recent);
           if (openIds.size > 0) {
             const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
-            recovered = true;
+            recovered = pending.map((m) => m.messageId);
             const parts: string[] = [];
             for (const msg of pending) parts.push(await formatMsg(msg));
             firstText = parts.join("\n\n");
@@ -472,10 +472,10 @@ export class Leads {
         const recovery = switching ? this.recovery(r, oldThread) : undefined;
         await this.launch(r, project, existing.sessionGeneration + 1, recovery?.first ?? firstText, switching || quiet, {
           switching,
-          unanswered: recovery?.ids,
+          unanswered: recovery?.ids ?? recovered,
           targetMachine,
           move: true,
-          input: recovered ? { kind: "unknown" } : !switching && held.length ? sentInput(this.hub, ...held) : undefined,
+          input: !switching && held.length ? sentInput(this.hub, ...held) : undefined,
           noRepo,
         });
 
@@ -517,7 +517,8 @@ export class Leads {
     return this.locked(r, async () => {
       const existing = this.records.leadGet(r);
       if (!existing) throw new ToolError("not_found", `Bot ${r.projectId} on ${r.machineId} has no lead to restart.`, "Call lead_start first.");
-      return this.launch(r, this.projectOf(r), existing.sessionGeneration + 1, this.startedAgain(r));
+      const { first, ids } = this.startedAgain(r);
+      return this.launch(r, this.projectOf(r), existing.sessionGeneration + 1, first, false, { unanswered: ids });
     });
   }
 
@@ -766,8 +767,9 @@ export class Leads {
     // with the next message, as a lead started ahead. Not while a message of the person's waits for an answer (one sent
     // into the turn that never ended): a turn takes it now, or nothing would.
     const key = projectKey(r);
-    const ahead = this.waitsForMessage.delete(key) && unanswered(this.chatRows(r)).size === 0;
-    const started = await this.launch(r, project, lead.sessionGeneration + 1, this.startedAgain(r), ahead);
+    const { first, ids } = this.startedAgain(r);
+    const ahead = this.waitsForMessage.delete(key) && ids.length === 0;
+    const started = await this.launch(r, project, lead.sessionGeneration + 1, first, ahead, { unanswered: ids });
     this.quietStarts.set(started.threadId, ahead);
     return { lead: started };
   }
@@ -1030,10 +1032,10 @@ export class Leads {
    * A session started again with no wake behind it: its recent chat, then that nothing new waits (STARTED_AGAIN), or
    * that the person's messages marked unanswered wait for an answer (a turn stopped before it answered them).
    */
-  private startedAgain(r: ProjectRef): string {
+  private startedAgain(r: ProjectRef): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
     const open = unanswered(messages);
-    return startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open }), open);
+    return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open }), open), ids: [...open] };
   }
 
   /** The project's chat newest first, none held for the lead. */
@@ -1171,6 +1173,7 @@ export class Leads {
         prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo })}`;
       }
     }
+    if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };
     const recovery = !ahead && first?.trim() && link(this.hub).can(runMachine, CAP_LAUNCH_AHEAD)
       ? eligibleRecovery(this.hub, r, input) : [];
     const deferred = recovery.length ? first?.trimEnd() : undefined;
