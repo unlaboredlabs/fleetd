@@ -12,6 +12,7 @@ import type { AgentsLine } from "./events.ts";
 
 /** One lead launch (hub/executor `LaunchInput`), the parts the leads area fills in. */
 export type LaunchInput = {
+  leadGroup?: string;
   projectId: string;
   prompt: string;
   systemPrompt?: string;

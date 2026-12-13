@@ -456,6 +456,8 @@ export class LeadWakes {
         input = { kind: "background", continuations, funding: [...new Set(funding)] };
       }
     }
+    const updates = triggers.filter(trigger => trigger.kind !== "line" || !trigger.startRetry);
+    if (updates.length) triggers = updates;
     // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
     this.sending.set(key, triggers);
     // A lead due a fresh session gets its events in the first message of a fresh session.
@@ -486,6 +488,7 @@ export class LeadWakes {
         return;
       }
       const { text: digest, idleSince, red } = this.digestToSend(r, false, online, !follow);
+      if (!updates.length && !red.length && input.kind === "unknown") input.startRetry = true;
       const message = renderWake(set, digest, triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed)));
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.

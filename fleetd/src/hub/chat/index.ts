@@ -567,6 +567,7 @@ export class Chat {
    * kept a delivered message drawn as queued (2026-11-11).
    */
   setDelivery(message: ChatMessage, delivery: ChatDelivery): ChatMessage {
+    if (delivery === "turn" && this.db.conn.query("SELECT 1 FROM queued_writes WHERE client_request_id = ?").get(`chat:${message.messageId}`)) delivery = "queued";
     if (message.delivery === delivery) return message;
     const before = parseMs(message.updatedAt ?? message.createdAt) ?? 0;
     const out = { ...message, delivery, updatedAt: isoMs(Math.max(this.now(), before + 1)) };

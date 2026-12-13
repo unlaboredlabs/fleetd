@@ -16,6 +16,7 @@ import type { Chosen } from "../projects/chosen.ts";
 import { uuidFrom } from "./ids.ts";
 
 export type LaunchInput = {
+  leadGroup?: string;
   projectId: string;
   prompt: string;
   /** The session's standing rules, kept out of `prompt` so a compaction never summarizes them. */
@@ -117,6 +118,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
   const helperModel = model !== undefined && companyOf(model) === "claude" ? model : undefined;
   const call: SessionLaunch = {
     sessionId,
+    ...(input.leadGroup ? { leadGroup: input.leadGroup } : {}),
     projectId: input.projectId,
     title,
     runner,

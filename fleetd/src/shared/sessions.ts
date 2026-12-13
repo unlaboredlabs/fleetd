@@ -164,6 +164,7 @@ export type SessionRole = "plain" | "lead" | "worker" | "assistant";
 
 /** Hub -> node: start a session and its first run. Idempotent on `sessionId`. */
 export type SessionLaunch = {
+  leadGroup?: string;
   sessionId: ThreadId;
   projectId: ProjectId;
   title?: string;
@@ -306,6 +307,8 @@ export type SessionCall =
       runId: string;
       text: string;
       mode?: SendMode;
+      leadGroup?: string;
+      startRetry?: true;
       steer?: SteerTag;
       mcp?: McpSessionConfig;
       skills?: SkillBundle[];

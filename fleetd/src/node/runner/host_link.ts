@@ -16,6 +16,7 @@ export type Refusal = { message: string; missing: boolean };
 
 export type Registration = {
   protocol: number;
+  leadGroup?: true;
   hostPid: number;
   hostStart?: number | null;
   pid: number;
@@ -28,7 +29,7 @@ export type Registration = {
 export type RunnerEvent = Record<string, any> | string;
 /** Commands to a session's process (`SessionCommand`). */
 export type SessionCommand =
-  | { Send: { run_id: string; text: string; mode: "plain" | "boundary" | "now" } }
+  | { Send: { run_id: string; text: string; mode: "plain" | "boundary" | "now"; leadGroup?: string } }
   | { Withdraw: { run_id: string } }
   | "Interrupt"
   | { Answer: { request_id: string; decision: unknown; by: string | null } }
@@ -89,6 +90,10 @@ export class HostLink {
 
   get pid(): number {
     return this.registration.pid;
+  }
+
+  get ending(): boolean {
+    return this.#ended || this.#exitSeen;
   }
 
   #data(text: string): void {
