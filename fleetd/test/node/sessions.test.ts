@@ -194,12 +194,12 @@ test("an acknowledged stop still separates the next turn after node adoption", a
   await ok("stop", { sessionId });
 });
 
-for (const relay of [false, true]) test(`an adopted legacy Codex host separates a boundary send in both directions (relay: ${relay})`, async () => {
+for (const relay of [false, true, "upgrade"]) test(`an adopted legacy Codex host separates a boundary send in both directions (relay: ${relay})`, async () => {
   const sessionId = `devbox-legacy-${relay}`;
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   await ok("launch", {
     sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" },
-    prompt: "ask: routine", runId: "first", role: "lead", ...(relay ? { leadGroup: "ada" } : {}),
+    prompt: relay ? "ask: direct" : "ask: routine", runId: "first", role: "lead", ...(relay === true ? { leadGroup: "ada" } : {}),
   });
   await until("the routine turn", () => summary(sessionId)?.pendingPermission);
   const row = service.store.session(sessionId)!;
@@ -234,8 +234,8 @@ test("an adopted legacy Claude host receives incompatible plain sends separately
   await until("the routine turn", () => summary(sessionId)?.pendingPermission);
   await restart();
   const direct = { sessionId, runId: "direct", text: "New request", leadGroup: "ada" };
-  await ok("send", direct);
   await ok("send", { sessionId, runId: "routine", text: "Update" });
+  await ok("send", direct);
   await ok("send", { sessionId, runId: "withdraw", text: "Cancel me", leadGroup: "bo" });
   await restart();
   expect(await ok("send", direct)).toMatchObject({ queued: true });
@@ -244,6 +244,32 @@ test("an adopted legacy Claude host receives incompatible plain sends separately
   await until("both separate turns", () => service.store.runs(sessionId).filter(run => run.status === "completed").length === 3);
   const [messages] = service.store.newestMessages(sessionId, 20);
   expect(messages.filter(message => message.role === "assistant").map(message => message.text).sort()).toEqual(["ok: New request", "ok: Update", "ok: ask: routine"]);
+  expect(service.store.runs(sessionId).filter(run => run.startedAt).map(run => run.id)).toEqual(["first", "direct", "routine"]);
+  await ok("stop", { sessionId });
+});
+
+for (const cause of ["watchdog", "host exit"]) test(`legacy Claude keeps never-handed requests separate after ${cause}`, async () => {
+  const sessionId = `devbox-legacy-${cause.replace(" ", "-")}`;
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("launch", {
+    sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" },
+    prompt: "hang: routine", runId: "first", role: "lead",
+  });
+  await until("the first turn", () => summary(sessionId)?.latestRun?.status === "running");
+  const pid = service.store.session(sessionId)!.local.pid!;
+  await ok("send", { sessionId, runId: "person", text: "Direct request", leadGroup: "ada" });
+  expect(service.store.session(sessionId)?.local.legacyWaiting?.ids).toEqual(["person"]);
+  if (cause === "watchdog") await ok("interrupt", { sessionId, runId: "first", reason: "interrupted through fleetd" });
+  else process.kill(pid, "SIGTERM");
+  await until("the held request to settle", () => !summary(sessionId)?.activeRunId);
+  await ok("send", { sessionId, runId: "recovery", text: "Routine update" });
+  await until("the routine update", () => summary(sessionId)?.latestRun?.status === "completed");
+  const [messages] = service.store.newestMessages(sessionId, 20);
+  expect(messages.filter(message => message.role === "assistant").map(message => [message.runId, message.text]).sort()).toEqual([
+    ["person", "ok: Direct request"], ["recovery", "ok: Routine update"],
+  ]);
+  expect(service.store.runs(sessionId).map(run => run.carriedRunIds)).toEqual([[], [], []]);
+  expect(service.store.session(sessionId)?.local.pid === pid).toBe(cause === "watchdog");
   await ok("stop", { sessionId });
 });
 
@@ -283,23 +309,33 @@ test("a direct message restarts a lead after sandbox startup failed without taki
   await ok("stop", { sessionId });
 });
 
-test("total host loss keeps an old queued wake for recovery, not a fresh direct send", async () => {
-  const sessionId = "devbox-recovery";
+for (const held of [false, true]) test(`total host loss keeps an old queued wake for recovery, not a direct send (node-held: ${held})`, async () => {
+  const sessionId = `devbox-recovery-${held}`;
   const at = new Date().toISOString();
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   service.store.commit({
     summary: { sessionId, projectId: "p1", title: "Lead", status: "running", activeRunId: "old", model: "claude-opus-5-5", effort: "high", runtimeMode: "full-access", createdAt: at, updatedAt: at },
-    local: { role: "lead", started: true, cwd: repo, workspaceRoot: repo, addDirs: [], configDir: join(home.dir, ".claude") },
+    local: {
+      role: "lead", started: true, cwd: repo, workspaceRoot: repo, addDirs: [], configDir: join(home.dir, ".claude"),
+      ...(held ? { legacyWaiting: { ids: ["direct"], passes: 0 }, leadGroups: [["direct", "ada"]] } : {}),
+    },
   }, [
     { id: "old", status: "running", ordinal: 1, startedAt: at },
     { id: "wake", status: "queued", ordinal: 2, carriedRunIds: [] },
+    ...(held ? [{ id: "direct", status: "queued" as const, ordinal: 3, carriedRunIds: [] }] : []),
   ], false);
   for (const id of ["old", "wake"]) service.store.putMessage(sessionId, { id, runId: id, text: id, role: "user", createdAt: at });
+  if (held) service.store.putMessage(sessionId, { id: "direct", runId: "direct", text: "New request", role: "user", createdAt: at });
   await service.shutdown();
   service = await SessionService.start(config());
   service.attach(frame => frames.push(frame));
   expect(service.store.session(sessionId)?.local.unsent).toEqual(["wake"]);
-  await ok("send", { sessionId, runId: "direct", text: "New request", leadGroup: "ada" });
+  if (held) {
+    expect(service.store.session(sessionId)?.local.legacyWaiting?.ids).toEqual(["direct"]);
+    await ok("subscribe", { caughtUp: true });
+  } else await ok("send", { sessionId, runId: "direct", text: "New request", leadGroup: "ada" });
+  await until("the independent request", () => summary(sessionId)?.latestRun?.status === "completed");
+  expect(summary(sessionId)?.latestAssistantTail).toBe("ok: New request");
   expect(service.store.runs(sessionId).at(-1)?.carriedRunIds).toEqual([]);
   expect(service.store.session(sessionId)?.local.unsentRunIds).toEqual(["wake"]);
   await ok("send", { sessionId, runId: "recovery", text: "Continue" });

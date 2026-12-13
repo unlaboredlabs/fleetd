@@ -92,6 +92,10 @@ export class HostLink {
     return this.registration.pid;
   }
 
+  get ending(): boolean {
+    return this.#ended || this.#exitSeen;
+  }
+
   #data(text: string): void {
     this.#buf += text;
     let nl: number;

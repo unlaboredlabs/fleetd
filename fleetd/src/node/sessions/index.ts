@@ -612,6 +612,7 @@ export class SessionService {
       }
       if (row.local.pid && row.local.pidStart) await killRecorded(row.local.pid, row.local.pidStart, id, leadSocketPath(service.home), INTERRUPT_GRACE_MS);
       if (row.local.pid || row.summary.activeRunId || row.summary.pendingPermission) service.#settleRestarted(id);
+      if (row.local.legacyWaiting) lost.push(id);
       // Idle, waiting on a Monitor that went with the last node's claude: nothing else would wake it. One kept on the
       // row never told the agent it ended (only a turn after its notice drops it, or after its time ran out), so its
       // deadline passing while the node was away doesn't matter: the agent still waits for it. It stays on the row
@@ -674,6 +675,10 @@ export class SessionService {
     if (!this.#subscribed) return;
     for (const id of this.#held.splice(0)) {
       const row = this.store.session(id);
+      if (row?.local.legacyWaiting) {
+        this.#restartLegacy(id);
+        continue;
+      }
       const armed = row?.local.monitors ?? [];
       if (!row || !armed.length || row.summary.activeRunId) continue;
       this.#wakeLost(id, armed, "this machine's fleetd node restarted");
@@ -699,8 +704,9 @@ export class SessionService {
 
   #settleRestarted(id: string): void {
     this.update(id, (c) => {
-      this.#preserveQueuedRuns(id, c, { kind: "node_restarted" });
-      state.closeOut(c.runs, { kind: "node_restarted" }, c.at);
+      const runs = this.#hostRuns(c, { kind: "node_restarted" });
+      this.#preserveQueuedRuns(id, { ...c, runs }, { kind: "node_restarted" });
+      state.closeOut(runs, { kind: "node_restarted" }, c.at);
       this.#cancelPending(c);
       delete c.row.local.pid;
       delete c.row.local.pidStart;
@@ -1733,10 +1739,10 @@ export class SessionService {
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
-      if (queued && track && live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)) {
+      if (queued && track && (c.row.local.legacyWaiting || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
         const local = c.row.local;
         const groups = new Map(local.leadGroups);
-        if (local.legacyWaiting || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
+        if (local.legacyWaiting || !leadGroup || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
           const waiting = local.legacyWaiting ??= { ids: [], passes: 0 };
           if (mode === "now") {
             waiting.ids.unshift(runId);
@@ -1758,7 +1764,7 @@ export class SessionService {
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
     if (recorded.held) {
-      if (mode === "now") live!.link.send("Interrupt");
+      if (mode === "now") live?.link.send("Interrupt");
       return { queued: true };
     }
     // The worktree is still being set up: the message goes once that has ended and the brief has gone.
@@ -1929,10 +1935,29 @@ export class SessionService {
     } catch {}
   }
 
+  #hostRuns({ row, runs }: Change, cause: state.EndCause): RunInfo[] {
+    const waiting = row.local.legacyWaiting;
+    return waiting && preservesQueued(cause) && !row.local.superseded ? runs.filter(run => !waiting.ids.includes(run.id)) : runs;
+  }
+
+  #restartLegacy(id: string): void {
+    if (this.#stopping || this.#live.has(id)) return;
+    const row = this.store.session(id);
+    if (!row?.local.legacyWaiting || row.local.superseded || this.#hasSuccessor(row)) return;
+    const waiting = row.local.legacyWaiting;
+    if (this.store.runs(id).some(run => isActive(run.status) && !waiting.ids.includes(run.id))) return;
+    void this.#ensureLive(id, true).then(() => {
+      if (!this.#stopping) this.update(id, () => {});
+    }, error => {
+      if (this.#stopping) return;
+      for (const run of this.#session(id).local.legacyWaiting?.ids ?? []) this.#failRun(id, run, failureOf(error), (error as Error).message);
+    });
+  }
+
   #releaseLegacy(id: string, { row, runs }: Change): void {
     const live = this.#live.get(id);
     const waiting = row.local.legacyWaiting!;
-    if (!live || live.closing || this.#stopping || row.local.superseded || runs.some(run => isActive(run.status) && !waiting.ids.includes(run.id))) return;
+    if (!live || live.closing || live.link.ending || this.#stopping || row.local.superseded || runs.some(run => isActive(run.status) && !waiting.ids.includes(run.id))) return;
     const groups = new Map(row.local.leadGroups);
     const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || instructionChange(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
@@ -1977,7 +2002,7 @@ export class SessionService {
     if (group) command.Send.leadGroup = group;
     if ((local.role === "lead" || local.role === "assistant") && command.Send.mode === "boundary" && !live.link.registration.leadGroup && offClaudeModel(summary.model)) {
       const groups = new Map(local.leadGroups);
-      if (!summary.turnRunIds?.length || summary.turnRunIds.some(input => groups.get(input) !== group) ||
+      if (!group || !summary.turnRunIds?.length || summary.turnRunIds.some(input => groups.get(input) !== group) ||
         this.store.runs(id).some(run => isActive(run.status) && groups.get(run.id) !== group)) command.Send.mode = "plain";
     }
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
@@ -2940,7 +2965,8 @@ export class SessionService {
         if (!live.between) {
           // A pending retry or send outlives the host. A different turn still working in the dead
           // process has no timer to bring it back, even if it had previously retried itself.
-          const lostRuns = requested ? c.runs : c.runs.filter((r) => !this.#retryWaits.has(r.id) && !this.#dispatching.has(r.id));
+          const runs = this.#hostRuns(c, cause);
+          const lostRuns = requested ? runs : runs.filter((r) => !this.#retryWaits.has(r.id) && !this.#dispatching.has(r.id));
           this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
           closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
@@ -2953,6 +2979,7 @@ export class SessionService {
     } catch {}
     for (const run of closed) this.#retries.delete(run);
     live.markExited();
+    if (preservesQueued(cause)) this.#restartLegacy(id);
     if (cause.kind === "exited" && lost.length) {
       const reaped = live.closing && !live.ending;
       this.#wakeLost(id, lost, reaped ? "it ran out its time and no notice of it reached you" : exitWords(cause.exit));
@@ -3607,8 +3634,8 @@ export class SessionService {
     this.#session(id);
     const queued = this.store.runs(id).some((r) => r.id === runId && r.status === "queued");
     const live = this.#live.get(id);
+    if (queued && this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
     if (!live || !queued) return { kind: "withdrawn", cancelled: false };
-    if (this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
     const answered = new Promise<boolean>((resolve) => this.#withdrawWaiters.set(runId, resolve));
     // A run sent again (`#resend`) waits in the agent under its newest uuid.
     const sentAs = [...live.aliases].findLast(([, run]) => run === runId)?.[0] ?? runId;
@@ -3630,15 +3657,16 @@ export class SessionService {
     if (!live) {
       this.update(id, (c) => {
         const cause: state.EndCause = { kind: "requested", why };
-        this.#preserveQueuedRuns(id, c, cause);
-        state.closeOut(c.runs, cause, c.at);
+        const runs = this.#hostRuns(c, cause);
+        this.#preserveQueuedRuns(id, { ...c, runs }, cause);
+        state.closeOut(runs, cause, c.at);
         this.#cancelPending(c);
       });
       if (settingUp) await Promise.race([settingUp, Bun.sleep(EXIT_WAIT_MS)]);
       return { kind: "done" };
     }
     live.ending = { kind: "requested", why };
-    this.#withdrawLegacy(id);
+    if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
     live.link.send("Interrupt");
     setTimeout(() => {
       const still = this.store.runs(id).some((r) => r.id === active.id && isActive(r.status));
