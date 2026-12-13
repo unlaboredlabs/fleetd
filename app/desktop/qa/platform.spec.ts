@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { CHAT_SENDS } from "../fixtures/composer/sends.ts";
-import { launch, show } from "./harness.ts";
+import { launch, setView, show } from "./harness.ts";
 
 test.describe.configure({ mode: "parallel" });
 
@@ -213,6 +213,55 @@ test("a chat read scrolled back opens at the same line after a reload and after 
     }
   } finally {
     rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test("Check for Updates explains a local build without reloading or disturbing a chat draft", async () => {
+  const { app, page, settled, close } = await launch("settings-local", undefined, { realClock: true });
+  try {
+    await setView(app, page, "medium", "light");
+    await settled();
+    const openChat = async (name: RegExp) => {
+      const bot = page.getByRole("region", { name: "Bots" }).getByRole("button", { name });
+      await bot.click();
+      await expect(bot).toHaveAttribute("aria-current", "page");
+    };
+    await openChat(/^storefront/);
+    const composer = page.locator('[data-screen="chat"]').getByRole("textbox", { name: "Message the lead" });
+    const draft = "Cobalt kite 719: compare checkout notes";
+    const more = " after the menu check";
+    await composer.click();
+    await composer.pressSequentially(draft);
+    await expect(composer).toHaveValue(draft);
+    const opened = await page.evaluate(() => performance.timeOrigin);
+
+    await app.evaluate(({ Menu, BrowserWindow }) => {
+      const menu = Menu.getApplicationMenu();
+      const parent = process.platform === "darwin" ? menu?.items[0] : menu?.items.find((item) => item.role === "help");
+      const check = parent?.submenu?.items.find((item) => item.label === "Check for Updates…");
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!check?.enabled || !check.visible || !win) throw new Error("Check for Updates is unavailable");
+      Reflect.apply(check.click, check, [{ triggeredByAccelerator: false }, win, win.webContents]);
+    });
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const status = settings.locator("[data-update-status]");
+    await expect(status.getByText("The workspace runs a local build, which doesn't update itself.")).toBeVisible();
+    await expect(status.getByRole("button")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /install|restart/i })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    await expect(composer).toHaveValue(draft);
+    await composer.press("End");
+    await composer.pressSequentially(more);
+    await expect(composer).toHaveValue(draft + more);
+
+    await openChat(/^checkout/);
+    await expect(composer).toHaveValue("");
+    await openChat(/^storefront/);
+    await expect(composer).toHaveValue(draft + more);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(opened);
+  } finally {
+    await close();
   }
 });
 

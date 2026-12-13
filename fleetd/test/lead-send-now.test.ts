@@ -4,7 +4,7 @@
 // says so once in the chat's activity, without a wake. Nothing is replayed, a Stop is untouched, and A stays its own
 // writer's ask.
 import { afterEach, expect, test } from "bun:test";
-import { leadWorking, run, send } from "../src/hub/chat/flow.ts";
+import { chatStop, leadWorking, run, send } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { interruptedLeft, interruptedNotice, unanswered as turnEnded } from "../src/hub/chat/unanswered.ts";
@@ -12,6 +12,7 @@ import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
+import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { unanswered } from "../src/hub/leads/recap.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
@@ -127,6 +128,44 @@ test("Send Now while the turn holds A: B carries A, the lead is told, and a repl
   expect(open().size).toBe(0);
   expect(interruptedLeft(hub, bot)).toBe(false);
   expect(notices()).toEqual([]);
+});
+
+test("only an acknowledged Stop retires the active request, even before the node reports idle", async () => {
+  const { hub, say, open, busy, idle } = setup();
+  const first = await say("Run the report");
+  busy([first.run]);
+  const stop = (clientRequestId: string) => chatStop(hub, caller("operate", true), { projectRef: bot, clientRequestId });
+  executors(hub).call = async () => { throw new Error("node offline"); };
+  expect((await stop("offline")).stopped).toBe(false);
+  expect([...open()]).toEqual([first.message.messageId]);
+  expect(leadOrigin(hub, bot).kind).toBe("person");
+  executors(hub).call = async () => ({ kind: "done" });
+  expect((await stop("online")).stopped).toBe(true);
+  expect(leadOrigin(hub, bot).kind).toBe("unknown");
+  expect(open().size).toBe(0);
+  idle();
+  const again = await say(first.message.text);
+  expect(again.message.messageId).not.toBe(first.message.messageId);
+  busy([again.run]);
+  await stop("online");
+  expect([...open()]).toEqual([again.message.messageId]);
+});
+
+test("Stop after Send Now leaves the earlier ask aside", async () => {
+  const { hub, say, final, open, busy, idle } = setup();
+  const earlier = await say("Which queue?", false, bo);
+  busy([earlier.run]);
+  const now = await say("Run the report", true);
+  busy([now.run]);
+  executors(hub).call = async () => ({ kind: "done" });
+  await chatStop(hub, caller("operate", true), { projectRef: bot, clientRequestId: "stop" });
+  expect([...open()]).toEqual([earlier.message.messageId]);
+  idle();
+  const check = await say("What is running?");
+  final(`[${check.message.messageId}] Nothing.`);
+  turnEnded(hub, bot, thread, 20);
+  expect(interruptedLeft(hub, bot)).toBe(true);
+  expect(open().size).toBe(0);
 });
 
 test("a Send Now whose answer never names A says so once in the chat, and A is let go durably", async () => {

@@ -12,11 +12,12 @@ const WORKFLOWS = ".github/workflows/";
 export const ON_ITS_WAY: ChangeState[] = ["queued", "reviewing", "ready", "rebasing", "ci", "merging", "needs_rebase", "ci_failed"];
 
 /** Whether `change` fixes its repo's red base, by what `readFixes` read: false while the base isn't red. */
-export function fixesRed(t: Train, change: Change): boolean {
+export function fixesRed(t: Train, change: Change, names?: string[]): boolean {
   const repo = change.repo.toLowerCase();
   const ci = t.mainCi(repo);
   if (ci?.state !== "red") return false;
-  const ordered = ci.failing.some((name) => {
+  const checks = names ?? ci.failing;
+  const ordered = checks.some((name) => {
     const order = t.records.fixOrder(repo, name)?.order;
     return order !== undefined && order === change.workstreamId && t.host.workstream(order)?.open === true;
   });
@@ -27,8 +28,8 @@ export function fixesRed(t: Train, change: Change): boolean {
   if (touched.length === 0) return false;
   const files = knownWorkflows(t, repo, t.sync.base(repo) ?? "main")?.files;
   // Which file runs a failing check unknown (unread, or no check named): any workflow file counts.
-  if (files === undefined || ci.failing.length === 0) return true;
-  const failing = files.filter(([, names]) => ci.failing.some((check) => names.some((n) => gatedName(n, check)))).map(([path]) => path);
+  if (files === undefined || checks.length === 0) return true;
+  const failing = files.filter(([, names]) => checks.some((check) => names.some((n) => gatedName(n, check)))).map(([path]) => path);
   return touched.some((p) => failing.includes(p));
 }
 

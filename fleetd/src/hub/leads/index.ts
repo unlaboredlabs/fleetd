@@ -8,7 +8,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
-import { answering } from "../chat/answers.ts";
+import { answering, turnDismissed } from "../chat/answers.ts";
 import { mirror } from "../chat/flow.ts";
 import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
@@ -34,8 +34,10 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
+import { redTaken } from "../train/main_red.ts";
 import { bindInput, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
+import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
 import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
 import { leadWiring } from "./ports.ts";
@@ -60,7 +62,7 @@ const heldBy = (error: ToolError): AutoStart => ({ kind: "held", error, message:
 /** A lead idle this long has lost its prompt cache (1 hour for leads). */
 export const LEAD_FRESH_AFTER_MS = 3_600_000;
 /** The chat rows a fresh lead session's recap reads (recap.ts bounds what it keeps). */
-const RECENT_CHAT_ROWS = 200;
+export const RECENT_CHAT_ROWS = 200;
 /**
  * How long a person's Restart lead waits for the turn it stopped to end and the chat to follow that end (its closing
  * reply stamped, its working state cleared) before the new session takes over: past it, the new session starts anyway.
@@ -431,7 +433,7 @@ export class Leads {
           return forLead(prompts(this.hub.db).current(r), msg, undefined, files, writerName(this.hub.db, msg.person), whenStr);
         };
         let firstText: string | undefined;
-        let recovered = false;
+        let recovered: string[] | undefined;
         if (held.length > 0) {
           const parts: string[] = [];
           for (const msg of held) parts.push(await formatMsg(msg));
@@ -443,7 +445,7 @@ export class Leads {
           const openIds = unanswered(recent);
           if (openIds.size > 0) {
             const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
-            recovered = true;
+            recovered = pending.map((m) => m.messageId);
             const parts: string[] = [];
             for (const msg of pending) parts.push(await formatMsg(msg));
             firstText = parts.join("\n\n");
@@ -471,10 +473,10 @@ export class Leads {
         const recovery = switching ? this.recovery(r, oldThread) : undefined;
         await this.launch(r, project, existing.sessionGeneration + 1, recovery?.first ?? firstText, switching || quiet, {
           switching,
-          unanswered: recovery?.ids,
+          unanswered: recovery?.ids ?? recovered,
           targetMachine,
           move: true,
-          input: recovered ? { kind: "unknown" } : !switching && held.length ? sentInput(this.hub, ...held) : undefined,
+          input: !switching && held.length ? sentInput(this.hub, ...held) : undefined,
           noRepo,
         });
 
@@ -516,7 +518,8 @@ export class Leads {
     return this.locked(r, async () => {
       const existing = this.records.leadGet(r);
       if (!existing) throw new ToolError("not_found", `Bot ${r.projectId} on ${r.machineId} has no lead to restart.`, "Call lead_start first.");
-      return this.launch(r, this.projectOf(r), existing.sessionGeneration + 1, this.startedAgain(r));
+      const { first, ids } = this.startedAgain(r);
+      return this.launch(r, this.projectOf(r), existing.sessionGeneration + 1, first, false, { unanswered: ids });
     });
   }
 
@@ -765,8 +768,9 @@ export class Leads {
     // with the next message, as a lead started ahead. Not while a message of the person's waits for an answer (one sent
     // into the turn that never ended): a turn takes it now, or nothing would.
     const key = projectKey(r);
-    const ahead = this.waitsForMessage.delete(key) && unanswered(this.chatRows(r)).size === 0;
-    const started = await this.launch(r, project, lead.sessionGeneration + 1, this.startedAgain(r), ahead);
+    const { first, ids } = this.startedAgain(r);
+    const ahead = this.waitsForMessage.delete(key) && ids.length === 0;
+    const started = await this.launch(r, project, lead.sessionGeneration + 1, first, ahead, { unanswered: ids });
     this.quietStarts.set(started.threadId, ahead);
     return { lead: started };
   }
@@ -1008,7 +1012,7 @@ export class Leads {
     }
     // An uncertain send never overrides a definite outcome: a reply that named it, or the failure line that asked the
     // person to send it again (`turnFailed`), which a same-words resend takes off.
-    const settled = new Set(messages.flatMap((m) => (m.author === "human" ? (m.turnFailed === undefined ? [] : [m.messageId]) : answering(m) ? (m.addressed ?? []) : [])));
+    const settled = new Set(messages.flatMap((m) => (m.author === "human" ? (turnDismissed(m) ? [m.messageId] : []) : answering(m) ? (m.addressed ?? []) : [])));
     for (const m of messages) {
       if (m.author === "human" && !settled.has(m.messageId) && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
     }
@@ -1029,10 +1033,10 @@ export class Leads {
    * A session started again with no wake behind it: its recent chat, then that nothing new waits (STARTED_AGAIN), or
    * that the person's messages marked unanswered wait for an answer (a turn stopped before it answered them).
    */
-  private startedAgain(r: ProjectRef): string {
+  private startedAgain(r: ProjectRef): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
     const open = unanswered(messages);
-    return startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open }), open);
+    return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true }), open), ids: [...open] };
   }
 
   /** The project's chat newest first, none held for the lead. */
@@ -1113,7 +1117,7 @@ export class Leads {
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
-    const { text: digest, idleSince } = this.wakes.digestToSend(r, true);
+    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true);
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
@@ -1152,8 +1156,7 @@ export class Leads {
     let input: LeadInput = opts.input ?? { kind: "background" };
     let prompt: string;
     if (restored) {
-      const moveNote = leadMovedPrompt({ noRepo });
-      prompt = first !== undefined ? withMoved(moveNote, first.trimEnd()) : moveNote;
+      prompt = leadMovedPrompt({ noRepo });
     } else {
       prompt = start.first;
       const repoLines = reposBlock(r, project.repos ?? []);
@@ -1170,8 +1173,12 @@ export class Leads {
         if (tail !== undefined) prompt = `${prompt.trimEnd()}\n\n${tail}`;
         prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo })}`;
       }
-      if (first !== undefined) prompt = `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
     }
+    if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };
+    const recovery = !ahead && first?.trim() && link(this.hub).can(runMachine, CAP_LAUNCH_AHEAD)
+      ? eligibleRecovery(this.hub, r, input) : [];
+    const deferred = recovery.length ? first?.trimEnd() : undefined;
+    if (first !== undefined && deferred === undefined) prompt = restored ? withMoved(prompt, first.trimEnd()) : `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
 
     // Read before the launch: a change that lands meanwhile starts the next turn fresh again.
     let mcp: LeadMcpSet | undefined;
@@ -1195,7 +1202,7 @@ export class Leads {
         title: [...`fleetd lead: ${project.title}`].slice(0, 80).join(""),
         // The node's launch is idempotent on the id, so the id names this launch.
         clientRequestId,
-        ...(ahead ? { ahead: true as const } : {}),
+        ...(ahead || deferred !== undefined ? { ahead: true as const } : {}),
         ...(restored ? { restore: true as const } : {}),
       },
       ownWork ? "assistant" : "lead",
@@ -1210,6 +1217,7 @@ export class Leads {
       throw new ToolError("failed", "The lead selection changed during launch.");
     }
     this.wakes.idleSent(r, idleSince);
+    if (!ahead && !restored) redTaken(this.hub, red);
     if (mcp !== undefined) this.records.leadMcpPut(r, threadId, mcp);
     let textSha = "";
     try {
@@ -1222,7 +1230,13 @@ export class Leads {
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
-      if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
+      if (deferred !== undefined) {
+        const target = threadOf(lead);
+        const request = `${clientRequestId}:first`;
+        bindInput(this.hub, r, target, sendRunId(target, request), input);
+        claimRecovery(this.hub, request, recovery);
+        writeQueue(this.hub).firstTurn(target, deferred, request);
+      } else if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
       if (opts.switching && existing) {
         const ids = opts.unanswered ?? [];

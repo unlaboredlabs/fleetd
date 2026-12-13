@@ -14,6 +14,7 @@ import { confirmDestructive, errorWords, useRead } from "../manage/parts";
 import { choose, readPr } from "./api";
 import { Council } from "./Council";
 import { githubOf, titleOf } from "./model";
+import { ReviewerChange } from "./ReviewerChange";
 
 export function Pr({ route }: ChatInfoProps<"Pr">) {
   const t = useTheme();
@@ -87,6 +88,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
             {checks === undefined ? null : <ListRow title="Checks" value={checks.text} valueColor={checks.tone === "failed" ? t.danger : undefined} />}
             {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text} valueColor={review.tone === "needs-you" ? t.warning : review.tone === "failed" ? t.danger : undefined} />}
           </ListSection>
+          {got ? <ReviewerChange key={`${repo}:${number}`} got={got} live={live} refreshing={read.reading || choosing !== null} reload={read.reload} /> : null}
           {council === undefined ? null : (
             <View style={styles.council}>
               <Council council={council} choosing={choosing} chosen={council.ask === undefined ? null : chosen} onChoose={live ? onChoose : undefined} />

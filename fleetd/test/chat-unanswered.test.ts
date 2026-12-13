@@ -3,23 +3,34 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { mirror, reachOf, run } from "../src/hub/chat/flow.ts";
+import { chatStop, mirror, projectStop, reachOf, run, send, stopLead } from "../src/hub/chat/flow.ts";
 import { isAsk, setFact, standing } from "../src/hub/chat/asks.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAsk, dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { launchRunId } from "../src/hub/executor/launch_call.ts";
 import { leads } from "../src/hub/leads/index.ts";
+import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
 import { Hub } from "../src/hub/api/hub.ts";
-import { PROJECT, testHub } from "./hub-helpers.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { nodeTurn } from "./lead-input.ts";
 
 const THREAD = "lead-1";
+
+function status(hub: Hub, status: "idle" | "running") {
+  store(hub).threadUpsert({
+    thread: { ...PROJECT, threadId: THREAD, status, model: "claude-opus-5-5", lastProgressAt: new Date(hub.clock.now()).toISOString() } as never,
+  });
+}
 
 /** A hub following its lead's turns, with the lead's session read from `said` and its wakes recorded. */
 async function rig(o: { unread?: boolean } = {}) {
@@ -66,6 +77,52 @@ async function rig(o: { unread?: boolean } = {}) {
   const lines = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => `${m.author}: ${m.text}`);
   return { ...t, wakes, person, lead, ends, lines, runs, at };
 }
+
+test("explicit Stop must not wake a stopped request after a different answer", async () => {
+  const { hub, wakes, person, lead, ends, done } = await rig();
+  try {
+    const warm = person("Is the build green?");
+    lead(`[${warm.messageId}] Yes.`);
+    await ends();
+    expect(wakes).toHaveLength(0);
+    person("Start the long export");
+    status(hub, "running");
+    executors(hub).call = async (_machine, op) => {
+      expect(op).toBe("interrupt");
+      return { kind: "done" };
+    };
+    const result = await chatStop(hub, caller("operate", true), { projectRef: PROJECT, clientRequestId: "stop" });
+    expect(result.stopped).toBe(true);
+    status(hub, "idle");
+    await ends("thread.interrupted");
+    expect(wakes).toHaveLength(0);
+    const check = person("What is still running?");
+    lead(`[${check.messageId}] Nothing.`);
+    await ends();
+    expect(wakes).toHaveLength(0);
+  } finally {
+    done();
+  }
+});
+
+test("an ordinary interruption stays open even when a later background turn is stopped", async () => {
+  const { hub, person, lead, ends, wakes, done } = await rig();
+  try {
+    await ends();
+    const first = person("Which queue?");
+    await ends("thread.interrupted");
+    status(hub, "running");
+    executors(hub).call = async () => ({ kind: "done" });
+    await chatStop(hub, caller("operate", true), { projectRef: PROJECT, clientRequestId: "stop" });
+    status(hub, "idle");
+    const second = person("What is running?");
+    lead(`[${second.messageId}] Nothing.`);
+    await ends();
+    expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining(`[${first.messageId}]`) }]);
+  } finally {
+    done();
+  }
+});
 
 test("a turn answering a person that ends with only (quiet) asks the lead once; a second silent turn posts a plain line, then nothing more", async () => {
   const { hub, wakes, person, lead, ends, lines, done } = await rig();
@@ -620,6 +677,206 @@ async function restartRig() {
   };
   return { hub: () => hub, thread, wakes, end, restart, deliver, at, done };
 }
+
+function running(hub: Hub, thread: ThreadRef, run: string) {
+  store(hub).threadUpsert({
+    thread: { ...PROJECT, ...thread, status: "running", model: "claude-opus-5-5", lastProgressAt: new Date(hub.clock.now()).toISOString() } as never,
+    lastRunId: run,
+  });
+  executors(hub).call = async () => ({ kind: "done" });
+}
+
+test.each(["node", "hub", "active", "active with lost ack"])("Stop respects the second send's actual state: %s", async (where) => {
+  const { hub, thread, restart, done } = await restartRig();
+  try {
+    const first = chat(hub()).add(PROJECT, { author: "human", text: "Export the report", delivery: "turn" }).message;
+    const run = sendRunId(thread, `chat:${first.messageId}`);
+    running(hub(), thread, run);
+    restart();
+    executors(hub()).call = async () => ({ kind: "done" });
+    const writer = writeQueue(hub()).writer;
+    const active = where.startsWith("active");
+    let sends = 0;
+    writer.isConnected = () => where !== "hub";
+    writer.awaitLive = () => new Promise(() => {});
+    writer.sendWith = async (target, _text, id) => {
+      if (++sends === 1 && active) {
+        nodeTurn(hub(), thread, [run, sendRunId(target, id)]);
+        await stopLead(hub(), PROJECT);
+        if (where === "active with lost ack") throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+      }
+      return { behindRun: where === "node" };
+    };
+    const { message } = await send(hub(), caller("operate", true), { projectRef: PROJECT, text: "What's blocked?", clientRequestId: "second" });
+    if (!active) expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(sends).toBe(where === "hub" ? 0 : 1);
+    expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual(active ? [] : [message.messageId]);
+    if (active) expect(message).toMatchObject({ turnStopped: true, delivery: "steer" });
+    expect(chat(hub()).held(PROJECT)).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("Stop before the first live snapshot after restart retires both joined inputs but not a queued one", async () => {
+  const { hub, thread, restart, done } = await restartRig();
+  try {
+    const add = (text: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery: "steer" }).message.messageId;
+    const joined = [add("Export the report"), add("Include a summary")].map((id) => sendRunId(thread, `chat:${id}`));
+    const queued = add("Which queue?");
+    nodeTurn(hub(), thread, joined, [sendRunId(thread, `chat:${queued}`)]);
+    const tracked = executors(hub()).tracked(thread)!;
+    expect(tracked.turnRunIds).toEqual(joined);
+    running(hub(), thread, tracked.runId!);
+    restart();
+    executors(hub()).call = async () => ({ kind: "done" });
+    expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(leads(hub())["recovery"](PROJECT, thread).ids).toEqual([queued]);
+  } finally {
+    done();
+  }
+});
+
+test.each(["restart", "switch", "move", "long recap", "Send Now aside"])("Stop during %s recovery retires the recovered ask without granting authority", async (how) => {
+  const { hub, done } = await restartRig();
+  try {
+    const area = leads(hub());
+    const active = chat(hub()).add(PROJECT, { author: "human", text: "Export the report", delivery: "turn" }).message;
+    if (how === "long recap") {
+      for (let index = 0; index < 100; index++) chat(hub()).add(PROJECT, { author: "human", text: `Question ${index}`, delivery: "steer" });
+      for (let index = 0; index < 3; index++) chat(hub()).add(PROJECT, { author: "human", text: `${index} ${"x".repeat(4000)}`, delivery: "turn" });
+    }
+    if (how === "Send Now aside") {
+      const later = chat(hub()).add(PROJECT, { author: "human", text: "What's blocked?", delivery: "now" }).message;
+      chat(hub()).setInterrupted(later, [active.messageId]);
+    }
+    const prompts: string[] = [];
+    leadWiring(hub()).ports.launch = async (machine, input) => {
+      prompts.push(input.prompt);
+      const thread = { machineId: machine, threadId: `fresh-${prompts.length}` };
+      const run = launchRunId(machine, input.clientRequestId);
+      running(hub(), thread, run);
+      nodeTurn(hub(), thread, [run]);
+      return thread.threadId;
+    };
+    if (how === "move") expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    else if (how === "switch") await area.switchSoon(PROJECT);
+    else await area.restart(PROJECT);
+    expect(prompts[0]).toContain(active.text);
+    expect(leadOrigin(hub(), PROJECT).kind).toBe("unknown");
+    expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(chat(hub()).open(PROJECT)).toEqual([]);
+    await area.restart(PROJECT);
+    expect(prompts[1]).not.toContain(`${active.messageId}; unanswered`);
+  } finally {
+    done();
+  }
+});
+
+test("Restart keeps a stopped order imported from history as budgeted context, never a live request", async () => {
+  const { hub, done } = testHub();
+  try {
+    const prompts: string[] = [];
+    leadWiring(hub).ports.launch = async (_machine, input) => {
+      prompts.push(input.prompt);
+      return `lead-${prompts.length}`;
+    };
+    workstreams(hub).intake({ projectRef: PROJECT, text: "Export old report", by: "human", channel: "app", clientRequestId: "old" });
+    expect((await projectStop(hub, caller("operate", true), { projectRef: PROJECT })).stopped).toBe(1);
+    const area = leads(hub);
+    await area.start(PROJECT);
+    await area.restart(PROJECT);
+    for (let index = 0; index < 3; index++) chat(hub).add(PROJECT, { author: "human", text: `${index} ${"x".repeat(4000)}`, delivery: "turn" });
+    await area.restart(PROJECT);
+    expect(prompts[2]).not.toContain("Export old report");
+    expect(prompts[2]).toContain("unanswered): 0 xxx");
+    expect(prompts[1]).toContain("Export old report is stopped");
+    expect(prompts[1]).not.toContain("unanswered): Export old report");
+    expect(prompts[1]).not.toContain("marked unanswered above");
+  } finally {
+    done();
+  }
+});
+
+test("Stop retires a handed chat write before an offline move can replay it", async () => {
+  const { hub, thread, done } = await restartRig();
+  try {
+    const writer = writeQueue(hub()).writer;
+    writer.isConnected = () => true;
+    writer.awaitLive = () => new Promise(() => {});
+    writer.sendWith = async () => {
+      writer.isConnected = () => false;
+      throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+    };
+    const { message } = await send(hub(), caller("operate", true), { projectRef: PROJECT, text: "Export the report", clientRequestId: "one" });
+    const run = sendRunId(thread, `chat:${message.messageId}`);
+    running(hub(), thread, run);
+    nodeTurn(hub(), thread, [run]);
+    expect(hub().db.all("SELECT 1 FROM queued_writes WHERE sent_ms IS NOT NULL")).toHaveLength(1);
+    expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(hub().db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+    let prompt = "";
+    leadWiring(hub()).ports.launch = async (_machine, input) => {
+      prompt = input.prompt;
+      return "fresh";
+    };
+    expect(await leads(hub()).moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    expect(prompt).not.toContain(message.text);
+  } finally {
+    done();
+  }
+});
+
+test("project Stop retires just the active inputs across restart, not other deferred or queued messages", async () => {
+  const { hub, thread, wakes, end, restart, done } = await restartRig();
+  try {
+    const person = (text: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery: "turn" }).message.messageId;
+    const earlier = person("Which queue?");
+    const first = person("Start the export");
+    const steer = person("Include the summary");
+    const queued = person("What is blocked?");
+    unansweredLater(hub(), PROJECT, thread, end());
+    const active = [first, steer].map((id) => sendRunId(thread, `chat:${id}`));
+    nodeTurn(hub(), thread, active, [sendRunId(thread, `chat:${queued}`)]);
+    status(hub(), "running");
+    executors(hub()).call = async () => ({ kind: "done" });
+    await projectStop(hub(), caller("operate", true), { projectRef: PROJECT });
+    restart();
+    expect(leads(hub())["recovery"](PROJECT, thread, new Set(active)).ids.sort()).toEqual([earlier, queued]);
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([earlier, queued]);
+  } finally {
+    done();
+  }
+});
+
+test("Stop during a reminder retires that ask, not a new message arriving during the interrupt", async () => {
+  const { hub, thread, wakes, end, restart, deliver, done } = await restartRig();
+  try {
+    const person = () => chat(hub()).add(PROJECT, { author: "human", text: "Run the report", delivery: "turn" }).message.messageId;
+    person();
+    unanswered(hub(), PROJECT, thread, end());
+    leadWiring(hub()).ports.send = async (target, _text, id) => {
+      nodeTurn(hub(), thread, [sendRunId(target, id)]);
+      return false;
+    };
+    await deliver(wakes[0]!);
+    status(hub(), "running");
+    let next: string | undefined;
+    executors(hub()).call = async () => {
+      next = person();
+      return { kind: "done" };
+    };
+    await chatStop(hub(), caller("operate", true), { projectRef: PROJECT, clientRequestId: "stop" });
+    restart();
+    expect(unanswered(hub(), PROJECT, thread, end())).toBe(false);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([next!]);
+    expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual([next!]);
+  } finally {
+    done();
+  }
+});
 
 test("a hub restart while B's ask waits deferred behind a running turn still asks for B once that turn ends", async () => {
   const { hub, thread, wakes, end, restart, done } = await restartRig();

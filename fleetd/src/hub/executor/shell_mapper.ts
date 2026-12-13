@@ -428,7 +428,8 @@ class Applier {
     const runChanged = stored !== undefined && (stored.lastRunId !== currentRun || stored.lastRunStatus !== runStatus);
     // An unknown run always differs, even from a known absent one.
     const prevRunDiffers = !prev || prev[1] === undefined || (prev[1] ?? undefined) !== currentRun;
-    if (!prev || runChanged || prevRunDiffers || !sameSummary(prev[0], summary)) {
+    const inputsChanged = JSON.stringify(known?.turnRunIds) !== JSON.stringify(next.turnRunIds);
+    if (!prev || runChanged || prevRunDiffers || inputsChanged || !sameSummary(prev[0], summary)) {
       this.threads.push({
         summary,
         ...(sequence !== undefined ? { lastSequence: sequence } : {}),

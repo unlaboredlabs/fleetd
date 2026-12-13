@@ -38,6 +38,7 @@ export type MainCi = {
   state: CiState;
   /** Failing check names, at most 10. */
   failing: string[];
+  runs: CheckRun[];
   /** When `state` last changed. */
   sinceMs: number;
   /** The last answer from GitHub for it. */
@@ -83,11 +84,11 @@ export class GithubSync {
   }
 
   /** Keeps a read; true when the state changed. */
-  record(repo: string, sha: string, state: CiState, failing: string[], nowMs: number): boolean {
+  record(repo: string, sha: string, state: CiState, failing: string[], nowMs: number, runs: CheckRun[] = []): boolean {
     const e = this.entry(repo);
     const changed = e.latest === undefined || e.latest.state !== state;
     const sinceMs = e.latest && !changed ? e.latest.sinceMs : nowMs;
-    e.latest = { sha, state, failing, sinceMs, asOfMs: nowMs };
+    e.latest = { sha, state, failing, runs, sinceMs, asOfMs: nowMs };
     return changed;
   }
 

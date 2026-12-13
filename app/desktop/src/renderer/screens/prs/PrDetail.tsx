@@ -13,6 +13,7 @@ import { AgentRowLink } from "../agents/AgentsPane";
 import { CheckIcon, ChecksMark } from "./Bits";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
+import { Reviewers } from "./Reviewers";
 import { councilOf } from "./councilWords";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import {
@@ -271,6 +272,9 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
             <Text size="sm" tone={reviews?.tone === "failed" ? "danger" : reviews?.tone === "needs-you" ? "warning" : reviews === undefined ? "quiet" : "default"}>
               {reviews?.text ?? "None asked for."}
             </Text>
+            {pr.state === "open" && isOpen(pr) && data.reviewAssignment !== undefined && data.reviewAssignment.reviewers.length > 0 ? (
+              <Reviewers repo={pr.repo} number={pr.number} assignment={data.reviewAssignment} />
+            ) : null}
           </Fact>
           {pr.queue?.mergeRule !== undefined && pr.queue.mergeRule !== "" ? (
             <Fact label="Who merges">
