@@ -42,7 +42,8 @@ export function sdkEnv(sdk: Sdk): Record<string, string> {
     ANDROID_SDK_ROOT: sdk.root,
     ANDROID_AVD_HOME: sdk.avdHome,
     ANDROID_EMULATOR_HOME: sdk.emulatorHome,
-    // The copies' temporary files, which may be large: on disk, not in a /tmp that may be memory.
+    // Temporary files, which may be large: on disk, not in a /tmp that may be memory. Each emulator gets a folder of its
+    // own under it (runs.ts), removed once it is proven gone.
     ANDROID_TMP: join(sdk.emulatorHome, "tmp"),
     ANDROID_ADB_SERVER_PORT: String(sdk.adbPort ?? ADB_SERVER_PORT),
   };

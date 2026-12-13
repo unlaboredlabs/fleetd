@@ -33,6 +33,7 @@ import { writeAtomic } from "../secrets/files.ts";
 import { agentEnv, binDir, findAgentDevice, install as installAgentDevice, pluginDir, release, writeConfig, VERSION as AGENT_DEVICE_VERSION } from "./agent_device.ts";
 import { removeForwarder } from "../mac_tool/shim.ts";
 import { killLeftovers, type Lent, Pool } from "./emulator.ts";
+import { sweepRuns } from "./runs.ts";
 import { deviceInput, Pump } from "./live.ts";
 import { type Answer, router, type Screens } from "./router.ts";
 import { Stream } from "./scrcpy.ts";
@@ -149,6 +150,8 @@ export class Devices implements Screens {
     this.kvm = options.kvm ?? kvm;
     const killed = killLeftovers(sdkAt(node.home));
     if (killed > 0) console.info(`${killed} emulators a stopped node left running were killed`);
+    const swept = sweepRuns(sdkAt(node.home));
+    if (swept > 0) console.info(`${swept} temporary folders of emulators that ended were removed`);
     // The node stopped during an install; the next session that asks starts it again.
     if (readState(node.home).installing) writeState(node.home, { installing: false });
     this.readyIfInstalled();
@@ -485,8 +488,12 @@ export class Devices implements Screens {
     }
   }
 
-  /** Every minute: ends sessions idle past the limit, and sends the recordings still waiting for the hub. */
+  /**
+   * Every minute: ends sessions idle past the limit, sends the recordings still waiting for the hub, and removes the
+   * temporary folders of emulators proven gone since (one whose child outlived it, or killed at the node's start).
+   */
   async housekeep(now = Date.now()): Promise<void> {
+    sweepRuns(sdkAt(this.home));
     const idle = IDLE_MINUTES * 60_000;
     for (const [thread, session] of [...this.sessions]) {
       if (session.idleFor(now) >= idle && session.control() === "agent") {
