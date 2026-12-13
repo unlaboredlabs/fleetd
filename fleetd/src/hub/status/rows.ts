@@ -147,7 +147,9 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
   for (const [pk, title] of projects) {
     const r = projectRef(pk);
     const storedLead = leads(hub).records.leadGet(r);
-    const runMachineId = storedLead
+    const switching = storedLead && leads(hub).records.leadSwitchDue(r);
+    const placement = switching ? leads(hub).placement(leadMachines, storedLead) : undefined;
+    const runMachineId = placement?.kind === "move" ? placement.to : storedLead
       ? threadMachineOf(storedLead)
       : eligible.some((e) => e.machineId === r.machineId)
         ? r.machineId
@@ -156,7 +158,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     const mname = machine?.name ?? runMachineId;
     const repos = allRepos.filter(([, p]) => p === pk).map(([repo]) => repo);
     // The usage layer's pause, else a window claude rejected.
-    const { account, claude } = storedLead && !leads(hub).records.leadSwitchDue(r)
+    const { account, claude } = storedLead && !switching
       ? runningLogin(hub, threadOf(storedLead))
       : leadLogin(hub, r, runMachineId);
     const gate = inputs.usageGate(runMachineId, account);

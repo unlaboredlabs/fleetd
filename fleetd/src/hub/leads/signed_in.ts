@@ -29,6 +29,7 @@ export function signedInAgain(hub: Hub): void {
   tasks(hub).retrySoon();
   const area = leads(hub);
   for (const lead of area.records.leadsList()) {
-    if (signedOut(hub, lead)) area.wakes.trigger(lead.projectRef, { kind: "line", line: "cut_off", text: SIGNED_IN_LINE });
+    if (area.usageCleared(lead.projectRef)) void area.switchIfDue(lead.projectRef).catch((error) => console.warn("lead model switch:", error));
+    else if (signedOut(hub, lead)) area.wakes.trigger(lead.projectRef, { kind: "line", line: "cut_off", text: SIGNED_IN_LINE });
   }
 }

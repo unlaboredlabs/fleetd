@@ -18,8 +18,6 @@ import { link } from "../link/server.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import { accountFromKey } from "../claude_accounts/setup.ts";
-import { accountOfData } from "../usage/state.ts";
-import { leadLogin } from "./usage.ts";
 import { providerFor, providerOf } from "../model_accounts/providers.ts";
 import { executors } from "../executor/index.ts";
 import { executorHooks } from "../executor/hooks.ts";
@@ -214,8 +212,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     const data = event.data as Record<string, unknown> | undefined;
     if (!event.machineId || data?.breakerCleared !== true) return;
     for (const project of area.records.leadsSwitchDue()) {
-      if (!area.waitingForUsage(project, event.machineId)) continue;
-      if (leadLogin(hub, project, event.machineId).account === accountOfData(data)) void switchLead(project);
+      if (area.usageCleared(project, event.machineId)) void switchLead(project);
     }
   });
   const sleep = o.sleep ?? hubSleep(hub);

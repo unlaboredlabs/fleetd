@@ -179,17 +179,21 @@ export class Leads {
     return parseMs(m.lastSeenAt);
   }
 
+  placement(list: LeadMachine[], existing?: StoredLead) {
+    const current = existing ? threadMachineOf(existing) : undefined;
+    return placeLead(list, current, {
+      offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
+      nowMs: nowMs(this.hub.clock),
+      moveAfterMs: this.moveAfterMs,
+    });
+  }
+
   /** Picks the execution machine for launching `r`'s lead under sticky deterministic placement. */
   private pickRunMachine(r: ProjectRef, existing?: StoredLead): MachineId {
     const list = this.machines();
     // Unit tests with fake ports and no seeded machines keep using the project's machineId.
     if (list.length === 0) return existing ? threadMachineOf(existing) : r.machineId;
-    const current = existing ? threadMachineOf(existing) : undefined;
-    const decision = placeLead(list, current, {
-      offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
-      nowMs: nowMs(this.hub.clock),
-      moveAfterMs: this.moveAfterMs,
-    });
+    const decision = this.placement(list, existing);
     if (decision.kind === "stay" || decision.kind === "place") return decision.machineId;
     if (decision.kind === "move") return decision.to;
     if (decision.reason === "offline_grace") {
@@ -866,8 +870,10 @@ export class Leads {
     return lead && this.startFailed(lead);
   }
 
-  waitingForUsage(r: ProjectRef, machine: MachineId): boolean {
-    return this.failures.get(projectKey(r))?.usageMachine === machine && this.records.handingOff(r);
+  usageCleared(r: ProjectRef, machine?: MachineId): boolean {
+    const blockedOn = this.failures.get(projectKey(r))?.usageMachine;
+    if (blockedOn === undefined || (machine !== undefined && machine !== blockedOn)) return false;
+    return this.records.handingOff(r) && leadWiring(this.hub).hooks.usageGate?.(r, blockedOn) === undefined;
   }
 
   private rescue(r: ProjectRef, thread: ThreadRef): void {

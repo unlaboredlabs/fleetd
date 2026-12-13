@@ -17,7 +17,9 @@ import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
+import { signedInAgain } from "../src/hub/leads/signed_in.ts";
 import { link } from "../src/hub/link/server.ts";
+import { ModelAccountStore, providerFor } from "../src/hub/model_accounts/index.ts";
 import { picks } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -217,10 +219,10 @@ async function meteredLead() {
   wireUsage(hub);
   const meter = usage(hub);
   await meter.drain();
-  const pause = async (account: string, first = `${account}-one`) => {
-    for (const threadId of [first, `${account}-two`]) {
-      accounts(hub).setThreadAccountKey(machineId, threadId, account);
-      events(hub).append({ type: "thread.usage_limited", machineId, threadId, at, summary: "rate limited", data: { usageClass: "rate_limit", proxy: true } });
+  const pause = async (account: string | undefined, first = `${account}-one`, model?: string) => {
+    for (const threadId of [first, `${account ?? model}-two`]) {
+      if (account) accounts(hub).setThreadAccountKey(machineId, threadId, account);
+      events(hub).append({ type: "thread.usage_limited", machineId, threadId, at, summary: "rate limited", data: { usageClass: "rate_limit", proxy: true, model } });
     }
     await meter.drain();
   };
@@ -307,6 +309,48 @@ test("a target limit arriving during retirement is rechecked at launch", async (
   expect(area.switchError(PROJECT)).toContain("OpenAI key");
   expect(fixture.launched).toEqual(["opus"]);
   expect(area.records.handingOff(PROJECT)).toBe(true);
+});
+
+test("local Claude and Antigravity sign-ins pause independently on one machine", async () => {
+  const { hub, area, pause, select, reason, launched } = await meteredLead();
+  accounts(hub).removeHubApi();
+  await area.start(PROJECT);
+  await pause(undefined, "opus-one", "claude-opus-5-5");
+  await select("gemini-4-neon");
+  expect(area.switchError(PROJECT)).toBeUndefined();
+  expect(reason()).toBeUndefined();
+  await pause(undefined, "gemini-one", "gemini-4-neon");
+  expect(reason()).toContain("Google");
+  await expect(area.switchSoon(PROJECT)).rejects.toThrow("Google");
+  expect(launched).toHaveLength(2);
+});
+
+test.each(["reset", "sign-in"])("a pending handoff uses a new workspace key after a %s on the owner's paused plan", async (trigger) => {
+  const { hub, area, pause, select, meter, launched, interrupted } = await meteredLead();
+  const key = accounts(hub).openaiKey()!;
+  accounts(hub).removeOpenaiKey();
+  new ModelAccountStore(hub.db, providerFor("openai")!).putSubscription("p_ada", { sealedOn: key.sealedOn, connectedAt: key.updatedAt });
+  await area.start(PROJECT);
+  await pause("openai:p_ada");
+  await select(astra);
+  expect(area.switchError(PROJECT)).toContain("ChatGPT sign-in");
+  accounts(hub).putOpenaiKey(key);
+  if (trigger === "reset") await meter.resume(PROJECT.machineId, "test");
+  else signedInAgain(hub);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(area.records.handingOff(PROJECT)).toBe(false);
+  expect(interrupted).toHaveLength(1);
+  expect(launched).toEqual(["opus", `${astra}-high`]);
+});
+
+test("a displaced handoff shows the destination's pause and Resume machine", async () => {
+  const { hub, area, pause, select } = await meteredLead();
+  await area.start(PROJECT);
+  area.records.leadPut({ ...area.records.leadGet(PROJECT)!, threadMachine: "devbox-old" });
+  await pause("openai:hub");
+  await select(astra);
+  expect(area.switchError(PROJECT)).toContain("OpenAI key");
+  expect(statusRows(hub)[0]).toMatchObject({ usagePausedOn: PROJECT.machineId, blockedReason: expect.stringContaining("OpenAI key") });
 });
 
 test("A → B → C while B launches: only C gets a turn, and neither an old reply nor an old tool can land", async () => {

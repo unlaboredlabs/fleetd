@@ -1,8 +1,8 @@
 import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { ClaudeAccountStore, leadAccountKey } from "../claude_accounts/index.ts";
-import { threadOffClaude } from "../executor/sessions.ts";
-import { providerOf, taskKey } from "../model_accounts/index.ts";
+import { threadModel } from "../executor/sessions.ts";
+import { localUsageKey, providerOf, taskKey } from "../model_accounts/index.ts";
 import { runsOn } from "../projects/picks.ts";
 
 export function leadLogin(hub: Hub, project: ProjectRef, machine: string, model = runsOn(hub, project, "leads").model) {
@@ -12,7 +12,7 @@ export function leadLogin(hub: Hub, project: ProjectRef, machine: string, model 
 }
 
 export function runningLogin(hub: Hub, thread: ThreadRef) {
-  const account = new ClaudeAccountStore(hub.db).threadAccountKey(thread.machineId, thread.threadId);
-  const claude = account === undefined ? !threadOffClaude(hub, thread) : !account.includes(":");
+  const account = new ClaudeAccountStore(hub.db).threadAccountKey(thread.machineId, thread.threadId) ?? localUsageKey(threadModel(hub, thread));
+  const claude = !account?.includes(":");
   return { account, claude };
 }

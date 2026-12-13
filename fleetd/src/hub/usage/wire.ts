@@ -7,6 +7,8 @@ import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
 import { threadMachineOf } from "../leads/stored.ts";
 import { queuePorts } from "../leads/seams.ts";
+import { runningLogin } from "../leads/usage.ts";
+import { localUsageKey } from "../model_accounts/index.ts";
 import { prompts } from "../prompts/store.ts";
 import { events } from "../store/events.ts";
 import { ENDED_STATES, TaskRecords } from "../tasks/records.ts";
@@ -71,7 +73,7 @@ function ownerOf(hub: Hub, thread: ThreadKey): Owner | undefined {
 function accountOf(hub: Hub, thread: ThreadKey): string | undefined {
   try {
     // As recorded: Claude's `hub` or person id, another provider's under its name (`google:hub`).
-    return new ClaudeAccountStore(hub.db).threadAccountKey(thread.machineId, thread.threadId);
+    return runningLogin(hub, thread).account;
   } catch (error) {
     console.warn("usage: reading a thread's Claude account failed:", error);
     return undefined;
@@ -91,7 +93,17 @@ export const usage = (hub: Hub): Usage =>
         accountOf: (thread) => accountOf(h, thread),
         allAccounts: () => {
           try {
-            return new ClaudeAccountStore(h.db).allThreadAccountKeys();
+            const keys = new ClaudeAccountStore(h.db).allThreadAccountKeys();
+            const local = h.db.all<{ machine_id: string; thread_id: string; model: string | null }>(
+              `SELECT machine_id, thread_id, json_extract(data, '$.model') AS model FROM threads t
+               WHERE NOT EXISTS (SELECT 1 FROM thread_accounts a WHERE a.machine_id = t.machine_id AND a.thread_id = t.thread_id)
+               AND json_valid(data)`,
+            );
+            for (const row of local) {
+              const key = localUsageKey(row.model ?? undefined);
+              if (key) keys.set(`${row.machine_id}\0${row.thread_id}`, key);
+            }
+            return keys;
           } catch {
             return new Map<string, string>();
           }
