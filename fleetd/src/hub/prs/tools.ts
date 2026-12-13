@@ -9,6 +9,7 @@ import { intOr, optionalText, positive, projectRef, repo as repoInput, text } fr
 import { clip, isoMs, project as projectRow } from "../train/seams.ts";
 import { trainArea } from "../train/index.ts";
 import { hubReviewChoose } from "../reviews/choose.ts";
+import { amendReview, ownerAssignment } from "../reviews/amend.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import {
   agentReview,
@@ -39,6 +40,7 @@ export function register(tools: Registry): void {
   tools.add("pr_diff", (hub, caller, input) => prDiff(hub, caller, input as Record<string, unknown>));
   tools.add("pr_priority", (hub, caller, input) => prPriority(hub, caller, input as Record<string, unknown>));
   tools.add("review_choose", (hub, caller, input) => hubReviewChoose(hub, caller, input as Record<string, unknown>));
+  tools.add("review_amend", amendReview);
 }
 
 const URGENT_PERSON_ONLY = "Only a person may mark a PR urgent.";
@@ -162,6 +164,8 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const pr = join.row(repo, detail?.pull, change, ctx);
   if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
   const head = detail?.pull.headRefOid ?? change?.headSha ?? "";
+  const reviewAssignment = change && detail?.pull.state.toUpperCase() === "OPEN" && !detail.pull.isDraft && head === change.headSha
+    ? ownerAssignment(hub, caller, change) : undefined;
   // When `pr.council` is present, it replaces the clipped 2,000-character agent review text walls;
   // `reviews` keeps people's GitHub reviews (and falls back to agent reviews only when no council exists).
   const reviews: PrReviewEntry[] =
@@ -186,6 +190,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   };
   return {
     pr,
+    ...(reviewAssignment ? { reviewAssignment } : {}),
     body: clip(redact(detail?.body ?? ""), 8000),
     ...(detail && detail.baseRefName !== "" ? { baseBranch: detail.baseRefName } : {}),
     ...(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ? { headSha: head } : {}),

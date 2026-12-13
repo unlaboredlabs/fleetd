@@ -64,7 +64,8 @@ import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { dueAsk, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
+import { standing, dropFact, reconcileAsks } from "./asks.ts";
+import { dueAskOf, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerQuote } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { againLine, isResend } from "./resend.ts";
@@ -260,16 +261,22 @@ async function turnsOf(
  * text's run or one a chain of steers carried on into it, or it was still going when the text was written; `earlier`
  * when it had already ended (a steered one, when the last run of its chain had). A chain that leaves the runs read, a
  * run with no stamp of its end, or a send this session has no run for (another session's, a message from before) is no
- * evidence: undefined, read as one in the turn.
+ * evidence: undefined, read as one in the turn. Any of its runs in the text's turn (an ask's run that took it in, bound
+ * `asked`) puts it `in`. `checked`: whether a turn's end checked the message (asks.ts facts).
  */
-export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage, bound?: string[]) => Reach {
+export function reachOf(
+  thread: ThreadRef,
+  runs: RunInfo[],
+  text: ThreadMessage | undefined,
+  checked?: (person: ChatMessage) => boolean,
+): (person: ChatMessage, bound?: string[]) => Reach {
   const written = text ? parseMs(text.createdAt) : undefined;
   return (person, bound = []) => {
     if (written === undefined || person.author !== "human") return undefined;
     const ids = [sendRunId(thread, `chat:${person.messageId}`), ...bound];
     const run = runs.find((r) => ids.includes(r.id));
     if (!run) return undefined;
-    if (sameTurn(runs, run.id, text?.runId)) return "in";
+    if (runs.some((r) => ids.includes(r.id) && sameTurn(runs, r.id, text?.runId))) return "in";
     const started = run.startedAt === undefined ? undefined : parseMs(run.startedAt);
     if (started === undefined || started >= written) return "waiting";
     // A steered run goes on in its successor: where the chain's last run stands is where the message does.
@@ -281,7 +288,10 @@ export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage 
     if (!last) return undefined;
     const ended = last.endedAt === undefined ? undefined : parseMs(last.endedAt);
     if (ended === undefined) return runActive(last.status) ? "in" : undefined;
-    return ended >= written ? "in" : "earlier";
+    if (ended >= written) return "in";
+    // A turn that ended before this one wrote, but whose end no unanswered check has read for the message yet
+    // (`checked`): this unrelated turn's text doesn't answer it.
+    return checked === undefined || checked(person) ? "earlier" : "unchecked";
   };
 }
 
@@ -290,13 +300,40 @@ export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage 
  * carried `first` on into, as a Codex turn closes each run when it takes a steer and goes on in the next.
  */
 export function sameTurn(runs: RunInfo[], first: string, run: string | undefined): boolean {
+  return turnIncludes(runs, first, (id) => id === run);
+}
+
+function turnIncludes(runs: RunInfo[], first: string, matches: (id: string) => boolean): boolean {
   let id: string | undefined = first;
   for (let i = 0; id !== undefined && i <= runs.length; i++) {
-    if (id === run) return true;
+    if (matches(id)) return true;
     const at = runs.find((x) => x.id === id);
     id = at?.supersededByStop === true ? undefined : at?.supersededBy;
   }
   return false;
+}
+
+/**
+ * The person's open messages the lead's turn held when it failed before it replied (`runId`, the run that failed), each
+ * marked with that run (`turnFailed`): the chat's line told the person to send it again, so nothing asks the lead for it
+ * after, and no restart or replacement carries it. A message is held by its send in this session, a run its dispatch
+ * was bound to (a fresh session's launch, a replacement's recovery), or a run a chain of steers carried on into the
+ * failed one, as a Codex turn closes each run when it takes a steer. Read from the node's runs alone; with none read,
+ * only a message the failed run itself took in.
+ */
+export async function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+  // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
+  // this failure never marks.
+  const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
+  const runs = await executors(hub).views.runs(thread).catch((): RunInfo[] => []);
+  if (hub.shutdown.signal.aborted) return;
+  const c = chat(hub);
+  const open = c.open(r).filter((m) => attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
+  const bound = c.runsBound(r, open.map((m) => m.messageId));
+  for (const m of open) {
+    const ids = [sendRunId(thread, `chat:${m.messageId}`), ...(bound.get(m.messageId) ?? [])];
+    if (ids.some((id) => sameTurn(runs, id, runId))) c.setTurnFailed(m, runId);
+  }
 }
 
 /** Reads the project's past into its chat, once. */
@@ -441,8 +478,16 @@ function resent(hub: Hub, r: ProjectRef, input: ChatSendInput, person: string | 
  * A resend after a failed turn: the chat keeps the one message, and the lead, unless it already works on it, is asked
  * again with a line (againLine) under the request's own key, so the same request twice asks once.
  */
+/** How many times each of the person's messages was sent again in the same words (`sendAgain`), in memory. */
+const resends = (hub: Hub) => hub.area("chat_resends", () => new Map<string, number>());
+
 async function sendAgain(hub: Hub, r: ProjectRef, message: ChatMessage, request: string): Promise<ChatSendOutput> {
   let out: Gone = { message };
+  // Sent again as the failure's line asked: it waits on the lead once more.
+  resends(hub).set(message.messageId, (resends(hub).get(message.messageId) ?? 0) + 1);
+  chat(hub).setTurnFailed(message, undefined);
+  // A new attempt: no turn's end has checked it yet.
+  dropFact(hub, r, message.messageId);
   if (!chatState(hub, r).leadWorking) {
     askedAgain(hub).set(projectKey(r), message.messageId);
     chat(hub).hold(message);
@@ -1062,7 +1107,7 @@ export async function mirror(
       // message the reply didn't answer is that one's answer, and a later turn's same words (a wake's news) are news.
       const runs = read?.runs ?? [];
       const runId = texts.get(m.source ?? "")?.runId;
-      const reach = reachOf(thread, runs, texts.get(m.source ?? ""));
+      const reach = reachOf(thread, runs, texts.get(m.source ?? ""), (p) => standing(hub, r, p.messageId) !== "unchecked");
       // The final's time is the lead's machine's, the hub's messages the hub's: the turn's own newest reply, and any
       // person's message the turn took in after it, came before its final however far behind that machine's clock runs.
       // Found by the turn, not by what came since, so a later turn's reply leaves the decision as it was.
@@ -1123,6 +1168,7 @@ export async function mirror(
   } catch (error) {
     console.warn("chat: state not told:", error);
   }
+  if (read) reconcileAsks(hub, r, thread, (first) => turnIncludes(read.runs, first, (id) => read.completed.has(id)));
   return messages !== undefined;
 }
 
@@ -1330,7 +1376,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
  */
 export async function run(hub: Hub): Promise<void> {
   const signal = hub.shutdown.signal;
-  leadWiring(hub).hooks.unansweredAsk = (r) => dueAsk(hub, r, leadWorking(hub, r));
+  leadWiring(hub).hooks.unansweredAsk = (r) => dueAskOf(hub, r, leadWorking(hub, r));
   leadWiring(hub).hooks.leadWorking = (r) => leadWorking(hub, r);
   // The machine stays running across back-to-back turns: there may be no thread.completed until the queue
   // drains. The follow has each run's own end, after its texts (or together in a snapshot after a relink).

@@ -8,6 +8,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
+import { answering } from "../chat/answers.ts";
 import { mirror } from "../chat/flow.ts";
 import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
@@ -1005,8 +1006,11 @@ export class Leads {
           .run(thread.machineId, thread.threadId, key);
       }
     }
+    // An uncertain send never overrides a definite outcome: a reply that named it, or the failure line that asked the
+    // person to send it again (`turnFailed`), which a same-words resend takes off.
+    const settled = new Set(messages.flatMap((m) => (m.author === "human" ? (m.turnFailed === undefined ? [] : [m.messageId]) : answering(m) ? (m.addressed ?? []) : [])));
     for (const m of messages) {
-      if (m.author === "human" && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
+      if (m.author === "human" && !settled.has(m.messageId) && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
     }
     const history = recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true });
     return { first: startedAgain(history, open), ids: [...open] };

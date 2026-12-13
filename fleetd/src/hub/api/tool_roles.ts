@@ -263,6 +263,7 @@ export const TOOLS = {
   pr_files: { scope: "read", module: "src/hub/prs" },
   pr_diff: { scope: "read", module: "src/hub/prs" },
   pr_priority: { scope: "operate", module: "src/hub/prs" },
+  review_amend: { scope: "admin", module: "src/hub/prs" },
   review_choose: { scope: "operate", module: "src/hub/prs" },
   chat_stop: { scope: "operate", module: "src/hub/chat" },
   chat_start_now: { scope: "operate", module: "src/hub/chat" },
@@ -272,6 +273,8 @@ export const TOOLS = {
 } as const satisfies { [K in keyof ToolMap]: { scope: Role; module: string } };
 
 export type ToolName = keyof typeof TOOLS;
+
+export const APP_ONLY = new Set<string>(["review_amend"]);
 
 /** The tools only fleetd's cloud serves: a self-hosted hub runs no hosted sandboxes, computer images or browser address
  * of the workspace's own (its browsers run on its own machines). */
