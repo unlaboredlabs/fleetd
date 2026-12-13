@@ -14,7 +14,7 @@ import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { chat, noteSent, sendAsAgent } from "../chat/index.ts";
 import { pairHeldWake } from "../chat/lead_text.ts";
-import { read as readChecklist } from "../checklist/index.ts";
+import { checklistRead } from "../checklist/index.ts";
 import { workstreamGet, workstreamsList } from "../orders/workstreams.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -332,7 +332,7 @@ export function factoryStatus(hub: Hub, from: ProjectRef, call: FactoryStatusCal
     const r = row.projectRef;
     if (same(from, r) || (only && !same(only, r))) continue;
     const orders = workstreamsList(hub.db.conn, { projectRef: r, state: "open", limit: 20 });
-    const checklist = readChecklist(hub.db, r).items;
+    const checklist = checklistRead(hub, r).items;
     const toIt = asks.filter((a) => same(a.to, r));
     const askedFor = (w: string) => toIt.find((a) => a.orders.includes(w))?.handle;
     projects.push({

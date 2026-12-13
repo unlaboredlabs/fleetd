@@ -2,22 +2,31 @@ import { afterEach, expect, test } from "bun:test";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
-import { send } from "../src/hub/chat/flow.ts";
+import { expired, send, sendHeld } from "../src/hub/chat/flow.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { aboutFor, touched, turnOrders } from "../src/hub/chat/about.ts";
 import { ClaudeAccountStore, whoseForTask } from "../src/hub/claude_accounts/index.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
-import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { RETRY_LINE } from "../src/hub/leads/cut_off.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { runInput } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { link } from "../src/hub/link/server.ts";
+import { CAP_LEAD_GROUP } from "../src/shared/node_link.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { answer as memoryCall } from "../src/hub/memory/calls.ts";
 import { Memory, userTarget } from "../src/hub/memory/index.ts";
 import { personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
 import { send as steer } from "../src/hub/steer/index.ts";
-import { WriteQueue } from "../src/hub/queue/index.ts";
+import { WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
+import { CodexDriver } from "../src/node/runner/host/codex.ts";
+import { systemNow } from "../src/node/runner/host/mapper.ts";
+import { started } from "../src/node/sessions/state.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import type { RunInfo, SessionSummary } from "../src/shared/sessions.ts";
@@ -31,7 +40,7 @@ const member = { personId: "member", name: "Bo" };
 let done: (() => void) | undefined;
 afterEach(() => done?.());
 
-function setup() {
+function setup(dispatch = false) {
   const t = testHub();
   done = t.done;
   const { hub } = t;
@@ -40,15 +49,19 @@ function setup() {
   })));
   hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('admin', 'Ada', 'admin', 1), ('member', 'Bo', 'member', 2)");
   const runs: string[] = [];
+  const prompts: string[] = [];
   leadWiring(hub).ports.launch = async (m, input) => {
-    runs.push(uuidFrom(`run\n${m}\n${input.clientRequestId}`));
+    prompts.push(input.prompt);
+    if (!input.ahead) runs.push(uuidFrom(`run\n${m}\n${input.clientRequestId}`));
     return thread.threadId;
   };
   hub.area("write_queue", (h) => new WriteQueue(h, {
     isConnected: () => true,
     awaitLive: async () => {},
-    sendWith: async (target, _text, id) => {
+    sendWith: async (target, text, id, opts) => {
+      prompts.push(text);
       runs.push(sendRunId(target, id));
+      if (dispatch) return sendWith(hub, target, text, id, opts);
       return {};
     },
   }));
@@ -60,8 +73,196 @@ function setup() {
   };
   const guard = () => requireLeadForAdmin(hub, bot, "automations");
   const open = () => workstreams(hub).open({ projectRef: bot, channel: "lead", text: "Report", by: "lead", clientRequestId: crypto.randomUUID() }).workstreamId;
-  return { hub, say, guard, open, runs, clock: t.clock };
+  return { hub, say, guard, open, runs, prompts, clock: t.clock };
 }
+
+test("an automation draft and the direct request starting the lead have independent turns", async () => {
+  const { hub, say, runs, prompts, guard } = setup();
+  registerLeadCalls(hub);
+  workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  await say(admin, "Direct request");
+  expect(runs).toHaveLength(2);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).toContain("Routine draft");
+  expect(prompts[0]).not.toContain("Direct request");
+  expect(prompts[1]).toContain("Direct request");
+  expect(prompts[1]).not.toContain("Routine draft");
+  nodeTurn(hub, thread, [runs[0]!], [runs[1]!]);
+  expect(guard).toThrow("admins");
+  nodeTurn(hub, thread, [runs[1]!]);
+  expect(await leadCalls(hub).answer(bot.machineId, {
+    id: "direct", cwd: "/srv/shop", threadId: thread.threadId,
+    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+  })).toMatchObject({ result: { workstreamId: "W2" } });
+  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(admin);
+});
+
+test("an unsent chat split from a draft is held again on expiry and keeps its original run", async () => {
+  const { hub, prompts, runs, clock } = setup();
+  const queue = writeQueue(hub);
+  queue.writer.isConnected = () => false;
+  queue.writer.awaitLive = (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve()));
+  workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  const { message } = await send(hub, caller("operate", true, admin), { projectRef: bot, text: "Direct request", client: "app", clientRequestId: "new" });
+  expect(prompts[0]).not.toContain(message.text);
+  const [pending] = hub.db.all<{ expires_ms: number; client_request_id: string }>("SELECT expires_ms, client_request_id FROM queued_writes");
+  const original = sendRunId(thread, pending!.client_request_id);
+  clock.ms = pending!.expires_ms + 1;
+  queue.start();
+  const event = hub.db.all<{ data: string }>("SELECT data FROM events").map(row => JSON.parse(row.data)).find(event => event.type === "write.expired");
+  expired(hub, event.data);
+  expect(chat(hub).held(bot).map(held => held.messageId)).toEqual([message.messageId]);
+  expect(message.delivery).toBe("queued");
+  queue.writer.isConnected = () => true;
+  await sendHeld(hub, bot);
+  expect(runs.slice(1)).toEqual([original]);
+  expect(runInput(hub, bot, thread, original)).toEqual({ kind: "chat", messageIds: [message.messageId] });
+  expect(chat(hub).held(bot)).toEqual([]);
+  queue.stop();
+});
+
+test("a move delivers held human and agent messages once with distinct bindings", async () => {
+  const { hub, runs, prompts, guard } = setup();
+  leads(hub).records.leadPut({ projectRef: bot, threadId: "old", threadMachine: PROJECT.machineId, sessionGeneration: 1, startedAt: new Date(hub.clock.now()).toISOString() });
+  const held = { held: true, delivery: "queued" as const };
+  const routine = chat(hub).add(bot, { ...held, author: "agent", by: "agent", text: "Routine update" }).message;
+  const first = chat(hub).add(bot, { ...held, author: "human", person: admin, text: "Direct request" }).message;
+  const second = chat(hub).add(bot, { ...held, author: "human", person: member, text: "Other request" }).message;
+  expect(await leads(hub).moveLead(bot, bot.machineId, "offline")).toBe(true);
+  expect(chat(hub).held(bot).map(message => message.messageId)).toEqual([routine.messageId, second.messageId]);
+  await sendHeld(hub, bot);
+  expect(chat(hub).held(bot)).toEqual([]);
+  expect(runs).toHaveLength(3);
+  for (const [index, message] of [first, routine, second].entries()) {
+    expect(prompts.map(text => text.includes(message.text))).toEqual(runs.map((_, slot) => slot === index));
+    expect(runInput(hub, bot, thread, runs[index]!)).toEqual({ kind: "chat", messageIds: [message.messageId] });
+    nodeTurn(hub, thread, [runs[index]!]);
+    if (message === first) expect(guard).not.toThrow();
+    else expect(guard).toThrow("admins");
+  }
+});
+
+test("only a pure start retry is control, not a batched update or identical prose", async () => {
+  const { hub, say, clock } = setup(true);
+  await say(admin, "Start");
+  const sent: { text: string; startRetry?: true }[] = [];
+  executors(hub).callPatient = async (_machine, _op, call) => {
+    if (call.op !== "send") throw Error(call.op);
+    sent.push(call);
+    return { kind: "sent", runId: call.runId, queued: false };
+  };
+  const wakes = new LeadWakes(hub);
+  leadWiring(hub).ports.send = async (target, text, id) => (await writeQueue(hub).send(target, text, id)).queued;
+  const prose = { kind: "line", line: "cut_off", text: RETRY_LINE } as const;
+  const retry = { ...prose, startRetry: true } as const;
+  await wakes["flushInner"](bot, [retry]);
+  clock.ms++;
+  await wakes["flushInner"](bot, [retry, { kind: "line", line: "quiet", text: "Real update" }]);
+  clock.ms++;
+  await wakes["flushInner"](bot, [prose]);
+  expect(sent.map(call => call.startRetry)).toEqual([true, undefined, undefined]);
+  expect(sent[1]?.text).toContain("Real update");
+  expect(sent[1]?.text).not.toContain(RETRY_LINE);
+  expect(sent[2]?.text).toContain(RETRY_LINE);
+});
+
+for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
+  const { hub, say, runs, clock, guard } = setup(true);
+  registerLeadCalls(hub);
+  await say(member, "Start");
+  const model = "gpt-6.3-astra";
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model, lastProgressAt: new Date(clock.ms).toISOString() } as never });
+  const driver = new CodexDriver({ cwd: "/srv/shop", model, effort: "high", config: {}, approval: true, deny: [], allow: [], ask: [] }, undefined, () => {}, thread.threadId);
+  const line = (wire: object) => driver.line(JSON.stringify(wire), systemNow())!;
+  driver.start();
+  line({ id: 1, result: {} });
+  line({ id: 2, result: { model, modelProvider: "fleetd", approvalPolicy: "untrusted", approvalsReviewer: "user", thread: { id: "t" } } });
+  const pending: RunInfo[] = [];
+  const delivered: string[] = [];
+  function take(output: ReturnType<typeof driver.send>) {
+    for (const event of output.events) {
+      if ("RunStarted" in event) started(pending, pending.find(run => run.id === event.RunStarted.run_id)!, new Date(clock.ms).toISOString());
+      if ("RunEnded" in event) {
+        const run = pending.find(run => run.id === event.RunEnded.run_id)!;
+        const { outcome } = event.RunEnded;
+        run.status = "completed";
+        if (typeof outcome === "object" && "Superseded" in outcome) {
+          run.status = "interrupted";
+          run.supersededBy = outcome.Superseded.by;
+        }
+      }
+    }
+    for (const request of output.replies as { id: number; method: string; params: { clientUserMessageId: string } }[]) {
+      const id = request.params.clientUserMessageId;
+      delivered.push(id);
+      if (request.method === "turn/start") take(line({ id: request.id, result: { turn: { id } } }));
+      const turnId = request.method === "turn/start" ? id : pending.find(run => run.status === "running")!.id;
+      take(line({ method: "item/completed", params: { threadId: "t", turnId, item: { type: "userMessage", clientId: id, id } } }));
+    }
+    nodeRuns(hub, thread, model, pending);
+  }
+  executors(hub).callPatient = async (_machine, _op, call) => {
+    if (call.op !== "send") throw Error(call.op);
+    pending.push({ id: call.runId, ordinal: pending.length + 1, status: "queued", carriedRunIds: [] });
+    take(driver.send(call.runId, call.text, call.mode ?? "plain", [], call.leadGroup));
+    return { kind: "sent", runId: call.runId, queued: !delivered.includes(call.runId) };
+  };
+  const wakes = new LeadWakes(hub);
+  leadWiring(hub).ports.send = async (target, text, id) => (await writeQueue(hub).send(target, text, id)).queued;
+  const wake = async () => {
+    clock.ms++;
+    await wakes["flushInner"](bot, [{ kind: "line", line: "factory", text: "Unrelated update" }]);
+  };
+  const finish = (id: string) => take(line({ method: "turn/completed", params: { threadId: "t", turnId: id, turn: { id, status: "completed", items: [] } } }));
+  if (busy) await wake();
+  const first = runs.slice(1);
+  if (busy) await Promise.all([wake(), say(admin, "Open report")]);
+  else await say(admin, "Open report");
+  const direct = runs.at(-1)!;
+  if (busy) {
+    expect(delivered).toEqual(first);
+    expect(guard).toThrow("admins");
+    finish(first[0]!);
+  }
+  await wake();
+  expect(await leadCalls(hub).answer(bot.machineId, {
+    id: "c1", cwd: "/srv/shop", threadId: thread.threadId,
+    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+  })).toMatchObject({ result: { workstreamId: "W1" } });
+  expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(admin);
+  expect(delivered).toEqual([...first, direct]);
+  expect(personMessages(hub, bot)[0]).toEqual(["Open report"]);
+  expect(guard).not.toThrow();
+  hub.db.conn.run("UPDATE people SET removed_ms = 10 WHERE person_id = 'admin'");
+  expect(guard).toThrow("admins");
+  const routine = runs.slice(1 + first.length).filter(id => id !== direct);
+  finish(direct);
+  for (const id of routine) {
+    expect(guard).toThrow("admins");
+    expect(executors(hub).synchronizedThread(thread)?.turnRunIds).toEqual([id]);
+    finish(id);
+  }
+  expect(delivered).toEqual([...first, direct, ...routine]);
+});
+
+test("an older node gets a plain send for a known incompatible turn but can still steer the same person", async () => {
+  const { hub, say } = setup(true);
+  const first = await say(admin);
+  const model = "gpt-6.3-astra";
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "running", model, lastProgressAt: new Date(hub.clock.now()).toISOString() } as never });
+  link(hub).lacks = (_machine, cap) => cap === CAP_LEAD_GROUP;
+  nodeRuns(hub, thread, model, [{ id: first, ordinal: 1, status: "running" }]);
+  const modes: string[] = [];
+  executors(hub).callPatient = async (_machine, _op, call) => {
+    if (call.op !== "send") throw Error(call.op);
+    modes.push(call.mode ?? "plain");
+    return { kind: "sent", runId: call.runId, queued: true };
+  };
+  await say(admin, "Clarify");
+  await say(member, "Another request");
+  await say(admin, "Relay", "shortcuts");
+  expect(modes).toEqual(["boundary", "plain", "plain"]);
+});
 
 for (const [first, second] of [[admin, member], [member, admin]] as const) {
   test(`lead requests keep their own roles and accounts (${first.personId} first)`, async () => {

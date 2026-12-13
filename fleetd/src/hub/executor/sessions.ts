@@ -2,7 +2,8 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { leadGroup, runInput } from "../leads/inputs.ts";
 import type {
   McpSessionConfig,
   PermissionDecision,
@@ -232,7 +233,8 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if (options.funding) requireSharedLaunch(hub, options.funding, model, plan);
   // Again on the link the call goes out on: the node may have relinked older while the launch was prepared.
   requireCodex(hub, m, "launch", model);
-  const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);
+  const onHanded = input.beforeDispatch?.();
+  const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS, onHanded);
   if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
   }
@@ -294,20 +296,21 @@ function changedSkills(hub: Hub, r: ThreadRef): [SkillBundle[] | undefined, [str
 }
 
 /** Why the lead of an archived project takes no turn (repos/mod.rs `archived_lead`, `archived_note`). */
-function leadRefusal(hub: Hub, r: ThreadRef): [string, string] | undefined {
+function leadProject(hub: Hub, r: ThreadRef): ProjectRef | undefined {
   const lead = hub.db.conn
     .query<{ machine_id: string; project_id: string; switch_due: number }, [string, string]>(
       "SELECT machine_id, project_id, switch_due FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ?",
     )
     .get(r.machineId, r.threadId);
   if (!lead) return undefined;
-  if (lead.switch_due === 3) return ["This lead is switching models.", "The new lead takes the next turn."];
-  const held = repos.holders(hub.db.conn, { machineId: lead.machine_id, projectId: lead.project_id })[0];
-  if (!held) return undefined;
-  return [
+  if (lead.switch_due === 3) throw ExecutorError.failed(r.machineId, "send", "This lead is switching models.", "The new lead takes the next turn.");
+  const project = { machineId: lead.machine_id, projectId: lead.project_id };
+  const held = repos.holders(hub.db.conn, project)[0];
+  if (!held) return project;
+  throw ExecutorError.failed(r.machineId, "send",
     `This bot is archived: its directory is repo ${held.repo.name} of bot ${held.project.projectId}.`,
     "Write to that bot's lead instead; project_repo_remove takes the repo out of it and brings this bot back.",
-  ];
+  );
 }
 
 export function sendWith(hub: Hub, r: ThreadRef, message: string, clientRequestId: string, opts: SendOpts = {}): Promise<SendOutcome> {
@@ -335,8 +338,6 @@ async function sendWithin(
   patient: boolean,
 ): Promise<SendOutcome> {
   // Every turn of every lead goes through here: an archived project's lead takes none (W79).
-  const refused = leadRefusal(hub, r);
-  if (refused) throw ExecutorError.failed(r.machineId, "send", refused[0], refused[1]);
   if (message === "") throw ExecutorError.failed(r.machineId, "send", "the message is empty");
   const [mcp, mcpSent] = changedMcp(hub, r);
   const [skills, skillsNow] = changedSkills(hub, r);
@@ -356,6 +357,14 @@ async function sendWithin(
   const key = threadKey(r);
   while (s.updating.has(key)) await s.updating.get(key);
   // Checked on the link the send goes out on, after every wait above.
+  const project = leadProject(hub, r);
+  const input = project && runInput(hub, project, r, runId);
+  const group = project && leadGroup(hub, project, input);
+  let mode = opts.mode;
+  if (project && mode === "boundary" && !nodeCan(hub, r.machineId, CAP_LEAD_GROUP)) {
+    const active = ex.synchronizedThread(r);
+    if (active?.activeRunId && (!active.turnRunIds?.length || active.turnRunIds.some(id => leadGroup(hub, project, runInput(hub, project, r, id)) !== group))) mode = "plain";
+  }
   if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   // Context recovery sends this literal command. A chat template can start with a path instead.
   const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
@@ -367,7 +376,9 @@ async function sendWithin(
       sessionId: r.threadId,
       runId,
       text: update ? update.prefix + message : message,
-      ...(opts.mode !== undefined && opts.mode !== "plain" ? { mode: opts.mode } : {}),
+      ...(mode !== undefined && mode !== "plain" ? { mode } : {}),
+      ...(group ? { leadGroup: group } : {}),
+      ...(!update && input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),
       ...(skills ? { skills } : {}),

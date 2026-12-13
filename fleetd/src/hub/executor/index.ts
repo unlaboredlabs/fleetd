@@ -181,6 +181,7 @@ export class Executors {
   readonly ready = new Flags();
   /** Per machine: the runner as the node last reported it. */
   private readonly runners = new Map<MachineId, RunnerInfo>();
+  private readonly snapshotWaiters = new Set<ThreadSink>();
   sinks: {
     pr?: PrSink;
     skill?: SkillSink;
@@ -202,6 +203,7 @@ export class Executors {
 
   /** Each thread event to the activity tracker (src/hub/executor/activity.ts, looked up at run time) and the sink. */
   feedActivity(machineId: MachineId, frame: ThreadEventFrame): void {
+    if (frame.event.type === "snapshot") for (const notify of this.snapshotWaiters) notify(machineId, frame);
     try {
       peek<ActivityArea>(this.hub, "activity")?.onThreadEvent(machineId, frame);
     } catch (error) {
@@ -306,6 +308,21 @@ export class Executors {
     return this.live.until(machineId, true, signal);
   }
 
+  async awaitRunHistory(thread: ThreadRef, runId: string, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const { machineId, threadId } = thread;
+    if (this.isConnected(machineId) && this.views.runStatus(thread, runId) === undefined) {
+      const snapshot = new AbortController();
+      const notify: ThreadSink = (machine, frame) => {
+        if (machine === machineId && frame.sessionId === threadId) snapshot.abort();
+      };
+      this.snapshotWaiters.add(notify);
+      await this.live.changed(machineId, AbortSignal.any([signal, snapshot.signal]));
+      this.snapshotWaiters.delete(notify);
+    }
+    if (!this.isConnected(machineId)) await this.awaitLive(machineId, signal);
+  }
+
   /** The link server sets this after it announced the machine online, and clears it when the runner turns unusable. */
   setRunnerReady(machineId: MachineId, ready: boolean): void {
     this.ready.set(machineId, ready);
@@ -394,11 +411,11 @@ export class Executors {
    * answer. The node dedupes the copies (a launch on its session id, a send on its run id), so a slow node starts or
    * sends once. Only the node's refusal, a link that drops (the machine went offline) or that much silence fails it.
    */
-  callPatient(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number): Promise<SessionOutput> {
-    return step("node", `${operation} ${call.op}`, () => this.ask(machineId, operation, call, waitMs, Math.max(PATIENCE_MS, waitMs)));
+  callPatient(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, onHanded?: () => void): Promise<SessionOutput> {
+    return step("node", `${operation} ${call.op}`, () => this.ask(machineId, operation, call, waitMs, Math.max(PATIENCE_MS, waitMs), onHanded));
   }
 
-  private async ask(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number): Promise<SessionOutput> {
+  private async ask(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number, onHanded?: () => void): Promise<SessionOutput> {
     const session = "sessionId" in call && call.op !== "launch" && call.op !== "read_image" && call.op !== "read_download" && call.op !== "window" && call.op !== "release" && call.op !== "withdraw"
       ? call.sessionId
       : undefined;
@@ -421,6 +438,7 @@ export class Executors {
       }
     };
     sendCopy();
+    onHanded?.();
     const started = Date.now();
     const until = started + patienceMs;
     let gap = waitMs;

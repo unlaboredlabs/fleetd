@@ -10,6 +10,7 @@ import { CodexUsage, codexFailure, codexLimits, diagnostic } from "./codex_usage
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
 import { classify, evidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
+import { instructionChange, MAX_PASSES } from "./lead_inputs.ts";
 import { SpanBuilder } from "./spans.ts";
 
 export type CodexOptions = {
@@ -30,10 +31,10 @@ export type CodexOptions = {
 };
 
 type Wire = Record<string, any>;
-const MAX_PASSES = 3;
-type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; instructions: boolean; sent?: boolean };
+type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; instructions: boolean; sent?: boolean; leadGroup?: string };
 type Request = { method: string; send?: Send; turn?: Turn };
 type Turn = {
+  leadGroup?: string;
   id?: string;
   runId: string;
   tools: CodexTools;
@@ -119,15 +120,15 @@ export class CodexDriver {
     });
   }
 
-  send(runId: string, text: string, mode: SendMode, images: string[] = []): Out {
+  send(runId: string, text: string, mode: SendMode, images: string[] = [], leadGroup?: string): Out {
     const now = systemNow();
     const out = empty();
     const input = [{ type: "text", text, text_elements: [] }, ...images.map((url) => ({ type: "image", url }))];
     const turn = this.#turn;
     // instructionUpdate() travels in the user input, including on host-local Monitor wakes.
     // This marker only preserves ordering; it never grants text developer authority.
-    const instructions = text === "/compact" || /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(text);
-    this.#waiting.push({ runId, input, mode, steer: mode === "boundary", instructions });
+    const instructions = instructionChange(text);
+    this.#waiting.push({ runId, input, mode, steer: mode === "boundary", instructions, leadGroup });
     if (turn) {
       out.events.push({ Queued: { run_id: runId } });
       if (mode === "now" && !turn.cancelled) {
@@ -140,10 +141,10 @@ export class CodexDriver {
     return out;
   }
 
-  #begin(runId: string, now: Now, out: Out): Turn {
+  #begin({ runId, leadGroup }: Send, now: Now, out: Out): Turn {
     this.#spans.runStarted(runId, now.ms);
     out.events.push({ RunStarted: { run_id: runId } });
-    return { runId, tools: new CodexTools(runId, this.spec, this.#spans), done: new Set(), phases: new Map(), usage: new CodexUsage(this.#lastUsage), messages: 0, retries: 0 };
+    return { runId, leadGroup, tools: new CodexTools(runId, this.spec, this.#spans), done: new Set(), phases: new Map(), usage: new CodexUsage(this.#lastUsage), messages: 0, retries: 0 };
   }
 
   // If a steer missed the active turn, give it the next turn ahead of ordinary wakes. Never
@@ -157,7 +158,7 @@ export class CodexDriver {
       next = this.#waiting.findIndex((w) => w.instructions || w.mode === "now");
       for (let i = 0; i < interrupt; i++) this.#waiting[i]!.steer = false;
     } else if (this.#started && this.#passed < MAX_PASSES) {
-      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.instructions);
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.leadGroup || w.instructions);
       if (first > 0) next = first;
     }
     if (this.#started) this.#passed = next > 0 ? this.#passed + 1 : 0;
@@ -183,8 +184,8 @@ export class CodexDriver {
       let passes = this.#passed;
       let bypass = false;
       for (const w of this.#waiting) {
-        if (w.mode === "plain") bypass = true;
-        else if (!w.steer || (bypass && ++passes > MAX_PASSES)) break;
+        if (w.mode === "plain" && !w.leadGroup) bypass = true;
+        else if (!w.steer || w.leadGroup !== turn.leadGroup || (bypass && ++passes > MAX_PASSES)) break;
         if (w.steer && !w.sent) {
           w.sent = true;
           this.#request(out, "turn/steer", { threadId: this.#thread, expectedTurnId: turn.id, clientUserMessageId: w.runId, input: w.input }, w);
@@ -198,7 +199,7 @@ export class CodexDriver {
     const w = this.#takeNext();
     if (!w) return;
     this.#started = true;
-    this.#turn = this.#begin(w.runId, now, out);
+    this.#turn = this.#begin(w, now, out);
     this.#turn.awaitingInstructions = w.instructions;
     // Give a wake that has already yielded three times a complete turn, not an immediate steer.
     this.#turn.fairWake = waited && w.mode === "plain";
@@ -446,7 +447,7 @@ export class CodexDriver {
         // Codex delivered the steer at a model boundary. Close the previous run's usage and
         // tools there; the thread and turn id remain the same for interrupts and later steers.
         this.#ended(turn.runId, { Superseded: { by: w!.runId } }, now, out, turn);
-        this.#turn = { ...this.#begin(w!.runId, now, out), id: turn.id };
+        this.#turn = { ...this.#begin(w!, now, out), id: turn.id };
       }
       const current = this.#turn!;
       if (item.clientId === current.runId) {

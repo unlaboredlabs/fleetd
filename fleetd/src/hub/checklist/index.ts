@@ -3,7 +3,7 @@
 // reads it with `checklist_get`, a person takes items off with `checklist_remove` (tools.ts), and the lead's digest
 // shows what is still open.
 import type { Database } from "bun:sqlite";
-import type { Change, PersonRef, ProjectRef, Task, TodoItem } from "../../shared/contracts.ts";
+import type { Change, PersonRef, ProjectRef, Task, TodoItem, TodoLink } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { openRequests } from "../leads/ports.ts";
@@ -13,8 +13,9 @@ import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { ENDED_STATES, numberOf, TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
+import { ChangeRecords } from "../train/records.ts";
 import { parsePrUrl, TERMINAL_STATES } from "../train/states.ts";
-import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness } from "./list.ts";
+import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness, presentChecklist } from "./list.ts";
 
 export { type Checklist, CHECKLIST_MAX, CHECKLIST_OPEN_MAX, type ChecklistCall, doneCount, edited, type TodoEdit } from "./list.ts";
 
@@ -43,9 +44,16 @@ function writeOn(c: Database, r: ProjectRef, next: Checklist, nowMs: number): Ch
 export function apply(db: HubDb, r: ProjectRef, call: ChecklistCall, nowMs: number): { list: Checklist; changed: boolean } {
   return db.transaction((c) => {
     const list = readOn(c, r);
-    const next = edited(list, call, isoMs(nowMs));
+    const next = edited(list, call, isoMs(nowMs), livenessOn({ db }, r, nowMs, new ChangeRecords(db)));
     if (JSON.stringify(next.items.map(item)) === JSON.stringify(list.items.map(item)) && list.updatedMs !== undefined) {
       return { list, changed: false };
+    }
+    const doing = new Set(list.items.filter(entry => entry.state === "doing").map(entry => entry.id));
+    for (const entry of next.items) {
+      if (entry.state === "doing" && !doing.has(entry.id) && entry.id < list.nextId) {
+        c.query("DELETE FROM lead_follow_up WHERE machine_id = ? AND project_id = ? AND obligation = ?")
+          .run(r.machineId, r.projectId, `checklist:${entry.id}`);
+      }
     }
     return { list: writeOn(c, r, next, nowMs), changed: true };
   });
@@ -93,10 +101,15 @@ export function changed(hub: Hub, r: ProjectRef, list: Checklist, by: string, pe
   });
 }
 
-export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Liveness {
+type Outcome = { workstreamId: string; at: string };
+
+export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Liveness & { outcome(link: TodoLink): Outcome | undefined } {
+  return livenessOn(hub, r, nowMs, changeRecords(hub));
+}
+
+function livenessOn(hub: Pick<Hub, "db">, r: ProjectRef, nowMs: number, trains: ChangeRecords): Liveness & { outcome(link: TodoLink): Outcome | undefined } {
   const db = hub.db.conn;
   const now = isoMs(nowMs);
-  const trains = changeRecords(hub);
   const ours = (ref: ProjectRef) => ref.machineId === r.machineId && ref.projectId === r.projectId;
   const tasks = new Map<string, Task | undefined>();
   const changes = new Map<string, Change | undefined>();
@@ -170,6 +183,7 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
   };
   return {
     order: (id) => order(id) === "busy",
+    orderRecord: id => order(id) === "closed" && !busy(hub.db, r, id, now) ? readWorkstream(db, id) : undefined,
     task: (id) => active(task(id)),
     pr: (url) => onTrain(change(url)),
     closed: (id) => order(id) === "closed",
@@ -184,12 +198,25 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
         waitingForPr(link.pr) || waiting(task(link.taskId)) || waiting(task(pr?.taskId));
     },
     belongs: (link, id) => task(link.taskId)?.workstreamId === id || change(link.pr)?.workstreamId === id,
+    outcome: link => {
+      const agent = task(link.taskId);
+      const pr = change(link.pr);
+      const id = link.workstreamId ?? agent?.workstreamId ?? pr?.workstreamId;
+      if (!id || !order(id) || order(id) === "busy") return;
+      if (link.taskId && (agent?.workstreamId !== id || !["done", "failed"].includes(agent.state))) return;
+      if (link.pr && (pr?.workstreamId !== id || pr.state !== "merged")) return;
+      const parent = readWorkstream(db, id);
+      if (!parent || parent.state === "stopped" || parent.recovery?.blocker || parent.brief?.incident || hasQuestion(id)) return;
+      const at = link.workstreamId ? (parent.state === "done" ? parent.updatedAt : undefined) : pr?.updatedAt ?? agent?.endedAt;
+      return at ? { workstreamId: id, at } : undefined;
+    },
   };
 }
 
 export function onClose(hub: Hub, r: ProjectRef, workstreamId: string): string | undefined {
   try {
-    return closeReminder(read(hub.db, r), workstreamId, liveness(hub, r));
+    const live = liveness(hub, r);
+    return closeReminder(presentChecklist(read(hub.db, r), live), workstreamId, live);
   } catch (error) {
     console.warn("checklist read after close:", error);
     return undefined;
@@ -199,7 +226,8 @@ export function onClose(hub: Hub, r: ProjectRef, workstreamId: string): string |
 /** The digest's Checklist section at `nowMs`: how far along it is, stale items first, then the rest not done. Undefined while empty. */
 export function digestLines(hub: Hub, r: ProjectRef, nowMs: number): string[] | undefined {
   try {
-    return digestOf(read(hub.db, r), nowMs, liveness(hub, r, nowMs));
+    const live = liveness(hub, r, nowMs);
+    return digestOf(presentChecklist(read(hub.db, r), live), nowMs, live);
   } catch (error) {
     console.warn("checklist read for the digest:", error);
     return undefined;
@@ -207,4 +235,4 @@ export function digestLines(hub: Hub, r: ProjectRef, nowMs: number): string[] | 
 }
 
 /** A project's list, for other areas (the project bridge). */
-export const checklistRead = (hub: Hub, r: ProjectRef) => read(hub.db, r);
+export const checklistRead = (hub: Hub, r: ProjectRef, list = read(hub.db, r)) => presentChecklist(list, liveness(hub, r));

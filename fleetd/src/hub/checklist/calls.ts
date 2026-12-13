@@ -7,7 +7,7 @@ import { isoMs, nowMs } from "../store/time.ts";
 import { state } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
 import { statusLineProblem } from "../chat/status_line.ts";
-import { apply, changed } from "./index.ts";
+import { apply, changed, checklistRead } from "./index.ts";
 import { checkCall, checklistReply } from "./list.ts";
 
 export { checkCall } from "./list.ts";
@@ -36,7 +36,7 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
       changed(hub, r, list, caller.by, undefined, now);
       next = "The human sees it in the panel's Checklist tab.";
     }
-    out = checklistReply(list, isoMs(now), next);
+    out = checklistReply(checklistRead(hub, r, list), isoMs(now), next);
   }
   if (status !== undefined) {
     chat(hub).setStatus(r, (status as string).trim());

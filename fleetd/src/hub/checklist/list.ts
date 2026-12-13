@@ -1,6 +1,6 @@
 // A project's checklist as the lead keeps it, without the database (index.ts stores it): an edit and a call checked
 // as the contracts do, the list after an edit, and its lines in the lead's digest.
-import type { TodoItem, TodoLink, TodoState } from "../../shared/contracts.ts";
+import type { TodoItem, TodoLink, TodoState, Workstream } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { LeadCall } from "../lead_calls/types.ts";
 import { oneLine } from "../leads/text.ts";
@@ -66,7 +66,7 @@ export function idsFix(list: Checklist): string {
  * The call's edits, in order, on `list`; a refusal (thrown) leaves it as it was. Ids are never reused, so an id the
  * lead still holds from a removed item can't name a new one.
  */
-export function edited(list: Checklist, call: ChecklistCall, at: string): Checklist {
+export function edited(list: Checklist, call: ChecklistCall, at: string, live?: Liveness): Checklist {
   if (call.replace && list.items.length > CHECKLIST_MAX) {
     throw new ToolError("invalid", "Cannot replace a checklist with hidden completions.", "Edit or remove items by id instead.");
   }
@@ -99,7 +99,8 @@ export function edited(list: Checklist, call: ChecklistCall, at: string): Checkl
     }
     next.items[at_] = item(after);
   }
-  const open = next.items.length - doneCount(next);
+  let open = next.items.length - doneCount(next);
+  if (open > CHECKLIST_OPEN_MAX && live) open = next.items.length - doneCount(presentChecklist(next, live));
   if (open > CHECKLIST_OPEN_MAX) {
     throw new ToolError(
       "invalid",
@@ -131,6 +132,7 @@ export const STALE_SHOWN = 10;
 /** What runs behind a link, as the hub stores it: an open order with a queued, running or idle agent, a live task, a PR on the train. */
 export type Liveness = {
   order(workstreamId: string): boolean;
+  orderRecord?(workstreamId: string): Workstream | undefined;
   task(taskId: string): boolean;
   pr(url: string): boolean;
   closed?(workstreamId: string): boolean;
@@ -138,6 +140,20 @@ export type Liveness = {
   waiting?(link: TodoLink): boolean;
   belongs?(link: TodoLink, workstreamId: string): boolean;
 };
+
+export function presentChecklist(list: Checklist, live: Liveness): Checklist {
+  const items = list.items.map((entry): TodoItem => {
+    const link = entry.link;
+    if (entry.state !== "doing" || entry.person || !link?.workstreamId || link.taskId || link.pr) return entry;
+    const order = live.orderRecord?.(link.workstreamId);
+    if (order?.state !== "done" || !(Date.parse(entry.updatedAt) < Date.parse(order.updatedAt)) || linkLive(link, live)) return entry;
+    if (order.brief?.incident && order.recovery?.recovered?.trim() && !order.recovery.blocker && order.title === entry.text) {
+      return { ...entry, state: "done" };
+    }
+    return { ...entry, state: "todo", text: oneLine(`Verify: ${entry.text}`, 200) };
+  });
+  return { ...list, items };
+}
 
 /** Whether any part of the item's link has something live behind it; no link has nothing. */
 export function linkLive(link: TodoLink | undefined, live: Liveness): boolean {

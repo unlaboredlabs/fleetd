@@ -16,6 +16,7 @@ import type { Chosen } from "../projects/chosen.ts";
 import { uuidFrom } from "./ids.ts";
 
 export type LaunchInput = {
+  leadGroup?: string;
   projectId: string;
   prompt: string;
   /** The session's standing rules, kept out of `prompt` so a compaction never summarizes them. */
@@ -26,6 +27,7 @@ export type LaunchInput = {
   title?: string;
   /** The session and run ids derive from it, so a retried launch returns the same thread. */
   clientRequestId: string;
+  beforeDispatch?: () => () => void;
   /** Starts the session with no run: `prompt` goes in with its first send (SessionLaunch.ahead). */
   ahead?: boolean;
   /** Resumes the copy of a lead's session staged on the node for this launch's session (SessionLaunch.restore): a lead
@@ -116,6 +118,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
   const helperModel = model !== undefined && companyOf(model) === "claude" ? model : undefined;
   const call: SessionLaunch = {
     sessionId,
+    ...(input.leadGroup ? { leadGroup: input.leadGroup } : {}),
     projectId: input.projectId,
     title,
     runner,
