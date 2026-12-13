@@ -289,3 +289,23 @@ it("keeps confirmation off for the same reviewers in a different order", async (
   expect(button("Confirm change").disabled).toBe(true);
   expect(document.body.textContent).toContain("Choose a different model, effort or number of reviewers.");
 });
+
+it("distinguishes a dated snapshot from its namesake in the menu and both sides of the comparison", async () => {
+  const model = "gpt-6.2-sol";
+  const dated = "gpt-6.2-sol-2026-11-01";
+  let offered = [model];
+  await render(() => reviewed({
+    ...assignment,
+    reviewers: [{ model, effort: "high" }],
+    models: offered.map((id) => ({ id, name: "GPT-6.2 Sol", company: "openai", defaultEffort: "high", efforts: ["high"] })),
+  }));
+  expect(host.textContent).toContain("GPT-6.2 Sol · high");
+  offered = [model, dated];
+  await click("Change reviewers");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(`Before${model} · high`);
+  await click(`Reviewer 1: ${model} · high`);
+  for (const id of [model, dated]) expect(document.querySelector(`[data-model="${id}"]`)?.textContent).toContain(id);
+  await click(`${dated} at high reasoning`);
+  expect(button(`Reviewer 1: ${dated} · high`).textContent).toBe(`${dated} · high`);
+  expect(button("Confirm change").disabled).toBe(false);
+});

@@ -14,10 +14,6 @@ function roster(slots: ReviewSlot[]) {
   return JSON.stringify(slots.map(({ model, effort }) => [model, effort]).sort());
 }
 
-function names({ models, reviewers }: ReviewAssignment) {
-  return reviewers.map((slot) => `${nameOf(models, slot)} · ${slot.effort}`).join(", ");
-}
-
 export function Reviewers({ repo, number, assignment }: { repo: string; number: number; assignment: ReviewAssignment }) {
   const query = useToolQuery("pr_get", { repo, number });
   const fresh = useData((state) => state.fresh);
@@ -27,10 +23,15 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
   const [before, setBefore] = useState<ReviewAssignment>();
   const [after, setAfter] = useState<ReviewSlot[]>([]);
   const [pending, setPending] = useState(false);
-  const models = useMemo(
-    () => assignment.models.filter((model) => !model.off && !model.fast && model.refused === undefined && model.efforts.length > 0).map((model) => ({ ...model, speeds: [] })),
-    [assignment.models],
-  );
+  const models = useMemo(() => {
+    const offered = assignment.models.filter((model) => !model.off && !model.fast && model.refused === undefined && model.efforts.length > 0);
+    return offered.map((model) => ({
+      ...model,
+      name: offered.some((other) => other.id !== model.id && other.name === model.name) ? model.id : model.name,
+      speeds: [],
+    }));
+  }, [assignment.models]);
+  const names = ({ reviewers }: ReviewAssignment) => reviewers.map((slot) => `${nameOf(models, slot)} · ${slot.effort}`).join(", ");
   const enabled = (slot: ReviewSlot) => models.some((model) => model.id === slot.model && model.efforts.includes(slot.effort));
   const offline = !live || !fresh;
   const stale = before !== undefined && (before.revision !== assignment.revision || before.headSha !== assignment.headSha || roster(before.reviewers) !== roster(assignment.reviewers));
