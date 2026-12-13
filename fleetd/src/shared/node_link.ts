@@ -148,6 +148,7 @@ export const CAP_CODEX = "codex";
 export const CAP_EXACT_REVIEW = "exact_review";
 /** Lead and assistant sessions fail rather than substituting a different model. */
 export const CAP_EXACT_LEAD = "exact_lead";
+export const CAP_LEAD_GROUP = "lead_group";
 export const CAP_PROFILE_NAMES = "profile_names";
 export const CAP_SYSTEM_PROMPT = "system_prompt";
 export const CAP_PROJECT_ERASE = "project_erase";

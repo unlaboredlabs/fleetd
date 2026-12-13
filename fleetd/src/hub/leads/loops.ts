@@ -265,7 +265,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   }
   // Leads whose start didn't come up are started again by themselves; after a restart, at the time they were due.
   const retryLater = (r: ProjectRef, lead: StoredLead, seq?: number) =>
-    retryWhenDue(hub, r, lead, (p, line) => area.wakes.trigger(p, { kind: "line", line: "cut_off", text: line }), sleep, () => area.records.leadGet(r), seq);
+    retryWhenDue(hub, r, lead, (p, line) => area.wakes.trigger(p, { kind: "line", line: "cut_off", text: line, startRetry: true }), sleep, () => area.records.leadGet(r), seq);
   for (const lead of area.records.leadsList()) retryLater(lead.projectRef, lead);
   executorHooks(hub).onMcpSkipped((thread, change, at) => mcpSkipped(hub, thread, change, at));
   // A lead whose run the stall watchdog stopped, still on after STALL_GRACE_MS on its machine: started again.

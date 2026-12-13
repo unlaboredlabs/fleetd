@@ -16,6 +16,20 @@ export const ASSISTANT_TAIL = 2000;
 /** The summary's copy of the last assistant text: its last ASSISTANT_TAIL units, starting with "…" when cut, so a cut never reads as a whole reply. */
 export const assistantTail = (text: string) => (text.length <= ASSISTANT_TAIL ? text : `…${tailUtf16(text, ASSISTANT_TAIL - 1)}`);
 
+export function started(runs: RunInfo[], run: RunInfo, at: string): void {
+  if (run.status !== "queued" && run.status !== "starting") return;
+  // A steer can start ahead of waiting wakes. Put it in the first waiting slot, shifting only
+  // queued runs: settle, adoption and the final outcome must follow the actual order of turns.
+  let slot = run.ordinal;
+  for (let index = runs.indexOf(run) - 1; index >= 0; index--) {
+    const waiting = runs[index]!;
+    if (waiting.status === "queued") [slot, waiting.ordinal] = [waiting.ordinal, slot];
+  }
+  run.ordinal = slot;
+  run.status = "running";
+  run.startedAt ??= at;
+}
+
 /** Recomputes what a summary derives from its runs: the latest run, the active one, and the status. */
 export function settle(summary: SessionSummary, runs: RunInfo[], at: string): void {
   const neverRan = (r: RunInfo) => r.status === "interrupted" && r.startedAt === undefined;
