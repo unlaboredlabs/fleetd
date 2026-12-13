@@ -1,12 +1,12 @@
 // Shared by the two trains. A slot is a lead assignment, not a provider, a vote or a suggestion.
-import type { AiModel, Effort } from "../../shared/contracts.ts";
+import type { AiModel, ReviewSlot } from "../../shared/contracts.ts";
 import { companyOf } from "../../shared/ai_models.ts";
 import type { StoredFinding } from "./council_view.ts";
 import type { LaneVerdict, Merged } from "./panel_rules.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
 /** Only the person can mandate reviewers. An exact mandate on any slot fixes the whole roster. */
-export type Reviewer = { model: string; effort: Effort; mandate?: "required" | "exact" };
+export type Reviewer = ReviewSlot;
 export type ReviewDecision = {
   repo: string;
   number: number;
@@ -92,6 +92,10 @@ export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonl
 export type Slot = Reviewer & { taskId?: string; reportId?: number; failure?: string; waiting?: string; funding?: (string | null)[] };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
+  generation?: string;
+  amended?: true;
+  retained?: StoredFinding[];
+  retiring?: string[];
   patchId: string;
   headSha: string;
   slots: Slot[];
