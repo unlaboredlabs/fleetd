@@ -1,11 +1,12 @@
 // What actually entered the lead's current turn. Dispatch supplies the references, the node says which runs
 // started together. Neither the model's calls nor chat's recipient hints can select a person or an order here.
-import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { ChatMessage, PersonRef, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
 import type { Funding } from "../executor/launch_call.ts";
 import { getOn, refOf } from "../people/store.ts";
+import { store } from "../store/hub_store.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
@@ -65,6 +66,32 @@ export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
   return w?.workstreamId === id && same(w.projectRef, r);
 }
 
+function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): LeadInput | undefined {
+  const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+    WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+    [r.machineId, r.projectId, thread.machineId, thread.threadId, runId])[0];
+  return row ? JSON.parse(row.input) as LeadInput : undefined;
+}
+
+export function taskMessageContinuation(hub: Hub, thread: ThreadRef, order: Workstream): LeadOrigin | undefined {
+  const progress = executors(hub).pendingProgress(thread);
+  if (!progress || !order.startedBy) return;
+  const starter = getOn(hub.db.conn, order.startedBy.personId);
+  if (!starter || starter.removedAt) return;
+  const { projectRef, workstreamId } = order;
+  const records = new LeadRecords(hub.db);
+  const lead = records.leadGet(projectRef);
+  if (!lead || records.handingOff(projectRef) || lead.threadId !== thread.threadId || threadOf(lead).machineId !== thread.machineId) return;
+  const checkout = store(hub).checkoutGet(projectRef, thread.machineId);
+  const projectId = checkout?.nodeProjectId ?? (thread.machineId === projectRef.machineId ? projectRef.projectId : undefined);
+  if (!projectId || progress.projectId !== projectId) return;
+  const input = runInput(hub, projectRef, thread, progress.runId);
+  if ((input?.kind === "order" && input.workstreamId === workstreamId) ||
+      (input?.kind === "background" && !input.funding?.length && input.continuations?.length === 1 && input.continuations[0] === workstreamId)) {
+    return inputOrigin(hub, projectRef, [input]);
+  }
+}
+
 /** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
 export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
   const unknown = { kind: "unknown" } as const;
@@ -78,11 +105,9 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return unknown;
   const inputs: LeadInput[] = [];
   for (const id of runs) {
-    const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
-      WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
-      [r.machineId, r.projectId, thread.machineId, thread.threadId, id])[0];
-    if (!row) return unknown;
-    inputs.push(JSON.parse(row.input) as LeadInput);
+    const input = runInput(hub, r, thread, id);
+    if (!input) return unknown;
+    inputs.push(input);
   }
   return inputOrigin(hub, r, inputs);
 }
