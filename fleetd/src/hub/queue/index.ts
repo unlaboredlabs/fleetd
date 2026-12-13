@@ -127,7 +127,16 @@ export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
 /** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
 export type SteerWaiting = (steer: string, machineId: string) => void;
 
-function legacyWake(message: string, orders: Iterable<Workstream | undefined>, first: boolean): string | undefined {
+function legacyWake(hub: Hub, message: string, orders: Iterable<Workstream | undefined>, first: boolean): string | undefined {
+  const templates = first ? [] : hub.db.all<{ text: string }>("SELECT text FROM prompt_versions WHERE ref GLOB 'lead.wake@*'");
+  const slots = templates.flatMap(({ text }) => {
+    const parts = text.replace(/\n$/, "").split(/(\{\{(?:state|events)\}\})/);
+    if (!message.startsWith(parts[0]!) || !message.endsWith(parts.at(-1)!)) return [];
+    return parts.flatMap((part, index) => index % 2 ? [{
+      slot: part, before: parts[index - 1]!, after: parts[index + 1]!,
+      first: index === 1, last: index === parts.length - 2,
+    }] : []);
+  });
   const blocks: { start: number; text: string; keep: boolean }[] = [];
   for (const order of orders) {
     if (!order) return undefined;
@@ -135,8 +144,15 @@ function legacyWake(message: string, orders: Iterable<Workstream | undefined>, f
     if (!first || order.source.text.trim() !== order.title.trim()) {
       texts.push(...triggerLines([{ kind: "intent", workstreamId: order.workstreamId, text: order.source.text }]));
     }
-    for (const text of texts) {
+    for (const [index, text] of texts.entries()) {
+      const slot = index === 0 ? "{{state}}" : "{{events}}";
       for (let start = message.indexOf(text); start >= 0; start = message.indexOf(text, start + text.length)) {
+        const end = start + text.length;
+        const lineStart = start === 0 || message[start - 1] === "\n";
+        const lineEnd = end === message.length || message[end] === "\n";
+        if (!(lineStart && lineEnd) && !slots.some(edge => edge.slot === slot &&
+          (lineStart || (edge.first ? start === edge.before.length : message.endsWith(edge.before, start))) &&
+          (lineEnd || (edge.last ? end === message.length - edge.after.length : message.startsWith(edge.after, end))))) continue;
         blocks.push({ start, text, keep: order.state === "open" });
       }
     }
@@ -518,7 +534,7 @@ export class WriteQueue {
     } else {
       const remaining = input.intents.some(id => !closed.has(id));
       if (!remaining && (input.kind === "order" || (first && !(input.kind === "unknown" && input.unanswered?.length)))) return false;
-      const message = legacyWake(row.message, orders.values(), first);
+      const message = legacyWake(this.hub, row.message, orders.values(), first);
       if (!message?.trim()) return false;
       row.message = message;
     }

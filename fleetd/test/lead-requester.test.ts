@@ -7,6 +7,7 @@ import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
 import { expired, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { watcherFindingWake } from "../src/hub/chat/lead_text.ts";
 import { stopOrder } from "../src/hub/chat/stop.ts";
 import { askLine, unanswered } from "../src/hub/chat/unanswered.ts";
 import { put } from "../src/hub/intake/attachments.ts";
@@ -34,6 +35,7 @@ import { entryOr, prompts as settings } from "../src/hub/prompts/store.ts";
 import { onReceipt, RECEIPT_GRACE_MS, send as steer, sweep } from "../src/hub/steer/index.ts";
 import { get as receipt } from "../src/hub/steer/store.ts";
 import { WriteError, WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
+import { verdict } from "../src/hub/watchers/rules.ts";
 import { CodexDriver } from "../src/node/runner/host/codex.ts";
 import { systemNow } from "../src/node/runner/host/mapper.ts";
 import { started } from "../src/node/sessions/state.ts";
@@ -317,11 +319,14 @@ test.each(["legacy wake", "repeated events", "inline events", "indented events",
   const first = inline ? order("Quarterly report") : undefined;
   order(`Check the parser with this exact input:\n${example}`);
   const { workstreamId } = first ?? order("Quarterly report");
+  const finding = watcherFindingWake("Parser", verdict(`Unexpected input: ${example}`)!);
   link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
   if (variant === "deferred first") {
     expect(await area.moveLead(bot, "devbox-next", "offline")).toBe(true);
     await removeMachine(hub, "devbox-next");
   } else {
+    batch.push({ kind: "line", line: "event", text: finding });
+    batch.push({ kind: "line", line: "factory", text: `Expected input: ${example}` });
     batch.push({ kind: "line", line: "factory", text: "Other update" });
     await area.wakes["flush"](bot, batch);
     hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
@@ -335,7 +340,9 @@ test.each(["legacy wake", "repeated events", "inline events", "indented events",
   expect(await area.checkFailover()).toBe(1);
   await new Promise<void>(resolve => setImmediate(resolve));
   const lines = prompts.flatMap(prompt => prompt.split("\n"));
-  expect(lines.filter(line => line.includes(example))).toEqual(Array(variant.endsWith("events") ? 2 : 1).fill(`  ${example}`));
+  const expected = [`  ${example}`];
+  if (variant !== "deferred first") expected.push(finding, `Expected input: ${example}`);
+  expect(lines.filter(line => line.includes(example))).toEqual(variant.endsWith("events") ? [...expected, ...expected] : expected);
   expect(lines.some(line => line.includes(`- ${workstreamId} open:`) || line.includes(`register it with \`brief\` {workstreamId: "${workstreamId}"}`))).toBe(false);
   if (variant !== "deferred first") expect(lines.filter(line => line.includes("Other update"))).toHaveLength(variant.endsWith("events") ? 2 : 1);
   queue.stop();
