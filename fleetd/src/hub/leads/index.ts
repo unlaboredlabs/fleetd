@@ -1258,7 +1258,7 @@ export class Leads {
       if (deferred !== undefined) {
         const target = threadOf(lead);
         if (separateDrafts) bindInput(this.hub, r, target, launchRunId(runMachine, clientRequestId), { kind: "unknown" });
-        const request = `${clientRequestId}:first`;
+        const request = separateDrafts && input.kind === "chat" ? `chat:${input.messageIds[0]}` : `${clientRequestId}:first`;
         bindInput(this.hub, r, target, sendRunId(target, request), input);
         claimRecovery(this.hub, request, recovery);
         writeQueue(this.hub).firstTurn(target, deferred, request);

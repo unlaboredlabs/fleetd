@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
-import { send, sendHeld } from "../src/hub/chat/flow.ts";
+import { expired, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { aboutFor, touched, turnOrders } from "../src/hub/chat/about.ts";
 import { ClaudeAccountStore, whoseForTask } from "../src/hub/claude_accounts/index.ts";
@@ -94,6 +94,30 @@ test("an automation draft and the direct request starting the lead have independ
     call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   })).toMatchObject({ result: { workstreamId: "W2" } });
   expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(admin);
+});
+
+test("an unsent chat split from a draft is held again on expiry and keeps its original run", async () => {
+  const { hub, prompts, runs, clock } = setup();
+  const queue = writeQueue(hub);
+  queue.writer.isConnected = () => false;
+  queue.writer.awaitLive = (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve()));
+  workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  const { message } = await send(hub, caller("operate", true, admin), { projectRef: bot, text: "Direct request", client: "app", clientRequestId: "new" });
+  expect(prompts[0]).not.toContain(message.text);
+  const [pending] = hub.db.all<{ expires_ms: number; client_request_id: string }>("SELECT expires_ms, client_request_id FROM queued_writes");
+  const original = sendRunId(thread, pending!.client_request_id);
+  clock.ms = pending!.expires_ms + 1;
+  queue.start();
+  const event = hub.db.all<{ data: string }>("SELECT data FROM events").map(row => JSON.parse(row.data)).find(event => event.type === "write.expired");
+  expired(hub, event.data);
+  expect(chat(hub).held(bot).map(held => held.messageId)).toEqual([message.messageId]);
+  expect(message.delivery).toBe("queued");
+  queue.writer.isConnected = () => true;
+  await sendHeld(hub, bot);
+  expect(runs.slice(1)).toEqual([original]);
+  expect(runInput(hub, bot, thread, original)).toEqual({ kind: "chat", messageIds: [message.messageId] });
+  expect(chat(hub).held(bot)).toEqual([]);
+  queue.stop();
 });
 
 test("a move delivers held human and agent messages once with distinct bindings", async () => {
@@ -211,7 +235,8 @@ test("an older node gets a plain send for a known incompatible turn but can stil
   };
   await say(admin, "Clarify");
   await say(member, "Another request");
-  expect(modes).toEqual(["boundary", "plain"]);
+  await say(admin, "Relay", "shortcuts");
+  expect(modes).toEqual(["boundary", "plain", "plain"]);
 });
 
 for (const [first, second] of [[admin, member], [member, admin]] as const) {

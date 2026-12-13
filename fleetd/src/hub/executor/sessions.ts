@@ -360,7 +360,7 @@ async function sendWithin(
   const project = leadProject(hub, r);
   const group = project && leadGroup(hub, project, runInput(hub, project, r, runId));
   let mode = opts.mode;
-  if (project && group && mode === "boundary" && !nodeCan(hub, r.machineId, CAP_LEAD_GROUP)) {
+  if (project && mode === "boundary" && !nodeCan(hub, r.machineId, CAP_LEAD_GROUP)) {
     const active = ex.synchronizedThread(r);
     if (active?.activeRunId && (!active.turnRunIds?.length || active.turnRunIds.some(id => leadGroup(hub, project, runInput(hub, project, r, id)) !== group))) mode = "plain";
   }

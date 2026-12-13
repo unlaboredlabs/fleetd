@@ -78,6 +78,7 @@ export type SessionLocal = {
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   leadGroups?: [runId: string, group: string][];
+  legacyWaiting?: { ids: string[]; passes: number };
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
   stoppedFor?: { run: string; next: string };
   /** Tagged inputs still waiting for a receipt, including riders. */

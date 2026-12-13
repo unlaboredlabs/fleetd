@@ -194,12 +194,12 @@ test("an acknowledged stop still separates the next turn after node adoption", a
   await ok("stop", { sessionId });
 });
 
-test("a node adopting a legacy host separates a boundary send from its routine turn", async () => {
-  const sessionId = "devbox-legacy";
+for (const relay of [false, true]) test(`an adopted legacy Codex host separates a boundary send in both directions (relay: ${relay})`, async () => {
+  const sessionId = `devbox-legacy-${relay}`;
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   await ok("launch", {
     sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" },
-    prompt: "ask: routine", runId: "first", role: "lead",
+    prompt: "ask: routine", runId: "first", role: "lead", ...(relay ? { leadGroup: "ada" } : {}),
   });
   await until("the routine turn", () => summary(sessionId)?.pendingPermission);
   const row = service.store.session(sessionId)!;
@@ -210,10 +210,59 @@ test("a node adopting a legacy host separates a boundary send from its routine t
   service = await SessionService.start(config());
   service.attach(frame => frames.push(frame));
   expect(service.store.session(sessionId)?.local.pid).toBe(pid);
-  await ok("send", { sessionId, runId: "direct", text: "echo send mode", mode: "boundary", leadGroup: "ada" });
+  await ok("send", { sessionId, runId: "next", text: "echo send mode", mode: "boundary", ...(relay ? {} : { leadGroup: "ada" }) });
   await ok("answer", { sessionId, requestId: summary(sessionId)!.pendingPermission!.requestId, decision: { behavior: "allow" } });
   await until("the direct turn", () => summary(sessionId)?.latestRun?.status === "completed");
   expect(summary(sessionId)?.latestAssistantTail).toBe("ok: plain");
+  await ok("stop", { sessionId });
+});
+
+test("an adopted legacy Claude host receives incompatible plain sends separately across restart", async () => {
+  const sessionId = "devbox-legacy-claude";
+  const restart = async () => {
+    const pid = service.store.session(sessionId)?.local.pid;
+    await service.shutdown();
+    service = await SessionService.start(config());
+    service.attach(frame => frames.push(frame));
+    expect(service.store.session(sessionId)?.local.pid).toBe(pid);
+  };
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("launch", {
+    sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" },
+    prompt: "ask: routine", runId: "first", role: "lead",
+  });
+  await until("the routine turn", () => summary(sessionId)?.pendingPermission);
+  await restart();
+  const direct = { sessionId, runId: "direct", text: "New request", leadGroup: "ada" };
+  await ok("send", direct);
+  await ok("send", { sessionId, runId: "routine", text: "Update" });
+  await ok("send", { sessionId, runId: "withdraw", text: "Cancel me", leadGroup: "bo" });
+  await restart();
+  expect(await ok("send", direct)).toMatchObject({ queued: true });
+  expect(await ok("withdraw", { sessionId, runId: "withdraw" })).toMatchObject({ cancelled: true });
+  await ok("answer", { sessionId, requestId: summary(sessionId)!.pendingPermission!.requestId, decision: { behavior: "allow" } });
+  await until("both separate turns", () => service.store.runs(sessionId).filter(run => run.status === "completed").length === 3);
+  const [messages] = service.store.newestMessages(sessionId, 20);
+  expect(messages.filter(message => message.role === "assistant").map(message => message.text).sort()).toEqual(["ok: New request", "ok: Update", "ok: ask: routine"]);
+  await ok("stop", { sessionId });
+});
+
+test("legacy Claude interrupts immediately for Send Now and never releases held sends after Stop", async () => {
+  const sessionId = "devbox-legacy-interrupt";
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("launch", {
+    sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" },
+    prompt: "hang: routine", runId: "first", role: "lead",
+  });
+  await until("the first turn", () => summary(sessionId)?.latestRun?.status === "running");
+  expect(await ok("send", { sessionId, runId: "direct", text: "hang: direct", mode: "now", leadGroup: "ada" })).toMatchObject({ sendNow: "delivering" });
+  await until("the direct turn", () => summary(sessionId)?.latestRun?.status === "running");
+  await ok("send", { sessionId, runId: "wake", text: "Update" });
+  await ok("interrupt", { sessionId });
+  await until("stop", () => !summary(sessionId)?.activeRunId);
+  expect(service.store.runs(sessionId).map(run => [run.id, run.status, !!run.startedAt])).toEqual([
+    ["first", "interrupted", true], ["direct", "interrupted", true], ["wake", "interrupted", false],
+  ]);
   await ok("stop", { sessionId });
 });
 

@@ -131,7 +131,8 @@ Bun.listen({
           stopOnAdoption = cmd.Send.run_id;
           emit({ SendNow: { run_id: stopOnAdoption, outcome: "stopped", stopped_tool: null } });
         } else if (cmd?.Send && waiting) {
-          queued.push({ run: cmd.Send.run_id, text: cmd.Send.text === "echo send mode" ? cmd.Send.mode : cmd.Send.text });
+          const text = session === "devbox-legacy-claude" ? `joined: ${cmd.Send.text}` : cmd.Send.text;
+          queued.push({ run: cmd.Send.run_id, text: text === "echo send mode" ? cmd.Send.mode : text });
         } else if (cmd?.Send) {
           const { run_id, text } = cmd.Send;
           emit({ RunStarted: { run_id } });
@@ -317,4 +318,4 @@ process.on("SIGTERM", () => {
 // What the session's claude would have been started with, for tests to read.
 writeFileSync(join(dir, "env.json"), JSON.stringify(process.env));
 writeFileSync(join(dir, "argv.json"), JSON.stringify(argv));
-writeFileSync(join(dir, "host.json"), JSON.stringify({ protocol: 1, hostPid: process.pid, hostStart: null, pid: process.pid, start: null, marker: process.env.FLEETD_RUNNER_SESSION ?? "" }));
+writeFileSync(join(dir, "host.json"), JSON.stringify({ protocol: 1, leadGroup: !session.startsWith("devbox-legacy") || undefined, hostPid: process.pid, hostStart: null, pid: process.pid, start: null, marker: process.env.FLEETD_RUNNER_SESSION ?? "" }));
