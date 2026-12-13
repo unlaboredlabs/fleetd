@@ -230,6 +230,7 @@
 }
 .direct {
   --sender-inset: 41px;
+  padding-top: calc(var(--turn-gap) + var(--space-1));
   padding-left: calc(var(--pad) + var(--sender-inset));
 }
 .directSender {
@@ -243,6 +244,7 @@
 }
 .directLink {
   display: flex;
+  align-items: center;
   min-width: 0;
   color: var(--text);
   text-decoration: none;
@@ -256,7 +258,6 @@
 .directLink .directAvatar {
   position: absolute;
   left: calc(-1 * var(--sender-inset));
-  top: 1px;
 }
 .directLabel {
   display: inline-flex;
