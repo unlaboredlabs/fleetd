@@ -17,13 +17,16 @@ function statementList(words: string): string[] {
 }
 
 function introducedTopics(intro: string, body: string, next: string, attached: string): boolean {
-  if (!intro.endsWith(":") || /\b(?:for|from) you:$/i.test(intro) || instruction(intro)) return false;
+  if (!intro.endsWith(":") || instruction(intro)) return false;
   if (directAsk.test(body) || instruction(attached) || (!questionMark.test(next) && instruction(next))) return false;
-  if (/\sanswers:$/i.test(intro) || /\b(?:around|answers|(?:to|will) answer)\s+(?:\S+\s+)?questions?:$/i.test(intro)) return true;
-  const topics = body.split(questionMark).length - 1;
-  if (topics < 2) return false;
+  const clauses = body.split(questionMark);
+  if (clauses.some((clause) => instruction(clause.slice(0, clause.indexOf(":") + 1)))) return false;
+  const framing = intro.replace(/ for you:$/i, ":");
+  if (/\sanswers:$/i.test(framing) || /\b(?:around|answers|(?:to|will) answer)\s+(?:\S+\s+)?questions?:$/i.test(framing)) return true;
+  const topics = clauses.length - 1;
+  if (topics < 2 || /\b(?:for|from) you:$/i.test(intro)) return false;
   if (/^each\s+/i.test(next) && !questionMark.test(next)) return true;
-  return /\s(?:\S+\s+questions|will show):$/i.test(intro) && statementList(attached || next).length === topics;
+  return /\s(?:\S+\s+questions|will show):$/i.test(intro) && statementList(next || attached).length === topics;
 }
 
 function answeredByList(heading: string, words: string, after: string): boolean {

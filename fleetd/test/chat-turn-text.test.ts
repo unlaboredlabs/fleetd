@@ -118,6 +118,9 @@ const changes = "- Added the trend chart\n- Moved details into the drilldown";
 const rollout = "1. Release to everyone today.\n2. Start with a pilot.";
 const topics = "**Are we shipping faster? How much are we shipping? What’s slowing us down?**";
 for (const [posted, waiting, part = 0, count = 1] of [
+  ["The dashboard answers these questions for you:\n\n1. Which builds failed?\n2. How often do we ship?\n\nEach gets a chart.", false],
+  ["The dashboard answers: Are we shipping faster? I need your decision: public or private?", true],
+  ["For the dashboard, two questions:\n\n1. Public or private?\n2. Ship now?\n- I recommend private.\n- I recommend waiting until tomorrow.\n\nPick one for each before I publish.", true, 1, 2],
   ["Two decisions for you:\n\n1. Public or private?\n2. Ship now?\n\nEach requires your approval before I proceed.", true, 1, 2],
   ["I need two decisions from you: Public or private? Ship now?\n\nEach requires your approval.", true],
   ["The dashboard answers these questions: Which projects need your attention? Which builds failed?\n\nEach gets a chart.", false],
