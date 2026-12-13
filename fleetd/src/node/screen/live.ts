@@ -19,7 +19,7 @@ export type Command =
   | `fps ${number}`
   | `side ${number}`
   | `panel ${string}`
-  | `touch ${"down" | "move" | "up"} ${number} ${number} ${number}`
+  | `touch ${"down" | "move" | "up" | "cancel"} ${number} ${number} ${number}`
   | `keyboard ${number} ${"down" | "up"}`
   | "button home";
 
