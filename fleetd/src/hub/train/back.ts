@@ -35,12 +35,12 @@ function mark(t: Train, change: Change, state: string): void {
 const conflicting = (c: Change) => c.state === "needs_rebase" && c.lastError?.startsWith("conflicts with ") === true;
 
 /** What the ended writer `taskId` of `change` waits on that will wake it: none of its waits on a conflicting PR. */
-function waitingOn(t: Train, change: Change, taskId: string): string | undefined {
-  return t.host.waitingOn?.(taskId, conflicting(change) ? change.prUrl : undefined);
+function waitingOn(t: Train, change: Change, taskId: string, except?: string): string | undefined {
+  return t.host.waitingOn?.(taskId, conflicting(change) ? change.prUrl : except);
 }
 
 /** `text` from `by` to the writer `taskId` of `change`; why it could not take it, else undefined. */
-export async function tellWriter(t: Train, change: Change, taskId: string, text: string, by = TRAIN_BY): Promise<string | undefined> {
+export async function tellWriter(t: Train, change: Change, taskId: string, text: string, by = TRAIN_BY, except?: string): Promise<string | undefined> {
   const state = t.host.task(taskId)?.state;
   if (state === "cancelled" && t.host.spawnWriter) {
     // Marked woken first, so no second writer ever starts for this send-back; a live writer it goes to is told (handOn).
@@ -48,7 +48,7 @@ export async function tellWriter(t: Train, change: Change, taskId: string, text:
     return handOn(t, change, taskId, text);
   }
   const ended = state === "done" || state === "failed";
-  if (state === "done" && waitingOn(t, change, taskId) !== undefined && t.host.holdMessage) {
+  if (state === "done" && waitingOn(t, change, taskId, except) !== undefined && t.host.holdMessage) {
     try {
       await t.host.holdMessage(change.projectRef, by, taskId, text);
     } catch (error) {

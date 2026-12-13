@@ -856,6 +856,56 @@ test("a queued review uses the scheduler gate, not its stored reason, and cannot
   hub.shutdown.abort();
 });
 
+test("an early blocker wakes the writer waiting for this PR to merge without settling the review", async () => {
+  const l = lab();
+  const change = await l.start();
+  l.k.host.waits.set(change.taskId!, `wait_ci on ${change.prUrl} (merge)`);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("lost receipt")]);
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(l.k.host.held).toHaveLength(0);
+  expect(l.k.host.sends).toEqual([[change.taskId!, expect.stringContaining("trace: lost receipt")]]);
+  expect(l.run().settled).toBeUndefined();
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+});
+
+for (const transition of ["amendment", "dissent", "recheck"]) {
+  test(`an interrupted handoff needs verification after same-head ${transition}`, async () => {
+    const l = lab();
+    const change = await l.start();
+    Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+    const send = l.k.host.messageTask.bind(l.k.host);
+    let interrupted: ReturnType<typeof l.run> | undefined;
+    l.k.host.messageTask = async (...args) => {
+      interrupted = l.run();
+      await send(...args);
+    };
+    await l.report("T51", [bug("lost receipt")]);
+    l.k.host.messageTask = send;
+    saveRun(l.k.db.conn, change.changeId, interrupted!, l.k.clock.ms);
+    l.restart();
+    if (transition === "amendment") {
+      await l.reviews.again(l.change());
+      await l.reviews.amend({ repo: REPO, number: 32, headSha: change.headSha, confirm: true,
+        revision: l.reviews.assignment(l.change())!.revision, reviewers: [pair[1]!] }, () => undefined, () => {});
+      await l.reviews.again(l.change());
+      expect(l.run().pending).toBeUndefined();
+      await l.report("T52", [], [{ id: "M1", status: "open" }]);
+    } else {
+      await l.report("T50");
+      expect(l.run().pending?.why).toContain("Reviewers reported open issues");
+      if (transition === "recheck") {
+        await l.reviews.decide(PROJECT, l.decide("recheck", { reason: "Check the receipt again." }));
+        for (const id of ["T52", "T53"]) await l.report(id, [], [{ id: "M1", status: "open" }]);
+      }
+    }
+    expect(l.k.host.sends).toHaveLength(1);
+    expect(l.run().pending?.why).toContain("Check whether the writer received");
+    expect(l.reviews.gateReady(l.change())).toBe(false);
+  });
+}
+
 test("a refused handoff remains pending until authorized recovery sends once to the same writer", async () => {
   const l = lab();
   const change = await l.start();
@@ -879,6 +929,7 @@ test("a refused handoff remains pending until authorized recovery sends once to 
   expect(l.run().delivered).toBeUndefined();
   expect(l.run().sent).toBeUndefined();
   expect(attempts).toHaveLength(1);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
   await l.reviews.decide(PROJECT, fix, () => ["not-the-writer"]);
   await l.reviews.decide(PROJECT, fix);
   l.restart();

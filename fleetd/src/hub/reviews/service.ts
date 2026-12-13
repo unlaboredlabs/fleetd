@@ -394,10 +394,10 @@ export class Reviews implements ReviewGate {
       const requesters = funding ?? this.inheritedFunding(inherited?.[index]);
       if (requesters) slot.funding = requesters;
     }
-    const sameHead = previous?.headSha === change.headSha && previous.patchId === change.patchId;
+    const sameHead = prior?.headSha === change.headSha && prior.patchId === change.patchId;
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
-      writer: sameHead && previous.writer !== undefined ? previous.writer : change.taskId ?? null,
-      delivered: sameHead ? previous.delivered : undefined,
+      writer: sameHead && prior.writer !== undefined ? prior.writer : change.taskId ?? null,
+      delivered: sameHead ? prior.delivered : undefined, deliveryError: sameHead ? prior.deliveryError : undefined,
       amended: prior?.amended, retained, retiring: prior?.retiring,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
@@ -604,7 +604,7 @@ export class Reviews implements ReviewGate {
           if (retired.changes) retiring.push(slot.taskId);
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
-          slots, earlier, retained, retiring, writer: run.writer, delivered: run.delivered };
+          slots, earlier, retained, retiring, writer: run.writer, delivered: run.delivered, deliveryError: run.deliveryError };
         const superseded = getCouncil(this.db, change.changeId)?.choice;
         if (superseded) this.db.query("UPDATE review_councils SET choice = NULL WHERE change_id = ?").run(change.changeId);
         this.save(change, next);
@@ -773,13 +773,14 @@ export class Reviews implements ReviewGate {
     if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== run.headSha ||
         pull.head.ref !== change.branch || !live || live.taskId !== author || live.headSha !== run.headSha || live.patchId !== run.patchId ||
         !["reviewing", "ci", "rebasing"].includes(live.state) || !this.eligibleWriter(live, author, retry)) return;
-    if (!run.slots.some(s => s.waiting && s.taskId && this.host.task(s.taskId)?.parked) || run.slots.some(s =>
+    if (!retry && !run.slots.some(s => s.waiting && s.taskId && this.host.task(s.taskId)?.parked)) return;
+    if (run.slots.some(s =>
       s.taskId && this.db.query<{ n: number }, [string]>("SELECT n FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(s.taskId)?.n !== s.reportId)) return;
     const message = this.message(live, run, author, fixes);
     run.writer = author;
     run.deliveryError = "Delivery to the writer was interrupted. Check whether the writer received the findings.";
     this.save(live, run);
-    const failed = await tellWriter(this.train, live, author, message, REVIEWS_BY);
+    const failed = await tellWriter(this.train, live, author, message, REVIEWS_BY, live.prUrl);
     if (!this.current(live) || this.train.records.get(live.changeId)?.taskId !== author) return;
     if (failed !== undefined) {
       run.deliveryError = `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`;
@@ -801,6 +802,7 @@ export class Reviews implements ReviewGate {
       const failed = await tellWriter(this.train, change, author, this.message(change, run, author, fixes), REVIEWS_BY);
       if (failed !== undefined) return this.handoff(change, run, `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`);
     }
+    delete run.deliveryError;
     run.sent = true;
     this.save(change, run);
   }
@@ -852,6 +854,7 @@ export class Reviews implements ReviewGate {
           this.request(run, "failure", failures);
         } else if (reports.length === run.slots.length) {
           const { merged, disputed } = evaluateRound(reports, run.earlier);
+          const disagreement = disputed || dissent(reports) ? "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck." : undefined;
           const stored = merged.map(toStoredFinding);
           const summary = stored.map(f => findingText(asFinding(f), undefined, f.by)).join("\n");
           this.db.transaction(() => {
@@ -864,10 +867,8 @@ export class Reviews implements ReviewGate {
               setNeedsYou(this.db, id, { limit: "rounds", why, patchId, headSha: change.headSha, atMs: this.nowMs() }, this.nowMs());
             } else if (must.length && !change.taskId) {
               this.request(run!, "dispute", NO_WRITER);
-            } else if (must.length && (disputed || dissent(reports))) {
-              this.request(run!, "dispute", "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck.");
-            } else if (must.length && run!.deliveryError) {
-              this.request(run!, "dispute", run!.deliveryError);
+            } else if (must.length && (disagreement || run!.deliveryError)) {
+              this.request(run!, "dispute", [run!.deliveryError, disagreement].filter(Boolean).join(" "));
             }
             this.save(change, run!);
             this.snapshot(change, run!);
@@ -879,12 +880,12 @@ export class Reviews implements ReviewGate {
             this.limit(change, hold.why);
             return { kind: "blocked" };
           }
-        } else if (run.slots.some(slot => slot.waiting) && (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 < MAX_ROUNDS + (record?.extraRounds ?? 0)) {
+        } else if ((retryWriter || run.slots.some(slot => slot.waiting)) && (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 < MAX_ROUNDS + (record?.extraRounds ?? 0)) {
           await this.sendWhileWaiting(change, run, reports, retryWriter);
           if (!this.current(change)) return { kind: "pending" };
         }
       }
-      if (!run.pending && run.deliveryError && !run.settled) this.request(run, "dispute", run.deliveryError);
+      if (!run.pending && run.deliveryError && !run.settled && run.slots.some(slot => slot.reportId)) this.request(run, "dispute", run.deliveryError);
       this.save(change, run);
       this.snapshot(change, run);
     }
