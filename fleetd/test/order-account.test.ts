@@ -13,15 +13,16 @@ import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerLeadCalls as approvalCalls } from "../src/hub/approvals/lead_calls.ts";
 import { storeHub } from "../src/hub/approvals/wire.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { bindInput, requester } from "../src/hub/leads/inputs.ts";
+import { bindInput, chatInput, type LeadInput, leadOrigin, requester } from "../src/hub/leads/inputs.ts";
 import { idleLine } from "../src/hub/leads/digest.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { standing } from "../src/hub/project_lead/checker_turn.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
-import { readWorkstream } from "../src/hub/leads/records.ts";
+import { LeadRecords, readWorkstream } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
@@ -31,10 +32,13 @@ import { wakes } from "../src/hub/wakes/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { leadCall, registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
+import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerLeadCalls as trainCalls } from "../src/hub/train/calls.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
+import { settle } from "../src/node/sessions/state.ts";
+import type { MachineEvent, SessionSummary } from "../src/shared/sessions.ts";
 import { answering, nodeTurn, turnFor } from "./lead-input.ts";
 import { FakePorts, GIB } from "./tasks-kit.ts";
 import { AT, key, kit, project, workstream } from "./work-kit.ts";
@@ -47,7 +51,7 @@ const device = (person: typeof ada) => key("operate", { human: true, name: perso
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; });
 
-async function setup() {
+async function setup(kind: "read" | "write" = "read") {
   const k = kit();
   const { hub } = k;
   cleanup = () => { hub.shutdown.abort(); hub.db.close(); };
@@ -71,7 +75,7 @@ async function setup() {
   const call = (call: LeadCall, threadId = thread.threadId) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, call, threadId });
   const lead: LeadCaller = { agent: { kind: "lead" }, by: "lead:devbox/shop", projectRef: bot, threadId: thread.threadId };
   const open = () => workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: lead.by }).workstreamId;
-  const spawn = (workstreamId: string) => call({ op: "task_spawn", kind: "read", workstreamId, title: "Report", prompt: "Check the report" });
+  const spawn = (workstreamId: string) => call({ op: "task_spawn", kind, workstreamId, title: "Report", prompt: "Check the report" });
   turnFor(hub, bot, ada);
   const order = open();
   const launched = await spawn(order);
@@ -452,6 +456,205 @@ function dispatch(k: Awaited<ReturnType<typeof setup>>) {
   };
   return { wakes, flush };
 }
+
+async function linkedWriter() {
+  const work = await setup("write");
+  const { hub, clock, workspaceRoot } = work;
+  const { flush } = dispatch(work);
+  work.ports.wake = hubTaskPorts(hub).wake;
+  const link = executors(hub);
+  Reflect.deleteProperty(link, "tracked");
+  Reflect.deleteProperty(link, "caughtUp");
+  const machine = thread.machineId;
+  const connect = (linkId: number) => link.attach(machine, {
+    linkId,
+    send: frame => queueMicrotask(() => link.handleFrame(machine, { t: "session_reply", id: frame.id, result: { ok: { kind: "done" } } })),
+  });
+  const close = cleanup;
+  cleanup = () => { link.detach(machine); close?.(); };
+  connect(1);
+  await link.awaitLive(machine);
+  let seq = 0;
+  const push = (event: MachineEvent) => link.handleFrame(machine, { t: "machine_event", seq: event.type === "caught_up" ? seq : ++seq, at: AT, event });
+  const barrier = () => new Promise<void>(resolve => {
+    link.sinks.caughtUp = () => resolve();
+    push({ type: "caught_up" });
+  });
+  const session: SessionSummary = {
+    sessionId: thread.threadId, projectId: bot.projectId, title: "Lead", status: "idle", model: "test", effort: "low",
+    runtimeMode: "full-access", createdAt: AT, updatedAt: AT,
+  };
+  const snapshot = () => push({ type: "snapshot", projects: [{ projectId: bot.projectId, title: "Shop", workspaceRoot, updatedAt: AT }], sessions: [{ ...session }] });
+  snapshot();
+  await barrier();
+  const progress = (changes: Partial<SessionSummary> = {}) => push({ type: "session_updated", ...session, updatedAt: new Date(++clock.ms).toISOString(), ...changes });
+  let ordinal = 0;
+  leadWiring(hub).ports.send = async (target, _message, id) => {
+    settle(session, [{ id: sendRunId(target, id), ordinal: ++ordinal, status: "running" }], new Date(clock.ms).toISOString());
+    push({ type: "session_updated", ...session });
+    await barrier();
+    return false;
+  };
+  const ask = async () => {
+    const result = await work.callLead({ op: "ask_lead", question: "Which table?" }, work.task.threadRef!.threadId);
+    if ("error" in result) throw new Error(result.error.message);
+    await flush();
+    expect(leadOrigin(hub, bot)).toEqual({ kind: "order", workstreamId: work.order });
+    return { ...work.message, answerTo: String(result.result.questionId) };
+  };
+  return { ...work, link, connect, session, flush, ask, progress, snapshot, barrier };
+}
+
+test("a timestamp in flight keeps the writer's fresh answer bound and commits it once before yielding", async () => {
+  const work = await linkedWriter();
+  const call = await work.ask();
+  work.progress();
+  expect(leadOrigin(work.hub, bot)).toEqual({ kind: "unknown" });
+  const frame = { id: "first", cwd: work.workspaceRoot, threadId: thread.threadId, callId: `cli-1-${crypto.randomUUID()}`, call };
+  const calls = leadCalls(work.hub);
+  const answer = calls.answer(thread.machineId, frame);
+  const rows = work.hub.db.all("SELECT answer_to FROM steers");
+  const repeat = calls.answer(thread.machineId, { ...frame, id: "repeat", resent: true });
+  const result = await answer;
+  expect(result).toMatchObject({ result: { op: "task_message" } });
+  expect(rows).toEqual([{ answer_to: call.answerTo }]);
+  expect(await repeat).toEqual({ ...result, id: "repeat" });
+  expect(work.tasks.askedAt(work.task.taskId)).toBeDefined();
+  work.progress();
+  expect(await work.callLead(call)).toMatchObject({ error: { code: "invalid" } });
+  expect(work.sent).toEqual([work.task.threadRef!.threadId]);
+});
+
+test("only task_message keeps a review continuation through pending timestamps", async () => {
+  const work = await linkedWriter();
+  TaskRecords.put(work.hub.db.conn, { task: { ...work.task, state: "done" } });
+  steerTasks(work.hub).message = async (...args) => { await work.tasks.message(...args); };
+  work.ports.takeHeld = (...args) => takeHeld(work.hub, ...args);
+  await work.flush({ kind: "line", line: "train", workstreamId: work.order, text: "Review needs attention" });
+  work.progress();
+  work.progress();
+  const spawn = work.spawn(work.order);
+  const message = work.callLead(work.message);
+  expect(await spawn).toMatchObject(refused);
+  expect(await message).toMatchObject({ result: { op: "task_message" } });
+  expect(work.tasks.get(work.task.taskId)).toMatchObject({ state: "running", threadRef: work.task.threadRef, attempt: work.task.attempt + 1 });
+  expect(work.ports.sends).toHaveLength(1);
+  expect(await work.callLead(await work.ask())).toHaveProperty("result");
+});
+
+test("a restored summary cannot hide a changed contributor, queue, snapshot or session in the burst", async () => {
+  const work = await linkedWriter();
+  const call = await work.ask();
+  const active = work.session.activeRunId!;
+  const other = crypto.randomUUID();
+  bindInput(work.hub, bot, thread, other, { kind: "steer", personId: bo.personId });
+  const changes: Partial<SessionSummary>[] = [
+    { turnRunIds: [active, other] }, { turnRunIds: [other] }, { turnRunIds: [] }, { turnInputsComplete: undefined },
+    { activeRunId: other, turnRunIds: [other], latestRun: { id: other, ordinal: 2, status: "running" } },
+    { activeRunStatus: "running", latestRun: { id: other, ordinal: 2, status: "queued" } },
+    { latestRun: { ...work.session.latestRun!, status: "starting" } },
+    { latestRun: { ...work.session.latestRun!, carriedRunIds: [other] } },
+    { projectId: "elsewhere" }, { latestAssistantTail: "Still working" }, { updatedAt: "invalid" },
+  ];
+  for (const change of changes) {
+    work.progress();
+    work.progress(change);
+    work.progress();
+    expect(await work.callLead(call)).toMatchObject(refused);
+    await work.barrier();
+  }
+  work.snapshot();
+  work.progress();
+  expect(await work.callLead(call)).toMatchObject(refused);
+  await work.barrier();
+  expect(work.sent).toEqual([]);
+  expect(work.tasks.questions(work.task.taskId)).toHaveLength(1);
+  work.tasks.answered(work.task.taskId, call.answerTo);
+  work.progress();
+  expect(await work.callLead(call)).toMatchObject({ error: { code: "invalid" } });
+  expect(work.hub.db.all("SELECT 1 FROM steers")).toHaveLength(0);
+});
+
+test("a timestamp cannot supply a missing or conflicting binding, another order or a human requester", async () => {
+  const work = await linkedWriter();
+  const { hub, order, session } = work;
+  const call = await work.ask();
+  work.progress();
+  bindInput(hub, bot, thread, session.activeRunId!, { kind: "steer", personId: ada.personId });
+  expect(await work.callLead(call)).toMatchObject(refused);
+  const other = workstream(hub, bot, "Other").workstreamId;
+  const starter = chat(hub).add(bot, { author: "human", person: ada, text: "Continue", delivery: "turn" }).message;
+  const inputs: (LeadInput | undefined)[] = [
+    undefined, { kind: "order", workstreamId: other }, { kind: "background", continuations: [other, order] },
+    { kind: "background", continuations: [order], funding: [ada.personId] },
+    chatInput(starter), { kind: "steer", personId: ada.personId },
+  ];
+  for (const input of inputs) {
+    const id = crypto.randomUUID();
+    if (input) bindInput(hub, bot, thread, id, input);
+    settle(session, [{ id, ordinal: 2, status: "running" }], new Date(work.clock.ms).toISOString());
+    work.progress();
+    await work.barrier();
+    work.progress();
+    expect(await work.callLead(call)).toMatchObject(refused);
+    await work.barrier();
+  }
+  expect(work.sent).toEqual([]);
+  expect(await work.callLead(call)).toHaveProperty("result");
+});
+
+test("an identical timestamp-only update still needs an authoritative single running input", async () => {
+  const work = await linkedWriter();
+  const call = await work.ask();
+  const { hub, order, session } = work;
+  const second = crypto.randomUUID();
+  bindInput(hub, bot, thread, second, { kind: "order", workstreamId: order });
+  const incomplete: Partial<SessionSummary>[] = [
+    { turnInputsComplete: undefined }, { turnRunIds: [session.activeRunId!, second] },
+    { latestRun: { id: second, ordinal: 2, status: "queued" }, activeRunStatus: "running" },
+    { latestRun: { ...session.latestRun!, carriedRunIds: null } }, { projectId: "elsewhere" },
+  ];
+  for (const change of incomplete) {
+    work.progress(change);
+    await work.barrier();
+    work.progress(change);
+    expect(await work.callLead(call)).toMatchObject(refused);
+    await work.barrier();
+  }
+  work.progress();
+  await work.barrier();
+  store(hub).checkoutUpsert(bot, thread.machineId, "another-checkout", "/other");
+  work.progress();
+  expect(await work.callLead(call)).toMatchObject(refused);
+  store(hub).checkoutDelete(thread.machineId, "another-checkout");
+  hub.db.conn.query("UPDATE people SET removed_ms = ? WHERE person_id = ?").run(work.clock.ms, ada.personId);
+  work.progress();
+  expect(await work.callLead(call)).toMatchObject(refused);
+  expect(work.sent).toEqual([]);
+});
+
+test("a timestamp cannot cross a handoff, false caller, disconnect or unfinished replay", async () => {
+  const work = await linkedWriter();
+  const call = await work.ask();
+  const records = new LeadRecords(work.hub.db);
+  work.progress();
+  const wrongThread = work.callLead(call, "other-thread");
+  store(work.hub).checkoutUpsert(bot, "other-host", "other-shop", "/other");
+  const wrongMachine = leadCalls(work.hub).answer("other-host", { id: "other", cwd: work.workspaceRoot, threadId: thread.threadId, call });
+  records.leadSwitchSet(bot, "model");
+  const moving = work.callLead(call);
+  records.leadSwitchSet(bot, false);
+  work.link.detach(thread.machineId);
+  const offline = work.callLead(call);
+  work.connect(2);
+  await work.link.awaitLive(thread.machineId);
+  work.progress();
+  const replaying = work.callLead(call);
+  await work.barrier();
+  for (const result of await Promise.all([wrongThread, wrongMachine, moving, offline, replaying])) expect(result).toMatchObject(refused);
+  expect(work.sent).toEqual([]);
+  expect(await work.callLead(call)).toHaveProperty("result");
+});
 
 test("batched results continue only their own orders, not orders named in the text", async () => {
   const k = await setup();
