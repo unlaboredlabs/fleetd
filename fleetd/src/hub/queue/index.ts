@@ -128,20 +128,21 @@ export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
 /** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
 export type SteerWaiting = (steer: string, machineId: string) => void;
 
-function withoutOrderBlock(message: string, block: string, template?: string, retained?: string[]): string {
-  return message.replaceAll(block, (match, start: number) => {
+function withoutOrderBlock(message: string, block: string, template: string[], slot: "{{state}}" | "{{events}}", retained: string[]): string {
+  const slots = template.flatMap((part, index) => part === slot ? [{ before: template[index - 1]!, after: template[index + 1]! }] : []);
+  const padded = `\n${message}\n`;
+  return padded.replaceAll(block, (match, start: number) => {
     const end = start + match.length;
-    const before = message.slice(message.lastIndexOf("\n", start - 1) + 1, start);
-    const next = message.indexOf("\n", end);
-    const after = message.slice(end, next < 0 ? undefined : next);
-    if (before && !template?.includes(`\n${before}{{events}}`)) return match;
-    if (after && !template?.includes(`{{events}}${after}\n`)) return match;
-    if (retained?.some(body => {
-      const position = message.lastIndexOf(body, start);
+    const lineStart = padded[start - 1] === "\n";
+    const lineEnd = padded[end] === "\n";
+    if (!(lineStart && lineEnd) && !slots.some(({ before, after }) =>
+      (lineStart || padded.endsWith(before, start)) && (lineEnd || padded.startsWith(after, end)))) return match;
+    if (retained.some(body => {
+      const position = padded.lastIndexOf(body, start);
       return position >= 0 && position + body.length >= end;
     })) return match;
     return "";
-  });
+  }).slice(1, -1);
 }
 
 export class WriteQueue {
@@ -510,16 +511,17 @@ export class WriteQueue {
     } else {
       const remaining = input.intents.some(id => !closed.has(id));
       if (!remaining && (input.kind === "order" || (first && !(input.kind === "unknown" && input.unanswered?.length)))) return false;
-      const template = first ? undefined : `\n${prompts(db).forThread(row.machine_id, row.thread_id).get("lead.wake").text}\n`;
+      const wake = first ? "" : prompts(db).forThread(row.machine_id, row.thread_id).get("lead.wake").text;
+      const template = `\n${wake.replace(/\n$/, "")}\n`.split(/(\{\{(?:state|events)\}\})/);
       const retained = triggerLines([...orders.values()].flatMap(order => order?.state === "open"
         ? [{ kind: "intent" as const, workstreamId: order.workstreamId, text: order.source.text }] : []));
       for (const id of closed) {
         const order = orders.get(id);
         if (!order) return false;
-        row.message = withoutOrderBlock(row.message, draftLines(order, "open"));
+        row.message = withoutOrderBlock(row.message, draftLines(order, "open"), template, "{{state}}", retained);
         if (first && order.source.text.trim() === order.title.trim()) continue;
         const line = triggerLines([{ kind: "intent", workstreamId: id, text: order.source.text }])[0]!;
-        row.message = withoutOrderBlock(row.message, line, template, retained);
+        row.message = withoutOrderBlock(row.message, line, template, "{{events}}", retained);
       }
     }
     input.intents = input.intents.filter(id => !closed.has(id));
