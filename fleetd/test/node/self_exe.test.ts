@@ -2,13 +2,17 @@
 // one leaves the pin alone, and the next start removes only the pins nothing runs from, the Rust session host's
 // `fleetd-agent-` pins of older nodes included.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pinFrom } from "../../src/node/self_exe.ts";
 import { tempHome } from "../helpers.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((fn) => fn()));
+
+function pin(exe: string, home: string, pid: number, platform: NodeJS.Platform, copy = copyFileSync): string {
+  return pinFrom(exe, home, pid, platform, undefined, { alive: () => false, runningExes: () => new Set(), copyFileSync: copy });
+}
 
 test("the pinned binary survives an update of the installed one, and gone nodes' pins are swept", () => {
   const dir = tempHome();
@@ -24,11 +28,11 @@ test("the pinned binary survives an update of the installed one, and gone nodes'
   // A gone node's pin (no pid is that high).
   const gone = join(home, "bin", "fleetd-bun-999999999");
   writeFileSync(gone, "");
-  const pinned = pinFrom(link, home, 999999998, "linux");
+  const pinned = pin(link, home, 999999998, "linux");
   expect(pinned).toBe(join(home, "bin", "fleetd-bun-999999998"));
   expect(existsSync(gone)).toBe(false);
   expect(statSync(pinned).ino).toBe(statSync(installed).ino);
-  const copied = pinFrom(link, join(dir.dir, "mac"), 4243, "darwin");
+  const copied = pin(link, join(dir.dir, "mac"), 4243, "darwin");
   expect(statSync(copied).ino).not.toBe(statSync(installed).ino);
   expect(statSync(copied).mode & 0o111).not.toBe(0);
 
@@ -38,7 +42,7 @@ test("the pinned binary survives an update of the installed one, and gone nodes'
   expect(readFileSync(pinned, "utf8")).toBe("#!/bin/sh\necho old\n");
   expect(Bun.spawnSync([pinned]).stdout.toString()).toBe("old\n");
   // The next start removes the gone pin and keeps its own.
-  const again = pinFrom(link, home, process.pid, "linux");
+  const again = pin(link, home, 4242, "linux");
   expect(existsSync(again)).toBe(true);
   expect(existsSync(pinned)).toBe(false);
 });
@@ -54,41 +58,90 @@ function fixture(): { installed: string; home: string; bin: string } {
   return { installed, home, bin };
 }
 
-test("a pin that fails part way leaves no temporary copy behind", () => {
+test("a failed rename removes only the staged copy", () => {
   const { installed, home, bin } = fixture();
-  // The rename fails: something not a file holds the pin's name.
   mkdirSync(join(bin, "fleetd-bun-4242", "busy"), { recursive: true });
-  expect(() => pinFrom(installed, home, 4242, "darwin")).toThrow();
-  expect(readdirSync(bin).sort()).toEqual(["fleetd-bun-4242"]);
-  // The copy itself fails: nothing to copy.
-  expect(() => pinFrom(join(home, "missing"), home, 4244, "linux")).toThrow();
-  expect(existsSync(join(bin, ".fleetd-bun-4244.tmp"))).toBe(false);
+  expect(() => pin(installed, home, 4242, "darwin")).toThrow(expect.objectContaining({ syscall: "rename" }));
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+  expect(readdirSync(join(bin, "fleetd-bun-4242"))).toEqual(["busy"]);
 });
 
-test("the next start removes a gone node's temporary copy, and only that", () => {
-  const { installed, home, bin } = fixture();
-  // A node stopped mid-copy left its temporary copy; no pid is that high.
-  const dead = join(bin, ".fleetd-bun-999999999.tmp");
-  writeFileSync(dead, "partial");
-  // One a starting node is writing right now: this process runs.
-  const live = join(bin, `.fleetd-bun-${process.pid}.tmp`);
-  writeFileSync(live, "in progress");
-  // Not the node's own names: kept whatever they hold.
-  const other = [".fleetd-bun-999999997.tmp.bak", ".fleetd-bun-x.tmp", ".fleetd-bun-.tmp", "notes.tmp"].map((n) => join(bin, n));
-  for (const p of other) writeFileSync(p, "user");
-  // A gone node's copy that shares its data with another name: removing it frees nothing, and the data is shared.
-  const shared = join(bin, ".fleetd-bun-999999996.tmp");
-  linkSync(installed, shared);
-  // A gone node's name that isn't a file.
-  const notFile = join(bin, ".fleetd-bun-999999995.tmp");
-  mkdirSync(notFile);
+test("a missing source reaches the copy fallback after the link fails", () => {
+  const { home, bin } = fixture();
+  const missing = join(home, "missing");
+  expect(() => pin(missing, home, 4244, "linux")).toThrow(expect.objectContaining({ code: "ENOENT", syscall: "copyfile", path: missing }));
+  expect(readdirSync(bin)).toEqual([]);
+});
 
-  pinFrom(installed, home, 4243, "darwin");
-  expect(existsSync(dead)).toBe(false);
-  expect(readFileSync(live, "utf8")).toBe("in progress");
-  for (const p of other) expect(readFileSync(p, "utf8")).toBe("user");
-  expect(existsSync(shared)).toBe(true);
-  expect(existsSync(notFile)).toBe(true);
-  expect(existsSync(join(bin, ".fleetd-bun-4243.tmp"))).toBe(false);
-  expect(readFileSync(join(bin, "fleetd-bun-4243"), "utf8")).toBe("binary");
+test("a copy that runs out of space leaves no partial binary and preserves the previous pin", () => {
+  const { installed, home, bin } = fixture();
+  const target = join(bin, "fleetd-bun-4242");
+  writeFileSync(target, "previous");
+  const full = new Error("ENOSPC");
+  expect(() => pin(installed, home, 4242, "darwin", (_, dest) => {
+    writeFileSync(dest, "partial");
+    throw full;
+  })).toThrow(full);
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+  expect(readFileSync(target, "utf8")).toBe("previous");
+});
+
+test("renaming a second hard link to the same inode leaves no staging link", () => {
+  const { installed, home, bin } = fixture();
+  const target = pin(installed, home, 4242, "linux");
+  expect(pin(installed, home, 4242, "linux")).toBe(target);
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+  expect(statSync(target).ino).toBe(statSync(installed).ino);
+  expect(statSync(installed).nlink).toBe(2);
+});
+
+test("a reused PID never adopts or removes legacy temporary files or unknown names", () => {
+  const { installed, home, bin } = fixture();
+  const names = [".fleetd-bun-4242.tmp", ".fleetd-bun-4243.tmp", ".fleetd-agent-4242.tmp", ".fleetd-bun-4242.tmp.bak", "notes.tmp"];
+  for (const name of names) writeFileSync(join(bin, name), name);
+  const shared = join(bin, ".fleetd-bun-4244.tmp");
+  linkSync(installed, shared);
+  const target = pin(installed, home, 4242, "darwin");
+  for (const name of names) expect(readFileSync(join(bin, name), "utf8")).toBe(name);
+  expect(statSync(shared).ino).toBe(statSync(installed).ino);
+  expect(readFileSync(target, "utf8")).toBe("binary");
+});
+
+test("a new pin leaves an interrupted writer's private staging untouched", () => {
+  const { installed, home, bin } = fixture();
+  const interrupted = mkdtempSync(join(bin, ".fleetd-pin-"));
+  const partial = join(interrupted, "binary");
+  writeFileSync(partial, "partial");
+  const target = pin(installed, home, 4242, "darwin");
+  expect(readFileSync(target, "utf8")).toBe("binary");
+  expect(readFileSync(partial, "utf8")).toBe("partial");
+});
+
+test("cleanup never removes unexpected files or masks the original copy error", () => {
+  const { installed, home } = fixture();
+  const failure = new Error("copy interrupted");
+  let stage = "";
+  expect(() => pin(installed, home, 4242, "darwin", (_, dest) => {
+    stage = dirname(String(dest));
+    writeFileSync(dest, "partial");
+    writeFileSync(join(stage, "notes"), "unknown");
+    throw failure;
+  })).toThrow(failure);
+  expect(readdirSync(stage)).toEqual(["notes"]);
+  expect(readFileSync(join(stage, "notes"), "utf8")).toBe("unknown");
+});
+
+test("overlapping copies with the same PID publish complete pins without sharing staging", () => {
+  const { installed, home, bin } = fixture();
+  const second = join(home, "second");
+  writeFileSync(second, "second");
+  const target = pin(installed, home, 4242, "darwin", (source, dest) => {
+    writeFileSync(dest, "partial");
+    const published = pin(second, home, 4242, "darwin");
+    expect(readFileSync(published, "utf8")).toBe("second");
+    expect(readFileSync(dest, "utf8")).toBe("partial");
+    copyFileSync(source, dest);
+  });
+  expect(readFileSync(target, "utf8")).toBe("binary");
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
 });
