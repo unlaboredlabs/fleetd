@@ -300,9 +300,13 @@ export function reachOf(
  * carried `first` on into, as a Codex turn closes each run when it takes a steer and goes on in the next.
  */
 export function sameTurn(runs: RunInfo[], first: string, run: string | undefined): boolean {
+  return turnIncludes(runs, first, (id) => id === run);
+}
+
+function turnIncludes(runs: RunInfo[], first: string, matches: (id: string) => boolean): boolean {
   let id: string | undefined = first;
   for (let i = 0; id !== undefined && i <= runs.length; i++) {
-    if (id === run) return true;
+    if (matches(id)) return true;
     const at = runs.find((x) => x.id === id);
     id = at?.supersededByStop === true ? undefined : at?.supersededBy;
   }
@@ -1167,7 +1171,7 @@ export async function mirror(
   } catch (error) {
     console.warn("chat: state not told:", error);
   }
-  if (read) reconcileAsks(hub, r, thread, read.completed);
+  if (read) reconcileAsks(hub, r, thread, (first) => turnIncludes(read.runs, first, (id) => read.completed.has(id)));
   return messages !== undefined;
 }
 

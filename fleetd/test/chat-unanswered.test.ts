@@ -770,6 +770,48 @@ test.each(["ask", "background", "background after busy replay"])("after restart 
   }
 });
 
+test.each(["steer", "Stop"])("after a lost reminder acknowledgement, only a steer carries the ask into the next completed run: %s", async (redirect) => {
+  const { hub, thread, wakes, end, deliver, restart, at, done } = await restartRig();
+  try {
+    unanswered(hub(), PROJECT, thread, end());
+    const first = chat(hub()).add(PROJECT, { author: "human", text: "Why is login down?", delivery: "turn" }).message.messageId;
+    const original = sendRunId(thread, `chat:${first}`);
+    unanswered(hub(), PROJECT, thread, end(original));
+    let ask: string | undefined;
+    leadWiring(hub()).ports.send = async (target, _text, id) => {
+      ask = sendRunId(target, id);
+      restart();
+      throw new Error("hub stopped before the send's answer");
+    };
+    await deliver(wakes[0]!);
+    const second = chat(hub()).add(PROJECT, { author: "human", text: "Which model?", delivery: "steer" }).message.messageId;
+    const next = sendRunId(thread, `chat:${second}`);
+    const runs: RunInfo[] = [
+      { id: original, ordinal: 1, status: "completed", startedAt: at(), endedAt: at() },
+      { id: ask!, ordinal: 2, status: "interrupted", startedAt: at(), endedAt: at(), supersededBy: next },
+      { id: next, ordinal: 3, status: "completed", startedAt: at() },
+    ];
+    if (redirect === "Stop") runs[1]!.supersededByStop = true;
+    const answer: ThreadMessage = { id: "t1", role: "assistant", text: `[${second}] Codex.`, createdAt: at(), runId: next };
+    runs[2]!.endedAt = at();
+    executors(hub()).views.runs = async () => runs;
+    executors(hub()).views.messages = async () => [answer];
+    const seq = end(next);
+    expect(await mirror(hub(), PROJECT, thread)).toBe(true);
+    if (redirect === "Stop") {
+      expect(standing(hub(), PROJECT, first)).toBe("waits");
+      return;
+    }
+    expect(unanswered(hub(), PROJECT, thread, seq)).toBe(true);
+    expect(dueAskOf(hub(), PROJECT, false)).toBeUndefined();
+    expect(unanswered(hub(), PROJECT, thread, end())).toBe(false);
+    expect(wakes).toHaveLength(1);
+    expect(events(hub()).page(0).events.filter((e) => e.type === "chat.activity").map((e) => (e.data as { label?: string }).label)).toEqual([NO_REPLY_LINE]);
+  } finally {
+    done();
+  }
+});
+
 test("binding a reminder before a rejected send does not prove delivery after restart", async () => {
   const { hub, thread, wakes, end, deliver, restart, done } = await restartRig();
   try {

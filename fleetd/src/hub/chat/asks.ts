@@ -44,11 +44,11 @@ export function confirmAsk(hub: Hub, r: ProjectRef, run: string): void {
     .run(nowMs(hub.clock), r.machineId, r.projectId, run);
 }
 
-export function reconcileAsks(hub: Hub, r: ProjectRef, thread: ThreadRef, completed?: ReadonlySet<string>): void {
+export function reconcileAsks(hub: Hub, r: ProjectRef, thread: ThreadRef, turnCompleted?: (run: string) => boolean): void {
   const pending = hub.db.all<{ run_id: string }>(`SELECT DISTINCT run_id FROM chat_unanswered
     WHERE machine_id = ? AND project_id = ? AND state = 'queued' AND run_id IS NOT NULL`, [r.machineId, r.projectId]);
   for (const { run_id } of pending) {
-    const ran = completed?.has(run_id) ?? hub.db.all(`SELECT 1 FROM events WHERE ${THREAD_END_TYPES_SQL}
+    const ran = turnCompleted?.(run_id) ?? hub.db.all(`SELECT 1 FROM events WHERE ${THREAD_END_TYPES_SQL}
       AND machine_id = ? AND json_extract(data, '$.threadId') = ? AND json_extract(data, '$.data.runId') = ? LIMIT 1`,
       [thread.machineId, thread.threadId, run_id]).length > 0;
     if (ran) confirmAsk(hub, r, run_id);
