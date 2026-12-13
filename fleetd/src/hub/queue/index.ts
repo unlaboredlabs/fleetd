@@ -1,7 +1,7 @@
 // The offline write queue. Additive writes (lead messages, wake firings) to a
 // machine without a live node link wait here, in order, and go out when it comes back; each ends as one
 // write.delivered or write.expired event. Interrupts and launches are not additive, so they never come through here.
-import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { allows } from "../auth/allows.ts";
 import { chat } from "../chat/index.ts";
@@ -14,7 +14,6 @@ import { triggerLines } from "../leads/lead_wakes.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import { getOn } from "../people/store.ts";
-import { prompts } from "../prompts/store.ts";
 import * as steers from "../steer/store.ts";
 import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
@@ -128,21 +127,29 @@ export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
 /** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
 export type SteerWaiting = (steer: string, machineId: string) => void;
 
-function withoutOrderBlock(message: string, block: string, template: string[], slot: "{{state}}" | "{{events}}", retained: string[]): string {
-  const slots = template.flatMap((part, index) => part === slot ? [{ before: template[index - 1]!, after: template[index + 1]! }] : []);
-  const padded = `\n${message}\n`;
-  return padded.replaceAll(block, (match, start: number) => {
-    const end = start + match.length;
-    const lineStart = padded[start - 1] === "\n";
-    const lineEnd = padded[end] === "\n";
-    if (!(lineStart && lineEnd) && !slots.some(({ before, after }) =>
-      (lineStart || padded.endsWith(before, start)) && (lineEnd || padded.startsWith(after, end)))) return match;
-    if (retained.some(body => {
-      const position = padded.lastIndexOf(body, start);
-      return position >= 0 && position + body.length >= end;
-    })) return match;
-    return "";
-  }).slice(1, -1);
+function legacyWake(message: string, orders: Iterable<Workstream | undefined>, first: boolean): string | undefined {
+  const blocks: { start: number; text: string; keep: boolean }[] = [];
+  for (const order of orders) {
+    if (!order) return undefined;
+    const texts = [draftLines(order, "open")];
+    if (!first || order.source.text.trim() !== order.title.trim()) {
+      texts.push(...triggerLines([{ kind: "intent", workstreamId: order.workstreamId, text: order.source.text }]));
+    }
+    for (const text of texts) {
+      for (let start = message.indexOf(text); start >= 0; start = message.indexOf(text, start + text.length)) {
+        blocks.push({ start, text, keep: order.state === "open" });
+      }
+    }
+  }
+  let result = "";
+  let cursor = 0;
+  for (const { start, text, keep } of blocks.sort((left, right) => left.start - right.start || right.text.length - left.text.length)) {
+    if (start < cursor) continue;
+    result += message.slice(cursor, start);
+    if (keep) result += text;
+    cursor = start + text.length;
+  }
+  return result + message.slice(cursor);
 }
 
 export class WriteQueue {
@@ -511,18 +518,9 @@ export class WriteQueue {
     } else {
       const remaining = input.intents.some(id => !closed.has(id));
       if (!remaining && (input.kind === "order" || (first && !(input.kind === "unknown" && input.unanswered?.length)))) return false;
-      const wake = first ? "" : prompts(db).forThread(row.machine_id, row.thread_id).get("lead.wake").text;
-      const template = `\n${wake.replace(/\n$/, "")}\n`.split(/(\{\{(?:state|events)\}\})/);
-      const retained = triggerLines([...orders.values()].flatMap(order => order?.state === "open"
-        ? [{ kind: "intent" as const, workstreamId: order.workstreamId, text: order.source.text }] : []));
-      for (const id of closed) {
-        const order = orders.get(id);
-        if (!order) return false;
-        row.message = withoutOrderBlock(row.message, draftLines(order, "open"), template, "{{state}}", retained);
-        if (first && order.source.text.trim() === order.title.trim()) continue;
-        const line = triggerLines([{ kind: "intent", workstreamId: id, text: order.source.text }])[0]!;
-        row.message = withoutOrderBlock(row.message, line, template, "{{events}}", retained);
-      }
+      const message = legacyWake(row.message, orders.values(), first);
+      if (!message?.trim()) return false;
+      row.message = message;
     }
     input.intents = input.intents.filter(id => !closed.has(id));
     if (input.kind === "background") input.continuations = input.continuations?.filter(id => !closed.has(id));

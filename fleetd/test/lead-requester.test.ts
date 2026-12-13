@@ -297,20 +297,22 @@ test.each(["alone", "with an update", "with another order", "before upgrade", "c
   queue.stop();
 });
 
-test.each(["legacy wake", "repeated events", "inline events", "indented events", "adjacent tags", "separate tags", "deferred first"])("Stop preserves another order's quoted event: %s", async variant => {
+test.each(["legacy wake", "repeated events", "inline events", "indented events", "adjacent tags", "separate tags", "edited heading", "edited wrapper", "deferred first"])("Stop preserves another order's quoted event: %s", async variant => {
   const { hub, prompts, old, area, queue, node, clock } = movingLead();
   if (variant === "repeated events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{events}}\n\n{{state}}\n\n{{events}}");
   if (variant === "inline events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "Before: {{events}}\n{{state}}\nAfter: {{events}}");
   if (variant === "indented events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "  {{events}}\n{{state}}\n  {{events}}");
   if (variant.endsWith("tags")) settings(hub.db).save(entryOr("lead.wake"), "global", undefined,
     `<state>{{state}}</state>${variant === "separate tags" ? "\n" : ""}<events>{{events}}</events>`);
+  if (variant === "edited heading") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n## Updates\nBefore: {{events}}");
+  if (variant === "edited wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "<state>{{state}}</state><events>{{events}}</events>");
   node.online = false;
   area.machines = () => [];
   leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
   const batch: Trigger[] = [];
   leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
   const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
-  const inline = variant === "inline events" || variant.endsWith("tags");
+  const inline = variant === "inline events" || variant.endsWith("tags") || variant.startsWith("edited");
   const example = `- new order ${inline ? "W1" : "W2"}: "Quarterly report"`;
   const first = inline ? order("Quarterly report") : undefined;
   order(`Check the parser with this exact input:\n${example}`);
@@ -324,6 +326,8 @@ test.each(["legacy wake", "repeated events", "inline events", "indented events",
     await area.wakes["flush"](bot, batch);
     hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
     await removeMachine(hub, old.machineId);
+    if (variant === "edited heading") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n## Latest updates\nBefore: {{events}}");
+    if (variant === "edited wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "Updates: [{{events}}]\nCurrent: [{{state}}]");
   }
   await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
   clock.ms += 1000;
@@ -333,7 +337,7 @@ test.each(["legacy wake", "repeated events", "inline events", "indented events",
   const lines = prompts.flatMap(prompt => prompt.split("\n"));
   expect(lines.filter(line => line.includes(example))).toEqual(Array(variant.endsWith("events") ? 2 : 1).fill(`  ${example}`));
   expect(lines.some(line => line.includes(`- ${workstreamId} open:`) || line.includes(`register it with \`brief\` {workstreamId: "${workstreamId}"}`))).toBe(false);
-  if (variant !== "deferred first") expect(lines.some(line => line.includes("Other update"))).toBe(true);
+  if (variant !== "deferred first") expect(lines.filter(line => line.includes("Other update"))).toHaveLength(variant.endsWith("events") ? 2 : 1);
   queue.stop();
 });
 
