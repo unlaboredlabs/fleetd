@@ -349,7 +349,7 @@ export function coalesce(inputs: Input[]): Input[] {
 }
 
 /** An input and when it came (performance.now() ms): a gesture is timed by when the person made it, not when it ran. */
-type Timed = { input: Input; at: number };
+type Timed = { input: Input; at: number; queued?: boolean };
 
 /** coalesce, each folded input at the time of the last it took in. */
 function coalesceTimed(inputs: Timed[]): Timed[] {
@@ -409,7 +409,10 @@ export class Hands {
   /** The gestures that went straight, as agent-device would have run them: the action log's words. */
   private readonly logged: Gestures;
   /** Which way the finger down now went: its moves and lift go the same way. */
-  private finger: "direct" | "agent-device" | undefined;
+  private finger: { to: Direct; x: number; y: number; lag: number } | "agent-device" | undefined;
+  private generation = 0;
+  private wake: (() => void) | undefined;
+  private drained: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   private working = false;
   private stopped = false;
   /** The agent's session the inputs go to, by name, once an `open` was refused for it. */
@@ -426,6 +429,7 @@ export class Hands {
     private readonly direct: () => Direct | undefined = () => undefined,
     /** Whether straight input may still come (Shooter `directPending`): an input waits DIRECT_WAIT for it at most. */
     private readonly pending: () => boolean = () => false,
+    private readonly clock = { now: () => performance.now(), sleep: (ms: number) => Bun.sleep(ms) },
   ) {
     this.gestures = new Gestures(scale);
     this.logged = new Gestures(scale);
@@ -433,47 +437,83 @@ export class Hands {
 
   send(input: Input): boolean {
     if (this.stopped) return false;
-    this.queue.push({ input, at: performance.now() });
+    this.queue.push({ input, at: this.clock.now(), queued: this.working });
     if (!this.working) void this.work();
     return true;
   }
 
   stop(): void {
     this.stopped = true;
-    this.queue.length = 0;
-    this.touches.liftWheel();
+    this.cancel();
   }
 
-  /** The person handed the simulator back: after what is queued, a session the inputs opened is closed. */
-  release(): void {
-    if (this.stopped) return;
+  cancel(): void {
+    this.generation++;
+    this.wake?.();
+    this.queue.length = 0;
+    this.directBy = undefined;
     this.touches.liftWheel();
+    const finger = this.finger;
+    this.finger = undefined;
+    if (finger && finger !== "agent-device") this.touches.feed({ kind: "touch", action: "up", x: finger.x, y: finger.y }, finger.to);
+  }
+
+  release(cancel = true): void {
+    if (this.stopped) return;
+    if (cancel) this.cancel();
+    else this.touches.liftWheel();
     this.releasing = true;
     if (!this.working) void this.work();
   }
 
   /** Resolves once everything queued has run (tests). */
-  async idle(): Promise<void> {
-    while (this.working) await Bun.sleep(5);
+  idle(): Promise<void> {
+    if (!this.working) return Promise.resolve();
+    this.drained ??= Promise.withResolvers<void>();
+    return this.drained.promise;
+  }
+
+  private async pause(ms: number): Promise<void> {
+    const wake = Promise.withResolvers<void>();
+    this.wake = wake.resolve;
+    await Promise.race([this.clock.sleep(ms), wake.promise]);
+    this.wake = undefined;
   }
 
   private async work(): Promise<void> {
     this.working = true;
     try {
       while (this.queue.length > 0 && !this.stopped) {
-        for (const { input, at } of coalesceTimed(this.queue.splice(0))) {
-          if (this.stopped) return;
+        const generation = this.generation;
+        for (const { input, at, queued } of coalesceTimed(this.queue.splice(0))) {
+          if (generation !== this.generation) break;
           // Straight ones go as they come, with no turn of the event loop.
-          if (this.waiting()) await this.awaitDirect();
-          if (this.stopped) return;
-          if (this.straight(input, at)) continue;
+          const continuing = input.kind === "touch" && input.action !== "down";
+          const waited = !continuing && this.waiting();
+          if (waited) await this.awaitDirect(generation);
+          if (generation !== this.generation) break;
+          if (continuing) {
+            if (!this.finger) continue;
+            if (this.finger !== "agent-device" && this.finger.lag > 0) {
+              const remaining = at + this.finger.lag - this.clock.now();
+              if (remaining > 0) await this.pause(remaining);
+              if (generation !== this.generation) break;
+            }
+          }
+          if (this.straight(input, at, waited || !!queued)) continue;
           const args = this.gestures.feed(input, at);
           if (!args) continue;
           let ran = await this.run(this.runner, inSession(args, this.session));
-          if (!ran.ok && (ran.said.includes(NO_SESSION) || ran.said.includes(BOUND_ELSEWHERE))) ran = await this.reopen(args);
+          if (generation === this.generation && !ran.ok && (ran.said.includes(NO_SESSION) || ran.said.includes(BOUND_ELSEWHERE))) {
+            const retry = await this.reopen(args, generation);
+            if (!retry) break;
+            ran = retry;
+          }
+          if (this.stopped) return;
           if (!ran.ok) console.warn(`a person's input did not reach the iOS simulator (${args.join(" ")}): ${[...ran.said.trim()].slice(0, 300).join("")}`);
           this.onRan(args, ran);
         }
+        if (generation !== this.generation && this.releasing) break;
       }
       if (this.releasing && !this.stopped) {
         this.releasing = false;
@@ -487,17 +527,30 @@ export class Hands {
       }
     } finally {
       this.working = false;
+      if (this.queue.length && !this.stopped) void this.work();
+      else {
+        this.drained?.resolve();
+        this.drained = undefined;
+      }
     }
   }
 
   /** Sends `input` straight into the simulator if it can go that way now: whether it went. */
-  private straight(input: Input, at: number): boolean {
-    const touch = input.kind === "touch" ? input.action : undefined;
-    // A finger that went down through agent-device ends there, and one that went straight ends straight.
-    const to = touch && touch !== "down" && this.finger === "agent-device" ? undefined : this.direct();
-    if (touch === "down") this.finger = to ? "direct" : "agent-device";
+  private straight(input: Input, at: number, delayed: boolean): boolean {
+    let to = this.direct();
+    if (input.kind === "touch") {
+      if (input.action === "down") {
+        this.finger = to ? { to, x: input.x, y: input.y, lag: delayed ? this.clock.now() - at : 0 } : "agent-device";
+      } else {
+        const finger = this.finger;
+        if (input.action === "up") this.finger = undefined;
+        if (!finger || finger === "agent-device") return false;
+        to = finger.to;
+        finger.x = input.x;
+        finger.y = input.y;
+      }
+    }
     if (!to || !this.touches.feed(input, to)) return false;
-    if (touch === "up") this.finger = undefined;
     // The action log's line: what agent-device would have run (no line for each turn of the wheel).
     const words = input.kind === "scroll" ? undefined : this.logged.feed(input, at);
     if (words) this.onRan(words, { ok: true, said: "", ms: 0 }, true);
@@ -505,8 +558,8 @@ export class Hands {
   }
 
   /** Until the helper says whether it takes input: DIRECT_WAIT from the first input that waited, once. */
-  private async awaitDirect(): Promise<void> {
-    while (!this.stopped && this.waiting()) await Bun.sleep(20);
+  private async awaitDirect(generation: number): Promise<void> {
+    while (generation === this.generation && this.waiting()) await this.pause(20);
   }
 
   /** Whether an input should still wait for the helper's word. Once it has said, a later stream (a new watcher's) gets
@@ -516,8 +569,8 @@ export class Hands {
       this.directBy = undefined;
       return false;
     }
-    this.directBy ??= performance.now() + DIRECT_WAIT;
-    return performance.now() < this.directBy;
+    this.directBy ??= this.clock.now() + DIRECT_WAIT;
+    return this.clock.now() < this.directBy;
   }
 
   /**
@@ -525,15 +578,17 @@ export class Hands {
    * has none, or has one bound to another simulator (a person's earlier iPhone, on the same agent-device home). Open
    * one named for this simulator, with no app: refused for the agent's session, go to that one by name.
    */
-  private async reopen(args: string[]): Promise<Ran> {
+  private async reopen(args: string[], generation: number): Promise<Ran | undefined> {
     const own = `fleetd-${this.runner.udid}`;
     this.session = undefined;
     const open = await this.run(this.runner, inSession(["open"], own));
     if (open.ok) {
       this.opened = true;
       this.session = own;
+      if (generation !== this.generation) return;
       return this.run(this.runner, inSession(args, own));
     }
+    if (generation !== this.generation) return;
     this.session = heldBy(open.said);
     return this.session ? this.run(this.runner, inSession(args, this.session)) : open;
   }
