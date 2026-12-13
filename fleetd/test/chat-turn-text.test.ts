@@ -118,6 +118,13 @@ const changes = "- Added the trend chart\n- Moved details into the drilldown";
 const rollout = "1. Release to everyone today.\n2. Start with a pilot.";
 const topics = "**Are we shipping faster? How much are we shipping? What’s slowing us down?**";
 for (const [posted, waiting, part = 0, count = 1] of [
+  ["Please take a minute to answer two questions:\n\n1. Public or private?\n2. Ship now?", true, 1, 2],
+  ["The dashboard answers this question: Are we shipping today?\n\nPlease reply yes or no before noon.", true],
+  ["I need your decision on two questions: Public or private? Ship now?\n\n- I recommend private.\n- I recommend waiting until tomorrow.", true],
+  ["Why does your team need this feature?\n\n1. Save time\n2. Reduce costs\n3. Other (please specify)", true],
+  ["What did we change?\n\n- Added the trend chart.\n- Moved details into the drilldown.", false],
+  ["The dashboard covers: Are we shipping faster? How much are we shipping? What’s slowing us down?\n\nEach gets a chart.", false],
+  ["The dashboard covers:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n3. What’s slowing us down?\n\nEach gets a chart.", false],
   ["I’d like you to answer two questions:\n\n1. Public or private?\n2. Ship now?", true, 1, 2],
   ["Before I publish, I want you to answer this question: Which domain do you prefer?", true],
   [`What is your preference?\n\n${rollout}`, true],

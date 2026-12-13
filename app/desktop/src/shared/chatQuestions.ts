@@ -7,7 +7,7 @@ const endsInQuestion = (line: string) => line.replace(/[\s*_`)"]+$/u, "").endsWi
 const questionMark = /\?[*_`)"]*(?:\s|$)/;
 const example = /^(?:```|~~~|>|\|)/;
 const listItem = /^\s*(?:\d{1,2}[.)]|[-*+])\s+/;
-const request = /\b(?:you to answer|please answer|need (?:answers?|you)|(?:can|would|could) you|should (?:I|we|you))\b/i;
+const request = /\b(?:you to answer|please\s+\w+|need (?:answers?|your?)|(?:can|would|could) you|should (?:I|we|you))\b/i;
 
 function statementList(words: string): string[] {
   if (questionMark.test(words)) return [];
@@ -18,16 +18,16 @@ function statementList(words: string): string[] {
 function introducedTopics(intro: string, body: string, next: string): boolean {
   if (!intro.endsWith(":") || request.test(intro) || request.test(body) || (!questionMark.test(next) && request.test(next))) return false;
   if (/\sanswers:$/i.test(intro) || /\b(?:around|answers|(?:to|will) answer)\s+(?:\S+\s+)?questions?:$/i.test(intro)) return true;
-  if (!/\s(?:\S+\s+questions|will\s+\S+):$/i.test(intro)) return false;
-  if (/^each\s+/i.test(next) && !questionMark.test(next)) return true;
   const topics = body.split(questionMark).length - 1;
-  return topics > 1 && statementList(next).length === topics;
+  if (topics < 2) return false;
+  if (/^each\s+/i.test(next) && !questionMark.test(next)) return true;
+  return /\s\S+\s+questions:$/i.test(intro) && statementList(next).length === topics;
 }
 
 function answeredByList(heading: string, words: string, after: string): boolean {
   if (after || request.test(heading) || request.test(words) || !statementList(words).length) return false;
   return /^(?:which|what)\b.+\bdoes\b.+\bshow\?$/i.test(heading)
-    || /^what (?:has )?changed\?$/i.test(heading)
+    || /^what (?:(?:has )?changed|did we change)\?$/i.test(heading)
     || /^(?:why does .+|what slowed .+ down)\?$/i.test(heading);
 }
 
