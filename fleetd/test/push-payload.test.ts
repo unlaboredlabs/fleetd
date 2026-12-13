@@ -23,11 +23,14 @@ test("an approval collapses per request and is approvable only while open; quiet
 });
 
 test("each push goes by one of a phone's three switches", () => {
-  const msg = (text: string) => ({ messageId: "M1", author: "lead", state: "final", text, createdAt: "x" }) as never;
-  const said = (text: string) => noticeOf(ev({ type: "chat.message" }), { kind: "message", project: ref }, { ...found, message: msg(text) })?.turnsOff;
+  const msg = (text: string, reply?: "ask" | "info") => ({ messageId: "M1", author: "lead", state: "final", text, createdAt: "x", parts: reply && [{ start: 0, end: text.length, reply }] }) as never;
+  const said = (text: string, reply?: "ask" | "info") => noticeOf(ev({ type: "chat.message" }), { kind: "message", project: ref }, { ...found, message: msg(text, reply) })?.turnsOff;
   expect(said("Which branch should it go on?")).toBe("needsMe");
   expect(said("Two decisions:\n1. Public or private? I’d keep it private.\n2) Ship today? I’d wait.")).toBe("needsMe");
-  expect(said("What changed?\n\n1. Added the trend chart.\n2. Moved details into the drilldown.")).toBe("finished");
+  const update = "What changed?\n\n1. Added the trend chart.\n2. Moved details into the drilldown.";
+  expect(said(update)).toBe("needsMe");
+  expect(said(update, "info")).toBe("finished");
+  expect(said("Send a date.", "ask")).toBe("needsMe");
   expect(said("I fixed the link to /report?period=week.")).toBe("finished");
   expect(said("Done: the fix is merged.")).toBe("finished");
   expect(noticeOf(ev({ type: "workstream.done" }), { kind: "order", project: ref }, found)?.turnsOff).toBe("finished");

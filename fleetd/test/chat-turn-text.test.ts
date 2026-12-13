@@ -55,7 +55,7 @@ test("questions the dashboard answers don't ask the person, even on replay", asy
     "- Order-to-merge trend with median and slowest 10% (p90).\n- Throughput and comparisons against the previous period.\n- Time spent in review, fixes, queues and CI.\n- Click any spike to see the individual changes behind it.",
     "One prominent trend chart, restrained supporting visuals and deeper details on demand. No overwhelming wall of metrics.",
   ];
-  const messages = [text("a", "r1", update.join("\n\n"))];
+  const messages = [text("a", "r1", update.map((paragraph) => `[reply:info] ${paragraph}`).join("\n\n"))];
   const { hub, thread, runIs, done } = await lead(messages);
   try {
     runIs("r1", "completed");
@@ -66,10 +66,15 @@ test("questions the dashboard answers don't ask the person, even on replay", asy
     expect(page.messages).toHaveLength(1);
     const reply = page.messages[0]!;
     expect(reply.parts?.map((p) => reply.text.slice(p.start, p.end))).toEqual(update);
+    expect(reply.parts?.map((p) => p.reply)).toEqual(["info", "info", "info"]);
     const event = events(hub).page(0, ["chat.message"]).events[0]!;
     const push = (message: typeof reply) => switchOf(event, { kind: "message", project: PROJECT }, message);
     expect({ waiting: c.state(PROJECT, false).needsYou, push: push(reply) }).toEqual({ waiting: false, push: "finished" });
     expect(events(hub).page(0, ["chat.waiting"]).events.map((e) => e.data)).toEqual([expect.objectContaining({ needsYou: false })]);
+    const legacy = c.add(PROJECT, { author: "lead", text: update.join("\n\n") }).message;
+    expect(legacy.text).toBe(reply.text);
+    expect([c.state(PROJECT, false).needsYou, push(legacy)]).toEqual([true, "needsMe"]);
+    c.add(PROJECT, { author: "human", text: "Thanks" });
     const question = c.add(PROJECT, { author: "lead", text: "**Use p90 or p95?**" }).message;
     expect(c.state(PROJECT, false).needsYou).toBe(true);
     c.add(PROJECT, { author: "human", text: "p90", replyTo: { messageId: question.messageId, part: 0 } });
@@ -123,7 +128,17 @@ const choices = "For the dashboard, two questions:\n\n1. Public or private?\n2. 
 const reportChoices = "The dashboard will show:\n\n1. Public or private?\n2. Ship now?";
 const recommendations = "- I recommend private.\n- I recommend waiting until tomorrow.";
 const pick = "Pick one for each before I publish.";
-for (const [posted, waiting, part = 0, count = 1] of [
+for (const [posted, waiting, part = 0, count = 1, unmarked = true] of [
+  [`For this release: **Public or private? Ship now?**\n\n${recommendations}\n\nReply with your choices before I publish.`, true],
+  ["What changed?\nWe added the trend chart and moved details into the drilldown.", false],
+  ["Are we shipping faster?\nMedian merge time fell by 10%.", false],
+  ["The dashboard answers: Are we shipping faster? Now I need your decision: public or private?", true],
+  [`${choices}\n${recommendations}\n\nReply with your choices before I publish.`, true, 1, 2],
+  ["The dashboard answers these questions:\n\n1. Which orders need your attention?\n2. Which are blocked?\nCan you approve this design?", true, 1, 2],
+  ["¿Publicamos hoy?", true],
+  ["La gráfica responde a esta pregunta: ¿cuánto tarda?", false],
+  ["请选一个日期", true, 0, 1, false],
+  ["確認しました。", false, 0, 1, false],
   [`The dashboard will show:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n${metrics}\n\n${refresh}`, false],
   [`The dashboard will show:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n${refresh}\n\n${metrics}`, false],
   [`The dashboard will show: Are we shipping faster? How much are we shipping?\n${metrics}\n\n${refresh}`, false],
@@ -168,35 +183,48 @@ for (const [posted, waiting, part = 0, count = 1] of [
   [`What changed?\n\n${changes}`, false],
   [`Which change should ship?\n\n${changes}`, true],
 ] as const) {
-  test(`stored legacy reply ${waiting ? "asks" : "explains"}: ${posted.replaceAll("\n", " ")}`, () => {
-    const { hub, done } = testHub();
-    try {
-      const store = chat(hub);
-      store.add(PROJECT, { author: "lead", text: posted });
-      const message = store.page(PROJECT, undefined, undefined, 10).messages[0]!;
-      const event = events(hub).page(0, ["chat.message"]).events[0]!;
-      const push = switchOf(event, { kind: "message", project: PROJECT }, message);
-      expect([store.state(PROJECT, false).needsYou, push]).toEqual(waiting ? [true, "needsMe"] : [false, "finished"]);
-      expect(asksQuestion(posted)).toBe(waiting);
-      expect(questionParts(message.text, message.parts)).toEqual(waiting ? [{ part, count }] : []);
-      store.add(PROJECT, { author: "human", text: "Thanks" });
-      expect(store.state(PROJECT, false).needsYou).toBe(false);
-    } finally {
-      done();
-    }
-  });
+  const marked = posted.split("\n\n").map((words, index) => `[reply:${waiting && index === part ? "ask" : "info"}] ${words}`).join("\n\n");
+  for (const [input, asks] of [[posted, unmarked], [marked, waiting]] as const) {
+    test(`stored ${input === posted ? "legacy" : "marked"} reply ${asks ? "waits" : "finishes"}: ${posted.replaceAll("\n", " ")}`, () => {
+      const { hub, done } = testHub();
+      try {
+        const store = chat(hub);
+        store.add(PROJECT, { author: "lead", text: input });
+        const message = store.page(PROJECT, undefined, undefined, 10).messages[0]!;
+        const event = events(hub).page(0, ["chat.message"]).events[0]!;
+        const push = switchOf(event, { kind: "message", project: PROJECT }, message);
+        expect(message.text).toBe(posted);
+        expect([store.state(PROJECT, false).needsYou, push]).toEqual(asks ? [true, "needsMe"] : [false, "finished"]);
+        expect(asksQuestion(posted)).toBe(unmarked);
+        expect(asksQuestion(message.text, message.parts)).toBe(asks);
+        const targets = questionParts(message.text, message.parts);
+        if (asks && !waiting) expect(targets.length).toBeGreaterThan(0);
+        else expect(targets).toEqual(asks ? [{ part, count }] : []);
+        store.add(PROJECT, { author: "human", text: "Thanks" });
+        expect(store.state(PROJECT, false).needsYou).toBe(false);
+      } finally {
+        done();
+      }
+    });
+  }
 }
 
 const loose = "1. Are we shipping faster?\n\n2. How much are we shipping?\n\n3. What’s slowing us down?";
 const bullets = "- Are we shipping faster? Yes.\n\n- How much? Twelve.";
+const card = '```fleetd-block\n{"v":1,"kind":"ask","question":"Pick a range","options":["Week","Month"]}\n```';
 for (const [posted, visible, targets] of [
-  [`[reply:info] I’ll redesign Factory around three questions:\n\n${loose}\n\nEach gets a chart.`, ["I’ll redesign Factory around three questions:", loose, "Each gets a chart."], []],
+  [`[reply:info] Context.\n\n${card}`, ["Context.", card], [{ part: 1, count: 1 }]],
+  [`[reply:other] Context.\n\n${card}`, ["[reply:other] Context.", card], [{ part: 1, count: 1 }]],
+  ["[reply:info] [reply:ask] Send a date.", ["Send a date."], [{ part: 0, count: 1 }]],
+  ["[reply:other] When?\n\n[reply:info] Context.", ["[reply:other] When?", "Context."], [{ part: 0, count: 1 }]],
+  [`[reply:info] I’ll redesign Factory around three questions:\n\n[reply:info] ${loose}\n\nEach gets a chart.`, ["I’ll redesign Factory around three questions:", loose, "Each gets a chart."], []],
+  [`[reply:info] I’ll redesign Factory around three questions:\n\n${loose}\n\nEach gets a chart.`, ["I’ll redesign Factory around three questions:", loose, "Each gets a chart."], [{ part: 1, count: 3 }]],
   [`[reply:info] The dashboard answers these questions:\n\n${bullets}`, ["The dashboard answers these questions:", bullets], []],
   [`[reply:info] ${loose}`, [loose], []],
   [`[reply:info] ${bullets}`, [bullets], []],
   [`[reply:info] ${bullets}\n\n[reply:ask] ${loose}`, [bullets, loose], [{ part: 1, count: 3 }]],
 ] satisfies [string, string[], ReturnType<typeof questionParts>][]) {
-  test(`intent on a list or its introduction survives storage: ${posted.replaceAll("\n", " ")}`, () => {
+  test(`bubble intent survives storage: ${posted.replaceAll("\n", " ")}`, () => {
     const { hub, done } = testHub();
     try {
       const store = chat(hub);

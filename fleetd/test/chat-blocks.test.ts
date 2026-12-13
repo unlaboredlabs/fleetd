@@ -72,7 +72,7 @@ const dashboard = [
   (intro) => formats.map((format) => [`${intro}${format}\n\nEach gets a chart.`, false] as const),
 );
 
-for (const [text, waiting] of [
+for (const [text, waiting, unmarked = true] of [
   ...dashboard,
   [`The dashboard answers: ${topics.join(" ")}`, false],
   ["Dashboard settings: Public or private?", true],
@@ -82,7 +82,7 @@ for (const [text, waiting] of [
   ["Which format for the revised report?\n\n- Condensed\n- Expanded", true],
   ["Which format for the revised report?\n\n- Condensed summary\n- Expanded detail", true],
   [`I’ll update Factory to answer three questions: ${topics.join(" ")}`, false],
-  ["The dashboard answers these questions:\n- Are we shipping faster? Yes, by two days.\n- How much are we shipping? Twelve changes per week.", false],
+  ["The dashboard answers these questions:\n- Are we shipping faster? Yes, by two days.\n- How much are we shipping? Twelve changes per week.", false, false],
   ["Still need answers on:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
   ["Two answers needed before release:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
   ["The test run shows two open questions:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
@@ -107,7 +107,7 @@ for (const [text, waiting] of [
   ["What changed?\n\n1. Added the trend chart\n2. Moved details into the drilldown", false],
   ["Before I publish:\n- Which domain do you want?", true],
   ["I need your decision:\n- Should we ship now?\n- Should we wait until Monday?", true],
-  [`> ${topics.join(" ")}`, false],
+  [`> ${topics.join(" ")}`, false, false],
   [`I’ll redesign Factory around three questions: ${topics.join(" ")}\n\n- Order-to-merge trend.\n- Throughput.\n- Time in review.`, false],
   [`**The dashboard will answer three questions:** ${topics.join(" ")}`, false],
   ["What slowed us down?\n\n- CI took two hours longer.\n- Review time doubled.", false],
@@ -124,7 +124,7 @@ for (const [text, waiting] of [
   ["Is this the wording you want?\n\n> Ship faster, safer.", true],
   ["Can you confirm which domain to use?\n\nI need your answer before I can publish.", true],
   ["The dashboard answers these questions:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n3. What’s slowing us down?\n\nThe trend chart and breakdown show all three.", false],
-  ["1. I fixed the link to /report?period=week.\n2. I updated the chart.", false],
+  ["1. I fixed the link to /report?period=week.\n2. I updated the chart.", false, false],
   ["I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**", false],
   ["Two decisions:\n\n1. Public or private?\n2. Ship now?", true],
   ["Please answer both before I publish:\n\n1. Should I use your name?\n2. Do you approve the release date?\n\nI will wait for your answers.", true],
@@ -136,15 +136,20 @@ for (const [text, waiting] of [
   ["Dos decisiones:\n\n1. ¿Público o privado?\n2. ¿Publicamos hoy?\n\nEspero la respuesta.", true],
   ["The dashboard answers this question: **Are we shipping faster?** Should I publish it?", true],
 ] as const) {
-  test(`readers ${waiting ? "wait" : "don't wait"} for ${text.replaceAll("\n", " ")}`, () => {
+  test(`readers compare unmarked text and supplied ${waiting ? "ask" : "info"}: ${text.replaceAll("\n", " ")}`, () => {
     const base = { projectRef: { machineId: "lab", projectId: "release" }, createdAt: "2026-01-02T03:04:05Z", state: "final" } as const;
     const message: ChatMessage = { ...base, messageId: "m1", seq: 1, author: "lead", text, parts: parts(text) };
     const reply: ChatMessage = { ...base, messageId: "m2", seq: 2, author: "human", text: "Yes" };
-    expect([needsYou([message]), needsYou([message, reply])]).toEqual([waiting, false]);
-    expect(asksQuestion(text)).toBe(waiting);
-    expect(questionParts(text, message.parts).length > 0).toBe(waiting);
-    expect(questionParts(text).length > 0).toBe(waiting);
+    expect(asksQuestion(text)).toBe(unmarked);
+    expect(questionParts(text).length > 0).toBe(unmarked);
     const event = { type: "chat.message", at: base.createdAt, seq: 1, summary: "Lead reply" } as const;
-    expect(switchOf(event, { kind: "message", project: base.projectRef }, message)).toBe(waiting ? "needsMe" : "finished");
+    const marked: ChatMessage = { ...message, parts: (message.parts ?? [{ start: 0, end: text.length }]).map((part) => ({
+      ...part, reply: waiting && text.slice(part.start, part.end).includes("?") ? "ask" : "info",
+    })) };
+    for (const [input, asks] of [[message, unmarked], [marked, waiting]] as const) {
+      expect([needsYou([input]), needsYou([input, reply])]).toEqual([asks, false]);
+      expect(questionParts(text, input.parts).length > 0).toBe(asks);
+      expect(switchOf(event, { kind: "message", project: base.projectRef }, input)).toBe(asks ? "needsMe" : "finished");
+    }
   });
 }

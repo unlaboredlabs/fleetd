@@ -43,7 +43,8 @@ describe("what the lead waits on", () => {
     const text = `${question}\n\nI need your answer before I can publish.`;
     const parts = [{ start: 0, end: question.length }, { start: question.length + 2, end: text.length }];
     const decision = item("q", "lead", text, undefined, { message: { parts } as ChatMessage });
-    const update = item("u", "lead", "The dashboard answers these questions:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n\nThe chart shows both.");
+    const example = "The dashboard answers these questions:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n\nThe chart shows both.";
+    const update = item("u", "lead", example, undefined, { message: { parts: [{ start: 0, end: example.length, reply: "info" }] } as ChatMessage });
     expect(waitingOn([decision, update], LOADED, NOW, "UTC")).toEqual({
       what: "1 question, asked at 09:02", targets: [{ id: "q", part: "0" }], question: "q",
     });
@@ -53,7 +54,7 @@ describe("what the lead waits on", () => {
     const intro = "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**";
     const text = `${intro}\n\n- Order-to-merge trend.\n\nOne prominent trend chart.`;
     const end = text.indexOf("One prominent");
-    const parts = [{ start: 0, end: intro.length }, { start: intro.length + 2, end: end - 2 }, { start: end, end: text.length }];
+    const parts = [{ start: 0, end: intro.length }, { start: intro.length + 2, end: end - 2 }, { start: end, end: text.length }].map((part) => ({ ...part, reply: "info" as const }));
     const update = item("u", "lead", text, undefined, { message: { parts } as ChatMessage });
     expect(waitingOn([update], LOADED, NOW)).toBeUndefined();
     expect(waitingOn([item("q", "lead", QUESTIONS), update], LOADED, NOW, "UTC")).toEqual({

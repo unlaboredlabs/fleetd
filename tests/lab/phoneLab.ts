@@ -74,12 +74,12 @@ const PROJECTS: ReadonlyArray<{ readonly title: string; readonly picture?: reado
         "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**",
         "- Order-to-merge trend with median and slowest 10% (p90).\n- Throughput and comparisons against the previous period.\n- Time spent in review, fixes, queues and CI.\n- Click any spike to see the individual changes behind it.",
         "One prominent trend chart, restrained supporting visuals and deeper details on demand. No overwhelming wall of metrics.",
-      ].join("\n\n")]],
+      ].map((paragraph) => `[reply:info] ${paragraph}`).join("\n\n")]],
     },
     {
       title: "release",
       status: "Release notes format",
-      chat: [["Prepare the release notes.", "Should I use a short summary or a detailed changelog?"]],
+      chat: [["Prepare the release notes.", "[reply:ask] Should I use a short summary or a detailed changelog?\nI recommend a short summary."]],
     },
   ] as const : []),
   {
