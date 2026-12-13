@@ -10,7 +10,7 @@ import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
 import { SheetRoom } from "../../ui/StripRoom";
 import { errorWords, Symbol } from "../manage/parts";
-import { amendment, assignmentOf, available, changeProblem, MAX_REVIEWERS, reviewerName } from "./reviewers";
+import { amendment, assignmentOf, available, changeProblem, MAX_REVIEWERS, reviewerName, sameOffer } from "./reviewers";
 
 export function ReviewerChange({ got, live, refreshing, reload }: { got: PrGetOutput; live: boolean; refreshing: boolean; reload: () => void }) {
   const theme = useTheme();
@@ -20,7 +20,7 @@ export function ReviewerChange({ got, live, refreshing, reload }: { got: PrGetOu
   const [result, setResult] = useState<{ ok: boolean; message: string }>();
   const [saving, setSaving] = useState(false);
   const sending = useRef(false);
-  const stale = !live || refreshing || current?.headSha !== opened?.headSha || current?.revision !== opened?.revision;
+  const stale = !live || refreshing || !opened || !current || !sameOffer(opened, current);
 
   const confirm = async (slots: ReviewSlot[]) => {
     if (!opened || stale || sending.current) return;
@@ -86,6 +86,7 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
     else setEditing(undefined);
   };
   const picking = editing !== undefined && !stale;
+  const choices = picking ? assignment.models.map((model) => ({ ...model, name: reviewerName(assignment, { model: model.id }) })) : [];
   const title = !picking ? "Change reviewers" : editing === slots.length ? "Add reviewer" : "Edit reviewer";
 
   return (
@@ -103,7 +104,7 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
             <Text style={[type.body, styles.notice, { color: theme.label }]} accessibilityRole="alert">This review may have changed. Close this sheet and check the latest reviewers.</Text>
           ) : picking ? (
             <ListSection header="Choose a model and effort">
-              {assignment.models.map((model) => (
+              {choices.map((model) => (
                 <View key={model.id} style={styles.model}>
                   <Text style={[type.headline, { color: theme.label }]}>{model.name}</Text>
                   <View style={styles.efforts}>
@@ -130,7 +131,12 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
           ) : (
             <>
               <ListSection header="Before">
-                {assignment.reviewers.map((slot, index) => <ListRow key={index} title={reviewerName(assignment, slot)} value={slot.effort} />)}
+                {assignment.reviewers.map((slot, index) => (
+                  <View key={index} style={[styles.edit, styles.before]}>
+                    <Text style={[type.body, styles.grow, { color: theme.label }]}>{reviewerName(assignment, slot)}</Text>
+                    <Text style={[type.body, { color: theme.secondary }]}>{slot.effort}</Text>
+                  </View>
+                ))}
               </ListSection>
               <ListSection header="After" {...(problem ? { footer: problem } : {})}>
                 {slots.map((slot, index) => {
@@ -142,7 +148,7 @@ function Editor({ assignment, change, stale, saving, cancel, confirm }: {
                       <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${label}`} disabled={saving} style={styles.target} onPress={() => setSlots(slots.filter((_, position) => position !== index))}>
                         <Symbol ios="minus.circle.fill" android="remove_circle" color={theme.secondary} />
                       </Pressable>
-                      <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${label}`} disabled={saving} style={styles.edit} onPress={() => setEditing(index)}>
+                      <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${label}`} disabled={saving} style={[styles.edit, styles.grow]} onPress={() => setEditing(index)}>
                         <View style={styles.grow}>
                           <Text style={[type.body, { color: theme.label }]}>{name}</Text>
                           {unavailable ? <Text style={[type.footnote, { color: theme.warning }]}>Unavailable</Text> : null}
@@ -177,6 +183,7 @@ const styles = StyleSheet.create({
   target: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
   pill: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: space.lg, overflow: "hidden" },
   slot: { flexDirection: "row", paddingLeft: space.xs, paddingRight: space.lg, alignItems: "center" },
-  edit: { flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 52, paddingVertical: space.sm },
+  before: { paddingHorizontal: space.lg },
+  edit: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 52, paddingVertical: space.sm },
   actions: { padding: space.lg, gap: space.lg },
 });

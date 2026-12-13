@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrGetOutput, ReviewAssignment, ReviewSlot } from "../../desktop";
-import { amendment, assignmentOf, changeProblem, reviewerName } from "./reviewers";
+import { amendment, assignmentOf, changeProblem, reviewerName, sameOffer } from "./reviewers";
 
 const first: ReviewSlot = { model: "first", effort: "high", mandate: "required" };
 const second: ReviewSlot = { model: "second", effort: "medium", mandate: "exact" };
@@ -16,6 +16,21 @@ const opened: ReviewAssignment = {
 const change = { pr: { repo: "devbox/storefront", number: 232, state: "open" }, headSha: opened.headSha, reviewAssignment: opened } as PrGetOutput;
 
 describe("changing reviewers on the phone", () => {
+  it("invalidates an open sheet when reconnect changes models or efforts but not the revision", () => {
+    expect(sameOffer(opened, { ...opened, models: opened.models.map((model) => ({ ...model })) })).toBe(true);
+    const refreshed = { ...opened, models: opened.models.slice(0, 1) };
+    expect(sameOffer(opened, refreshed)).toBe(false);
+    expect(sameOffer(opened, { ...opened, models: opened.models.map((model) => ({ ...model, efforts: ["medium"] })) })).toBe(false);
+    expect(amendment({ ...change, reviewAssignment: refreshed }, opened, [first])).toBeUndefined();
+  });
+
+  it("distinguishes model IDs that share a display name even at the same effort", () => {
+    const ids = ["gpt-5-mini", "gpt-5-mini-2025-08-07"];
+    const models = ids.map((id) => ({ ...opened.models[0]!, id, name: "GPT-5 Mini" }));
+    const names = models.map(({ id }) => reviewerName({ ...opened, models }, { ...first, model: id }));
+    expect(names).toEqual(ids);
+  });
+
   it("needs the workspace's owner-only offer on an open change at this head", () => {
     const { reviewAssignment, ...withoutOffer } = change;
     expect(assignmentOf(withoutOffer)).toBeUndefined();

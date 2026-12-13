@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { AgentRow, ProjectSettings, ProjectSummary } from "../../desktop";
-import { agentLines, agentModel, deleteConfirmed, deleteWords, endedDetail, modelWords } from "./model";
+import type { AgentRow, PrRow, ProjectSettings, ProjectSummary } from "../../desktop";
+import { agentLines, agentModel, deleteConfirmed, deleteWords, endedDetail, modelWords, openChanges } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
+
+it("links every open change in Info to the right repo and PR without a chat card", () => {
+  const row = { state: "open", repo: "devbox/storefront", number: 232, title: "Apply gift cards" } as PrRow;
+  const other = { ...row, repo: "devbox/payments", title: "Update total" };
+  expect(openChanges([row, { ...row, state: "closed" }, { ...row, state: "merged" }, other])).toEqual([
+    { repo: row.repo, number: row.number, title: row.title },
+    { repo: other.repo, number: other.number, title: other.title },
+  ]);
+});
 
 const project = (extra: Partial<ProjectSummary> = {}): ProjectSummary => ({
   machineId: "devbox",

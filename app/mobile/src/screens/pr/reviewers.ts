@@ -8,8 +8,13 @@ export const assignmentOf = ({ pr, headSha, reviewAssignment }: PrGetOutput): Re
   return models.length > 0 ? { ...reviewAssignment, models } : undefined;
 };
 
-export const reviewerName = (assignment: ReviewAssignment, slot: ReviewSlot): string =>
-  assignment.models.find((model) => model.id === slot.model)?.name ?? slot.model;
+export const sameOffer = (opened: ReviewAssignment, current: ReviewAssignment): boolean =>
+  opened.headSha === current.headSha && opened.revision === current.revision && JSON.stringify(opened.models) === JSON.stringify(current.models);
+
+export const reviewerName = ({ models }: ReviewAssignment, slot: Pick<ReviewSlot, "model">): string => {
+  const name = models.find((model) => model.id === slot.model)?.name;
+  return !name || models.some((model) => model.id !== slot.model && model.name === name) ? slot.model : name;
+};
 
 export const available = (assignment: ReviewAssignment, slot: ReviewSlot): boolean =>
   assignment.models.some((model) => model.id === slot.model && model.efforts.includes(slot.effort));
@@ -26,7 +31,7 @@ export const changeProblem = (assignment: ReviewAssignment, slots: ReviewSlot[])
 
 export const amendment = (got: PrGetOutput, opened: ReviewAssignment, slots: ReviewSlot[]): ReviewAmendInput | undefined => {
   const current = assignmentOf(got);
-  if (!current || current.headSha !== opened.headSha || current.revision !== opened.revision || changeProblem(current, slots)) return undefined;
+  if (!current || !sameOffer(opened, current) || changeProblem(current, slots)) return undefined;
   const { repo, number } = got.pr;
   return { repo, number, headSha: opened.headSha, revision: opened.revision, reviewers: slots.map(({ model, effort }) => ({ model, effort })), confirm: true };
 };
