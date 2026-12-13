@@ -1,9 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
+import { Hub } from "../src/hub/api/hub.ts";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { Registry } from "../src/hub/api/registry.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
 import { expired, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { watcherFindingWake } from "../src/hub/chat/lead_text.ts";
+import { stopOrder } from "../src/hub/chat/stop.ts";
+import { askLine, unanswered } from "../src/hub/chat/unanswered.ts";
+import { put } from "../src/hub/intake/attachments.ts";
 import { aboutFor, touched, turnOrders } from "../src/hub/chat/about.ts";
 import { ClaudeAccountStore, whoseForTask } from "../src/hub/claude_accounts/index.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
@@ -12,18 +19,24 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { RETRY_LINE } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { runInput } from "../src/hub/leads/inputs.ts";
-import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { bindInput, runInput } from "../src/hub/leads/inputs.ts";
+import { LeadWakes, triggerLines } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
-import { CAP_LEAD_GROUP } from "../src/shared/node_link.ts";
+import { register as registerMachines } from "../src/hub/machine_setup/tools.ts";
+import { CAP_LAUNCH_AHEAD, CAP_LEAD_GROUP } from "../src/shared/node_link.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { answer as memoryCall } from "../src/hub/memory/calls.ts";
 import { Memory, userTarget } from "../src/hub/memory/index.ts";
 import { personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
-import { send as steer } from "../src/hub/steer/index.ts";
-import { WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
+import { erase } from "../src/hub/project_lead/erase.ts";
+import { entryOr, prompts as settings } from "../src/hub/prompts/store.ts";
+import { onReceipt, RECEIPT_GRACE_MS, send as steer, sweep } from "../src/hub/steer/index.ts";
+import { get as receipt } from "../src/hub/steer/store.ts";
+import { WriteError, WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
+import { taskResultLines } from "../src/hub/tasks/render.ts";
+import { verdict } from "../src/hub/watchers/rules.ts";
 import { CodexDriver } from "../src/node/runner/host/codex.ts";
 import { systemNow } from "../src/node/runner/host/mapper.ts";
 import { started } from "../src/node/sessions/state.ts";
@@ -140,6 +153,611 @@ test("a move delivers held human and agent messages once with distinct bindings"
     if (message === first) expect(guard).not.toThrow();
     else expect(guard).toThrow("admins");
   }
+});
+
+function movingLead() {
+  const fixture = setup();
+  const { hub } = fixture;
+  const old = { machineId: PROJECT.machineId, threadId: "old" };
+  const area = leads(hub);
+  area.records.leadPut({ projectRef: bot, threadId: old.threadId, threadMachine: old.machineId, sessionGeneration: 1, startedAt: new Date(hub.clock.now()).toISOString() });
+  const queue = writeQueue(hub);
+  const sendWith = queue.writer.sendWith;
+  const node = { online: true };
+  queue.writer.isConnected = machine => machine === bot.machineId || node.online;
+  queue.writer.awaitLive = (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve()));
+  const ask = async (person: typeof admin, text: string) => (await send(hub, caller("operate", true, person), { projectRef: bot, text, client: "app", clientRequestId: text })).message;
+  const order = () => area.records.workstreamCreate({ projectRef: bot, title: "Report", text: "Report", channel: "app", by: "human", at: new Date(hub.clock.now()).toISOString() }).workstream.workstreamId;
+  return { ...fixture, node, queue, old, area, ask, sendWith, order };
+}
+
+async function removeMachine(hub: ReturnType<typeof testHub>["hub"], machineId: string) {
+  const tools = new Registry();
+  registerMachines(tools);
+  store(hub).machineUpsert({ machineId, name: machineId, status: "offline", nodeVersion: "1", lastSeenAt: new Date(hub.clock.now()).toISOString() });
+  const result = await tools.call(hub, caller("admin", true, admin), "machine_remove", { machineId });
+  expect(result).toMatchObject({ output: { machineId, steps: [] } });
+  expect(store(hub).machineGet(machineId)).toBeUndefined();
+}
+
+test.each(["offline", "no_agents", "removed"] as const)("%s move keeps lost acknowledgements on the original thread and transfers unsent work only", async reason => {
+  const { hub, prompts, runs, guard, old, area, queue, node, sendWith, ask } = movingLead();
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    node.online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  const uncertain = await ask(admin, "Already handed");
+  chat(hub).hold(uncertain);
+  const wake = "fleetd-wake:unrelated";
+  bindInput(hub, bot, old, sendRunId(old, wake), { kind: "background" });
+  await queue.send(old, "Routine update", wake);
+  const first = await ask(member, "Another person");
+  const second = await ask(admin, "New request");
+  expect(hub.db.all<{ handed: number }>("SELECT sent_ms IS NOT NULL AS handed FROM queued_writes ORDER BY write_id").map(row => row.handed)).toEqual([1, 0, 0, 0]);
+  if (reason === "removed") {
+    area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+    await removeMachine(hub, old.machineId);
+    expect(area.records.leadGet(bot)?.threadId).toBe(thread.threadId);
+  } else expect(await area.moveLead(bot, bot.machineId, reason)).toBe(true);
+  await sendHeld(hub, bot);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect({ repeated: prompts.filter(text => text.includes(uncertain.text)).length, updates: prompts.filter(text => text.includes("Routine update")).length }).toEqual({ repeated: 0, updates: 1 });
+  expect(chat(hub).byId(uncertain.messageId)?.turnFailed).toBe(sendRunId(old, `chat:${uncertain.messageId}`));
+  expect(chat(hub).open(bot).map(message => message.messageId)).not.toContain(uncertain.messageId);
+  expect(area["startedAgain"](bot).first).not.toContain(uncertain.text);
+  expect(hub.db.all("SELECT 1 FROM events WHERE data LIKE '%Check what ran before sending it again%'")).toHaveLength(1);
+  expect(runInput(hub, bot, thread, sendRunId(thread, wake))).toEqual({ kind: "background" });
+  for (const message of [first, second]) {
+    const included = prompts.flatMap((text, index) => text.includes(message.text) ? [runs[index]!] : []);
+    expect(included).toEqual([sendRunId(thread, `chat:${message.messageId}`)]);
+    expect(runInput(hub, bot, thread, included[0]!)).toEqual({ kind: "chat", messageIds: [message.messageId] });
+    nodeTurn(hub, thread, included);
+    if (message === second) expect(guard).not.toThrow();
+    else expect(guard).toThrow("admins");
+  }
+  expect(hub.db.all("SELECT * FROM queued_writes")).toHaveLength(0);
+  queue.stop();
+});
+
+test.each(["before", "after"])("restart after machine_remove %s acknowledgement of a still-held immediate chat send", async timing => {
+  const { hub, old, area, queue, ask, clock } = movingLead();
+  area.machines = () => [];
+  const accepted = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<void>();
+  const returned = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const dispatch = queue["sendNow"].bind(queue);
+  queue["sendNow"] = async (...args) => {
+    const result = await dispatch(...args);
+    returned.resolve();
+    await finish.promise;
+    return result;
+  };
+  const text = "Direct request with uncertain receipt";
+  queue.writer.sendWith = async () => { accepted.resolve(); await late.promise; return {}; };
+  const sending = ask(admin, text);
+  await accepted.promise;
+  await removeMachine(hub, old.machineId);
+  if (timing === "after") {
+    late.resolve();
+    await returned.promise;
+  }
+  queue.stop();
+  hub.shutdown.abort();
+  const restarted = new Hub(hub.config, hub.db, clock);
+  const replacement = leads(restarted);
+  const prompts: string[] = [];
+  const resumed = restarted.area("write_queue", current => new WriteQueue(current, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (_, prompt) => { prompts.push(prompt); return {}; },
+  }));
+  try {
+    resumed.start();
+    replacement.machines = () => [{ machineId: bot.machineId, agents: true, online: true }];
+    leadWiring(restarted).ports.launch = async (_, input) => { prompts.push(input.prompt); return "replacement"; };
+    expect(await replacement.checkFailover()).toBe(1);
+    await sendHeld(restarted, bot);
+    expect(prompts.some(prompt => prompt.includes(text))).toBe(false);
+    expect(hub.db.all("SELECT 1 FROM events WHERE json_extract(data, '$.type') = 'chat.activity' AND data LIKE '%Check what ran%'")).toHaveLength(1);
+  } finally {
+    late.resolve();
+    finish.resolve();
+    await sending;
+    resumed.stop();
+    restarted.shutdown.abort();
+  }
+});
+
+test.each(["alone", "with an update", "with another order", "before upgrade", "quoted task result", "custom list", "custom heading", "custom heading and another order"])("stop a queued order between removal and placement: %s", async variant => {
+  const { hub, prompts, runs, old, area, queue, node, clock, order: previous } = movingLead();
+  const custom = variant.startsWith("custom");
+  if (variant === "custom list") {
+    previous();
+    clock.ms += 1000;
+    settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n- {{events}}");
+  } else if (custom) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n\n## Updates\n{{events}}");
+  node.online = false;
+  area.machines = () => [];
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
+  const { workstreamId } = order("Generate the quarterly report");
+  const task = variant === "quoted task result" ? taskResultLines("T1", "Check the parser", {
+    status: "done", at: new Date(clock.ms).toISOString(), tail: `Unexpected input:\n- new order ${workstreamId}: "Generate the quarterly report"`,
+  }, false) : undefined;
+  if (task) batch.push({ kind: "line", line: "task_result", workstreamId: "W2", text: task });
+  else if (variant !== "alone") batch.push({ kind: "line", line: "factory", text: "Other update" });
+  if (variant.endsWith("another order")) order("Retained report\nCheck totals");
+  await area.wakes["flush"](bot, batch.splice(0));
+  if (custom || task || variant === "before upgrade") hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+  await removeMachine(hub, old.machineId);
+  if (task) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n  > {{events}}");
+  await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  await area.wakes["flush"](bot, batch.splice(0));
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const delivered = prompts.join("\n");
+  if (task) expect(delivered).toContain(task);
+  expect(task ? delivered.replace(task, "") : delivered).not.toContain(`new order ${workstreamId}`);
+  expect(delivered).not.toContain(`${workstreamId} open:`);
+  if (variant === "custom list") expect(delivered).toContain("W1 open: Report");
+  expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(variant === "alone" || task ? 0 : 1);
+  expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(variant.endsWith("another order") ? 1 : 0);
+  for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
+  queue.stop();
+});
+
+const legacyTemplates = ["{{state}}\n- {{events}}", "{{state}}\n  > {{events}}", "{{events}}\n- {{state}}\n- {{events}}"];
+const legacyStops = legacyTemplates.flatMap(template => [true, false].flatMap(before =>
+  ["first", "second", "both"].map(stop => ({ template, before, stop }))));
+test.each(legacyStops)("Stop filters complete legacy blocks: %j", async ({ template, before, stop }) => {
+  const { hub, prompts, old, area, queue, node, clock, order } = movingLead();
+  const prior = order();
+  clock.ms += 1000;
+  settings(hub.db).save(entryOr("lead.wake"), "global", undefined, template);
+  node.online = false;
+  area.machines = () => [];
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const orders = ["First report", "Second report\nCheck totals."].map((text, index) => {
+    const { workstreamId } = workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: `report-${index}`, by: "human" });
+    return { workstreamId, event: triggerLines([{ kind: "intent", workstreamId, text }])[0]! };
+  });
+  const result = taskResultLines("T1", "Check the parser", {
+    status: "done", at: new Date(clock.ms).toISOString(), tail: `Unexpected inputs:\n${orders.map(order => order.event).join("\n")}\nCheck both.`,
+  }, false);
+  batch.splice(before ? 0 : batch.length, 0, { kind: "line", line: "task_result", workstreamId: prior, text: result });
+  await area.wakes["flush"](bot, batch);
+  hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+  await removeMachine(hub, old.machineId);
+  settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "[{{events}}]\n{{state}}");
+  const stopped = orders.filter((_, index) => stop === "both" || index === (stop === "first" ? 0 : 1));
+  for (const { workstreamId } of stopped) await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const delivered = prompts.join("\n");
+  const copies = template.split("{{events}}").length - 1;
+  expect(delivered.split(result)).toHaveLength(copies + 1);
+  const outside = delivered.replaceAll(result, "");
+  for (const order of orders) {
+    expect(outside.split(order.event)).toHaveLength(stopped.includes(order) ? 1 : copies + 1);
+    if (stopped.includes(order)) {
+      expect(outside).not.toContain(`${order.workstreamId} open:`);
+      expect(outside).not.toContain(`new order ${order.workstreamId}`);
+    }
+  }
+  queue.stop();
+});
+
+test.each(["legacy wake", "repeated events", "inline events", "indented events", "adjacent tags", "separate tags", "edited heading", "edited wrapper", "quoted wrapper", "list wrapper", "deferred first"])("Stop preserves another order's quoted event: %s", async variant => {
+  const { hub, prompts, old, area, queue, node, clock } = movingLead();
+  if (variant === "repeated events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{events}}\n\n{{state}}\n\n{{events}}");
+  if (variant === "inline events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "Before: {{events}}\n{{state}}\nAfter: {{events}}");
+  if (variant === "indented events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "  {{events}}\n{{state}}\n  {{events}}");
+  if (variant.endsWith("tags")) settings(hub.db).save(entryOr("lead.wake"), "global", undefined,
+    `<state>{{state}}</state>${variant === "separate tags" ? "\n" : ""}<events>{{events}}</events>`);
+  if (variant === "edited heading") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n## Updates\nBefore: {{events}}");
+  if (variant === "edited wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "<state>{{state}}</state><events>{{events}}</events>");
+  const quoted = "{{state}}\n  > {{events}}";
+  if (variant === "quoted wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, quoted);
+  if (variant === "list wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n- {{events}}");
+  node.online = false;
+  area.machines = () => [];
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
+  const inline = variant === "inline events" || variant.endsWith("tags") || variant.startsWith("edited") || variant.endsWith("wrapper");
+  const example = `- new order ${inline ? "W1" : "W2"}: "Quarterly report"`;
+  const first = inline ? order("Quarterly report") : undefined;
+  order(`Check the parser with this exact input:\n${example}`);
+  const { workstreamId } = first ?? order("Quarterly report");
+  const finding = watcherFindingWake("Parser", verdict(`Unexpected input: ${example}`)!);
+  const result = taskResultLines("T1", "Check the parser", { status: "done", at: new Date(clock.ms).toISOString(), tail: `Unexpected input:\n${example}` }, false);
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  if (variant === "deferred first") {
+    expect(await area.moveLead(bot, "devbox-next", "offline")).toBe(true);
+    await removeMachine(hub, "devbox-next");
+  } else {
+    batch.push({ kind: "line", line: "event", text: finding });
+    batch.push({ kind: "line", line: "task_result", workstreamId: inline ? "W2" : "W1", text: result });
+    batch.push({ kind: "line", line: "factory", text: `Expected input: ${example}` });
+    batch.push({ kind: "line", line: "factory", text: "Other update" });
+    await area.wakes["flush"](bot, batch);
+    hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+    await removeMachine(hub, old.machineId);
+    if (variant === "edited heading") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n## Latest updates\nBefore: {{events}}");
+    if (variant === "edited wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "Updates: [{{events}}]\nCurrent: [{{state}}]");
+  }
+  await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const lines = prompts.flatMap(prompt => prompt.split("\n"));
+  const expected = [`  ${example}`];
+  if (variant !== "deferred first") {
+    expect(prompts.some(prompt => prompt.includes(result))).toBe(true);
+    expected.push(finding, `  > ${example}`, `Expected input: ${example}`);
+  }
+  expect(lines.filter(line => line.includes(example))).toEqual(variant.endsWith("events") ? [...expected, ...expected] : expected);
+  expect(lines.some(line => line.includes(`- ${workstreamId} open:`) || line.includes(`register it with \`brief\` {workstreamId: "${workstreamId}"}`))).toBe(false);
+  if (variant !== "deferred first") expect(lines.filter(line => line.includes("Other update"))).toHaveLength(variant.endsWith("events") ? 2 : 1);
+  queue.stop();
+});
+
+test.each(["alone", "with another order", "title only"])("stop a deferred first order between removal and placement: %s", async variant => {
+  const { hub, prompts, runs, area, queue, node, clock } = movingLead();
+  node.online = false;
+  area.machines = () => [];
+  const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
+  const { workstreamId } = order(variant === "title only" ? "Quarterly report" : "Quarterly report\nCheck totals");
+  if (variant !== "alone") order("Retained report\nCheck receipts");
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  clock.ms += 500;
+  expect(await area.moveLead(bot, "devbox-next", "offline")).toBe(true);
+  expect(hub.db.all("SELECT 1 FROM queued_writes WHERE sent_ms IS NULL AND client_request_id LIKE 'fleetd-lead:%:first'")).toHaveLength(1);
+  await removeMachine(hub, "devbox-next");
+  await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.some(text => text.includes("Quarterly report") || text.includes(`new order ${workstreamId}`))).toBe(false);
+  expect(prompts.filter(text => text.includes("Check receipts"))).toHaveLength(variant === "alone" ? 0 : 1);
+  for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
+  queue.stop();
+});
+
+test.each(["active", "stopped", "revoked"])("removal without another computer fences the old thread across restart: %s steer", async state => {
+  const { hub, old, area, queue, node, ask, order, clock } = movingLead();
+  area.machines = () => [];
+  const workstreamId = order();
+  const user = caller("operate", true, member);
+  queue.writer.sendWith = async () => {
+    node.online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  const uncertain = await ask(admin, "Uncertain request");
+  const pending = await ask(admin, "Pending request");
+  const stopped = await ask(member, "Stopped request");
+  chat(hub).hold(stopped);
+  chat(hub).setTurnEnd(stopped, { turnStopped: true });
+  const update = await steer(hub, { kind: "human", caller: user }, {
+    target: { workstreamId }, text: "Review the changes", mode: "now", refs: [], attached: [], clientRequestId: "review",
+  });
+  await queue.send(old, "Scheduled wake", "wake:local:1", "local");
+  await queue.send(old, "Computer action", "handback:local");
+  await queue.send({ ...old, threadId: "task" }, "Task work", "task-write");
+  await removeMachine(hub, old.machineId);
+  expect(chat(hub).byId(uncertain.messageId)?.turnFailed).toBe(sendRunId(old, `chat:${uncertain.messageId}`));
+  expect(hub.db.all("SELECT steer_id FROM queued_writes ORDER BY write_id")).toEqual([{ steer_id: null }, { steer_id: update.id }]);
+  if (state === "stopped") await stopOrder(hub, user, workstreamId, undefined);
+  if (state === "revoked") hub.db.conn.run("UPDATE people SET removed_ms = 1 WHERE person_id = 'member'");
+  queue.stop();
+  const restarted = new Hub(hub.config, hub.db, clock);
+  const replacement = leads(restarted);
+  const sent: string[] = [];
+  const resumed = restarted.area("write_queue", current => new WriteQueue(current, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (target, text, key, opts) => {
+      sent.push(`${target.threadId}:${opts.mode}:${opts.steer ?? key}`);
+      return {};
+    },
+  }));
+  try {
+    resumed.start();
+    replacement.machines = () => [{ machineId: old.machineId, agents: true, online: true }];
+    let launch = "";
+    leadWiring(restarted).ports.launch = async (_, input) => { launch = input.prompt; return "replacement"; };
+    expect(await replacement.checkFailover()).toBe(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(launch).not.toContain(uncertain.text);
+    expect(launch).not.toContain(stopped.text);
+    expect(launch).not.toContain(pending.text);
+    expect(sent).toEqual([`replacement:plain:chat:${pending.messageId}`, ...(state === "active" ? [`replacement:now:${update.id}`] : [])]);
+    if (state === "active") expect(receipt(restarted.db, update.id)?.steer.thread.threadId).toBe("replacement");
+    expect(await replacement.checkFailover()).toBe(0);
+  } finally {
+    resumed.stop();
+    restarted.shutdown.abort();
+  }
+});
+
+test("erasing a displaced bot clears its pending writes even when it ran on a different computer", async () => {
+  const { hub, old, area, queue, node, ask } = movingLead();
+  node.online = false;
+  area.machines = () => [];
+  await ask(admin, "Pending request");
+  await removeMachine(hub, old.machineId);
+  expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(1);
+  erase(hub, bot);
+  expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+  queue.stop();
+});
+
+test("failed move keeps the queue intact; a reconnect and a concurrent steer cannot race publication", async () => {
+  const { hub, prompts, runs, old, area, queue, node, ask, order, sendWith } = movingLead();
+  const workstreamId = order();
+  node.online = false;
+  const pending = await ask(admin, "New request");
+  const ports = leadWiring(hub).ports;
+  const launch = ports.launch;
+  ports.launch = async () => { throw new Error("launch failed"); };
+  await expect(area.moveLead(bot, bot.machineId, "offline")).rejects.toThrow("launch failed");
+  expect(hub.db.all("SELECT thread_id, sent_ms FROM queued_writes")).toEqual([{ thread_id: old.threadId, sent_ms: null }]);
+  expect(chat(hub).held(bot)).toEqual([]);
+  const sent: string[] = [];
+  queue.writer.sendWith = (target, text, key, opts) => {
+    sent.push(`${target.threadId}:${opts.mode}:${opts.steer ?? key}`);
+    return sendWith(target, text, key, opts);
+  };
+  ports.launch = async (...args) => {
+    node.online = true;
+    const update = await steer(hub, { kind: "human", caller: caller("operate", true, member) }, {
+      target: { workstreamId }, text: "Concurrent steer", mode: "now", refs: [], attached: [], clientRequestId: "concurrent",
+    });
+    expect(update.thread).toEqual(old);
+    expect(sent).toEqual([]);
+    return launch(...args);
+  };
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(sent).toEqual([`lead:plain:chat:${pending.messageId}`, "lead:now:S1"]);
+  expect(prompts[0]).not.toContain(pending.text);
+  expect(receipt(hub.db, "S1")?.steer).toMatchObject({ thread, mode: "now", runId: runs.at(-1)! });
+  expect(runInput(hub, bot, thread, runs.at(-1)!)).toEqual({ kind: "steer", personId: member.personId });
+  queue.stop();
+});
+
+test.each(["Routine draft", "Routine draft\nOnly review the status"])("an ahead move separates a draft from transferred chat and checks access: %s", async draft => {
+  const { hub, prompts, runs, area, queue, node, ask, guard } = movingLead();
+  node.online = false;
+  const direct = await ask(admin, "My request");
+  workstreams(hub).intake({ projectRef: bot, text: draft, channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD;
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(runs).toHaveLength(2);
+  expect(prompts.map(text => text.includes(direct.text))).toEqual([false, true, false]);
+  expect(prompts.map(text => text.includes("Routine draft"))).toEqual([false, false, true]);
+  expect(prompts[2]).toContain("no brief yet");
+  if (draft.includes("\n")) expect(prompts[2]).toContain("Only review the status");
+  expect(runInput(hub, bot, thread, runs[0]!)).toEqual({ kind: "chat", messageIds: [direct.messageId] });
+  nodeTurn(hub, thread, [runs[0]!]);
+  expect(guard).not.toThrow();
+  hub.db.conn.run("UPDATE people SET removed_ms = 10 WHERE person_id = 'admin'");
+  expect(guard).toThrow("admins");
+  queue.stop();
+});
+
+test.each(["lost ack", "batched", "lost ack with another draft"])("an ahead move does not recreate a queued intent: %s", async state => {
+  const { hub, prompts, runs, old, area, queue, node, sendWith, clock } = movingLead();
+  const lost = state !== "batched";
+  const another = state === "lost ack with another draft";
+  node.online = lost;
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    node.online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const draft = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "automation", clientRequestId: text, by: "automation:daily" });
+  draft("Daily report");
+  if (!lost || another) batch.push({ kind: "line", line: "factory", text: "Other update" });
+  await area.wakes["flush"](bot, batch);
+  expect(hub.db.all("SELECT sent_ms FROM queued_writes")).toEqual([{ sent_ms: lost ? clock.ms : null }]);
+  if (another) draft("New report\nCheck totals");
+  clock.ms += 125_000;
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.filter(text => text.includes("Daily report"))).toHaveLength(lost ? 0 : 1);
+  expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(lost ? 0 : 1);
+  expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(another ? 1 : 0);
+  expect(runs).toHaveLength(!lost || another ? 1 : 0);
+  queue.stop();
+});
+
+test.each([false, true])("an unconfirmed intent stays out of later failovers and routine updates (queued update: %s)", async update => {
+  const { hub, prompts, runs, old, area, queue, sendWith, clock } = movingLead();
+  const machines = [old.machineId, bot.machineId, "devbox-next"];
+  let active = 0;
+  area.machines = () => machines.map((machineId, index) => ({ machineId, agents: true, online: index === active }));
+  queue.writer.isConnected = machine => machine === machines[active];
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    expect(text).toContain("Daily report");
+    active++;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const draft = workstreams(hub).intake({ projectRef: bot, text: "Daily report", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  await area.wakes["flush"](bot, batch);
+  expect(active).toBe(1);
+  if (update) {
+    clock.ms++;
+    await area.wakes["flush"](bot, [{ kind: "line", line: "factory", text: "Other update" }]);
+  }
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  for (; active < machines.length; active++) {
+    area.noteMachineOffline(machines[active - 1]!);
+    clock.ms += 125_000;
+    expect(await area.checkFailover()).toBe(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+    expect(prompts.some(text => text.includes("Daily report"))).toBe(false);
+    expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(update ? 1 : 0);
+    expect(runs).toHaveLength(update ? 1 : 0);
+  }
+  expect(area.wakes.digest(bot)).not.toContain("Daily report");
+  workstreams(hub).briefCreate(bot, draft.workstreamId, { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] });
+  expect(area.wakes.digest(bot)).toContain("Daily report");
+  queue.stop();
+});
+
+test.each([false, true])("a moved reminder cannot repeat a lost acknowledgement (batched: %s)", async batched => {
+  const { hub, prompts, old, area, queue, node, sendWith, ask } = movingLead();
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    node.online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  const uncertain = await ask(admin, "Already handed");
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  unanswered(hub, bot, old, 100);
+  const update = { kind: "line", line: "factory", text: "Preserve this event" } as const;
+  await area.wakes["flush"](bot, [{ kind: "line", line: "unanswered", text: askLine(uncertain) }, ...(batched ? [update] : [])]);
+  expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(2);
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.some(text => text.includes(uncertain.text))).toBe(false);
+  expect(prompts).toHaveLength(batched ? 2 : 1);
+  if (batched) expect(prompts[1]).toContain(update.text);
+  queue.stop();
+});
+
+test("the moved same-words retry gives the new lead the whole request under the retry run", async () => {
+  const { hub, prompts, area, queue, node, ask, clock } = movingLead();
+  const text = "Please verify: " + "example ".repeat(32) + "DO NOT SHIP";
+  const initial = await ask(admin, text);
+  clock.ms += 500;
+  chat(hub).setTurnEnd(initial, { turnFailed: "failed" });
+  chat(hub).activity(bot, { kind: "lead", label: "Send it again.", tone: "danger", endsWait: true });
+  clock.ms += 500;
+  node.online = false;
+  prompts.length = 0;
+  await send(hub, caller("operate", true, admin), { projectRef: bot, text, client: "app", clientRequestId: "retry" });
+  const [{ key } = { key: "" }] = hub.db.all<{ key: string }>("SELECT client_request_id AS key FROM queued_writes");
+  expect(key).toContain(":again:");
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  expect(prompts.map(prompt => prompt.includes(text))).toEqual([false, true]);
+  expect(runInput(hub, bot, thread, sendRunId(thread, key))).toEqual({ kind: "chat", messageIds: [initial.messageId] });
+  queue.stop();
+});
+
+test("the moved chat reports actual attachment placement on the replacement", async () => {
+  const { hub, prompts, area, queue, node } = movingLead();
+  const user = caller("operate", true, admin);
+  node.online = false;
+  const file = await put(hub, user, { name: "test.txt", mime: "text/plain", dataB64: "YQ==" });
+  await send(hub, user, { projectRef: bot, text: "Read this", attachments: [file.attachmentId], client: "app", clientRequestId: "read" });
+  expect(hub.db.all("SELECT 1 FROM queued_writes WHERE message LIKE '%not delivered%'")).toHaveLength(1);
+  const placed: string[] = [];
+  executors(hub).call = async (machine, _, call) => {
+    if (call.op === "put_file") placed.push(machine);
+    return { kind: "done" };
+  };
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  expect(placed).toEqual([bot.machineId]);
+  expect(prompts.at(-1)).toContain(".fleetd/attachments/chat/test.txt");
+  expect(prompts.at(-1)).not.toContain("not delivered");
+  queue.stop();
+});
+
+test.each(["offline", "removed", "removed during send"])("a lost steer acknowledgement and a retry from an earlier hub lifetime stay on the original run: %s", async reason => {
+  const { hub, prompts, old, area, queue, node, order, sendWith, clock } = movingLead();
+  const workstreamId = order();
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    node.online = false;
+    if (reason === "removed during send") {
+      area.machines = () => [];
+      await removeMachine(hub, old.machineId);
+    }
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  const again = () => steer(hub, { kind: "human", caller: caller("operate", true, admin) }, {
+    target: { workstreamId }, text: "Unconfirmed steer", mode: "now", refs: [], attached: [], clientRequestId: "lost",
+  });
+  const original = await again();
+  if (reason !== "offline") {
+    area.machines = () => [];
+    if (reason === "removed") await removeMachine(hub, old.machineId);
+    expect(receipt(hub.db, original.id)?.steer.detail).toContain("Check what ran");
+    area.machines = () => [{ machineId: bot.machineId, agents: true, online: true }];
+    expect(await area.checkFailover()).toBe(1);
+  } else expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  clock.ms += RECEIPT_GRACE_MS + 1;
+  expect(sweep(hub)).toBe(0);
+  expect(await again()).toMatchObject({ thread: old, runId: original.runId, detail: expect.stringContaining("Check what ran") });
+  expect(prompts.some(text => text.includes(original.text))).toBe(false);
+  onReceipt(hub, old.machineId, { steerId: original.id, sessionId: old.threadId, runId: original.runId!, stage: "acknowledged", at: new Date(clock.ms).toISOString() });
+  expect(receipt(hub.db, original.id)?.steer).toMatchObject({ thread: old, runId: original.runId, stage: "acknowledged" });
+  queue.stop();
+});
+
+test.each(["offline", "removed"])("late acknowledgement cannot consume a replacement write, replay a stopped request or change its binding: %s", async reason => {
+  const { hub, prompts, old, area, queue, node, ask, sendWith } = movingLead();
+  node.online = false;
+  const connected = Promise.withResolvers<void>();
+  const handed = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<void>();
+  queue.writer.awaitLive = () => connected.promise;
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    handed.resolve();
+    await late.promise;
+    return { runId: sendRunId(old, key) };
+  };
+  const uncertain = await ask(admin, "Uncertain request");
+  const stopped = await ask(admin, "Stopped request");
+  chat(hub).setTurnEnd(stopped, { turnStopped: true });
+  const real = await ask(member, "Still wanted");
+  node.online = true;
+  connected.resolve();
+  await handed.promise;
+  if (reason === "removed") {
+    area.machines = () => [{ machineId: bot.machineId, agents: true, online: true }];
+    await removeMachine(hub, old.machineId);
+  } else expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  late.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.filter(text => text.includes(real.text))).toHaveLength(1);
+  for (const message of [uncertain, stopped]) {
+    expect(prompts.some(text => text.includes(message.text))).toBe(false);
+    const request = `chat:${message.messageId}`;
+    expect(runInput(hub, bot, old, sendRunId(old, request))).toEqual({ kind: "chat", messageIds: [message.messageId] });
+    expect(runInput(hub, bot, thread, sendRunId(thread, request))).toBeUndefined();
+  }
+  expect(chat(hub).byId(stopped.messageId)?.turnStopped).toBe(true);
+  expect(hub.db.all("SELECT type FROM events WHERE type IN ('write.expired', 'write.delivered')")).toEqual([{ type: "write.delivered" }]);
+  queue.stop();
 });
 
 test("only a pure start retry is control, not a batched update or identical prose", async () => {

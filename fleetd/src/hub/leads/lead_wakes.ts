@@ -7,6 +7,7 @@ import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
 import { dispatchFollowUp, type FollowUp } from "../checklist/follow_up.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
+import { writeQueue } from "../queue/index.ts";
 import * as repos from "../repos/store.ts";
 import { digestLine as steerLine } from "../steer/index.ts";
 import { events } from "../store/events.ts";
@@ -251,11 +252,14 @@ export class LeadWakes {
    * The digest, and the idle stretch whose line it carries. `clean`: as of no wake, for a new session's first message,
    * whatever wakes the session before it had.
    */
-  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true): { text: string; idleSince?: number; red: RedNotice[] } {
+  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true, queuedDrafts?: ReadonlySet<string>): { text: string; idleSince?: number; red: RedNotice[] } {
     const hooks = leadWiring(this.hub).hooks;
     const project = store(this.hub).projectGet(r);
-    const workstreams = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
-    const since = clean ? undefined : this.records.leadGet(r)?.lastWakeAt;
+    const lead = clean ? undefined : this.records.leadGet(r);
+    const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
+    if (!queuedDrafts && open.some(work => !work.brief)) queuedDrafts = writeQueue(this.hub).queuedDrafts(r, lead && threadOf(lead));
+    const workstreams = open.filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
+    const since = lead?.lastWakeAt;
     const requests = openRequests(this.hub, r, 50);
     const decisions = decisionsInProject(this.hub, r, 500);
     const tasks = hooks.tasks?.digestLines(r, since, 50);
@@ -456,6 +460,8 @@ export class LeadWakes {
         input = { kind: "background", continuations, funding: [...new Set(funding)] };
       }
     }
+    const intents = triggers.flatMap(trigger => trigger.kind === "intent" ? [trigger.workstreamId] : []);
+    if (intents.length) input.intents = intents;
     const updates = triggers.filter(trigger => trigger.kind !== "line" || !trigger.startRetry);
     if (updates.length) triggers = updates;
     // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
@@ -489,7 +495,19 @@ export class LeadWakes {
       }
       const { text: digest, idleSince, red } = this.digestToSend(r, false, online, !follow);
       if (!updates.length && !red.length && input.kind === "unknown") input.startRetry = true;
-      const message = renderWake(set, digest, triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed)));
+      if (input.kind === "unknown" && input.asked && !red.length && triggers.every(trigger => trigger.kind === "line" && trigger.line === "unanswered")) input.askOnly = true;
+      const included = triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed));
+      const message = renderWake(set, digest, included);
+      if (intents.length) {
+        const lines = triggerLines(included);
+        let fromEnd = message.length - message.lastIndexOf(lines.join("\n"));
+        input.wakeEvents = lines.map((line, index) => {
+          const trigger = included[index]!;
+          const part = { fromEnd, length: line.length, ...(trigger.kind === "intent" ? { intent: trigger.workstreamId } : {}) };
+          fromEnd -= line.length + 1;
+          return part;
+        });
+      }
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
         const proposed = wakeRequestId(r, lead.sessionGeneration, at);

@@ -300,6 +300,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   // Leads whose turn was cut off carry on; one woken after its own turn ended badly waits for a completed turn.
   const carriedOn = new Set<string>();
   for (const lead of area.records.leadsList()) {
+    if (lead.removed) continue;
     for (const trigger of pendingRecoveries(hub, lead)) {
       carriedOn.add(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`);
       area.wakes.trigger(lead.projectRef, trigger);
@@ -309,7 +310,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     if (e.machineId !== undefined && e.threadId !== undefined) {
       const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
-      if (matched && area.records.handingOff(matched.projectRef)) return;
+      if (matched && (matched.removed || area.records.handingOff(matched.projectRef))) return;
       if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }

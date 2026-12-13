@@ -12,8 +12,9 @@ import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[]; cutOff?: string[]; startRetry?: true };
-export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[]; askOnly?: true; cutOff?: string[]; startRetry?: true };
+export type LeadInput = (Unattended & { intents?: string[]; wakeTemplate?: string; wakeEvents?: { fromEnd: number; length: number; intent?: string }[] })
+  | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
 export const chatInput = (...messages: ChatMessage[]): LeadInput => ({ kind: "chat", messageIds: messages.map((m) => m.messageId) });
@@ -96,7 +97,7 @@ export function taskMessageContinuation(hub: Hub, thread: ThreadRef, order: Work
   const { projectRef, workstreamId } = order;
   const records = new LeadRecords(hub.db);
   const lead = records.leadGet(projectRef);
-  if (!lead || records.handingOff(projectRef) || lead.threadId !== thread.threadId || threadOf(lead).machineId !== thread.machineId) return;
+  if (!lead || lead.removed || records.handingOff(projectRef) || lead.threadId !== thread.threadId || threadOf(lead).machineId !== thread.machineId) return;
   const checkout = store(hub).checkoutGet(projectRef, thread.machineId);
   const projectId = checkout?.nodeProjectId ?? (thread.machineId === projectRef.machineId ? projectRef.projectId : undefined);
   if (!projectId || progress.projectId !== projectId) return;
@@ -113,7 +114,7 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   const records = new LeadRecords(hub.db);
   if (records.handingOff(r)) return unknown;
   const lead = records.leadGet(r);
-  if (!lead || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
+  if (!lead || lead.removed || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
   const thread = threadOf(lead);
   const active = executors(hub).synchronizedThread(thread);
   const runs = active?.turnRunIds;

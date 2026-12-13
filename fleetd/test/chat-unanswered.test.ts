@@ -906,7 +906,7 @@ test("an ask the lead already had is never asked again after a hub restart: its 
     unanswered(hub(), PROJECT, thread, end());
     expect(wakes).toHaveLength(1);
     await deliver(wakes[0]!);
-    expect(hub().db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map((row) => JSON.parse(row.input))).toEqual([{ kind: "unknown", asked: [b] }]);
+    expect(hub().db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map((row) => JSON.parse(row.input))).toEqual([{ kind: "unknown", asked: [b], askOnly: true }]);
     // The hub restarts during the ask's turn, which ends quietly too: no second ask, though B came into the turn before.
     restart();
     unanswered(hub(), PROJECT, thread, end());
