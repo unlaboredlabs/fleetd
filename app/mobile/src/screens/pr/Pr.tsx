@@ -22,12 +22,13 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
   const { repo, number } = route.params;
   const read = useRead(() => readPr(session, repo, number), [session, repo, number]);
   const [choosing, setChoosing] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<PrCouncilChoice | null>(null);
+  const [chosen, setChosen] = useState<{ choice: PrCouncilChoice; revision: string | undefined } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const live = state.hub.phase === "live";
   const got = read.value?.ok === true ? read.value.value : undefined;
   const pr = got?.pr;
   const council = councilOf(pr);
+  const revision = council?.ask?.revision;
   const title = titleOf(pr?.title, route.params.title, number);
   const github = githubOf(pr, repo, number);
 
@@ -35,7 +36,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
     haptics.tap();
     setChoosing(choice.id);
     setError(null);
-    const r = await choose(session, repo, number, choice.id);
+    const r = await choose(session, repo, number, choice.id, revision);
     setChoosing(null);
     if (!r.ok) {
       haptics.warning();
@@ -43,7 +44,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
       return;
     }
     haptics.success();
-    setChosen(choice);
+    setChosen({ choice, revision });
     read.reload();
   };
   // Merging with a must-fix open is a person's call on the record: asked once more, as a merge can't be taken back.
@@ -91,7 +92,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
           {got ? <ReviewerChange key={`${repo}:${number}`} got={got} live={live} refreshing={read.reading || choosing !== null} reload={read.reload} /> : null}
           {council === undefined ? null : (
             <View style={styles.council}>
-              <Council council={council} choosing={choosing} chosen={council.ask === undefined ? null : chosen} onChoose={live ? onChoose : undefined} />
+              <Council council={council} choosing={choosing} chosen={council.ask && chosen && chosen.revision === revision ? chosen.choice : null} onChoose={live ? onChoose : undefined} />
               {error === null ? null : (
                 <Text style={[type.footnote, styles.sent, { color: t.danger }]} accessibilityRole="alert">
                   {error}
