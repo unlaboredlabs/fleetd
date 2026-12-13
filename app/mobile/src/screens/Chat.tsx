@@ -1741,7 +1741,7 @@ function DirectSender({ origin, onOpen }: { origin: ChatMentionOrigin; onOpen: T
   const t = useTheme();
   const key = keyOf(origin);
   const bot = useHubSelect((state) => state.projects?.[key]);
-  const name = bot?.title ?? origin.title;
+  const name = origin.title;
   return (
     <Pressable
       accessibilityRole="button"
