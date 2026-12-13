@@ -11,7 +11,7 @@ import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[] };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[]; cutOff?: string[] };
 export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
@@ -66,7 +66,7 @@ export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
   return w?.workstreamId === id && same(w.projectRef, r);
 }
 
-function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): LeadInput | undefined {
+export function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): LeadInput | undefined {
   const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
     WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
     [r.machineId, r.projectId, thread.machineId, thread.threadId, runId])[0];
@@ -164,7 +164,7 @@ export function turnMessages(hub: Hub, r: ProjectRef, thread: ThreadRef): { turn
     const input = row ? (JSON.parse(row.input) as LeadInput) : undefined;
     // A recovery wake hands the model the person's messages a restart left open: those entered this turn too.
     if (input?.kind === "chat") messageIds.push(...input.messageIds);
-    else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []));
+    else if (input?.kind === "unknown") messageIds.push(...(input.unanswered ?? []), ...(input.cutOff ?? []));
   }
   return { turn: runs[0]!, messageIds };
 }

@@ -36,6 +36,7 @@ import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
 import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
+import { beginRecovery, pendingRecoveries } from "./recovery.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
 import { stopOrphans, syncAfterTurn } from "./sync.ts";
@@ -298,6 +299,12 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   };
   // Leads whose turn was cut off carry on; one woken after its own turn ended badly waits for a completed turn.
   const carriedOn = new Set<string>();
+  for (const lead of area.records.leadsList()) {
+    for (const trigger of pendingRecoveries(hub, lead)) {
+      carriedOn.add(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`);
+      area.wakes.trigger(lead.projectRef, trigger);
+    }
+  }
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed"], (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     if (e.machineId !== undefined && e.threadId !== undefined) {
@@ -385,9 +392,9 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     if (found.end.kind === "own") {
       const carries = !carriedOn.has(key);
       // A turn the stall watchdog stopped: status + Activity say so, once per run, never "working" with nothing.
-      const stalled = e.data as { reason?: unknown; runId?: unknown } | undefined;
-      if (e.type === "thread.failed" && stalled?.reason === "stalled") {
-        const run = typeof stalled.runId === "string" ? stalled.runId : String(e.seq);
+      const failure = e.data as { reason?: unknown; runId?: unknown; error?: { class?: unknown } } | undefined;
+      if (e.type === "thread.failed" && failure?.reason === "stalled") {
+        const run = typeof failure.runId === "string" ? failure.runId : String(e.seq);
         const r = found.project;
         // Started again STALL_RESTARTS_MAX times in a row for the same message of the person's, and stalled each time:
         // its machine is the trouble. Nothing more starts by itself, and status + Activity say so.
@@ -404,6 +411,16 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));
+      } else if (typeof failure?.runId === "string" && (failure.error?.class === "overloaded" || failure.error?.class === "network")) {
+        const lead = area.records.leadGet(found.project);
+        if (!lead) return;
+        const thread = threadOf(lead);
+        const runId = failure.runId;
+        carriedOn.add(key);
+        void beginRecovery(hub, found.project, { thread, runId, carries }, found.end.text).then((trigger) => {
+          if (trigger) area.wakes.trigger(found.project, trigger);
+        }).catch((error) => console.warn("interrupted lead's messages not read:", error));
+        return;
       }
       if (!carries) return;
       carriedOn.add(key);
