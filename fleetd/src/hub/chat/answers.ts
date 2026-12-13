@@ -9,16 +9,23 @@ import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.
  * line breaks before, between and after them, which all go: up to the bubble's first other character. A comma before
  * them goes too: what an older hub left of `[m1], [m2]` when it cut only the first.
  */
-const MARKERS = /^\s*(?:,\s*)?(?:\[m[1-9][0-9]*\][ \t]*,?\s*)+/u;
+const MARKERS = /^\s*(?:,\s*)?(?:\[(?:m[1-9][0-9]*|reply:ask|reply:info)\][ \t]*,?\s*)+/u;
 const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
 export const ANSWER_QUOTE_MAX = 90;
 
-/** A bubble's opening `[m12]` markers: their length with the spaces between and after them, and the ids, in order. */
-export function answerMarker(bubble: string): { cut: number; messageIds: string[] } | undefined {
+/** A bubble's opening markers in either order: the messages it answers and whether it asks for a reply. */
+export function bubbleMarker(bubble: string): { cut: number; messageIds: string[]; reply?: ChatPart["reply"] } | undefined {
   const hit = MARKERS.exec(bubble);
-  return hit ? { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string) } : undefined;
+  if (!hit) return undefined;
+  const reply = hit[0].includes("[reply:ask]") ? "ask" : hit[0].includes("[reply:info]") ? "info" : undefined;
+  return { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string), reply };
+}
+
+export function answerMarker(bubble: string): { cut: number; messageIds: string[] } | undefined {
+  const marker = bubbleMarker(bubble);
+  return marker?.messageIds.length ? marker : undefined;
 }
 
 /**
@@ -103,6 +110,8 @@ export const answering = (m: ChatMessage): boolean =>
 export const replyAnswers = (reply: ChatMessage, m: Pick<ChatMessage, "messageId">): boolean =>
   answering(reply) && (reply.addressed === undefined || reply.addressed.includes(m.messageId));
 
+export const turnDismissed = (m: ChatMessage): boolean => m.turnFailed !== undefined || m.turnStopped === true;
+
 /**
  * The ids of the person's messages no lead answer covers, of `messages` newest first. A lead message lands only from a
  * completed turn (a stopped or failed one posts none), so these are what the person wrote that the lead hasn't answered.
@@ -121,7 +130,7 @@ export function openIds(messages: readonly ChatMessage[]): Set<string> {
   for (const m of messages) {
     if (m.author === "human") {
       // One a failed turn held waits on the person sending it again, as the chat's line told them (`turnFailed`).
-      if (!named.has(m.messageId) && m.turnFailed === undefined && (!past || aside.has(m.messageId))) out.add(m.messageId);
+      if (!named.has(m.messageId) && !turnDismissed(m) && (!past || aside.has(m.messageId))) out.add(m.messageId);
       for (const id of m.interrupted ?? []) aside.add(id);
       // One the chat said no reply named (`interruptedLeft`) waits no more, as one a reply names.
       for (const id of m.interruptedSaid ?? []) named.add(id);
@@ -143,13 +152,13 @@ export function answerIds(m: ChatMessage): string[] {
 }
 
 /**
- * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` to the first its
+ * Strips opening ids and reply intent from `m`'s bubbles in place, and sets each marked bubble's `answers` to the first its
  * ids' `find` gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never
  * reads one. `keep`: a bubble that has answers keeps them, and `find` sets them only for one without.
  */
 export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined, keep = false): void {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
-  const found = bubbles.map((p) => (p.block !== undefined ? undefined : answerMarker(m.text.slice(p.start, p.end))));
+  const found = bubbles.map((p) => (p.block !== undefined ? undefined : bubbleMarker(m.text.slice(p.start, p.end))));
   if (found.every((f) => f === undefined)) return;
   let text = "";
   let at = 0;
@@ -161,6 +170,7 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
     delete out.answers;
     if (keep && had) out.answers = had;
     if (f) {
+      if (f.reply) out.reply = f.reply;
       text += m.text.slice(at, p.start);
       at = p.start + f.cut;
       shift += f.cut;
@@ -178,7 +188,7 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
   text += m.text.slice(at);
   m.text = text;
   delete m.answers;
-  if (m.parts) m.parts = parts;
+  if (m.parts || parts[0]?.reply) m.parts = parts;
   else if (parts[0]?.answers) m.answers = parts[0].answers;
 }
 

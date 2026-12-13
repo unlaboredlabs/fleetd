@@ -24,6 +24,7 @@ import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
 import { deliveries } from "../vault/deliver.ts";
 import { LeadRecords } from "./records.ts";
+import { recoveryExpired } from "./stalled.ts";
 
 const COPY_TIMEOUT_MS = 120_000;
 
@@ -465,10 +466,14 @@ export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef, switching = f
   if (rows.length === 0) return [];
   // Keep uncertain chat sends fenced until the new session commits. A lost acknowledgment is not proof
   // the old machine ever received them. Keep unhanded wakes and steers for activateLead as well.
-  hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND (
-    ? = 0 OR client_request_id LIKE 'fleetd-handoff:%' OR
-    CASE WHEN client_request_id LIKE 'chat:%' THEN sent_ms IS NULL ELSE sent_ms IS NOT NULL END)`)
-    .run(thread.machineId, thread.threadId, switching ? 1 : 0);
+  hub.db.transaction(() => {
+    const dropped = hub.db.all<{ sent_ms: number | null; client_request_id: string }>(
+      `DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND (
+        ? = 0 OR client_request_id LIKE 'fleetd-handoff:%' OR
+        CASE WHEN client_request_id LIKE 'chat:%' THEN sent_ms IS NULL ELSE sent_ms IS NOT NULL END)
+       RETURNING sent_ms, client_request_id`, [thread.machineId, thread.threadId, switching ? 1 : 0]);
+    for (const row of dropped) if (row.sent_ms === null) recoveryExpired(hub, row.client_request_id);
+  });
   const held: string[] = [];
   for (const row of rows) {
     const id = /^chat:(m[0-9]+)$/.exec(row.client_request_id)?.[1];

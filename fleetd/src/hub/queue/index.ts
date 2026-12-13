@@ -3,8 +3,10 @@
 // write.delivered or write.expired event. Interrupts and launches are not additive, so they never come through here.
 import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
 import { bindInput, moveInput } from "../leads/inputs.ts";
+import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import * as steers from "../steer/store.ts";
 import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
@@ -25,7 +27,7 @@ export type SendMode = "plain" | "boundary" | "now";
 export type SendOpts = { mode?: SendMode; steer?: string; riders?: string[] };
 
 /** A message the node took. */
-export type Sent = { runId?: string; behindRun?: boolean };
+export type Sent = { runId?: string; behindRun?: boolean; differentText?: true };
 
 export type SendResult = {
   runId?: string;
@@ -179,7 +181,9 @@ export class WriteQueue {
       this.hub.db.conn
         .query<{ n: number }, [string, string]>("SELECT COUNT(*) AS n FROM queued_writes WHERE machine_id = ? AND thread_id = ?")
         .get(target.machineId, target.threadId)?.n ?? 0;
-    if (behind > 0 || !this.writer.isConnected(target.machineId, target.threadId)) return this.enqueue(target, message, clientRequestId, wakeId, opts);
+    if (behind > 0 || !this.writer.isConnected(target.machineId, target.threadId) || beforeRecovery(this.hub, clientRequestId, message) !== message) {
+      return this.enqueue(target, message, clientRequestId, wakeId, opts);
+    }
     let sent: Sent | typeof TIMED_OUT;
     try {
       sent = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, clientRequestId, opts));
@@ -190,6 +194,10 @@ export class WriteQueue {
     // No answer in time: the node may have it all the same.
     if (sent === TIMED_OUT) return this.enqueue(target, message, clientRequestId, wakeId, opts, true);
     return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}) };
+  }
+
+  firstTurn(target: ThreadRef, message: string, request: string): void {
+    this.enqueue(target, message, request, undefined, {});
   }
 
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
@@ -223,6 +231,8 @@ export class WriteQueue {
 
   /** Queues a write; `handed` when it was handed to the node already (a send that got no answer). */
   private enqueue(target: ThreadRef, message: string, clientRequestId: string, wakeId: string | undefined, opts: SendOpts, handed = false): SendResult {
+    const chatId = handed && /^chat:(m\d+)(?::again:|$)/.exec(clientRequestId)?.[1];
+    if (chatId && chat(this.hub).byId(chatId)?.turnStopped) return { queued: false };
     const now = this.now();
     const c = this.hub.db.conn;
     c.query(
@@ -233,7 +243,7 @@ export class WriteQueue {
       target.machineId,
       target.threadId,
       clientRequestId,
-      message,
+      handed ? message : beforeRecovery(this.hub, clientRequestId, message),
       wakeId ?? null,
       now,
       now + this.ttlMs,
@@ -254,6 +264,13 @@ export class WriteQueue {
 
   hasSteer(steer: string): boolean {
     return (this.hub.db.conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM queued_writes WHERE steer_id = ?").get(steer)?.n ?? 0) > 0;
+  }
+
+  retireChat(thread: ThreadRef, messageId: string): void {
+    const id = `chat:${messageId}`;
+    const removed = this.hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NOT NULL
+      AND (client_request_id = ? OR client_request_id GLOB ?)`).run(thread.machineId, thread.threadId, id, `${id}:again:*`);
+    if (removed.changes) this.changed(thread.machineId);
   }
 
   /** Drops a steer still waiting here for its machine; true when this call did. One being sent now is not dropped. */
@@ -299,9 +316,10 @@ export class WriteQueue {
 
   // The row goes and its final event comes in one transaction: a hub that dies between them must neither lose the event
   // nor leave the row to end a second time.
-  private delivered(row: Row, runId: string | undefined): void {
+  private delivered(row: Row, { runId }: Sent, accepted: () => void): void {
     this.hub.db.transaction(() => {
       if (!this.take(row)) return;
+      accepted();
       const now = this.now();
       this.emit({
         at: isoMs(now),
@@ -400,11 +418,13 @@ export class WriteQueue {
           }
         }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
+        const target = { machineId: row.machine_id, threadId: row.thread_id };
+        const { message, accepted, keptOriginal } = queuedRecovery(this.hub, target, row.client_request_id, row.message, row.sent_ms !== null);
         this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ? WHERE write_id = ?").run(this.now(), row.write_id);
         this.inFlight.add(row.write_id);
         let result: Sent | typeof TIMED_OUT | WriteError | Error;
         try {
-          result = await within(SEND_TIMEOUT_MS, this.writer.sendWith({ machineId: row.machine_id, threadId: row.thread_id }, row.message, row.client_request_id, optsOf(row)));
+          result = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, row.client_request_id, optsOf(row)));
         } catch (error) {
           result = error as Error;
         } finally {
@@ -421,7 +441,17 @@ export class WriteQueue {
           if (!this.writer.isConnected(machineId, row.thread_id)) continue;
           console.warn(`write queue: the node on ${machineId} refused a queued message to ${row.thread_id}: ${result.message}`);
           this.expired(row, "refused");
-        } else this.delivered(row, result.runId);
+        } else {
+          if (result.differentText) {
+            try {
+              await keptOriginal();
+            } catch {
+              await sleep(RETRY_DELAY_MS, signal);
+              continue;
+            }
+          }
+          this.delivered(row, result, accepted);
+        }
       }
     } finally {
       this.flushers.delete(machineId);
