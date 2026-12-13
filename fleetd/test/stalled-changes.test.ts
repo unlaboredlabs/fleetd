@@ -13,6 +13,7 @@ import { recoveryExpired, withRecovery } from "../src/hub/leads/stalled.ts";
 import { fillHolds } from "../src/hub/prs/index.ts";
 import { row, rowCtx } from "../src/hub/prs/join.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
+import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
@@ -21,6 +22,7 @@ import { tellWriter } from "../src/hub/train/back.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { BACK_IDLE_MS } from "../src/hub/train/notes.ts";
 import { WAIT_BACK } from "../src/hub/train/records.ts";
+import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeTurn } from "./lead-input.ts";
 import { workstream } from "./work-kit.ts";
@@ -273,6 +275,48 @@ test("a lost acknowledgement never frees a notice for a different request", asyn
   ack.resolve();
   expect(await first).toContain("Recovery needed:");
   expect(second).toBe("Next");
+});
+
+test("a connected recovery survives a crash at handoff and replays the original runner request", async () => {
+  const kit = delivery();
+  const { hub, order } = kit;
+  kit.park(7, kit.writer("failed"));
+  await kit.scan();
+  const input = { kind: "order", workstreamId: order.workstreamId } as const;
+  const request = "connected";
+  bindInput(hub, PROJECT, thread, sendRunId(thread, request), input);
+  const snapshot = tempHome();
+  cleanups.push(snapshot.done);
+  const queue = new WriteQueue(hub, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async () => {
+      hub.db.conn.query("VACUUM INTO ?").run(`${snapshot.dir}/hub.sqlite`);
+      return {};
+    },
+  });
+  await withRecovery(hub, PROJECT, input, request, "Update", text => queue.send(thread, text, request));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  queue.stop();
+  const db = HubDb.open(snapshot.dir);
+  const restarted = new Hub({ ...hub.config, home: snapshot.dir }, db, hub.clock);
+  const received: { id: string; text: string }[] = [];
+  const replay = new WriteQueue(restarted, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (_, text, id) => { received.push({ id, text }); return {}; },
+  });
+  try {
+    recoveryExpired(restarted);
+    replay.start();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(received).toEqual([{ id: request, text: expect.stringContaining("Update\n\nRecovery needed: acme/web#7") }]);
+    expect(db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+    expect(await withRecovery(restarted, PROJECT, input, "next", "Next", async text => text)).toBe("Next");
+  } finally {
+    replay.stop();
+    db.close();
+  }
 });
 
 test("an offline write keeps its ordinary text but rechecks each recovery before first handoff", async () => {

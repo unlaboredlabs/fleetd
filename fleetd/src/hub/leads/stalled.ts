@@ -67,10 +67,13 @@ export function withRecovery<T>(hub: Hub, project: ProjectRef, input: LeadInput 
   const claim = hub.db.conn.query(`UPDATE train_waits SET state = json_set(state, '$.request', ?)
     WHERE kind = ? AND change_id = ? AND head = ? AND json_extract(state, '$.blocker') = ?
       AND json_extract(state, '$.request') IS NULL AND NOT coalesce(json_extract(state, '$.inactive'), 0)`);
-  const claimed = eligible.filter(({ change, state }) =>
-    claim.run(request, STRANDED, change.changeId, change.headSha, state.blocker).changes === 1);
-  if (!claimed.length) return send(text);
-  return sendClaimed(hub, request, text, `${text}\n\n${claimed.map(({ line }) => line).join("\n")}`, send);
+  let dispatch: Promise<T> | undefined;
+  hub.db.transaction(() => {
+    const claimed = eligible.filter(({ change, state }) =>
+      claim.run(request, STRANDED, change.changeId, change.headSha, state.blocker).changes === 1);
+    if (claimed.length) dispatch = sendClaimed(hub, request, text, `${text}\n\n${claimed.map(({ line }) => line).join("\n")}`, send);
+  });
+  return dispatch ?? send(text);
 }
 
 async function sendClaimed<T>(hub: Hub, request: string, text: string, prompt: string, send: (prompt: string) => Promise<T>): Promise<T> {

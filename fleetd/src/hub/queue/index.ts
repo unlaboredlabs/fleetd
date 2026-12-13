@@ -180,7 +180,9 @@ export class WriteQueue {
       this.hub.db.conn
         .query<{ n: number }, [string, string]>("SELECT COUNT(*) AS n FROM queued_writes WHERE machine_id = ? AND thread_id = ?")
         .get(target.machineId, target.threadId)?.n ?? 0;
-    if (behind > 0 || !this.writer.isConnected(target.machineId, target.threadId)) return this.enqueue(target, message, clientRequestId, wakeId, opts);
+    if (behind > 0 || !this.writer.isConnected(target.machineId, target.threadId) || beforeRecovery(this.hub, clientRequestId, message) !== message) {
+      return this.enqueue(target, message, clientRequestId, wakeId, opts);
+    }
     let sent: Sent | typeof TIMED_OUT;
     try {
       sent = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, clientRequestId, opts));
