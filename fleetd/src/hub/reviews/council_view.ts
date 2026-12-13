@@ -86,6 +86,7 @@ export type BuildCouncilInput = {
   rounds: readonly StoredRound[];
   /** Current round's live merged findings (when not yet stored in `rounds`, or overriding the latest round). */
   currentFindings?: readonly StoredFinding[];
+  retained?: readonly StoredFinding[];
   /** Whether the current round has settled (all assigned reviewers reported). */
   settled: boolean;
   /** Whether a person chose "Merge as is" (turns open must-fixes into follow-ups and clears the round-limit hold). */
@@ -122,17 +123,16 @@ export function toStoredFinding(m: Merged): StoredFinding {
  * Assigns stable sequential ids (`M1`, `M2`, ...) to every `must` finding in `findings`, preserving ids already set
  * by the reviewers (or matching an unused prior round's id when a legacy caller didn't answer by id).
  */
-export function assignMustFixIds(findings: readonly StoredFinding[], priorRounds: readonly StoredRound[]): StoredFinding[] {
+export function assignMustFixIds(findings: readonly StoredFinding[], priorRounds: readonly StoredRound[], retained: readonly StoredFinding[] = []): StoredFinding[] {
   let maxN = 0;
   const scan = (id: string | undefined) => {
     const m = /^M([1-9]\d*)$/.exec(id ?? "");
     if (m?.[1]) maxN = Math.max(maxN, Number(m[1]));
   };
   for (const r of priorRounds) for (const f of r.findings) scan(f.id);
-  for (const f of findings) scan(f.id);
-
   const used = new Set<string>();
-  for (const f of findings) {
+  for (const f of [...findings, ...retained]) {
+    scan(f.id);
     if (f.bucket === "must" && f.id !== undefined) used.add(f.id);
   }
   const priorNewestFirst = [...priorRounds].reverse();
@@ -281,7 +281,7 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
 
   // 2. Previously open must-fixes that are fixed in the current round (kept on the PR, marked fixed).
   const fixedSeen: StoredFinding[] = [];
-  for (const r of earlierRounds) {
+  for (const r of [...earlierRounds, { findings: input.retained ?? [] }]) {
     for (const prev of r.findings) {
       if (prev.bucket !== "must") continue;
       if (currentMusts.some((c) => sameMustFix(c, prev))) continue;
@@ -310,8 +310,7 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     );
   }
 
-  // 4. Notes from the current/latest round only (never carried from earlier rounds).
-  for (const f of current) {
+  for (const f of [...current, ...(input.retained ?? [])]) {
     if (f.bucket !== "note") continue;
     findings.push(toCouncilFinding(f, {}, input.commentUrl, input.repo, input.headSha));
   }
