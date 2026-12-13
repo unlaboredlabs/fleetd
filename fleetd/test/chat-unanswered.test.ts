@@ -3,7 +3,7 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { mirror, reachOf, run } from "../src/hub/chat/flow.ts";
+import { chatStop, mirror, projectStop, reachOf, run } from "../src/hub/chat/flow.ts";
 import { isAsk, setFact, standing } from "../src/hub/chat/asks.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAsk, dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
@@ -17,9 +17,16 @@ import type { ThreadRef } from "../src/shared/contracts.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
 import { Hub } from "../src/hub/api/hub.ts";
-import { PROJECT, testHub } from "./hub-helpers.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { nodeTurn } from "./lead-input.ts";
 
 const THREAD = "lead-1";
+
+function status(hub: Hub, status: "idle" | "running") {
+  store(hub).threadUpsert({
+    thread: { ...PROJECT, threadId: THREAD, status, model: "claude-opus-5-5", lastProgressAt: new Date(hub.clock.now()).toISOString() } as never,
+  });
+}
 
 /** A hub following its lead's turns, with the lead's session read from `said` and its wakes recorded. */
 async function rig(o: { unread?: boolean } = {}) {
@@ -66,6 +73,52 @@ async function rig(o: { unread?: boolean } = {}) {
   const lines = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => `${m.author}: ${m.text}`);
   return { ...t, wakes, person, lead, ends, lines, runs, at };
 }
+
+test("explicit Stop must not wake a stopped request after a different answer", async () => {
+  const { hub, wakes, person, lead, ends, done } = await rig();
+  try {
+    const warm = person("Is the build green?");
+    lead(`[${warm.messageId}] Yes.`);
+    await ends();
+    expect(wakes).toHaveLength(0);
+    person("Start the long export");
+    status(hub, "running");
+    executors(hub).call = async (_machine, op) => {
+      expect(op).toBe("interrupt");
+      return { kind: "done" };
+    };
+    const result = await chatStop(hub, caller("operate", true), { projectRef: PROJECT, clientRequestId: "stop" });
+    expect(result.stopped).toBe(true);
+    status(hub, "idle");
+    await ends("thread.interrupted");
+    expect(wakes).toHaveLength(0);
+    const check = person("What is still running?");
+    lead(`[${check.messageId}] Nothing.`);
+    await ends();
+    expect(wakes).toHaveLength(0);
+  } finally {
+    done();
+  }
+});
+
+test("an ordinary interruption stays open even when a later background turn is stopped", async () => {
+  const { hub, person, lead, ends, wakes, done } = await rig();
+  try {
+    await ends();
+    const first = person("Which queue?");
+    await ends("thread.interrupted");
+    status(hub, "running");
+    executors(hub).call = async () => ({ kind: "done" });
+    await chatStop(hub, caller("operate", true), { projectRef: PROJECT, clientRequestId: "stop" });
+    status(hub, "idle");
+    const second = person("What is running?");
+    lead(`[${second.messageId}] Nothing.`);
+    await ends();
+    expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining(`[${first.messageId}]`) }]);
+  } finally {
+    done();
+  }
+});
 
 test("a turn answering a person that ends with only (quiet) asks the lead once; a second silent turn posts a plain line, then nothing more", async () => {
   const { hub, wakes, person, lead, ends, lines, done } = await rig();
@@ -620,6 +673,57 @@ async function restartRig() {
   };
   return { hub: () => hub, thread, wakes, end, restart, deliver, at, done };
 }
+
+test("project Stop retires just the active inputs across restart, not other deferred or queued messages", async () => {
+  const { hub, thread, wakes, end, restart, done } = await restartRig();
+  try {
+    const person = (text: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery: "turn" }).message.messageId;
+    const earlier = person("Which queue?");
+    const first = person("Start the export");
+    const steer = person("Include the summary");
+    const queued = person("What is blocked?");
+    unansweredLater(hub(), PROJECT, thread, end());
+    const active = [first, steer].map((id) => sendRunId(thread, `chat:${id}`));
+    nodeTurn(hub(), thread, active, [sendRunId(thread, `chat:${queued}`)]);
+    status(hub(), "running");
+    executors(hub()).call = async () => ({ kind: "done" });
+    await projectStop(hub(), caller("operate", true), { projectRef: PROJECT });
+    restart();
+    expect(leads(hub())["recovery"](PROJECT, thread, new Set(active)).ids.sort()).toEqual([earlier, queued]);
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([earlier, queued]);
+  } finally {
+    done();
+  }
+});
+
+test("Stop during a reminder retires that ask, not a new message arriving during the interrupt", async () => {
+  const { hub, thread, wakes, end, restart, deliver, done } = await restartRig();
+  try {
+    const person = () => chat(hub()).add(PROJECT, { author: "human", text: "Run the report", delivery: "turn" }).message.messageId;
+    person();
+    unanswered(hub(), PROJECT, thread, end());
+    leadWiring(hub()).ports.send = async (target, _text, id) => {
+      nodeTurn(hub(), thread, [sendRunId(target, id)]);
+      return false;
+    };
+    await deliver(wakes[0]!);
+    status(hub(), "running");
+    let next: string | undefined;
+    executors(hub()).call = async () => {
+      next = person();
+      return { kind: "done" };
+    };
+    await chatStop(hub(), caller("operate", true), { projectRef: PROJECT, clientRequestId: "stop" });
+    restart();
+    expect(unanswered(hub(), PROJECT, thread, end())).toBe(false);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([next!]);
+    expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual([next!]);
+  } finally {
+    done();
+  }
+});
 
 test("a hub restart while B's ask waits deferred behind a running turn still asks for B once that turn ends", async () => {
   const { hub, thread, wakes, end, restart, done } = await restartRig();

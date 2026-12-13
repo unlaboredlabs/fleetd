@@ -65,7 +65,7 @@ import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
-import { dueAskOf, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
+import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerQuote } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { recoveryExpired, withRecovery } from "../leads/stalled.ts";
@@ -333,7 +333,7 @@ export async function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, run
   const bound = c.runsBound(r, open.map((m) => m.messageId));
   for (const m of open) {
     const ids = [sendRunId(thread, `chat:${m.messageId}`), ...(bound.get(m.messageId) ?? [])];
-    if (ids.some((id) => sameTurn(runs, id, runId))) c.setTurnFailed(m, runId);
+    if (ids.some((id) => sameTurn(runs, id, runId))) c.setTurnEnd(m, { turnFailed: runId });
   }
 }
 
@@ -486,7 +486,7 @@ async function sendAgain(hub: Hub, r: ProjectRef, message: ChatMessage, request:
   let out: Gone = { message };
   // Sent again as the failure's line asked: it waits on the lead once more.
   resends(hub).set(message.messageId, (resends(hub).get(message.messageId) ?? 0) + 1);
-  chat(hub).setTurnFailed(message, undefined);
+  chat(hub).setTurnEnd(message, undefined);
   // A new attempt: no turn's end has checked it yet.
   dropFact(hub, r, message.messageId);
   if (!chatState(hub, r).leadWorking) {
@@ -969,11 +969,33 @@ export async function startNow(hub: Hub, r: ProjectRef): Promise<boolean> {
   }
 }
 
+function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
+  const c = chat(hub);
+  const open = openFor(hub, r);
+  const node = executors(hub);
+  const current = node.synchronizedThread(thread) ?? node.tracked(thread);
+  const run = current?.activeRunId ?? current?.runId;
+  if (!run) {
+    const last = c.lastHuman(r);
+    if (!last || last.delivery === "queued" || standing(hub, r, last.messageId) !== "unchecked") return [];
+    if ((parseMs(last.createdAt) ?? 0) < (leadEnds(hub).of(r, thread) ?? 0)) return [];
+    return open.filter((m) => m.messageId === last.messageId);
+  }
+  const runs = new Set([run, ...(current?.turnRunIds ?? [])]);
+  const bound = c.runsBound(r, open.map((m) => m.messageId));
+  return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
+}
+
 /** Interrupts the lead's turn now, also one held on a permission prompt. True when it had one. */
 export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
   const thread = leadThread(hub, r);
   if (!thread || !midTurn(hub, thread)) return false;
+  const attempts = new Map(stopping(hub, r, thread).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
   await interruptNow(hub, thread);
+  const c = chat(hub);
+  for (const m of c.open(r)) {
+    if (attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0)) c.setTurnEnd(m, { turnStopped: true });
+  }
   return true;
 }
 

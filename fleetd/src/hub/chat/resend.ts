@@ -25,7 +25,7 @@ export type Resent = {
  */
 export function isResend(input: ChatSendInput, person: string | undefined, c: Resent): boolean {
   const last = c.last;
-  if (last === undefined || !c.unanswered || last.author !== "human") return false;
+  if (last === undefined || last.turnStopped || !c.unanswered || last.author !== "human") return false;
   if (input.text.trim() === "" || input.text.trim() !== last.text.trim()) return false;
   if ((input.attachments?.length ?? 0) > 0 || (last.attachments?.length ?? 0) > 0) return false;
   if (input.replyTo !== undefined || (input.mentions?.length ?? 0) > 0 || (input.skills?.length ?? 0) > 0 || input.now === true) return false;

@@ -44,7 +44,7 @@ const forLead = (m: ChatMessage) => !(m.mentionFrom === undefined && (m.mentions
  * isn't asked for: the lead was told of it with the Send Now, and the chat says so once if no reply names it
  * (`interruptedLeft`).
  */
-const openFor = (hub: Hub, r: ProjectRef) => {
+export const openFor = (hub: Hub, r: ProjectRef) => {
   const aside = new Set(recentChat(hub, r).flatMap((m) => m.interrupted ?? []));
   return chat(hub).open(r).filter((m) => forLead(m) && !aside.has(m.messageId));
 };

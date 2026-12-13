@@ -606,11 +606,11 @@ export class Chat {
     return message;
   }
 
-  /** The failed turn's run that held `message` (`ChatMessage.turnFailed`), or none, in place. */
-  setTurnFailed(message: ChatMessage, runId: string | undefined): ChatMessage {
-    if (message.turnFailed === runId) return message;
-    if (runId === undefined) delete message.turnFailed;
-    else message.turnFailed = runId;
+  setTurnEnd(message: ChatMessage, outcome: { turnFailed: string } | { turnStopped: true } | undefined): ChatMessage {
+    if (!outcome && !message.turnFailed && !message.turnStopped) return message;
+    delete message.turnFailed;
+    delete message.turnStopped;
+    Object.assign(message, outcome);
     message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
     this.put(message);
     this.announce(message);

@@ -106,7 +106,7 @@ export function inputOrigin(hub: Hub, r: ProjectRef, inputs: LeadInput[]): LeadO
     if (input.kind !== "chat" || !input.messageIds.length) return unknown;
     for (const id of input.messageIds) {
       const m = chat(hub).byId(id);
-      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || chat(hub).isHeld(m)) return unknown;
+      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || m.turnStopped || chat(hub).isHeld(m)) return unknown;
       messages.push(m);
     }
   }
