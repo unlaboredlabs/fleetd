@@ -110,7 +110,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   }, [session, sessionId]);
   // A slot goes on top once its frame has drawn, and only while that frame is the newest: an older one loads again when
   // the page changes size (a Duo opened), and must not cover the frame that did.
-  // A device whose display is drawn in two halves (an iPhone Duo's inner one, DeviceFrame) has each picture twice: it
+  // A Duo keeps both display copies mounted even on its cover and in flat mode (DeviceFrame). A picture
   // goes on top once both have drawn, or one half would show the picture before it for a moment.
   const copies = useRef(1);
   const loads = useRef(new WeakMap<BrowserFrame, number>());
@@ -198,7 +198,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const { body, pose, shape, device, page, fit } = placed(sized === undefined ? undefined : frameSize);
   // 3D (the default) or flat, and a drag's turn while you watch.
   const [three, setThree] = useState(true);
-  copies.current = three && body?.kind === "duo" && pose?.panel === "inner" ? 2 : 1;
+  copies.current = body?.kind === "duo" ? 2 : 1;
   const yaw = useSharedValue(0);
   const pitch = useSharedValue(0);
   const turnsV = useSharedValue(false);
