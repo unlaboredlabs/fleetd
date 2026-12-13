@@ -1,4 +1,16 @@
 import type { BrowserSession } from "../desktop";
+import type { Size } from "../screen";
+
+export function turnScale(box: Size, device: Size, degrees: number, scale: number) {
+  "worklet";
+  if (degrees === 0) return scale;
+  const radians = degrees * Math.PI / 180;
+  const sine = Math.abs(Math.sin(radians));
+  const cosine = Math.abs(Math.cos(radians));
+  const width = device.width * cosine + device.height * sine;
+  const height = device.width * sine + device.height * cosine;
+  return Math.min(scale, box.width / width, box.height / height);
+}
 
 export function recordingLine(screen: Pick<BrowserSession, "state" | "files">): string {
   if (screen.state === "expired") return "Recording expired";

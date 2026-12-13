@@ -1,9 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { zoomAbout } from "../../../desktop/src/shared/crop";
 import { clampView, PageTouches, toFrame } from "../screen";
-import { orbit, phoneMode, recordingLine } from "./phoneView";
+import { orbit, phoneMode, recordingLine, turnScale } from "./phoneView";
 
 describe("phone inspection", () => {
+  it("keeps both directions of the Duo quarter turn within the viewport, without shrinking at rest", () => {
+    for (const box of [{ width: 312, height: 451 }, { width: 394, height: 669 }, { width: 650, height: 350 }]) {
+      for (const direction of [-1, 1]) {
+        const aspect = direction === 1 ? 0.71 : 1 / 0.71;
+        const width = Math.min(box.width, box.height * aspect);
+        const device = { width, height: width / aspect };
+        const start = Math.min(box.width / device.height, box.height / device.width);
+        expect(turnScale(box, device, 0, 1)).toBeCloseTo(1);
+        for (let angle = -2; angle <= 90; angle++) {
+          const scale = 1 + (start - 1) * angle / 90;
+          const fit = turnScale(box, device, direction * angle, scale);
+          const sine = Math.abs(Math.sin(angle * Math.PI / 180));
+          const cosine = Math.abs(Math.cos(angle * Math.PI / 180));
+          expect((width * cosine + device.height * sine) * fit).toBeLessThanOrEqual(box.width + 0.001);
+          expect((width * sine + device.height * cosine) * fit).toBeLessThanOrEqual(box.height + 0.001);
+          expect(fit).toBeGreaterThan(0);
+          expect(fit).toBeLessThanOrEqual(scale);
+        }
+      }
+    }
+  });
+
   it("keeps the same content under the fingertip when pinching inside a bezel", () => {
     const box = { width: 400, height: 700 };
     const frame = { width: 1200, height: 2600 };

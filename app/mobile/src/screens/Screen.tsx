@@ -33,7 +33,7 @@ import { Icon } from "../ui/Icon";
 import { DeviceFrame } from "./DeviceFrame";
 import { DeviceStrip } from "./DeviceStrip";
 import { PhoneDock } from "./PhoneDock";
-import { orbit, phoneMode, recordingLine } from "./phoneView";
+import { orbit, phoneMode, recordingLine, turnScale } from "./phoneView";
 import { usePhonePane } from "./usePhonePane";
 import { useReduceMotion } from "../ui/motion";
 import type { MenuItem } from "../ui/Menu";
@@ -486,7 +486,11 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     growX.value = withSpring(1, SETTLE);
     growY.value = withSpring(1, SETTLE);
   };
-  const turning = useAnimatedStyle(() => ({ transform: [{ rotate: `${String(spin.value)}deg` }, { scaleX: growX.value }, { scaleY: growY.value }] }));
+  const turningDuo = simulator && pose?.panel === "inner" ? device : undefined;
+  const turning = useAnimatedStyle(() => {
+    const scale = turningDuo && turnScale(boxV.value, turningDuo, spin.value, growX.value);
+    return { transform: [{ rotate: `${String(spin.value)}deg` }, { scaleX: scale ?? growX.value }, { scaleY: scale ?? growY.value }] };
+  });
   const host = hostOf(newest?.url);
   const canGo = addressable(state.hub.phase === "live" && state.hub.features?.includes(NAVIGATE) === true, card?.kind, control, ended);
   const keyboardUp = typing || editing;
