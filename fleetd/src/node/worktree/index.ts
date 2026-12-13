@@ -262,7 +262,7 @@ export const removeDetached = (root: string, path: string, head?: string, before
     requireAbsent(path);
   });
 
-export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain"])).trim() !== "";
+export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain", "--untracked-files=normal"])).trim() !== "";
 
 /** Worktrees `uncommittedAll` asks git about at once. */
 const STATUS_AT_ONCE = 8;

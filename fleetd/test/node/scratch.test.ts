@@ -139,7 +139,7 @@ test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive
   }
 });
 
-test("a dirty detached checkout keeps its staged draft, scratch and warm build", async () => {
+test("a dirty detached checkout keeps staged and hidden untracked drafts, scratch and warm build", async () => {
   const kit = await nodeKit();
   try {
     await kit.launch("reader", "run", { type: "detached", baseRef: "main" });
@@ -156,7 +156,11 @@ test("a dirty detached checkout keeps its staged draft, scratch and warm build",
     expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
     expect(existsSync(kit.scratch("reader"))).toBe(true);
     expect(git(path, "restore", "--staged", "draft").status).toBe(0);
-    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(git(path, "config", "--local", "status.showUntrackedFiles", "no").status).toBe(0);
+    expect(git(path, "status", "--porcelain").stdout).toBe("");
+    expect((await remove()).result).toMatchObject({ err: { code: "git", message: expect.stringContaining("uncommitted changes") } });
+    expect(readFileSync(join(path, "draft"), "utf8")).toBe("work");
+    expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
     unlinkSync(join(path, "draft"));
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
   } finally {
