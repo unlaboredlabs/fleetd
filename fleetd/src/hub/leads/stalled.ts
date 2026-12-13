@@ -37,7 +37,7 @@ export function beforeRecovery(hub: Hub, request: string, prompt: string): strin
   return dispatch?.prompt === prompt ? dispatch.text : prompt;
 }
 
-export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, text: string): string {
+export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, text: string, replay: boolean): string {
   const records = new ChangeRecords(hub.db);
   const rows = hub.db.all<{ data: string; input: string | null }>(`SELECT c.data, i.input FROM train_waits s
     JOIN changes c ON c.n = CAST(substr(s.change_id, 2) AS INTEGER)
@@ -51,7 +51,7 @@ export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, tex
     const notice = stranded(records, change, hub.clock.now());
     if (notice && row.input && eligibleFor(hub, inputOrigin(hub, change.projectRef, [JSON.parse(row.input) as LeadInput]), change)) {
       lines.push(notice.line);
-    } else releaseRecovery(hub, change.changeId, request);
+    } else if (!replay) releaseRecovery(hub, change.changeId, request);
   }
   return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
 }

@@ -279,20 +279,47 @@ test("a lost acknowledgement never frees a notice for a different request", asyn
   expect(second).toBe("Next");
 });
 
-test("a crash preparing a fresh session leaves recovery for its first durable turn", async () => {
+async function freshDelivery() {
   const kit = delivery();
-  const { hub, order, wiring } = kit;
+  const { hub, order } = kit;
   leads(hub).records.workstreamPut({ ...order, startedBy: starter, source: { at: order.createdAt, by: "human", channel: "app", text: order.title } });
   kit.park(7, kit.writer("failed"));
   await kit.scan();
   const input = { kind: "order", workstreamId: order.workstreamId } as const;
   const at = new Date(kit.clock.ms).toISOString();
   store(hub).threadUpsert({ thread: { ...thread, projectId: PROJECT.projectId, title: "lead", status: "idle", headline: "", latestMessageTail: "", lastProgressAt: at, stale: true, asOf: at } });
+  const capable = (target: Hub, machine = PROJECT.machineId) => (link(target) as unknown as { capabilities: Map<string, Set<string>> }).capabilities
+    .set(machine, new Set([CAP_LAUNCH_AHEAD]));
+  capable(hub);
+  return { ...kit, input, capable };
+}
+
+test("moving a fresh lead releases a discarded unsent recovery for the next eligible turn", async () => {
+  const kit = await freshDelivery();
+  const { hub, input, order, wiring } = kit;
+  kit.capable(hub, "devbox");
+  const queue = hub.area("write_queue", () => new WriteQueue(hub, {
+    isConnected: () => false,
+    awaitLive: async (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve())),
+    sendWith: async () => { throw new Error("offline"); },
+  }));
+  wiring.ports.launch = async machine => `${machine}-fresh`;
+  try {
+    await leads(hub).freshIfDue(PROJECT, "Update", input);
+    expect(hub.db.all("SELECT sent_ms FROM queued_writes")).toEqual([{ sent_ms: null }]);
+    expect(await leads(hub).moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+    expect((await kit.wake(order.workstreamId)).text).toContain("Recovery needed: acme/web#7");
+    expect((await kit.wake(order.workstreamId)).text).not.toContain("Recovery needed:");
+  } finally {
+    queue.stop();
+  }
+});
+
+test("a crash preparing a fresh session leaves recovery for its first durable turn", async () => {
+  const { hub, wiring, input, capable } = await freshDelivery();
   const snapshot = tempHome();
   cleanups.push(snapshot.done);
-  const capable = (target: Hub) => (link(target) as unknown as { capabilities: Map<string, Set<string>> }).capabilities
-    .set(PROJECT.machineId, new Set([CAP_LAUNCH_AHEAD]));
-  capable(hub);
   wiring.ports.launch = async () => {
     await Promise.resolve();
     hub.db.conn.query("VACUUM INTO ?").run(`${snapshot.dir}/hub.sqlite`);
@@ -327,7 +354,7 @@ test("a crash preparing a fresh session leaves recovery for its first durable tu
   }
 });
 
-test("a connected recovery survives a crash at handoff and replays the original runner request", async () => {
+test.each(["open", "stopped"] as const)("a connected recovery rechecks the order on replay with the original request: %s", async state => {
   const kit = delivery();
   const { hub, order } = kit;
   kit.park(7, kit.writer("failed"));
@@ -358,9 +385,10 @@ test("a connected recovery survives a crash at handoff and replays the original 
   });
   try {
     recoveryExpired(restarted);
+    leads(restarted).records.workstreamPut({ ...order, startedBy: starter, state });
     replay.start();
     await new Promise<void>(resolve => setImmediate(resolve));
-    expect(received).toEqual([{ id: request, text: expect.stringContaining("Update\n\nRecovery needed: acme/web#7") }]);
+    expect(received).toEqual([{ id: request, text: state === "stopped" ? "Update" : expect.stringContaining("Update\n\nRecovery needed: acme/web#7") }]);
     expect(db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
     expect(await withRecovery(restarted, PROJECT, input, "next", "Next", async text => text)).toBe("Next");
   } finally {
