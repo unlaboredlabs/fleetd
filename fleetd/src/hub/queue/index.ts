@@ -26,7 +26,7 @@ export type SendMode = "plain" | "boundary" | "now";
 export type SendOpts = { mode?: SendMode; steer?: string; riders?: string[] };
 
 /** A message the node took. */
-export type Sent = { runId?: string; behindRun?: boolean };
+export type Sent = { runId?: string; behindRun?: boolean; differentText?: true };
 
 export type SendResult = {
   runId?: string;
@@ -306,9 +306,10 @@ export class WriteQueue {
 
   // The row goes and its final event comes in one transaction: a hub that dies between them must neither lose the event
   // nor leave the row to end a second time.
-  private delivered(row: Row, runId: string | undefined): void {
+  private delivered(row: Row, { runId, differentText }: Sent, accepted: () => void): void {
     this.hub.db.transaction(() => {
       if (!this.take(row)) return;
+      if (!differentText) accepted();
       const now = this.now();
       this.emit({
         at: isoMs(now),
@@ -408,7 +409,7 @@ export class WriteQueue {
         }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
         const target = { machineId: row.machine_id, threadId: row.thread_id };
-        const message = queuedRecovery(this.hub, target, row.client_request_id, row.message, row.sent_ms !== null);
+        const { message, accepted } = queuedRecovery(this.hub, target, row.client_request_id, row.message, row.sent_ms !== null);
         this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ? WHERE write_id = ?").run(this.now(), row.write_id);
         this.inFlight.add(row.write_id);
         let result: Sent | typeof TIMED_OUT | WriteError | Error;
@@ -430,7 +431,7 @@ export class WriteQueue {
           if (!this.writer.isConnected(machineId, row.thread_id)) continue;
           console.warn(`write queue: the node on ${machineId} refused a queued message to ${row.thread_id}: ${result.message}`);
           this.expired(row, "refused");
-        } else this.delivered(row, result.runId);
+        } else this.delivered(row, result, accepted);
       }
     } finally {
       this.flushers.delete(machineId);

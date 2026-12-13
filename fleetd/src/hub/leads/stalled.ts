@@ -37,7 +37,7 @@ export function beforeRecovery(hub: Hub, request: string, prompt: string): strin
   return dispatch?.prompt === prompt ? dispatch.text : prompt;
 }
 
-export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, text: string, replay: boolean): string {
+export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, text: string, replay: boolean) {
   const records = new ChangeRecords(hub.db);
   const rows = hub.db.all<{ data: string; input: string | null }>(`SELECT c.data, i.input FROM train_waits s
     JOIN changes c ON c.n = CAST(substr(s.change_id, 2) AS INTEGER)
@@ -46,14 +46,21 @@ export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, tex
     WHERE s.kind = ? AND json_extract(s.state, '$.request') = ? ORDER BY s.since_ms, c.n`,
     [thread.machineId, thread.threadId, sendRunId(thread, request), STRANDED, request]);
   const lines: string[] = [];
+  const omitted: string[] = [];
   for (const row of rows) {
     const change = JSON.parse(row.data) as Change;
     const notice = stranded(records, change, hub.clock.now());
     if (notice && row.input && eligibleFor(hub, inputOrigin(hub, change.projectRef, [JSON.parse(row.input) as LeadInput]), change)) {
       lines.push(notice.line);
-    } else if (!replay) releaseRecovery(hub, change.changeId, request);
+    } else if (replay) omitted.push(change.changeId);
+    else releaseRecovery(hub, change.changeId, request);
   }
-  return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
+  return {
+    message: lines.length ? `${text}\n\n${lines.join("\n")}` : text,
+    accepted() {
+      for (const changeId of omitted) releaseRecovery(hub, changeId, request);
+    },
+  };
 }
 
 export function eligibleRecovery(hub: Hub, project: ProjectRef, input: LeadInput | undefined): Stranded[] {
