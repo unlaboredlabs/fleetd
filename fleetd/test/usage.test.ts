@@ -10,6 +10,7 @@ import { register } from "../src/hub/usage/tools.ts";
 import {
   brake,
   brakeText,
+  breakerMessage,
   CHECK_BACKOFF_MS,
   type Owner,
   type ParkedKind,
@@ -21,6 +22,7 @@ import { usage } from "../src/hub/usage/wire.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { NewEvent, WaitInput } from "../src/hub/store/events.ts";
+import { trim } from "../src/hub/store/new_event.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import { key, kit } from "./work-kit.ts";
 
@@ -50,6 +52,36 @@ const appended = (seq: number, e: NewEvent): HubEvent => ({ ...e, seq }) as HubE
 const owner = (kind: ParkedKind, taskId?: string): Owner => ({ kind, ...(taskId ? { taskId } : {}) });
 
 describe("state", () => {
+  test("legacy provider notices restore the named breaker and resume without moving a machine pause", () => {
+    const state = new UsageState();
+    const model = "gpt-6.3-astra";
+    const parked = { leads: 1, tasks: 1 };
+    const legacy = (login: string) => appended(1, {
+      at: isoMs(0), type: "usage.breaker", machineId: "devbox",
+      summary: breakerMessage(login, "rate_limit", undefined, model, false, parked), data: { class: "rate_limit", model, parked },
+    });
+    for (const login of ["devbox@openai:hub", "devbox@google:p_aaaaaaaa"]) {
+      state.apply(legacy(login), undefined, undefined);
+      expect(state.gate(login, 0)).toBeDefined();
+      expect(state.gate("devbox", 0)).toBeUndefined();
+      const resume = resumedEvent(login, isoMs(1), [], true, "reset")!;
+      state.apply(appended(2, { ...resume, data: { breakerCleared: true, by: "reset", threads: [] } }), undefined, undefined);
+      expect(state.gate(login, 1)).toBeUndefined();
+    }
+    state.apply(legacy("devbox"), undefined, undefined);
+    expect(state.gate("devbox", 0)).toBeDefined();
+    expect(state.gate("devbox@openai:hub", 0)).toBeUndefined();
+  });
+
+  test("a large reset keeps its provider and breaker through event log trimming", () => {
+    const sent = Array.from({ length: 23 }, (_, index) => ({
+      threadId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, kind: "review" as const, taskId: `T${10000 + index}`,
+    }));
+    const reset = trim(resumedEvent("devbox@openai:hub", isoMs(1), sent, true, "reset")!);
+    expect(reset.data).toMatchObject({ modelAccountKey: "openai:hub", breakerCleared: true, by: "reset" });
+    expect(reset.summary).toContain("23 parked threads");
+  });
+
   test("trips one breaker on two same-class limits within 10 minutes and resumes lead, review, write at the reset", () => {
     const s = new UsageState();
     const reset = 2 * HOUR;

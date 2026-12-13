@@ -60,15 +60,18 @@ export type LeadHooks = {
   /** Why no lead may start or take a turn on this hub now: it moved to fleetd cloud (hub/transfer/move.ts). */
   moved?(): string | undefined;
   /** The usage layer: the pause on the machine the lead runs (or would run) on, a thread's park and hold, and when a hold clears. */
-  usageGate?(r: ProjectRef, runMachine?: string): string | undefined;
+  usageGate?(r: ProjectRef, runMachine?: string, model?: string): string | undefined;
   parkedOf?(thread: ThreadRef): UsageParked | undefined;
   usageHold?(thread: ThreadRef): string | undefined;
   whenClear?(thread: ThreadRef): Promise<void>;
   /** The train's digest lines, and the work area's Elsewhere lines. */
   trainLines?(r: ProjectRef, since: string | undefined): string[] | undefined;
   elsewhere?(r: ProjectRef): string[] | undefined;
-  /** A queued `unanswered` wake's text at delivery, for the messages it asks for still unanswered, or none (chat/unanswered.ts). */
-  unansweredAsk?(r: ProjectRef): string | undefined;
+  /**
+   * A queued `unanswered` wake's text at delivery, for the messages it asks for still unanswered, and their ids, or none
+   * (chat/unanswered.ts).
+   */
+  unansweredAsk?(r: ProjectRef): { text: string; ids: string[] } | undefined;
   /** Whether the project's lead is mid-turn, as its thread last said (chat/flow.ts). */
   leadWorking?(r: ProjectRef): boolean;
 };

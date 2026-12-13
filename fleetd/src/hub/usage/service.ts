@@ -15,6 +15,7 @@ import type {
   UsageStatus,
 } from "../../shared/contracts.ts";
 import { accountFromKey } from "../claude_accounts/index.ts";
+import { localUsageKey } from "../model_accounts/index.ts";
 import { BATCH_MS, type NewEvent, type WaitInput, type WaitResult } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { limitOfEvent, type UsageParked } from "./classify.ts";
@@ -156,8 +157,11 @@ export class Usage {
 
   private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined {
     if (event.machineId === undefined || event.threadId === undefined) return undefined;
-    if (replayAccounts !== undefined) return replayAccounts.get(`${event.machineId}\0${event.threadId}`);
-    return this.deps.accountOf({ machineId: event.machineId, threadId: event.threadId });
+    const account = replayAccounts !== undefined
+      ? replayAccounts.get(`${event.machineId}\0${event.threadId}`)
+      : this.deps.accountOf({ machineId: event.machineId, threadId: event.threadId });
+    const model = (event.data as { model?: unknown } | undefined)?.model;
+    return account ?? (typeof model === "string" ? localUsageKey(model) : undefined);
   }
 
   private apply(event: HubEvent, replayAccounts?: Map<string, string>): void {
