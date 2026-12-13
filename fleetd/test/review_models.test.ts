@@ -636,7 +636,9 @@ test("a late unrelated verdict cannot hide the bound reports or replace open cla
   l.restart();
   const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
-  const result = reviewRead(hub, lead, { pr: current.prUrl }).prs[0]!;
+  const read = reviewRead(hub, lead, { pr: current.prUrl });
+  if (!("prs" in read)) throw new Error("Expected a short review");
+  const result = read.prs[0]!;
   expect(result.reviews.map(v => v.taskId)).toEqual(["T53", "T52"]);
   expect(result.open?.map(f => f.claim)).toEqual(["lost refund"]);
   expect(openBlocking(l.k.db, current.prUrl)).toContain("lost refund");
@@ -706,7 +708,7 @@ test("revision: the lead can find its pending decision past 200 newer Changes wi
   const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
   for (const pr of [c.prUrl, "#32", undefined]) {
-    expect(reviewRead(hub, lead, { pr }).prs).toMatchObject([{ pr: c.prUrl, decision: { request: l.run().pending!.request } }]);
+    expect(reviewRead(hub, lead, { pr })).toMatchObject({ prs: [{ pr: c.prUrl, decision: { request: l.run().pending!.request } }] });
   }
   expect(() => reviewRead(hub, { ...lead, projectRef: { ...PROJECT, projectId: "other" } }, { pr: c.prUrl })).toThrow("not one of");
 });
