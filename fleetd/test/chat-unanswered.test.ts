@@ -717,11 +717,38 @@ test.each(["node", "hub", "active", "active with lost ack"])("Stop respects the 
   }
 });
 
-test.each(["restart", "switch", "move"])("Stop during %s recovery retires the recovered ask without granting authority", async (how) => {
+test("Stop before the first live snapshot after restart retires both joined inputs but not a queued one", async () => {
+  const { hub, thread, restart, done } = await restartRig();
+  try {
+    const add = (text: string) => chat(hub()).add(PROJECT, { author: "human", text, delivery: "steer" }).message.messageId;
+    const joined = [add("Export the report"), add("Include a summary")].map((id) => sendRunId(thread, `chat:${id}`));
+    const queued = add("Which queue?");
+    nodeTurn(hub(), thread, joined, [sendRunId(thread, `chat:${queued}`)]);
+    const tracked = executors(hub()).tracked(thread)!;
+    expect(tracked.turnRunIds).toEqual(joined);
+    running(hub(), thread, tracked.runId!);
+    restart();
+    executors(hub()).call = async () => ({ kind: "done" });
+    expect(await stopLead(hub(), PROJECT)).toBe(true);
+    expect(leads(hub())["recovery"](PROJECT, thread).ids).toEqual([queued]);
+  } finally {
+    done();
+  }
+});
+
+test.each(["restart", "switch", "move", "long recap", "Send Now aside"])("Stop during %s recovery retires the recovered ask without granting authority", async (how) => {
   const { hub, done } = await restartRig();
   try {
     const area = leads(hub());
     const active = chat(hub()).add(PROJECT, { author: "human", text: "Export the report", delivery: "turn" }).message;
+    if (how === "long recap") {
+      for (let index = 0; index < 100; index++) chat(hub()).add(PROJECT, { author: "human", text: `Question ${index}`, delivery: "steer" });
+      for (let index = 0; index < 3; index++) chat(hub()).add(PROJECT, { author: "human", text: `${index} ${"x".repeat(4000)}`, delivery: "turn" });
+    }
+    if (how === "Send Now aside") {
+      const later = chat(hub()).add(PROJECT, { author: "human", text: "What's blocked?", delivery: "now" }).message;
+      chat(hub()).setInterrupted(later, [active.messageId]);
+    }
     const prompts: string[] = [];
     leadWiring(hub()).ports.launch = async (machine, input) => {
       prompts.push(input.prompt);
@@ -731,9 +758,9 @@ test.each(["restart", "switch", "move"])("Stop during %s recovery retires the re
       nodeTurn(hub(), thread, [run]);
       return thread.threadId;
     };
-    if (how === "restart") await area.restart(PROJECT);
+    if (how === "move") expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
     else if (how === "switch") await area.switchSoon(PROJECT);
-    else expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
+    else await area.restart(PROJECT);
     expect(prompts[0]).toContain(active.text);
     expect(leadOrigin(hub(), PROJECT).kind).toBe("unknown");
     expect(await stopLead(hub(), PROJECT)).toBe(true);

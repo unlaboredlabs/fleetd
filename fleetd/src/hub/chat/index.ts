@@ -425,13 +425,14 @@ export class Chat {
    * The person's messages in the session that no lead answer covers (answers.ts `openIds`), oldest first, of the
    * project's recent chat. Held ones aren't in the session yet; history isn't the person's.
    */
-  open(r: ProjectRef): ChatMessage[] {
+  open(r: ProjectRef, limit = 100): ChatMessage[] {
     const recent = this.many(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
        AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
-       ORDER BY seq DESC LIMIT 100`,
+       ORDER BY seq DESC LIMIT ?3`,
       r.machineId,
       r.projectId,
+      limit,
     );
     const ids = openIds(recent);
     return recent.filter((m) => m.author === "human" && ids.has(m.messageId)).reverse();

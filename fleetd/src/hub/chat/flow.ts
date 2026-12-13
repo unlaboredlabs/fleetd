@@ -34,7 +34,7 @@ import { executors } from "../executor/index.ts";
 import { fromExecutor, READ_TIMEOUT_MS } from "../executor/rules.ts";
 import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
-import { leads } from "../leads/index.ts";
+import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
 import { CONNECT_MODEL, placeLead } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
@@ -48,7 +48,7 @@ import { prompts } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
-import { bindInput, sentInput } from "../leads/inputs.ts";
+import { bindInput, recoveryQuestions, sentInput } from "../leads/inputs.ts";
 import { latestRun, sendRunId } from "../executor/sessions.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -971,17 +971,19 @@ export async function startNow(hub: Hub, r: ProjectRef): Promise<boolean> {
 
 function stopping(hub: Hub, r: ProjectRef, thread: ThreadRef): ChatMessage[] {
   const c = chat(hub);
-  const open = openFor(hub, r);
   const node = executors(hub);
   const current = node.synchronizedThread(thread) ?? node.tracked(thread);
-  const run = current?.activeRunId ?? current?.runId ?? store(hub).threadGet(thread)?.lastRunId;
+  const liveRun = current?.activeRunId ?? current?.runId;
+  const stored = liveRun ? undefined : store(hub).threadGet(thread);
+  const run = liveRun ?? stored?.lastRunId;
   if (!run) {
     const last = c.lastHuman(r);
     if (!last || last.delivery === "queued" || standing(hub, r, last.messageId) !== "unchecked") return [];
     if ((parseMs(last.createdAt) ?? 0) < (leadEnds(hub).of(r, thread) ?? 0)) return [];
-    return open.filter((m) => m.messageId === last.messageId);
+    return openFor(hub, r).filter((m) => m.messageId === last.messageId);
   }
-  const runs = new Set([run, ...(current?.turnRunIds ?? [])]);
+  const runs = new Set([run, ...(current?.turnRunIds ?? stored?.turnRunIds ?? [])]);
+  const open = openFor(hub, r, new Set(recoveryQuestions(hub, r, thread, runs)));
   open.push(...c.held(r).filter((m) => m.author === "human"));
   const bound = c.runsBound(r, open.map((m) => m.messageId));
   return open.filter((m) => runs.has(sendRunId(thread, `chat:${m.messageId}`)) || bound.get(m.messageId)?.some((id) => runs.has(id)));
@@ -995,7 +997,7 @@ export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
   await interruptNow(hub, thread);
   const c = chat(hub);
   hub.db.transaction(() => {
-    for (const m of [...c.open(r), ...c.held(r)]) {
+    for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
       if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
       writeQueue(hub).retireChat(thread, m.messageId);
       c.release(m);

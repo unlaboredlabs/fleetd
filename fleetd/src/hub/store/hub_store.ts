@@ -12,6 +12,7 @@ import type {
   Timestamp,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import type { Executors } from "../executor/index.ts";
 import * as projectSettings from "../project_lead/store.ts";
 import * as avatar from "../projects/avatar.ts";
 import * as icon from "../projects/icon.ts";
@@ -24,12 +25,13 @@ export type StoredThread = {
   lastSequence?: number;
   /** The session's latest run id when this row was written. */
   lastRunId?: string;
+  turnRunIds?: string[];
   /** That run's phase: a ThreadStatus, or "usage_limited". */
   lastRunStatus?: string;
 };
 
 /** The hub's one store, `hub.area("store")`. */
-export const store = (hub: Hub) => hub.area("store", (h) => new HubStore(h.db));
+export const store = (hub: Hub) => hub.area("store", (h) => new HubStore(h.db, (thread) => h.peek<Executors>("executors")?.tracked(thread)?.turnRunIds));
 
 /**
  * The machine-owned tables `machineRemove` clears by `machine_id`: the machine itself, its keys/roles/caps,
@@ -281,10 +283,10 @@ const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const MACHINE_UPSERT =
   "INSERT INTO machines (machine_id, data) VALUES (?, ?) ON CONFLICT (machine_id) DO UPDATE SET data = excluded.data";
 
-type ThreadRow = { data: string; last_sequence: number | null; last_run_id: string | null; last_run_status: string | null };
+type ThreadRow = { data: string; last_sequence: number | null; last_run_id: string | null; last_run_status: string | null; turn_run_ids: string | null };
 
 export class HubStore {
-  constructor(readonly db: HubDb) {}
+  constructor(readonly db: HubDb, private readonly turnRuns?: (thread: ThreadRef) => string[] | undefined) {}
 
   private get conn(): Database {
     return this.db.conn;
@@ -619,15 +621,18 @@ export class HubStore {
   /** An absent `lastSequence`, `lastRunId` or `lastRunStatus` keeps the stored one. */
   threadUpsert(stored: StoredThread): void {
     const t = stored.thread;
+    const runs = stored.turnRunIds ?? this.turnRuns?.(t);
+    const joined = stored.lastRunId && runs && runs.length > 1 && runs.includes(stored.lastRunId);
     this.conn
       .query(
-        `INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, last_sequence, last_run_id, last_run_status, data)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, last_sequence, last_run_id, last_run_status, data, turn_run_ids)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (machine_id, thread_id) DO UPDATE SET
          project_id = excluded.project_id, last_progress_at = excluded.last_progress_at,
          last_sequence = COALESCE(excluded.last_sequence, threads.last_sequence),
          last_run_id = COALESCE(excluded.last_run_id, threads.last_run_id),
-         last_run_status = COALESCE(excluded.last_run_status, threads.last_run_status), data = excluded.data`,
+         last_run_status = COALESCE(excluded.last_run_status, threads.last_run_status), data = excluded.data,
+         turn_run_ids = excluded.turn_run_ids`,
       )
       .run(
         t.machineId,
@@ -638,19 +643,21 @@ export class HubStore {
         stored.lastRunId ?? null,
         stored.lastRunStatus ?? null,
         JSON.stringify(t),
+        joined ? JSON.stringify(runs) : null,
       );
   }
 
   threadGet(r: ThreadRef): StoredThread | undefined {
     const row = this.conn
       .query<ThreadRow, [string, string]>(
-        "SELECT data, last_sequence, last_run_id, last_run_status FROM threads WHERE machine_id = ? AND thread_id = ?",
+        "SELECT data, last_sequence, last_run_id, last_run_status, turn_run_ids FROM threads WHERE machine_id = ? AND thread_id = ?",
       )
       .get(r.machineId, r.threadId);
     if (!row) return undefined;
     const out: StoredThread = { thread: JSON.parse(row.data) as ThreadSummary };
     if (row.last_sequence !== null) out.lastSequence = row.last_sequence;
     if (row.last_run_id !== null) out.lastRunId = row.last_run_id;
+    if (row.turn_run_ids !== null) out.turnRunIds = JSON.parse(row.turn_run_ids) as string[];
     if (row.last_run_status !== null) out.lastRunStatus = row.last_run_status;
     return out;
   }

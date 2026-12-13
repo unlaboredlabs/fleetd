@@ -7,7 +7,7 @@
 // `(quiet)` as silence, since an earlier end already checked the person's message, or it is answered.
 import type { ChatMessage, HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { leads } from "../leads/index.ts";
+import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { turnMessages } from "../leads/inputs.ts";
 import { unanswered as waitingIds } from "../leads/recap.ts";
 import { leadWiring } from "../leads/ports.ts";
@@ -44,9 +44,10 @@ const forLead = (m: ChatMessage) => !(m.mentionFrom === undefined && (m.mentions
  * isn't asked for: the lead was told of it with the Send Now, and the chat says so once if no reply names it
  * (`interruptedLeft`).
  */
-export const openFor = (hub: Hub, r: ProjectRef) => {
+export const openFor = (hub: Hub, r: ProjectRef, recovered?: ReadonlySet<string>) => {
   const aside = new Set(recentChat(hub, r).flatMap((m) => m.interrupted ?? []));
-  return chat(hub).open(r).filter((m) => forLead(m) && !aside.has(m.messageId));
+  const open = chat(hub).open(r, recovered ? RECENT_CHAT_ROWS : undefined);
+  return open.filter((m) => recovered?.has(m.messageId) || (forLead(m) && !aside.has(m.messageId)));
 };
 
 /**
@@ -156,16 +157,13 @@ export function unansweredLater(hub: Hub, r: ProjectRef, thread: ThreadRef, seq:
   if (fresh.length > 0) setFact(hub, r, fresh.map((m) => m.messageId), "deferred");
 }
 
-/** How many of the chat's newest messages the Send Now checks read: as the lead's recap does. */
-const RECENT_ROWS = 200;
-
 /** The project's chat newest first, none held for the lead. */
 function recentChat(hub: Hub, r: ProjectRef): ChatMessage[] {
   return hub.db
     .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
       r.machineId,
       r.projectId,
-      RECENT_ROWS,
+      RECENT_CHAT_ROWS,
     ])
     .map((row) => JSON.parse(row.data) as ChatMessage);
 }

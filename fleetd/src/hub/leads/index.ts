@@ -61,7 +61,7 @@ const heldBy = (error: ToolError): AutoStart => ({ kind: "held", error, message:
 /** A lead idle this long has lost its prompt cache (1 hour for leads). */
 export const LEAD_FRESH_AFTER_MS = 3_600_000;
 /** The chat rows a fresh lead session's recap reads (recap.ts bounds what it keeps). */
-const RECENT_CHAT_ROWS = 200;
+export const RECENT_CHAT_ROWS = 200;
 /**
  * How long a person's Restart lead waits for the turn it stopped to end and the chat to follow that end (its closing
  * reply stamped, its working state cleared) before the new session takes over: past it, the new session starts anyway.
@@ -1035,7 +1035,7 @@ export class Leads {
   private startedAgain(r: ProjectRef): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
     const open = unanswered(messages);
-    return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open }), open), ids: [...open] };
+    return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true }), open), ids: [...open] };
   }
 
   /** The project's chat newest first, none held for the lead. */
