@@ -3,6 +3,7 @@
 import type { Brief, HubEventType, IntakeChannel, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
+import { onClose } from "../checklist/index.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
@@ -223,6 +224,8 @@ export class Workstreams {
     if (waited.length > 0) {
       next += ` Dropped the CI and merge waits of ${waited.join(", ")}: they won't wake, so nobody confirms those runs or merges.`;
     }
+    const reminder = onClose(this.hub, caller, id);
+    if (reminder) next += `\n${reminder}`;
     return { workstreamId: id, state: "done", next };
   }
 

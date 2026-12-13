@@ -202,7 +202,8 @@ export function renderLeadDigest(input: DigestInput): string {
   for (const pass of [1, 0]) {
     for (const [i, floor] of dropOrder) {
       const s = sections[i] as Section;
-      while (chars(text) > DIGEST_MAX_CHARS && s.items.length > floor * pass) {
+      const keep = i === CHECKLIST && s.items[1]?.startsWith("- Reconcile ") ? 2 : 0;
+      while (chars(text) > DIGEST_MAX_CHARS && s.items.length > Math.max(keep, floor * pass)) {
         s.items.pop();
         s.omitted += 1;
         text = render();

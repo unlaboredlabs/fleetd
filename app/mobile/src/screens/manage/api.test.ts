@@ -1,10 +1,20 @@
 import { expect, it } from "vitest";
 import { readInfo, type Hub } from "./api";
-import { openChanges } from "./model";
+import { checklist, openChanges } from "./model";
 
 const projectRef = { machineId: "devbox", projectId: "shop" };
 const target = { state: "open", repo: "devbox/storefront", number: 1, title: "Update total" };
 const has = { skills: false, dms: false };
+
+it("does not claim the visible plan is the whole history when every slot is open", async () => {
+  const items = Array.from({ length: 50 }, (_, index) => ({ id: index + 1, text: "Work", state: "doing", updatedAt: new Date(0).toISOString() }));
+  const hub = {
+    call: async (tool: string) => ({ ok: true, output: tool === "checklist_get" ? { items, truncated: true } : { prs: [] } }),
+  } as unknown as Hub;
+  const info = await readInfo(hub, projectRef, 0, has);
+  expect(checklist(info.checklist ?? [], info.checklistTruncated).summary).toBe("50 open · Some completed items aren’t shown");
+  expect(checklist(info.checklist ?? []).summary).toBe("0 of 50 done");
+});
 
 it("reaches Shipping changes after a page of drafts and stops at closed history", async () => {
   const calls: { cursor?: string }[] = [];

@@ -163,7 +163,7 @@ const CHECKLIST_SHOWN = 8;
 export interface Checklist {
   /** What's being done first, then what's to do, then what's done. */
   readonly items: readonly TodoItem[];
-  /** "3 of 7 done", or undefined for an empty one. */
+  /** Progress or a partial-history notice, undefined for an empty one. */
   readonly summary?: string;
   /** Left out past CHECKLIST_SHOWN. */
   readonly more: number;
@@ -171,12 +171,13 @@ export interface Checklist {
 
 const ORDER: Record<TodoItem["state"], number> = { doing: 0, todo: 1, done: 2 };
 
-export const checklist = (items: readonly TodoItem[]): Checklist => {
+export const checklist = (items: readonly TodoItem[], truncated = false): Checklist => {
   const sorted = [...items].sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.id - b.id);
   const done = items.filter((i) => i.state === "done").length;
+  const summary = truncated ? `${String(items.length - done)} open · Some completed items aren’t shown` : `${String(done)} of ${String(items.length)} done`;
   return {
     items: sorted.slice(0, CHECKLIST_SHOWN),
-    ...(items.length === 0 ? {} : { summary: `${String(done)} of ${String(items.length)} done` }),
+    ...(items.length === 0 ? {} : { summary }),
     more: Math.max(0, sorted.length - CHECKLIST_SHOWN),
   };
 };
