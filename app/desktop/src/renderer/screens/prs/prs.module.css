@@ -320,6 +320,31 @@
   flex-direction: column;
   gap: 2px;
 }
+.reviewers,
+.reviewerRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.reviewers {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+.reviewerForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.after,
+.reviewerForm > [role="status"] {
+  margin-top: var(--space-2);
+}
+.reviewerRow > [data-model-menu] {
+  flex: 1;
+}
+.reviewerForm > [data-model-menu] {
+  max-width: 100%;
+}
 .atWork {
   display: flex;
   flex-direction: column;

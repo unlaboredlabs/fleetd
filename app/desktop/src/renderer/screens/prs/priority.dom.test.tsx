@@ -5,11 +5,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import type { PrGetOutput, PrRow } from "../../../shared/contracts";
+import type { PrGetOutput, PrRow, ReviewAssignment } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
+import { preloadDialog } from "../../ui/primitives/Dialog";
 import { preloadToasts, Toaster } from "../../ui/primitives/Toast";
 import { PrDetail } from "./PrDetail";
 import { canPrioritize } from "./words";
@@ -39,7 +40,7 @@ let calls: { tool: string; input: unknown }[];
 let urgent: boolean;
 let refuse: { message: string; fix?: string } | undefined;
 
-beforeAll(() => preloadToasts());
+beforeAll(async () => { await Promise.all([preloadToasts(), preloadDialog()]); });
 beforeEach(() => {
   calls = [];
   urgent = false;
@@ -67,11 +68,16 @@ const got = (): PrGetOutput => ({
   links: { pr: ROW.url, checks: `${ROW.url}/checks`, files: `${ROW.url}/files` },
 });
 
-const render = async (detail: () => PrGetOutput = got) => {
+const render = async (detail: () => PrGetOutput = got, amend?: () => void) => {
   let listener: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
       calls.push({ tool, input });
+      if (tool === "review_amend") {
+        amend?.();
+        if (refuse !== undefined) return Promise.resolve({ ok: false, error: { code: "invalid", ...refuse } });
+        return Promise.resolve({ ok: true, output: { next: "Fresh review required." } });
+      }
       if (tool === "pr_priority") {
         if (refuse !== undefined) return Promise.resolve({ ok: false, error: { code: "forbidden", ...refuse } });
         urgent = (input as { urgent: boolean }).urgent;
@@ -190,4 +196,96 @@ it("offers only the choices sent for an incomplete review", async () => {
   }));
   const buttons = host.querySelectorAll('[aria-label="Review limit"] button');
   expect(Array.from(buttons, (b) => b.textContent)).toEqual(["One more round"]);
+  expect(host.textContent).not.toContain("Change reviewers");
+});
+
+const assignment: ReviewAssignment = {
+  revision: "first",
+  headSha: "a".repeat(40),
+  reviewers: [{ model: "private/archived", effort: "max" }, { model: "gpt-6.3-astra", effort: "high", mandate: "required" }],
+  models: [{ id: "gpt-6.3-astra", name: "Astra", company: "openai", defaultEffort: "medium", efforts: ["medium", "high"], speeds: ["fast"] }],
+};
+const reviewed = (reviewAssignment = assignment): PrGetOutput => ({
+  ...got(), reviewAssignment,
+  pr: { ...ROW, council: {
+    verdict: "reviewing", short: "Reviewing", line: "Review in progress.", round: 1, rounds: 3, lanes: [],
+    findings: [{ bucket: "must", state: "open", claim: "Retry charges twice.", by: "Astra" }],
+  } },
+});
+
+function button(name: string) {
+  const found = Array.from(document.querySelectorAll("button")).find((item) => (item.getAttribute("aria-label") ?? item.textContent) === name);
+  if (!found) throw new Error(`Missing button: ${name}`);
+  return found;
+}
+async function click(name: string) {
+  act(() => button(name).click());
+  await settle();
+  await settle();
+}
+
+it("discards edits on cancel and confirms only the exact reviewers for this PR and revision", async () => {
+  let current = assignment;
+  const reviewers = [{ model: "gpt-6.3-astra", effort: "high" as const }];
+  await render(() => reviewed(current), () => { current = { ...assignment, revision: "second", reviewers }; });
+  await click("Change reviewers");
+  expect(document.body.textContent).toContain("A fresh review will be required.");
+  expect(button("Confirm change").disabled).toBe(true);
+  await click("Remove private/archived · max");
+  expect(button("Confirm change").disabled).toBe(false);
+  expect(document.querySelector('[aria-label^="Remove Astra"]')).toBeNull();
+  await click("Cancel");
+  expect(calls.some((call) => call.tool === "review_amend")).toBe(false);
+  await click("Change reviewers");
+  expect(button("Reviewer 1: private/archived · max").textContent).toBe("private/archived · max");
+  await click("Remove private/archived · max");
+  await click("Confirm change");
+  expect(calls.filter((call) => call.tool === "review_amend").map((call) => call.input)).toEqual([
+    { repo: REPO, number: 233, revision: "first", headSha: assignment.headSha, reviewers, confirm: true },
+  ]);
+  expect(host.textContent).not.toContain("private/archived");
+  expect(host.textContent).toContain("Astra · high");
+  expect(host.textContent).toContain("Retry charges twice.");
+  expect(host.textContent).toContain("Checks");
+});
+
+it("offers only enabled reviewers, allows independent slots and reloads a refused edit without retrying", async () => {
+  let current = assignment;
+  refuse = { message: "Reviewers have changed." };
+  await render(() => reviewed(current), () => { current = { ...assignment, revision: "second", reviewers: [{ model: "gpt-6.3-astra", effort: "medium" }] }; });
+  await click("Change reviewers");
+  await click("Reviewer 1: private/archived · max");
+  expect(Array.from(document.querySelectorAll("[data-model]"), (entry) => entry.getAttribute("data-model"))).toEqual(["gpt-6.3-astra"]);
+  expect(document.querySelector("[data-speeds]")).toBeNull();
+  await click("Astra at high reasoning");
+  await click("Add reviewer");
+  await click("Astra at medium reasoning");
+  await click("Confirm change");
+  expect(calls.filter((call) => call.tool === "review_amend").map((call) => call.input)).toEqual([
+    expect.objectContaining({ reviewers: ["high", "high", "medium"].map((effort) => ({ model: "gpt-6.3-astra", effort })) }),
+  ]);
+  expect(document.body.textContent).toContain(refuse.message);
+  expect(host.textContent).toContain("Astra · medium");
+});
+
+it("won’t submit a draft if opening it refreshes the assignment", async () => {
+  let current = assignment;
+  await render(() => reviewed(current));
+  current = { ...assignment, revision: "second" };
+  await click("Change reviewers");
+  expect(document.body.textContent).toContain("Reopen to see the latest reviewers.");
+  expect(button("Confirm change").disabled).toBe(true);
+  await click("Cancel");
+  expect(calls.some((call) => call.tool === "review_amend")).toBe(false);
+});
+
+it("keeps confirmation off for the same reviewers in a different order", async () => {
+  const model = "gpt-6.3-astra";
+  await render(() => reviewed({ ...assignment, reviewers: [{ model, effort: "high" }, { model, effort: "medium" }] }));
+  await click("Change reviewers");
+  await click("Remove Astra · high");
+  await click("Add reviewer");
+  await click("Astra at high reasoning");
+  expect(button("Confirm change").disabled).toBe(true);
+  expect(document.body.textContent).toContain("Choose a different model, effort or number of reviewers.");
 });
