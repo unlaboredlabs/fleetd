@@ -711,7 +711,7 @@ export class SessionService {
       this.#retries.set(wait.runId, wait.attempt);
       this.#resend(id, wait.runId, Math.max(0, wait.atMs - Date.now()), wait.unread);
     }
-    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId);
+    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId, new Set(row.local.stoppedRetryIds));
     this.update(id, () => {});
   }
 
@@ -2212,6 +2212,7 @@ export class SessionService {
       throw invalid(`session ${id} was superseded by a newer thread`);
     }
     latest.local.started = true;
+    delete latest.local.stoppedRetryIds;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
     if (start !== undefined) latest.local.pidStart = String(start);
@@ -2598,7 +2599,7 @@ export class SessionService {
 
   /** Applies one process's events in order until it exits. Text deltas go only to followers, at most one frame per
    * DELTA_EVERY_MS. */
-  async #pump(id: string, live: Live, startRun: string | undefined): Promise<void> {
+  async #pump(id: string, live: Live, startRun: string | undefined, stoppedRetryIds?: Set<string>): Promise<void> {
     let runId = startRun;
     let delta: { messageId: string; text: string } | undefined;
     let deltaTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2638,6 +2639,7 @@ export class SessionService {
       try {
         if (typeof event === "string") continue;
         const [kind, body] = Object.entries(event)[0] as [string, any];
+        if ((kind === "RunStarted" || kind === "Joined" || kind === "RunEnded") && stoppedRetryIds?.has(body.run_id)) continue;
         switch (kind) {
           case "Delta":
             if (!this.#followed.has(id)) break;
@@ -3700,6 +3702,9 @@ export class SessionService {
       this.#withdrawLegacy(id);
       const pending = new Set(retryWaits.map((wait) => wait.runId));
       active = this.update(id, (c) => {
+        const stopped = new Set([...(c.row.local.stoppedRetryIds ?? []), ...pending]);
+        for (const [alias, run] of c.row.local.retryAliases ?? []) if (pending.has(run)) stopped.add(alias);
+        c.row.local.stoppedRetryIds = [...stopped];
         state.closeOut(c.runs.filter((run) => pending.has(run.id)), cause, c.at);
         if (!c.runs.some((run) => isActive(run.status))) this.#cancelPending(c);
         return c.runs.find((run) => isActive(run.status) && run.status !== "queued");
