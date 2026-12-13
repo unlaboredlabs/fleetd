@@ -5,6 +5,7 @@ import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts"
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { bindInput, moveInput } from "../leads/inputs.ts";
+import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import * as steers from "../steer/store.ts";
 import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
@@ -233,7 +234,7 @@ export class WriteQueue {
       target.machineId,
       target.threadId,
       clientRequestId,
-      message,
+      handed ? message : beforeRecovery(this.hub, clientRequestId, message),
       wakeId ?? null,
       now,
       now + this.ttlMs,
@@ -400,11 +401,13 @@ export class WriteQueue {
           }
         }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
-        this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ? WHERE write_id = ?").run(this.now(), row.write_id);
+        const target = { machineId: row.machine_id, threadId: row.thread_id };
+        const message = row.sent_ms === null ? queuedRecovery(this.hub, target, row.client_request_id, row.message) : row.message;
+        this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ?, message = ? WHERE write_id = ?").run(this.now(), message, row.write_id);
         this.inFlight.add(row.write_id);
         let result: Sent | typeof TIMED_OUT | WriteError | Error;
         try {
-          result = await within(SEND_TIMEOUT_MS, this.writer.sendWith({ machineId: row.machine_id, threadId: row.thread_id }, row.message, row.client_request_id, optsOf(row)));
+          result = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, row.client_request_id, optsOf(row)));
         } catch (error) {
           result = error as Error;
         } finally {
@@ -415,7 +418,7 @@ export class WriteQueue {
           // Lost the connection mid-send: wait for it again. Refused on a live connection: retrying won't help.
           if (result instanceof WriteError && result.kind === "MachineNotConnected") {
             // It never left: as unsent as before.
-            if (!result.handed && row.sent_ms === null) this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = NULL WHERE write_id = ?").run(row.write_id);
+            if (!result.handed && row.sent_ms === null) this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = NULL, message = ? WHERE write_id = ?").run(row.message, row.write_id);
             continue;
           }
           if (!this.writer.isConnected(machineId, row.thread_id)) continue;

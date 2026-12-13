@@ -10,8 +10,10 @@ import { numberOf, TaskRecords } from "./records.ts";
 
 export type { Funding };
 
+export class SharedFundingRefusal extends ToolError {}
+
 function refused(): never {
-  throw new ToolError("forbidden", "This request can't use the account that runs this shared work.",
+  throw new SharedFundingRefusal("forbidden", "This request can't use the account that runs this shared work.",
     "Keep the shared work as it is. New work can run in the requester's own order.");
 }
 

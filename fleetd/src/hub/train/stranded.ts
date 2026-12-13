@@ -1,4 +1,4 @@
-import type { Change, ProjectRef } from "../../shared/contracts.ts";
+import type { Change, ProjectRef, Task } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { numberOf, TaskRecords } from "../tasks/records.ts";
@@ -20,14 +20,22 @@ function reason(records: ChangeRecords, change: Change, now: number, conflict: b
   const order = db.query(`SELECT 1 FROM workstreams WHERE n = ? AND machine_id = ? AND project_id = ? AND state = 'open'`)
     .get(Number(change.workstreamId.slice(1)), machineId, projectId);
   if (!order || records.latestFor(change.repo, change.prNumber)?.changeId !== change.changeId) return;
-  const writer = change.taskId && TaskRecords.get(db, change.taskId)?.task;
-  if (writer && ["running", "queued", "idle"].includes(writer.state)) return;
-  const replacement = db.query(`SELECT 1 FROM tasks t JOIN workstreams w ON w.n = CAST(substr(t.workstream_id, 2) AS INTEGER)
-    WHERE t.machine_id = ? AND t.project_id = ? AND t.state IN ('running','queued','idle') AND w.state = 'open'
-      AND json_extract(t.data, '$.kind') = 'write' AND json_extract(t.data, '$.pr') = ? COLLATE NOCASE LIMIT 1`)
-    .get(machineId, projectId, change.prUrl);
-  if (replacement) return;
+  const writer = change.taskId ? TaskRecords.get(db, change.taskId)?.task : undefined;
+  const why = writerReason(records, change, writer, now, conflict);
+  if (!why) return;
+  const replacements = records.db.all<{ data: string }>(`SELECT t.data FROM tasks t JOIN workstreams w ON w.n = CAST(substr(t.workstream_id, 2) AS INTEGER)
+    WHERE t.machine_id = ? AND t.project_id = ? AND t.state IN ('running','queued','idle','done') AND w.state = 'open'
+      AND json_extract(t.data, '$.kind') = 'write' AND json_extract(t.data, '$.pr') = ? COLLATE NOCASE`,
+    [machineId, projectId, change.prUrl]);
+  if (replacements.some(row => !writerReason(records, change, JSON.parse(row.data) as Task, now, conflict))) return;
+  return why;
+}
+
+function writerReason(records: ChangeRecords, change: Change, writer: Task | undefined, now: number, conflict: boolean): string | undefined {
+  const { machineId, projectId } = change.projectRef;
+  const db = records.db.conn;
   if (!writer) return "no writer";
+  if (["running", "queued", "idle"].includes(writer.state)) return;
   if (writer.state === "cancelled") return "writer cancelled; no accepted handoff";
   if (writer.state === "failed") {
     const recovery = writer.recovery;

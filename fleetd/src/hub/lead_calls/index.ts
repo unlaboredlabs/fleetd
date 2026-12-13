@@ -12,6 +12,7 @@ import type { Hub } from "../api/hub.ts";
 import { callOrder, TOUCHING_OPS, touched } from "../chat/about.ts";
 import { OrderScopeRefusal } from "../leads/order_account.ts";
 import { recoveryForCall } from "../leads/stalled.ts";
+import { SharedFundingRefusal } from "../tasks/funding.ts";
 import { outsideEveryProject, projectIndexForCwd } from "./cwd.ts";
 import { decodeFrame } from "./decode.ts";
 import { checkCall } from "./policy.ts";
@@ -260,6 +261,10 @@ export class LeadCalls {
       result = await handler(caller, frame.call);
     } catch (error) {
       if (error instanceof OrderScopeRefusal) recovery?.(error.order);
+      if (error instanceof SharedFundingRefusal && recovery) {
+        const order = callOrder(this.hub, frame.call as Record<string, unknown>, undefined);
+        if (order) recovery(order);
+      }
       throw error;
     }
     // What the lead's turn did for an order is what its chat messages are about (chat/about.ts).

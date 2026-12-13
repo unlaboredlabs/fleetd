@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Change, Task } from "../src/shared/contracts.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -11,6 +12,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { recoveryExpired, withRecovery } from "../src/hub/leads/stalled.ts";
 import { fillHolds } from "../src/hub/prs/index.ts";
 import { row, rowCtx } from "../src/hub/prs/join.ts";
+import { WriteQueue } from "../src/hub/queue/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
@@ -103,6 +105,21 @@ test("the train observes the live PR and actual waits without altering gates or 
   await kit.scan();
   expect(kit.preview()).not.toContain("Recovery needed:");
   expect(kit.train.records.get(red.changeId)).toEqual(red);
+});
+
+test("a replacement on the PR keeps ownership while waiting on its dependency", async () => {
+  const kit = rig();
+  const change = kit.park(7, kit.writer("cancelled"));
+  const successor = kit.writer("running", change.prUrl);
+  await kit.scan();
+  kit.wait(successor, `https://github.com/${repo}/pull/8`);
+  TaskRecords.put(kit.hub.db.conn, { task: { ...successor, state: "done" } });
+  await kit.scan();
+  expect(kit.preview()).not.toContain("Recovery needed:");
+  kit.hub.db.conn.query("DELETE FROM ci_waits WHERE task_id = ?").run(successor.taskId);
+  kit.wait(successor, change.prUrl);
+  await kit.scan();
+  expect(kit.preview()).toContain("Recovery needed:");
 });
 
 test("an open question or live Monitor defers recovery until the wait ends", async () => {
@@ -242,6 +259,57 @@ test("concurrent dispatchers share a receipt across restarts, but not across rev
   expect(await dispatch("again")).toBe("Update");
 });
 
+test("a lost acknowledgement never frees a notice for a different request", async () => {
+  const kit = delivery();
+  const { hub, order } = kit;
+  kit.park(7, kit.writer("failed"));
+  await kit.scan();
+  const input = { kind: "order", workstreamId: order.workstreamId } as const;
+  const ack = Promise.withResolvers<void>();
+  const first = withRecovery(hub, PROJECT, input, "first", "Update", async text => { await ack.promise; return text; });
+  kit.clock.ms += BACK_IDLE_MS;
+  const restarted = new Hub(hub.config, hub.db, hub.clock);
+  const second = await withRecovery(restarted, PROJECT, input, "second", "Next", async text => text);
+  ack.resolve();
+  expect(await first).toContain("Recovery needed:");
+  expect(second).toBe("Next");
+});
+
+test("an offline write keeps its ordinary text but rechecks each recovery before first handoff", async () => {
+  const kit = delivery();
+  const { hub, order } = kit;
+  const merged = kit.park(7, kit.writer("failed"));
+  kit.park(8, kit.writer("failed"));
+  await kit.scan();
+  const input = { kind: "order", workstreamId: order.workstreamId } as const;
+  bindInput(hub, PROJECT, thread, sendRunId(thread, "offline"), input);
+  const received: string[] = [];
+  const queue = (online: boolean) => new WriteQueue(hub, {
+    isConnected: () => online,
+    awaitLive: async (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve())),
+    sendWith: async (_, text) => { received.push(text); return {}; },
+  });
+  const offline = queue(false);
+  await withRecovery(hub, PROJECT, input, "offline", "Ordinary update", text => offline.send(thread, text, "offline"));
+  kit.park(9, kit.writer("failed"));
+  await kit.scan();
+  bindInput(hub, PROJECT, thread, sendRunId(thread, "mixed"), input);
+  await withRecovery(hub, PROJECT, input, "mixed", "Mixed update", text => offline.send(thread, text, "mixed"));
+  bindInput(hub, PROJECT, thread, sendRunId(thread, "mixed"), { kind: "unknown" });
+  offline.stop();
+  kit.train.records.put({ ...merged, state: "merged" });
+  await kit.scan();
+  const online = queue(true);
+  online.start();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  online.stop();
+  expect(received).toHaveLength(2);
+  expect(received[0]).toStartWith("Ordinary update\n\nRecovery needed: acme/web#8");
+  expect(received[0]).not.toContain("acme/web#7");
+  expect(received[1]).toBe("Mixed update");
+  expect(kit.preview()).toContain("Recovery needed: acme/web#9");
+});
+
 test("only the starter's own message carries a personal follow-up", async () => {
   const kit = delivery();
   const { hub } = kit;
@@ -264,7 +332,9 @@ test("only an account refusal for the notice's own operation and turn reopens it
   const sibling = kit.writer("failed");
   const change = kit.park(7, writer);
   kit.park(8, sibling);
+  kit.park(10, sibling);
   await kit.scan();
+  kit.park(9, writer, { state: "ready", lastError: undefined });
   const receipt = await wake(order.workstreamId);
   registerLeadCalls(hub);
   const refuse = (taskId: string) => leadCalls(hub).answer(PROJECT.machineId, {
@@ -275,6 +345,8 @@ test("only an account refusal for the notice's own operation and turn reopens it
   expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
   expect(kit.preview()).not.toContain("Recovery needed:");
   nodeTurn(hub, thread, [sendRunId(thread, receipt.id), "mixed"]);
+  expect(await refuse(sibling.taskId)).toMatchObject({ error: { code: "forbidden" } });
+  expect(kit.preview()).not.toContain("Recovery needed:");
   expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
   expect(kit.preview()).toContain("Recovery needed: acme/web#7");
   expect(kit.preview()).not.toContain("Recovery needed: acme/web#8");
@@ -283,4 +355,27 @@ test("only an account refusal for the notice's own operation and turn reopens it
   kit.train.records.put({ ...change, headSha: "b".repeat(40) });
   expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
   expect(kit.preview()).not.toContain("Recovery needed:");
+});
+
+test("a shared-account refusal on the receiving turn preserves the notice for the next eligible wake", async () => {
+  const kit = delivery();
+  const { hub, order, wake } = kit;
+  leads(hub).records.workstreamPut(order);
+  const accounts = new ClaudeAccountStore(hub.db);
+  accounts.setSettings({ membersUseHubApi: false });
+  accounts.putSubscription("bo", { sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], connectedAt: order.createdAt });
+  const task = kit.writer("failed");
+  TaskRecords.put(hub.db.conn, { task: { ...task, threadRef: { ...thread, threadId: "writer" } } });
+  kit.park(7, task);
+  await kit.scan();
+  const receipt = await wake(order.workstreamId);
+  registerLeadCalls(hub);
+  bindInput(hub, PROJECT, thread, "mixed", { kind: "unknown" });
+  nodeTurn(hub, thread, [sendRunId(thread, receipt.id), "mixed"]);
+  const result = await leadCalls(hub).answer(PROJECT.machineId, {
+    id: "send", cwd: "/srv/shop", threadId: thread.threadId, call: { op: "task_message", taskId: task.taskId, message: "Please reconcile." },
+  });
+  expect(result).toMatchObject({ error: { code: "forbidden" } });
+  expect(kit.sent).toHaveLength(1);
+  expect((await wake(order.workstreamId)).text).toContain("Recovery needed: acme/web#7");
 });

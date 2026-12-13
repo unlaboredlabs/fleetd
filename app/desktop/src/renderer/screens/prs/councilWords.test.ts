@@ -42,6 +42,15 @@ const STOPPED = council({
 });
 
 describe("a PR's review as one verdict", () => {
+  it("groups a stranded screen check under Needs a look even with green CI and an approved review", () => {
+    const reason = "Recovery needed: checked on screens: step 2 failed twice";
+    const pr = row(council(), { changeId: "X1", state: "reviewing", length: 1, reason });
+    pr.review = { state: "approved", done: 1, needed: 1 };
+    pr.checks = { state: "passing", failed: 0, pending: 0, passed: 1 };
+    expect(listItems([pr])[0]).toMatchObject({ label: "Needs a look" });
+    expect(rowMeta(pr).state).toMatchObject({ tone: "failed", sentence: reason });
+  });
+
   it("says a stopped review needs you over where the queue has it, why it stopped as its sentence, and its short words", () => {
     const r = row(STOPPED, { changeId: "X1", state: "reviewing", length: 2 });
     expect(stateLine(r)).toEqual({
