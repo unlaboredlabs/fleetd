@@ -1,0 +1,128 @@
+// @vitest-environment happy-dom
+import { act, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useDeviceGestures, type FrameInput } from "./deviceGestures";
+import type { Place } from "./DeviceStage";
+import type { Stage } from "./scene";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const pose = { panel: "screen", hinge: 180, roll: 0, laptop: false } as const;
+const place = { current: null as Place | null };
+const input = {
+  onPointerDown: vi.fn(), onPointerMove: vi.fn(), onPointerUp: vi.fn(), onWheel: vi.fn(),
+  onKeyDown: vi.fn(), onKeyUp: vi.fn(), onPaste: vi.fn(), onContextMenu: vi.fn(),
+} satisfies NonNullable<FrameInput>;
+const stage = {
+  pick: (x: number, y: number) => x < 0.1 ? null : { x, y },
+  turnBy: vi.fn(), panBy: vi.fn(), zoomBy: vi.fn(), face: vi.fn(),
+};
+
+function View({ control }: { control: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const flat = useRef<HTMLDivElement>(null);
+  const { handlers, toggleInspect } = useDeviceGestures(box, flat, stage as unknown as Stage, control ? input : undefined, place, pose);
+  return <><div ref={box} {...handlers}><div ref={flat} /></div><button onClick={toggleInspect}>Inspect</button></>;
+}
+
+function setup() {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const control = (on: boolean) => act(() => root.render(<View control={on} />));
+  control(true);
+  const box = host.firstElementChild as HTMLDivElement;
+  box.getBoundingClientRect = () => new DOMRect(0, 0, 200, 400);
+  box.setPointerCapture = vi.fn();
+  const pointer = (kind: string, x: number, id = 1, type = "mouse") => {
+    box.dispatchEvent(new PointerEvent(`pointer${kind}`, { bubbles: true, clientX: x, clientY: 100, pointerId: id, pointerType: type }));
+  };
+  const inspect = () => act(() => host.querySelector("button")?.click());
+  const close = () => act(() => root.unmount());
+  return { control, box, pointer, inspect, close };
+}
+
+afterEach(() => vi.clearAllMocks());
+
+describe("phone inspection", () => {
+  it("keeps an outside drag local even when it crosses the screen, and releases a captured press at its last hit", () => {
+    const { pointer, close } = setup();
+    pointer("down", 5);
+    pointer("move", 100);
+    pointer("up", 110);
+    expect(stage.turnBy).toHaveBeenCalledWith(95, 0);
+    expect(input.onPointerDown).not.toHaveBeenCalled();
+    expect(input.onPointerUp).not.toHaveBeenCalled();
+    pointer("down", 50);
+    pointer("move", 70);
+    pointer("up", 5);
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    expect(input.onPointerUp).toHaveBeenCalledOnce();
+    expect(place.current?.(5, 100)).toEqual({ x: 0.35, y: 0.25 });
+    close();
+  });
+
+  it("sends neither taps nor keys while inspecting, and never forwards a stale release after handback", () => {
+    const { box, pointer, inspect, control, close } = setup();
+    inspect();
+    pointer("down", 100);
+    pointer("move", 140);
+    pointer("up", 140);
+    box.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "0" }));
+    expect(stage.turnBy).toHaveBeenCalledOnce();
+    expect(stage.face).toHaveBeenCalledOnce();
+    expect(input.onKeyDown).not.toHaveBeenCalled();
+    expect(input.onPointerDown).not.toHaveBeenCalled();
+    inspect();
+    pointer("down", 100);
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    control(false);
+    control(true);
+    pointer("up", 120);
+    expect(input.onPointerUp).not.toHaveBeenCalled();
+    close();
+  });
+
+  it("reserves trackpad pinch for anchored zoom and forwards ordinary scrolling only in control", () => {
+    const { box, inspect, close } = setup();
+    const scroll = (ctrlKey: boolean) => box.dispatchEvent(Object.assign(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -10 }), { ctrlKey, clientX: 75, clientY: 100 }));
+    expect(scroll(true)).toBe(false);
+    expect(stage.zoomBy).toHaveBeenCalledWith(Math.exp(0.1), 75, 100);
+    scroll(false);
+    inspect();
+    scroll(false);
+    expect(stage.zoomBy).toHaveBeenCalledTimes(2);
+    expect(input.onWheel).toHaveBeenCalledOnce();
+    close();
+  });
+
+  it("keeps tab, history navigation and unmatched key releases on this computer", () => {
+    const { box, close } = setup();
+    for (const key of ["Tab", "BrowserBack", "ArrowLeft", "a"]) {
+      box.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, code: key, altKey: key === "ArrowLeft" }));
+      box.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key, code: key }));
+    }
+    box.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Enter", code: "Enter" }));
+    expect(input.onKeyDown).toHaveBeenCalledOnce();
+    expect(input.onKeyUp).toHaveBeenCalledOnce();
+    close();
+  });
+
+  it("distinguishes a tap from an interrupted touch or a pinch without a stray remote press", () => {
+    const { pointer, close } = setup();
+    pointer("down", 50, 1, "touch");
+    pointer("cancel", 50, 1, "touch");
+    pointer("down", 50, 2, "touch");
+    pointer("down", 150, 3, "touch");
+    pointer("move", 180, 3, "touch");
+    pointer("up", 50, 2, "touch");
+    pointer("up", 180, 3, "touch");
+    expect(stage.zoomBy).toHaveBeenCalledWith(1.3, 100, 100);
+    expect(input.onPointerDown).not.toHaveBeenCalled();
+    pointer("down", 50, 4, "touch");
+    pointer("up", 50, 4, "touch");
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    expect(input.onPointerUp).toHaveBeenCalledOnce();
+    close();
+  });
+});

@@ -8,8 +8,9 @@
 // The picture comes as a ScreenSurface (surface.ts): its canvas is the 3D display's texture, redrawn on each picture,
 // and in the flat frame it is the display itself. While the screen is yours, a press on the 3D display goes to the
 // device at the point under it; anywhere else a drag turns the model.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { cx, Text } from "../../ui";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Text } from "../../ui";
+import { useDeviceGestures, type FrameInput } from "./deviceGestures";
 import { bodyOf, flatOf, poseOf, type Body, type Pose } from "./deviceModel";
 import type { Stage } from "./scene";
 import type { ScreenSurface } from "./surface";
@@ -32,8 +33,10 @@ const storedMode = (): ViewMode | undefined => {
 export interface StageView {
   readonly mode: ViewMode;
   readonly setMode: (mode: ViewMode) => void;
-  /** Back to facing you, fitted; only while turned. */
-  readonly face: (() => void) | undefined;
+  readonly face: () => void;
+  readonly zoomBy: (factor: number) => void;
+  readonly inspect: boolean;
+  readonly toggleInspect: (() => void) | undefined;
   /** 3D can't start here (no WebGL): only flat. */
   readonly flatOnly: boolean;
 }
@@ -51,31 +54,31 @@ export function DeviceStage({
   body,
   pose,
   surface,
+  flatOnly,
   screen,
   rail,
-  takes,
   input,
   placeRef,
   label,
   caption,
+  waiting,
 }: {
   body: Body;
   pose: Pose;
   /** The picture; absent until its first one. */
   surface: ScreenSurface | undefined;
+  flatOnly: boolean;
   /** The display's own element in the flat frame: the picture, and the words on an empty one. */
   screen: (style: CSSProperties) => ReactNode;
   /** The toolbar, given the view's state. */
   rail: (view: StageView) => ReactNode;
-  /** The screen is yours here: presses on its display go to the device. */
-  takes: boolean;
-  /** The device's input handlers (useFrameInput), for presses on the 3D display. */
-  input: Record<string, ((e: never) => void) | undefined> | undefined;
+  input: FrameInput;
   /** Set to the 3D display's point lookup while 3D shows, for `input`'s coordinates. */
   placeRef: RefObject<Place | null>;
   label: string;
   /** Words on the display before its first picture. */
   caption?: string;
+  waiting?: string | undefined;
 }) {
   // What the person chose on this computer, if they have.
   const [chosen, setChosen] = useState<ViewMode | undefined>(storedMode);
@@ -86,53 +89,49 @@ export function DeviceStage({
     window.localStorage.setItem(MODE_KEY, m);
     setChosen(m);
   };
-  const failed = renderer === "none";
+  const failed = flatOnly || renderer === "none";
   const three = !failed && (chosen === "3d" || (chosen === undefined && renderer === "gpu"));
-  // Back to facing you, while a drag has turned it.
-  const [face, setFace] = useState<{ run: () => void } | undefined>(undefined);
+  const box = useRef<HTMLDivElement>(null);
+  const flat = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const stage = useStage(three, box, canvas, body, pose, surface, setRenderer);
+  const { handlers, inspect, toggleInspect, face, zoomBy } = useDeviceGestures(box, flat, stage, input, placeRef, pose);
+  const controls = input !== undefined && !inspect;
+  const aspect = flatOf(body, pose).aspect;
   const view: StageView = {
     mode: three ? "3d" : "flat",
     setMode,
-    face: three ? face?.run : undefined,
+    face,
+    inspect,
+    toggleInspect,
+    zoomBy,
     flatOnly: failed,
   };
   return (
-    <div className={s.deviceAt} data-mode={view.mode}>
-      {/* The flat device stays put in both modes, so the picture's own elements (a replay's video, the live JPEG and
-          H.264 canvas) are never made anew when 3D and flat switch: in 3D they keep loading and playing out of sight,
-          and the model draws their picture. */}
-      <Flat body={body} pose={pose} screen={screen} away={three} />
-      {three ? (
-        <>
-          <Model
-            body={body}
-            pose={pose}
-            surface={surface}
-            takes={takes}
-            input={input}
-            placeRef={placeRef}
-            label={label}
-            onFace={setFace}
-            onRenderer={setRenderer}
-          />
-          {surface === undefined && caption !== undefined ? (
-            <span className={s.modelCaption}>
-              <Text size="xs" tone="quiet">
-                {caption}
-              </Text>
-            </span>
-          ) : null}
-        </>
-      ) : null}
+    <div className={s.deviceAt} data-mode={view.mode} data-wide={aspect > 1 || undefined} style={{ "--aspect": String(aspect) } as CSSProperties}>
+      <div
+        ref={box}
+        className={s.model}
+        role={controls ? "application" : "group"}
+        aria-label={controls ? `${label}: your clicks and keys go to it` : `${label}: ${three ? "drag or use arrow keys to turn, " : ""}scroll to zoom, double-click or press 0 to fit`}
+        tabIndex={0}
+        {...handlers}
+      >
+        <Flat body={body} pose={pose} screen={screen} away={stage !== null} frame={flat} />
+        {three ? <canvas ref={canvas} className={s.modelCanvas} data-stage="" /> : null}
+        {stage !== null && surface === undefined && caption !== undefined ? (
+          <span className={s.modelCaption}><Text size="xs" tone="quiet">{caption}</Text></span>
+        ) : null}
+        {waiting === undefined ? null : <span className={s.waiting} role="status"><Text size="xs" tone="quiet">{waiting}</Text></span>}
+      </div>
       {rail(view)}
     </div>
   );
 }
 
 /** The device flat, face on: a CSS frame the picture's shape, its corners the device's, an island, an iPad's camera, an open Duo's crease. */
-function Flat({ body, pose, screen, away }: { body: Body; pose: Pose; screen: (style: CSSProperties) => ReactNode; away: boolean }) {
+function Flat({ body, pose, screen, away, frame: ref }: { body: Body; pose: Pose; screen: (style: CSSProperties) => ReactNode; away: boolean; frame: RefObject<HTMLDivElement | null> }) {
   const f = flatOf(body, pose);
-  const ref = useRef<HTMLDivElement>(null);
   const last = useRef<{ box: Box; roll: number } | null>(null);
   // Turned or folded, it moves to its new shape from where it stood (turn.ts) rather than jumping.
   useLayoutEffect(() => {
@@ -144,7 +143,7 @@ function Flat({ body, pose, screen, away }: { body: Body; pose: Pose; screen: (s
     if (was === null || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const move = moveOf(was.box, box, turnBetween(ROLL_WORD[was.roll], ROLL_WORD[pose.roll]));
     if (move !== null) el.animate(keyframesOf(move), { duration: MOVE_MS, easing: EASE });
-  }, [f.aspect, pose.roll]);
+  }, [f.aspect, pose.roll, ref]);
   const pct = (n: number) => `calc(var(--w) * ${String(n)})`;
   const radius = (r: readonly number[]) => r.map(pct).join(" ");
   return (
@@ -191,40 +190,19 @@ const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
 const EASE =
   "linear(0, 0.056 5%, 0.177 10%, 0.316 15%, 0.449 20%, 0.566 25%, 0.665 30%, 0.744 35%, 0.807 40%, 0.855 45%, 0.893 50%, 0.921 55%, 0.942 60%, 0.958 65%, 0.969 70%, 0.978 75%, 0.984 80%, 0.988 85%, 0.992 90%, 0.994 95%, 1)";
 
-/** How far a press may move before it is a drag (px). */
-const SLOP = 3;
-
-/** The device in 3D: a WebGL canvas the stage's size; drags turn it, presses on its display go to the device while it's yours. */
-function Model({
-  body,
-  pose,
-  surface,
-  takes,
-  input,
-  placeRef,
-  label,
-  onFace,
-  onRenderer,
-}: {
-  body: Body;
-  pose: Pose;
-  surface: ScreenSurface | undefined;
-  takes: boolean;
-  input: Record<string, ((e: never) => void) | undefined> | undefined;
-  placeRef: RefObject<Place | null>;
-  label: string;
-  /** Says how to face it front again once a drag turned it, and undefined once it faces you. */
-  onFace: (face: { run: () => void } | undefined) => void;
-  onRenderer: (renderer: "gpu" | "software" | "none") => void;
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const stage = useRef<Stage | null>(null);
-  // While a press that began on the display is down: its last point on it.
-  const held = useRef<{ x: number; y: number } | null>(null);
+function useStage(
+  three: boolean,
+  box: RefObject<HTMLDivElement | null>,
+  canvas: RefObject<HTMLCanvasElement | null>,
+  body: Body,
+  pose: Pose,
+  surface: ScreenSurface | undefined,
+  onRenderer: (renderer: "gpu" | "software" | "none") => void,
+) {
   // The stage, once three.js (its own chunk, loaded only for a 3D device) has made it.
   const [made, setMade] = useState<Stage | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!three) return undefined;
     const el = canvas.current;
     const holder = box.current;
     if (el === null || holder === null) return undefined;
@@ -242,18 +220,11 @@ function Model({
         }
         const st = built;
         onRenderer(st.software() ? "software" : "gpu");
-        stage.current = st;
+
         const resize = () => st.resize(holder.clientWidth, holder.clientHeight);
         resize();
         observer = new ResizeObserver(resize);
         observer.observe(holder);
-        placeRef.current = (x, y) => {
-          const r = el.getBoundingClientRect();
-          const at = st.pick((x - r.left) / Math.max(1, r.width), (y - r.top) / Math.max(1, r.height));
-          // A press that slides off the display keeps its last point on it, as a finger at a real screen's edge.
-          if (at !== null && held.current !== null) held.current = at;
-          return at ?? held.current;
-        };
         setMade(st);
       },
       () => onRenderer("none"),
@@ -261,18 +232,13 @@ function Model({
     return () => {
       gone = true;
       observer?.disconnect();
-      placeRef.current = null;
-      stage.current = null;
+      setMade(null);
       built?.dispose();
     };
-  }, [placeRef, onRenderer]);
+  }, [three, box, canvas, onRenderer]);
   useEffect(() => {
     made?.set({ body, pose });
   }, [made, body, pose]);
-  // Taken over, the keys go to the device at once.
-  useEffect(() => {
-    if (takes) box.current?.focus();
-  }, [takes]);
   // The picture: its canvas the display's texture, redrawn on each new picture.
   useEffect(() => {
     if (made === null) return undefined;
@@ -280,76 +246,5 @@ function Model({
     if (surface === undefined) return undefined;
     return surface.onPicture(() => made.changed());
   }, [made, surface]);
-
-  const faceFront = () => {
-    stage.current?.face();
-    onFace(undefined);
-  };
-  // One gesture at a time: a press on the display (to the device), or a drag (turns the model).
-  const gesture = useRef<{ kind: "device" | "turn"; x: number; y: number; moved: boolean } | null>(null);
-  const call = (name: string, e: unknown) => (input?.[name] as ((e: unknown) => void) | undefined)?.(e);
-  return (
-    <div
-      ref={box}
-      className={s.model}
-      role={takes ? "application" : "img"}
-      aria-label={takes ? `${label}: your clicks and keys go to it; drag outside its screen to turn it` : `${label}: drag to turn it`}
-      tabIndex={takes ? 0 : undefined}
-      onPointerDown={(e) => {
-        if (e.button !== 0 && !takes) return;
-        const onScreen = takes && placeRef.current?.(e.clientX, e.clientY) !== null;
-        gesture.current = { kind: onScreen ? "device" : "turn", x: e.clientX, y: e.clientY, moved: false };
-        if (onScreen) {
-          held.current = placeRef.current?.(e.clientX, e.clientY) ?? null;
-          call("onPointerDown", e);
-        }
-        else e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        const g = gesture.current;
-        if (g === null) {
-          if (takes) call("onPointerMove", e);
-          return;
-        }
-        if (g.kind === "device") {
-          call("onPointerMove", e);
-          return;
-        }
-        const dx = e.clientX - g.x;
-        const dy = e.clientY - g.y;
-        if (!g.moved && Math.hypot(dx, dy) < SLOP) return;
-        g.moved = true;
-        g.x = e.clientX;
-        g.y = e.clientY;
-        const st = stage.current;
-        if (st === null) return;
-        st.turnBy(dx, dy);
-        onFace(st.turned() ? { run: faceFront } : undefined);
-      }}
-      onPointerUp={(e) => {
-        const g = gesture.current;
-        gesture.current = null;
-        if (g?.kind === "device") call("onPointerUp", e);
-        held.current = null;
-      }}
-      onPointerCancel={() => {
-        gesture.current = null;
-        held.current = null;
-      }}
-      onDoubleClick={(e) => {
-        if (takes && placeRef.current?.(e.clientX, e.clientY) !== null) return;
-        faceFront();
-      }}
-      onWheel={(e) => {
-        if (takes && placeRef.current?.(e.clientX, e.clientY) !== null) call("onWheel", e);
-      }}
-      onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => call("onKeyDown", e)}
-      onKeyUp={(e: KeyboardEvent<HTMLDivElement>) => call("onKeyUp", e)}
-      onPaste={(e) => call("onPaste", e)}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {/* data-stage: the 3D stage's own canvas, beside the player's (whose picture it draws). */}
-      <canvas ref={canvas} className={cx(s.modelCanvas)} data-stage="" />
-    </div>
-  );
+  return three ? made : null;
 }

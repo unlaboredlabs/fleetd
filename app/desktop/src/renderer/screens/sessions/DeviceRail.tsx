@@ -1,10 +1,4 @@
-// A phone screen's toolbar (W859, after D652's strip): slim capsules of quiet icons beside the device, each named in its
-// tooltip. While the screen is yours: home and rotate; light or dark, text size and a screenshot, the rest (rotate
-// right, back, lock, shake, location) behind More; an iPhone Duo's postures (closed, book, open, laptop). Always: 3D or
-// flat, and Face front once a drag turned it. Only the controls its machine says work there show (strip.ts railOf);
-// each press is one screen_control call, and the device turns or folds with its simulator. A screenshot is copied, with
-// Save.
-import { Box, Camera, Ellipsis, Focus, House, Lock, MapPin, Moon, RotateCcw, RotateCw, Smartphone, Sun, Type, Undo2, Vibrate } from "lucide-react";
+import { Camera, Ellipsis, Focus, House, Lock, MapPin, Moon, Orbit, RotateCcw, RotateCw, Sun, Type, Undo2, Vibrate, ZoomIn, ZoomOut } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import {
   Button,
@@ -65,14 +59,15 @@ export function DeviceRail({ sessionId, device, name, view }: { sessionId: strin
     if (control === "screenshot" && shot !== undefined) void copyShot(shot, name);
   };
 
-  const button = (key: string, word: string, icon: ReactNode, onClick: () => void, opts: { pressed?: boolean; disabled?: boolean } = {}) => (
-    <Tooltip key={key} content={word} side="left">
+  const button = (key: string, word: string, icon: ReactNode, onClick: () => void, opts: { pressed?: boolean; disabled?: boolean; tip?: string } = {}) => (
+    <Tooltip key={key} content={opts.tip ?? word} side="left">
       <Button
         variant="quiet"
         size="md"
         iconOnly
         aria-label={word}
         aria-pressed={opts.pressed}
+        data-inspect={key === "inspect" || undefined}
         className={s.railButton}
         disabled={opts.disabled === true}
         onClick={onClick}
@@ -114,7 +109,17 @@ export function DeviceRail({ sessionId, device, name, view }: { sessionId: strin
   };
 
   return (
-    <div className={s.rail} role="toolbar" aria-label="Device" aria-orientation="vertical">
+    <div className={s.rail} role="group" aria-label="Device">
+      <div className={s.railGroup} role="group" aria-label="View">
+        {view.flatOnly ? null : button("3d", view.mode === "3d" ? "Show it flat" : "Show it in 3D", "3D", () => view.setMode(view.mode === "3d" ? "flat" : "3d"), { pressed: view.mode === "3d" })}
+        {view.toggleInspect === undefined ? null : button("inspect", "Inspect", <Orbit aria-hidden />, view.toggleInspect, {
+          pressed: view.inspect,
+          tip: view.inspect ? "Return to control" : view.mode === "3d" ? "Inspect · Drag to turn, Shift-drag to pan" : "Inspect · Zoom and drag to pan",
+        })}
+        {button("in", "Zoom in", <ZoomIn aria-hidden />, () => view.zoomBy(1.25), { tip: "Zoom in · Pinch or scroll while inspecting" })}
+        {button("out", "Zoom out", <ZoomOut aria-hidden />, () => view.zoomBy(0.8))}
+        {button("face", view.mode === "3d" ? "Face front" : "Fit", <Focus aria-hidden />, view.face, { tip: view.mode === "3d" ? "Face front and fit" : "Fit" })}
+      </div>
       {rail === undefined || rail.buttons.length === 0 ? null : <div className={s.railGroup}>{rail.buttons.map(control)}</div>}
       {rail === undefined || rail.look.length + rail.more.length === 0 ? null : (
         <div className={s.railGroup}>
@@ -146,12 +151,6 @@ export function DeviceRail({ sessionId, device, name, view }: { sessionId: strin
           {rail.more.includes("location") ? <Location open={placing} onOpenChange={setPlacing} busy={busy === "location"} onSet={(at) => void press("location", at)} /> : null}
         </div>
       )}
-      <div className={s.railGroup}>
-        {button("3d", view.mode === "3d" ? "Show it flat" : view.flatOnly ? "3D needs WebGL, which this computer doesn’t have" : "Show it in 3D", view.mode === "3d" ? <Smartphone aria-hidden /> : <Box aria-hidden />, () => view.setMode(view.mode === "3d" ? "flat" : "3d"), {
-          disabled: view.mode === "flat" && view.flatOnly,
-        })}
-        {view.face === undefined ? null : button("face", "Face front", <Focus aria-hidden />, view.face)}
-      </div>
       {rail === undefined || rail.postures.length === 0 ? null : (
         <div className={s.railGroup} role="group" aria-label="Posture">
           {rail.postures.map((p) =>

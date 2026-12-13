@@ -1,7 +1,7 @@
 // New screen's picker itself (NewScreen.tsx says what it does, and hosts it).
 import { Globe, Laptop, Monitor, Smartphone, TabletSmartphone } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, Dialog, Radio, RadioGroup, Select, Text, Tooltip, cx } from "../../ui";
+import { Button, Dialog, Radio, RadioGroup, Select, StateGlyph, Text, Tooltip, cx } from "../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectProjects } from "../../src/data/selectors";
 import { HubText } from "../projects/HubText";
@@ -135,6 +135,7 @@ export function NewScreenDialog({ project: start, anyBot = false, onClose }: { p
   useEffect(() => {
     if (ready === undefined) return;
     onClose();
+    screenMark("opened", ready.sessionId);
     navigate(viewOf(project, ready.sessionId, anyBot));
   }, [ready, onClose, project, anyBot]);
   const failed = row?.stage === "failed";
@@ -214,7 +215,7 @@ export function NewScreenDialog({ project: start, anyBot = false, onClose }: { p
         onOpenChange={(o) => {
           if (!o) close();
         }}
-        title="New screen"
+        title={kind === "ios" ? (model?.name ?? "iPhone simulator") : "New screen"}
         footer={
           <Tooltip prose content={failed ? "Its row under Screens goes with it." : "It carries on under Screens until it’s yours."}>
             <Button variant={failed ? "primary" : "quiet"} onClick={close}>
@@ -224,7 +225,8 @@ export function NewScreenDialog({ project: start, anyBot = false, onClose }: { p
         }
       >
         <div className={s.picker} data-screen="sessions.new" data-opening={row?.stage ?? "ready"}>
-          <div role={failed ? "alert" : "status"}>
+          <div role={failed ? "alert" : "status"} className={s.opening}>
+            {kind === "ios" ? <StateGlyph state={failed ? "failed" : row?.stage === "waiting" ? "queued" : "working"} label={failed ? "Failed" : "Opening"} phase={2} /> : null}
             <Text size="sm" tone={failed ? "danger" : "inherit"}>
               {openingLine(row?.stage, opening.pr, opening.machine)}
             </Text>

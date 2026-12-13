@@ -202,6 +202,17 @@ export class Replay {
     return this.clock.playing;
   }
 
+  adjacent(direction: -1 | 1): number {
+    const samples = this.track.samples;
+    const current = shownAt(samples, this.time());
+    if (current === undefined) return this.time();
+    let nearest = current.pts;
+    for (const { pts } of samples) {
+      if ((pts - current.pts) * direction > 0 && (nearest === current.pts || (pts - nearest) * direction < 0)) nearest = pts;
+    }
+    return nearest;
+  }
+
   play(): void {
     if (this.clock.playing || this.closed || this.failed) return;
     // At its end it starts again from the start; at the end of what is here so far, it plays on from there.

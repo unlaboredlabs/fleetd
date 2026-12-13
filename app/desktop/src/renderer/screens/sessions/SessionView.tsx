@@ -116,7 +116,7 @@ export function SessionView({ project, id, windowed = false, onBack }: { project
         <Live session={session} windowed={windowed} back={back} />
       ) : (
         <>
-          <Head session={session} windowed={windowed} back={back} />
+          <Head session={session} windowed={windowed} back={back} controls={session.recording === undefined ? null : <PhoneWindow session={session} windowed={windowed} />} />
           {session.endedAsking === undefined ? null : <EndedAsking session={session} />}
           <Replay key={session.id} session={session} />
           {/* What its browser downloaded, to send to the chat: here, now that its card is no longer in the chat. */}
@@ -124,6 +124,16 @@ export function SessionView({ project, id, windowed = false, onBack }: { project
         </>
       )}
     </section>
+  );
+}
+
+function PhoneWindow({ session, windowed }: { session: BrowserSession; windowed: boolean }) {
+  const { hub } = useDataLayer();
+  if (windowed || session.phone === true || (session.kind !== "ios" && session.kind !== "android")) return null;
+  return (
+    <Tooltip content="Open in a new window">
+      <Button variant="quiet" size="sm" iconOnly icon={<AppWindow aria-hidden />} aria-label="Open in a new window" onClick={() => showWindow(session.projectRef, session.id, hub)} />
+    </Tooltip>
   );
 }
 
@@ -211,7 +221,8 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
   const waiting = useData((d) =>
     d.browserWaiting?.sessionId === x.id && d.browserRtc !== x.id ? `Waiting for ${d.machines[d.browserWaiting.machineId]?.name ?? d.browserWaiting.machineId}…` : undefined,
   );
-  const takes = yours && !away;
+  const phone = x.kind === "ios" || x.kind === "android";
+  const takes = yours && !away && (!phone || waiting === undefined);
   // A press on the 3D device's display, as a point of the picture (DeviceStage sets it while 3D shows).
   const place = useRef<Place | null>(null);
   const input = useFrameInput(x.id, frame, takes, place);
@@ -285,7 +296,7 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
     if (!yours) control("human");
     showWindow(x.projectRef, x.id, layer.hub);
   };
-  const popOutButton = windowed ? null : (
+  const popOutButton = windowed || (phone && x.phone !== true) ? null : (
     <Tooltip content="Take over in its own window">
       <Button variant="quiet" size="sm" iconOnly icon={<AppWindow aria-hidden />} aria-label="Take over in its own window" disabled={asking !== null} onClick={popOut} />
     </Tooltip>
@@ -331,7 +342,6 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
   );
   // What the agent does while it has the screen; nothing while you do, which the line says.
   const doing = (x.state === "running" && !own) || x.state === "handingBack" ? nowLine(x) : undefined;
-  const phone = x.kind === "ios" || x.kind === "android";
   // A phone's toolbar (D652): its device's controls while it's yours here, only what its machine says works; the view's always.
   const rail = (view: StageView) => <DeviceRail sessionId={x.id} device={takes ? x.device : undefined} name={x.model ?? (x.kind === "ios" ? "iPhone" : "Android")} view={view} />;
   return (
@@ -343,6 +353,7 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
         controls={
           <>
             {perfToggle}
+            {away ? null : <PhoneWindow session={x} windowed={windowed} />}
             {controls}
           </>
         }
@@ -500,10 +511,10 @@ function Frame({
       ref={pageRef}
       className={s.screen}
       style={{ aspectRatio: String(aspect), ...style }}
-      role={takes ? "application" : "img"}
-      aria-label={takes ? "The page: your clicks and keys go to it" : `The page${url === undefined ? "" : `: ${url}`}`}
-      tabIndex={takes ? 0 : undefined}
-      {...input}
+      role={phone ? undefined : takes ? "application" : "img"}
+      aria-label={phone ? undefined : takes ? "The page: your clicks and keys go to it" : `The page${url === undefined ? "" : `: ${url}`}`}
+      tabIndex={takes && !phone ? 0 : undefined}
+      {...(phone ? undefined : input)}
     >
       {media ??
         (image === undefined ? (
@@ -522,7 +533,7 @@ function Frame({
         ))}
       {media === undefined && videoSurface !== undefined ? <SurfaceHost surface={videoSurface} className={s.video} on={videoOn} /> : null}
       {/* After the H.264 canvas, which fills the frame: the line is over the picture whichever shows it. */}
-      {waiting === undefined || image === undefined ? null : (
+      {phone || waiting === undefined || image === undefined ? null : (
         <span className={s.waiting} role="status">
           <Text size="xs" tone="quiet">
             {waiting}
@@ -555,9 +566,10 @@ function Frame({
         body={body}
         pose={pose}
         surface={size === undefined ? undefined : shown}
+        flatOnly={media !== undefined && replaySurface === undefined}
         screen={screenOf}
         rail={rail ?? (() => null)}
-        takes={takes}
+        waiting={size === undefined ? undefined : waiting}
         input={input}
         placeRef={place ?? ownPlace}
         label={model ?? (kind === "ios" ? "The iPhone" : "The phone")}
@@ -779,6 +791,8 @@ function ReadFailed({ video, className }: { video: VideoRead; className?: string
  * Steps, at the end of its controls, opens them beside it (under it in a narrow panel) and closes them again.
  */
 function Player({ session: x, actions, video }: { session: BrowserSession; actions: readonly SessionAction[]; video?: VideoRead }) {
+  const phone = x.kind === "ios" || x.kind === "android";
+  const resume = useRef(false);
   const duration = x.recording?.durationMs ?? actions.at(-1)?.at ?? 0;
   const media = useRef<HTMLVideoElement>(null);
   const [at, setAt] = useState(0);
@@ -884,10 +898,18 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
     setOpen(null);
     to(t);
   };
-  const snapshot = (i: number) => {
+  const pause = () => {
     media.current?.pause();
     replay?.replay.pause();
     setPlaying(false);
+  };
+  const finishScrub = () => {
+    if (!resume.current) return;
+    resume.current = false;
+    if (at < duration) play();
+  };
+  const snapshot = (i: number) => {
+    pause();
     to(actions[i]?.at ?? 0);
     setOpen(i);
   };
@@ -897,7 +919,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
       <div className={cx(s.stage, steps && s.withSteps)}>
         <div className={s.player}>
           {/* Its controls sit right under the recording, which leaves them their room. */}
-          <div className={cx(s.stageFit, !(x.kind === "ios" || x.kind === "android") && s.stageTop)} style={{ "--below": "40px" } as CSSProperties}>
+          <div className={cx(s.stageFit, !phone && s.stageTop)} style={{ "--below": "40px" } as CSSProperties}>
             <Frame
               kind={x.kind}
               caption={video === undefined ? (x.note ?? "This recording has no video. Its steps and pages are under Steps.") : undefined}
@@ -935,7 +957,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
                 </Text>
               </span>
             )}
-            <div className={s.transport}>
+            <div className={s.transport} data-phone={phone || undefined}>
               <Button variant="quiet" size="sm" iconOnly icon={playing ? <Pause aria-hidden /> : <Play aria-hidden />} aria-label={playing ? "Pause" : "Play"} onClick={play} />
               <div className={s.scrub}>
                 <span className={s.track} />
@@ -953,10 +975,29 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
                   type="range"
                   min={0}
                   max={duration}
-                  step={100}
+                  step={phone ? 1 : 100}
                   value={at}
                   aria-label="Where in the recording"
                   aria-valuetext={`${fmtDuration(at)} of ${fmtDuration(duration)}`}
+                  aria-description={phone && replay !== undefined ? "Left and right step one frame. Space plays or pauses." : undefined}
+                  onPointerDown={(event) => {
+                    if (!phone || event.button !== 0 || !event.isPrimary) return;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    resume.current = playing;
+                    if (playing) pause();
+                  }}
+                  onLostPointerCapture={finishScrub}
+                  onKeyDown={(event) => {
+                    if (!phone) return;
+                    if (event.key === " ") {
+                      event.preventDefault();
+                      if (!event.repeat) play();
+                    } else if (replay !== undefined && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+                      event.preventDefault();
+                      pause();
+                      seek(replay.replay.adjacent(event.key === "ArrowLeft" ? -1 : 1));
+                    }
+                  }}
                   onChange={(e) => seek(Number(e.currentTarget.value))}
                 />
               </div>

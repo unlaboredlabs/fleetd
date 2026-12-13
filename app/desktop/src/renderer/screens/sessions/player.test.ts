@@ -133,6 +133,19 @@ describe("the screen player's replay", () => {
     return { replay, dec, page, drawn, times };
   };
 
+  it("steps between displayed pictures, including across long stills and at both ends", () => {
+    const { replay } = setup();
+    expect(replay.adjacent(-1)).toBe(500);
+    expect(replay.adjacent(1)).toBe(540);
+    replay.seek(1_500);
+    expect(replay.adjacent(-1)).toBe(540);
+    expect(replay.adjacent(1)).toBe(2_000);
+    replay.seek(replay.adjacent(1));
+    expect(replay.adjacent(-1)).toBe(580);
+    replay.seek(5_000);
+    expect(replay.adjacent(1)).toBe(2_120);
+  });
+
   it("seeks paused to the picture shown then, decoded from the keyframe before, drawing none on the way", async () => {
     const { replay, dec, drawn } = setup();
     replay.seek(2_100);
