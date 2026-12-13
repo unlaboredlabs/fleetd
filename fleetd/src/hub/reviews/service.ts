@@ -48,6 +48,12 @@ function failureWhy(run: Run): string | undefined {
   return failures.length ? failures.map(s => `${s.model} (${s.effort}): ${s.failure}`).join("; ") : undefined;
 }
 
+function retryResult(run?: Run) {
+  return { next: run?.pending?.kind === "failure"
+    ? `Review still blocked: ${run.pending.why} Read review_read for the current request.`
+    : "Retry recorded. This does not confirm a launch. Check review_read for any new failure." };
+}
+
 function dissent(reports: LaneVerdict[]) {
   return reports.some(v => !v.findings.some(f => f.severity === "blocking" && !f.outOfScope) && !v.resolved?.some(a => a.status === "open"));
 }
@@ -634,7 +640,10 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => Slot["funding"]) {
+  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => {
+    funding: Slot["funding"];
+    retry(model: string, previous: Slot["funding"]): Slot["funding"];
+  }) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.projectRef.projectId !== project.projectId || change.projectRef.machineId !== project.machineId)
@@ -642,12 +651,13 @@ export class Reviews implements ReviewGate {
       const run = runOf(this.db, change.changeId);
       if (!run || run.headSha !== input.headSha || change.headSha !== run.headSha || change.patchId !== run.patchId || !input.request)
         throw new ToolError("invalid", "This review changed. Read review_read again.");
-      if (run.answered === input.request) return { next: "Already recorded." };
+      if (run.answered === input.request) return input.action === "retry" ? retryResult(run) : { next: "Already recorded." };
       const pending = run.pending;
       if (!pending || pending.request !== input.request || getCouncil(this.db, change.changeId)?.needsYou)
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
-      const funding = authorize?.(change);
+      const authority = authorize?.(change);
       const { action, groups, reason } = input;
+      const funding = action === "retry" ? undefined : authority?.funding;
       let next = run;
       const stopped: string[] = [];
       this.refreshFailure(change, run);
@@ -681,6 +691,13 @@ export class Reviews implements ReviewGate {
         if (action === "plan" && run.slots.length && !reason?.trim()) throw new ToolError("invalid", "Explain any change to an assigned plan. Never drop a required reviewer.");
         const failed = run.slots.flatMap(s => s.failure && s.taskId ? [s.taskId] : []);
         const reported = failed.some(id => this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ? AND sha = ? AND blocking > 0").get(id, run.headSha));
+        if (action === "retry" && authority) {
+          for (const slot of run.slots) {
+            if (slot.failure || reported) slot.funding = authority.retry(slot.model, this.inheritedFunding(slot));
+          }
+        } else if (action === "plan" && run.slots.length && authority) {
+          for (const reviewer of reviewers) authority.retry(reviewer.model, undefined);
+        }
         if ((action === "plan" && run.slots.length) || reported) {
           // Preserve any claims submitted before a crash, including when a new team must reassess them.
           next = await this.begin(change, run, undefined, action === "retry" ? undefined : reviewers, funding);
@@ -708,6 +725,7 @@ export class Reviews implements ReviewGate {
       this.note(change.changeId, handoff ? `${BLOCKED}the lead is arranging a fix` : `Lead chose ${action}.${reason ? ` ${redact(oneLine(reason, 300))}` : ""}`);
       await this.evaluate(change.changeId, retryWriter);
       this.train.kick(change.repo);
+      if (action === "retry") return retryResult(runOf(this.db, change.changeId));
       return { next: handoff ? "Arrange a fix for all open findings. The train will review the new head." : "The train continues the review. No action needed unless another request arrives." };
     });
   }

@@ -33,7 +33,11 @@ function check(accounts: Setup, funding: Funding, key: string | undefined) {
 }
 
 export function requireSharedProfile(hub: Hub, funding: Funding, profile: string, machine: string) {
-  const accounts = setup(hub, providerOf(profiles(hub).chosen(profile).model));
+  requireSharedModel(hub, funding, profiles(hub).chosen(profile).model, machine);
+}
+
+export function requireSharedModel(hub: Hub, funding: Funding, model: string | undefined, machine: string) {
+  const accounts = setup(hub, providerOf(model));
   const on = accounts.runsOn({ hub: true }, machine);
   if (on.kind === "refused") refused();
   check(accounts, funding, on.kind === "account" ? accountKey(on.account) : undefined);

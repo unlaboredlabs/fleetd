@@ -5,7 +5,8 @@ import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { LeadRecords } from "../src/hub/leads/records.ts";
+import { bindInput } from "../src/hub/leads/inputs.ts";
+import { LeadRecords, threadOf } from "../src/hub/leads/records.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -27,7 +28,7 @@ import { project, workstream } from "./work-kit.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { UsageState } from "../src/hub/usage/state.ts";
-import { turnFor } from "./lead-input.ts";
+import { nodeTurn, turnFor } from "./lead-input.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -224,10 +225,10 @@ async function sharedReview() {
   accounts.putHubApi({ sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], updatedAt: change.createdAt });
   accounts.setSettings({ membersUseHubApi: false });
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
-  const decide = (decision: ReviewDecision) => leadCalls(hub).handler("review_plan")!(lead, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
+  const decide = (decision: ReviewDecision, threadId?: string) => leadCalls(hub).handler("review_plan")!({ ...lead, threadId }, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
   turnFor(hub, PROJECT, { personId: "p-bo", name: "Bo" });
   hub.db.conn.query("UPDATE people SET role = 'member' WHERE person_id = 'p-bo'").run();
-  return { l, change, hub, ports, decide, accounts };
+  return { l, change, hub, ports, decide, accounts, host };
 }
 
 test("a shared review plan and its retry use the deciding turn's funding", async () => {
@@ -235,7 +236,7 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   await decide(l.decide("plan", { reviewers: [pair[0]!] }));
   expect(ports.launches).toHaveLength(0);
   expect(l.run().pending?.kind).toBe("failure");
-  await decide(l.decide("retry"));
+  await expect(decide(l.decide("retry"))).rejects.toMatchObject({ code: "forbidden" });
   expect(ports.launches).toHaveLength(0);
   l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
   await l.k.train.step(REPO);
@@ -247,6 +248,136 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   turnFor(hub, PROJECT, { personId: "p-ada", name: "Ada" });
   await decide(l.decide("retry"));
   expect(ports.launches).toHaveLength(1);
+  hub.shutdown.abort();
+});
+
+async function failedExactReview(kind: "fresh" | "unmarked" | "migrated") {
+  const fixture = await sharedReview();
+  const { l, hub, host, change, accounts, ports, decide } = fixture;
+  l.k.host.task = id => host.task(id) ?? l.k.host.tasks.get(id);
+  const reviewers = pair.map(pick => ({ ...pick, mandate: "exact" as const }));
+  const plan = l.decide("plan", { reviewers });
+  accounts.setSettings({ membersUseHubApi: true });
+  if (kind === "fresh") await decide(plan);
+  else {
+    ports.pausedWhy = "Waiting for admission";
+    await l.reviews.decide(PROJECT, plan);
+  }
+  const [failed, other] = l.run().slots;
+  if (kind === "migrated") {
+    expect(hub.db.conn.query(`UPDATE tasks SET funding_requesters = '[null]'
+      WHERE 'T' || n = ? AND state = 'queued' AND thread_id IS NULL`).run(failed!.taskId!).changes).toBe(1);
+  }
+  if (kind === "fresh") await l.report(other!.taskId!, [bug("Missing refund")]);
+  await host.cancelTask(PROJECT, "lead", failed!.taskId!, "Stopped before reporting");
+  await l.reviews.again(l.change());
+  expect(l.run().pending?.kind).toBe("failure");
+  const thread = threadOf(new LeadRecords(hub.db).leadGet(PROJECT)!);
+  const { workstreamId } = change;
+  bindInput(hub, PROJECT, thread, "order", { kind: "order", workstreamId });
+  bindInput(hub, PROJECT, thread, "train", { kind: "background", continuations: [workstreamId], funding: [] });
+  const turn = (...ids: string[]) => nodeTurn(hub, thread, ids);
+  return { ...fixture, turn, thread, retry: l.decide("retry") };
+}
+
+for (const kind of ["unmarked", "migrated"] as const) {
+  test(`legacy exact retry (${kind}) needs direct authorization and preserves the other assignment`, async () => {
+    const { l, hub, ports, decide, turn, retry } = await failedExactReview(kind);
+    const before = l.run();
+    turn("train");
+    await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden", fix: expect.stringContaining("still open") });
+    expect(l.run()).toEqual(before);
+    expect(ports.launches).toHaveLength(0);
+    ports.pausedWhy = undefined;
+    turnFor(hub, PROJECT);
+    await Promise.all([decide(retry), decide(retry)]);
+    expect(ports.launches.map(call => call.request.funding)).toEqual([["p-owner"]]);
+    expect(l.run().slots[0]).toMatchObject({ ...pair[0], mandate: "exact", funding: ["p-owner"] });
+    expect(l.run().slots[1]).toEqual(before.slots[1]!);
+    hub.shutdown.abort();
+  });
+}
+
+test("only a verified turn can replace a failed exact reviewer's funding, even across a racing retry and delayed admission", async () => {
+  const { l, hub, ports, accounts, decide, turn, thread, retry } = await failedExactReview("fresh");
+  const before = l.run();
+  expect(before.slots[0]?.funding).toEqual(["p-bo"]);
+  expect(before.slots[1]?.reportId).toBeDefined();
+  const unrelated = workstream(hub, PROJECT, "Other order");
+  bindInput(hub, PROJECT, thread, "other", { kind: "order", workstreamId: unrelated.workstreamId });
+  turn("other");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  turnFor(hub, PROJECT);
+  await expect(decide(retry, "stale")).rejects.toMatchObject({ code: "forbidden" });
+  bindInput(hub, PROJECT, thread, "owner", { kind: "steer", personId: "p-owner" });
+  bindInput(hub, PROJECT, thread, "member", { kind: "steer", personId: "p-bo" });
+  turn("owner", "member");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  turn("owner", "other");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  accounts.setSettings({ membersUseHubApi: false });
+  turn("order");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  expect(l.run()).toEqual(before);
+  accounts.setSettings({ membersUseHubApi: true });
+  ports.pausedWhy = "Waiting for admission";
+  turn("train");
+  const continuation = decide(retry);
+  turnFor(hub, PROJECT);
+  const results = await Promise.all([continuation, decide(retry)]);
+  for (const result of results) expect(result.next).toContain("does not confirm a launch");
+  const queued = l.run().slots[0]!;
+  expect(queued.funding).toEqual(["p-bo"]);
+  expect(ports.launches).toHaveLength(2);
+  accounts.setSettings({ membersUseHubApi: false });
+  ports.pausedWhy = undefined;
+  const restarted = new Tasks(hub, ports);
+  await restarted["retryQueue"]();
+  await restarted.startsRecorded();
+  expect(restarted.get(queued.taskId!)?.state).toBe("failed");
+  await l.reviews.again(l.change());
+  expect(ports.launches).toHaveLength(2);
+  await decide(l.decide("retry"));
+  expect(ports.launches.map(call => call.request.funding)).toEqual([["p-bo"], ["p-bo"], ["p-owner"]]);
+  expect(l.run().slots[1]).toEqual(before.slots[1]!);
+  await l.report(l.run().slots[0]!.taskId!);
+  expect(openFindings(l.run())).toMatchObject([{ claim: "Missing refund" }]);
+  hub.shutdown.abort();
+});
+
+test("a train wake cannot bypass a refused retry by submitting the same exact plan", async () => {
+  const { l, hub, ports, accounts, decide, turn, retry } = await failedExactReview("fresh");
+  const before = l.run();
+  const reviewers = pair.map(pick => ({ ...pick, mandate: "exact" as const }));
+  const plan = l.decide("plan", { reviewers, reason: "Restart the required reviews." });
+  accounts.setSettings({ membersUseHubApi: false });
+  turn("train");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  await expect(decide(plan)).rejects.toMatchObject({ code: "forbidden" });
+  expect(ports.launches).toHaveLength(2);
+  expect(l.run()).toEqual(before);
+  turnFor(hub, PROJECT);
+  await decide(plan);
+  expect(ports.launches.slice(2).map(call => call.request.funding)).toEqual([["p-owner"], ["p-owner"]]);
+  expect(l.run().earlier).toMatchObject([{ claim: "Missing refund" }]);
+  hub.shutdown.abort();
+});
+
+test("an immediate account refusal after retry preflight reports the new failure instead of success", async () => {
+  const { l, hub, ports, accounts, decide, turn, retry } = await failedExactReview("fresh");
+  turn("order");
+  const spawn = l.k.host.spawnReview;
+  l.k.host.spawnReview = request => {
+    accounts.setSettings({ membersUseHubApi: false });
+    return spawn(request);
+  };
+  const result = await decide(retry);
+  expect(result.next).toContain("can't use the account");
+  expect(result.next).toContain("review_read");
+  expect(await decide(retry)).toEqual(result);
+  expect(l.run().pending?.kind).toBe("failure");
+  expect(l.run().pending?.request).not.toBe(retry.request);
+  expect(ports.launches).toHaveLength(2);
   hub.shutdown.abort();
 });
 
@@ -962,7 +1093,10 @@ test("a refused handoff remains pending until authorized recovery sends once to 
   expect(l.run().sent).toBeUndefined();
   expect(attempts).toHaveLength(1);
   Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
-  await l.reviews.decide(PROJECT, fix, () => ["not-the-writer"]);
+  await l.reviews.decide(PROJECT, fix, () => ({
+    funding: ["not-the-writer"],
+    retry: () => { throw new Error("A writer handoff must not retry a reviewer."); },
+  }));
   await l.reviews.decide(PROJECT, fix);
   l.restart();
   await l.reviews.again(l.change());
