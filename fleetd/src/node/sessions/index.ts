@@ -518,12 +518,13 @@ export class SessionService {
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
   #removing = new Set<string>();
+  #takeovers = new Map<string, string>();
   /** What a start's `#spec` left out of its MCP servers, for the note its `#spawn` sends ahead (../mcp_reach.ts). */
   #mcpSkipped = new Map<string, string>();
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
   #ahead = new Set<string>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
-  #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string }>();
+  #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
   #files = new Map<string, { at: number; paths: string[] }>();
   readonly #health = new Health();
   #probing: Promise<unknown> = Promise.resolve();
@@ -586,6 +587,7 @@ export class SessionService {
     const lost: string[] = [];
     for (const row of service.store.sessions()) {
       const id = row.summary.sessionId;
+      if (row.local.scratchOf) service.#takeovers.set(row.local.scratchOf, id);
       // A wake for lost Monitors the last node recorded but never got to claude: the agent still hasn't been told.
       const active = row.summary.activeRunId;
       const unsent = active?.startsWith(`${id}-monitor-lost-`) && service.store.runs(id).some((r) => r.id === active && (r.status === "queued" || r.status === "starting"));
@@ -1448,6 +1450,12 @@ export class SessionService {
     }
   }
 
+  #hasSuccessor(row: SessionRow): boolean {
+    const owner = scratchOwner(row);
+    const id = row.summary.sessionId;
+    return (this.#takeovers.get(owner) ?? owner) !== id || [...this.#launching.values()].some((launch) => launch.from === id);
+  }
+
   #launchOnce(launch: SessionLaunch): Promise<SessionOutput> {
     const id = launch.sessionId;
     const assignment = launch.exactReview ? JSON.stringify([launch.model, launch.effort,
@@ -1458,7 +1466,8 @@ export class SessionService {
       return running.result;
     }
     const next = this.#launch(launch).finally(() => this.#launching.delete(id));
-    this.#launching.set(id, { result: next, assignment });
+    const from = launch.workspace.type === "worktree" ? launch.workspace.fromSession : undefined;
+    this.#launching.set(id, { result: next, assignment, from });
     return next;
   }
 
@@ -1488,6 +1497,10 @@ export class SessionService {
     // it was left, uncommitted changes included, with its scratch dir; a worktree that is gone comes back first.
     const earlier = ws.type === "worktree" && ws.fromSession ? this.store.session(ws.fromSession) : undefined;
     const taken = earlier?.local.baseRef && ws.type === "worktree" && earlier.local.branch === ws.branch ? earlier : undefined;
+    if (taken) {
+      if (this.#removing.has(scratchOwner(taken))) throw invalid(`worktree removal is in progress for ${taken.summary.sessionId}`);
+      if (this.#hasSuccessor(taken)) throw invalid(`another session took over the working folder of ${taken.summary.sessionId}`);
+    }
     stages.done("checks");
     // The order's GitHub token, which the workspace hands this machine at the task's launch: its fetches go with it, so
     // a private repo's base is fresh on a machine with no GitHub login of its own.
@@ -1618,6 +1631,7 @@ export class SessionService {
       stages.done("restore");
     }
     this.store.commit(row, [], false);
+    if (taken) this.#takeovers.set(scratchOwner(taken), id);
     if (launch.restore) dropStaged(this.home, id);
     stages.done("store");
     const dir = join(this.home, "sessions", id);
@@ -1675,8 +1689,9 @@ export class SessionService {
   }
 
   async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<{ queued: boolean; differentText?: true }> {
-    if (this.#removing.has(id)) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
-    if (this.store.session(id)?.local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
+    const session = this.store.session(id);
+    if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
+    if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
@@ -3565,12 +3580,15 @@ export class SessionService {
 
   async #stop(id: string, removeWorktree: boolean, why = "stopped", superseded = false): Promise<SessionOutput> {
     if (!removeWorktree) return this.#stopSession(id, false, why, superseded);
-    if (this.#removing.has(id)) throw invalid(`session ${id} already has a worktree removal in progress`);
-    this.#removing.add(id);
+    const row = this.store.session(id);
+    if (!row) throw invalid(`session ${id} not removed: cannot verify its working folder`);
+    const owner = scratchOwner(row);
+    if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
+    this.#removing.add(owner);
     try {
       return await this.#stopSession(id, true, why, superseded);
     } finally {
-      this.#removing.delete(id);
+      this.#removing.delete(owner);
     }
   }
 
@@ -3579,6 +3597,11 @@ export class SessionService {
     // or a pending recovery wake, and check again after waiting for the agent to exit.
     const checkRemoval = () => {
       if (!removeWorktree) return;
+      const session = this.#session(id);
+      if (session.summary.worktreePath && (!session.local.baseRef || session.summary.worktreePath !== session.local.cwd))
+        throw invalid(`session ${id} not removed: cannot verify its working folder`);
+      if (session.local.superseded || this.#hasSuccessor(session))
+        throw invalid(`session ${id} not removed: a newer session took over its working folder`);
       if (this.#settingUp.has(id) || this.store.runs(id).some((r) => isActive(r.status)))
         throw invalid(`session ${id} not removed: it has an active run`);
       if (this.#held.includes(id)) throw invalid(`session ${id} not removed: a Monitor wake is pending`);
@@ -3655,15 +3678,24 @@ export class SessionService {
     }
     checkRemoval();
     // A session's scratch goes with its worktree, or with its process when it has none.
-    if (removeWorktree || !row.local.baseRef) await rm(join(this.home, "tmp", scratchName(scratchOwner(row))), { recursive: true, force: true });
+    const dropScratch = () => rm(join(this.home, "tmp", scratchName(scratchOwner(row))), { recursive: true, force: true });
+    if (!row.local.baseRef) await dropScratch();
     if (removeWorktree && row.local.baseRef) {
+      const { workspaceRoot, cwd, branch, baseRef } = row.local;
       let deleted = false;
-      if (row.local.branch) deleted = await worktree.remove(row.local.workspaceRoot, row.local.cwd, row.local.branch, row.local.baseRef);
-      else {
+      if (branch) {
+        try {
+          deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef);
+        } catch (error) {
+          if (error instanceof worktree.KeptWork) await dropScratch();
+          throw error;
+        }
+      } else {
         // Its build goes on to the next reader of the checkout.
-        await warm.give(this.home, row.local.workspaceRoot, row.local.cwd, warm.keep(this.home));
-        await worktree.removeDetached(row.local.workspaceRoot, row.local.cwd);
+        await worktree.removeDetached(workspaceRoot, cwd, baseRef, () => warm.give(this.home, workspaceRoot, cwd, warm.keep(this.home)));
       }
+      worktree.requireAbsent(cwd);
+      await dropScratch();
       this.update(id, (c) => {
         delete c.row.summary.worktreePath;
         if (deleted) delete c.row.summary.branch;

@@ -4,7 +4,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
@@ -50,8 +50,13 @@ async function nodeKit() {
   const k = {
     home,
     node,
+    repo,
     service: await SessionService.start(config),
     scratch: (id: string) => join(node, "tmp", scratchName(id)),
+    reopen: async () => {
+      await k.service.shutdown();
+      k.service = await SessionService.start(config);
+    },
     call: (op: string, args: Record<string, unknown>) => k.service.handle({ id: `c${++n}`, call: { op, ...args } as never }),
     done: (id: string, run: string) => () => k.service.store.session(id)?.summary.latestRun?.id === run && k.service.store.session(id)?.summary.latestRun?.status === "completed",
     launch: (sessionId: string, runId: string, workspace: Record<string, unknown> = { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" }) =>
@@ -75,7 +80,7 @@ async function nodeKit() {
 
 // The nightly sweep's removal past the bound: a worktree kept for its unsaved work stays for the person, but the task
 // can't come back, so its scratch dir goes (they reach 0.7-6.3 GB each).
-test("a removal the node refuses for unsaved work keeps the worktree and takes the scratch dir", async () => {
+test.each(["uncommitted changes", "1 commit(s) not pushed"])("a removal refused for %s keeps the worktree and takes the scratch dir", async (reason) => {
   const k = await nodeKit();
   const { scratch, call, done, launch } = k;
   try {
@@ -83,14 +88,124 @@ test("a removal the node refuses for unsaved work keeps the worktree and takes t
     const path = (launched.result as { ok: { summary: { worktreePath: string } } }).ok.summary.worktreePath;
     await until("the run", done("t1", "r1"));
     writeFileSync(join(scratch("t1"), "build.out"), "big\n");
-    git(path, "commit", "-q", "--allow-empty", "-m", "never pushed");
+    if (reason === "uncommitted changes") writeFileSync(join(path, "draft"), "not committed");
+    else git(path, "commit", "-q", "--allow-empty", "-m", "never pushed");
     const refused = await call("stop", { sessionId: "t1", removeWorktree: true });
-    expect((refused.result as { err?: { message: string } }).err?.message).toContain("1 commit(s) not pushed");
+    expect((refused.result as { err?: { message: string } }).err?.message).toContain(reason);
+    expect(k.service.store.session("t1")?.summary.worktreePath).toBe(path);
     expect(existsSync(path)).toBe(true);
     expect(existsSync(scratch("t1"))).toBe(false);
   } finally {
     await k.service.stopAll();
     k.home.done();
+  }
+});
+
+test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive removal and restart until registration is restored", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    const branch = "fleetd/T1-feature";
+    await kit.launch("first", "run", kind === "reader" ? { type: "detached", baseRef: "main" } : undefined);
+    await until("the first run", kit.done("first", "run"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    const admin = git(path, "rev-parse", "--absolute-git-dir").stdout.trim();
+    const saved = join(kit.home.dir, "registration");
+    const draft = join(kit.scratch("first"), "draft");
+    writeFileSync(draft, "work");
+    if (kind === "reader") {
+      writeFileSync(join(path, "Cargo.lock"), "lock");
+      mkdirSync(join(path, "target"));
+      writeFileSync(join(path, "target", "output"), "build");
+    }
+    renameSync(admin, saved);
+    const remove = () => kit.call("stop", { sessionId: "first", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    await kit.reopen();
+    expect(kit.service.store.session("first")?.summary.worktreePath).toBe(path);
+    expect(readFileSync(draft, "utf8")).toBe("work");
+    if (kind === "reader") expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
+    else expect(git(kit.repo, "show-ref", "--verify", `refs/heads/${branch}`).status).toBe(0);
+    renameSync(saved, admin);
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(draft)).toBe(false);
+    expect(kit.service.store.session("first")?.summary.worktreePath).toBeUndefined();
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each([
+  ["writer", "another branch"], ["reader", "another branch"],
+  ["reader", "another commit"],
+  ["writer", "a successful Git no-op"], ["reader", "a successful Git no-op"],
+])("a %s removal refuses %s, then retries", async (kind, failure) => {
+  const kit = await nodeKit();
+  const search = process.env.PATH!;
+  try {
+    await kit.launch("first", "run", kind === "reader" ? { type: "detached", baseRef: "main" } : undefined);
+    await until("the run", kit.done("first", "run"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    const draft = join(kit.scratch("first"), "draft");
+    writeFileSync(draft, "work");
+    const remove = () => kit.call("stop", { sessionId: "first", removeWorktree: true });
+    if (failure === "another commit") {
+      expect(git(path, "commit", "--allow-empty", "-m", "keep me").status).toBe(0);
+    } else if (failure === "another branch") {
+      expect(git(path, "switch", "-c", "someone-else").status).toBe(0);
+    } else {
+      writeFileSync(join(kit.home.dir, "git"), `#!/bin/sh
+if [ "$2" = "${kit.repo}" ] && [ "$3 $4" = "worktree remove" ]; then touch "$0.called"; exit 0; fi
+PATH=\${PATH#*:} exec git "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${kit.home.dir}:${search}`;
+    }
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    process.env.PATH = search;
+    expect(kit.service.store.session("first")?.summary.worktreePath).toBe(path);
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(draft, "utf8")).toBe("work");
+    if (failure === "another commit") expect(git(path, "switch", "--detach", "main").status).toBe(0);
+    else if (failure === "another branch") expect(git(path, "switch", kind === "reader" ? "--detach" : "fleetd/T1-feature").status).toBe(0);
+    else expect(existsSync(join(kit.home.dir, "git.called"))).toBe(true);
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(draft)).toBe(false);
+  } finally {
+    process.env.PATH = search;
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("only the successor can remove a taken-over worktree and its shared scratch after restart", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    const draft = join(kit.scratch("first"), "draft");
+    writeFileSync(draft, "work");
+    await kit.call("stop", { sessionId: "first" });
+    const remove = (sessionId: string) => kit.call("stop", { sessionId, removeWorktree: true });
+    const launch = kit.launch("next", "two", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" });
+    expect((await remove("first")).result).toMatchObject({ err: { code: "invalid" } });
+    expect((await launch).result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the second run", kit.done("next", "two"));
+    await kit.call("stop", { sessionId: "next" });
+    await kit.reopen();
+    expect((await remove("unknown")).result).toMatchObject({ err: { code: "invalid" } });
+    expect((await remove("first")).result).toMatchObject({ err: { code: "invalid" } });
+    expect(readFileSync(draft, "utf8")).toBe("work");
+    expect(kit.service.store.session("next")?.summary.worktreePath).toBe(path);
+    expect((await remove("next")).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(draft)).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
   }
 });
 
@@ -135,8 +250,9 @@ test("a send cannot start while removal waits for the host or deletes the checko
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     const removal = kit.call("stop", { sessionId: "writer", removeWorktree: true });
     const duringExit = send("during-exit");
+    const takeover = kit.launch("next", "two", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "writer" });
     expect((await removal).result).toEqual({ ok: { kind: "done" } });
-    for (const reply of [await duringExit, await duringDeletion]) {
+    for (const reply of [await duringExit, await duringDeletion, await takeover]) {
       expect(reply?.result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("removal") } });
     }
     expect(kit.service.store.runs("writer").map((run) => run.id)).toEqual(["first"]);

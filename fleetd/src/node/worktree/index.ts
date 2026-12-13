@@ -3,7 +3,7 @@
 // credentials or an editor; git that talks to a remote never waits on ssh and is killed at its timeout. Every git runs
 // off the event loop: a worktree add that takes a minute under load never stalls the node's link or its sessions.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { inTurn } from "../util.ts";
 import { withGithubTokens } from "../repos/github.ts";
@@ -229,9 +229,36 @@ export const ensureDetached = (root: string, path: string, start: string): Promi
     await lock(root, path);
   });
 
-export const removeDetached = (root: string, path: string): Promise<void> =>
+function entry(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new GitError(`cannot check ${path}: ${(error as Error).message}`);
+  }
+}
+
+async function removable(root: string, path: string, branch: string | null): Promise<boolean> {
+  const folder = entry(path);
+  if (!folder) return false;
+  if (!folder.isDirectory() || !entry(join(path, ".git"))?.isFile() || (await worktreeBranch(root, path)) !== branch)
+    throw new GitError(`${path} not removed: not the expected worktree of ${root} on ${branch ?? "a detached HEAD"}`);
+  const common = async (dir: string) => realpathSync(resolve(dir, (await git(dir, ["rev-parse", "--git-common-dir"])).trim()));
+  if ((await common(root)) !== (await common(path))) throw new GitError(`${path} not removed: not a worktree of ${root}`);
+  return true;
+}
+
+export function requireAbsent(path: string): void {
+  if (entry(path)) throw new GitError(`${path} still exists after git worktree remove`);
+}
+
+export const removeDetached = (root: string, path: string, head?: string, beforeRemove?: () => Promise<void>): Promise<void> =>
   serial(root, async () => {
-    if ((await worktreeBranch(root, path)) !== undefined) await git(root, [...REMOVE, path]);
+    if (!(await removable(root, path, null))) return;
+    if (head && await refSha(path, "HEAD") !== head) throw new GitError(`${path} not removed: the detached checkout changed`);
+    await beforeRemove?.();
+    await git(root, [...REMOVE, path]);
+    requireAbsent(path);
   });
 
 export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain"])).trim() !== "";
@@ -257,17 +284,19 @@ export async function uncommittedAll(paths: string[]): Promise<boolean[]> {
 export const KEPT = "kept ";
 export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
+export class KeptWork extends GitError {}
 
 /** Removes the worktree, and its branch only when `baseRef` contains it; refuses while it holds work found nowhere
  * else. Whether the branch was deleted. */
 export const remove = (root: string, path: string, branch: string, baseRef: string): Promise<boolean> =>
   serial(root, async () => {
-    if ((await worktreeBranch(root, path)) !== undefined) {
-      if ((await git(path, ["status", "--porcelain"])).trim()) throw new GitError(`${KEPT}${path}: ${UNCOMMITTED}`);
-      const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
-      if (unpushed !== "0") throw new GitError(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
-      await git(root, [...REMOVE, path]);
-    }
+    if (!(await removable(root, path, branch))) return false;
+    if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+    const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
+    if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
+    if (unpushed !== "0") throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
+    await git(root, [...REMOVE, path]);
+    requireAbsent(path);
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;
     if (merged) await git(root, ["branch", "-D", branch]);
     return merged;
