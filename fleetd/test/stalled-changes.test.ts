@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Change, Task } from "../src/shared/contracts.ts";
+import { CAP_LAUNCH_AHEAD } from "../src/shared/node_link.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
@@ -10,6 +11,7 @@ import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { recoveryExpired, withRecovery } from "../src/hub/leads/stalled.ts";
+import { link } from "../src/hub/link/server.ts";
 import { fillHolds } from "../src/hub/prs/index.ts";
 import { row, rowCtx } from "../src/hub/prs/join.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
@@ -275,6 +277,54 @@ test("a lost acknowledgement never frees a notice for a different request", asyn
   ack.resolve();
   expect(await first).toContain("Recovery needed:");
   expect(second).toBe("Next");
+});
+
+test("a crash preparing a fresh session leaves recovery for its first durable turn", async () => {
+  const kit = delivery();
+  const { hub, order, wiring } = kit;
+  leads(hub).records.workstreamPut({ ...order, startedBy: starter, source: { at: order.createdAt, by: "human", channel: "app", text: order.title } });
+  kit.park(7, kit.writer("failed"));
+  await kit.scan();
+  const input = { kind: "order", workstreamId: order.workstreamId } as const;
+  const at = new Date(kit.clock.ms).toISOString();
+  store(hub).threadUpsert({ thread: { ...thread, projectId: PROJECT.projectId, title: "lead", status: "idle", headline: "", latestMessageTail: "", lastProgressAt: at, stale: true, asOf: at } });
+  const snapshot = tempHome();
+  cleanups.push(snapshot.done);
+  const capable = (target: Hub) => (link(target) as unknown as { capabilities: Map<string, Set<string>> }).capabilities
+    .set(PROJECT.machineId, new Set([CAP_LAUNCH_AHEAD]));
+  capable(hub);
+  wiring.ports.launch = async () => {
+    await Promise.resolve();
+    hub.db.conn.query("VACUUM INTO ?").run(`${snapshot.dir}/hub.sqlite`);
+    throw new Error("interrupted launch");
+  };
+  await expect(leads(hub).freshIfDue(PROJECT, "Update", input)).rejects.toThrow("interrupted launch");
+  const db = HubDb.open(snapshot.dir);
+  const restarted = new Hub({ ...hub.config, home: snapshot.dir }, db, hub.clock);
+  capable(restarted);
+  const received: string[] = [];
+  const queue = restarted.area("write_queue", () => new WriteQueue(restarted, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (_, text) => { received.push(text); return {}; },
+  }));
+  try {
+    recoveryExpired(restarted);
+    expect(leads(restarted).wakes.digest(PROJECT)).toContain("Recovery needed: acme/web#7");
+    leadWiring(restarted).ports.launch = async (_, args) => {
+      expect(args.ahead).toBe(true);
+      expect(args.prompt).not.toContain("Recovery needed:");
+      return "fresh-lead";
+    };
+    await leads(restarted).freshIfDue(PROJECT, "Next update", input);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toContain("Next update\n\nRecovery needed: acme/web#7");
+    expect(leads(restarted).wakes.digest(PROJECT)).not.toContain("Recovery needed:");
+  } finally {
+    queue.stop();
+    db.close();
+  }
 });
 
 test("a connected recovery survives a crash at handoff and replays the original runner request", async () => {

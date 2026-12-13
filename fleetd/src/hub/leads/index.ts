@@ -36,7 +36,7 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { bindInput, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
-import { withRecovery } from "./stalled.ts";
+import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
 import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
 import { leadWiring } from "./ports.ts";
@@ -1153,8 +1153,7 @@ export class Leads {
     let input: LeadInput = opts.input ?? { kind: "background" };
     let prompt: string;
     if (restored) {
-      const moveNote = leadMovedPrompt({ noRepo });
-      prompt = first !== undefined ? withMoved(moveNote, first.trimEnd()) : moveNote;
+      prompt = leadMovedPrompt({ noRepo });
     } else {
       prompt = start.first;
       const repoLines = reposBlock(r, project.repos ?? []);
@@ -1171,8 +1170,11 @@ export class Leads {
         if (tail !== undefined) prompt = `${prompt.trimEnd()}\n\n${tail}`;
         prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo })}`;
       }
-      if (first !== undefined) prompt = `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
     }
+    const recovery = !ahead && first?.trim() && link(this.hub).can(runMachine, CAP_LAUNCH_AHEAD)
+      ? eligibleRecovery(this.hub, r, input) : [];
+    const deferred = recovery.length ? first?.trimEnd() : undefined;
+    if (first !== undefined && deferred === undefined) prompt = restored ? withMoved(prompt, first.trimEnd()) : `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
 
     // Read before the launch: a change that lands meanwhile starts the next turn fresh again.
     let mcp: LeadMcpSet | undefined;
@@ -1183,34 +1185,33 @@ export class Leads {
     }
     const refused = this.refusal(r, "started", runMachine, { model: choice.model });
     if (refused) throw refused;
-    const threadId = await withRecovery(this.hub, r, ahead ? undefined : input, clientRequestId, prompt, async text => {
-      prompt = text;
-      const launchedThread = await wiring.ports.launch(
-        runMachine,
-        {
-          projectId: nodeProjectId,
-          prompt,
-          systemPrompt: start.system,
-          profile: leadProfile.name,
-          choice,
-          ...(opts.switching ? { switching: true } : {}),
-          runtimeMode: manual || ownWork ? "approval-required" : "full-access",
-          title: [...`fleetd lead: ${project.title}`].slice(0, 80).join(""),
-          clientRequestId,
-          ...(ahead ? { ahead: true as const } : {}),
-          ...(restored ? { restore: true as const } : {}),
-        },
-        ownWork ? "assistant" : "lead",
-        r,
-      );
-      if (this.hub.shutdown.signal.aborted) throw new ToolError("failed", "The workspace stopped during the launch.");
-      const currentProject = store(this.hub).projectGet(r);
-      if (!currentProject || currentProject.archivedAt !== undefined || runsOn(launched) !== runsOn(this.launchedNow(r)) || (!opts.switching && this.records.handingOff(r))) {
-        await wiring.ports.retire({ machineId: runMachine, threadId: launchedThread });
-        throw new ToolError("failed", "The lead selection changed during launch.");
-      }
-      return launchedThread;
-    });
+    const threadId = await wiring.ports.launch(
+      runMachine,
+      {
+        projectId: nodeProjectId,
+        prompt,
+        systemPrompt: start.system,
+        profile: leadProfile.name,
+        choice,
+        ...(opts.switching ? { switching: true } : {}),
+        runtimeMode: manual || ownWork ? "approval-required" : "full-access",
+        title: [...`fleetd lead: ${project.title}`].slice(0, 80).join(""),
+        // The node's launch is idempotent on the id, so the id names this launch.
+        clientRequestId,
+        ...(ahead || deferred !== undefined ? { ahead: true as const } : {}),
+        ...(restored ? { restore: true as const } : {}),
+      },
+      ownWork ? "assistant" : "lead",
+      r,
+    );
+    // A speculative handoff launches ahead with no turn. A new pick can arrive even while the machine answers;
+    // never publish the losing session, reuse its request id or give it work.
+    if (this.hub.shutdown.signal.aborted) throw new ToolError("failed", "The workspace stopped during the launch.");
+    const currentProject = store(this.hub).projectGet(r);
+    if (!currentProject || currentProject.archivedAt !== undefined || runsOn(launched) !== runsOn(this.launchedNow(r)) || (!opts.switching && this.records.handingOff(r))) {
+      await wiring.ports.retire({ machineId: runMachine, threadId });
+      throw new ToolError("failed", "The lead selection changed during launch.");
+    }
     this.wakes.idleSent(r, idleSince);
     if (mcp !== undefined) this.records.leadMcpPut(r, threadId, mcp);
     let textSha = "";
@@ -1224,7 +1225,13 @@ export class Leads {
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
-      if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
+      if (deferred !== undefined) {
+        const target = threadOf(lead);
+        const request = `${clientRequestId}:first`;
+        bindInput(this.hub, r, target, sendRunId(target, request), input);
+        claimRecovery(this.hub, request, recovery);
+        writeQueue(this.hub).firstTurn(target, deferred, request);
+      } else if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
       if (opts.switching && existing) {
         const ids = opts.unanswered ?? [];

@@ -195,6 +195,10 @@ export class WriteQueue {
     return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}) };
   }
 
+  firstTurn(target: ThreadRef, message: string, request: string): void {
+    this.enqueue(target, message, request, undefined, {});
+  }
+
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
   activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[]): void {
     // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.

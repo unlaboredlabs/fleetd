@@ -10,7 +10,7 @@ import type { HubDb } from "../store/db.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
-import { pendingChanges, stranded, STRANDED } from "../train/stranded.ts";
+import { pendingChanges, stranded, STRANDED, type Stranded } from "../train/stranded.ts";
 import { inputOrigin, type LeadInput, type LeadOrigin } from "./inputs.ts";
 import { leadWiring } from "./ports.ts";
 import { readWorkstream } from "./records.ts";
@@ -56,21 +56,29 @@ export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, tex
   return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
 }
 
-export function withRecovery<T>(hub: Hub, project: ProjectRef, input: LeadInput | undefined, request: string, text: string, send: (prompt: string) => Promise<T>): Promise<T> {
-  if (!input || input.kind === "unknown") return send(text);
+export function eligibleRecovery(hub: Hub, project: ProjectRef, input: LeadInput | undefined): Stranded[] {
+  if (!input || input.kind === "unknown") return [];
   const now = hub.clock.now();
   const pending = pendingChanges(new ChangeRecords(hub.db), project, now);
-  if (!pending.length || leadWiring(hub).hooks.leadWorking?.(project)) return send(text);
+  if (!pending.length || leadWiring(hub).hooks.leadWorking?.(project)) return [];
   const origin = inputOrigin(hub, project, [input]);
-  const eligible = pending.filter(({ change }) => eligibleFor(hub, origin, change));
-  if (!eligible.length) return send(text);
+  return pending.filter(({ change }) => eligibleFor(hub, origin, change));
+}
+
+export function claimRecovery(hub: Hub, request: string, eligible: Stranded[]): Stranded[] {
   const claim = hub.db.conn.query(`UPDATE train_waits SET state = json_set(state, '$.request', ?)
     WHERE kind = ? AND change_id = ? AND head = ? AND json_extract(state, '$.blocker') = ?
       AND json_extract(state, '$.request') IS NULL AND NOT coalesce(json_extract(state, '$.inactive'), 0)`);
+  return eligible.filter(({ change, state }) =>
+    claim.run(request, STRANDED, change.changeId, change.headSha, state.blocker).changes === 1);
+}
+
+export function withRecovery<T>(hub: Hub, project: ProjectRef, input: LeadInput | undefined, request: string, text: string, send: (prompt: string) => Promise<T>): Promise<T> {
+  const eligible = eligibleRecovery(hub, project, input);
+  if (!eligible.length) return send(text);
   let dispatch: Promise<T> | undefined;
   hub.db.transaction(() => {
-    const claimed = eligible.filter(({ change, state }) =>
-      claim.run(request, STRANDED, change.changeId, change.headSha, state.blocker).changes === 1);
+    const claimed = claimRecovery(hub, request, eligible);
     if (claimed.length) dispatch = sendClaimed(hub, request, text, `${text}\n\n${claimed.map(({ line }) => line).join("\n")}`, send);
   });
   return dispatch ?? send(text);
