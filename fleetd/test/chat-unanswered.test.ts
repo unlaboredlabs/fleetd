@@ -13,6 +13,7 @@ import { leads } from "../src/hub/leads/index.ts";
 import { leadOrigin } from "../src/hub/leads/inputs.ts";
 import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -767,6 +768,31 @@ test.each(["restart", "switch", "move", "long recap", "Send Now aside"])("Stop d
     expect(chat(hub()).open(PROJECT)).toEqual([]);
     await area.restart(PROJECT);
     expect(prompts[1]).not.toContain(`${active.messageId}; unanswered`);
+  } finally {
+    done();
+  }
+});
+
+test("Restart keeps a stopped order imported from history as budgeted context, never a live request", async () => {
+  const { hub, done } = testHub();
+  try {
+    const prompts: string[] = [];
+    leadWiring(hub).ports.launch = async (_machine, input) => {
+      prompts.push(input.prompt);
+      return `lead-${prompts.length}`;
+    };
+    workstreams(hub).intake({ projectRef: PROJECT, text: "Export old report", by: "human", channel: "app", clientRequestId: "old" });
+    expect((await projectStop(hub, caller("operate", true), { projectRef: PROJECT })).stopped).toBe(1);
+    const area = leads(hub);
+    await area.start(PROJECT);
+    await area.restart(PROJECT);
+    for (let index = 0; index < 3; index++) chat(hub).add(PROJECT, { author: "human", text: `${index} ${"x".repeat(4000)}`, delivery: "turn" });
+    await area.restart(PROJECT);
+    expect(prompts[2]).not.toContain("Export old report");
+    expect(prompts[2]).toContain("unanswered): 0 xxx");
+    expect(prompts[1]).toContain("Export old report is stopped");
+    expect(prompts[1]).not.toContain("unanswered): Export old report");
+    expect(prompts[1]).not.toContain("marked unanswered above");
   } finally {
     done();
   }

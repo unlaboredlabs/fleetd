@@ -35,7 +35,7 @@ export const STARTED_AGAIN_UNANSWERED =
   "This is your session starting again, and the one before it stopped before it answered the person: their messages marked unanswered above still wait for your answer, so answer them now. The other chat messages above were already seen and handled. The state and any orders waiting above still stand: act on them, and never write a message for the person.";
 
 /** The ids of the person's messages no lead answer covers, of `messages` newest first (answers.ts `openIds`). */
-export const unanswered = (messages: readonly ChatMessage[]): Set<string> => openIds(messages);
+export const unanswered = (messages: readonly ChatMessage[]): Set<string> => openIds(messages.filter((m) => m.history === undefined));
 
 /** A fleetd-block as the recap says it: `[kind: caption]`, an ask with its options. */
 function blockLine(json: string): string {
