@@ -1130,8 +1130,10 @@ export class Leads {
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
-    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow);
-    const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter((w) => w.brief === undefined);
+    const queuedDrafts = opts.transfer && existing ? writeQueue(this.hub).queuedDrafts(r, threadOf(existing)) : undefined;
+    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts);
+    const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 })
+      .filter((w) => w.brief === undefined && !queuedDrafts?.has(w.workstreamId));
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
@@ -1171,6 +1173,7 @@ export class Leads {
     let input: LeadInput = opts.input ?? { kind: "background" };
     let separateDrafts = false;
     let pendingDraft: string | undefined;
+    let deferredIntents: string[] | undefined;
     let separateRecap = !!(opts.transfer && opts.switching && opts.unanswered?.length);
     let prompt: string;
     if (restored) {
@@ -1188,6 +1191,7 @@ export class Leads {
       }
       const waiting = this.waitingOrders(drafts);
       if (separateDigest) {
+        deferredIntents = drafts.map(draft => draft.workstreamId);
         if (drafts.length === 1 && first === undefined) pendingDraft = drafts[0]!.workstreamId;
         first = [start.first, waiting, first].filter(Boolean).join("\n\n");
         separateRecap = true;
@@ -1199,6 +1203,7 @@ export class Leads {
       }
     }
     if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };
+    if (deferredIntents && (input.kind === "background" || input.kind === "unknown")) input = { ...input, intents: deferredIntents };
     const recovery = !ahead && first?.trim() && link(this.hub).can(runMachine, CAP_LAUNCH_AHEAD)
       ? eligibleRecovery(this.hub, r, input) : [];
     const deferred = separateDrafts || recovery.length || separateRecap ? first?.trimEnd() : undefined;

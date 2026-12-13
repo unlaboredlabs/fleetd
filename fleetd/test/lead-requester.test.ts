@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
 import { expired, send, sendHeld } from "../src/hub/chat/flow.ts";
@@ -249,6 +250,36 @@ test.each(["Routine draft", "Routine draft\nOnly review the status"])("an ahead 
   expect(guard).not.toThrow();
   hub.db.conn.run("UPDATE people SET removed_ms = 10 WHERE person_id = 'admin'");
   expect(guard).toThrow("admins");
+  queue.stop();
+});
+
+test.each(["lost ack", "batched", "lost ack with another draft"])("an ahead move does not recreate a queued intent: %s", async state => {
+  const { hub, prompts, runs, old, area, queue, node, sendWith, clock } = movingLead();
+  const lost = state !== "batched";
+  const another = state === "lost ack with another draft";
+  node.online = lost;
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    node.online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const draft = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "automation", clientRequestId: text, by: "automation:daily" });
+  draft("Daily report");
+  if (!lost || another) batch.push({ kind: "line", line: "factory", text: "Other update" });
+  await area.wakes["flush"](bot, batch);
+  expect(hub.db.all("SELECT sent_ms FROM queued_writes")).toEqual([{ sent_ms: lost ? clock.ms : null }]);
+  if (another) draft("New report\nCheck totals");
+  clock.ms += 125_000;
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.filter(text => text.includes("Daily report"))).toHaveLength(lost ? 0 : 1);
+  expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(lost ? 0 : 1);
+  expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(another ? 1 : 0);
+  expect(runs).toHaveLength(!lost || another ? 1 : 0);
   queue.stop();
 });
 

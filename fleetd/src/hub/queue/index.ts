@@ -228,6 +228,23 @@ export class WriteQueue {
     this.enqueue(target, message, request, undefined, {});
   }
 
+  queuedDrafts(r: ProjectRef, thread: ThreadRef): Set<string> {
+    const drafts = new Set<string>();
+    const rows = this.hub.db.all<Pick<Row, "client_request_id" | "sent_ms">>(
+      "SELECT client_request_id, sent_ms FROM queued_writes WHERE machine_id = ? AND thread_id = ?", [thread.machineId, thread.threadId]);
+    for (const row of rows) {
+      const input = runInput(this.hub, r, thread, sendRunId(thread, row.client_request_id));
+      if (!input || input.kind === "chat" || input.kind === "steer") continue;
+      if (input.intents) {
+        for (const id of input.intents) drafts.add(id);
+      } else if (row.sent_ms !== null || row.client_request_id.startsWith("fleetd-wake:")) {
+        if (input.kind === "order") drafts.add(input.workstreamId);
+        if (input.kind === "background") for (const id of input.continuations ?? []) drafts.add(id);
+      }
+    }
+    return drafts;
+  }
+
   prependDraft(r: ProjectRef, thread: ThreadRef, order: string, digest: string): boolean {
     const pending = this.hub.db.all<Pick<Row, "write_id" | "client_request_id">>(
       "SELECT write_id, client_request_id FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id",

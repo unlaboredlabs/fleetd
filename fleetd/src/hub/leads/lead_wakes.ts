@@ -251,10 +251,11 @@ export class LeadWakes {
    * The digest, and the idle stretch whose line it carries. `clean`: as of no wake, for a new session's first message,
    * whatever wakes the session before it had.
    */
-  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true): { text: string; idleSince?: number; red: RedNotice[] } {
+  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true, queuedDrafts?: ReadonlySet<string>): { text: string; idleSince?: number; red: RedNotice[] } {
     const hooks = leadWiring(this.hub).hooks;
     const project = store(this.hub).projectGet(r);
-    const workstreams = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
+    const workstreams = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 })
+      .filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
     const since = clean ? undefined : this.records.leadGet(r)?.lastWakeAt;
     const requests = openRequests(this.hub, r, 50);
     const decisions = decisionsInProject(this.hub, r, 500);
@@ -456,6 +457,8 @@ export class LeadWakes {
         input = { kind: "background", continuations, funding: [...new Set(funding)] };
       }
     }
+    const intents = triggers.flatMap(trigger => trigger.kind === "intent" ? [trigger.workstreamId] : []);
+    if (intents.length) input.intents = intents;
     const updates = triggers.filter(trigger => trigger.kind !== "line" || !trigger.startRetry);
     if (updates.length) triggers = updates;
     // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
