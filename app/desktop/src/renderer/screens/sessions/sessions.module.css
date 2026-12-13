@@ -277,6 +277,9 @@
   outline-offset: 3px;
   border-radius: var(--radius-lg);
 }
+.model[data-autofocus]:focus-visible {
+  outline: none;
+}
 .model:active {
   cursor: grabbing;
 }
@@ -409,6 +412,17 @@
 .railButton svg {
   width: 16px;
   height: 16px;
+}
+.rail .foldMenu {
+  display: none;
+}
+@container (height < 460px) or (width < 460px) {
+  .rail .foldMenu {
+    display: inline-flex;
+  }
+  .railGroup:has(.foldMenu) .railButton:not(.foldMenu) {
+    display: none;
+  }
 }
 @container (height < 570px) {
   .deviceAt {

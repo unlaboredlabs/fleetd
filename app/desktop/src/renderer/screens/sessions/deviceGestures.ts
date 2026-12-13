@@ -38,14 +38,17 @@ export function useDeviceGestures(
     return () => element.removeEventListener("wheel", stop);
   }, [boxRef]);
   useLayoutEffect(() => {
-    if (takes) boxRef.current?.focus({ preventScroll: true });
+    const element = boxRef.current;
+    if (!takes || element === null) return;
+    if (document.activeElement === document.body) element.dataset.autofocus = "";
+    element.focus({ preventScroll: true });
   }, [boxRef, takes, inspect]);
   useLayoutEffect(() => {
     drag.current = null;
     fingers.current.clear();
     keys.current.clear();
     placeRef.current = null;
-  }, [stage, takes, inspect, placeRef]);
+  }, [takes, inspect, placeRef]);
   useLayoutEffect(() => {
     view.current = FIT;
     if (flatRef.current !== null) flatRef.current.style.transform = "";
@@ -100,6 +103,9 @@ export function useDeviceGestures(
     remote.onPointerUp(event);
   };
   const handlers: HTMLAttributes<HTMLDivElement> = {
+    onBlur(event) {
+      delete event.currentTarget.dataset.autofocus;
+    },
     onPointerDown(event) {
       if (event.button !== 0 || (drag.current?.kind === "device" && drag.current.pending === undefined)) return;
       const { pointerId: id, clientX: x, clientY: y } = event;
@@ -164,6 +170,7 @@ export function useDeviceGestures(
       zoomBy(Math.exp(-pixels * (event.ctrlKey ? 0.01 : 0.002)), event.clientX, event.clientY);
     },
     onKeyDown(event) {
+      delete event.currentTarget.dataset.autofocus;
       if (event.key === "Tab" || event.key === "BrowserBack" || event.key === "BrowserForward") return;
       if ((event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) || (event.metaKey && (event.key === "[" || event.key === "]"))) return;
       if (remote !== undefined) {

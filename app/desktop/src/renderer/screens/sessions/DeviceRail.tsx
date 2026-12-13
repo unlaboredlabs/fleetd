@@ -153,6 +153,20 @@ export function DeviceRail({ sessionId, device, name, view }: { sessionId: strin
       )}
       {rail === undefined || rail.postures.length === 0 ? null : (
         <div className={s.railGroup} role="group" aria-label="Posture">
+          <Menu>
+            <Tooltip content="Posture" side="left">
+              <MenuTrigger asChild>
+                <Button variant="quiet" size="md" iconOnly aria-label="Posture" className={`${s.railButton} ${s.foldMenu}`} disabled={busy === "fold"}>
+                  <PostureGlyph posture={device?.fold ?? "closed"} />
+                </Button>
+              </MenuTrigger>
+            </Tooltip>
+            <MenuContent side="left">
+              <MenuRadioGroup aria-label="Posture" value={device?.fold ?? ""} onValueChange={(value) => void press("fold", value)}>
+                {rail.postures.map((posture) => <MenuRadioItem key={posture} value={posture}>{POSTURE[posture]}</MenuRadioItem>)}
+              </MenuRadioGroup>
+            </MenuContent>
+          </Menu>
           {rail.postures.map((p) =>
             button(p, POSTURE[p] ?? p, <PostureGlyph posture={p} />, () => void press("fold", p), { pressed: device?.fold === p, disabled: busy === "fold" }),
           )}

@@ -113,7 +113,7 @@ export function SessionView({ project, id, windowed = false, onBack }: { project
   return (
     <section className={s.view} aria-label={session.purpose} data-screen={live ? "sessions.live" : "sessions.replay"}>
       {live ? (
-        <Live session={session} windowed={windowed} back={back} />
+        <Live key={session.id} session={session} windowed={windowed} back={back} />
       ) : (
         <>
           <Head session={session} windowed={windowed} back={back} controls={session.recording === undefined ? null : <PhoneWindow session={session} windowed={windowed} />} />
