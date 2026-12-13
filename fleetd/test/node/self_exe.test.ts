@@ -2,7 +2,7 @@
 // one leaves the pin alone, and the next start removes only the pins nothing runs from, the Rust session host's
 // `fleetd-agent-` pins of older nodes included.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pinFrom } from "../../src/node/self_exe.ts";
 import { tempHome } from "../helpers.ts";
@@ -10,8 +10,10 @@ import { tempHome } from "../helpers.ts";
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((fn) => fn()));
 
+const isolated = { alive: () => false, runningExes: () => new Set<string>(), linkSync, openSync, copyFileSync };
+
 function pin(exe: string, home: string, pid: number, platform: NodeJS.Platform, copy = copyFileSync): string {
-  return pinFrom(exe, home, pid, platform, undefined, { alive: () => false, runningExes: () => new Set(), copyFileSync: copy });
+  return pinFrom(exe, home, pid, platform, undefined, { ...isolated, copyFileSync: copy });
 }
 
 test("the pinned binary survives an update of the installed one, and gone nodes' pins are swept", () => {
@@ -95,6 +97,20 @@ test("renaming a second hard link to the same inode leaves no staging link", () 
   expect(statSync(installed).nlink).toBe(2);
 });
 
+test("PID reuse cannot replace a known running executable, but the same inode is already pinned", () => {
+  const { installed, home, bin } = fixture();
+  const target = join(bin, "fleetd-bun-4242");
+  const active = { ...isolated, runningExes: () => new Set([target]) };
+  linkSync(installed, target);
+  expect(pinFrom(installed, home, 4242, "linux", undefined, active)).toBe(target);
+  const next = join(home, "next");
+  writeFileSync(next, "new binary");
+  expect(() => pinFrom(next, home, 4242, "linux", undefined, active)).toThrow("another running executable");
+  expect(readFileSync(target, "utf8")).toBe("binary");
+  expect(statSync(installed).nlink).toBe(2);
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+});
+
 test("a reused PID never adopts or removes legacy temporary files or unknown names", () => {
   const { installed, home, bin } = fixture();
   const names = [".fleetd-bun-4242.tmp", ".fleetd-bun-4243.tmp", ".fleetd-agent-4242.tmp", ".fleetd-bun-4242.tmp.bak", "notes.tmp"];
@@ -107,15 +123,13 @@ test("a reused PID never adopts or removes legacy temporary files or unknown nam
   expect(readFileSync(target, "utf8")).toBe("binary");
 });
 
-test("a hard stop mid-copy leaves the published pin intact and the next writer ignores private residue", () => {
-  const { installed, home, bin } = fixture();
-  const target = join(bin, "fleetd-bun-4242");
-  writeFileSync(target, "previous");
+function killDuringCopy(installed: string, home: string, platform: NodeJS.Platform) {
   const writer = `
-    import { writeFileSync } from "node:fs";
+    import { openSync, writeFileSync } from "node:fs";
     import { pinFrom } from ${JSON.stringify(import.meta.resolve("../../src/node/self_exe.ts"))};
-    pinFrom(${JSON.stringify(installed)}, ${JSON.stringify(home)}, 4242, "darwin", undefined, {
-      alive: () => false, runningExes: () => new Set(),
+    pinFrom(${JSON.stringify(installed)}, ${JSON.stringify(home)}, 4242, ${JSON.stringify(platform)}, undefined, {
+      alive: () => false, runningExes: () => new Set(), openSync,
+      linkSync() { throw new Error("EXDEV"); },
       copyFileSync(_, dest) {
         writeFileSync(dest, "partial");
         process.kill(process.pid, "SIGKILL");
@@ -124,6 +138,79 @@ test("a hard stop mid-copy leaves the published pin intact and the next writer i
   `;
   const stopped = Bun.spawnSync([process.execPath, "-e", writer], { cwd: home, env: { HOME: home, FLEETD_HOME: home, TMPDIR: home } });
   expect(stopped.signalCode).toBe("SIGKILL");
+}
+
+function supportsUnnamedCopy() {
+  if (process.platform !== "linux") return false;
+  const scratch = tempHome();
+  try {
+    closeSync(openSync(scratch.dir, 0o20000000 | constants.O_DIRECTORY | constants.O_RDWR, 0o700));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    scratch.done();
+  }
+}
+
+const unnamed = supportsUnnamedCopy();
+const crossDevice = { ...isolated, linkSync() { throw new Error("EXDEV"); } };
+
+test.skipIf(!unnamed)("Linux publishes an unnamed executable directly or replaces an old pin only after copying", () => {
+  const { installed, home, bin } = fixture();
+  const target = join(bin, "fleetd-bun-4242");
+  chmodSync(installed, 0o755);
+  const first = pinFrom(installed, home, 4242, "linux", undefined, crossDevice);
+  expect(first).toBe(target);
+  expect(statSync(target).mode & 0o111).not.toBe(0);
+  writeFileSync(installed, "new");
+  const second = pinFrom(installed, home, 4242, "linux", undefined, {
+    ...crossDevice,
+    copyFileSync(source, dest, flags) {
+      copyFileSync(source, dest, flags);
+      expect(statSync(dest).nlink).toBe(0);
+      expect(readFileSync(target, "utf8")).toBe("binary");
+      expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+    },
+  });
+  expect(readFileSync(second, "utf8")).toBe("new");
+  expect(statSync(second).nlink).toBe(1);
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+});
+
+test.skipIf(process.platform !== "linux")("unsupported unnamed files use private staging; denied opens preserve the old pin", () => {
+  const { installed, home, bin } = fixture();
+  const denied = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
+  const target = pinFrom(installed, home, 4242, "linux", undefined, {
+    ...crossDevice,
+    openSync: denied("EOPNOTSUPP"),
+    copyFileSync(source, dest, flags) {
+      expect(dirname(dirname(String(dest)))).toBe(bin);
+      copyFileSync(source, dest, flags);
+    },
+  });
+  writeFileSync(installed, "new");
+  expect(() => pinFrom(installed, home, 4242, "linux", undefined, { ...crossDevice, openSync: denied("EACCES") })).toThrow("EACCES");
+  expect(readFileSync(target, "utf8")).toBe("binary");
+  expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+});
+
+test.skipIf(!unnamed)("repeated Linux hard stops mid-copy leave no staged bytes or names", () => {
+  const { installed, home, bin } = fixture();
+  const names = [".fleetd-bun-4242.tmp", ".fleetd-pin-unknown", "fleetd-bun-4242"];
+  for (const name of names) writeFileSync(join(bin, name), name);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    killDuringCopy(installed, home, "linux");
+    expect(readdirSync(bin).sort()).toEqual(names);
+    for (const name of names) expect(readFileSync(join(bin, name), "utf8")).toBe(name);
+  }
+});
+
+test("a hard stop during a private fallback copy leaves the published pin intact and the next writer ignores private residue", () => {
+  const { installed, home, bin } = fixture();
+  const target = join(bin, "fleetd-bun-4242");
+  writeFileSync(target, "previous");
+  killDuringCopy(installed, home, "darwin");
   expect(readFileSync(target, "utf8")).toBe("previous");
   const afterStop = readdirSync(bin).sort();
   expect(afterStop).toEqual([expect.stringMatching(/^\.fleetd-pin-/), "fleetd-bun-4242"]);
