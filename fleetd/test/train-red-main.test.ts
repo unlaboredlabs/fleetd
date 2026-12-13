@@ -140,23 +140,18 @@ test("an offline lead's other work queues without a stale red if green wins befo
   expect(sent).toHaveLength(1);
 });
 
-test("only an expired queued wake becomes due again, and a matching writer can take it before delivery", async () => {
+test("an advisory alone stays due rather than queuing, and a matching writer can take it before delivery", async () => {
   const { kit, pass, wiring, hub, pending, flush, sent, wakes } = lab();
   const queue = new WriteQueue(hub, {
     isConnected: () => false,
     awaitLive: (_machine, signal) => new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve())),
     sendWith: async () => { throw new Error("unexpected send"); },
-  }, 2 * minute);
+  });
   const send = wiring.ports.send;
   wiring.ports.send = async (target, text, id) => (await queue.send(target, text, id)).queued;
   await pass();
   await pass(15);
   await flush();
-  expect(kit.db.all("SELECT * FROM queued_writes")).toHaveLength(1);
-  await pass();
-  expect(pending).toHaveLength(0);
-  kit.clock.ms += minute;
-  queue.start();
   queue.stop();
   expect(kit.db.all("SELECT * FROM queued_writes")).toHaveLength(0);
   wiring.ports.send = send;
@@ -280,4 +275,78 @@ test("a refused post-merge order stays retryable after settle, without another r
   expect(kit.gh.failedReruns).toEqual([run]);
   expect(next.pending).toHaveLength(0);
   expect(next.train.records.watches(REPO)).toHaveLength(0);
+});
+
+test("a passing check on newer main supersedes a refused order for the old commit", async () => {
+  const { kit, sha, train, pass } = lab();
+  watchMerge(train, REPO, "main", sha, `https://github.com/${REPO}/pull/1`);
+  const open = kit.host.openOrder.bind(kit.host);
+  kit.host.openOrder = async () => { throw new Error("intake unavailable"); };
+  await pass();
+  await pass(16);
+  expect(train.records.watches(REPO)).toHaveLength(1);
+  kit.commitMain({ "fixed.txt": "fix" });
+  kit.gh.runs = (ref) => ref === sha ? [job] : [{ ...job, id: 54, conclusion: "success" }];
+  kit.host.openOrder = open;
+  await pass();
+  expect(train.mainCi(REPO)?.state).toBe("green");
+  expect(kit.host.orders).toHaveLength(0);
+  expect(train.records.watches(REPO)).toHaveLength(0);
+});
+
+test("retrying a refused fallback order after restart never repeats a refused bisect probe", async () => {
+  const { kit, sha, train, pass, restart } = lab();
+  watchMerge(train, REPO, "main", sha, `https://github.com/${REPO}/pull/1`, true);
+  const mid = "a".repeat(40);
+  const green = "b".repeat(40);
+  kit.gh.runs = (ref) => ref === mid
+    ? [{ ...job, conclusion: "cancelled", id: 43, html_url: `https://github.com/${REPO}/actions/runs/123456788/job/43` }]
+    : ref === green ? [{ ...job, id: 42, conclusion: "success" }] : [job];
+  let probes = 0;
+  train.github.recentCommits = async () => [sha, mid, green];
+  train.github.rerunJob = async () => { if (++probes === 1) throw new Error("probe refused"); };
+  const open = kit.host.openOrder.bind(kit.host);
+  kit.host.openOrder = async () => { throw new Error("intake unavailable"); };
+  await pass();
+  await pass(16);
+  expect(probes).toBe(1);
+  kit.host.openOrder = open;
+  const next = restart();
+  next.train.github.recentCommits = train.github.recentCommits;
+  next.train.github.rerunJob = train.github.rerunJob;
+  await next.pass();
+  expect(probes).toBe(1);
+  expect(kit.host.orders).toHaveLength(1);
+  expect(kit.gh.failedReruns).toEqual([run]);
+});
+
+test("a wake queued despite an online machine delivers unrelated work without a healed advisory", async () => {
+  const { kit, hub, pass, wiring, flush } = lab();
+  let ready = false;
+  const connected = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  const writer = {
+    isConnected: () => ready,
+    awaitLive: () => connected.promise,
+    sendWith: async (_target: unknown, text: string) => { sent.push(text); return {}; },
+  };
+  const queue = new WriteQueue(hub, writer);
+  wiring.ports.isOnline = () => true;
+  wiring.ports.send = async (target, text, id) => (await queue.send(target, text, id)).queued;
+  await pass();
+  await pass(15);
+  await flush({ kind: "line", line: "task_result", text: "Other work" });
+  expect(kit.db.all("SELECT sent_ms FROM queued_writes")).toEqual([{ sent_ms: null }]);
+  expect(kit.db.all("SELECT notified_request FROM train_main_red")).toEqual([{ notified_request: null }]);
+  kit.gh.runs = () => [{ ...job, conclusion: "success" }];
+  await pass();
+  queue.stop();
+  connected.resolve();
+  ready = true;
+  const resumed = new WriteQueue(hub, writer);
+  await resumed["flush"](PROJECT.machineId);
+  resumed.stop();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("Other work");
+  expect(sent[0]).not.toContain(name);
 });

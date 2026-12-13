@@ -2447,7 +2447,7 @@ export class Train {
       }
     }
     const [state, failing] = ciState(runs);
-    if (this.sync.record(repo, sha, state, failing, this.nowMs())) {
+    if (this.sync.record(repo, sha, state, failing, this.nowMs(), runs)) {
       const failingText = failing.length === 0 ? "" : `: ${failing.join(", ")}`;
       this.emit(projectRef, "ci.main", `main CI ${state} on ${repo}${failingText}`, {
         repo,

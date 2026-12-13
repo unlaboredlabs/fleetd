@@ -14,7 +14,7 @@ import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { redExpired } from "../train/main_red.ts";
+import { redExpired, withoutRed } from "../train/main_red.ts";
 
 /** How long a write to an offline machine waits in the queue. */
 export const DEFAULT_TTL_MS = 24 * 3600 * 1000;
@@ -244,7 +244,7 @@ export class WriteQueue {
       target.machineId,
       target.threadId,
       clientRequestId,
-      handed ? message : beforeRecovery(this.hub, clientRequestId, message),
+      handed ? message : withoutRed(this.hub).get(clientRequestId)?.() ?? beforeRecovery(this.hub, clientRequestId, message),
       wakeId ?? null,
       now,
       now + this.ttlMs,

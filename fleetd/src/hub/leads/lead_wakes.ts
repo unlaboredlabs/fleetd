@@ -10,7 +10,7 @@ import { digestLine as steerLine } from "../steer/index.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
-import { type RedNotice, redNotices, redPending, redTaken } from "../train/main_red.ts";
+import { RedDeferred, type RedNotice, redNotices, redPending, redTaken, withoutRed } from "../train/main_red.ts";
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
 import { taskOrder } from "../chat/about.ts";
@@ -370,7 +370,7 @@ export class LeadWakes {
       return [t];
     });
     // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
-    const triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
+    let triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
     if (wiring.hooks.usageHold?.(thread) !== undefined) {
@@ -438,12 +438,23 @@ export class LeadWakes {
         const run = sendRunId(thread, id);
         bindInput(this.hub, r, thread, run, input);
         if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
-        queued = await withRecovery(this.hub, r, input, id, message, text => wiring.ports.send(thread, text, id));
+        alerts.push(...red.filter((notice) => !alerts.some((alert) => alert.key === notice.key)));
+        if (alerts.length) withoutRed(this.hub).set(id, () => {
+          triggers = triggers.filter((trigger) => trigger.kind !== "line" || trigger.mainRed === undefined);
+          if (!triggers.length) throw new RedDeferred();
+          alerts.length = 0;
+          return renderWake(set, this.digestToSend(r, false, false).text, triggers);
+        });
+        try {
+          queued = await withRecovery(this.hub, r, input, id, message, text => wiring.ports.send(thread, text, id));
+        } finally {
+          withoutRed(this.hub).delete(id);
+        }
         if (input.kind === "unknown" && input.asked) confirmAsk(this.hub, r, run);
         request = id;
         this.idleSent(r, idleSince);
-        alerts.push(...red.filter((notice) => !alerts.some((alert) => alert.key === notice.key)));
       } catch (error) {
+        if (error instanceof RedDeferred) return;
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }

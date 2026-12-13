@@ -139,3 +139,9 @@ export function redTaken(hub: Hub, notices: RedNotice[], request?: string): void
 export function redExpired(hub: Hub, request: string): void {
   hub.db.conn.query("UPDATE train_main_red SET notified_request = NULL WHERE notified_request = ?").run(request);
 }
+
+export class RedDeferred extends Error {}
+
+export function withoutRed(hub: Hub): Map<string, () => string> {
+  return hub.area("main_red_queue_fallbacks", () => new Map<string, () => string>());
+}
