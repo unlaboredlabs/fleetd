@@ -764,6 +764,32 @@ export class Executors {
     return { ...tracked, turnRunIds: this.views.legacyTurnInputs(r, tracked.summary.model, tracked.activeRunId, tracked.legacyLatestRunId) };
   }
 
+  pendingProgress(r: ThreadRef): { runId: string; projectId: string } | undefined {
+    const slot = this.machines.get(r.machineId);
+    if (!slot?.inbox.length || !slot.shell.complete || !this.caughtUp(r.machineId)) return;
+    const session = slot.shell.threads.get(r.threadId)?.runningSession;
+    if (!session || session.status !== "running" || session.activeRunStatus !== undefined || session.asleep || session.pendingPermission) return;
+    const runId = session.activeRunId;
+    if (typeof runId !== "string" || session.turnInputsComplete !== true || !Bun.deepEquals(session.turnRunIds, [runId], true)) return;
+    const run = session.latestRun;
+    if (!run || run.endedAt || run.supersededBy || run.carriedRunIds === null || run.carriedRunIds?.length) return;
+    let cursor = slot.shell.cursor;
+    let updated = Date.parse(session.updatedAt);
+    let pending = false;
+    for (const { seq, event } of slot.inbox) {
+      if (cursor === undefined || !Number.isSafeInteger(seq) || seq !== cursor + 1 || event.type === "snapshot") return;
+      cursor = seq;
+      if ((event.type === "project_removed" || event.type === "project_upserted") && event.projectId === session.projectId) return;
+      if (event.type !== "session_updated" || event.sessionId !== r.threadId) continue;
+      const { type: _type, ...next } = event;
+      const at = Date.parse(next.updatedAt);
+      if (typeof next.updatedAt !== "string" || !(at >= updated) || !Bun.deepEquals({ ...session, updatedAt: next.updatedAt }, next, true)) return;
+      updated = at;
+      pending = true;
+    }
+    if (pending) return { runId, projectId: session.projectId };
+  }
+
   /** Threads running now on every live machine, by the machine stream. */
   running(): { thread: ThreadRef; projectId: string; runId?: string }[] {
     const out: { thread: ThreadRef; projectId: string; runId?: string }[] = [];
