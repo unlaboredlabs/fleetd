@@ -116,7 +116,7 @@ export function useDeviceGestures(
       if (cancel) return;
       remote.onPointerDown(current.press);
     }
-    if (!cancel) hit(event.clientX, event.clientY);
+    if (!cancel && current.moved) hit(event.clientX, event.clientY);
     remote.onPointerUp(event);
   };
   const handlers: HTMLAttributes<HTMLDivElement> = {

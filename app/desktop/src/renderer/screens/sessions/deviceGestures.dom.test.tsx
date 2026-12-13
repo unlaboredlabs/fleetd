@@ -188,15 +188,20 @@ describe("phone inspection", () => {
     display.style.height = "100px";
     frame.style.transform = "matrix(0, 2, -2, 0, 10, 5)";
     display.getBoundingClientRect = () => new DOMRect(10, -200, 200, 400);
-    pointer("down", 110);
+    pointer("down", 110, 1, "touch");
     expect(place.current?.(110, 100)).toEqual({ x: 0.75, y: 0.5 });
-    pointer("up", 110);
-    frame.style.transform = "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)";
-    display.getBoundingClientRect = () => new DOMRect(0, -106, 212, 212);
+    frame.style.transform = "matrix(1, 1, -1, 1, 0, 0)";
+    display.getBoundingClientRect = () => new DOMRect(-40, -130, 300, 300);
+    pointer("up", 110, 1, "touch");
+    expect(place.current?.(110, 100)).toEqual({ x: 0.75, y: 0.5 });
     pointer("down", 5);
     pointer("up", 5);
     expect(input.onPointerDown).toHaveBeenCalledOnce();
     expect(input.onPointerUp).toHaveBeenCalledOnce();
+    pointer("down", 110);
+    pointer("move", 130);
+    pointer("up", 150);
+    expect(place.current?.(150, 100)).toEqual({ x: 0.8, y: 0.7 });
     close();
   });
 
