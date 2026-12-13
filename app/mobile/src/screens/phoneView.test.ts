@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { zoomAbout } from "../../../desktop/src/shared/crop";
 import { clampView, PageTouches, toFrame } from "../screen";
-import { orbit, phoneMode, recordingLine, turnFit } from "./phoneView";
+import { orbit, phoneMode, recordingLine } from "./phoneView";
 
 describe("phone inspection", () => {
   it("keeps the same content under the fingertip when pinching inside a bezel", () => {
@@ -23,13 +23,6 @@ describe("phone inspection", () => {
     expect(first).toEqual({ yaw: 45, pitch: -16 });
     expect(orbit(first.yaw, first.pitch, 100, 100)).toEqual({ yaw: 65, pitch: -32 });
     expect(orbit(0, 0, -500, -500)).toEqual({ yaw: -65, pitch: 32 });
-  });
-
-  it("leaves room for the near edge in either direction and restores the full display at front", () => {
-    expect(turnFit(320, 669, 0, 0)).toEqual(1);
-    expect(turnFit(320, 669, 55, -11)).toBeCloseTo(turnFit(320, 669, -55, 11));
-    expect(turnFit(320, 669, 55, -11)).toBeLessThan(0.82);
-    expect(turnFit(669, 320, 55, -11)).toBeLessThan(turnFit(320, 669, 55, -11));
   });
 
   it("does not turn a watch, inspect, stale frame, pinch, or interrupted touch into input", () => {

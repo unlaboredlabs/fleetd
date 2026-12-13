@@ -33,7 +33,7 @@ import { Icon } from "../ui/Icon";
 import { DeviceFrame } from "./DeviceFrame";
 import { DeviceStrip } from "./DeviceStrip";
 import { PhoneDock } from "./PhoneDock";
-import { orbit, phoneMode, recordingLine, turnFit } from "./phoneView";
+import { orbit, phoneMode, recordingLine } from "./phoneView";
 import { usePhonePane } from "./usePhonePane";
 import { useReduceMotion } from "../ui/motion";
 import type { MenuItem } from "../ui/Menu";
@@ -390,10 +390,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   }, [driving, touches]);
   useEffect(() => () => touches.release(), [touches]);
   const gestures = useSimultaneousGestures(pinch, pan, one);
-  const moved = useAnimatedStyle(() => {
-    const room = simulator && device && !driving ? turnFit(device.width, device.height, yaw.value, pitch.value) : 1;
-    return { transform: [{ translateX: x.value }, { translateY: y.value }, { scale: zoom.value * room }] };
-  });
+  const moved = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }, { translateY: y.value }, { scale: zoom.value }] }));
 
   // The keyboard: a hidden field whose changes go to the page (screen.ts KeyField); put away, a new empty one.
   const keys = useRef<ComponentRef<typeof TextInput>>(null);
