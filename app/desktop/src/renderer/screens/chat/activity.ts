@@ -41,11 +41,11 @@ const refOf = (key: ProjectKey): ProjectRef => {
   return { machineId: key.slice(0, at), projectId: key.slice(at + 1) };
 };
 
-/** When the lead's latest turn began, hub epoch ms. */
+/** When the lead's current turn began, hub epoch ms. */
 export const leadTurnSince = (s: DataState, key: ProjectKey): number | undefined => {
   const turn = leadTurn(s.events, refOf(key));
-  const at = turn === undefined ? undefined : s.events[turn.start]?.at;
-  return at === undefined ? undefined : Date.parse(at);
+  const start = turn?.end === -1 ? s.events[turn.start] : undefined;
+  return start !== undefined && start.seq > (s.lastEventGap ?? 0) ? Date.parse(start.at) : undefined;
 };
 
 /** When the lead's latest turn ended, hub epoch ms; undefined while it runs. */

@@ -381,8 +381,8 @@ export async function prepareBotOnMachine(
         console.warn(`leads: folder restore for ${bot.projectId} onto ${targetMachine} failed:`, error);
       });
     }
-    s.checkoutUpsert(bot, targetMachine, nodeProjectId, dir, "", hub.clock.now());
     await projectUpsert(hub, targetMachine, nodeProjectId, project.title, dir);
+    s.checkoutUpsert(bot, targetMachine, nodeProjectId, dir, "", hub.clock.now());
   } else {
     const ownRepo = botRepos.find((r) => r.isOwn) ?? botRepos[0]!;
     if (!dir) {
@@ -404,8 +404,8 @@ export async function prepareBotOnMachine(
         } catch {}
       }
     }
-    s.checkoutUpsert(bot, targetMachine, nodeProjectId, dir, "", hub.clock.now());
     await projectUpsert(hub, targetMachine, nodeProjectId, project.title, dir);
+    s.checkoutUpsert(bot, targetMachine, nodeProjectId, dir, "", hub.clock.now());
 
     // Clone any attached repos onto the target machine too.
     for (const ar of botRepos) {

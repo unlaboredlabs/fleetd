@@ -83,6 +83,10 @@ export const BOT_TABLES = [
   "leads",
   "lead_mcp",
   "lead_run_inputs",
+  // Research orders whose answer the person is owed (leads/owed.ts).
+  "research_owed",
+  // What the unanswered check knows of each of the person's messages (chat/unanswered.ts).
+  "chat_unanswered",
   "lead_transcript_copies",
   "bot_folder_copies",
   "approval_checks",

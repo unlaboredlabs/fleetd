@@ -367,7 +367,8 @@ export class Chat {
    * and each open one stays open for an answer that names it: which one it meant is never read from its words. A turn
    * with none of the person's (a wake's, the ask for them) answers what they last said, as before, unless one waits for
    * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
-   * One a Send Now pushed aside is left to a reply naming it (`interrupted`).
+   * One a Send Now pushed aside is left to a reply naming it (`interrupted`). One whose turn ended before this one
+   * that no turn's end has checked yet (`unchecked`, asks.ts facts) waits for its unanswered check, as one deferred.
    */
   private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage, bound?: string[]) => Reach): string[] | undefined {
     const rows = c
@@ -402,7 +403,8 @@ export class Chat {
 
   /**
    * The runs other than their sends that each of the person's messages `ids` went in by: a fresh session's launch, or a
-   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority).
+   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority), or an
+   * ask's run that asked for them (`asked`).
    */
   private boundRuns(c: Database, r: ProjectRef, ids: string[]): Map<string, string[]> {
     const bound = new Map<string, string[]>();
@@ -410,7 +412,7 @@ export class Chat {
     const rows = c
       .query<{ run_id: string; id: string }, [string, string, string]>(
         `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
-         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', '$.unanswered')) j
+         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', iif(json_type(l.input, '$.asked') IS NULL, '$.unanswered', '$.asked'))) j
          WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
          AND j.value IN (SELECT value FROM json_each(?3))`,
       )
@@ -604,6 +606,22 @@ export class Chat {
     return message;
   }
 
+  /** The failed turn's run that held `message` (`ChatMessage.turnFailed`), or none, in place. */
+  setTurnFailed(message: ChatMessage, runId: string | undefined): ChatMessage {
+    if (message.turnFailed === runId) return message;
+    if (runId === undefined) delete message.turnFailed;
+    else message.turnFailed = runId;
+    message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
+    this.put(message);
+    this.announce(message);
+    return message;
+  }
+
+  /** The runs other than their sends that each of the person's messages `ids` went in by (`boundRuns`). */
+  runsBound(r: ProjectRef, ids: string[]): Map<string, string[]> {
+    return this.boundRuns(this.db.conn, r, ids);
+  }
+
   /** A "Memory refreshed" line's changes, in place, as Undo marks them. */
   setMemoryRefreshed(message: ChatMessage, refreshed: MemoryRefreshed): ChatMessage {
     message.memoryRefreshed = refreshed;
@@ -756,21 +774,60 @@ export class Chat {
   /**
    * The source of the newest message, written at or before `atMs`, that is either one whose source opens with `prefix`
    * or a person's (whose source is none): so a person's message after a lead's shows it no longer the latest. A person's
-   * message `skip` passes is passed over, as if not yet written.
+   * message `skip` passes, or one still held (never sent to the lead, left out before the limit), is passed over, as if not yet written.
    */
   lastSourceBefore(r: ProjectRef, prefix: string, atMs: number, skip?: (m: ChatMessage) => boolean): string | undefined {
     const rows = this.db.conn
       .query<{ source: string | null; data: string }, [string, string, string, number]>(
         `SELECT source, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms <= ?4
-         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL))
+         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL AND held = 0))
          ORDER BY created_ms DESC, seq DESC LIMIT ${SOURCE_ROWS}`,
       )
       .all(r.machineId, r.projectId, prefix, atMs);
     for (const row of rows) {
-      if (row.source === null && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
+      // A person's message has no source, or a `mention:` one when it came from another bot's chat.
+      if (row.source?.startsWith(prefix) !== true && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
       return row.source ?? undefined;
     }
     return undefined;
+  }
+
+  /** When the hub wrote the newest message whose source opens with one of `prefixes`. */
+  newestWith(r: ProjectRef, prefixes: string[]): number | undefined {
+    let newest: number | undefined;
+    for (const prefix of prefixes) {
+      const row = this.db.conn
+        .query<{ at: number | null }, [string, string, string]>(
+          "SELECT MAX(created_ms) AS at FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
+        )
+        .get(r.machineId, r.projectId, prefix);
+      if (row?.at != null && (newest === undefined || row.at > newest)) newest = row.at;
+    }
+    return newest;
+  }
+
+  /** The sources of every message whose source opens with one of `prefixes`. */
+  sourcesWith(r: ProjectRef, prefixes: string[]): string[] {
+    return prefixes.flatMap((prefix) =>
+      this.db.conn
+        .query<{ source: string }, [string, string, string]>(
+          "SELECT source FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
+        )
+        .all(r.machineId, r.projectId, prefix)
+        .map((row) => row.source),
+    );
+  }
+
+  /** People's messages the hub wrote after `atMs` and sent to the lead (none still held), oldest first, with when it wrote each. */
+  peopleAfter(r: ProjectRef, atMs: number): { message: ChatMessage; createdMs: number }[] {
+    return this.db.conn
+      .query<{ data: string; created_ms: number }, [string, string, number]>(
+        `SELECT data, created_ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3
+         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL AND held = 0
+         ORDER BY created_ms, seq LIMIT ${SOURCE_ROWS}`,
+      )
+      .all(r.machineId, r.projectId, atMs)
+      .map((row) => ({ message: JSON.parse(row.data) as ChatMessage, createdMs: row.created_ms }));
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {

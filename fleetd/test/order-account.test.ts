@@ -15,6 +15,7 @@ import { registerLeadCalls as approvalCalls } from "../src/hub/approvals/lead_ca
 import { storeHub } from "../src/hub/approvals/wire.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, requester } from "../src/hub/leads/inputs.ts";
+import { idleLine } from "../src/hub/leads/digest.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { standing } from "../src/hub/project_lead/checker_turn.ts";
@@ -591,3 +592,31 @@ test("a refused continuation keeps the approved order pending for its starter in
   expect(k.hub.db.all("SELECT 1 FROM workstreams")).toHaveLength(1);
 });
 
+
+test("the idle reminder skips an order whose agent the disk guard holds, and says when a personal order may start", async () => {
+  const k = await setup();
+  const brief = { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] };
+  workstreams(k.hub).briefCreate(bot, k.order, brief);
+  // The disk guard holds an agent queued before it claims a slot: the board's queued count doesn't see it.
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "queued", queuedReason: "guard: disk low" } });
+  const { flush } = dispatch(k);
+  // The incident's wake: another bot's merge notice. An order opened in it is nobody's own.
+  await flush({ kind: "line", line: "train", text: "Merged in another bot" });
+  const shared = k.open();
+  workstreams(k.hub).briefCreate(bot, shared, brief);
+  expect(readWorkstream(k.hub.db.conn, shared)?.startedBy).toBeUndefined();
+  const free = { running: 0, cap: 4, queued: 0, source: "project", idleSinceMs: 1, idleMinutes: 30 };
+  leadWiring(k.hub).hooks.tasks = { digestLines: () => [], agents: () => free, cancel: async () => {}, leftovers: () => [] };
+  const idle = () => new LeadWakes(k.hub).digest(bot).split("\n").find((line) => line.startsWith("Idle:"));
+  expect(idle()).toContain("1 approved order is open");
+  expect(idle()).not.toContain("own account");
+  // A caller that passes no held orders (cloud before it adopts them) counts as before.
+  const open = [readWorkstream(k.hub.db.conn, k.order)!, readWorkstream(k.hub.db.conn, shared)!];
+  expect(idleLine(free, open, [], false)).toContain("2 approved orders are open");
+  // Its agent ended: the personal order counts again, with when it may start, and this wake still can't start it.
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done" } });
+  expect(idle()).toContain("2 approved orders are open");
+  expect(idle()).toContain("1 of them runs on a person's own account");
+  expect(await k.spawn(k.order)).toMatchObject(refused);
+  expect(await k.spawn(shared)).toMatchObject({ result: { task: { workstreamId: shared } } });
+});

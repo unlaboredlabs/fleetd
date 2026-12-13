@@ -209,6 +209,8 @@ export const LEFT_OUT: Record<string, string> = {
   hosted_removed: "which bots were told, once, that fleetd removed hosted sandboxes and local VMs",
   lead_orphans: "displaced lead threads waiting to stop on an offline machine of the old workspace",
   lead_run_inputs: "request bindings belong only to the lead sessions on the old workspace",
+  chat_unanswered: "the unanswered check's facts on the old workspace's lead sessions: the new one checks its own",
+  research_owed: "research answers owed to people of the old workspace: the new one owes from its own agents' results",
   lead_transcript_copies: "masked lead conversation copies live on disk beside the workspace database",
   node_keys: "the machines' keys: each machine joins again",
   pair_codes: "open pairing and invite codes",

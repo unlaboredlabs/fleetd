@@ -2833,6 +2833,11 @@ export type ChatMessage = {
   state: ChatMessageState;
   /** Markdown. Empty while a streamed message has no text yet, and for an inline `item`. */
   text: string;
+  /**
+   * A person's message the lead's turn held when it failed before it replied, by that turn's run: the chat's line said
+   * so and asked them to send it again, so it waits on the lead no more. Sending the same words again takes it off.
+   */
+  turnFailed?: string;
   /** Set when the text was last appended to, or an item's state changed. */
   updatedAt?: Timestamp;
   /**
@@ -7602,6 +7607,7 @@ export type PrGetOutput = {
   links: PrLinks;
   next?: string;
   pr: PrRow;
+  reviewAssignment?: ReviewAssignment;
   /** Newest first: agent verdicts and people's reviews. */
   reviews: PrReviewEntry[];
   truncated?: boolean;
@@ -7719,6 +7725,32 @@ export type PrPriorityOutput = {
   next?: string;
   truncated?: boolean;
   urgent: boolean;
+};
+
+export type ReviewSlot = {
+  effort: Effort;
+  mandate?: "required" | "exact";
+  model: ModelName;
+};
+
+export type ReviewAssignment = {
+  headSha: CommitSha;
+  models: AiModel[];
+  reviewers: ReviewSlot[];
+  revision: string;
+};
+
+export type ReviewAmendInput = {
+  confirm: true;
+  headSha: CommitSha;
+  number: number;
+  repo: GitHubRepo;
+  reviewers: ReviewSlot[];
+  revision: string;
+};
+
+export type ReviewAmendOutput = {
+  next: string;
 };
 
 export type ReviewChooseInput = {
@@ -13371,6 +13403,7 @@ export interface ToolMap {
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
+  review_amend: { input: ReviewAmendInput; output: ReviewAmendOutput };
   review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };
   sandbox_connect: { input: SandboxConnectInput; output: SandboxState };
   sandbox_disconnect: { input: SandboxDisconnectInput; output: SandboxState };

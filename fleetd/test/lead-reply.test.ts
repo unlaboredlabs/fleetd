@@ -2,17 +2,21 @@
 // that entered the running turn (the node's run list and dispatch's bindings, never the text) and that no lead
 // message answers yet (recap's `unanswered`), and always names them, so a newer message stays waiting.
 import { afterEach, expect, test } from "bun:test";
-import { mirror, reachOf, send } from "../src/hub/chat/flow.ts";
+import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { dueAskOf, unanswered as checkUnanswered } from "../src/hub/chat/unanswered.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { unanswered } from "../src/hub/leads/recap.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import type { RunInfo } from "../src/shared/sessions.ts";
@@ -343,6 +347,212 @@ test("a message queued behind the reply's turn doesn't stop its final repeating 
   expect(c.answered(PROJECT, b)).toBe(false);
 });
 
+test("a final repeating the turn's reply is skipped even with the lead's machine clock behind the hub's", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  clock.ms += 5_000;
+  const start = clock.now();
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  // The machine's clock runs 2s behind: the final, 1s after the reply, reads as written before it.
+  const at = (ms: number) => new Date(start + ms - 2_000).toISOString();
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [{ id: "run-1", ordinal: 1, status: "completed", startedAt: at(-4_000), endedAt: at(1_100) }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 1_500;
+  await mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.answered(PROJECT, a)).toBe(true);
+});
+
+test("an @bot mention queued behind the reply's turn doesn't stop its final repeating the reply from being skipped", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // A person's @mention of this bot from another bot's chat lands as a copy with its own source, and waits behind the turn.
+  const b = c.add(PROJECT, {
+    author: "human",
+    text: "Can you check the weekly digest?",
+    person: ada,
+    source: "mention:devbox/other:m77",
+    mentionFrom: { machineId: "devbox", projectId: "other", title: "Other", messageId: "m77" },
+  }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "completed", startedAt: at(0), endedAt: at(1_100) },
+    { id: sendRunId(lead1, `chat:${b.messageId}`), ordinal: 2, status: "queued" },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.answered(PROJECT, b)).toBe(false);
+});
+
+test("a later turn's reply never brings back an earlier final skipped as its turn's repeat, the machine clock behind", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  clock.ms += 5_000;
+  const start = clock.now();
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  const at = (ms: number) => new Date(start + ms - 2_000).toISOString();
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [{ id: "run-1", ordinal: 1, status: "completed", startedAt: at(-4_000), endedAt: at(1_100) }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  clock.ms += 1_500;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  // A later turn answers a new question with a reply of its own; the next read walks the earlier turn's final again.
+  clock.ms += 5_000;
+  const b = c.add(PROJECT, { author: "human", text: "Keep weekly too?", person: ada }).message;
+  clock.ms += 5_000;
+  runs.push({ id: "run-2", ordinal: 2, status: "completed", startedAt: at(6_700), endedAt: at(12_000) });
+  c.add(PROJECT, { author: "lead", text: "No.", source: replySource("lead-1", "run-2", "No.", [b.messageId]), addressed: [b.messageId] });
+  messages.push({ id: "m10", runId: "run-2", role: "assistant", text: "(quiet)", createdAt: at(11_900) });
+  clock.ms += 1_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.page(PROJECT, undefined, undefined, 50).messages.map((m) => m.text)).toEqual(["Keep the nightly export?", "Yes.", "Keep weekly too?", "No."]);
+});
+
+test("a message the turn took in after its reply still gets the final in the reply's words, the machine clock behind", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // B steers into the turn 500ms after the reply; the turn's unmarked final at +1s answers it in the same word.
+  const b = c.add(PROJECT, { author: "human", text: "Can you check the weekly digest?", person: ada }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const next = sendRunId(lead1, `chat:${b.messageId}`);
+  const at = (ms: number) => new Date(start + ms - 2_000).toISOString();
+  const messages: ThreadMessage[] = [{ id: "m9", runId: next, role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "interrupted", startedAt: at(-3_000), endedAt: at(600), supersededBy: next },
+    { id: next, ordinal: 2, status: "completed", startedAt: at(600), endedAt: at(1_100) },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 1_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")?.text).toBe("Yes.");
+});
+
+test("an @bot mention still held before it reaches the lead doesn't stop a final repeating the reply from being skipped", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // The copy is written held, before its send: the turn ends while it waits for the sending lock, so it has no run yet.
+  const b = c.add(PROJECT, {
+    held: true,
+    delivery: "queued",
+    author: "human",
+    text: "Can you check the weekly digest?",
+    person: ada,
+    source: "mention:devbox/other:m77",
+    mentionFrom: { machineId: "devbox", projectId: "other", title: "Other", messageId: "m77" },
+  }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(1_000) }];
+  const runs: RunInfo[] = [{ id: "run-1", ordinal: 1, status: "completed", startedAt: at(0), endedAt: at(1_100) }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  expect(c.answered(PROJECT, b)).toBe(false);
+});
+
+test("fifty sends still held after the reply don't hide a message the turn took in past them, the machine clock behind", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  // Fifty sends the lead's machine refused stay held; the next one steers into the turn, whose final answers it.
+  for (let i = 0; i < 50; i++) {
+    clock.ms += 1_000;
+    c.add(PROJECT, { held: true, delivery: "queued", author: "human", text: `Note ${i}`, person: ada });
+  }
+  clock.ms = start + 52_000;
+  const b = c.add(PROJECT, { author: "human", text: "Keep the weekly digest too?", person: ada }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const next = sendRunId(lead1, `chat:${b.messageId}`);
+  const at = (ms: number) => new Date(start + ms - 60_000).toISOString();
+  const messages: ThreadMessage[] = [{ id: "m9", runId: next, role: "assistant", text: "Yes.", createdAt: at(54_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "interrupted", startedAt: at(-10_000), endedAt: at(53_000), supersededBy: next },
+    { id: next, ordinal: 2, status: "completed", startedAt: at(53_000), endedAt: at(55_000) },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 4_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")?.text).toBe("Yes.");
+});
+
+test("fifty sends still held after the reply don't stop a final repeating the reply from being skipped", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms - 2_000).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  for (let i = 0; i < 50; i++) {
+    clock.ms += 1_000;
+    c.add(PROJECT, { held: true, delivery: "queued", author: "human", text: `Note ${i}`, person: ada });
+  }
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(54_000) }];
+  const runs: RunInfo[] = [{ id: "run-1", ordinal: 1, status: "completed", startedAt: at(-10_000), endedAt: at(55_000) }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms = start + 60_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+});
+
 test("a final naming a message the turn's reply didn't answer posts in the same words: [A] Yes. after [B] Yes.", async () => {
   const t = testHub();
   done = t.done;
@@ -361,6 +571,80 @@ test("a final naming a message the turn's reply didn't answer posts in the same 
   await mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
   expect(c.bySource(PROJECT, "lead:lead-1:m9")?.addressed).toEqual([a.messageId]);
   expect(c.answered(PROJECT, a)).toBe(true);
+});
+
+test("a final naming only what the turn's reply answered, in its words, is skipped after a message the turn took in since", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  const forA = `[${a.messageId}] Yes.`;
+  c.add(PROJECT, { author: "lead", text: forA, source: replySource("lead-1", "run-1", forA, [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // B steers into the turn after the reply; the turn's final names only A, in the reply's words: B's answer is still owed.
+  const b = c.add(PROJECT, { author: "human", text: "Can you check the weekly digest?", person: ada }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const next = sendRunId(lead1, `chat:${b.messageId}`);
+  const messages: ThreadMessage[] = [{ id: "m9", runId: next, role: "assistant", text: forA, createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "interrupted", startedAt: at(-3_000), endedAt: at(600), supersededBy: next },
+    { id: next, ordinal: 2, status: "completed", startedAt: at(600), endedAt: at(1_100) },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 1_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  const recent = hub.db.all<{ data: string }>("SELECT data FROM chat_messages ORDER BY seq DESC").map((row) => JSON.parse(row.data) as ChatMessage);
+  expect([...unanswered(recent)]).toEqual([b.messageId]);
+});
+
+test("a final repeating the turn's reply to A after its reply to a steered-in B is skipped", async () => {
+  const { hub, say, reply, leadBubbles, clock } = setup();
+  const a = await say("Which queue?");
+  steered(hub, [a.run]);
+  const text = `[${a.message.messageId}] Managed queue.`;
+  await reply(text);
+  clock.ms += 500;
+  const b = await say("What is blocked?");
+  steered(hub, [a.run, b.run]);
+  await reply(`[${b.message.messageId}] Nothing.`);
+  clock.ms += 500;
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed" },
+  ];
+  const messages: ThreadMessage[] = [{ id: "last", runId: b.run, role: "assistant", text, createdAt: new Date(clock.now()).toISOString() }];
+  Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+  await mirror(hub, bot, thread);
+  await mirror(hub, bot, thread);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId], [b.message.messageId]]);
+});
+
+test("a final repeating the turn's reply that names A past its first paragraph is skipped after B steers in", async () => {
+  const { hub, say, reply, leadBubbles, open, clock } = setup();
+  const a = await say("Which queue?");
+  steered(hub, [a.run]);
+  const text = `Use the managed queue.\n\n[${a.message.messageId}] Less maintenance.`;
+  await reply(text);
+  clock.ms += 500;
+  const b = await say("What is blocked?");
+  steered(hub, [a.run, b.run]);
+  clock.ms += 500;
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed" },
+  ];
+  const messages: ThreadMessage[] = [{ id: "last", runId: b.run, role: "assistant", text, createdAt: new Date(clock.now()).toISOString() }];
+  Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+  await mirror(hub, bot, thread);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId]]);
+  expect([...open()]).toEqual([b.message.messageId]);
 });
 
 test("a turn a fresh session's launch began, joined by B: after a reply for A, an unmarked final about A leaves B open", async () => {
@@ -407,4 +691,74 @@ test("a replacement's first turn took in recovered A, joined by B: after a reply
   chat(hub).add(bot, { author: "lead", text, source: "lead:lead:final", reach: reachOf(thread, runs, { id: "final", role: "assistant", text, createdAt: at(), runId: b.run }) });
   expect(leadBubbles().map((m) => m.addressed ?? null)).toEqual([[a.messageId], []]);
   expect([...open()]).toEqual([b.message.messageId]);
+});
+
+test("a failed turn's message sent again in the same words is the same one, waiting on the lead again; in new words it is a new one", async () => {
+  const { hub, say, open } = setup();
+  const f1 = await say("Why is sign-in down?");
+  // The turn fails before it replies: the chat's line says so and asks for the message again.
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${f1.run}` });
+  await failedHeld(hub, bot, thread, f1.run);
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBe(f1.run);
+  expect([...open()]).toEqual([]);
+  const again = await say("Why is sign-in down?");
+  expect(again.message.messageId).toBe(f1.message.messageId);
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
+  expect([...open()]).toEqual([f1.message.messageId]);
+  // It fails again; the person asks in other words: that is a new message, and the failed one stays with the failure.
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: "lead_failed:again" });
+  await failedHeld(hub, bot, thread, again.run);
+  const f2 = await say("Sign-in is still down, why?");
+  expect(f2.message.messageId).not.toBe(f1.message.messageId);
+  expect([...open()]).toEqual([f2.message.messageId]);
+});
+
+test("a failed reminder cannot consume the reminder for a same-words resend", async () => {
+  const { hub, say, clock, open } = setup();
+  const end = (runId: string, type = "thread.completed") => events(hub).append({
+    ...bot, ...thread, type, at: new Date(clock.ms += 1000).toISOString(), summary: "done", data: { runId },
+  }).seq;
+  const wakes: Parameters<LeadWakes["trigger"]>[1][] = [];
+  leads(hub).wakes.trigger = (_ref, trigger) => void wakes.push(trigger);
+  leads(hub).wakes.pending = () => wakes.length > 0;
+  const first = await say("Why is sign-in down?");
+  checkUnanswered(hub, bot, thread, end(first.run));
+  let ask = "";
+  leadWiring(hub).ports.send = async (target, _text, id) => {
+    ask = sendRunId(target, id);
+    return false;
+  };
+  await new LeadWakes(hub)["flushInner"](bot, [wakes.shift()!]);
+  expect(ask).not.toBe("");
+  end(ask, "thread.failed");
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${ask}` });
+  await failedHeld(hub, bot, thread, ask);
+  expect([...open()]).toEqual([]);
+  const resent = await say(first.message.text);
+  expect(resent.message.messageId).toBe(first.message.messageId);
+  checkUnanswered(hub, bot, thread, end(resent.run));
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([first.message.messageId]);
+  expect(checkUnanswered(hub, bot, thread, end("background"))).toBe(false);
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([first.message.messageId]);
+  expect(wakes).toHaveLength(1);
+  const failed = ask;
+  await new LeadWakes(hub)["flushInner"](bot, [wakes.shift()!]);
+  expect(ask).not.toBe(failed);
+  expect(checkUnanswered(hub, bot, thread, end(ask))).toBe(true);
+  expect(checkUnanswered(hub, bot, thread, end("later"))).toBe(false);
+});
+
+test("a same-words resend that lands while the failed turn's runs are still being read is a new attempt the failure never marks", async () => {
+  const { hub, say, open } = setup();
+  const f1 = await say("Which model?");
+  const read = Promise.withResolvers<RunInfo[]>();
+  executors(hub).views.runs = () => read.promise;
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${f1.run}` });
+  const marking = failedHeld(hub, bot, thread, f1.run);
+  const again = await say("Which model?");
+  expect(again.message.messageId).toBe(f1.message.messageId);
+  read.resolve([{ id: f1.run, ordinal: 1, status: "failed" }, { id: again.run, ordinal: 2, status: "running" }]);
+  await marking;
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
+  expect([...open()]).toEqual([f1.message.messageId]);
 });

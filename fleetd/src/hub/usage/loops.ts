@@ -1,10 +1,10 @@
 import type { Hub } from "../api/hub.ts";
 import { startApprovals } from "../approvals/serve.ts";
-import { leadAccountKey } from "../claude_accounts/index.ts";
 import { startDoctor } from "../doctor/loops.ts";
 import { leads } from "../leads/index.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { queuePorts } from "../leads/seams.ts";
+import { leadLogin } from "../leads/usage.ts";
 import { statusInputs } from "../status/rows.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { usage } from "./wire.ts";
@@ -16,18 +16,22 @@ import { usage } from "./wire.ts";
  * the login a project's lead runs on (hooks.rs `usage_gate`), for its digest and its start; and the status rows' pause.
  */
 export function start(hub: Hub): void {
-  const u = usage(hub);
-  void u.serve(hub.shutdown.signal);
+  void usage(hub).serve(hub.shutdown.signal);
   registerLeadCalls(hub);
+  wireUsage(hub);
+  startApprovals(hub);
+  startDoctor(hub);
+}
+
+export function wireUsage(hub: Hub): void {
+  const u = usage(hub);
   const ports = queuePorts(hub);
   ports.usageHold = (thread) => u.hold(thread);
   ports.whenClear = (thread) => u.whenClear(thread, hub.shutdown.signal);
   leads(hub).parkedOf = (thread) => u.parkedOf(thread);
-  leadWiring(hub).hooks.usageGate = (r, runMachine) => {
+  leadWiring(hub).hooks.usageGate = (r, runMachine, model) => {
     const m = runMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
-    return u.gateFor(m, leadAccountKey(hub.db, r, m));
+    return u.gateFor(m, leadLogin(hub, r, m, model).account);
   };
   statusInputs(hub).usageGate = (machineId, account) => u.gateFor(machineId, account);
-  startApprovals(hub);
-  startDoctor(hub);
 }

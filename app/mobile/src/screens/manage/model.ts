@@ -147,6 +147,9 @@ const MERGES_SHOWN = 5;
 /** Merged in the last this many days: what pr_list is asked for. */
 export const MERGES_DAYS = 14;
 
+export const openChanges = (prs: readonly PrRow[]) =>
+  prs.filter((pr) => pr.state === "open").map(({ repo, number, title }) => ({ repo, number, title }));
+
 /** Its newest merges, newest first. */
 export const merges = (prs: readonly PrRow[]): PrRow[] =>
   prs

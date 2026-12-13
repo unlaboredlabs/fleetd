@@ -1,5 +1,6 @@
 // Wakes to a lead: triggers for one lead are debounced and coalesced into a
 // single message, the code-rendered digest then one event line per trigger (`events`).
+import { confirmAsk, setFact } from "../chat/asks.ts";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
@@ -20,6 +21,8 @@ import { LeadRecords, threadOf } from "./records.ts";
 import { incidentStalls } from "./incident.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
+import { OWED_LINE, wakeFacts } from "./owed_rules.ts";
+import { asksToGo, askTaken } from "./owed.ts";
 import { proofOn } from "./steps.ts";
 
 /** The trigger's kind as `lead.woken` lists it. */
@@ -157,6 +160,8 @@ export class LeadWakes {
   readonly debouncer: Debouncer<Trigger>;
   /** One flush at a time. */
   private flushing: Promise<void> = Promise.resolve();
+  /** The triggers of the wake being sent now, by project: on their way still, though no longer queued. */
+  private sending = new Map<string, Trigger[]>();
   /** When the pending wake's first trigger came, per project: `lead.woken.firstTriggerAt`. */
   private readonly first = new Map<string, string>();
   /** Quiet lines that came while no wake was on its way, per project: they go first in the next one. */
@@ -214,6 +219,11 @@ export class LeadWakes {
     return this.debouncer.hasPending(keyOf(r), match);
   }
 
+  /** Whether a trigger matching `match` is queued for the lead's next wake, or in the wake being sent now. */
+  onItsWay(r: ProjectRef, match: (t: Trigger) => boolean): boolean {
+    return this.pending(r, match) || (this.sending.get(keyOf(r)) ?? []).some(match);
+  }
+
   /** The quiet lines held for the project's next wake. */
   held(r: ProjectRef): string[] {
     return triggerLines(this.quietHeld.get(keyOf(r)) ?? []);
@@ -246,7 +256,12 @@ export class LeadWakes {
     let idle: string | undefined;
     let idleSince: number | undefined;
     if (agents) {
-      const line = idleLine(agents, workstreams, requests, usage !== undefined);
+      // An agent the disk guard holds is queued with no slot claim yet, so `agents.queued` doesn't count it.
+      const held = new Set(this.hub.db.all<{ id: string }>(
+        "SELECT DISTINCT workstream_id AS id FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND state = 'queued'",
+        [r.machineId, r.projectId],
+      ).map((t) => t.id));
+      const line = idleLine(agents, workstreams, requests, usage !== undefined, held);
       if (line !== undefined && this.idleShown.get(keyOf(r)) !== agents.idleSinceMs) {
         idle = line;
         idleSince = agents.idleSinceMs;
@@ -308,6 +323,8 @@ export class LeadWakes {
         await this.flushInner(r, [...held, ...triggers]);
       } catch (error) {
         console.warn(`lead wake of ${key} failed:`, error);
+      } finally {
+        this.sending.delete(key);
       }
     });
     this.flushing = run;
@@ -328,18 +345,20 @@ export class LeadWakes {
     // The lead's first message listed every intent made before it started; a wake would say it twice.
     // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped,
     // and one answered for some of its messages asks only for the rest.
-    let ask: string | undefined | null = null;
-    const triggers = all.flatMap((t): Trigger[] => {
+    let ask: { text: string; ids: string[] } | undefined | null = null;
+    const passed = all.flatMap((t): Trigger[] => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
         return !w || w.createdAt >= lead.startedAt ? [t] : [];
       }
       if (t.line === "unanswered" && wiring.hooks.unansweredAsk) {
         if (ask === null) ask = wiring.hooks.unansweredAsk(r);
-        return ask === undefined ? [] : [{ ...t, text: ask }];
+        return ask === undefined ? [] : [{ ...t, text: ask.text }];
       }
       return [t];
     });
+    // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
+    const triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
     const thread = threadOf(lead);
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
@@ -360,22 +379,27 @@ export class LeadWakes {
     const workstreamIds = [...named].filter((id) => localOrder(this.hub, r, id));
     const order = workstreamIds.length === 1 ? workstreamIds[0] : undefined;
     let input: LeadInput = { kind: "background" };
-    if (order && triggers.every((t) => t.workstreamId === order && (t.kind === "intent" || t.line === "task_result" || t.line === "task_waiting"))) {
+    if (order && triggers.every((t) => t.workstreamId === order && (t.kind === "intent" || t.line === "task_result" || t.line === "task_waiting" || t.line === OWED_LINE))) {
       input = { kind: "order", workstreamId: order };
     } else if (triggers.some((t) => t.kind === "line" && (t.line === "unanswered" || t.line === "cut_off"))) {
-      // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either.
-      input = { kind: "unknown" };
+      // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either. The run keeps
+      // which messages it asked for (`asked`), so its reply that names none answers them (chat/flow.ts `reachOf`).
+      // (`ask` is set inside the triggers' callback, which TypeScript doesn't follow.)
+      const asked = (ask as { ids: string[] } | undefined | null)?.ids;
+      input = asked ? { kind: "unknown", asked } : { kind: "unknown" };
     } else {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
-        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
+        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident", OWED_LINE].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
       if (continuations.length) {
         const funding = triggers.flatMap(trigger => trigger.kind === "line" && trigger.line === "human" && trigger.workstreamId
           ? trigger.funding ?? [null] : []);
         input = { kind: "background", continuations, funding: [...new Set(funding)] };
       }
     }
+    // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
+    this.sending.set(key, triggers);
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
     try {
@@ -386,8 +410,11 @@ export class LeadWakes {
     const at = this.nowIso();
     let current = lead;
     let queued = false;
-    if (fresh) current = this.records.leadGet(r) ?? lead;
-    else {
+    let request: string | undefined;
+    if (fresh) {
+      current = this.records.leadGet(r) ?? lead;
+      if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "asked");
+    } else {
       if (this.records.handingOff(r) || this.records.leadGet(r)?.threadId !== lead.threadId) {
         for (const trigger of triggers) this.trigger(r, trigger);
         return;
@@ -397,13 +424,20 @@ export class LeadWakes {
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
         const id = wakeRequestId(r, lead.sessionGeneration, at);
-        bindInput(this.hub, r, thread, sendRunId(thread, id), input);
+        const run = sendRunId(thread, id);
+        bindInput(this.hub, r, thread, run, input);
+        if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
         queued = await wiring.ports.send(thread, message, id);
+        if (input.kind === "unknown" && input.asked) confirmAsk(this.hub, r, run);
+        request = id;
         this.idleSent(r, idleSince);
       } catch (error) {
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }
+    // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.
+    const asks = triggers.flatMap((t) => (t.kind === "line" && t.line === OWED_LINE && t.workstreamId !== undefined ? [t.workstreamId] : []));
+    if (asks.length > 0) askTaken(this.hub, asks, request);
     // A delayed send acknowledgment must never put the superseded lead back or clear the new generation's fence.
     if (this.records.leadGet(r)?.threadId !== current.threadId || this.records.handingOff(r)) return;
     this.records.leadPut({ ...current, lastWakeAt: at });
@@ -416,6 +450,10 @@ export class LeadWakes {
       workstreamIds: displayOrders(this.hub, r, triggers, workstreamIds),
     };
     if (queued) data.queued = true;
+    // The orders the wake was bound to, when every line of it was an order's own: the typed fact a reply is attributed
+    // to an order by (owed.ts).
+    const { orders } = wakeFacts(triggers);
+    if (orders) data.orders = orders;
     events(this.hub).append({
       at,
       type: "lead.woken",
