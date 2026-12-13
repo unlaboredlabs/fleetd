@@ -919,7 +919,7 @@ for (const action of ["recheck", "fix"] as const) {
     expect(l.run().pending?.why).toContain("offline writer");
     await l.reviews.decide(PROJECT, l.decide(action, { reason: "Check the receipt again." }));
     if (action === "fix") {
-      expect(l.k.host.sends).toEqual([[change.taskId, expect.stringContaining("trace: lost receipt")]]);
+      expect(l.k.host.sends).toEqual([[change.taskId!, expect.stringContaining("trace: lost receipt")]]);
       l.k.gh.pulls.get(32)!.state = "closed";
       await l.k.train.step(REPO);
       l.k.gh.pulls.get(32)!.state = "open";
