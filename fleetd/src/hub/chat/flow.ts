@@ -36,7 +36,7 @@ import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
 import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
-import { CONNECT_MODEL, placeLead } from "../leads/placement.ts";
+import { CONNECT_MODEL } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
@@ -45,7 +45,7 @@ import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
 import { writer as writerName } from "../people/store.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
-import { writeQueue } from "../queue/index.ts";
+import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
 import { bindInput, recoveryQuestions, sentInput } from "../leads/inputs.ts";
@@ -641,13 +641,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     if (existingLead) {
       // Never onto a computer whose release can't run the lead's model (leads/index.ts placementFor).
       const machines = area.placementFor(r).list;
-      if (machines.length > 0) {
-        const curMachine = threadMachineOf(existingLead);
-        const decision = placeLead(machines, curMachine, {
-          offlineSinceMs: area.offlineSinceOf(curMachine),
-          nowMs: nowMs(hub.clock),
-          moveAfterMs: area.moveAfterMs,
-        });
+      if (machines.length > 0 || existingLead.removed) {
+        const decision = area.placement(machines, existingLead);
         if (decision.kind === "wait" && decision.reason === "no_machine") {
           const update = area.runtimeBlock(r);
           return { message, waiting: update ? waitingReason(update) : noMachineWaiting(hub) };
@@ -694,7 +689,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
     const stopStep = now && lead.state === "working";
     try {
-      const queued = await deliver(hub, r, thread, message, stopStep, again);
+      const { queued, chatReleased } = await deliver(hub, r, thread, message, stopStep, again);
       const delivery: ChatDelivery = queued
         ? "queued"
         : lead.state === "working"
@@ -704,7 +699,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           : lead.state === "starting"
             ? "queued"
             : "turn";
-      return { message: sent(hub, message, delivery) };
+      return { message: sent(hub, message, delivery, chatReleased) };
     } catch (error) {
       return { message, waiting: notSentYet(error) };
     }
@@ -759,11 +754,14 @@ export function machineAway(hub: Hub, m: MachineId): string | undefined {
 }
 
 /** Records how a message went in and releases it. */
-function sent(hub: Hub, message: ChatMessage, delivery: ChatDelivery): ChatMessage {
+function sent(hub: Hub, message: ChatMessage, delivery: ChatDelivery, chatReleased?: () => void): ChatMessage {
   let out: ChatMessage = { ...message, delivery };
   try {
-    out = chat(hub).setDelivery(chat(hub).byId(message.messageId) ?? message, delivery);
-    chat(hub).release(out);
+    hub.db.transaction(() => {
+      out = chat(hub).setDelivery(chat(hub).byId(message.messageId) ?? message, delivery);
+      chat(hub).release(out);
+      chatReleased?.();
+    });
   } catch (error) {
     console.warn("chat: sent message not released:", error);
   }
@@ -814,10 +812,9 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
 
 /**
  * Into the lead's session, with its files: a plain send, which starts a turn or joins the running one, or with `now`
- * steer_send's own interrupt, which stops the running step first. True when it waits for the machine in the offline
- * queue.
+ * steer_send's own interrupt, which stops the running step first.
  */
-async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<boolean> {
+async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<SendResult> {
   // OpenAI can take a person's steer before queued wakes without interrupting the turn. On the other
   // runners a boundary can supersede the turn, so keep their ordinary chat sends plain.
   const steer = message.author === "human" && providerOf(store(hub).threadGet(thread)?.thread.model)?.name === "openai";
@@ -828,7 +825,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
     // What its Send Now carried of another person's still goes in with it.
     const input = sentInput(hub, message);
     bindInput(hub, r, thread, sendRunId(thread, id), input);
-    return (await withRecovery(hub, r, input, id, againLine(message), text => writeQueue(hub).send(thread, text, id, undefined, { mode }))).queued;
+    return withRecovery(hub, r, input, id, againLine(message), text => writeQueue(hub).send(thread, text, id, undefined, { mode }));
   }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
@@ -840,8 +837,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   bindInput(hub, r, thread, sendRunId(thread, id), input);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const text = chatPrompt(hub, message, set, files, cut);
-  const out = await withRecovery(hub, r, input, id, text, prompt => writeQueue(hub).send(thread, prompt, id, undefined, { mode: now ? "now" : mode }));
-  return out.queued;
+  return withRecovery(hub, r, input, id, text, prompt => writeQueue(hub).send(thread, prompt, id, undefined, { mode: now ? "now" : mode }));
 }
 
 export async function movedChatPrompt(hub: Hub, r: ProjectRef, message: ChatMessage, machine: MachineId): Promise<string> {
@@ -1260,7 +1256,7 @@ function madeUp(hub: Hub, r: ProjectRef, source: string, reply: string, createdM
 function leadProject(hub: Hub, thread: ThreadRef): ProjectRef | undefined {
   return leads(hub)
     .records.leadsList()
-    .find((l) => l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
+    .find((l) => !l.removed && l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
 }
 
 /**

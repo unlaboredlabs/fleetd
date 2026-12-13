@@ -496,7 +496,18 @@ export class LeadWakes {
       const { text: digest, idleSince, red } = this.digestToSend(r, false, online, !follow);
       if (!updates.length && !red.length && input.kind === "unknown") input.startRetry = true;
       if (input.kind === "unknown" && input.asked && !red.length && triggers.every(trigger => trigger.kind === "line" && trigger.line === "unanswered")) input.askOnly = true;
-      const message = renderWake(set, digest, triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed)));
+      const included = triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed));
+      const message = renderWake(set, digest, included);
+      if (intents.length) {
+        const lines = triggerLines(included);
+        let fromEnd = message.length - message.lastIndexOf(lines.join("\n"));
+        input.wakeEvents = lines.map((line, index) => {
+          const trigger = included[index]!;
+          const part = { fromEnd, length: line.length, ...(trigger.kind === "intent" ? { intent: trigger.workstreamId } : {}) };
+          fromEnd -= line.length + 1;
+          return part;
+        });
+      }
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
         const proposed = wakeRequestId(r, lead.sessionGeneration, at);

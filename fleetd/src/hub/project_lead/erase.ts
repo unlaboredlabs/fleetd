@@ -16,7 +16,7 @@ import { previewsOf } from "../intake/preview.ts";
 import { projectDirName } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
-import { BOT_TABLES, MACHINE_TABLES, store } from "../store/hub_store.ts";
+import { BOT_TABLES, forgetRemovedLeadWrites, MACHINE_TABLES, store } from "../store/hub_store.ts";
 import { resetHours } from "../time/store.ts";
 import { aProject, BY_KEY, BY_PROJECT, BY_THREAD, hubWide } from "./erase_tables.ts";
 
@@ -223,6 +223,7 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
       .all(...args)
       .map((row) => row.v);
   const recordings = strings("SELECT session_id AS v FROM browser_sessions WHERE machine_id = ? AND project_id = ?", m, p);
+  forgetRemovedLeadWrites(c, r);
   // Its orders, as `W<n>`.
   const orders = strings("SELECT 'W' || n AS v FROM workstreams WHERE machine_id = ? AND project_id = ?", m, p);
   const threads = new Set<string>();

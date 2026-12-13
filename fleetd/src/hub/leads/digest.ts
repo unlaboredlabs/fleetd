@@ -104,9 +104,13 @@ export const doneWhenText = (lines: string[], max: number) => lines.map((line, i
 
 export const stateText = (state: WorkstreamState) => state;
 
+export function draftLines(order: Workstream, state = order.state): string {
+  return `- ${order.workstreamId} ${stateText(state)}: ${oneLine(order.title, 120)}\n  no brief yet: register it with \`brief\` {workstreamId: "${order.workstreamId}"}`;
+}
+
 function workstreamLines(w: Workstream, facts: WorkstreamFacts | undefined): string {
+  if (!w.brief) return draftLines(w);
   const head = `- ${w.workstreamId} ${stateText(w.state)}: ${oneLine(w.title, 120)}`;
-  if (!w.brief) return `${head}\n  no brief yet: register it with \`brief\` {workstreamId: "${w.workstreamId}"}`;
   const steers = facts?.steers === undefined ? "" : `\n  steers: ${facts.steers}`;
   const incident = w.brief.incident;
   const owner = incident === undefined ? "" : `\n  urgent incident, yours until its retry succeeds: reported "${oneLine(incident.report, 200)}"; retry: ${oneLine(incident.retry, 200)}`;
