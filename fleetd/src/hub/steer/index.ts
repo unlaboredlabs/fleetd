@@ -233,6 +233,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     ...(to.task ? { taskId: to.task.taskId } : {}),
   });
   let steer = ins.steer;
+  if (!ins.created && !to.task && (steer.thread.machineId !== to.thread.machineId || steer.thread.threadId !== to.thread.threadId)) return steer;
   if (!ins.created && !cut(hub, steer, crid)) return steer;
   if (ins.created) {
     emit(hub, steer, "steer.queued");
@@ -487,6 +488,7 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   const receipt = steer.held && r.stage === "acknowledged" ? r : confirmed(hub, steer, r);
   if (!receipt) return;
   r = receipt;
+  if (steer.held && "workstreamId" in steer.target) delete steer.detail;
   delete steer.held;
   // When the hub heard it, so the sweep's grace runs on the hub's own clock.
   const at = nowMs(hub.clock);

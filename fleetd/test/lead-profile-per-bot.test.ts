@@ -666,8 +666,19 @@ test("a model handoff that fails over to another machine keeps the entire unansw
   leadWiring(t.hub).ports.retire = async () => { throw new Error("offline"); };
   await set(t, "claude-sonnet-5-5");
   await until(() => !!area.switchError(PROJECT));
+  const queue = writeQueue(t.hub);
+  const turns: string[] = [];
+  queue.writer.isConnected = () => true;
+  queue.writer.sendWith = async (target, message, key) => {
+    turns.push(message);
+    nodeTurn(t.hub, target, [sendRunId(target, key)]);
+    return {};
+  };
   expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
-  expect(t.prompts[1]).toContain(`unanswered): ${text}`);
+  expect(t.prompts[1]).not.toContain(text);
+  expect(turns).toHaveLength(1);
+  expect(turns[0]).toContain(`unanswered): ${text}`);
+  expect(leadOrigin(t.hub, PROJECT).kind).toBe("unknown");
 });
 
 test("a switch to a model its computer's fleetd release can't run keeps the lead, says why, and switches once when it relinks updated", async () => {
