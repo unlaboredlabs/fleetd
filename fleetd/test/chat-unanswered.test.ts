@@ -3,7 +3,7 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { reachOf, run } from "../src/hub/chat/flow.ts";
+import { mirror, reachOf, run } from "../src/hub/chat/flow.ts";
 import { isAsk, setFact, standing } from "../src/hub/chat/asks.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAsk, dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
@@ -736,12 +736,13 @@ test("when a background run drains the queue and only its end is read, the ask's
   }
 });
 
-test("an ask the node took before a hub restart lost its send's answer isn't asked again: its run's quiet end says so once", async () => {
-  const { hub, thread, wakes, end, deliver, restart, done } = await restartRig();
+test.each(["ask", "background", "background after busy replay"])("after restart loses the send acknowledgement, a quiet ask is reported once when only the %s run has an end", async (last) => {
+  const { hub, thread, wakes, end, deliver, restart, at, done } = await restartRig();
   try {
     unanswered(hub(), PROJECT, thread, end());
     const b = chat(hub()).add(PROJECT, { author: "human", text: "Why is login down?", delivery: "turn" }).message.messageId;
-    unanswered(hub(), PROJECT, thread, end(sendRunId(thread, `chat:${b}`)));
+    const original = sendRunId(thread, `chat:${b}`);
+    unanswered(hub(), PROJECT, thread, end(original));
     expect(wakes).toHaveLength(1);
     // The node takes the ask, but the hub stops before the send's answer comes back.
     let took: string | undefined;
@@ -752,10 +753,37 @@ test("an ask the node took before a hub restart lost its send's answer isn't ask
     };
     await deliver(wakes[0]!);
     // The ask's run ends quiet: no second ask, and the chat says once that the lead didn't reply.
-    expect(unanswered(hub(), PROJECT, thread, end(took))).toBe(true);
+    if (last === "background after busy replay") unansweredLater(hub(), PROJECT, thread, end("earlier"));
+    const seq = end(last === "ask" ? took : "background");
+    if (last !== "ask") {
+      const runs: RunInfo[] = [original, took!, "background"].map((id, index) => ({ id, ordinal: index + 1, status: "completed", startedAt: at(), endedAt: at() }));
+      executors(hub()).views.runs = async () => runs;
+      executors(hub()).views.messages = async () => [];
+      expect(await mirror(hub(), PROJECT, thread)).toBe(true);
+    }
+    expect(unanswered(hub(), PROJECT, thread, seq)).toBe(true);
     unanswered(hub(), PROJECT, thread, end());
     expect(wakes).toHaveLength(1);
     expect(events(hub()).page(0).events.filter((e) => e.type === "chat.activity").map((e) => (e.data as { label?: string }).label)).toEqual([NO_REPLY_LINE]);
+  } finally {
+    done();
+  }
+});
+
+test("binding a reminder before a rejected send does not prove delivery after restart", async () => {
+  const { hub, thread, wakes, end, deliver, restart, done } = await restartRig();
+  try {
+    const message = chat(hub()).add(PROJECT, { author: "human", text: "Why is login down?", delivery: "turn" }).message;
+    unanswered(hub(), PROJECT, thread, end(sendRunId(thread, `chat:${message.messageId}`)));
+    leadWiring(hub()).ports.send = async () => { throw new Error("not accepted"); };
+    await deliver(wakes[0]!);
+    restart();
+    executors(hub()).views.runs = async () => [{ id: "background", status: "completed", ordinal: 1 }];
+    executors(hub()).views.messages = async () => [];
+    expect(await mirror(hub(), PROJECT, thread)).toBe(true);
+    expect(unanswered(hub(), PROJECT, thread, end("background"))).toBe(false);
+    expect(wakes).toHaveLength(2);
+    expect(dueAskOf(hub(), PROJECT, false)?.ids).toEqual([message.messageId]);
   } finally {
     done();
   }

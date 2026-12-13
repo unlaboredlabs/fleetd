@@ -64,7 +64,7 @@ import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { standing, dropFact } from "./asks.ts";
+import { standing, dropFact, reconcileAsks } from "./asks.ts";
 import { dueAskOf, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerQuote } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
@@ -1167,6 +1167,7 @@ export async function mirror(
   } catch (error) {
     console.warn("chat: state not told:", error);
   }
+  if (read) reconcileAsks(hub, r, thread, read.completed);
   return messages !== undefined;
 }
 

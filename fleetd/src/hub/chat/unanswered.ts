@@ -13,12 +13,12 @@ import { unanswered as waitingIds } from "../leads/recap.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadOf } from "../leads/stored.ts";
 import { oneLine } from "../leads/text.ts";
-import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
+import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { writer } from "../people/store.ts";
 import { parseMs } from "../store/time.ts";
 import { answerQuote } from "./answers.ts";
-import { type Fact, factsKept, factsOf, isAsk, setFact } from "./asks.ts";
+import { type Fact, factsKept, factsOf, isAsk, reconcileAsks, setFact } from "./asks.ts";
 import { chat } from "./index.ts";
 
 /** The chat's line when the lead, asked once, still didn't answer. */
@@ -108,36 +108,17 @@ function owed(hub: Hub, r: ProjectRef, open: readonly ChatMessage[], facts: Read
 }
 
 /**
- * Of messages `ids`, whose ask is queued, those an ask's run took in (`asked`, bound before its send) that the lead ran:
- * an end of `thread` names that run. The hub may have stopped after the node took the send, before its answer came back.
- */
-function askRan(hub: Hub, r: ProjectRef, thread: ThreadRef, ids: readonly string[]): string[] {
-  if (ids.length === 0) return [];
-  return hub.db
-    .all<{ id: string }>(
-      `SELECT DISTINCT j.value AS id FROM lead_run_inputs l, json_each(l.input, '$.asked') j
-       WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') = 'unknown' AND j.value IN (SELECT value FROM json_each(?3))
-       AND EXISTS (SELECT 1 FROM events e WHERE ${THREAD_END_TYPES_SQL} AND e.machine_id = ?4 AND json_extract(e.data, '$.threadId') = ?5
-         AND json_extract(e.data, '$.data.runId') = l.run_id)`,
-      [r.machineId, r.projectId, JSON.stringify(ids), thread.machineId, thread.threadId],
-    )
-    .map((row) => row.id);
-}
-
-/**
  * The person's open messages and their facts, after the project's first check; one not for the lead is `checked`, and
- * one whose queued ask the lead ran (`askRan`) is `asked`.
+ * one whose queued ask the lead ran (`reconcileAsks`) is `asked`.
  */
 function read(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): { open: ChatMessage[]; facts: Map<string, Fact> } {
   const open = openFor(hub, r);
   firstCheck(hub, r, thread, seq, open);
+  reconcileAsks(hub, r, thread);
   const others = chat(hub).open(r).filter((m) => !open.some((o) => o.messageId === m.messageId));
   const facts = factsOf(hub, r, [...open, ...others].map((m) => m.messageId));
   const unmarked = others.filter((m) => !facts.has(m.messageId)).map((m) => m.messageId);
   if (unmarked.length > 0) setFact(hub, r, unmarked, "checked");
-  const ran = askRan(hub, r, thread, open.filter((m) => facts.get(m.messageId) === "queued").map((m) => m.messageId));
-  if (ran.length > 0) setFact(hub, r, ran, "asked");
-  for (const id of ran) facts.set(id, "asked");
   return { open, facts };
 }
 
@@ -171,7 +152,7 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
  */
 export function unansweredLater(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): void {
   const { open, facts } = read(hub, r, thread, seq);
-  const fresh = owed(hub, r, open, facts).filter((m) => facts.get(m.messageId) !== "deferred");
+  const fresh = open.filter((m) => !facts.has(m.messageId));
   if (fresh.length > 0) setFact(hub, r, fresh.map((m) => m.messageId), "deferred");
 }
 

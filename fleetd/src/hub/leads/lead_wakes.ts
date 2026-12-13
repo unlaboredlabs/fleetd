@@ -1,6 +1,6 @@
 // Wakes to a lead: triggers for one lead are debounced and coalesced into a
 // single message, the code-rendered digest then one event line per trigger (`events`).
-import { setFact } from "../chat/asks.ts";
+import { confirmAsk, setFact } from "../chat/asks.ts";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
@@ -406,8 +406,10 @@ export class LeadWakes {
     let current = lead;
     let queued = false;
     let request: string | undefined;
-    if (fresh) current = this.records.leadGet(r) ?? lead;
-    else {
+    if (fresh) {
+      current = this.records.leadGet(r) ?? lead;
+      if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "asked");
+    } else {
       if (this.records.handingOff(r) || this.records.leadGet(r)?.threadId !== lead.threadId) {
         for (const trigger of triggers) this.trigger(r, trigger);
         return;
@@ -417,16 +419,17 @@ export class LeadWakes {
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
         const id = wakeRequestId(r, lead.sessionGeneration, at);
-        bindInput(this.hub, r, thread, sendRunId(thread, id), input);
+        const run = sendRunId(thread, id);
+        bindInput(this.hub, r, thread, run, input);
+        if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
         queued = await wiring.ports.send(thread, message, id);
+        if (input.kind === "unknown" && input.asked) confirmAsk(this.hub, r, run);
         request = id;
         this.idleSent(r, idleSince);
       } catch (error) {
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }
-    // The person's messages its ask names reached the lead: an ask's run took them in (chat/asks.ts).
-    if (input.kind === "unknown" && input.asked !== undefined) setFact(this.hub, r, input.asked, "asked", request === undefined ? undefined : sendRunId(thread, request));
     // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.
     const asks = triggers.flatMap((t) => (t.kind === "line" && t.line === OWED_LINE && t.workstreamId !== undefined ? [t.workstreamId] : []));
     if (asks.length > 0) askTaken(this.hub, asks, request);

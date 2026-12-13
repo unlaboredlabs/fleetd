@@ -5,14 +5,18 @@ import { afterEach, expect, test } from "bun:test";
 import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { dueAskOf, unanswered as checkUnanswered } from "../src/hub/chat/unanswered.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { unanswered } from "../src/hub/leads/recap.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import type { RunInfo } from "../src/shared/sessions.ts";
@@ -707,6 +711,41 @@ test("a failed turn's message sent again in the same words is the same one, wait
   const f2 = await say("Sign-in is still down, why?");
   expect(f2.message.messageId).not.toBe(f1.message.messageId);
   expect([...open()]).toEqual([f2.message.messageId]);
+});
+
+test("a failed reminder cannot consume the reminder for a same-words resend", async () => {
+  const { hub, say, clock, open } = setup();
+  const end = (runId: string, type = "thread.completed") => events(hub).append({
+    ...bot, ...thread, type, at: new Date(clock.ms += 1000).toISOString(), summary: "done", data: { runId },
+  }).seq;
+  const wakes: Parameters<LeadWakes["trigger"]>[1][] = [];
+  leads(hub).wakes.trigger = (_ref, trigger) => void wakes.push(trigger);
+  leads(hub).wakes.pending = () => wakes.length > 0;
+  const first = await say("Why is sign-in down?");
+  checkUnanswered(hub, bot, thread, end(first.run));
+  let ask = "";
+  leadWiring(hub).ports.send = async (target, _text, id) => {
+    ask = sendRunId(target, id);
+    return false;
+  };
+  await new LeadWakes(hub)["flushInner"](bot, [wakes.shift()!]);
+  expect(ask).not.toBe("");
+  end(ask, "thread.failed");
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${ask}` });
+  await failedHeld(hub, bot, thread, ask);
+  expect([...open()]).toEqual([]);
+  const resent = await say(first.message.text);
+  expect(resent.message.messageId).toBe(first.message.messageId);
+  checkUnanswered(hub, bot, thread, end(resent.run));
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([first.message.messageId]);
+  expect(checkUnanswered(hub, bot, thread, end("background"))).toBe(false);
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([first.message.messageId]);
+  expect(wakes).toHaveLength(1);
+  const failed = ask;
+  await new LeadWakes(hub)["flushInner"](bot, [wakes.shift()!]);
+  expect(ask).not.toBe(failed);
+  expect(checkUnanswered(hub, bot, thread, end(ask))).toBe(true);
+  expect(checkUnanswered(hub, bot, thread, end("later"))).toBe(false);
 });
 
 test("a same-words resend that lands while the failed turn's runs are still being read is a new attempt the failure never marks", async () => {

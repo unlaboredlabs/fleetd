@@ -1,5 +1,6 @@
-import type { ProjectRef } from "../../shared/contracts.ts";
+import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { nowMs } from "../store/time.ts";
 
 /**
@@ -35,6 +36,23 @@ export function setFact(hub: Hub, r: ProjectRef, ids: readonly string[], state: 
 /** A failed message sent again is a new attempt: no turn's end has checked it. */
 export function dropFact(hub: Hub, r: ProjectRef, id: string): void {
   hub.db.conn.query("DELETE FROM chat_unanswered WHERE machine_id = ? AND project_id = ? AND message_id = ?").run(r.machineId, r.projectId, id);
+}
+
+export function confirmAsk(hub: Hub, r: ProjectRef, run: string): void {
+  hub.db.conn.query(`UPDATE chat_unanswered SET state = 'asked', at_ms = ?
+    WHERE machine_id = ? AND project_id = ? AND state = 'queued' AND run_id = ?`)
+    .run(nowMs(hub.clock), r.machineId, r.projectId, run);
+}
+
+export function reconcileAsks(hub: Hub, r: ProjectRef, thread: ThreadRef, completed?: ReadonlySet<string>): void {
+  const pending = hub.db.all<{ run_id: string }>(`SELECT DISTINCT run_id FROM chat_unanswered
+    WHERE machine_id = ? AND project_id = ? AND state = 'queued' AND run_id IS NOT NULL`, [r.machineId, r.projectId]);
+  for (const { run_id } of pending) {
+    const ran = completed?.has(run_id) ?? hub.db.all(`SELECT 1 FROM events WHERE ${THREAD_END_TYPES_SQL}
+      AND machine_id = ? AND json_extract(data, '$.threadId') = ? AND json_extract(data, '$.data.runId') = ? LIMIT 1`,
+      [thread.machineId, thread.threadId, run_id]).length > 0;
+    if (ran) confirmAsk(hub, r, run_id);
+  }
 }
 
 /**
