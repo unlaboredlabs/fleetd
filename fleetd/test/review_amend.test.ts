@@ -5,7 +5,7 @@ import { McpEndpoint } from "../src/hub/mcp/endpoint.ts";
 import { people } from "../src/hub/people/store.ts";
 import { PrsGitHub } from "../src/hub/prs/github.ts";
 import { register } from "../src/hub/prs/tools.ts";
-import { getCouncil, setNeedsYou } from "../src/hub/reviews/council_store.ts";
+import { getCouncil, recordChoice, setNeedsYou } from "../src/hub/reviews/council_store.ts";
 import { replanError, roster } from "../src/hub/reviews/plan.ts";
 import { runOf } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -184,6 +184,35 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   await restarted.handle({ seq: 1, eventType: "review.verdict", data: { taskId: "T54" } });
   expect(restarted.gateReady(change)).toBe(false);
   expect(getCouncil(db.conn, changeId)?.snapshot?.findings).toMatchObject([{ state: "open", claim: "Broken result" }, { claim: "Note to author" }]);
+});
+
+test("a fixed partial finding keeps its ID when the replacement reports a different blocker after restart", async () => {
+  const { kit, change, write, input, amend, run } = await lab();
+  write("T50", { blocking: 1, findings: [{ severity: "blocking", claim: "Original defect", evidence: "trace" }] });
+  expect(await amend(await input())).toHaveProperty("output");
+  const restarted = withReviews(kit.restarted(), kit.host);
+  await restarted.again(change);
+  write("T52", { blocking: 1, resolved: [{ id: "M1", status: "fixed" }], findings: [{ severity: "blocking", claim: "Different defect" }] });
+  await restarted.handle({ seq: 1, eventType: "review.verdict", data: { taskId: "T52" } });
+  expect(run().settled).toMatchObject([{ id: "M2", claim: "Different defect" }]);
+  expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
+    { state: "open", claim: "Different defect" }, { state: "fixed", claim: "Original defect" },
+  ]);
+});
+
+test("a merge choice prevents amendment only on the head and patch it covered", async () => {
+  const { kit, change, reviews, amend } = await lab();
+  recordChoice(kit.db.conn, change.changeId, { choice: "merge", isPerson: true, by: "owner",
+    headSha: change.headSha, patchId: change.patchId!, atMs: kit.clock.ms });
+  expect(reviews.assignment(change)).toBeUndefined();
+  kit.pr(7, change.branch, { "file.md": "another version\n" });
+  await kit.train.step(REPO);
+  const live = kit.change(7);
+  expect(live.headSha).not.toBe(change.headSha);
+  const assignment = reviews.assignment(live);
+  expect(assignment).toBeDefined();
+  expect(await amend({ ...pr, headSha: live.headSha, revision: assignment!.revision, reviewers: [second], confirm: true })).toHaveProperty("output");
+  expect(reviews.gateReady(live)).toBe(false);
 });
 
 test("prior clean approvals cannot carry, even after an A to B to A replacement; holds are not cleared", async () => {

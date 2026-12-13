@@ -355,7 +355,7 @@ export class Reviews implements ReviewGate {
     // A legacy stored round can already include the same task's report. Keep distinct evidence.
     const fresh = claims.filter(f => f.bucket === "must" && (retain || !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
       a.by === f.by && a.evidence === f.evidence && JSON.stringify(a.repro) === JSON.stringify(f.repro))));
-    const open = assignMustFixIds([...earlier, ...fresh], rounds);
+    const open = assignMustFixIds([...earlier, ...fresh], rounds, run?.retained);
     retain?.push(...open.slice(earlier.length), ...claims.filter(f => f.bucket === "note"));
     return open;
   }
@@ -544,7 +544,7 @@ export class Reviews implements ReviewGate {
         !(change.state === "reviewing" || (change.state === "ready" && !heldFor(change))) ||
         change.lastError?.startsWith(ROUND_LIMIT_PREFIX) || !this.host.workstream(change.workstreamId)?.open) return;
     const council = getCouncil(this.db, change.changeId);
-    if (!council || council.needsYou || council.choice?.choice === "merge") return;
+    if (!council || council.needsYou || this.override(change)) return;
     const models = this.offered(change).filter(model => !model.fast && !model.off && model.refused === undefined && model.efforts.length);
     if (!models.length) return;
     const revision = new Bun.CryptoHasher("sha256").update(JSON.stringify([
@@ -796,7 +796,7 @@ export class Reviews implements ReviewGate {
           const stored = merged.map(toStoredFinding);
           const summary = stored.map(f => findingText(asFinding(f), undefined, f.by)).join("\n");
           this.db.transaction(() => {
-            const round = putRound(this.db, id, patchId, run!.headSha, undefined, stored, this.nowMs());
+            const round = putRound(this.db, id, patchId, run!.headSha, undefined, stored, this.nowMs(), run!.retained);
             run!.settled = round.findings;
             const must = openFindings(run!);
             if (must.length && round.round >= MAX_ROUNDS + (record?.extraRounds ?? 0)) {

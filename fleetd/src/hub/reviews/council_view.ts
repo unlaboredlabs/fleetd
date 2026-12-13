@@ -123,17 +123,16 @@ export function toStoredFinding(m: Merged): StoredFinding {
  * Assigns stable sequential ids (`M1`, `M2`, ...) to every `must` finding in `findings`, preserving ids already set
  * by the reviewers (or matching an unused prior round's id when a legacy caller didn't answer by id).
  */
-export function assignMustFixIds(findings: readonly StoredFinding[], priorRounds: readonly StoredRound[]): StoredFinding[] {
+export function assignMustFixIds(findings: readonly StoredFinding[], priorRounds: readonly StoredRound[], retained: readonly StoredFinding[] = []): StoredFinding[] {
   let maxN = 0;
   const scan = (id: string | undefined) => {
     const m = /^M([1-9]\d*)$/.exec(id ?? "");
     if (m?.[1]) maxN = Math.max(maxN, Number(m[1]));
   };
   for (const r of priorRounds) for (const f of r.findings) scan(f.id);
-  for (const f of findings) scan(f.id);
-
   const used = new Set<string>();
-  for (const f of findings) {
+  for (const f of [...findings, ...retained]) {
+    scan(f.id);
     if (f.bucket === "must" && f.id !== undefined) used.add(f.id);
   }
   const priorNewestFirst = [...priorRounds].reverse();
