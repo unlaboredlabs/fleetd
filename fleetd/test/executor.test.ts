@@ -101,6 +101,24 @@ test("a link subscribes from a fresh snapshot, goes live, and the stream fills t
   expect(events(k.hub).page(1).events.map((e) => [e.type, e.summary])).toEqual([["project.removed", `Bot "App" on devbox was removed`]]);
 });
 
+test("the thread cache records a join even when the summary and active run stay the same", async () => {
+  const work = kit();
+  store(work.hub).machineUpsert(machine());
+  const node = fakeNode(work);
+  await node.ex.awaitLive("devbox");
+  const active = session("s1", {
+    status: "running", activeRunId: "r1", latestRun: { id: "r1", status: "running", ordinal: 1 }, turnInputsComplete: true, turnRunIds: ["r1"],
+  });
+  await node.ex.handleMachineEvent("devbox", 1, {
+    type: "snapshot", projects: [{ projectId: "app", title: "App", workspaceRoot: "/w/app", updatedAt: AT }], sessions: [active],
+  }, true);
+  const read = () => store(work.hub).threadGet({ machineId: "devbox", threadId: "s1" });
+  await node.ex.handleMachineEvent("devbox", 2, { type: "session_updated", ...active, turnRunIds: ["r1", "r2"] }, false);
+  expect(read()).toMatchObject({ lastRunId: "r1", turnRunIds: ["r1", "r2"] });
+  await node.ex.handleMachineEvent("devbox", 3, { type: "session_updated", ...active }, false);
+  expect(read()?.turnRunIds).toBeUndefined();
+});
+
 test("a node's sessions of a removed project leave no rows, so each start erases nothing", async () => {
   const k = kit();
   store(k.hub).machineUpsert(machine());

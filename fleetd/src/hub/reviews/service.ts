@@ -356,7 +356,10 @@ export class Reviews implements ReviewGate {
     const fresh = claims.filter(f => f.bucket === "must" && (retain || !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
       a.by === f.by && a.evidence === f.evidence && JSON.stringify(a.repro) === JSON.stringify(f.repro))));
     const open = assignMustFixIds([...earlier, ...fresh], rounds, run?.retained);
-    retain?.push(...open.slice(earlier.length), ...claims.filter(f => f.bucket === "note"));
+    if (retain) {
+      const reserved = new Set([...rounds.flatMap(round => round.findings), ...retain].map(f => f.id));
+      retain.push(...open.filter(f => !reserved.has(f.id)), ...claims.filter(f => f.bucket === "note"));
+    }
     return open;
   }
 
@@ -373,7 +376,8 @@ export class Reviews implements ReviewGate {
     const reopened = previous ? undefined : this.priorChange(change);
     const source = reopened ?? change.changeId;
     const prior = previous ?? runOf(this.db, source);
-    const earlier = this.prior(source, prior);
+    const retained = prior?.amended ? [...(prior.retained ?? [])] : undefined;
+    const earlier = this.prior(source, prior, retained);
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
     // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
@@ -384,7 +388,7 @@ export class Reviews implements ReviewGate {
       if (requesters) slot.funding = requesters;
     }
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
-      amended: prior?.amended, retained: prior?.retained, retiring: prior?.retiring,
+      amended: prior?.amended, retained, retiring: prior?.retiring,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
     const retired = reopened ? [change.changeId, reopened] : [change.changeId];
@@ -587,8 +591,7 @@ export class Reviews implements ReviewGate {
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
           slots, earlier, retained, retiring };
-        const choice = getCouncil(this.db, change.changeId)?.choice;
-        const superseded = choice?.choice === "merge" ? choice : undefined;
+        const superseded = getCouncil(this.db, change.changeId)?.choice;
         if (superseded) this.db.query("UPDATE review_councils SET choice = NULL WHERE change_id = ?").run(change.changeId);
         this.save(change, next);
         this.snapshot(change, next);
@@ -697,6 +700,7 @@ export class Reviews implements ReviewGate {
       settled: !!run.settled && !run.pending && run.headSha === change.headSha && run.patchId === change.patchId,
       mergedAsIs: this.override(change), needsYou: rec?.needsYou, followups: listFollowups(this.db, change.changeId),
       commentUrl: reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl)), repo: change.repo, headSha: change.headSha });
+    if (council.ask && run.generation) council.ask.revision = run.generation;
     if (run.pending && !rec?.needsYou) {
       council.line = "Waiting for the lead to answer a review question.";
       council.short = "Waiting for lead";
@@ -756,7 +760,7 @@ export class Reviews implements ReviewGate {
     }
     if (record?.needsYou) {
       const shown = record.snapshot?.ask?.choices.some(c => c.id === "merge");
-      if (run && shown !== canAccept(change, run, record.needsYou)) this.snapshot(change, run);
+      if (run && (shown !== canAccept(change, run, record.needsYou) || record.snapshot?.ask?.revision !== run.generation)) this.snapshot(change, run);
       this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }
@@ -902,6 +906,7 @@ export class Reviews implements ReviewGate {
     prNumber: number,
     choice: "round" | "merge",
     actor: { by: string; isPerson: boolean; authorize: (project: ProjectRef, change: Change) => void },
+    revision?: string,
   ): Promise<PrCouncil> {
     return this.lock.run(async () => {
       if (choice === "merge" && !actor.isPerson) {
@@ -920,6 +925,9 @@ export class Reviews implements ReviewGate {
       }
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
       const run = runOf(this.db, change.changeId);
+      if ((revision !== undefined && revision !== run?.generation) || (actor.isPerson && run?.amended && !revision)) {
+        throw new ToolError("invalid", "This review changed. Reload the PR and check the current findings before choosing.");
+      }
       if (choice === "merge" && !canAccept(change, run, rec?.needsYou ?? rec?.choice)) {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }

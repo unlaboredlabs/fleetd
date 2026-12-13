@@ -621,7 +621,7 @@ export class TrainGitHub {
   }
 
   /** The workflow runs on commit `sha`, each its id, its event and its workflow's id: one page of 100. */
-  shaRuns(repo: string, sha: string): Promise<{ id: number; event: string; workflow_id?: number }[]> {
+  shaRuns(repo: string, sha: string): Promise<{ id: number; event: string; workflow_id?: number; head_branch?: string }[]> {
     return this.json("GET", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, [], (v) =>
       Array.isArray((v as any)?.workflow_runs) ? ((v as any).workflow_runs as { id: number; event: string; workflow_id?: number }[]) : undefined,
     );

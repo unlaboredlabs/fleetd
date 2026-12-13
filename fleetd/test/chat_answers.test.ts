@@ -2,14 +2,26 @@
 // id, never only the first, and quotes the first it may.
 import { expect, test } from "bun:test";
 import type { ChatAnswers, ChatMessage } from "../src/shared/contracts.ts";
-import { answerIds, markAnswers } from "../src/hub/chat/answers.ts";
-import { leadText } from "../src/hub/chat/history.ts";
+import { addressedIds, answerIds, markAnswers } from "../src/hub/chat/answers.ts";
+import { leadText, replyWords } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const lead = (text: string, parts?: ChatMessage["parts"]): ChatMessage =>
   ({ messageId: "m9", projectRef: { machineId: "mc", projectId: "p" }, seq: 9, author: "lead", text, state: "final", createdAt: "2026-12-11T10:00:00Z", ...(parts ? { parts } : {}) }) as ChatMessage;
 const quotes: Record<string, ChatAnswers> = { m1: { messageId: "m1", quote: "is the stock count right?" }, m2: { messageId: "m2", quote: "and the reorder level?" } };
+
+test("reply intent neither supplies nor hides the ids of the messages answered", () => {
+  expect(addressedIds(lead("[reply:info] Update."))).toBeUndefined();
+  for (const prefix of ["[reply:info] [m1]", "[m1] [reply:info]"]) {
+    const message = lead(`${prefix} Update.`);
+    expect(addressedIds(message)).toEqual(["m1"]);
+    expect(replyWords(message.text)).toBe(replyWords("[reply:info] Update."));
+    markAnswers(message, (id) => quotes[id]);
+    expect(message.text).toBe("Update.");
+    expect(message.parts).toEqual([{ start: 0, end: 7, answers: quotes.m1, reply: "info" }]);
+  }
+});
 
 test("a bubble opening with two ids shows neither, and quotes the first", () => {
   const m = lead("[m1] [m2] Both are fixed now.");
