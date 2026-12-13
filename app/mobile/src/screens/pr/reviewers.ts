@@ -1,0 +1,32 @@
+import type { PrGetOutput, ReviewAmendInput, ReviewAssignment, ReviewSlot } from "../../desktop";
+
+export const MAX_REVIEWERS = 32;
+
+export const assignmentOf = ({ pr, headSha, reviewAssignment }: PrGetOutput): ReviewAssignment | undefined => {
+  if (pr.state !== "open" || !reviewAssignment?.reviewers.length || (headSha !== undefined && headSha !== reviewAssignment.headSha)) return undefined;
+  const models = reviewAssignment.models.filter((model) => !model.off && model.refused === undefined && model.efforts.length > 0);
+  return models.length > 0 ? { ...reviewAssignment, models } : undefined;
+};
+
+export const reviewerName = (assignment: ReviewAssignment, slot: ReviewSlot): string =>
+  assignment.models.find((model) => model.id === slot.model)?.name ?? slot.model;
+
+export const available = (assignment: ReviewAssignment, slot: ReviewSlot): boolean =>
+  assignment.models.some((model) => model.id === slot.model && model.efforts.includes(slot.effort));
+
+const roster = (slots: ReviewSlot[]) => JSON.stringify(slots.map(({ model, effort }) => [model, effort]).sort());
+
+export const changeProblem = (assignment: ReviewAssignment, slots: ReviewSlot[]): string | undefined => {
+  if (!slots.length) return "Add at least one reviewer.";
+  if (slots.length > MAX_REVIEWERS) return `Choose up to ${MAX_REVIEWERS} reviewers.`;
+  if (slots.some((slot) => !available(assignment, slot))) return "Replace or remove unavailable reviewers.";
+  if (roster(assignment.reviewers) === roster(slots)) return "Add, remove or tap a reviewer to make a change.";
+  return undefined;
+};
+
+export const amendment = (got: PrGetOutput, opened: ReviewAssignment, slots: ReviewSlot[]): ReviewAmendInput | undefined => {
+  const current = assignmentOf(got);
+  if (!current || current.headSha !== opened.headSha || current.revision !== opened.revision || changeProblem(current, slots)) return undefined;
+  const { repo, number } = got.pr;
+  return { repo, number, headSha: opened.headSha, revision: opened.revision, reviewers: slots.map(({ model, effort }) => ({ model, effort })), confirm: true };
+};
