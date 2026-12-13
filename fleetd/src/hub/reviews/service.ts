@@ -26,7 +26,7 @@ import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.
 import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replanError, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type StoredFinding } from "./council_view.ts";
-import { getCouncil, listFollowups, listRounds, putRound, recordChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
+import { getCouncil, listFollowups, listRounds, putRound, recordChoice, type RecordedChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
 import { prKey, type ReviewVerdict } from "./verdict_input.ts";
 
 export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased } from "./carry.ts";
@@ -554,7 +554,7 @@ export class Reviews implements ReviewGate {
   }
 
   async amend(input: ReviewAmendInput, authorize: (change: Change) => Slot["funding"],
-    audit: (change: Change, before: Reviewer[], after: Reviewer[]) => void) {
+    audit: (change: Change, before: Reviewer[], after: Reviewer[], supersededChoice?: RecordedChoice) => void) {
     const stale = () => new ToolError("invalid", "This review changed or is no longer available. Reload the PR and check its reviewers.");
     const current = () => {
       const change = this.train.records.openFor(input.repo, input.number);
@@ -587,10 +587,13 @@ export class Reviews implements ReviewGate {
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
           slots, earlier, retained, retiring };
+        const choice = getCouncil(this.db, change.changeId)?.choice;
+        const superseded = choice?.choice === "merge" ? choice : undefined;
+        if (superseded) this.db.query("UPDATE review_councils SET choice = NULL WHERE change_id = ?").run(change.changeId);
         this.save(change, next);
         this.snapshot(change, next);
         this.train.records.endWait(change.changeId, WAIT_BLOCKED);
-        audit(change, assignment.reviewers, roster(slots));
+        audit(change, assignment.reviewers, roster(slots), superseded);
         this.train.update(change.changeId, [change.state], live => ({ ...live, state: "reviewing", reviews: [],
           lastError: live.lastError?.startsWith(NEEDS_YOU_PREFIX) || live.lastError?.startsWith(BLOCKED) ? undefined : live.lastError }));
         return next;

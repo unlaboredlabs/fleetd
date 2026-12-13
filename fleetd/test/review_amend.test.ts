@@ -14,7 +14,7 @@ import { HubHost } from "../src/hub/train/hub_host.ts";
 import { HELD } from "../src/hub/train/notes.ts";
 import { WAIT_BLOCKED, WAIT_CI } from "../src/hub/train/records.ts";
 import type { PrGetOutput, ReviewAmendInput } from "../src/shared/contracts.ts";
-import { Kit, PROJECT, REPO } from "./train_kit.ts";
+import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 import { project, workstream } from "./work-kit.ts";
 
 setDefaultTimeout(30_000);
@@ -200,10 +200,11 @@ test("a fixed partial finding keeps its ID when the replacement reports a differ
   ]);
 });
 
-test("a merge choice prevents amendment only on the head and patch it covered", async () => {
-  const { kit, change, reviews, amend } = await lab();
-  recordChoice(kit.db.conn, change.changeId, { choice: "merge", isPerson: true, by: "owner",
-    headSha: change.headSha, patchId: change.patchId!, atMs: kit.clock.ms });
+test("a merge choice blocks amendment on its own patch but cannot revive after amendment on another head", async () => {
+  const { kit, change, reviews, amend, run } = await lab();
+  const choice = { choice: "merge" as const, isPerson: true, by: "owner",
+    headSha: change.headSha, patchId: change.patchId!, atMs: kit.clock.ms };
+  recordChoice(kit.db.conn, change.changeId, choice);
   expect(reviews.assignment(change)).toBeUndefined();
   kit.pr(7, change.branch, { "file.md": "another version\n" });
   await kit.train.step(REPO);
@@ -213,6 +214,15 @@ test("a merge choice prevents amendment only on the head and patch it covered", 
   expect(assignment).toBeDefined();
   expect(await amend({ ...pr, headSha: live.headSha, revision: assignment!.revision, reviewers: [second], confirm: true })).toHaveProperty("output");
   expect(reviews.gateReady(live)).toBe(false);
+  git(kit.origin, ["update-ref", `refs/heads/${change.branch}`, change.headSha]);
+  await kit.train.refresh(REPO);
+  const restored = kit.change(7);
+  expect(restored.headSha).toBe(change.headSha);
+  expect(reviews.gateReady(restored)).toBe(false);
+  expect(restored).toMatchObject({ state: "reviewing", reviews: [] });
+  expect(roster(run().slots)).toEqual([{ ...second, mandate: "exact" }]);
+  const audit = kit.db.conn.query<{ data: string }, []>("SELECT data FROM audit_log").get();
+  expect(JSON.parse(audit!.data).supersededChoice).toEqual(choice);
 });
 
 test("prior clean approvals cannot carry, even after an A to B to A replacement; holds are not cleared", async () => {

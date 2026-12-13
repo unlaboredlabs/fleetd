@@ -38,13 +38,13 @@ export function ownerAssignment(hub: Hub, caller: Caller, change: Change) {
 
 export async function amendReview(hub: Hub, caller: Caller, input: ReviewAmendInput): Promise<ReviewAmendOutput> {
   owner(hub, caller);
-  await trainArea(hub).reviews.amend(input, change => authorize(hub, caller, change), (change, before, after) => {
+  await trainArea(hub).reviews.amend(input, change => authorize(hub, caller, change), (change, before, after, supersededChoice) => {
     const target = `${change.repo}#${change.prNumber}`;
     const label = (slots: ReviewSlot[]) => slots.map(slot => `${slot.model} (${slot.effort})`).join(", ");
     auditLog(hub).write({
       kind: "bot.settings", actor: actorOf(hub, caller), bot: botOf(hub, change.projectRef), target,
       summary: `Changed reviewers on ${target} from ${label(before)} to ${label(after)}`,
-      data: { changeId: change.changeId, headSha: change.headSha, revision: input.revision, before, after },
+      data: { changeId: change.changeId, headSha: change.headSha, revision: input.revision, before, after, supersededChoice },
     });
   });
   return { next: "Reviewers changed. A fresh review is required." };
