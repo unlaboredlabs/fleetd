@@ -258,6 +258,19 @@ export class UsageState {
   private parkedList: [string, ParkedThread][] = [];
   /** Per login: a machine's own, or one Claude account on it. Read in key order, as Rust's BTreeMap. */
   readonly machines = new Map<string, MachineUsage>();
+  private readonly legacyLocalBreakers = new Map<string, string>();
+
+  private legacyLocalLogin(machine: string, cls: unknown, atMs: number): string {
+    let candidate: string | undefined;
+    for (const login of [machine, loginKey(machine, "google:local"), loginKey(machine, "openai:local")]) {
+      const state = this.machines.get(login);
+      const hits = state?.recent.filter((hit) => hit.class === cls && hit.atMs > atMs - BREAKER_WINDOW_MS && hit.atMs <= atMs);
+      if (!hits?.length) continue;
+      if (login === machine || candidate || state?.breaker || (cls !== "pool_exhausted" && hits.length < 2)) return machine;
+      candidate = login;
+    }
+    return candidate ?? machine;
+  }
 
   private machine(login: string): MachineUsage {
     let m = this.machines.get(login);
@@ -312,7 +325,7 @@ export class UsageState {
     const machineId = event.machineId;
     if (machineId === undefined) return;
     const data = (event.data ?? {}) as Record<string, unknown>;
-    const login =
+    let login =
       event.type === "usage.breaker" || event.type === "usage.resumed"
         ? loginKey(machineId, accountOfData(data) ?? legacyNoticeAccount(event.summary, machineId))
         : loginKey(machineId, account);
@@ -388,6 +401,11 @@ export class UsageState {
         return;
       }
       case "usage.breaker": {
+        if (login === machineId) {
+          login = this.legacyLocalLogin(machineId, data.class, atMs);
+          if (login === machineId) this.legacyLocalBreakers.delete(machineId);
+          else this.legacyLocalBreakers.set(machineId, login);
+        }
         const m = this.machine(login);
         UsageState.remember(m, event);
         const cls = data.class;
@@ -405,6 +423,9 @@ export class UsageState {
         return;
       }
       case "usage.resumed": {
+        const legacy = this.legacyLocalBreakers.get(machineId);
+        if (legacy && login === machineId && (data.check === true || data.breakerCleared === true)) login = legacy;
+        if (login === legacy && data.breakerCleared === true) this.legacyLocalBreakers.delete(machineId);
         const m = this.machine(login);
         UsageState.remember(m, event);
         const by = str(data.by);

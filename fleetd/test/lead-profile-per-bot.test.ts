@@ -28,6 +28,7 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import { wireUsage } from "../src/hub/usage/loops.ts";
+import { resumedEvent, UsageState } from "../src/hub/usage/state.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import type { AiPicksGetOutput, ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -309,6 +310,34 @@ test("a target limit arriving during retirement is rechecked at launch", async (
   expect(area.switchError(PROJECT)).toContain("OpenAI key");
   expect(fixture.launched).toEqual(["opus"]);
   expect(area.records.handingOff(PROJECT)).toBe(true);
+});
+
+test.each(["open", "cleared", "mixed"])("replay a pre-split local login pause: %s", async (scenario) => {
+  const { hub, clock, meter } = await meteredLead();
+  accounts(hub).removeHubApi();
+  const { machineId } = PROJECT;
+  const at = isoMs(clock.now());
+  const gemini = "gemini-4-neon";
+  const opus = "claude-opus-5-5";
+  const old = new UsageState();
+  for (const threadId of ["one", "two"]) {
+    const model = scenario === "mixed" && threadId === "one" ? opus : gemini;
+    store(hub).threadUpsert({ thread: {
+      ...PROJECT, threadId, model, title: "example", status: "failed", headline: "", latestMessageTail: "", lastProgressAt: at, stale: false, asOf: at,
+    } });
+    const hit = events(hub).append({ type: "thread.usage_limited", at, machineId, threadId, summary: "rate limited", data: { model, usageClass: "rate_limit" } });
+    old.apply(hit, undefined, undefined);
+  }
+  events(hub).append(old.trip(machineId, at)![0]);
+  if (scenario === "cleared") events(hub).append(resumedEvent(machineId, at, [], true, "reset")!);
+  const stop = new AbortController();
+  const serving = meter.serve(stop.signal);
+  await meter.drain();
+  stop.abort();
+  await serving;
+  const gate = leadWiring(hub).hooks.usageGate!;
+  expect(!!gate(PROJECT, machineId, gemini)).toBe(scenario === "open");
+  expect(!!gate(PROJECT, machineId, opus)).toBe(scenario === "mixed");
 });
 
 test("local Claude and Antigravity sign-ins pause independently on one machine", async () => {
