@@ -3,18 +3,20 @@
 // reads it with `checklist_get`, a person takes items off with `checklist_remove` (tools.ts), and the lead's digest
 // shows what is still open.
 import type { Database } from "bun:sqlite";
-import type { PersonRef, ProjectRef, TodoItem } from "../../shared/contracts.ts";
+import type { Change, PersonRef, ProjectRef, Task, TodoItem } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
-import { readWorkstream } from "../leads/records.ts";
+import { openRequests } from "../leads/ports.ts";
+import { isClosed, readWorkstream } from "../leads/records.ts";
+import { busy } from "../leads/stalled.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { TaskRecords } from "../tasks/records.ts";
+import { ENDED_STATES, numberOf, TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
-import { parsePrUrl } from "../train/states.ts";
-import { type Checklist, type ChecklistCall, digestOf, doneCount, edited, item, type Liveness } from "./list.ts";
+import { parsePrUrl, TERMINAL_STATES } from "../train/states.ts";
+import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness } from "./list.ts";
 
-export { type Checklist, CHECKLIST_MAX, type ChecklistCall, doneCount, edited, type TodoEdit } from "./list.ts";
+export { type Checklist, CHECKLIST_MAX, CHECKLIST_OPEN_MAX, type ChecklistCall, doneCount, edited, type TodoEdit } from "./list.ts";
 
 function readOn(c: Database, r: ProjectRef): Checklist {
   const row = c
@@ -91,27 +93,88 @@ export function changed(hub: Hub, r: ProjectRef, list: Checklist, by: string, pe
   });
 }
 
-/**
- * What runs behind the project's links now: an open order with a queued, running or idle agent, such a task itself,
- * and a PR whose Change is still on the train (not merged, refused or abandoned).
- */
-export function liveness(hub: Hub, r: ProjectRef): Liveness {
-  const tasks = TaskRecords.live(hub.db.conn, r, 500);
+export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Liveness {
+  const db = hub.db.conn;
+  const now = isoMs(nowMs);
   const trains = changeRecords(hub);
-  return {
-    order: (id) => readWorkstream(hub.db.conn, id)?.state === "open" && tasks.some((t) => t.workstreamId === id),
-    task: (id) => tasks.some((t) => t.taskId === id),
-    pr: (url) => {
-      const pr = parsePrUrl(url);
-      return pr !== undefined && trains.openFor(pr.repo, pr.number) !== undefined;
-    },
+  const ours = (ref: ProjectRef) => ref.machineId === r.machineId && ref.projectId === r.projectId;
+  const tasks = new Map<string, Task | undefined>();
+  const changes = new Map<string, Change | undefined>();
+  const orders = new Map<string, "closed" | "busy" | "idle" | undefined>();
+  const task = (id?: string) => {
+    if (!id) return;
+    if (!tasks.has(id)) {
+      const record = TaskRecords.get(db, id)?.task;
+      tasks.set(id, record?.taskId === id && ours(record.projectRef) ? record : undefined);
+    }
+    return tasks.get(id);
   };
+  const change = (url?: string) => {
+    if (!url) return;
+    if (!changes.has(url)) {
+      const pr = parsePrUrl(url);
+      const record = pr && trains.latestFor(pr.repo, pr.number);
+      changes.set(url, record && ours(record.projectRef) ? record : undefined);
+    }
+    return changes.get(url);
+  };
+  const order = (id: string) => {
+    if (!orders.has(id)) {
+      const record = readWorkstream(db, id);
+      if (record?.workstreamId !== id || !ours(record.projectRef)) orders.set(id, undefined);
+      else if (isClosed(record.state)) orders.set(id, "closed");
+      else orders.set(id, busy(hub.db, r, id, now) ? "busy" : "idle");
+    }
+    return orders.get(id);
+  };
+  const active = (record?: Task) => !!record && !ENDED_STATES.includes(record.state);
+  const onTrain = (record?: Change) => !!record && !TERMINAL_STATES.includes(record.state);
+  let decisions: Set<string | undefined> | undefined;
+  const deciding = (id?: string) => {
+    if (!id) return false;
+    decisions ??= new Set(openRequests(hub, r, Number.MAX_SAFE_INTEGER).map((request) => request.workstreamId));
+    return decisions.has(id);
+  };
+  const waiting = (record?: Task) => {
+    if (!record) return false;
+    if (active(record) || deciding(record.workstreamId) || onTrain(change(record.result?.prUrl ?? record.pr))) return true;
+    return record.state === "done" && Boolean(
+      db.query("SELECT 1 FROM ci_waits WHERE task_id = ? LIMIT 1").get(record.taskId) ||
+      db.query("SELECT 1 FROM task_questions WHERE task_id = ? LIMIT 1").get(record.taskId) ||
+      TaskRecords.monitorWait(db, numberOf(record.taskId), now),
+    );
+  };
+  return {
+    order: (id) => order(id) === "busy",
+    task: (id) => active(task(id)),
+    pr: (url) => onTrain(change(url)),
+    closed: (id) => order(id) === "closed",
+    ended: (link) => {
+      const agent = task(link.taskId);
+      const pr = change(link.pr);
+      return (!!agent && ENDED_STATES.includes(agent.state)) || (!!pr && TERMINAL_STATES.includes(pr.state));
+    },
+    waiting: (link) => {
+      const pr = change(link.pr);
+      return deciding(link.workstreamId) || deciding(pr?.workstreamId) || waiting(task(link.taskId)) || waiting(task(pr?.taskId));
+    },
+    belongs: (link, id) => task(link.taskId)?.workstreamId === id || change(link.pr)?.workstreamId === id,
+  };
+}
+
+export function onClose(hub: Hub, r: ProjectRef, workstreamId: string): string | undefined {
+  try {
+    return closeReminder(read(hub.db, r), workstreamId, liveness(hub, r));
+  } catch (error) {
+    console.warn("checklist read after close:", error);
+    return undefined;
+  }
 }
 
 /** The digest's Checklist section at `nowMs`: how far along it is, stale items first, then the rest not done. Undefined while empty. */
 export function digestLines(hub: Hub, r: ProjectRef, nowMs: number): string[] | undefined {
   try {
-    return digestOf(read(hub.db, r), nowMs, liveness(hub, r));
+    return digestOf(read(hub.db, r), nowMs, liveness(hub, r, nowMs));
   } catch (error) {
     console.warn("checklist read for the digest:", error);
     return undefined;
