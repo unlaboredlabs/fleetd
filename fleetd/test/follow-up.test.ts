@@ -1,0 +1,242 @@
+import { expect, test } from "bun:test";
+import { Hub } from "../src/hub/api/hub.ts";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { Requests } from "../src/hub/approvals/store.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { apply, read, remove } from "../src/hub/checklist/index.ts";
+import { wakeStalledIncidents } from "../src/hub/leads/incident.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
+import { recoveryExpired, STALLED_MS } from "../src/hub/leads/stalled.ts";
+import { WriteQueue } from "../src/hub/queue/index.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { ChangeRecords } from "../src/hub/train/records.ts";
+import { AT, kit, project, workstream } from "./work-kit.ts";
+
+const bot = { machineId: "devbox", projectId: "shop" };
+
+function fixture() {
+  const { hub, clock } = kit();
+  project(hub, bot);
+  const records = new LeadRecords(hub.db);
+  records.leadPut({ projectRef: bot, threadId: "lead", startedAt: AT, sessionGeneration: 1 });
+  store(hub).threadUpsert({ thread: {
+    ...bot, threadId: "lead", title: "Lead", status: "completed", headline: "", latestMessageTail: "", stale: false,
+    asOf: AT, lastProgressAt: AT,
+  } });
+  const open = (title: string) => {
+    const order = workstream(hub, bot, title);
+    records.workstreamPut({ ...order, brief: { goal: title, why: title, constraints: [], pointers: [], doneWhen: [title] } });
+    return order.workstreamId;
+  };
+  const task = (workstreamId: string, state: "running" | "queued" | "failed" | "done" | "cancelled") => TaskRecords.create(hub.db.conn, {
+    taskId: "", projectRef: bot, workstreamId, kind: "write", state, title: "Work", prompt: "", attempt: 1, createdAt: AT,
+    ...(state === "running" || state === "queued" ? {} : { endedAt: new Date(clock.ms).toISOString(), result: { status: state, at: AT, tail: "" } }),
+  });
+  const sent: string[] = [];
+  const host = (instance: Hub) => {
+    const pending: Trigger[] = [];
+    leadWakes(instance).trigger = (_, trigger) => void pending.push(trigger);
+    leadWiring(instance).ports.send = async (_, text) => { sent.push(text); return false; };
+    const sweep = () => { wakeStalledIncidents(instance); return pending; };
+    const wakes = new LeadWakes(instance);
+    const flush = () => wakes["flushInner"](bot, pending.splice(0));
+    return { sweep, flush, wakes };
+  };
+  const restart = () => host(new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, hub.db, clock));
+  const requests = new Requests(hub.db);
+  const approval = (workstreamId: string) => requests.create({ projectRef: bot, workstreamId, kind: "approval", text: "Publish?", at: AT, atMs: clock.ms,
+    permission: { requestId: "publish", threadId: "review", toolName: "publish", summary: "Publish the report" } });
+  return { ...host(hub), hub, clock, sent, open, task, restart, approval, requests };
+}
+
+test("the existing sweep finds a never-started order behind fifty others and a failed handoff, once across hosts", async () => {
+  const { clock, open, task, sweep, restart, flush, sent, approval, requests } = fixture();
+  const ask = approval(open("Approved but not started"));
+  requests.update(ask.requestId, request => { request.state = "approved"; request.answeredAt = AT; });
+  task(open("Handoff"), "failed");
+  for (let index = 0; index < 50; index++) task(open(`Busy ${index}`), "queued");
+  clock.ms += STALLED_MS;
+  expect(sweep()).toHaveLength(0);
+  clock.ms++;
+  expect(sweep()).toHaveLength(1);
+  const second = restart();
+  expect(second.sweep()).toHaveLength(1);
+  await Promise.all([flush(), second.flush()]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("Approved but not started");
+  expect(sent[0]).toContain("Handoff");
+  clock.ms += STALLED_MS * 10;
+  expect(restart().sweep()).toHaveLength(0);
+});
+
+test("a failed send and expired queue are not receipts; a new task end, not a brief edit, rearms the reminder", async () => {
+  const { hub, clock, open, task, sweep, flush, restart, sent } = fixture();
+  const id = open("Verify migration");
+  task(id, "failed");
+  clock.ms += STALLED_MS + 1;
+  expect(sweep()).toHaveLength(1);
+  leadWiring(hub).ports.send = async () => { throw new Error("offline"); };
+  await flush();
+  const second = restart();
+  expect(second.sweep()).toHaveLength(1);
+  await second.flush();
+  expect(sent).toHaveLength(1);
+  const request = hub.db.all<{ request: string }>("SELECT request FROM lead_follow_up")[0]!.request;
+  expect(request).toStartWith("fleetd-wake:");
+  recoveryExpired(hub, request);
+  clock.ms++;
+  expect(second.sweep()).toHaveLength(1);
+  await second.flush();
+  const records = new LeadRecords(hub.db);
+  records.workstreamPut({ ...records.workstreamGet(id)!, updatedAt: new Date(clock.ms).toISOString() });
+  clock.ms += STALLED_MS + 1;
+  expect(second.sweep()).toHaveLength(0);
+  task(id, "failed");
+  expect(second.sweep()).toHaveLength(0);
+  clock.ms += STALLED_MS + 1;
+  expect(second.sweep()).toHaveLength(1);
+});
+
+test("a lead hold, a direct message, an intervening start or a pending decision wins at dispatch", async () => {
+  const { hub, clock, open, task, sweep, flush, sent, wakes, approval } = fixture();
+  const id = open("Review");
+  clock.ms += STALLED_MS + 1;
+  const hooks = leadWiring(hub).hooks;
+  hooks.leadWorking = () => true;
+  expect(sweep()).toHaveLength(0);
+  hooks.leadWorking = () => false;
+  expect(sweep()).toHaveLength(1);
+  hooks.usageHold = () => "paused";
+  await flush();
+  delete hooks.usageHold;
+  expect(sweep()).toHaveLength(1);
+  const { message } = chat(hub).add(bot, { author: "human", text: "First", held: true });
+  await flush();
+  chat(hub).release(message);
+  expect(sweep()).toHaveLength(0);
+  chat(hub).add(bot, { author: "lead", text: "Answered" });
+  expect(sweep()).toHaveLength(1);
+  wakes.freshIfDue = async () => { task(id, "running"); return false; };
+  await flush();
+  const other = open("Publish");
+  expect(sweep()).toHaveLength(1);
+  approval(other);
+  await flush();
+  expect(sent).toHaveLength(0);
+  expect(hub.db.all("SELECT * FROM lead_follow_up")).toHaveLength(0);
+});
+
+test("no follow-up on an approval, denial, queued work, CI, an agent question, cancellation, active train, draft or stopped order", () => {
+  const { hub, clock, open, task, sweep, approval, requests } = fixture();
+  approval(open("Waiting"));
+  const denied = approval(open("Denied"));
+  requests.update(denied.requestId, request => { request.state = "denied"; });
+  task(open("In queue"), "queued");
+  task(open("Stopped agent"), "cancelled");
+  const ci = task(open("CI"), "done");
+  hub.db.conn.run("INSERT INTO ci_waits (task_id, url, created_ms) VALUES (?, ?, ?)", [ci.taskId, "https://github.com/acme/app/pull/7", clock.ms]);
+  const ask = task(open("Question"), "done");
+  hub.db.conn.run("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, 'one', ?, 'which?')", [ask.taskId, clock.ms]);
+  new ChangeRecords(hub.db).create({ changeId: "", branch: "report", createdAt: AT, updatedAt: AT, headSha: "a".repeat(40), prNumber: 8,
+    prUrl: "https://github.com/acme/app/pull/8", projectRef: bot, repo: "acme/app", reviews: [], state: "ci", workstreamId: open("Train") });
+  workstream(hub, bot, "Draft");
+  const stopped = workstream(hub, bot, "Dropped", "stopped");
+  apply(hub.db, bot, { items: [{ text: "Unknown owner", state: "doing" }, { text: "Dropped", state: "doing", link: { workstreamId: stopped.workstreamId } }] }, clock.ms);
+  clock.ms += STALLED_MS * 10;
+  expect(sweep()).toHaveLength(0);
+});
+
+test("older closed links are for verification, never ticks; personal edits and changed items stay out", async () => {
+  const { hub, clock, task, sweep, flush, sent } = fixture();
+  const order = workstream(hub, bot, "Finished", "done");
+  const agent = task(order.workstreamId, "done");
+  const pr = "https://github.com/acme/app/pull/7";
+  new ChangeRecords(hub.db).create({ changeId: "", branch: "report", createdAt: AT, updatedAt: AT, headSha: "a".repeat(40), prNumber: 7,
+    prUrl: pr, projectRef: bot, repo: "acme/app", reviews: [], state: "merged", workstreamId: order.workstreamId });
+  const link = { workstreamId: order.workstreamId };
+  apply(hub.db, bot, { items: [{ text: "Report", link }, { text: "Verify", link: { taskId: agent.taskId } }, { text: "Ship", link: { pr } },
+    { text: "Different", link }, { text: "Personal", link }].map(item => ({ ...item, state: "doing" })) }, clock.ms);
+  hub.db.conn.run(`UPDATE checklists SET items = json_set(items, '$[4].person', json('{"personId":"casey","name":"Casey"}'))`);
+  apply(hub.db, bot, { items: [{ id: 4, text: "Changed" }] }, ++clock.ms);
+  clock.ms += STALLED_MS + 1;
+  expect(sweep()).toHaveLength(1);
+  await flush();
+  const notice = sent[0]!.split("Follow up once.")[1]!;
+  expect(notice).toContain("Report");
+  expect(notice).toContain("Verify");
+  expect(notice).toContain("Ship");
+  expect(notice).not.toMatch(/Changed|Personal/);
+  expect(read(hub.db, bot).items.every(item => item.state === "doing")).toBe(true);
+  apply(hub.db, bot, { items: [{ id: 1, state: "done" }] }, ++clock.ms);
+  expect(sweep()).toHaveLength(0);
+  expect(read(hub.db, bot).items[0]?.state).toBe("done");
+});
+
+test("a quiet bot's unlinked doing item after fifty completions survives a missed wake, not a deletion", async () => {
+  const { hub, clock, sweep, restart, sent } = fixture();
+  apply(hub.db, bot, { items: Array.from({ length: 50 }, () => ({ text: "History", state: "done" })) }, clock.ms);
+  apply(hub.db, bot, { items: [{ text: "Verify rollout", state: "doing" }, { text: "Later" }] }, clock.ms);
+  clock.ms += STALLED_MS + 1;
+  expect(sweep()).toHaveLength(1);
+  const resumed = restart();
+  expect(resumed.sweep()).toHaveLength(1);
+  remove(hub.db, bot, [51], clock.ms);
+  await resumed.flush();
+  expect(sent).toHaveLength(0);
+  expect(read(hub.db, bot).items.at(-1)?.id).toBe(52);
+  expect(restart().sweep()).toHaveLength(0);
+});
+
+test("an unsent reminder never queues stale text; a direct wake goes alone and the next idle sweep is still due", async () => {
+  const { hub, clock, sweep, flush, wakes, sent } = fixture();
+  apply(hub.db, bot, { items: [{ text: "Follow through", state: "doing" }] }, clock.ms);
+  clock.ms += STALLED_MS + 1;
+  const queue = new WriteQueue(hub, {
+    isConnected: () => false,
+    awaitLive: (_, signal) => new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve())),
+    sendWith: async () => { throw new Error("unexpected send"); },
+  });
+  const ports = leadWiring(hub).ports;
+  const send = ports.send;
+  ports.send = async (target, text, id) => (await queue.send(target, text, id)).queued;
+  sweep().push({ kind: "line", line: "quiet", text: "Keep me" });
+  await flush();
+  queue.stop();
+  expect(wakes.held(bot)).toEqual(["Keep me"]);
+  expect(hub.db.all("SELECT * FROM queued_writes")).toHaveLength(0);
+  ports.send = send;
+  sweep().push({ kind: "line", line: "human", text: "A steer" });
+  await flush();
+  expect(sent[0]).toContain("A steer");
+  expect(sent[0]).not.toContain("Follow up once.");
+  clock.ms++;
+  expect(sweep()).toHaveLength(1);
+  await flush();
+  expect(sent[1]).toContain("doing without a link or active owner: Follow through");
+  const row = hub.db.all<{ input: string }>("SELECT input FROM lead_run_inputs ORDER BY run_id DESC LIMIT 1")[0]!;
+  expect(JSON.parse(row.input)).toEqual({ kind: "background" });
+  expect(sweep()).toHaveLength(0);
+});
+
+test("an interrupted claim expires, a fresh lead takes the reminder once, and a stop protects earlier unlinked items", async () => {
+  const { hub, clock, open, restart } = fixture();
+  apply(hub.db, bot, { items: [{ text: "Manual hold", state: "doing" }] }, clock.ms);
+  workstream(hub, bot, "Stopped", "stopped");
+  const id = open("Never started");
+  clock.ms += STALLED_MS + 1;
+  hub.db.conn.run("INSERT INTO lead_follow_up VALUES (?, ?, ?, ?, ?)", [bot.machineId, bot.projectId, id, "[null,null,null]", `pending:${clock.ms}:lost`]);
+  const resumed = restart();
+  expect(resumed.sweep()).toHaveLength(0);
+  clock.ms += STALLED_MS + 1;
+  expect(resumed.sweep()).toHaveLength(1);
+  const starts: string[] = [];
+  resumed.wakes.freshIfDue = async (_, first) => { starts.push(first); return true; };
+  await resumed.flush();
+  expect(starts).toHaveLength(1);
+  expect(starts[0]).toContain("Never started");
+  expect(starts[0]).not.toContain("Manual hold");
+  expect(restart().sweep()).toHaveLength(0);
+});

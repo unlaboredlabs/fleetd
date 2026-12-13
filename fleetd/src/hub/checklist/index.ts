@@ -3,7 +3,7 @@
 // reads it with `checklist_get`, a person takes items off with `checklist_remove` (tools.ts), and the lead's digest
 // shows what is still open.
 import type { Database } from "bun:sqlite";
-import type { Change, PersonRef, ProjectRef, Task, TodoItem } from "../../shared/contracts.ts";
+import type { Change, PersonRef, ProjectRef, Task, TodoItem, TodoLink } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { openRequests } from "../leads/ports.ts";
@@ -93,7 +93,9 @@ export function changed(hub: Hub, r: ProjectRef, list: Checklist, by: string, pe
   });
 }
 
-export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Liveness {
+type Outcome = { workstreamId: string; at: string };
+
+export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Liveness & { outcome(link: TodoLink): Outcome | undefined } {
   const db = hub.db.conn;
   const now = isoMs(nowMs);
   const trains = changeRecords(hub);
@@ -184,6 +186,18 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
         waitingForPr(link.pr) || waiting(task(link.taskId)) || waiting(task(pr?.taskId));
     },
     belongs: (link, id) => task(link.taskId)?.workstreamId === id || change(link.pr)?.workstreamId === id,
+    outcome: link => {
+      const agent = task(link.taskId);
+      const pr = change(link.pr);
+      const id = link.workstreamId ?? agent?.workstreamId ?? pr?.workstreamId;
+      if (!id || !order(id) || order(id) === "busy") return;
+      if (link.taskId && (agent?.workstreamId !== id || !["done", "failed"].includes(agent.state))) return;
+      if (link.pr && (pr?.workstreamId !== id || pr.state !== "merged")) return;
+      const parent = readWorkstream(db, id);
+      if (!parent || parent.state === "stopped" || parent.recovery?.blocker || parent.brief?.incident || hasQuestion(id)) return;
+      const at = link.workstreamId ? (parent.state === "done" ? parent.updatedAt : undefined) : pr?.updatedAt ?? agent?.endedAt;
+      return at ? { workstreamId: id, at } : undefined;
+    },
   };
 }
 

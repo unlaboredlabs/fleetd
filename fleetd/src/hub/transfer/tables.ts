@@ -41,6 +41,7 @@ export const CARRIED = [
   "issue_watch",
   "landing_watch",
   "landings",
+  "lead_follow_up",
   "lead_mcp",
   "leads",
   "legacy_asks",

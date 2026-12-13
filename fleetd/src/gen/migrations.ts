@@ -244,6 +244,7 @@ import m240 from "../hub/store/migrations/202612122330_chat_unanswered.sql" with
 import m241 from "../hub/store/migrations/202612131007_thread_turn_runs.sql" with { type: "text" };
 import m242 from "../hub/store/migrations/202612131039_train_main_red.sql" with { type: "text" };
 import m243 from "../hub/store/migrations/202612131659_interrupted_lead.sql" with { type: "text" };
+import m244 from "../hub/store/migrations/202612131717_follow_up.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -490,4 +491,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612131007_thread_turn_runs", sql: m241 },
   { name: "202612131039_train_main_red", sql: m242 },
   { name: "202612131659_interrupted_lead", sql: m243 },
+  { name: "202612131717_follow_up", sql: m244 },
 ];
