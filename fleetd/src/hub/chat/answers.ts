@@ -110,6 +110,8 @@ export const answering = (m: ChatMessage): boolean =>
 export const replyAnswers = (reply: ChatMessage, m: Pick<ChatMessage, "messageId">): boolean =>
   answering(reply) && (reply.addressed === undefined || reply.addressed.includes(m.messageId));
 
+export const turnDismissed = (m: ChatMessage): boolean => m.turnFailed !== undefined || m.turnStopped === true;
+
 /**
  * The ids of the person's messages no lead answer covers, of `messages` newest first. A lead message lands only from a
  * completed turn (a stopped or failed one posts none), so these are what the person wrote that the lead hasn't answered.
@@ -128,7 +130,7 @@ export function openIds(messages: readonly ChatMessage[]): Set<string> {
   for (const m of messages) {
     if (m.author === "human") {
       // One a failed turn held waits on the person sending it again, as the chat's line told them (`turnFailed`).
-      if (!named.has(m.messageId) && m.turnFailed === undefined && (!past || aside.has(m.messageId))) out.add(m.messageId);
+      if (!named.has(m.messageId) && !turnDismissed(m) && (!past || aside.has(m.messageId))) out.add(m.messageId);
       for (const id of m.interrupted ?? []) aside.add(id);
       // One the chat said no reply named (`interruptedLeft`) waits no more, as one a reply names.
       for (const id of m.interruptedSaid ?? []) named.add(id);

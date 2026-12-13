@@ -47,13 +47,14 @@ export function moveInput(hub: Hub, r: ProjectRef, from: ThreadRef, prior: strin
 
 /** Outstanding questions passed to this session by a prior handoff. These IDs describe recovery work only, never
  * authority. Once the session has posted a reply the normal chat tail determines what still waits. */
-export function recoveryQuestions(hub: Hub, r: ProjectRef, thread: ThreadRef): string[] {
+export function recoveryQuestions(hub: Hub, r: ProjectRef, thread: ThreadRef, runs?: ReadonlySet<string>): string[] {
   const row = hub.db.all<{ ids: string }>(`SELECT json_extract(input, '$.unanswered') AS ids FROM lead_run_inputs
     WHERE machine_id = ?1 AND project_id = ?2 AND thread_machine = ?3 AND thread_id = ?4
       AND json_extract(input, '$.kind') = 'unknown' AND json_type(input, '$.unanswered') = 'array'
-      AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-        AND substr(source, 1, length(?5)) = ?5 AND json_extract(data, '$.state') = 'final') LIMIT 1`,
-    [r.machineId, r.projectId, thread.machineId, thread.threadId, `lead:${thread.threadId}:`])[0];
+      AND CASE WHEN ?6 IS NOT NULL THEN run_id IN (SELECT value FROM json_each(?6))
+        ELSE NOT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+          AND substr(source, 1, length(?5)) = ?5 AND json_extract(data, '$.state') = 'final') END LIMIT 1`,
+    [r.machineId, r.projectId, thread.machineId, thread.threadId, `lead:${thread.threadId}:`, runs ? JSON.stringify([...runs]) : null])[0];
   return row ? JSON.parse(row.ids) as string[] : [];
 }
 
@@ -106,7 +107,7 @@ export function inputOrigin(hub: Hub, r: ProjectRef, inputs: LeadInput[]): LeadO
     if (input.kind !== "chat" || !input.messageIds.length) return unknown;
     for (const id of input.messageIds) {
       const m = chat(hub).byId(id);
-      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || chat(hub).isHeld(m)) return unknown;
+      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || m.turnStopped || chat(hub).isHeld(m)) return unknown;
       messages.push(m);
     }
   }
