@@ -9,6 +9,7 @@ import { turnDismissed } from "../chat/answers.ts";
 import { askLine } from "../chat/unanswered.ts";
 import { executors } from "../executor/index.ts";
 import { bindInput, moveInput, runInput } from "../leads/inputs.ts";
+import { triggerLines } from "../leads/lead_wakes.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import { getOn } from "../people/store.ts";
@@ -225,14 +226,21 @@ export class WriteQueue {
 
   private async sendNow(target: ThreadRef, message: string, clientRequestId: string, wakeId: string | undefined, opts: SendOpts): Promise<SendResult> {
     let sent: Sent | typeof TIMED_OUT;
+    const binding = clientRequestId.startsWith("chat:") && [target.machineId, target.threadId, sendRunId(target, clientRequestId)] as const;
+    const match = `thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3 AND (machine_id, project_id) IN
+      (SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ?1 AND thread_id = ?2)`;
+    if (binding) this.hub.db.conn.query(`UPDATE lead_run_inputs SET input = json_set(input, '$.sending', ?4) WHERE ${match}`)
+      .run(...binding, clientRequestId);
     try {
       sent = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, clientRequestId, opts));
+      if (sent === TIMED_OUT) return this.enqueue(target, message, clientRequestId, wakeId, opts, true);
     } catch (error) {
       if (error instanceof WriteError && error.kind === "MachineNotConnected") return this.enqueue(target, message, clientRequestId, wakeId, opts, error.handed);
       throw error;
+    } finally {
+      if (binding) this.hub.db.conn.query(`UPDATE lead_run_inputs SET input = json_remove(input, '$.sending') WHERE ${match}`)
+        .run(...binding);
     }
-    // No answer in time: the node may have it all the same.
-    if (sent === TIMED_OUT) return this.enqueue(target, message, clientRequestId, wakeId, opts, true);
     return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}) };
   }
 
@@ -297,17 +305,27 @@ export class WriteQueue {
     const db = this.hub.db;
     const conversation = chat(this.hub);
     const rows = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? ORDER BY write_id", [previous.machineId, previous.threadId]);
-    for (const row of rows) {
+    const interrupted = ![...this.sending.values()].includes(`${previous.machineId}/${previous.threadId}`)
+      ? db.all<{ client_request_id: string }>(`SELECT json_extract(input, '$.sending') AS client_request_id FROM lead_run_inputs
+        WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND json_type(input, '$.sending') = 'text'`,
+        [r.machineId, r.projectId, previous.machineId, previous.threadId]) : [];
+    for (const row of [...rows, ...interrupted.map(entry => ({ ...entry, sent_ms: this.now(), steer_id: null }))]) {
+      if (!("write_id" in row)) {
+        db.conn.query(`UPDATE lead_run_inputs SET input = json_remove(input, '$.sending')
+          WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`)
+          .run(r.machineId, r.projectId, previous.machineId, previous.threadId, sendRunId(previous, row.client_request_id));
+        if (rows.some(queued => queued.client_request_id === row.client_request_id)) continue;
+      }
       const ids = this.chatIds(r, previous, row.client_request_id);
       const entries = ids.flatMap(id => conversation.byId(id) ?? []);
       for (const entry of entries) if (entry.turnStopped) conversation.release(entry);
       const messages = entries.filter(message => !message.turnStopped);
       if (ids.length && !messages.length && ids.length === entries.length) {
-        this.take(row);
+        if ("write_id" in row) this.take(row);
         continue;
       }
       if (row.sent_ms === null) continue;
-      this.take(row);
+      if ("write_id" in row) this.take(row);
       const runId = sendRunId(previous, row.client_request_id);
       const intents = this.draftIds(r, previous, row);
       if (intents.length) db.conn.query(`UPDATE lead_run_inputs SET input = json_set(input, '$.unconfirmedIntents', json(?))
@@ -347,7 +365,10 @@ export class WriteQueue {
           this.take(row);
           continue;
         }
-        for (const message of retired) row.message = row.message.replace(askLine(message), "");
+        for (const message of retired) {
+          const line = askLine(message);
+          row.message = row.message.replace(line, input.wakeEvents ? " ".repeat(line.length) : "");
+        }
         input.asked = input.asked.filter(id => !retired.some(message => message.messageId === id));
         if (!input.asked.length) delete input.asked;
       }
@@ -434,6 +455,58 @@ export class WriteQueue {
 
   private stillQueued = (writeId: number) =>
     this.hub.db.conn.query("SELECT 1 FROM queued_writes WHERE write_id = ?").get(writeId) !== null;
+
+  private currentWake(row: Row): boolean {
+    if (!row.client_request_id.startsWith("fleetd-wake:")) return true;
+    const db = this.hub.db;
+    const thread = { machineId: row.machine_id, threadId: row.thread_id };
+    const project = db.all<ProjectRef>(`SELECT machine_id AS machineId, project_id AS projectId FROM leads
+      WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ?`, [row.machine_id, row.thread_id])[0];
+    if (!project) return true;
+    const run = sendRunId(thread, row.client_request_id);
+    const input = runInput(this.hub, project, thread, run);
+    if (!input || input.kind === "chat" || input.kind === "steer" || !input.intents) return true;
+    const closed = new Set(input.intents.filter(id => readWorkstream(db.conn, id)?.state !== "open"));
+    if (!closed.size) return true;
+    let events: string;
+    if (input.wakeEvents) {
+      const parts = input.wakeEvents.filter(part => !part.intent || !closed.has(part.intent));
+      events = parts.map(part => {
+        const start = row.message.length - part.fromEnd;
+        return row.message.slice(start, start + part.length);
+      }).join("\n");
+      let fromEnd = events.length;
+      for (const part of parts) {
+        part.fromEnd = fromEnd;
+        fromEnd -= part.length + 1;
+      }
+      input.wakeEvents = parts;
+    } else {
+      const frame = "## Events\n";
+      const start = row.message.indexOf(frame);
+      if (start < 0) return false;
+      events = row.message.slice(start + frame.length);
+      for (const id of closed) {
+        const order = readWorkstream(db.conn, id);
+        if (!order) return false;
+        const line = triggerLines([{ kind: "intent", workstreamId: id, text: order.source.text }])[0]!;
+        const framed = `\n${events}\n`;
+        if (!framed.includes(`\n${line}\n`)) return false;
+        events = framed.replace(`\n${line}\n`, "\n\n").slice(1, -1);
+      }
+    }
+    if (!events.trim()) return false;
+    row.message = `## Events\n${events}`;
+    input.intents = input.intents.filter(id => !closed.has(id));
+    if (input.kind === "background") input.continuations = input.continuations?.filter(id => !closed.has(id));
+    const remaining = input.kind === "order" ? { kind: "unknown" } : input;
+    db.transaction(() => {
+      db.conn.query("UPDATE queued_writes SET message = ? WHERE write_id = ?").run(row.message, row.write_id);
+      db.conn.query(`UPDATE lead_run_inputs SET input = ? WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`)
+        .run(JSON.stringify(remaining), project.machineId, project.projectId, row.machine_id, row.thread_id, run);
+    });
+    return true;
+  }
 
   private steerCurrent(row: Row): boolean {
     if (!row.steer_id) return true;
@@ -574,7 +647,7 @@ export class WriteQueue {
         // Withdrawn between the read and now: nothing to send.
         if (!this.stillQueued(row.write_id)) continue;
         if (row.sent_ms === null) {
-          if (!this.steerCurrent(row)) {
+          if (!this.steerCurrent(row) || !this.currentWake(row)) {
             this.expired(row, "refused");
             continue;
           }

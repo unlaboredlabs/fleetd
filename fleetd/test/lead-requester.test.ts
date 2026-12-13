@@ -216,6 +216,70 @@ test.each(["offline", "no_agents", "removed"] as const)("%s move keeps lost ackn
   queue.stop();
 });
 
+test("restart between machine_remove and acknowledgement of an immediate chat send", async () => {
+  const { hub, old, area, queue, ask, clock } = movingLead();
+  area.machines = () => [];
+  const accepted = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<void>();
+  const text = "Direct request with uncertain receipt";
+  queue.writer.sendWith = async () => { accepted.resolve(); await late.promise; return {}; };
+  const sending = ask(admin, text);
+  await accepted.promise;
+  await removeMachine(hub, old.machineId);
+  queue.stop();
+  hub.shutdown.abort();
+  const restarted = new Hub(hub.config, hub.db, clock);
+  const replacement = leads(restarted);
+  const prompts: string[] = [];
+  const resumed = restarted.area("write_queue", current => new WriteQueue(current, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (_, prompt) => { prompts.push(prompt); return {}; },
+  }));
+  try {
+    resumed.start();
+    replacement.machines = () => [{ machineId: bot.machineId, agents: true, online: true }];
+    leadWiring(restarted).ports.launch = async (_, input) => { prompts.push(input.prompt); return "replacement"; };
+    expect(await replacement.checkFailover()).toBe(1);
+    await sendHeld(restarted, bot);
+    expect(prompts.some(prompt => prompt.includes(text))).toBe(false);
+    expect(hub.db.all("SELECT 1 FROM events WHERE json_extract(data, '$.type') = 'chat.activity' AND data LIKE '%Check what ran%'")).toHaveLength(1);
+  } finally {
+    late.resolve();
+    await sending;
+    resumed.stop();
+    restarted.shutdown.abort();
+  }
+});
+
+test.each(["alone", "with an update", "with another order", "before upgrade"])("stop a queued order between removal and placement: %s", async variant => {
+  const { hub, prompts, runs, old, area, queue, node, clock } = movingLead();
+  node.online = false;
+  area.machines = () => [];
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
+  const { workstreamId } = order("Generate the quarterly report");
+  if (variant !== "alone") batch.push({ kind: "line", line: "factory", text: "Other update" });
+  if (variant === "with another order") order("Retained report\nCheck totals");
+  await area.wakes["flush"](bot, batch.splice(0));
+  if (variant === "before upgrade") hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+  await removeMachine(hub, old.machineId);
+  await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  await area.wakes["flush"](bot, batch.splice(0));
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(prompts.some(text => text.includes(`new order ${workstreamId}`) || text.includes(`${workstreamId} open:`))).toBe(false);
+  expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(variant === "alone" ? 0 : 1);
+  expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(variant === "with another order" ? 1 : 0);
+  for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
+  queue.stop();
+});
+
 test.each(["active", "stopped", "revoked"])("removal without another computer fences the old thread across restart: %s steer", async state => {
   const { hub, old, area, queue, node, ask, order, clock } = movingLead();
   area.machines = () => [];
