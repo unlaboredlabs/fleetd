@@ -13,11 +13,11 @@ import { hubTaskPorts, PortError } from "../src/hub/tasks/ports.ts";
 import { CAP_CODEX } from "../src/shared/node_link.ts";
 import { RESUME_REFUSED } from "../src/shared/sessions.ts";
 import { AT } from "./work-kit.ts";
-import { tasksKit, until } from "./tasks-kit.ts";
+import { P, tasksKit, until } from "./tasks-kit.ts";
 
 const REPO = "acme/shop";
 /** The executor's own refusal, as the ports pass it on (executor/sessions.ts requireCodex). */
-const REFUSED = "fleetd on lab-a refused or failed the launch request: This machine needs a fleetd update to run OpenAI models on Codex.";
+const REFUSED = `fleetd on ${P.machineId} refused or failed the launch request: This machine needs a fleetd update to run OpenAI models on Codex.`;
 const OPENAI = "gpt-6.3-astra-high";
 
 /** The tasks kit on a node whose release has Codex while `codex` holds; Claude models run either way. */
@@ -48,7 +48,7 @@ test("an OpenAI task on a node without Codex waits for its update, holding no sl
     const waiting = await k.spawn("Codex work", "write", { model: "gpt-6.3-astra" });
     expect(waiting.profile).toBe(OPENAI);
     expect(waiting.state).toBe("queued");
-    expect(waiting.queuedReason).toContain("Waiting for a fleetd update on lab-a");
+    expect(waiting.queuedReason).toContain(`Waiting for a fleetd update on ${P.machineId}`);
     expect(waiting.queuedReason).toContain("can't run Codex");
     expect(k.ports.launches).toHaveLength(0);
     expect(slots(k.hub).placeOf(waiting.taskId)).toBeUndefined();
