@@ -1,13 +1,97 @@
 // When each open order last moved and whether anything of it is busy, from the hub's store, for the lead state's
 // stalled-order lines (stalled_rules.ts says which orders get one, and how).
-import type { HumanRequest, ProjectRef, Workstream } from "../../shared/contracts.ts";
+import type { HumanRequest, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
+import type { Hub } from "../api/hub.ts";
+import { executors } from "../executor/index.ts";
+import { launchRunId } from "../executor/launch_call.ts";
+import { sendRunId } from "../executor/sessions.ts";
+import type { LeadCall } from "../lead_calls/types.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs, parseMs } from "../store/time.ts";
+import { ChangeRecords } from "../train/records.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
+import { pendingChanges, stranded, STRANDED } from "../train/stranded.ts";
+import { inputOrigin, type LeadInput } from "./inputs.ts";
+import { leadWiring } from "./ports.ts";
+import { readWorkstream } from "./records.ts";
 import { owedStateLine } from "./owed_rules.ts";
 import { stalledLines as rules } from "./stalled_rules.ts";
 
 export { STALLED_MS } from "./stalled_rules.ts";
+
+export function recoveryLines(hub: Hub, project: ProjectRef): string[] {
+  return pendingChanges(new ChangeRecords(hub.db), project, hub.clock.now()).map(notice => notice.line);
+}
+
+export function withRecovery<T>(hub: Hub, project: ProjectRef, input: LeadInput | undefined, request: string, text: string, send: (prompt: string) => Promise<T>): Promise<T> {
+  if (!input || input.kind === "unknown") return send(text);
+  const now = hub.clock.now();
+  const pending = pendingChanges(new ChangeRecords(hub.db), project, now);
+  if (!pending.length || leadWiring(hub).hooks.leadWorking?.(project)) return send(text);
+  const origin = inputOrigin(hub, project, [input]);
+  const eligible = pending.filter(({ change }) => {
+    if (origin.kind === "order") return origin.workstreamId === change.workstreamId;
+    if (origin.kind === "background") return origin.continuations?.length === 1 && origin.continuations[0] === change.workstreamId && (origin.funding?.length ?? 0) <= 1;
+    if (origin.kind === "unknown") return false;
+    return readWorkstream(hub.db.conn, change.workstreamId)?.startedBy?.personId === origin.person.personId;
+  });
+  if (!eligible.length) return send(text);
+  const token = crypto.randomUUID();
+  const claim = hub.db.conn.query(`UPDATE train_waits SET state = json_set(state, '$.sending', ?, '$.until', ?)
+    WHERE kind = ? AND change_id = ? AND head = ? AND json_extract(state, '$.blocker') = ?
+      AND json_extract(state, '$.request') IS NULL AND NOT coalesce(json_extract(state, '$.inactive'), 0)
+      AND coalesce(json_extract(state, '$.until'), 0) <= ?`);
+  const claimed = eligible.filter(({ change, state }) =>
+    claim.run(token, now + 5 * 60_000, STRANDED, change.changeId, change.headSha, state.blocker, now).changes === 1);
+  if (!claimed.length) return send(text);
+  return sendClaimed(hub, token, request, () => send(`${text}\n\n${claimed.map(({ line }) => line).join("\n")}`));
+}
+
+async function sendClaimed<T>(hub: Hub, token: string, request: string, send: () => Promise<T>): Promise<T> {
+  let accepted = false;
+  try {
+    const sent = await send();
+    accepted = true;
+    return sent;
+  } finally {
+    hub.db.conn.query(`UPDATE train_waits SET state = json_remove(json_set(state, '$.request', ?), '$.sending', '$.until')
+      WHERE kind = ? AND json_extract(state, '$.sending') = ?`).run(accepted ? request : null, STRANDED, token);
+  }
+}
+
+export function recoveryExpired(hub: Hub, request?: string): void {
+  const expired = request === undefined
+    ? "IN (SELECT json_extract(data, '$.data.clientRequestId') FROM events WHERE type = 'write.expired')"
+    : "= ?";
+  hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request') WHERE kind = ? AND json_extract(state, '$.request') ${expired}`)
+    .run(STRANDED, ...(request === undefined ? [] : [request]));
+}
+
+export function recoveryForCall(hub: Hub, project: ProjectRef, thread: ThreadRef, call: LeadCall): ((order: string) => void) | undefined {
+  if (!["task_message", "task_spawn", "change_enqueue", "review_plan", "review_choose"].includes(call.op)) return;
+  if (call.op === "task_spawn" && (call.kind !== "write" || !call.pr)) return;
+  const active = executors(hub).synchronizedThread(thread);
+  const runs = active?.turnRunIds?.slice();
+  if (!active?.activeRunId || !runs?.includes(active.activeRunId)) return;
+  return order => {
+    const records = new ChangeRecords(hub.db);
+    const matches = records.forReview(project).filter(change => {
+      switch (call.op) {
+        case "task_message": return change.taskId === call.taskId;
+        case "task_spawn": return change.prUrl === call.pr;
+        case "change_enqueue": return change.prUrl === call.prUrl;
+        default: return change.repo === call.repo && change.prNumber === call.number && (call.headSha === undefined || call.headSha === change.headSha);
+      }
+    });
+    const change = matches[0];
+    if (matches.length !== 1 || !change || change.workstreamId !== order) return;
+    const request = stranded(records, change, hub.clock.now())?.state.request;
+    if (!request || !(runs.includes(sendRunId(thread, request)) || runs.includes(launchRunId(thread.machineId, request)))) return;
+    hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request')
+      WHERE kind = ? AND change_id = ? AND head = ? AND json_extract(state, '$.request') = ?`)
+      .run(STRANDED, change.changeId, change.headSha, request);
+  };
+}
 
 /** Whether anything of the order runs, is queued or waits: a live task, a done one's wait_ci or Monitor, a PR on the train. */
 function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string): boolean {

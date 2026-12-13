@@ -1,0 +1,286 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Change, Task } from "../src/shared/contracts.ts";
+import { Hub } from "../src/hub/api/hub.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { recoveryExpired, withRecovery } from "../src/hub/leads/stalled.ts";
+import { fillHolds } from "../src/hub/prs/index.ts";
+import { row, rowCtx } from "../src/hub/prs/join.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
+import { tasks } from "../src/hub/tasks/index.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { tellWriter } from "../src/hub/train/back.ts";
+import { trainArea } from "../src/hub/train/index.ts";
+import { BACK_IDLE_MS } from "../src/hub/train/notes.ts";
+import { WAIT_BACK } from "../src/hub/train/records.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
+import { nodeTurn } from "./lead-input.ts";
+import { workstream } from "./work-kit.ts";
+
+const repo = "acme/web";
+const head = "a".repeat(40);
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const done of cleanups.splice(0)) done(); });
+
+function rig() {
+  const { hub, clock, done } = testHub();
+  cleanups.push(done);
+  const order = workstream(hub, PROJECT, "Ship web");
+  const { train, host } = trainArea(hub);
+  tasks(hub);
+  const createdAt = new Date(clock.ms).toISOString();
+  const writer = (state: Task["state"], pr?: string) => TaskRecords.create(hub.db.conn, {
+    taskId: "", projectRef: PROJECT, workstreamId: order.workstreamId, kind: "write", state, title: "Update web", prompt: "", attempt: 1, createdAt, ...(pr ? { pr } : {}),
+  });
+  const labels: { name: string }[] = [];
+  train.github.pull = async (_, number) => ({ number, title: "Web", draft: false, state: "open", merged: false, head: { ref: "web", sha: head }, base: { ref: "main" }, labels });
+  train.github.defaultBranch = async () => "main";
+  train.github.checkRuns = async () => [];
+  const park = (number: number, task: Task, extra: Partial<Change> = {}) => train.records.create({
+    changeId: "", projectRef: PROJECT, workstreamId: order.workstreamId, repo, prNumber: number, prUrl: `https://github.com/${repo}/pull/${number}`,
+    branch: "web", headSha: head, state: "needs_rebase", lastError: "conflicts with main", taskId: task.taskId, reviews: [], createdAt, updatedAt: createdAt, ...extra,
+  });
+  const wait = (task: Task, url: string, merge = true) => hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms, merged) VALUES (?, ?, ?, ?)").run(task.taskId, url, clock.ms, merge ? "" : null);
+  const scan = async () => {
+    clock.ms += BACK_IDLE_MS;
+    await train.refresh(repo);
+  };
+  const preview = () => leads(hub).wakes.digest(PROJECT);
+  return { hub, order, train, host, labels, writer, park, wait, scan, preview, clock };
+}
+
+test("an active sibling does not hide a change whose writer failed after the train woke it", async () => {
+  const kit = rig();
+  const change = kit.park(7, kit.writer("failed"));
+  kit.train.records.startWait(change, WAIT_BACK, head, kit.clock.ms, "woken");
+  kit.writer("running", `https://github.com/${repo}/pull/8`);
+  await kit.scan();
+  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
+});
+
+test("a refused transfer from a cancelled writer leaves the change pending", async () => {
+  const kit = rig();
+  const writer = kit.writer("cancelled");
+  const change = kit.park(7, writer);
+  kit.host.spawnWriter = async () => { throw new Error("refused"); };
+  expect(await tellWriter(kit.train, change, writer.taskId, "Fix it")).toContain("refused");
+  await kit.scan();
+  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
+});
+
+test("a merge wait on the writer's own blocked change is not a recovery", async () => {
+  const kit = rig();
+  const writer = kit.writer("done");
+  const change = kit.park(7, writer, { state: "ci_failed", lastError: "CI failed: tests" });
+  kit.train.records.startWait(change, WAIT_BACK, head, kit.clock.ms, "woken");
+  kit.wait(writer, change.prUrl);
+  await kit.scan();
+  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
+  expect(kit.preview()).toContain("waiting on this PR cannot unblock it");
+});
+
+test("the train observes the live PR and actual waits without altering gates or starting a writer", async () => {
+  const kit = rig();
+  const pr = kit.park(7, kit.writer("done"));
+  kit.writer("queued", pr.prUrl);
+  const stacked = kit.writer("done");
+  kit.park(8, stacked);
+  kit.wait(stacked, pr.prUrl);
+  const checks = kit.writer("done");
+  const red = kit.park(9, checks, { state: "ci_failed", lastError: "CI failed: tests" });
+  kit.wait(checks, red.prUrl, false);
+  const helper = kit.writer("done");
+  kit.park(10, helper);
+  TaskRecords.put(kit.hub.db.conn, { task: { ...kit.writer("running"), helperOf: helper.taskId, kind: "read" } });
+  kit.park(11, kit.writer("running"));
+  kit.park(12, kit.writer("idle"));
+  await kit.scan();
+  expect(kit.preview()).not.toContain("Recovery needed:");
+  expect(kit.train.records.get(red.changeId)).toEqual(red);
+});
+
+test("an open question or live Monitor defers recovery until the wait ends", async () => {
+  const kit = rig();
+  const watching = kit.writer("done");
+  const threadRef = { machineId: PROJECT.machineId, threadId: "watcher" };
+  TaskRecords.put(kit.hub.db.conn, { task: { ...watching, threadRef } });
+  store(kit.hub).threadUpsert({ thread: {
+    ...threadRef, projectId: PROJECT.projectId, status: "idle", lastProgressAt: watching.createdAt,
+    watchingUntil: new Date(kit.clock.ms + BACK_IDLE_MS + 1).toISOString(),
+  } as never });
+  kit.park(7, watching);
+  const asking = kit.writer("done");
+  kit.park(8, asking);
+  kit.hub.db.conn.query("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, 'q', ?, 'Which base?')").run(asking.taskId, kit.clock.ms);
+  await kit.scan();
+  expect(kit.preview()).not.toContain("Recovery needed:");
+  tasks(kit.hub).answered(asking.taskId, "q");
+  await kit.scan();
+  expect(kit.preview().match(/Recovery needed:/g)).toHaveLength(2);
+});
+
+test("a held, superseded or stopped change drops out; an accepted handoff clears Shipping immediately", async () => {
+  const kit = rig();
+  const change = kit.park(7, kit.writer("cancelled"));
+  const shipping = () => {
+    const ctx = rowCtx([]);
+    fillHolds(kit.hub, ctx, [change]);
+    return row(repo, undefined, change, ctx)?.queue?.reason;
+  };
+  await kit.scan();
+  expect(shipping()).toContain("no accepted handoff");
+  kit.labels.push({ name: "hold" });
+  await kit.scan();
+  expect(kit.preview()).not.toContain("Recovery needed:");
+  kit.labels.pop();
+  await kit.scan();
+  expect(kit.preview()).toContain("Recovery needed:");
+  kit.writer("running", change.prUrl);
+  expect(shipping()).toBe("conflicts with main");
+  kit.park(8, kit.writer("failed"));
+  kit.park(9, kit.writer("failed"));
+  await kit.scan();
+  kit.park(8, kit.writer("done"), { state: "merged" });
+  expect(kit.preview()).not.toContain("acme/web#8");
+  expect(kit.preview()).toContain("acme/web#9");
+  leads(kit.hub).records.workstreamPut({ ...kit.order, state: "stopped" });
+  expect(kit.preview()).not.toContain("Recovery needed:");
+});
+
+test("stale red CI and a failed screen gate need reconciliation, not clearance", async () => {
+  const kit = rig();
+  const writer = kit.writer("failed");
+  TaskRecords.put(kit.hub.db.conn, { task: { ...writer, recovery: { count: 3, max: 3, streak: 1, lastCause: "failed", lastCauseText: "offline" } } });
+  const ci = kit.park(7, writer, { state: "ci_failed", lastError: "CI failed: tests" });
+  const screen = kit.park(8, kit.writer("done"), { state: "reviewing", lastError: "waiting for a new head: checked on screens: step 2 failed twice" });
+  kit.train.github.checkRuns = async () => [{ id: 2, name: "tests", status: "completed", conclusion: "success", head_sha: head }];
+  kit.train.gate.again = async () => ({ kind: "blocked" });
+  await kit.scan();
+  expect(kit.preview()).toContain("exhausted automatic retries");
+  expect(kit.preview()).toContain("check runs read on this head were green");
+  expect(kit.preview()).toContain("compare the failed check with the current user steps");
+  for (const change of [ci, screen]) expect(kit.train.records.get(change.changeId)).toEqual(change);
+});
+
+const thread = { machineId: PROJECT.machineId, threadId: "lead" };
+const starter = { personId: "ada", name: "Ada" };
+
+function delivery() {
+  const kit = rig();
+  const { hub, order, clock } = kit;
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('ada', 'Ada', 'admin', 1), ('bo', 'Bo', 'member', 2)");
+  leads(hub).records.workstreamPut({ ...order, startedBy: starter });
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: thread.threadId, startedAt: order.createdAt, sessionGeneration: 1 });
+  const sent: { text: string; id: string }[] = [];
+  const wiring = leadWiring(hub);
+  wiring.ports.send = async (_, text, id) => { sent.push({ text, id }); return false; };
+  const wake = async (...orders: string[]) => {
+    const flush: (() => void)[] = [];
+    const wakes = new LeadWakes(hub, () => new Promise(resolve => flush.push(resolve)));
+    for (const workstreamId of orders) wakes.trigger(PROJECT, { kind: "line", line: "task_result", workstreamId, text: "Result" });
+    clock.ms += 10_000;
+    for (const release of flush) release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    return sent.at(-1)!;
+  };
+  return { ...kit, sent, wake, wiring };
+}
+
+test("each blocker goes once, only on an independent eligible wake, even across restarts and failed sends", async () => {
+  const kit = delivery();
+  const { hub, order, wake } = kit;
+  const first = kit.park(7, kit.writer("failed"));
+  const second = kit.park(8, kit.writer("cancelled"));
+  await kit.scan();
+  expect(kit.sent).toHaveLength(0);
+  const other = workstream(hub, PROJECT, "Other order");
+  expect((await wake(order.workstreamId, other.workstreamId)).text).not.toContain("Recovery needed:");
+  expect((await wake(other.workstreamId)).text).not.toContain("Recovery needed:");
+  kit.wiring.hooks.leadWorking = () => true;
+  expect((await wake(order.workstreamId)).text).not.toContain("Recovery needed:");
+  kit.wiring.hooks.leadWorking = () => false;
+  const send = kit.wiring.ports.send;
+  kit.wiring.ports.send = async () => { throw new Error("refused send"); };
+  await wake(order.workstreamId);
+  kit.wiring.ports.send = send;
+  const receipt = await wake(order.workstreamId);
+  expect(receipt.text.match(/Recovery needed:/g)).toHaveLength(2);
+  await kit.scan();
+  expect((await wake(order.workstreamId)).text).not.toContain("Recovery needed:");
+  recoveryExpired(hub, receipt.id);
+  kit.train.records.put({ ...second, state: "abandoned" });
+  expect((await wake(order.workstreamId)).text.match(/Recovery needed:/g)).toHaveLength(1);
+  kit.train.records.put({ ...first, lastError: "conflicts with release" });
+  await kit.scan();
+  expect((await wake(order.workstreamId)).text).toContain("conflicts with release");
+  expect((await wake(order.workstreamId)).text).not.toContain("Recovery needed:");
+});
+
+test("concurrent dispatchers share a receipt across restarts, but not across revisions", async () => {
+  const kit = delivery();
+  const { hub, order, train } = kit;
+  const change = kit.park(7, kit.writer("failed"));
+  await kit.scan();
+  const dispatch = (id: string) => withRecovery(new Hub(hub.config, hub.db, hub.clock), PROJECT,
+    { kind: "order", workstreamId: order.workstreamId }, id, "Update", async text => text);
+  const sent = await Promise.all([dispatch("one"), dispatch("two")]);
+  expect(sent.join("\n").match(/Recovery needed:/g)).toHaveLength(1);
+  expect(await dispatch("restart")).toBe("Update");
+  const pull = await train.github.pull(repo, change.prNumber);
+  const next = "b".repeat(40);
+  train.github.pull = async () => ({ ...pull, head: { ...pull.head, sha: next } });
+  train.records.put({ ...change, headSha: next });
+  await kit.scan();
+  expect(await dispatch("next")).toContain("Recovery needed: acme/web#7 at bbbbbbbbbbbb");
+  recoveryExpired(hub, "one");
+  expect(await dispatch("again")).toBe("Update");
+});
+
+test("only the starter's own message carries a personal follow-up", async () => {
+  const kit = delivery();
+  const { hub } = kit;
+  kit.park(7, kit.writer("done"));
+  await kit.scan();
+  const add = (person: typeof starter) => chat(hub).add(PROJECT, { author: "human", person, text: "Update?", delivery: "turn" }).message;
+  const own = add(starter);
+  const other = add({ personId: "bo", name: "Bo" });
+  const send = (...messages: typeof own[]) => withRecovery(hub, PROJECT, chatInput(...messages), "chat", "Update?", async text => text);
+  expect(await send(other)).toBe("Update?");
+  expect(await send(own, other)).toBe("Update?");
+  expect(await send(own)).toContain("Recovery needed:");
+  expect(await send(own)).toBe("Update?");
+});
+
+test("only an account refusal for the notice's own operation and turn reopens it", async () => {
+  const kit = delivery();
+  const { hub, order, wake } = kit;
+  const writer = kit.writer("failed");
+  const sibling = kit.writer("failed");
+  const change = kit.park(7, writer);
+  kit.park(8, sibling);
+  await kit.scan();
+  const receipt = await wake(order.workstreamId);
+  registerLeadCalls(hub);
+  const refuse = (taskId: string) => leadCalls(hub).answer(PROJECT.machineId, {
+    id: "send", cwd: "/srv/shop", threadId: thread.threadId, call: { op: "task_message", taskId, message: "Please reconcile." },
+  });
+  bindInput(hub, PROJECT, thread, "mixed", { kind: "unknown" });
+  nodeTurn(hub, thread, ["mixed"]);
+  expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
+  expect(kit.preview()).not.toContain("Recovery needed:");
+  nodeTurn(hub, thread, [sendRunId(thread, receipt.id), "mixed"]);
+  expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
+  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
+  expect(kit.preview()).not.toContain("Recovery needed: acme/web#8");
+  expect(kit.sent).toHaveLength(1);
+  expect((await wake(order.workstreamId)).text.match(/Recovery needed:/g)).toHaveLength(1);
+  kit.train.records.put({ ...change, headSha: "b".repeat(40) });
+  expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
+  expect(kit.preview()).not.toContain("Recovery needed:");
+});
