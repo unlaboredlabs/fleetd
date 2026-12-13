@@ -31,6 +31,7 @@ const RERUN_SHOW_MS = 15 * 60_000;
 
 /** What the watch did about a check's run on a merged commit: re-ran it once, saw that re-run pass, or left it. */
 const RERAN = "reran";
+const ORDER_DUE = "order_due";
 const RECOVERED = "recovered";
 const MANUAL = "manual";
 /** A fix already under way named its failure: kept once per check and commit, as run 0. */
@@ -346,6 +347,12 @@ async function failedCheck(
   };
   const mine = seen.find((s) => s.runId === check.id);
   if (mine) {
+    if (mine.did === ORDER_DUE) {
+      const order = openFixOrder(t, repo, name);
+      if (order === undefined) return report(false);
+      t.records.putFixOrder(repo, name, sha, order, now);
+      return false;
+    }
     if (mine.did !== RERAN) return false;
     if (now - mine.atMs < RERUN_SHOW_MS) return true;
     console.warn(`train: ${name} re-run after the merge of ${repo}@${sha} never showed; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}`);
@@ -424,26 +431,31 @@ export function fixing(t: Train, repo: string, rawSha: string): string[] {
   return [...new Set(names)];
 }
 
-/**
- * The fix already under way for `check` failing on `w`'s commit: the first open PR (`#n`) or write task under way
- * (its id) whose words name a failing test its job's log names, or its workflow run's id. Undefined for none, and when
- * the open PRs can't be read: a fix order then rather than none.
- */
-export async function fixUnderWay(t: Train, w: Watch, check: CheckRun): Promise<string | undefined> {
+export async function fixNames(t: Train, repo: string, check: CheckRun): Promise<string[]> {
   const names: string[] = [];
   const run = workflowRun(check);
   if (run !== undefined) names.push(String(run));
   const job = jobOf(check);
   if (job !== undefined) {
     try {
-      for (const test of failedTests(await t.github.jobLog(w.repo, job))) {
+      for (const test of failedTests(await t.github.jobLog(repo, job))) {
         const leaf = testLeaf(test);
         if ([...leaf].length >= NAME_MIN && !names.includes(leaf)) names.push(leaf);
       }
     } catch (error) {
-      console.warn(`train: job log not read (${w.repo} job ${job}): ${(error as Error).message}`);
+      console.warn(`train: job log not read (${repo} job ${job}): ${(error as Error).message}`);
     }
   }
+  return names;
+}
+
+/**
+ * The fix already under way for `check` failing on `w`'s commit: the first open PR (`#n`) or write task under way
+ * (its id) whose words name a failing test its job's log names, or its workflow run's id. Undefined for none, and when
+ * the open PRs can't be read: a fix order then rather than none.
+ */
+export async function fixUnderWay(t: Train, w: Watch, check: CheckRun): Promise<string | undefined> {
+  const names = await fixNames(t, w.repo, check);
   if (names.length === 0) return undefined;
   const named = (text: string) => names.some((n) => text.includes(n));
   const task = (t.host.tasksUnderWay?.(w.projectRef) ?? []).find((v) => named(v.text));
@@ -479,6 +491,7 @@ async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onB
     if (blamed === "waiting") return true;
     if (blamed === "flaky") {
       t.records.putWatchCheck(repo, w.sha, check.name, 0, FLAKY, t.nowMs());
+      t.mainRed.flaky(repo, w.sha, check);
       return false;
     }
     if (blamed === "taken") {
@@ -493,6 +506,8 @@ async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onB
   } catch (error) {
     const message = (error as Error).message;
     t.warnHourly(["watch.fix_order", repo, w.sha, check.name], message, `train: fix order for ${check.name} on ${repo} not opened; tried again next pass: ${message}`);
+    if (!reran) t.records.putWatchCheck(repo, w.sha, check.name, check.id, ORDER_DUE, t.nowMs());
+    return true;
   }
   return false;
 }

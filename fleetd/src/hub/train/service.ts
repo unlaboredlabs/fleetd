@@ -19,6 +19,7 @@ import type { GhRunner } from "./gh.ts";
 import type { TrainHost } from "./host.ts";
 import { decide, type MergeDecision, type MergeFile } from "./merge_rules.ts";
 import { ciState, GithubSync, type MainCi, mergesOwn, prRunEvents } from "./main_ci.ts";
+import { MainRed } from "./main_red.ts";
 import { Locks, Mutex } from "./mutex.ts";
 import * as lanes from "./lanes.ts";
 import { readFixes, redFixes } from "./red_fix.ts";
@@ -303,6 +304,7 @@ export class Train {
   readonly pullFiles = new Map<string, [string, MergeFile[] | undefined]>();
   readonly nextLabels = new next.NextLabels();
   readonly sync = new GithubSync();
+  readonly mainRed = new MainRed(this);
   readonly scheduledReads = new Map<string, number>();
   readonly scheduledSeen = new Set<string>();
   readonly repoChecks = new Map<string, RepoChecksCached>();
@@ -2433,10 +2435,13 @@ export class Train {
       return this.warnHourly([`train: main CI of ${repo} not read`], ghMessage(error), `train: main CI of ${repo} not read: ${ghMessage(error)}`);
     }
     const sha = (runs.find((r) => r.head_sha)?.head_sha ?? "").toLowerCase();
+    let pushes: Set<number> | undefined;
     // A red check of a run a person or a schedule started there (a release build, a nightly) isn't the base's CI.
     if (sha !== "" && runs.some(isRed)) {
       try {
-        runs = mergesOwn(runs, await this.github.shaRunEvents(repo, sha));
+        const workflows = await this.github.shaRuns(repo, sha);
+        runs = mergesOwn(runs, workflows.map((run) => [run.id, run.event]));
+        pushes = new Set(workflows.filter((run) => run.event === "push" && (!run.head_branch || run.head_branch === base)).map((run) => run.id));
       } catch (error) {
         this.warnHourly([`train: main CI's runs of ${repo} not read`], ghMessage(error), `train: main CI's runs of ${repo} not read: ${ghMessage(error)}`);
       }
@@ -2450,6 +2455,11 @@ export class Train {
         state,
         failing: failing.map((f) => [...f].slice(0, 120).join("")).filter((f) => f !== ""),
       });
+    }
+    try {
+      await this.mainRed.observe(repo, base, sha, runs, pushes);
+    } catch (error) {
+      this.warnHourly(["train.main_red", repo], ghMessage(error), `train: main CI advisory for ${repo} deferred: ${ghMessage(error)}`);
     }
   }
 

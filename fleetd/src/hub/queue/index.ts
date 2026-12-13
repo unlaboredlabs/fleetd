@@ -14,6 +14,7 @@ import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
+import { redExpired } from "../train/main_red.ts";
 
 /** How long a write to an offline machine waits in the queue. */
 export const DEFAULT_TTL_MS = 24 * 3600 * 1000;
@@ -335,6 +336,7 @@ export class WriteQueue {
   private expired(row: Row, reason: "ttl" | "refused"): void {
     this.hub.db.transaction(() => {
       if (!this.take(row)) return;
+      redExpired(this.hub, row.client_request_id);
       const now = this.now();
       const [t, m] = [row.thread_id, row.machine_id];
       const summary =
