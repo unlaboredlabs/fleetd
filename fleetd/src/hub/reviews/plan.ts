@@ -87,8 +87,7 @@ export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonl
   return { merged, incomplete, disputed };
 }
 
-/** `waiting`: its task is parked on a usage limit. It stays the assigned reviewer, and its report counts once it goes on,
- * unless the lead replaces it meanwhile. `failure`: it can no longer report. */
+/** `waiting`: its assigned task resumes automatically. `failure`: it can no longer report. */
 export type Slot = Reviewer & { taskId?: string; reportId?: number; failure?: string; waiting?: string; funding?: (string | null)[] };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
@@ -104,6 +103,9 @@ export type Run = {
   pending?: Pending;
   reason?: string;
   settled?: StoredFinding[];
+  writer?: string | null;
+  delivered?: string[];
+  deliveryError?: string;
   sent?: boolean;
   groups?: ReviewDecision["groups"];
   answered?: string;
