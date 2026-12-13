@@ -2,10 +2,17 @@
 // A cloud bot waking (W792): a start its team's billing holds says so, with no Try again.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { Activity } from "../../../shared/contracts";
-import { AT, liveLane, project } from "../../src/data/fixtures.test-util";
+import type { Activity, ProjectRef, RawCall } from "../../../shared/contracts";
+import { emptyChat } from "../../src/data/chat";
+import { AT, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { createDataLayer } from "../../src/data/queries";
+import { DataProvider } from "../../src/data/react";
 import { leadLaneId } from "../../src/data/selectors";
+import { projectKey } from "../../src/data/store";
+import { loadStepWords } from "../../src/stepWords";
+import { button, domRoot, fakeHub } from "../dom.test-util";
 import { chatScreen, flush, layout } from "./chatScreen.test-util";
+import { WakeRow } from "./WakeRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
@@ -40,6 +47,171 @@ const mount = async (
 };
 
 const wake = () => host.querySelector<HTMLElement>("[data-wake]");
+
+const row = domRoot();
+const steps = () => document.querySelector('[role="dialog"]')?.textContent;
+const thread = { machineId: "devbox", threadId: "session" };
+const laneId = leadLaneId(project);
+const ok = (output: unknown) => ({ ok: true as const, output });
+const agents = (threadRef = thread) => ok({ agents: [{ role: "lead", laneId, threadRef }] });
+const update = (change: () => void) => act(async () => {
+  change();
+  await Promise.resolve();
+});
+const at = (seconds: number) => new Date(Date.parse(AT) + seconds * 1000).toISOString();
+const action = (summary: string, seconds = 1) => ({
+  id: summary, at: at(seconds), kind: "action", action: { at: at(seconds), kind: "command", status: "completed", summary, failed: false },
+});
+const failure = { ok: false as const, error: { code: "timeout", message: "The workspace didn’t answer." } };
+
+type Answer = Awaited<ReturnType<RawCall>>;
+async function openSteps(answer: (tool: string, input: unknown) => Answer | Promise<Answer>) {
+  await loadStepWords();
+  const { hub, push } = fakeHub(() => Promise.resolve(ok({})));
+  const call = vi.fn<RawCall>((tool, input) => {
+    if (tool === "agents_list" || tool === "agent_work") return Promise.resolve(answer(tool, input));
+    return Promise.resolve(ok(tool === "status_get" ? { rows: [] } : { orders: [] }));
+  });
+  const layer = createDataLayer({ ...hub, call });
+  const render = (projectRef: ProjectRef) => row.render(
+    <DataProvider layer={layer}>
+      <WakeRow project={projectRef} writing={false} shown />
+    </DataProvider>,
+  );
+  await render(project);
+  const state = { projectRef: project, needsYou: false, lastSeq: 1, leadWorking: true };
+  await update(() => {
+    push(live());
+    push(snapshot(1));
+    layer.store.setState({
+      chatStates: { [projectKey(project)]: state },
+      chats: { [projectKey(project)]: { ...emptyChat, messages: [{ ...ASK, author: "human", state: "final" }] } },
+    });
+  });
+  await update(() => row.host.querySelector<HTMLButtonElement>("[aria-label='The lead’s steps this turn']")?.click());
+  const thinking = (seconds: number, sparkAt?: number) => {
+    const since = at(seconds);
+    const activity = { activity: { kind: "thinking" as const }, since };
+    const pulse = sparkAt === undefined ? {} : { spark: { endAt: at(sparkAt), samples: [16] } };
+    push({ t: "live", frame: { at: since, full: true, lanes: [liveLane(laneId, "working", { activity, ...pulse })] } });
+  };
+  return { push, call, state, layer, thinking, render };
+}
+
+it("a lead on an offline machine stops reading and retry looks up its new computer", async () => {
+  let moved = false;
+  const { call } = await openSteps((tool) => {
+    if (tool === "agents_list") return agents(moved ? { machineId: "hosted", threadId: "moved" } : thread);
+    return moved ? ok({ steps: [], running: true }) : { ok: false, error: { code: "machine_offline", message: "Machine devbox is offline." } };
+  });
+  expect(call).toHaveBeenCalledWith("agents_list", { projectRef: project }, expect.objectContaining({ timeoutMs: 8_000 }));
+  expect(steps()).toContain("Machine devbox is offline.");
+  moved = true;
+  await update(() => button("Try again").click());
+  expect(call).toHaveBeenCalledWith("agent_work", { machineId: "hosted", threadId: "moved", limit: 40 }, expect.objectContaining({ timeoutMs: 8_000 }));
+  expect(steps()).toContain("No steps yet");
+});
+
+it("coalesces advances while reading, even from Thinking to Thinking, replacing the page without duplicates", async () => {
+  const first = Promise.withResolvers<Answer>();
+  let reads = 0;
+  const page = [action("cat old.ts", -1), action("cat checkout.ts")];
+  const { thinking } = await openSteps((tool) => {
+    if (tool === "agents_list") return agents();
+    if (++reads === 1) return first.promise;
+    if (reads === 3) return failure;
+    return ok({ steps: [...page, action("pnpm test", 2)], running: true });
+  });
+  await update(() => { thinking(1); thinking(2); });
+  expect(reads).toBe(1);
+  await update(() => first.resolve(ok({ steps: page, running: true })));
+  expect(reads).toBe(2);
+  expect(steps()).not.toContain("old.ts");
+  expect(steps()).toContain("checkout.ts");
+  expect(steps()).toContain("Ran the tests");
+  expect(document.querySelectorAll('[role="dialog"] li')).toHaveLength(2);
+  await update(() => thinking(2));
+  expect(reads).toBe(2);
+  await update(() => thinking(3));
+  expect(steps()).toContain("Couldn’t update its steps.");
+  expect(steps()).toContain("checkout.ts");
+  await update(() => thinking(3, 4));
+  expect(steps()).not.toContain("Try again");
+  expect(document.querySelectorAll('[role="dialog"] li')).toHaveLength(2);
+});
+
+it("recovers on a resumed snapshot even with a lost response and the same activity, ignoring late work", async () => {
+  const lost = Promise.withResolvers<Answer>();
+  let reads = 0;
+  const { push, state } = await openSteps((tool) => {
+    if (tool === "agents_list") return agents();
+    return ++reads === 1 ? lost.promise : ok({ steps: [action("pnpm test"), action("cat fresh.ts", 3)], running: true });
+  });
+  const resumed = snapshot(1, true);
+  if (resumed.t !== "snapshot") throw new Error("expected a snapshot");
+  await update(() => {
+    push({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "offline", retryAt: 0 } });
+  });
+  expect(steps()).toContain("reconnect");
+  await update(() => {
+    push(live());
+    push({ ...resumed, snapshot: { ...resumed.snapshot, chats: [{ ...state, leadIdleAt: at(2) }] } });
+  });
+  expect(steps()).toContain("fresh.ts");
+  expect(steps()).not.toContain("Ran the tests");
+  await update(() => lost.resolve(ok({ steps: [action("cat late.ts")], running: true })));
+  expect(steps()).not.toContain("late.ts");
+  expect(steps()).toContain("fresh.ts");
+});
+
+it("keeps a previous turn and a late answer from another chat out of the open list", async () => {
+  const other = { ...project, projectId: "checkout" };
+  const late = Promise.withResolvers<Answer>();
+  let delayed = false;
+  const { push, layer, render, state, thinking } = await openSteps((tool, input) => {
+    if (tool === "agents_list") {
+      const { projectRef } = input as { projectRef: ProjectRef };
+      return ok({ agents: [{ role: "lead", laneId: leadLaneId(projectRef), threadRef: { ...thread, threadId: projectRef.projectId } }] });
+    }
+    if ((input as typeof thread).threadId === other.projectId) return ok({ steps: [action("cat other.ts")], running: true });
+    return delayed ? late.promise : ok({ steps: [action("pnpm test"), action("cat next.ts", 4)], running: true });
+  });
+  expect(steps()).toContain("Ran the tests");
+  await update(() => {
+    for (const seq of [2, 3]) {
+      push({ t: "event", event: { ...project, seq, type: "chat.waiting", at: at(seq), summary: "", data: { ...state, leadWorking: seq === 3 } } });
+    }
+  });
+  expect(steps()).not.toContain("Ran the tests");
+  expect(steps()).toContain("next.ts");
+  delayed = true;
+  await update(() => {
+    thinking(5);
+    layer.store.setState({
+      chatStates: { [projectKey(other)]: { ...state, projectRef: other } },
+      chats: { [projectKey(other)]: { ...emptyChat, messages: [{ ...ASK, projectRef: other, author: "human", state: "final" }] } },
+    });
+  });
+  await render(other);
+  expect(steps()).toContain("other.ts");
+  await update(() => late.resolve(ok({ steps: [action("cat late.ts", 6)], running: true })));
+  expect(steps()).toContain("other.ts");
+  expect(steps()).not.toContain("late.ts");
+});
+
+it("offers retry when the lead lookup times out, then follows a new thread after an empty lookup", async () => {
+  let lookups = 0;
+  const { thinking } = await openSteps((tool) => {
+    if (tool === "agent_work") return ok({ steps: [action("pnpm test")], running: true });
+    if (++lookups === 1) return failure;
+    return lookups === 2 ? ok({ agents: [] }) : agents();
+  });
+  expect(steps()).toContain(failure.error.message);
+  await update(() => button("Try again").click());
+  expect(steps()).toContain("No steps yet");
+  await update(() => thinking(2));
+  expect(steps()).toContain("Ran the tests");
+});
 
 it("a start its team's billing holds says so plainly, with no Try again: no try fixes it", async () => {
   layout();
