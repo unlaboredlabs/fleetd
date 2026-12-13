@@ -3661,8 +3661,24 @@
       "type": "object"
     },
     "ReviewReadCall": {
-      "description": "`review_read`: every finding of the latest reviews of the caller's PRs, in full. A task reads its own PRs', a review\ntask the PR it reviews, a lead its project's; `pr` (a URL or a number) picks one.",
+      "description": "`review_read`: latest reviews, or a bounded index and individual items for leads and writers. Reviewers see only earlier findings on their PR.",
       "properties": {
+        "cursor": {
+          "description": "Continue an index or item with the returned nextCall.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "index": {
+          "description": "List selectable review items, including submissions before adjudication.",
+          "type": "boolean"
+        },
+        "item": {
+          "description": "Read one item from the index, keeping the same pr selection.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
         "pr": {
           "description": "The PR: its URL or its number. Absent: a task's every PR, a lead's PRs in the merge queue.",
           "maxLength": 500,

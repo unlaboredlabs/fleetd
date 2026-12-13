@@ -2135,9 +2135,22 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read open findings, pending decisions and people's reviews. pr: URL or number; omitted: own or queued PRs.",
+   "description": "Read findings, decisions and people's reviews. pr: URL or number; omitted: own or queued PRs. Leads and writers: index:true lists submitted items even in incomplete rounds (automatic for long results). Keep pr, pass one item for its evidence or use nextCall for more. Reviewers: earlier findings only.",
    "inputSchema": {
     "properties": {
+     "cursor": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "index": {
+      "type": "boolean"
+     },
+     "item": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+     },
      "pr": {
       "maxLength": 500,
       "minLength": 1,
@@ -3905,6 +3918,15 @@
    }
   },
   "review_read": {
+   "/cursor": {
+    "expected": "a string"
+   },
+   "/index": {
+    "expected": "a boolean"
+   },
+   "/item": {
+    "expected": "a string"
+   },
    "/pr": {
     "expected": "a string"
    }

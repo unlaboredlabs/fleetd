@@ -11,7 +11,7 @@ import { projectChanges, projectTasks } from "../prs/index.ts";
 import { clip, isoMs, task as readTask } from "../train/seams.ts";
 import { openOf } from "./people.ts";
 import { prKey, type ReviewVerdict } from "./verdicts.ts";
-import { at, names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
+import { at, names, peopleFinding, type ReviewFindings } from "./findings.ts";
 import { findingText, findingsText } from "./finding_text.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 import type { ReviewItem } from "./findings.ts";
@@ -20,15 +20,13 @@ import { runOf } from "./run.ts";
 import { asFinding, openFindings, roster, type Run } from "./plan.ts";
 import { ChangeRecords, parsePrUrl } from "../train/records.ts";
 import { getCouncil } from "./council_store.ts";
-import type { StoredFinding } from "./council_view.ts";
+import { reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
 
 export { names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
 
 const short = (sha: string) => sha.slice(0, 12);
 
-type PrReviews = { pr: string; open?: StoredFinding[]; decision?: unknown; reviews: ReviewFindings[]; people?: PeopleFinding[] };
-
-export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown }): { prs: PrReviews[]; next?: string } {
+export function reviewRead(hub: Hub, caller: LeadCaller, call: ReviewReadCall) {
   const task = caller.agent.kind === "task" ? caller.agent.taskId : undefined;
   const picked = typeof call.pr === "string" ? call.pr.trim() : undefined;
   // The PR list is paged; an old pending decision must still be readable by URL, number, or in the queue.
@@ -50,6 +48,7 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
       );
     }
   }
+  const rounds: ReviewRound[] = [];
   const out: { prs: PrReviews[]; next?: string } = {
     prs: prs.map((pr) => {
       const people = openOf(hub.db.conn, pr).map(peopleFinding);
@@ -58,6 +57,7 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
       const blindPatch = task !== undefined && reviewer ? patchOfReviewTask(hub.db, task) : undefined;
       const change = changes.find(c => prKey(c.prUrl) === prKey(pr));
       const run = change && runOf(hub.db.conn, change.changeId);
+      rounds.push({ run, changeId: change?.changeId, headSha: change?.headSha, patchId: change?.patchId });
       if (run && change) {
         const choice = getCouncil(hub.db.conn, change.changeId)?.choice;
         const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run.headSha && choice.patchId === run.patchId;
@@ -77,7 +77,7 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
         ? "You have no PR yet: open it and the train reviews it."
         : "No PR of this bot is in the merge queue: pass pr to read an earlier one.";
   }
-  return out;
+  return reviewPages(call, out, rounds, reviewer);
 }
 
 /**
