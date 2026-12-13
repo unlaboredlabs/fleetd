@@ -247,7 +247,7 @@ export class HubHost implements TrainHost {
     try {
       const w = workstreamGet(this.hub.db.conn, id);
       if (!w) return undefined;
-      return { workstreamId: w.workstreamId, projectRef: w.projectRef, hasBrief: w.brief != null, open: w.state === "open", fromLabel: isLabelBrief(w.brief) };
+      return { workstreamId: w.workstreamId, projectRef: w.projectRef, hasBrief: w.brief != null, open: w.state === "open", stopped: w.state === "stopped", fromLabel: isLabelBrief(w.brief) };
     } catch (error) {
       console.warn(`train: workstream ${id} not read: ${error}`);
       return undefined;
@@ -410,14 +410,19 @@ export class HubHost implements TrainHost {
     return run;
   }
 
-  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string): Promise<void> {
+  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string, mainRed?: string): Promise<void> {
     // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
     if (startIfAbsent === "review") {
       const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId], funding: [] } : undefined);
       if (lead.kind === "started") return; // the first turn already carries the request
       if (lead.kind === "held") throw lead.error;
     }
-    leadWakes(this.hub).trigger(r, trainLine(line, workstreamId));
+    if (mainRed !== undefined) {
+      const area = leads(this.hub);
+      if (area.records.leadGet(r) && !area.wakes.onItsWay(r, (trigger) => trigger.kind === "line" && trigger.mainRed === mainRed)) {
+        leadWakes(this.hub).trigger(r, { kind: "line", line: "train", text: line, mainRed, fold: `main-red:${mainRed}` });
+      }
+    } else leadWakes(this.hub).trigger(r, trainLine(line, workstreamId));
   }
 
   tellPerson(r: ProjectRef, text: string): void {
