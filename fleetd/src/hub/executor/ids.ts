@@ -1,5 +1,7 @@
 // The session and run ids the hub names: random, or derived from a request so a retry names the same one.
 
+import type { ThreadRef } from "../../shared/contracts.ts";
+
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
 function uuidOf(b: Uint8Array): string {
@@ -12,3 +14,5 @@ export const newUuid = () => uuidOf(crypto.getRandomValues(new Uint8Array(16)));
 
 /** A v4-shaped UUID derived from `seed`: the same request always names the same session or run. */
 export const uuidFrom = (seed: string) => uuidOf(new Bun.CryptoHasher("sha256").update(seed).digest().subarray(0, 16));
+
+export const sendRunId = (r: ThreadRef, clientRequestId: string) => uuidFrom(`send\n${r.machineId}\n${r.threadId}\n${clientRequestId}`);

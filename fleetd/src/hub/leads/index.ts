@@ -186,6 +186,11 @@ export class Leads {
 
   placement(list: LeadMachine[], existing?: StoredLead) {
     const current = existing ? threadMachineOf(existing) : undefined;
+    if (existing?.removed) {
+      const next = eligibleLeadMachines(list)[0];
+      return next ? { kind: "move", from: threadMachineOf(existing), to: next.machineId, reason: "removed" } as const
+        : { kind: "wait", reason: "no_machine" } as const;
+    }
     return placeLead(list, current, {
       offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
       nowMs: nowMs(this.hub.clock),
@@ -360,19 +365,12 @@ export class Leads {
    * removed, stopped taking agents, or has been unreachable for at least `moveAfterMs`. Never moves a lead back.
    */
   async checkFailover(): Promise<number> {
-    const list = this.machines();
-    if (list.length === 0) return 0;
-    const now = nowMs(this.hub.clock);
     let moved = 0;
     for (const lead of this.records.leadsList()) {
       const project = store(this.hub).projectGet(lead.projectRef);
       if (!project || project.archivedAt !== undefined) continue;
-      const current = threadMachineOf(lead);
-      const decision = placeLead(this.placementFor(lead.projectRef).list, current, {
-        offlineSinceMs: this.offlineSinceOf(current),
-        nowMs: now,
-        moveAfterMs: this.moveAfterMs,
-      });
+      if (lead.removed) this.hub.db.transaction(() => writeQueue(this.hub).retireHanded(lead.projectRef, threadOf(lead)));
+      const decision = this.placement(this.placementFor(lead.projectRef).list, lead);
       if (decision.kind !== "move") continue;
       try {
         if (await this.moveLead(lead.projectRef, decision.to, decision.reason)) moved += 1;
@@ -401,7 +399,7 @@ export class Leads {
         const existing = this.records.leadGet(r);
         if (!existing) return false;
         const current = threadMachineOf(existing);
-        if (current === targetMachine) return false;
+        if (current === targetMachine && !existing.removed) return false;
         const project = store(this.hub).projectGet(r);
         if (!project || project.archivedAt !== undefined) return false;
         const refused = this.refusal(r, "moved", targetMachine);
@@ -409,7 +407,7 @@ export class Leads {
 
         const oldThread = threadOf(existing);
         const queue = writeQueue(this.hub);
-        if (reason !== "removed") resume = await queue.pauseLead(oldThread);
+        resume = await queue.pauseLead(oldThread);
 
         // Prepare target checkout/folder before touching or orphaning the old thread so a prepare failure leaves
         // the still-active lead intact if its machine comes back online.
@@ -419,30 +417,23 @@ export class Leads {
           noRepo = prep.noRepo;
         }
 
-        const queued = resume ? queue.queuedChat(r, oldThread) : undefined;
+        const queued = queue.queuedChat(r, oldThread);
         const replacements = new Map<string, string>();
-        if (!queued) {
-          for (const msgId of drainQueuedChatWrites(this.hub, oldThread, this.records.handingOff(r))) {
-            const msg = chat(this.hub).byId(msgId);
-            if (msg) chat(this.hub).hold(msg);
-          }
-        } else {
-          for (const [id, request] of queued) {
-            const message = chat(this.hub).byId(id);
-            if (!message) continue;
-            chat(this.hub).release(message);
-            if (!request || message.turnStopped) continue;
-            if (message.attachments?.length || request.startsWith(`chat:${id}:again:`)) {
-              replacements.set(request, await movedChatPrompt(this.hub, r, message, targetMachine));
-            }
+        for (const [id, request] of queued) {
+          const message = chat(this.hub).byId(id);
+          if (!message) continue;
+          chat(this.hub).release(message);
+          if (!request || message.turnStopped) continue;
+          if (message.attachments?.length || request.startsWith(`chat:${id}:again:`)) {
+            replacements.set(request, await movedChatPrompt(this.hub, r, message, targetMachine));
           }
         }
 
-        const transfer = queued && new Set(queued.keys());
+        const transfer = new Set(queued.keys());
         const held = chat(this.hub).held(r);
         const recent = this.chatRows(r, transfer);
         const openIds = unanswered(recent);
-        const firstHeld = queued && openIds.size ? undefined : held.find(message => leadGroup(this.hub, r, sentInput(this.hub, message))) ?? held[0];
+        const firstHeld = openIds.size ? undefined : held.find(message => leadGroup(this.hub, r, sentInput(this.hub, message))) ?? held[0];
         const formatMsg = async (msg: ChatMessage): Promise<string> => {
           const ids = (msg.attachments ?? []).map((a) => a.attachmentId);
           const placed = ids.length > 0 ? await attachments.place(this.hub, ids, r, "chat", undefined, targetMachine).catch(() => []) : [];
@@ -488,7 +479,7 @@ export class Leads {
         const recovery = switching ? this.recovery(r, oldThread, undefined, undefined, transfer) : undefined;
         await this.launch(r, project, existing.sessionGeneration + 1, recovery?.first ?? firstText, switching || quiet, {
           switching,
-          ...(transfer ? { transfer: { ids: transfer, replacements } } : {}),
+          transfer: { ids: transfer, replacements },
           unanswered: recovery?.ids ?? recovered,
           targetMachine,
           move: true,
@@ -818,7 +809,7 @@ export class Leads {
       if (this.records.handingOff(r) || (follow && !follow.current())) return undefined;
       const changed = this.mcpChanged(r);
       const existing = this.records.leadGet(r);
-      if (!existing || (!changed && !this.cold(r) && !this.accountMoved(r) && !this.switchReady(r) && !this.aheadStale(r))) return undefined;
+      if (!existing || existing.removed || (!changed && !this.cold(r) && !this.accountMoved(r) && !this.switchReady(r) && !this.aheadStale(r))) return undefined;
       const project = this.projectOf(r);
       // The old session's last wake stays until the new one is launched: a failed start leaves the lead as it was.
       const chatTail = this.recentChat(r);
@@ -892,7 +883,7 @@ export class Leads {
     const targets = scope ? [scope] : this.records.leadsList().map((l) => l.projectRef).filter((r) => !picks(this.hub).get(r, "leads"));
     for (const r of targets) {
       const lead = this.records.leadGet(r);
-      if (!lead || store(this.hub).projectGet(r)?.archivedAt !== undefined) continue;
+      if (!lead || lead.removed || store(this.hub).projectGet(r)?.archivedAt !== undefined) continue;
       if (!this.records.handingOff(r) && !this.profileChanged(r) && !this.startFailed(lead)) continue;
       this.failures.delete(projectKey(r));
       this.records.leadSwitchSet(r, "model");
@@ -1109,6 +1100,7 @@ export class Leads {
     if (earlyRefusal) throw earlyRefusal;
     const wiring = leadWiring(this.hub);
     const existing = this.records.leadGet(r);
+    if (existing?.removed && !opts.move) throw noLeadMachine(this.machines());
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
     const preflight = this.refusal(r, "started", runMachine) ?? this.runtimeRefusal(r, runMachine);
     if (preflight) throw preflight;
@@ -1262,7 +1254,8 @@ export class Leads {
     // never publish the losing session, reuse its request id or give it work.
     if (this.hub.shutdown.signal.aborted) throw new ToolError("failed", "The workspace stopped during the launch.");
     const currentProject = store(this.hub).projectGet(r);
-    if (!currentProject || currentProject.archivedAt !== undefined || runsOn(launched) !== runsOn(this.launchedNow(r)) || (!opts.switching && this.records.handingOff(r))) {
+    if (!currentProject || currentProject.archivedAt !== undefined || runsOn(launched) !== runsOn(this.launchedNow(r)) ||
+        (!opts.switching && this.records.handingOff(r)) || (!opts.move && this.records.leadGet(r)?.removed)) {
       await wiring.ports.retire({ machineId: runMachine, threadId });
       throw new ToolError("failed", "The lead selection changed during launch.");
     }

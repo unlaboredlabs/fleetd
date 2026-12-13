@@ -27,7 +27,8 @@ import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
 import { store } from "../store/hub_store.ts";
 import { requireSharedLaunch } from "../tasks/funding.ts";
-import { ExecutorError, executors, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS, uuidFrom } from "./index.ts";
+import { sendRunId } from "./ids.ts";
+import { ExecutorError, executors, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS } from "./index.ts";
 import { fromThread } from "./shell_mapper.ts";
 import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type SessionRules } from "./launch_call.ts";
 
@@ -257,7 +258,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
 }
 
 /** The node run id a send with this request id gets. */
-export const sendRunId = (r: ThreadRef, clientRequestId: string) => uuidFrom(`send\n${r.machineId}\n${r.threadId}\n${clientRequestId}`);
+export { sendRunId };
 
 /** The thread's project, from what it last got or its summary. */
 function projectOfThread(hub: Hub, r: ThreadRef, last: [string, string] | undefined): string | undefined {
@@ -303,6 +304,7 @@ function leadProject(hub: Hub, r: ThreadRef): ProjectRef | undefined {
     )
     .get(r.machineId, r.threadId);
   if (!lead) return undefined;
+  if (lead.switch_due === 4) throw ExecutorError.failed(r.machineId, "send", "This lead's computer was removed.", "The new lead takes the next turn.");
   if (lead.switch_due === 3) throw ExecutorError.failed(r.machineId, "send", "This lead is switching models.", "The new lead takes the next turn.");
   const project = { machineId: lead.machine_id, projectId: lead.project_id };
   const held = repos.holders(hub.db.conn, project)[0];

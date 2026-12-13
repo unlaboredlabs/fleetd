@@ -290,7 +290,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     const sent = await writeQueue(hub).send(to.thread, body, crid, undefined, { mode: req.mode === "now" ? "now" : "boundary", steer: steer.id, riders: [] });
     // A receipt can race the transport response (including a timeout).
     steer = steers.get(hub.db, steer.id)?.steer ?? steer;
-    if (sent.queued && steer.stage === "queued") {
+    if (sent.queued && steer.stage === "queued" && !steer.held) {
       steer = { ...steer, detail: `waiting for ${to.thread.machineId} (until ${sent.queuedUntil ? hhmm(sent.queuedUntil) : ""})` };
       steers.put(hub.db, steer);
     }

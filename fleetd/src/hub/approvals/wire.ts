@@ -157,7 +157,7 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
       return store(hub).botForNodeProject(runMachineId, nodeProjectId) ?? { machineId: runMachineId, projectId: nodeProjectId };
     },
     promptCurrent(project, threadId) {
-      return hub.db.conn.query("SELECT 1 FROM leads WHERE machine_id = ? AND project_id = ? AND thread_id = ? AND switch_due != 3")
+      return hub.db.conn.query("SELECT 1 FROM leads WHERE machine_id = ? AND project_id = ? AND thread_id = ? AND switch_due < 3")
         .get(project.machineId, project.projectId, threadId) !== null;
     },
     threadMachine(project, threadId) {
