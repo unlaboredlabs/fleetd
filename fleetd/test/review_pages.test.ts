@@ -114,6 +114,37 @@ for (const thread of ["lead", "T1"]) {
   });
 }
 
+test("binding the submitted verdict preserves its item and in-progress reproduction", async () => {
+  const { call, report, run, save } = lab();
+  delete run.slots[0]!.reportId;
+  save();
+  report("T2", findings);
+  const submitted = await call("lead");
+  const { item } = submitted.index.find((row: Row) => row.kind === "finding");
+  const first = await call("T1", { pr, item });
+  const second = await call("T1", first.nextCall);
+  run.slots[0]!.reportId = 1;
+  save();
+  expect(await call("lead")).toEqual(submitted);
+  expect(await call("T1", { pr, item })).toEqual(first);
+  expect(await call("T1", first.nextCall)).toEqual(second);
+});
+
+test("a failed slot keeps its submitted evidence readable without settling the round", async () => {
+  const { call, report, run, save, stored } = lab();
+  report("T2", findings);
+  const { item } = (await call("lead")).index.find((row: Row) => row.kind === "finding");
+  const first = await call("lead", { pr, item });
+  run.slots[0]!.failure = "Reviewer cancelled after submission";
+  save();
+  for (const thread of ["lead", "T1"]) {
+    expect((await call(thread, { pr, index: true })).index).toContainEqual(expect.objectContaining({ kind: "finding", item, incomplete: true }));
+    expect(await call(thread, { pr, item })).toEqual(first);
+  }
+  expect((await call("T3")).prs[0]).toMatchObject({ reviews: [], open: [] });
+  expect(stored()).toEqual(run);
+});
+
 test("index pages do not skip duplicates or silently advance across a new report or head", async () => {
   const { report, call, change, changes, run, save } = lab();
   const repeated = Array.from({ length: 50 }, () => ({ severity: "blocking" as const, claim: "same claim", evidence: "界".repeat(4000) }));

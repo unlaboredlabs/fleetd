@@ -164,7 +164,7 @@ export function latest(db: HubDb, pr: string, opts?: { run?: Run; excludePatchId
     // Select the assigned reports before considering arrival order. After an unchanged rebase
     // their original SHA may differ from the current head; the bound report ids still match.
     const { slots, headSha } = opts.run;
-    rows = rows.filter(r => slots.some(slot => slot.taskId === r.task_id && !slot.failure &&
+    rows = rows.filter(r => slots.some(slot => slot.taskId === r.task_id &&
       (slot.reportId !== undefined ? slot.reportId === r.n : r.sha === headSha)));
   }
   if (opts?.excludePatchId !== undefined) {

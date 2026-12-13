@@ -38,7 +38,7 @@ function entries(result: PrReviews, round: ReviewRound): Entry[] {
   if (decision !== undefined) add("decision", null, decision, encodedBytes(decision) <= PAGE_BYTES / 2 ? { decision } : {});
   for (const { items, ...review } of reviews) {
     const { taskId, prHeadSha, blocking, nonBlocking } = review;
-    const report = digest([review, run?.slots.find(slot => slot.taskId === taskId)?.reportId]);
+    const report = digest([review, items]);
     add("review", report, review, { taskId, prHeadSha, blocking, nonBlocking });
     items?.forEach((finding, position) => {
       add("finding", [report, position], finding, { taskId, prHeadSha, number: position + 1, severity: finding.severity,
