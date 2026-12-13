@@ -26,6 +26,7 @@ export type LaunchInput = {
   title?: string;
   /** The session and run ids derive from it, so a retried launch returns the same thread. */
   clientRequestId: string;
+  beforeDispatch?: () => () => void;
   /** Starts the session with no run: `prompt` goes in with its first send (SessionLaunch.ahead). */
   ahead?: boolean;
   /** Resumes the copy of a lead's session staged on the node for this launch's session (SessionLaunch.restore): a lead

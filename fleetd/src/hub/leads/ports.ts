@@ -21,6 +21,7 @@ export type LaunchInput = {
   runtimeMode: "approval-required" | "full-access";
   title?: string;
   clientRequestId: string;
+  beforeDispatch?: () => () => void;
   /** Started ahead of its first turn: the node starts claude and keeps `prompt` for the first send. */
   ahead?: true;
   /** Resumes the copy staged on the node via `session_restore` (`SessionLaunch.restore`). */
@@ -102,7 +103,7 @@ export const leadWiring = (hub: Hub) =>
   }));
 
 /** The project's open secret and approval requests, newest first (approvals/store.rs `list`). */
-export function openRequests(hub: Hub, r: ProjectRef | undefined, limit: number): HumanRequest[] {
+export function openRequests(hub: Pick<Hub, "db">, r: ProjectRef | undefined, limit: number): HumanRequest[] {
   // Through `requests_by_project`, or `requests_by_state` for every project's.
   return hub.db
     .all<{ data: string }>(

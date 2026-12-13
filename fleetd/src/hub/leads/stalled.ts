@@ -141,6 +141,7 @@ export function recoveryExpired(hub: Hub, request?: string): void {
     : "= ?";
   hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request', '$.omitted') WHERE kind = ? AND json_extract(state, '$.request') ${expired}`)
     .run(STRANDED, ...(request === undefined ? [] : [request]));
+  hub.db.conn.query(`DELETE FROM lead_follow_up WHERE request ${expired}`).run(...(request === undefined ? [] : [request]));
 }
 
 export function recoveryForCall(hub: Hub, project: ProjectRef, thread: ThreadRef, call: LeadCall): ((order: string) => void) | undefined {
@@ -186,7 +187,7 @@ export function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string
   const ended = TERMINAL_STATES.map((s) => `'${s}'`).join(", ");
   return (
     db.all<{ n: number }>(
-      `SELECT 1 AS n FROM changes WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.workstreamId') = ?3
+      `SELECT 1 AS n FROM changes WHERE machine_id = ?1 AND project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3
          AND state NOT IN (${ended}) LIMIT 1`,
       [r.machineId, r.projectId, workstreamId],
     ).length > 0
@@ -194,14 +195,15 @@ export function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string
 }
 
 /** When the order last moved: it changed, a task of it ended, or a PR of it left the train. */
-function lastMoved(db: HubDb, r: ProjectRef, w: Workstream): number {
+export function orderActivity(db: HubDb, r: ProjectRef, w: Workstream) {
   const row = db.all<{ task: string | null; change: string | null }>(
     `SELECT (SELECT MAX(ended_at) FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND workstream_id = ?3) AS task,
             (SELECT MAX(json_extract(data, '$.updatedAt')) FROM changes
-               WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.workstreamId') = ?3) AS change`,
+               WHERE machine_id = ?1 AND project_id = ?2 AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3) AS change`,
     [r.machineId, r.projectId, w.workstreamId],
   )[0];
-  return Math.max(...[w.createdAt, w.updatedAt, row?.task, row?.change].map((at) => parseMs(at ?? "") ?? 0));
+  const lastMovedMs = Math.max(...[w.createdAt, w.updatedAt, row?.task, row?.change].map((at) => parseMs(at ?? "") ?? 0));
+  return { lastMovedMs, task: row?.task, change: row?.change };
 }
 
 /**
@@ -217,7 +219,7 @@ export function stalledLines(db: HubDb, r: ProjectRef, open: Workstream[], reque
        ORDER BY o.through_ms, o.workstream_id`,
     [r.machineId, r.projectId],
   );
-  const orders = open.map((w) => ({ workstreamId: w.workstreamId, lastMovedMs: lastMoved(db, r, w), busy: busy(db, r, w.workstreamId, now) }));
+  const orders = open.map((w) => ({ workstreamId: w.workstreamId, lastMovedMs: orderActivity(db, r, w).lastMovedMs, busy: busy(db, r, w.workstreamId, now) }));
   // Not while the order's agents are at work again: its answer waits for them.
   const owing = owed.filter((o) => !busy(db, r, o.workstream_id, now));
   return [...owing.map((o) => owedStateLine(o.workstream_id, o.through_ms)), ...rules(orders, requests, nowMs)];
