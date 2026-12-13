@@ -2,7 +2,7 @@
 // stalled-order lines (stalled_rules.ts says which orders get one, and how).
 import type { Change, HumanRequest, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { executors } from "../executor/index.ts";
+import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import type { LeadCall } from "../lead_calls/types.ts";
@@ -37,28 +37,54 @@ export function beforeRecovery(hub: Hub, request: string, prompt: string): strin
   return dispatch?.prompt === prompt ? dispatch.text : prompt;
 }
 
+const messageDigest = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
 export function queuedRecovery(hub: Hub, thread: ThreadRef, request: string, text: string, replay: boolean) {
   const records = new ChangeRecords(hub.db);
-  const rows = hub.db.all<{ data: string; input: string | null }>(`SELECT c.data, i.input FROM train_waits s
+  const runId = sendRunId(thread, request);
+  const rows = hub.db.all<{ data: string; input: string | null; omitted: string | null }>(`SELECT c.data, i.input, json_extract(s.state, '$.omitted') AS omitted FROM train_waits s
     JOIN changes c ON c.n = CAST(substr(s.change_id, 2) AS INTEGER)
     LEFT JOIN lead_run_inputs i ON i.machine_id = c.machine_id AND i.project_id = c.project_id
       AND i.thread_machine = ? AND i.thread_id = ? AND i.run_id = ?
     WHERE s.kind = ? AND json_extract(s.state, '$.request') = ? ORDER BY s.since_ms, c.n`,
-    [thread.machineId, thread.threadId, sendRunId(thread, request), STRANDED, request]);
+    [thread.machineId, thread.threadId, runId, STRANDED, request]);
   const lines: string[] = [];
-  const omitted: string[] = [];
+  const omitted = new Map<string, Record<string, number>>();
   for (const row of rows) {
     const change = JSON.parse(row.data) as Change;
-    const notice = stranded(records, change, hub.clock.now());
+    const notice = !row.omitted && stranded(records, change, hub.clock.now());
     if (notice && row.input && eligibleFor(hub, inputOrigin(hub, change.projectRef, [JSON.parse(row.input) as LeadInput]), change)) {
       lines.push(notice.line);
-    } else if (replay) omitted.push(change.changeId);
-    else releaseRecovery(hub, change.changeId, request);
+    } else if (replay) {
+      omitted.set(change.changeId, JSON.parse(row.omitted ?? "{}"));
+    } else releaseRecovery(hub, change.changeId, request);
+  }
+  const message = lines.length ? `${text}\n\n${lines.join("\n")}` : text;
+  if (omitted.size) {
+    const digest = messageDigest(message);
+    for (const [changeId, versions] of omitted) {
+      if (digest in versions) continue;
+      hub.db.conn.query(`UPDATE train_waits SET state = json_set(state, '$.omitted', json(?))
+        WHERE kind = ? AND change_id = ? AND json_extract(state, '$.request') = ?`)
+        .run(JSON.stringify({ ...versions, [digest]: message.length }), STRANDED, changeId, request);
+    }
   }
   return {
-    message: lines.length ? `${text}\n\n${lines.join("\n")}` : text,
+    message,
+    async keptOriginal() {
+      for (const [changeId, versions] of omitted) if (!Object.keys(versions).length) omitted.delete(changeId);
+      if (!omitted.size) return;
+      const result = await executors(hub).call(thread.machineId, "read", {
+        op: "window", sessionId: thread.threadId, itemId: runId, before: 0, after: 0,
+      }, READ_TIMEOUT_MS);
+      const original = result.kind === "window" && result.entries.find(entry => entry.id === runId);
+      if (!original || original.kind !== "message" || original.role !== "user" || original.runId !== runId) return omitted.clear();
+      for (const [changeId, versions] of omitted) {
+        if (!Object.entries(versions).some(([digest, length]) => messageDigest(original.text.slice(-length)) === digest)) omitted.delete(changeId);
+      }
+    },
     accepted() {
-      for (const changeId of omitted) releaseRecovery(hub, changeId, request);
+      for (const changeId of omitted.keys()) releaseRecovery(hub, changeId, request);
     },
   };
 }
@@ -105,7 +131,7 @@ async function sendClaimed<T>(hub: Hub, request: string, text: string, prompt: s
 }
 
 function releaseRecovery(hub: Hub, changeId: string, request: string): void {
-  hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request')
+  hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request', '$.omitted')
     WHERE kind = ? AND change_id = ? AND json_extract(state, '$.request') = ?`).run(STRANDED, changeId, request);
 }
 
@@ -113,7 +139,7 @@ export function recoveryExpired(hub: Hub, request?: string): void {
   const expired = request === undefined
     ? "IN (SELECT json_extract(data, '$.data.clientRequestId') FROM events WHERE type = 'write.expired')"
     : "= ?";
-  hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request') WHERE kind = ? AND json_extract(state, '$.request') ${expired}`)
+  hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request', '$.omitted') WHERE kind = ? AND json_extract(state, '$.request') ${expired}`)
     .run(STRANDED, ...(request === undefined ? [] : [request]));
 }
 

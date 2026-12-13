@@ -15,7 +15,7 @@ import { recoveryExpired, withRecovery } from "../src/hub/leads/stalled.ts";
 import { link } from "../src/hub/link/server.ts";
 import { fillHolds } from "../src/hub/prs/index.ts";
 import { row, rowCtx } from "../src/hub/prs/join.ts";
-import { WriteQueue } from "../src/hub/queue/index.ts";
+import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
@@ -355,10 +355,13 @@ test("a crash preparing a fresh session leaves recovery for its first durable tu
   }
 });
 
-test.each(["open", "stopped", "held before handoff", "held after handoff"] as const)("a connected recovery rechecks the order on replay with the original request: %s", async state => {
+test.each(["open", "stopped", "held before handoff", "held after handoff", "held with lost acknowledgement", "held with partial delivery"] as const)("a connected recovery rechecks the order on replay with the original request: %s", async state => {
   const kit = delivery();
   const { hub, order } = kit;
   kit.park(7, kit.writer("failed"));
+  const partial = state === "held with partial delivery";
+  const lost = state === "held with lost acknowledgement" || partial;
+  if (partial) kit.park(8, kit.writer("failed"));
   await kit.scan();
   const input = { kind: "order", workstreamId: order.workstreamId } as const;
   const request = "connected";
@@ -379,12 +382,33 @@ test.each(["open", "stopped", "held before handoff", "held after handoff"] as co
   const db = HubDb.open(snapshot.dir);
   const restarted = new Hub({ ...hub.config, home: snapshot.dir }, db, hub.clock);
   const received: { id: string; text: string }[] = [];
+  const { train } = trainArea(restarted);
+  tasks(restarted);
+  train.github.defaultBranch = kit.train.github.defaultBranch;
+  train.github.checkRuns = kit.train.github.checkRuns;
+  let held: number | undefined;
+  train.github.pull = async (repo, number) => ({ ...await kit.train.github.pull(repo, number), labels: number === held ? [{ name: "hold" }] : [] });
+  const scan = async (number?: number) => {
+    held = number;
+    kit.clock.ms += BACK_IDLE_MS;
+    await train.refresh(repo);
+  };
   const executor = executors(restarted);
   executor.settled = async () => {};
+  executor.call = async (_, _op, call) => {
+    const first = received[0]!;
+    if (call.op !== "window" || call.itemId !== first.id) throw new Error(call.op);
+    return { kind: "window", entries: [{ kind: "message", role: "user", id: first.id, runId: first.id, text: first.text, createdAt: order.createdAt }] };
+  };
   executor.callPatient = async (_, _op, call) => {
     if (call.op !== "send") throw new Error(call.op);
     received.push({ id: call.runId, text: call.text });
-    return { kind: "sent", runId: call.runId, queued: false, ...(state === "held after handoff" ? { differentText: true as const } : {}) };
+    if (lost && received.length === 1) {
+      await scan(partial ? 8 : undefined);
+      throw new WriteError("MachineNotConnected", "acknowledgement lost", undefined, true);
+    }
+    const different = state === "held after handoff" || call.text !== received[0]!.text;
+    return { kind: "sent", runId: call.runId, queued: false, ...(different ? { differentText: true as const } : {}) };
   };
   const replay = new WriteQueue(restarted, {
     isConnected: () => true,
@@ -394,26 +418,18 @@ test.each(["open", "stopped", "held before handoff", "held after handoff"] as co
   try {
     recoveryExpired(restarted);
     if (state === "stopped") leads(restarted).records.workstreamPut({ ...order, startedBy: starter, state });
-    const scan = async () => {
-      const { train } = trainArea(restarted);
-      tasks(restarted);
-      const { pull, defaultBranch, checkRuns } = kit.train.github;
-      Object.assign(train.github, { pull, defaultBranch, checkRuns });
-      kit.clock.ms += BACK_IDLE_MS;
-      await train.refresh(repo);
-    };
-    if (state.startsWith("held")) {
-      kit.labels.push({ name: "hold" });
-      await scan();
-    }
+    if (state.startsWith("held")) await scan(7);
     replay.start();
     await new Promise<void>(resolve => setImmediate(resolve));
-    expect(received).toEqual([{ id: sendRunId(thread, request), text: state === "open" ? expect.stringContaining("Update\n\nRecovery needed: acme/web#7") : "Update" }]);
+    const id = sendRunId(thread, request);
+    const attempt = { id, text: state === "open" || partial ? expect.stringContaining(`Update\n\nRecovery needed: acme/web#${partial ? 8 : 7}`) : "Update" };
+    expect(received).toEqual(lost ? [attempt, { id, text: "Update" }] : [attempt]);
     expect(db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
-    if (kit.labels.pop()) await scan();
+    if (held) await scan();
     const next = await withRecovery(restarted, PROJECT, input, "next", "Next", async text => text);
-    if (state === "held before handoff") expect(next).toContain("Recovery needed: acme/web#7");
+    if (state === "held before handoff" || lost) expect(next).toContain("Recovery needed: acme/web#7");
     else expect(next).toBe("Next");
+    expect(next).not.toContain("acme/web#8");
     expect(await withRecovery(restarted, PROJECT, input, "again", "Again", async text => text)).toBe("Again");
   } finally {
     replay.stop();
