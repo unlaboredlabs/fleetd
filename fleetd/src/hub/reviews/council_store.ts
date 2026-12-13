@@ -193,10 +193,11 @@ export function putRound(
   diffSize: number | undefined,
   findings: StoredFinding[],
   nowMs: number,
+  retained?: readonly StoredFinding[],
 ): StoredRound {
   const rounds = listRounds(db, changeId);
   const round = (rounds.at(-1)?.round ?? 0) + 1;
-  const withIds = assignMustFixIds(findings, rounds);
+  const withIds = assignMustFixIds(findings, rounds, retained);
   db.query(
     `INSERT INTO review_rounds (change_id, round, patch_id, head_sha, diff_size, findings, at_ms)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,

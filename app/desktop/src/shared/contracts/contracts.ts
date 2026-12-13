@@ -7605,6 +7605,7 @@ export type PrGetOutput = {
   links: PrLinks;
   next?: string;
   pr: PrRow;
+  reviewAssignment?: ReviewAssignment;
   /** Newest first: agent verdicts and people's reviews. */
   reviews: PrReviewEntry[];
   truncated?: boolean;
@@ -7722,6 +7723,32 @@ export type PrPriorityOutput = {
   next?: string;
   truncated?: boolean;
   urgent: boolean;
+};
+
+export type ReviewSlot = {
+  effort: Effort;
+  mandate?: "required" | "exact";
+  model: ModelName;
+};
+
+export type ReviewAssignment = {
+  headSha: CommitSha;
+  models: AiModel[];
+  reviewers: ReviewSlot[];
+  revision: string;
+};
+
+export type ReviewAmendInput = {
+  confirm: true;
+  headSha: CommitSha;
+  number: number;
+  repo: GitHubRepo;
+  reviewers: ReviewSlot[];
+  revision: string;
+};
+
+export type ReviewAmendOutput = {
+  next: string;
 };
 
 export type ReviewChooseInput = {
@@ -13374,6 +13401,7 @@ export interface ToolMap {
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
+  review_amend: { input: ReviewAmendInput; output: ReviewAmendOutput };
   review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };
   sandbox_connect: { input: SandboxConnectInput; output: SandboxState };
   sandbox_disconnect: { input: SandboxDisconnectInput; output: SandboxState };
