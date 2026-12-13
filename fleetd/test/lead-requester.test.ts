@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
+import { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { Registry } from "../src/hub/api/registry.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
 import { expired, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { stopOrder } from "../src/hub/chat/stop.ts";
 import { askLine, unanswered } from "../src/hub/chat/unanswered.ts";
 import { put } from "../src/hub/intake/attachments.ts";
 import { aboutFor, touched, turnOrders } from "../src/hub/chat/about.ts";
@@ -19,12 +22,14 @@ import { bindInput, runInput } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
+import { register as registerMachines } from "../src/hub/machine_setup/tools.ts";
 import { CAP_LAUNCH_AHEAD, CAP_LEAD_GROUP } from "../src/shared/node_link.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { answer as memoryCall } from "../src/hub/memory/calls.ts";
 import { Memory, userTarget } from "../src/hub/memory/index.ts";
 import { personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
+import { erase } from "../src/hub/project_lead/erase.ts";
 import { onReceipt, RECEIPT_GRACE_MS, send as steer, sweep } from "../src/hub/steer/index.ts";
 import { get as receipt } from "../src/hub/steer/store.ts";
 import { WriteError, WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
@@ -162,7 +167,16 @@ function movingLead() {
   return { ...fixture, node, queue, old, area, ask, sendWith, order };
 }
 
-test.each(["offline", "no_agents"] as const)("%s move keeps lost acknowledgements on the original thread and transfers unsent work only", async reason => {
+async function removeMachine(hub: ReturnType<typeof testHub>["hub"], machineId: string) {
+  const tools = new Registry();
+  registerMachines(tools);
+  store(hub).machineUpsert({ machineId, name: machineId, status: "offline", nodeVersion: "1", lastSeenAt: new Date(hub.clock.now()).toISOString() });
+  const result = await tools.call(hub, caller("admin", true, admin), "machine_remove", { machineId });
+  expect(result).toMatchObject({ output: { machineId, steps: [] } });
+  expect(store(hub).machineGet(machineId)).toBeUndefined();
+}
+
+test.each(["offline", "no_agents", "removed"] as const)("%s move keeps lost acknowledgements on the original thread and transfers unsent work only", async reason => {
   const { hub, prompts, runs, guard, old, area, queue, node, sendWith, ask } = movingLead();
   queue.writer.sendWith = async (target, text, key, opts) => {
     if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
@@ -177,7 +191,11 @@ test.each(["offline", "no_agents"] as const)("%s move keeps lost acknowledgement
   const first = await ask(member, "Another person");
   const second = await ask(admin, "New request");
   expect(hub.db.all<{ handed: number }>("SELECT sent_ms IS NOT NULL AS handed FROM queued_writes ORDER BY write_id").map(row => row.handed)).toEqual([1, 0, 0, 0]);
-  expect(await area.moveLead(bot, bot.machineId, reason)).toBe(true);
+  if (reason === "removed") {
+    area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+    await removeMachine(hub, old.machineId);
+    expect(area.records.leadGet(bot)?.threadId).toBe(thread.threadId);
+  } else expect(await area.moveLead(bot, bot.machineId, reason)).toBe(true);
   await sendHeld(hub, bot);
   await new Promise<void>(resolve => setImmediate(resolve));
   expect({ repeated: prompts.filter(text => text.includes(uncertain.text)).length, updates: prompts.filter(text => text.includes("Routine update")).length }).toEqual({ repeated: 0, updates: 1 });
@@ -195,6 +213,74 @@ test.each(["offline", "no_agents"] as const)("%s move keeps lost acknowledgement
     else expect(guard).toThrow("admins");
   }
   expect(hub.db.all("SELECT * FROM queued_writes")).toHaveLength(0);
+  queue.stop();
+});
+
+test.each(["active", "stopped", "revoked"])("removal without another computer fences the old thread across restart: %s steer", async state => {
+  const { hub, old, area, queue, node, ask, order, clock } = movingLead();
+  area.machines = () => [];
+  const workstreamId = order();
+  const user = caller("operate", true, member);
+  queue.writer.sendWith = async () => {
+    node.online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  const uncertain = await ask(admin, "Uncertain request");
+  const pending = await ask(admin, "Pending request");
+  const stopped = await ask(member, "Stopped request");
+  chat(hub).hold(stopped);
+  chat(hub).setTurnEnd(stopped, { turnStopped: true });
+  const update = await steer(hub, { kind: "human", caller: user }, {
+    target: { workstreamId }, text: "Review the changes", mode: "now", refs: [], attached: [], clientRequestId: "review",
+  });
+  await queue.send(old, "Scheduled wake", "wake:local:1", "local");
+  await queue.send(old, "Computer action", "handback:local");
+  await queue.send({ ...old, threadId: "task" }, "Task work", "task-write");
+  await removeMachine(hub, old.machineId);
+  expect(chat(hub).byId(uncertain.messageId)?.turnFailed).toBe(sendRunId(old, `chat:${uncertain.messageId}`));
+  expect(hub.db.all("SELECT steer_id FROM queued_writes ORDER BY write_id")).toEqual([{ steer_id: null }, { steer_id: update.id }]);
+  if (state === "stopped") await stopOrder(hub, user, workstreamId, undefined);
+  if (state === "revoked") hub.db.conn.run("UPDATE people SET removed_ms = 1 WHERE person_id = 'member'");
+  queue.stop();
+  const restarted = new Hub(hub.config, hub.db, clock);
+  const replacement = leads(restarted);
+  const sent: string[] = [];
+  const resumed = restarted.area("write_queue", current => new WriteQueue(current, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (target, text, key, opts) => {
+      sent.push(`${target.threadId}:${opts.mode}:${opts.steer ?? key}`);
+      return {};
+    },
+  }));
+  try {
+    resumed.start();
+    replacement.machines = () => [{ machineId: old.machineId, agents: true, online: true }];
+    let launch = "";
+    leadWiring(restarted).ports.launch = async (_, input) => { launch = input.prompt; return "replacement"; };
+    expect(await replacement.checkFailover()).toBe(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(launch).not.toContain(uncertain.text);
+    expect(launch).not.toContain(stopped.text);
+    expect(launch).not.toContain(pending.text);
+    expect(sent).toEqual([`replacement:plain:chat:${pending.messageId}`, ...(state === "active" ? [`replacement:now:${update.id}`] : [])]);
+    if (state === "active") expect(receipt(restarted.db, update.id)?.steer.thread.threadId).toBe("replacement");
+    expect(await replacement.checkFailover()).toBe(0);
+  } finally {
+    resumed.stop();
+    restarted.shutdown.abort();
+  }
+});
+
+test("erasing a displaced bot clears its pending writes even when it ran on a different computer", async () => {
+  const { hub, old, area, queue, node, ask } = movingLead();
+  node.online = false;
+  area.machines = () => [];
+  await ask(admin, "Pending request");
+  await removeMachine(hub, old.machineId);
+  expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(1);
+  erase(hub, bot);
+  expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
   queue.stop();
 });
 
@@ -381,19 +467,29 @@ test("the moved chat reports actual attachment placement on the replacement", as
   queue.stop();
 });
 
-test("a lost steer acknowledgement and a retry from an earlier hub lifetime stay on the original run", async () => {
+test.each(["offline", "removed", "removed during send"])("a lost steer acknowledgement and a retry from an earlier hub lifetime stay on the original run: %s", async reason => {
   const { hub, prompts, old, area, queue, node, order, sendWith, clock } = movingLead();
   const workstreamId = order();
   queue.writer.sendWith = async (target, text, key, opts) => {
     if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
     node.online = false;
+    if (reason === "removed during send") {
+      area.machines = () => [];
+      await removeMachine(hub, old.machineId);
+    }
     throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
   };
   const again = () => steer(hub, { kind: "human", caller: caller("operate", true, admin) }, {
     target: { workstreamId }, text: "Unconfirmed steer", mode: "now", refs: [], attached: [], clientRequestId: "lost",
   });
   const original = await again();
-  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  if (reason !== "offline") {
+    area.machines = () => [];
+    if (reason === "removed") await removeMachine(hub, old.machineId);
+    expect(receipt(hub.db, original.id)?.steer.detail).toContain("Check what ran");
+    area.machines = () => [{ machineId: bot.machineId, agents: true, online: true }];
+    expect(await area.checkFailover()).toBe(1);
+  } else expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
   clock.ms += RECEIPT_GRACE_MS + 1;
   expect(sweep(hub)).toBe(0);
   expect(await again()).toMatchObject({ thread: old, runId: original.runId, detail: expect.stringContaining("Check what ran") });
@@ -403,7 +499,7 @@ test("a lost steer acknowledgement and a retry from an earlier hub lifetime stay
   queue.stop();
 });
 
-test("late acknowledgement cannot consume a replacement write, replay a stopped request or change its binding", async () => {
+test.each(["offline", "removed"])("late acknowledgement cannot consume a replacement write, replay a stopped request or change its binding: %s", async reason => {
   const { hub, prompts, old, area, queue, node, ask, sendWith } = movingLead();
   node.online = false;
   const connected = Promise.withResolvers<void>();
@@ -423,7 +519,10 @@ test("late acknowledgement cannot consume a replacement write, replay a stopped 
   node.online = true;
   connected.resolve();
   await handed.promise;
-  expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
+  if (reason === "removed") {
+    area.machines = () => [{ machineId: bot.machineId, agents: true, online: true }];
+    await removeMachine(hub, old.machineId);
+  } else expect(await area.moveLead(bot, bot.machineId, "offline")).toBe(true);
   late.resolve();
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(prompts.filter(text => text.includes(real.text))).toHaveLength(1);

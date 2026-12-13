@@ -36,7 +36,7 @@ import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
 import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
-import { CONNECT_MODEL, placeLead } from "../leads/placement.ts";
+import { CONNECT_MODEL } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
@@ -641,13 +641,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     if (existingLead) {
       // Never onto a computer whose release can't run the lead's model (leads/index.ts placementFor).
       const machines = area.placementFor(r).list;
-      if (machines.length > 0) {
-        const curMachine = threadMachineOf(existingLead);
-        const decision = placeLead(machines, curMachine, {
-          offlineSinceMs: area.offlineSinceOf(curMachine),
-          nowMs: nowMs(hub.clock),
-          moveAfterMs: area.moveAfterMs,
-        });
+      if (machines.length > 0 || existingLead.removed) {
+        const decision = area.placement(machines, existingLead);
         if (decision.kind === "wait" && decision.reason === "no_machine") {
           const update = area.runtimeBlock(r);
           return { message, waiting: update ? waitingReason(update) : noMachineWaiting(hub) };
@@ -1260,7 +1255,7 @@ function madeUp(hub: Hub, r: ProjectRef, source: string, reply: string, createdM
 function leadProject(hub: Hub, thread: ThreadRef): ProjectRef | undefined {
   return leads(hub)
     .records.leadsList()
-    .find((l) => l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
+    .find((l) => !l.removed && l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
 }
 
 /**
