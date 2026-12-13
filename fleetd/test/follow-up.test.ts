@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { effectsOf } from "../../app/desktop/src/renderer/src/data/effects.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
@@ -313,11 +312,10 @@ test("reopening a cached desktop plan refreshes once per close that changes a li
   const close = async (id: string, done?: number) => {
     const { cursor } = events(hub).page(0);
     await workstreams(hub).close(bot, id, "Closed", "lead", id === restore ? { recovered: "Checkout passed" } : {});
-    const updates = events(hub).page(cursor).events;
-    const refreshes = updates.flatMap(event => effectsOf(event).invalidate).filter(change => change.tool === "checklist_get");
-    expect(refreshes.map(change => change.where)).toEqual(done === undefined ? [] : [bot]);
-    if (refreshes.length) {
-      expect(updates.find(event => event.type === "checklist.changed")?.data).toMatchObject({ by: "lead", done, total: 4 });
+    const refreshes = events(hub).page(cursor, ["checklist.changed"]).events;
+    expect(refreshes).toHaveLength(done === undefined ? 0 : 1);
+    if (done !== undefined) {
+      expect(refreshes[0]).toMatchObject({ ...bot, data: { projectRef: bot, by: "lead", done, total: 4 } });
       cached = await get();
     }
   };
