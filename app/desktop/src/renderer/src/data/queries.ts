@@ -250,6 +250,11 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "time_breakdown"], { gcTime: SCREEN_GC_MS });
   queryClient.setQueryDefaults(["call", "time_insights"], { gcTime: SCREEN_GC_MS });
   queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
+  queryClient.setQueryDefaults<ToolOutput<"checklist_get">>(["call", "checklist_get"], {
+    refetchOnMount: (query) => query.state.data?.items.some(({ state, link, person }) =>
+      state === "doing" && !person && link?.workstreamId && !link.taskId && !link.pr,
+    ) ? "always" : true,
+  });
   // A bot's screens, read ahead with its chat (chat/prefetch.ts): their cards stand among the messages, so a chat read
   // ahead and opened later still has them in its first frame.
   queryClient.setQueryDefaults(["call", "browser_sessions"], { gcTime: SCREEN_GC_MS });

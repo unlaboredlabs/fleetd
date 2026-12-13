@@ -213,10 +213,15 @@ function livenessOn(hub: Pick<Hub, "db">, r: ProjectRef, nowMs: number, trains: 
   };
 }
 
-export function onClose(hub: Hub, r: ProjectRef, workstreamId: string): string | undefined {
+export function onClose(hub: Hub, r: ProjectRef, workstreamId: string, by: string): string | undefined {
   try {
     const live = liveness(hub, r);
-    return closeReminder(presentChecklist(read(hub.db, r), live), workstreamId, live);
+    const list = read(hub.db, r);
+    const visible = presentChecklist(list, live);
+    if (visible.items.some((entry, index) => entry.link?.workstreamId === workstreamId && entry.state !== list.items[index]?.state)) {
+      changed(hub, r, visible, by, undefined, hub.clock.now());
+    }
+    return closeReminder(visible, workstreamId, live);
   } catch (error) {
     console.warn("checklist read after close:", error);
     return undefined;
