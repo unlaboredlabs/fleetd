@@ -171,6 +171,28 @@ function run(sdk: ReturnType<typeof sdkAt>, name: string, owner: Partial<Owner> 
   return dir;
 }
 
+function missingGroup(): never {
+  throw Object.assign(new Error("no such group"), { code: "ESRCH" });
+}
+
+test("hidepid=2 can hide a running sg kvm emulator: only ESRCH for the group permits cleanup", () => {
+  const { home, sdk } = fakeSdk();
+  const proc = fakeProc(home, {});
+  const dir = run(sdk, "5554-000000000200", { pid: 200 });
+  const probes: number[][] = [];
+  expect(sweepRuns(sdk, proc, (pid, signal) => {
+    probes.push([pid, signal]);
+    return true;
+  })).toBe(0);
+  expect(probes).toEqual([[-200, 0]]);
+  expect(sweepRuns(sdk, proc, () => {
+    throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+  })).toBe(0);
+  expect(readFileSync(join(dir, "emulator-Ab12Cd"), "utf8")).toBe("x");
+  expect(sweepRuns(sdk, proc, missingGroup)).toBe(1);
+  expect(existsSync(dir)).toBe(false);
+});
+
 test("a sweep removes a folder only with its record and proof that its process group is gone", () => {
   const { home, sdk, older } = fakeSdk();
   const proc = fakeProc(home, {
@@ -196,7 +218,7 @@ test("a sweep removes a folder only with its record and proof that its process g
     rebooted: run(sdk, "5572-000000000100", { pid: 100, boot: "an-earlier-boot" }),
   };
 
-  expect(sweepRuns(sdk, proc)).toBe(Object.keys(go).length);
+  expect(sweepRuns(sdk, proc, missingGroup)).toBe(Object.keys(go).length);
   for (const [why, dir] of Object.entries(keep)) expect([why, existsSync(dir)]).toEqual([why, true]);
   for (const [why, dir] of Object.entries(go)) expect([why, existsSync(dir)]).toEqual([why, false]);
   expect(readFileSync(older, "utf8")).toBe("an older node's");
@@ -206,8 +228,8 @@ test("every folder stays when /proc can't be read in full", () => {
   const { home, sdk } = fakeSdk();
   const dir = run(sdk, "5554-000000000200", { pid: 200 });
   // A process whose stat can't be read might be in the group.
-  expect(sweepRuns(sdk, fakeProc(home, { 201: "unreadable" }))).toBe(0);
+  expect(sweepRuns(sdk, fakeProc(home, { 201: "unreadable" }), missingGroup)).toBe(0);
   // No /proc at all: neither the boot nor the namespace can be told.
-  expect(sweepRuns(sdk, join(home, "no-proc"))).toBe(0);
+  expect(sweepRuns(sdk, join(home, "no-proc"), missingGroup)).toBe(0);
   expect(readdirSync(dir).sort()).toEqual(["emulator-Ab12Cd", "owner.json"]);
 });

@@ -6,8 +6,8 @@
 // What proves it: the node's own record in the folder (`owner.json`, written once the emulator is spawned) names the
 // emulator's pid, the kernel's start time of that pid, the boot and the pid namespace. The emulator runs detached, so
 // its pid is its process group's, which its qemu child shares. The group is gone when the machine has booted since,
-// or, in the same boot and pid namespace, when no process in /proc that isn't a zombie is in that group and the pid is
-// gone or is another process (another start time). Only /proc's stat files are read, never a process's environment.
+// or, in the same boot and pid namespace, when /proc shows no live leader or group member and signal 0 to the group
+// returns ESRCH. With hidepid=2, /proc alone can hide a running emulator after `sg kvm` changes its group id.
 // Anything else (no record yet, a record that doesn't parse, another namespace, a stat file that can't be read, /proc
 // unreadable) keeps the folder. Files beside the run folders, an older node's among them, are never touched.
 import { randomBytes } from "node:crypto";
@@ -28,7 +28,7 @@ export type Owner = { pid: number; start: string; boot: string; pidns: string };
 /** A process as its stat file has it: state, process group and start time (clock ticks since boot). */
 type Stat = { state: string; pgrp: number; start: string };
 
-/** Reads /proc/<pid>/stat: undefined when the process is gone, "unreadable" when it is there but can't be read. */
+/** Reads /proc/<pid>/stat: undefined when the process is gone or hidden, "unreadable" on other read failures. */
 function stat(proc: string, pid: string): Stat | undefined | "unreadable" {
   let text: string;
   try {
@@ -102,8 +102,10 @@ function everyStat(proc: string): Stat[] | undefined {
   return all;
 }
 
-/** Whether `owner`'s emulator and every process of its group are proven gone. `all` is every process's stat, read lazily. */
-function gone(owner: Owner, proc: string, all: () => Stat[] | undefined): boolean {
+type Probe = (pid: number, signal: 0) => void;
+
+/** Whether `owner`'s emulator and every process of its group are proven gone. `all` is every visible process's stat, read lazily. */
+function gone(owner: Owner, proc: string, all: () => Stat[] | undefined, probe: Probe = process.kill): boolean {
   const now = here(proc);
   if (!now) return false;
   if (owner.boot !== now.boot) return true;
@@ -112,7 +114,13 @@ function gone(owner: Owner, proc: string, all: () => Stat[] | undefined): boolea
   if (leader === "unreadable") return false;
   if (leader && leader.start === owner.start && !exited(leader)) return false;
   const stats = all();
-  return stats !== undefined && !stats.some((s) => s.pgrp === owner.pid && !exited(s));
+  if (!stats || stats.some((s) => s.pgrp === owner.pid && !exited(s))) return false;
+  try {
+    probe(-owner.pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "ESRCH";
+  }
 }
 
 /** Removes a run folder; whether it did. */
@@ -141,7 +149,7 @@ export const dropRun = (dir: string) => remove(dir);
  * lingering child, kept from going when their emulator ended. Safe beside a start under way: a folder with no record
  * yet stays. Returns how many went.
  */
-export function sweepRuns(sdk: Sdk, proc = "/proc"): number {
+export function sweepRuns(sdk: Sdk, proc = "/proc", probe?: Probe): number {
   const dir = runsDir(sdk);
   let names: string[];
   try {
@@ -155,7 +163,7 @@ export function sweepRuns(sdk: Sdk, proc = "/proc"): number {
   for (const name of names) {
     const run = join(dir, name);
     const owner = readOwner(run);
-    if (owner && gone(owner, proc, all) && remove(run)) removed++;
+    if (owner && gone(owner, proc, all, probe) && remove(run)) removed++;
   }
   return removed;
 }
