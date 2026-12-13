@@ -79,7 +79,7 @@
   color: var(--quiet);
 }
 /* The step it is on now: in full voice. */
-.stepItem:last-child {
+.stepList:not([data-stale]) .stepItem:last-child {
   color: var(--text);
 }
 .stepText {
@@ -104,6 +104,7 @@
   font-variant-numeric: tabular-nums;
 }
 .stepsNote {
+  overflow-wrap: anywhere;
   padding: 4px 8px;
   font-size: var(--text-md);
   line-height: 20px;

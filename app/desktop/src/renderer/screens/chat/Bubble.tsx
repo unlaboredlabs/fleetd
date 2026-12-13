@@ -8,6 +8,7 @@
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } from "react";
+import { clock } from "../../../shared/clock";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
@@ -47,6 +48,8 @@ import type { ProjectRef } from "./slots";
 import { Message } from "./text";
 import { LinkedReports } from "../artifacts/ArtifactCard";
 import s from "./view.module.css";
+
+const CLOCK_SPACE = [10, 22].map((hour) => clock(new Date(2000, 0, 1, hour))).join("\n");
 
 // A turn's stamp and its list, loaded with the first reply that has one: the chat's first load stays as it was.
 const TurnStamp = lazy(() => import("./TurnList"));
@@ -196,7 +199,7 @@ const BubbleLine = memo(function BubbleLine(props: {
   strip?: readonly Shot[] | undefined;
 }) {
   const { item, bubble, first, last, replies, mine } = props;
-  const time = <span className={s.time}>{shortClock(item.at)}</span>;
+  const time = <span className={s.time} data-clock-space={mine ? CLOCK_SPACE : undefined}>{shortClock(item.at)}</span>;
   const actions = useBubbleActions();
   const enter = useEnter(props.enter, props.step);
   const block = bubble.kind === "block";
@@ -290,13 +293,13 @@ const BubbleLine = memo(function BubbleLine(props: {
       {/* Not Tab stops: → from the bubble reaches them (keys.ts). */}
       <span className={s.aside} data-line-actions="">
         {answers ? (
-          <>
-            <Tooltip content="Reply">
-              <Button variant="quiet" iconOnly aria-label="Reply" onClick={reply} tabIndex={-1}>
-                <Reply />
-              </Button>
-            </Tooltip>
-          </>
+          <Tooltip content="Reply">
+            <Button variant="quiet" iconOnly aria-label="Reply" onClick={reply} tabIndex={-1}>
+              <Reply />
+            </Button>
+          </Tooltip>
+        ) : mine && actions !== undefined && item.state !== "sent" ? (
+          <span className={s.replySpace} aria-hidden />
         ) : null}
         {props.worked !== undefined && actions !== undefined ? (
           // Under the pointer a turn's stamp stands in its time's place, and opens what the turn did; the time until it loads.

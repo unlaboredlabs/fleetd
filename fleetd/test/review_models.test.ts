@@ -304,11 +304,40 @@ for (const state of ["failed", "done", "cancelled"]) {
   });
 }
 
-test("disputed benchmark: grouping preserves evidence; every reviewer checks every id; a split answer is not approval", async () => {
+for (const reviewers of [1, 2]) {
+  test(`${reviewers === 1 ? "two defects from one reviewer" : "two reports of the same defect"} reach the writer together without a lead decision`, async () => {
+    const l = lab();
+    l.k.host.picked.length = reviewers;
+    await l.start();
+    const first = bug("refund applied twice");
+    const second = reviewers === 1 ? bug("balance missing") : { ...first, evidence: "trace: second reproduction" };
+    if (reviewers === 1) await l.report("T50", [first, second]);
+    else {
+      await l.report("T50", [first]);
+      expect(l.k.host.sends).toHaveLength(0);
+      await l.report("T51", [second]);
+    }
+    expect(l.run().sent).toBe(true);
+    expect(l.run().pending).toBeUndefined();
+    l.restart();
+    await l.reviews.again(l.change());
+    expect(l.k.host.spawns).toHaveLength(reviewers);
+    expect(l.k.host.wakes).toHaveLength(0);
+    expect(l.k.host.sends).toHaveLength(1);
+    const [writer, message] = l.k.host.sends[0]!;
+    expect(writer).toBe(l.change().taskId!);
+    expect(openFindings(l.run())).toMatchObject([{ id: "M1", evidence: first.evidence }, { id: "M2", evidence: second.evidence }]);
+    for (const part of ["M1:", "M2:", first.evidence!, second.evidence!]) expect(message).toContain(part);
+    expect(l.reviews.gateReady(l.change())).toBe(false);
+  });
+}
+
+test("dissent allows grouping without losing evidence; a split answer still escalates when both reviewers see blockers", async () => {
   const l = lab();
   await l.start();
-  await l.report("T50", [bug("refund applied twice")]);
-  await l.report("T51", [bug("balance credited twice")]);
+  await l.report("T50", [bug("refund applied twice"), bug("balance credited twice")]);
+  await l.report("T51");
+  expect(l.k.host.sends).toHaveLength(0);
   expect(l.k.host.wakes).toHaveLength(1);
   expect(l.k.host.spawns).toHaveLength(2);
   await expect(l.reviews.decide(PROJECT, l.decide("fix", { groups: [{ ids: ["M1", "M3"] }] }))).rejects.toThrow("distinct");
@@ -320,14 +349,16 @@ test("disputed benchmark: grouping preserves evidence; every reviewer checks eve
   await l.k.train.step(REPO);
   expect(l.k.host.spawns).toHaveLength(4);
   const fixed = ["M1", "M2"].map(id => ({ id, status: "fixed" as const, why: "checked the updated path" }));
-  await l.report("T52", [], fixed);
-  await l.report("T53", [], [fixed[0]!, { id: "M2", status: "open", why: "retry path remains" }]);
-  expect(openFindings(l.run()).map(f => f.id)).toEqual(["M2"]);
+  const open = { id: "M1", status: "open" as const, why: "still charged twice" };
+  await l.report("T52", [], [open, fixed[1]!]);
+  await l.report("T53", [], [open, { id: "M2", status: "open", why: "retry path remains" }]);
+  expect(openFindings(l.run()).map(f => f.id)).toEqual(["M1", "M2"]);
+  expect(l.run().pending?.kind).toBe("dispute");
   expect(l.reviews.gateReady(l.change())).toBe(false);
   await l.reviews.decide(PROJECT, l.decide("recheck", { reason: "Look at the retry path on this head." }));
   expect(l.k.host.spawns).toHaveLength(6);
-  await l.report("T54", [], [fixed[1]!]);
-  await l.report("T55", [], [fixed[1]!]);
+  await l.report("T54", [], fixed);
+  await l.report("T55", [], fixed);
   expect(l.reviews.gateReady(l.change())).toBe(true);
   expect(l.k.host.wakes).toHaveLength(2);
   expect(getCouncil(l.k.db.conn, l.change().changeId)?.snapshot?.findings.filter(f => f.state === "open")).toEqual([]);
@@ -548,23 +579,29 @@ test("revision: the lead can find its pending decision past 200 newer Changes wi
   expect(() => reviewRead(hub, { ...lead, projectRef: { ...PROJECT, projectId: "other" } }, { pr: c.prUrl })).toThrow("not one of");
 });
 
-for (const missing of [true, false]) {
-  test(`revision: ${missing ? "external PR" : "failed writer send"} leaves a durable lead handoff, not a sent claim`, async () => {
+for (const failure of ["external PR", "failed writer send", "refused replacement"]) {
+  test(`revision: ${failure} leaves a durable lead handoff, not a sent claim`, async () => {
     const l = lab();
     l.k.host.picked.length = 1;
     const c = await l.start();
-    if (missing) l.k.train.records.put({ ...c, taskId: undefined });
-    else l.k.host.messageTask = async () => { throw new Error("offline writer"); };
+    if (failure === "external PR") l.k.train.records.put({ ...c, taskId: undefined });
+    else if (failure === "refused replacement") {
+      l.k.host.tasks.get(c.taskId!)!.state = "cancelled";
+      l.k.host.writerRefusal = "replacement refused";
+    } else l.k.host.messageTask = async () => { throw new Error("offline writer"); };
     const calls: unknown[] = [];
     l.k.host.wakeLead = async (_project, _line, startIfAbsent?: "review") => { calls.push(startIfAbsent); };
-    await l.report("T50", [bug("payment doubled")]);
+    await l.report("T50", [bug("payment doubled"), bug("lost receipt")]);
     expect(l.run().sent).not.toBe(true);
     expect(l.run().pending?.kind).toBe("dispute");
+    if (failure === "refused replacement") expect(l.run().pending?.why).toContain("replacement refused");
+    if (failure === "failed writer send") expect(l.run().pending?.why).toContain("offline writer");
     expect(getCouncil(l.k.db.conn, c.changeId)?.snapshot?.short).toBe("Waiting for lead");
     expect(l.change().lastError).toContain("held: needs you:");
     l.restart();
     await l.reviews.again(l.change());
     expect(calls).toEqual(["review", "review"]);
+    expect(openFindings(l.run()).map(f => f.id)).toEqual(["M1", "M2"]);
     expect(l.reviews.gateReady(l.change())).toBe(false);
   });
 }

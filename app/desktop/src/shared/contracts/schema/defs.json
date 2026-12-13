@@ -1574,6 +1574,10 @@
           "maxLength": 100000,
           "type": "string"
         },
+        "turnFailed": {
+          "description": "A person's message the lead's turn held when it failed before it replied, by that turn's run: the chat's line said so and asked them to send it again, so it waits on the lead no more. Sending the same words again takes it off.",
+          "type": "string"
+        },
         "updatedAt": {
           "$ref": "#/$defs/Timestamp",
           "description": "Set when the text was last appended to, or an item's state changed."
