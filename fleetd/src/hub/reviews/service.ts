@@ -373,7 +373,8 @@ export class Reviews implements ReviewGate {
     const reopened = previous ? undefined : this.priorChange(change);
     const source = reopened ?? change.changeId;
     const prior = previous ?? runOf(this.db, source);
-    const earlier = this.prior(source, prior);
+    const retained = prior?.amended ? [...(prior.retained ?? [])] : undefined;
+    const earlier = this.prior(source, prior, retained);
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
     // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
@@ -384,7 +385,7 @@ export class Reviews implements ReviewGate {
       if (requesters) slot.funding = requesters;
     }
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
-      amended: prior?.amended, retained: prior?.retained, retiring: prior?.retiring,
+      amended: prior?.amended, retained, retiring: prior?.retiring,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
     const retired = reopened ? [change.changeId, reopened] : [change.changeId];
@@ -587,8 +588,7 @@ export class Reviews implements ReviewGate {
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
           slots, earlier, retained, retiring };
-        const choice = getCouncil(this.db, change.changeId)?.choice;
-        const superseded = choice?.choice === "merge" ? choice : undefined;
+        const superseded = getCouncil(this.db, change.changeId)?.choice;
         if (superseded) this.db.query("UPDATE review_councils SET choice = NULL WHERE change_id = ?").run(change.changeId);
         this.save(change, next);
         this.snapshot(change, next);
