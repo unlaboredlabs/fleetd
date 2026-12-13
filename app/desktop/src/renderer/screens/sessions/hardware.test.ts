@@ -21,6 +21,9 @@ describe("3D display alignment", () => {
         const half = duo.inner.width / 4;
         expect(left.localToWorld(new Vector3(half, 0, 0)).distanceTo(right.localToWorld(new Vector3(-half, 0, 0)))).toBeLessThan(1e-6);
         if (hinge < 130) continue;
+        const seam = displayHit(built, fromFront(0, 0));
+        expect(seam?.x).toBeCloseTo(0.5, 6);
+        expect(seam?.y).toBeCloseTo(0.5, 6);
         for (const [mesh, x] of [[left, -half], [right, half]] as const) {
           const point = mesh.localToWorld(new Vector3(0, 12, 0));
           const hit = displayHit(built, fromFront(point.x, point.y));

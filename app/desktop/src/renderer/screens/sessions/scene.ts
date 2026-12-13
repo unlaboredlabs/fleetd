@@ -225,6 +225,8 @@ function buildDuo(body: DuoBody, screenMaterial: Material): Built {
   };
   const edge = 0.5;
   const screens: Mesh[] = [];
+  const seamOverlap = 1e-9;
+  const screenOffset = Math.fround(half / 2) - seamOverlap;
   for (const side of ["left", "right"] as const) {
     const g = halves[side];
     joints[side].add(g);
@@ -241,7 +243,7 @@ function buildDuo(body: DuoBody, screenMaterial: Material): Built {
     const glassRadii: Panel["radii"] = side === "left" ? [R - 0.4, 0.01, 0.01, R - 0.4] : [0.01, R - 0.4, R - 0.4, 0.01];
     add(g, new ShapeGeometry(rounded(width - 0.4, height - 0.8, glassRadii), 24), m.glass, sign * ((width - 0.4) / 2), 0.02);
     const sr: Panel["radii"] = side === "left" ? [inner.radii[0], 0.01, 0.01, inner.radii[3]] : [0.01, inner.radii[1], inner.radii[2], 0.01];
-    screens.push(add(g, new ShapeGeometry(rounded(half, inner.height, sr), 24), screenMaterial, sign * (half / 2), axis));
+    screens.push(add(g, new ShapeGeometry(rounded(half, inner.height, sr), 24), screenMaterial, sign * screenOffset, axis));
   }
   // The cover display and its glass on the left half's back, facing away; its square corners at the hinge.
   const coverGlass = new ShapeGeometry(rounded(width - 0.8, height - 0.8, [1.2, R - 0.4, R - 0.4, 1.2]), 24);
