@@ -192,7 +192,7 @@ it("a full reconnect during the next request discards the pre-gap turn start on 
   expect(steps()).toContain("0:04");
 });
 
-it("shows an older overlapping command failing while the newer one keeps running", async () => {
+it.each(["pnpm build", "du -h --max-depth=1 ."])("shows an older overlapping command failing while %s keeps running", async (newer) => {
   const modules = import.meta.glob<{ ActivityTracker: new () => {
     apply(event: unknown, now: number): void;
     now(now: number): ActivityNow;
@@ -209,7 +209,7 @@ it("shows an older overlapping command failing while the newer one keeps running
     tracker.apply({ type: "item", id: command, runId: "active", kind: { type: "command", command }, status }, Date.parse(step.at));
     return { ...step, action: { ...step.action, status, failed } };
   };
-  const page = [item("pnpm test", 1), item("pnpm build", 2)];
+  const page = [item("pnpm test", 1), item(newer, 2)];
   let reads = 0;
   const { push } = await openSteps((tool) => {
     if (tool === "agents_list") return agents();
@@ -226,7 +226,8 @@ it("shows an older overlapping command failing while the newer one keeps running
   page[0] = item("pnpm test", 5, true);
   await frame(11);
   expect(steps()).toContain("failed");
-  expect(steps()).toContain("Building the app");
+  if (newer === "pnpm build") expect(steps()).toContain("Building the app");
+  else expect(document.querySelectorAll('[role="dialog"] li')).toHaveLength(1);
   const settled = reads;
   await frame(29);
   expect(reads).toBe(settled);

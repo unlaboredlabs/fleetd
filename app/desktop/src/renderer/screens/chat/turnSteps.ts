@@ -36,8 +36,10 @@ export function watchTurnSteps(layer: DataLayer, projectRef: ProjectRef, since: 
   let stopped = false;
   let reading = false;
   let again = false;
+  let overlapping = false;
 
   async function read() {
+    overlapping = false;
     if (thread === undefined) {
       const list = await layer.call("agents_list", { projectRef }, READ);
       if (!list.ok) throw new Error(list.error.message);
@@ -46,6 +48,7 @@ export function watchTurnSteps(layer: DataLayer, projectRef: ProjectRef, since: 
     }
     const work = await layer.call("agent_work", { machineId: thread.machineId, threadId: thread.threadId, limit: 40 }, READ);
     if (!work.ok) throw new Error(work.error.message);
+    overlapping = work.output.steps.filter((step) => step.kind === "action" && step.action.status === "running").length > 1;
     return recentSteps(work.output.steps, since);
   }
 
@@ -81,8 +84,7 @@ export function watchTurnSteps(layer: DataLayer, projectRef: ProjectRef, since: 
   void refresh();
   return {
     recheckOverlap() {
-      if (reading || stopped || view.error !== undefined || view.steps === undefined) return;
-      if (view.steps.filter((step) => step.running).length > 1) void refresh();
+      if (overlapping && !reading && !stopped && view.error === undefined) void refresh();
     },
     stop() {
       stopped = true;
