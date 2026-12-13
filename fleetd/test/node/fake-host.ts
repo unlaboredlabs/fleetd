@@ -131,7 +131,7 @@ Bun.listen({
           stopOnAdoption = cmd.Send.run_id;
           emit({ SendNow: { run_id: stopOnAdoption, outcome: "stopped", stopped_tool: null } });
         } else if (cmd?.Send && waiting) {
-          queued.push({ run: cmd.Send.run_id, text: cmd.Send.text });
+          queued.push({ run: cmd.Send.run_id, text: cmd.Send.text === "echo send mode" ? cmd.Send.mode : cmd.Send.text });
         } else if (cmd?.Send) {
           const { run_id, text } = cmd.Send;
           emit({ RunStarted: { run_id } });

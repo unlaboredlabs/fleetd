@@ -185,7 +185,7 @@ export class StreamMapper {
       this.#cold.held.push(userLine(runId, text, false));
       return [];
     }
-    if (this.#coldDue(text, now)) {
+    if (mode !== "now" && this.#coldDue(text, now)) {
       const uuid = crypto.randomUUID();
       this.#openRuns.push(runId);
       this.#cold = { uuid, runId, held: [userLine(runId, text, false)] };
@@ -225,6 +225,10 @@ export class StreamMapper {
 
   interrupt(): Input {
     return this.#interruptRequest({ subtype: "interrupt" });
+  }
+
+  interruptCold(runId: string): Input | undefined {
+    return this.#cold ? this.#stopRequest(runId, { subtype: "interrupt" }) : undefined;
   }
 
   /** A person's (or the watchdog's) stop: the interrupt, then a withdraw of every steer that waited on the turn. The

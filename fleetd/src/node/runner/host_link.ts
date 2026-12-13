@@ -16,6 +16,7 @@ export type Refusal = { message: string; missing: boolean };
 
 export type Registration = {
   protocol: number;
+  leadGroup?: true;
   hostPid: number;
   hostStart?: number | null;
   pid: number;

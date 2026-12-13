@@ -154,11 +154,11 @@ export function claudeDriver(mapper: StreamMapper): Driver {
     stderr: (line) => mapper.stderr(line),
     stderrTail: () => mapper.stderrTail(),
     exited: (exit, now) => mapper.exited(exit, now),
-  });
+  }, runId => mapper.interruptCold(runId));
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Driver {
+export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Driver {
   // Give fleetd's own agent-mcp the Monitor socket
   // explicitly on session/new and session/resume. It doesn't exist yet when the node writes the ACP spec.
   for (const entry of spec.mcpServers) {

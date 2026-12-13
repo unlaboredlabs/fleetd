@@ -1718,10 +1718,6 @@ export class SessionService {
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
-      const { local } = c.row;
-      if (leadGroup && !local.started && local.unsent?.length && local.unsentRunIds?.length !== 0) {
-        throw invalid("The lead's startup instructions may include an earlier request. Resume the interrupted work before sending a new request.");
-      }
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
@@ -1924,10 +1920,15 @@ export class SessionService {
     }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
-    const local = this.#session(id).local;
+    const { local, summary } = this.#session(id);
     const group = local.leadGroups?.find(([id]) => id === runId)?.[1];
     const unsent = group && local.unsentRunIds?.length !== 0 ? [] : local.unsent ?? [];
     if (group) command.Send.leadGroup = group;
+    if (group && command.Send.mode === "boundary" && !live.link.registration.leadGroup && offClaudeModel(summary.model)) {
+      const groups = new Map(local.leadGroups);
+      if (!summary.turnRunIds?.length || summary.turnRunIds.some(input => groups.get(input) !== group) ||
+        this.store.runs(id).some(run => isActive(run.status) && groups.get(run.id) !== group)) command.Send.mode = "plain";
+    }
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     // Record provenance before handoff: a replacement node can adopt the host immediately after send.

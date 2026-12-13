@@ -2,13 +2,16 @@ import { afterEach, expect, test } from "bun:test";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { start as startAutomations } from "../src/hub/automations/loops.ts";
-import { send } from "../src/hub/chat/flow.ts";
+import { send, sendHeld } from "../src/hub/chat/flow.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { aboutFor, touched, turnOrders } from "../src/hub/chat/about.ts";
 import { ClaudeAccountStore, whoseForTask } from "../src/hub/claude_accounts/index.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { runInput } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
@@ -45,14 +48,17 @@ function setup(dispatch = false) {
   })));
   hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('admin', 'Ada', 'admin', 1), ('member', 'Bo', 'member', 2)");
   const runs: string[] = [];
+  const prompts: string[] = [];
   leadWiring(hub).ports.launch = async (m, input) => {
-    runs.push(uuidFrom(`run\n${m}\n${input.clientRequestId}`));
+    prompts.push(input.prompt);
+    if (!input.ahead) runs.push(uuidFrom(`run\n${m}\n${input.clientRequestId}`));
     return thread.threadId;
   };
   hub.area("write_queue", (h) => new WriteQueue(h, {
     isConnected: () => true,
     awaitLive: async () => {},
     sendWith: async (target, text, id, opts) => {
+      prompts.push(text);
       runs.push(sendRunId(target, id));
       if (dispatch) return sendWith(hub, target, text, id, opts);
       return {};
@@ -66,8 +72,50 @@ function setup(dispatch = false) {
   };
   const guard = () => requireLeadForAdmin(hub, bot, "automations");
   const open = () => workstreams(hub).open({ projectRef: bot, channel: "lead", text: "Report", by: "lead", clientRequestId: crypto.randomUUID() }).workstreamId;
-  return { hub, say, guard, open, runs, clock: t.clock };
+  return { hub, say, guard, open, runs, prompts, clock: t.clock };
 }
+
+test("an automation draft and the direct request starting the lead have independent turns", async () => {
+  const { hub, say, runs, prompts, guard } = setup();
+  registerLeadCalls(hub);
+  workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  await say(admin, "Direct request");
+  expect(runs).toHaveLength(2);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).toContain("Routine draft");
+  expect(prompts[0]).not.toContain("Direct request");
+  expect(prompts[1]).toContain("Direct request");
+  expect(prompts[1]).not.toContain("Routine draft");
+  nodeTurn(hub, thread, [runs[0]!], [runs[1]!]);
+  expect(guard).toThrow("admins");
+  nodeTurn(hub, thread, [runs[1]!]);
+  expect(await leadCalls(hub).answer(bot.machineId, {
+    id: "direct", cwd: "/srv/shop", threadId: thread.threadId,
+    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+  })).toMatchObject({ result: { workstreamId: "W2" } });
+  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(admin);
+});
+
+test("a move delivers held human and agent messages once with distinct bindings", async () => {
+  const { hub, runs, prompts, guard } = setup();
+  leads(hub).records.leadPut({ projectRef: bot, threadId: "old", threadMachine: PROJECT.machineId, sessionGeneration: 1, startedAt: new Date(hub.clock.now()).toISOString() });
+  const held = { held: true, delivery: "queued" as const };
+  const routine = chat(hub).add(bot, { ...held, author: "agent", by: "agent", text: "Routine update" }).message;
+  const first = chat(hub).add(bot, { ...held, author: "human", person: admin, text: "Direct request" }).message;
+  const second = chat(hub).add(bot, { ...held, author: "human", person: member, text: "Other request" }).message;
+  expect(await leads(hub).moveLead(bot, bot.machineId, "offline")).toBe(true);
+  expect(chat(hub).held(bot).map(message => message.messageId)).toEqual([routine.messageId, second.messageId]);
+  await sendHeld(hub, bot);
+  expect(chat(hub).held(bot)).toEqual([]);
+  expect(runs).toHaveLength(3);
+  for (const [index, message] of [first, routine, second].entries()) {
+    expect(prompts.map(text => text.includes(message.text))).toEqual(runs.map((_, slot) => slot === index));
+    expect(runInput(hub, bot, thread, runs[index]!)).toEqual({ kind: "chat", messageIds: [message.messageId] });
+    nodeTurn(hub, thread, [runs[index]!]);
+    if (message === first) expect(guard).not.toThrow();
+    else expect(guard).toThrow("admins");
+  }
+});
 
 for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
   const { hub, say, runs, clock, guard } = setup(true);

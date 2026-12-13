@@ -194,6 +194,46 @@ test("an acknowledged stop still separates the next turn after node adoption", a
   await ok("stop", { sessionId });
 });
 
+test("a node adopting a legacy host separates a boundary send from its routine turn", async () => {
+  const sessionId = "devbox-legacy";
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("launch", {
+    sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" },
+    prompt: "ask: routine", runId: "first", role: "lead",
+  });
+  await until("the routine turn", () => summary(sessionId)?.pendingPermission);
+  const row = service.store.session(sessionId)!;
+  row.summary.model = "gpt-6.3-astra";
+  service.store.commit(row, [], false);
+  const pid = service.store.session(sessionId)?.local.pid;
+  await service.shutdown();
+  service = await SessionService.start(config());
+  service.attach(frame => frames.push(frame));
+  expect(service.store.session(sessionId)?.local.pid).toBe(pid);
+  await ok("send", { sessionId, runId: "direct", text: "echo send mode", mode: "boundary", leadGroup: "ada" });
+  await ok("answer", { sessionId, requestId: summary(sessionId)!.pendingPermission!.requestId, decision: { behavior: "allow" } });
+  await until("the direct turn", () => summary(sessionId)?.latestRun?.status === "completed");
+  expect(summary(sessionId)?.latestAssistantTail).toBe("ok: plain");
+  await ok("stop", { sessionId });
+});
+
+test("a direct message restarts a lead after sandbox startup failed without taking its unsent request", async () => {
+  const sessionId = "devbox-restart";
+  const at = new Date().toISOString();
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  const old = { id: "old", status: "failed", ordinal: 1, failure: { class: "sandbox", message: "no sandbox", retries: 0 }, endedAt: at } as const;
+  service.store.commit({
+    summary: { sessionId, projectId: "p1", title: "Lead", status: "failed", latestRun: old, model: "claude-opus-5-5", effort: "high", runtimeMode: "full-access", createdAt: at, updatedAt: at },
+    local: { role: "lead", started: false, cwd: repo, workspaceRoot: repo, addDirs: [], configDir: join(home.dir, ".claude"), unsent: ["Earlier request"], unsentRunIds: ["old"] },
+  }, [old], false);
+  await ok("send", { sessionId, runId: "direct", text: "New request", leadGroup: "ada" });
+  await until("the new request", () => summary(sessionId)?.latestRun?.status === "completed");
+  expect(summary(sessionId)?.latestAssistantTail).toBe("ok: New request");
+  expect(service.store.runs(sessionId).at(-1)?.carriedRunIds).toEqual([]);
+  expect(service.store.session(sessionId)?.local).toMatchObject({ started: true, unsent: ["Earlier request"], unsentRunIds: ["old"] });
+  await ok("stop", { sessionId });
+});
+
 test("total host loss keeps an old queued wake for recovery, not a fresh direct send", async () => {
   const sessionId = "devbox-recovery";
   const at = new Date().toISOString();

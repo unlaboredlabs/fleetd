@@ -425,6 +425,7 @@ export class Leads {
         }
 
         const held = chat(this.hub).held(r);
+        const firstHeld = held.find(message => leadGroup(this.hub, r, sentInput(this.hub, message))) ?? held[0];
         const formatMsg = async (msg: ChatMessage): Promise<string> => {
           const ids = (msg.attachments ?? []).map((a) => a.attachmentId);
           const placed = ids.length > 0 ? await attachments.place(this.hub, ids, r, "chat", undefined, targetMachine).catch(() => []) : [];
@@ -435,10 +436,8 @@ export class Leads {
         };
         let firstText: string | undefined;
         let recovered: string[] | undefined;
-        if (held.length > 0) {
-          const parts: string[] = [];
-          for (const msg of held) parts.push(await formatMsg(msg));
-          firstText = parts.join("\n\n");
+        if (firstHeld) {
+          firstText = await formatMsg(firstHeld);
         } else {
           // If a human message was delivered right before the old machine crashed mid-turn, it isn't in the last
           // turn-end transcript copy yet: forward unanswered human messages so the moved lead replies once.
@@ -477,7 +476,7 @@ export class Leads {
           unanswered: recovery?.ids ?? recovered,
           targetMachine,
           move: true,
-          input: !switching && held.length ? sentInput(this.hub, ...held) : undefined,
+          input: !switching && firstHeld ? sentInput(this.hub, firstHeld) : undefined,
           noRepo,
         });
 
@@ -493,9 +492,8 @@ export class Leads {
           }
         }
 
-        // Mark all held messages delivered BEFORE releasing the sending lock so `sendHeld` never sends them a second time.
-        if (!switching) for (const msg of held) {
-          const delivered = chat(this.hub).setDelivery(msg, "turn");
+        if (!switching && firstHeld) {
+          const delivered = chat(this.hub).setDelivery(firstHeld, "turn");
           chat(this.hub).release(delivered);
         }
 
@@ -1156,6 +1154,7 @@ export class Leads {
     }
 
     let input: LeadInput = opts.input ?? { kind: "background" };
+    let separateDrafts = false;
     let prompt: string;
     if (restored) {
       prompt = leadMovedPrompt({ noRepo });
@@ -1165,7 +1164,9 @@ export class Leads {
       if (repoLines !== undefined) prompt = `${prompt.trimEnd()}\n\n${repoLines}`;
       const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter((w) => w.brief === undefined);
       // A first turn may carry several pending intents. No single one speaks for the others.
-      if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
+      if (drafts.length && !ahead && first?.trim() && !opts.unanswered?.length && leadGroup(this.hub, r, input)) {
+        separateDrafts = true;
+      } else if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
         input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId], funding: [] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
@@ -1179,7 +1180,7 @@ export class Leads {
     if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };
     const recovery = !ahead && first?.trim() && link(this.hub).can(runMachine, CAP_LAUNCH_AHEAD)
       ? eligibleRecovery(this.hub, r, input) : [];
-    const deferred = recovery.length ? first?.trimEnd() : undefined;
+    const deferred = separateDrafts || recovery.length ? first?.trimEnd() : undefined;
     if (first !== undefined && deferred === undefined) prompt = restored ? withMoved(prompt, first.trimEnd()) : `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
 
     // Read before the launch: a change that lands meanwhile starts the next turn fresh again.
@@ -1223,7 +1224,7 @@ export class Leads {
           identifyLaunch();
           return follow.dispatched;
         } } : {}),
-        ...(ahead || deferred !== undefined ? { ahead: true as const } : {}),
+        ...(ahead || (deferred !== undefined && !separateDrafts) ? { ahead: true as const } : {}),
         ...(restored ? { restore: true as const } : {}),
       },
       ownWork ? "assistant" : "lead",
@@ -1256,6 +1257,7 @@ export class Leads {
       opts.follow?.accepted();
       if (deferred !== undefined) {
         const target = threadOf(lead);
+        if (separateDrafts) bindInput(this.hub, r, target, launchRunId(runMachine, clientRequestId), { kind: "unknown" });
         const request = `${clientRequestId}:first`;
         bindInput(this.hub, r, target, sendRunId(target, request), input);
         claimRecovery(this.hub, request, recovery);

@@ -38,6 +38,31 @@ test("plain Claude lead messages cannot join unrelated turns, nor starve a waiti
   expect(host.hasOpenRun()).toBe(false);
 });
 
+for (const stopped of [true, false]) test(`Send Now interrupts a cold compaction without joining its held wake (stopped: ${stopped})`, () => {
+  const host = claudeDriver(new StreamMapper("lead", classify, () => {}, { minTokens: 100_000, ttlMs: 3_600_000 }, { ms: 0, context: 150_000 }));
+  const line = (message: object) => host.line(JSON.stringify(message), now())!;
+  const start = (uuid: string) => line({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+  const compact = host.send("wake", "routine", "plain").replies[0] as { uuid: string };
+  start(compact.uuid);
+  const interrupt = host.send("human", "direct", "now", [], "ada");
+  expect(interrupt.replies).toMatchObject([{ request: { subtype: "interrupt" } }]);
+  const requestId = (interrupt.replies[0] as { request_id: string }).request_id;
+  const turn = stopped ? "stopped" : "nothing_waiting";
+  expect(line({ type: "control_response", response: { subtype: "success", request_id: requestId, response: { turn } } }).events)
+    .toMatchObject([{ SendNow: { run_id: "human", outcome: turn } }]);
+  const finish = (uuid: string) => line({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: uuid });
+  const after = finish(compact.uuid);
+  if (stopped) {
+    expect(after.events).toContainEqual(expect.objectContaining({ RunEnded: expect.objectContaining({ run_id: "wake", outcome: "Interrupted" }) }));
+    expect(after.replies).toMatchObject([{ uuid: "human" }]);
+  } else {
+    expect(after.replies).toMatchObject([{ uuid: "wake" }]);
+    start("wake");
+    expect(finish("wake").replies).toMatchObject([{ uuid: "human" }]);
+  }
+  expect(start("human").events).toContainEqual({ RunStarted: { run_id: "human" } });
+});
+
 test("Claude keeps same-person delivery and immediate interrupts, without releasing withdrawn work", () => {
   const host = claudeDriver(new StreamMapper("lead", classify));
   host.send("first", "first", "plain", [], "ada");

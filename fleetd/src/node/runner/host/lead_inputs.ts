@@ -14,7 +14,7 @@ function withdrawn(runId: string, byStop: boolean): RunnerEvent[] {
   ];
 }
 
-export function separateLeadInputs(driver: Driver): Driver {
+export function separateLeadInputs(driver: Driver, interruptCold?: (runId: string) => unknown): Driver {
   const waiting: Send[] = [];
   const submitted = new Map<string, string | undefined>();
   let passes = 0;
@@ -31,8 +31,8 @@ export function separateLeadInputs(driver: Driver): Driver {
       if ("RunEnded" in event) submitted.delete(event.RunEnded.run_id);
       if ("RunStarted" in event && !submitted.has(event.RunStarted.run_id)) submitted.set(event.RunStarted.run_id, undefined);
     }
-    while (!stopping && !out.close && !driver.hasOpenRun() && waiting.length) {
-      const first = passes < MAX_PASSES ? waiting.findIndex(send => send.leadGroup || instructionChange(send.text)) : -1;
+    while (!stopping && (out.close || !driver.hasOpenRun()) && waiting.length) {
+      const first = passes < MAX_PASSES ? waiting.findIndex(send => send.mode === "now" || send.leadGroup || instructionChange(send.text)) : -1;
       const index = Math.max(0, first);
       passes = index ? passes + 1 : 0;
       const next = submit(waiting.splice(index, 1)[0]!);
@@ -48,6 +48,11 @@ export function separateLeadInputs(driver: Driver): Driver {
     ...driver,
     send(runId, text, mode, _images, leadGroup) {
       const send = { run_id: runId, text, mode, leadGroup };
+      const interrupt = mode === "now" && interruptCold?.(runId);
+      if (interrupt) {
+        waiting.unshift(send);
+        return { events: [{ Queued: { run_id: runId } }], replies: [interrupt] };
+      }
       const compatible = submitted.size ? [...submitted.values()].every(active => active === leadGroup) : !leadGroup;
       const bypass = leadGroup && passes < MAX_PASSES && waiting.every(send => !send.leadGroup && !instructionChange(send.text));
       if (mode !== "now" && driver.hasOpenRun() && (!compatible || (waiting.length && !bypass))) {
