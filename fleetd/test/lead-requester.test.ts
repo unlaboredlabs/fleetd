@@ -297,6 +297,44 @@ test.each(["alone", "with an update", "with another order", "before upgrade", "c
   queue.stop();
 });
 
+test.each(["legacy wake", "repeated events", "inline events", "indented events", "deferred first"])("Stop preserves another order's quoted event: %s", async variant => {
+  const { hub, prompts, old, area, queue, node, clock } = movingLead();
+  if (variant === "repeated events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{events}}\n\n{{state}}\n\n{{events}}");
+  if (variant === "inline events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "Before: {{events}}\n{{state}}\nAfter: {{events}}");
+  if (variant === "indented events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "  {{events}}\n{{state}}\n  {{events}}");
+  node.online = false;
+  area.machines = () => [];
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
+  const inline = variant === "inline events";
+  const example = `- new order ${inline ? "W1" : "W2"}: "Quarterly report"`;
+  const first = inline ? order("Quarterly report") : undefined;
+  order(`Check the parser with this exact input:\n${example}`);
+  const { workstreamId } = first ?? order("Quarterly report");
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  if (variant === "deferred first") {
+    expect(await area.moveLead(bot, "devbox-next", "offline")).toBe(true);
+    await removeMachine(hub, "devbox-next");
+  } else {
+    batch.push({ kind: "line", line: "factory", text: "Other update" });
+    await area.wakes["flush"](bot, batch);
+    hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+    await removeMachine(hub, old.machineId);
+  }
+  await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const lines = prompts.flatMap(prompt => prompt.split("\n"));
+  expect(lines.filter(line => line.includes(example))).toEqual(Array(variant.endsWith("events") ? 2 : 1).fill(`  ${example}`));
+  expect(lines.some(line => line.startsWith(`- ${workstreamId} open:`))).toBe(false);
+  if (variant !== "deferred first") expect(lines).toContain("Other update");
+  queue.stop();
+});
+
 test.each(["alone", "with another order", "title only"])("stop a deferred first order between removal and placement: %s", async variant => {
   const { hub, prompts, runs, area, queue, node, clock } = movingLead();
   node.online = false;

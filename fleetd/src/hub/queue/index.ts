@@ -14,6 +14,7 @@ import { triggerLines } from "../leads/lead_wakes.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import { getOn } from "../people/store.ts";
+import { prompts } from "../prompts/store.ts";
 import * as steers from "../steer/store.ts";
 import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
@@ -126,6 +127,22 @@ function within<T>(ms: number, p: Promise<T>): Promise<T | typeof TIMED_OUT> {
 export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
 /** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
 export type SteerWaiting = (steer: string, machineId: string) => void;
+
+function withoutOrderBlock(message: string, block: string, template?: string, retained?: string[]): string {
+  return message.replaceAll(block, (match, start: number) => {
+    const end = start + match.length;
+    const before = message.slice(message.lastIndexOf("\n", start - 1) + 1, start);
+    const next = message.indexOf("\n", end);
+    const after = message.slice(end, next < 0 ? undefined : next);
+    if (before && !template?.includes(`\n${before}{{events}}`)) return match;
+    if (after && !template?.includes(`{{events}}${after}\n`)) return match;
+    if (retained?.some(body => {
+      const position = message.lastIndexOf(body, start);
+      return position >= 0 && position + body.length >= end;
+    })) return match;
+    return "";
+  });
+}
 
 export class WriteQueue {
   private readonly moving = new Set<string>();
@@ -473,7 +490,8 @@ export class WriteQueue {
     const run = sendRunId(thread, row.client_request_id);
     const input = runInput(this.hub, project, thread, run);
     if (!input || input.kind === "chat" || input.kind === "steer" || !input.intents) return true;
-    const closed = new Set(input.intents.filter(id => readWorkstream(db.conn, id)?.state !== "open"));
+    const orders = new Map(input.intents.map(id => [id, readWorkstream(db.conn, id)]));
+    const closed = new Set(input.intents.filter(id => orders.get(id)?.state !== "open"));
     if (!closed.size) return true;
     if (input.wakeEvents) {
       const parts = input.wakeEvents.filter(part => !part.intent || !closed.has(part.intent));
@@ -492,11 +510,16 @@ export class WriteQueue {
     } else {
       const remaining = input.intents.some(id => !closed.has(id));
       if (!remaining && (input.kind === "order" || (first && !(input.kind === "unknown" && input.unanswered?.length)))) return false;
+      const template = first ? undefined : `\n${prompts(db).forThread(row.machine_id, row.thread_id).get("lead.wake").text}\n`;
+      const retained = triggerLines([...orders.values()].flatMap(order => order?.state === "open"
+        ? [{ kind: "intent" as const, workstreamId: order.workstreamId, text: order.source.text }] : []));
       for (const id of closed) {
-        const order = readWorkstream(db.conn, id);
+        const order = orders.get(id);
         if (!order) return false;
+        row.message = withoutOrderBlock(row.message, draftLines(order, "open"));
+        if (first && order.source.text.trim() === order.title.trim()) continue;
         const line = triggerLines([{ kind: "intent", workstreamId: id, text: order.source.text }])[0]!;
-        row.message = row.message.replace(draftLines(order, "open"), "").replace(line, "");
+        row.message = withoutOrderBlock(row.message, line, template, retained);
       }
     }
     input.intents = input.intents.filter(id => !closed.has(id));
