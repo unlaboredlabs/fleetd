@@ -232,8 +232,8 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if (options.funding) requireSharedLaunch(hub, options.funding, model, plan);
   // Again on the link the call goes out on: the node may have relinked older while the launch was prepared.
   requireCodex(hub, m, "launch", model);
-  input.beforeDispatch?.();
-  const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);
+  const onHanded = input.beforeDispatch?.();
+  const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS, onHanded);
   if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
   }

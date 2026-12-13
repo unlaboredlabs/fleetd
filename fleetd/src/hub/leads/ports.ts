@@ -21,7 +21,7 @@ export type LaunchInput = {
   runtimeMode: "approval-required" | "full-access";
   title?: string;
   clientRequestId: string;
-  beforeDispatch?: () => void;
+  beforeDispatch?: () => () => void;
   /** Started ahead of its first turn: the node starts claude and keeps `prompt` for the first send. */
   ahead?: true;
   /** Resumes the copy staged on the node via `session_restore` (`SessionLaunch.restore`). */

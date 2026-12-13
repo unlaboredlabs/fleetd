@@ -147,6 +147,51 @@ test("a deletion during launch preparation cancels the real port's dispatch", as
   } finally { found.beforeLaunch = original; }
 });
 
+for (const phase of ["preparing", "refused", "handed"] as const) {
+  test(`cold follow-up ${phase}: only a frame handed to the node stays bound to the old lead`, async () => {
+    const { hub, clock, open, sweep, ports, restart, sent } = fixture();
+    wire(hub);
+    ports.isOnline = () => true;
+    const executor = executors(hub);
+    executor.cachedRunner = () => ({ runner: "claude", login: "logged_in", supported: "test", versionOk: true, conformanceOk: true });
+    let attempts = 0;
+    executor.attach(bot.machineId, { linkId: 1, send: frame => {
+      if (frame.call.op !== "launch") return;
+      attempts++;
+      if (phase === "refused") return false;
+      queueMicrotask(() => executor.detach(bot.machineId));
+    } });
+    const original = found.beforeLaunch;
+    try {
+      if (phase === "preparing") found.beforeLaunch = async () => {
+        hub.db.conn.run("CREATE TEMP TABLE preparing AS SELECT * FROM lead_follow_up");
+        ports.isOnline = () => false;
+      };
+      open("Stalled");
+      clock.ms += 3 * STALLED_MS;
+      await leads(hub).wakes["flushInner"](bot, sweep().splice(0));
+    } finally {
+      found.beforeLaunch = original;
+      executor.detach(bot.machineId);
+    }
+    expect(attempts).toBe(phase === "preparing" ? 0 : 1);
+    if (phase === "preparing") hub.db.conn.run("INSERT OR REPLACE INTO lead_follow_up SELECT * FROM preparing");
+    ports.isOnline = () => true;
+    ports.launch = async (_, input) => {
+      expect(input.prompt).not.toContain("Follow up once.");
+      return "replacement";
+    };
+    await leads(hub).freshIfDue(bot, "Direct input");
+    store(hub).threadUpsert({ thread: { ...store(hub).threadGet({ ...bot, threadId: "lead" })!.thread, threadId: "replacement" } });
+    clock.ms += 5 * STALLED_MS;
+    const next = restart();
+    expect(next.sweep()).toHaveLength(phase === "handed" ? 0 : 1);
+    await next.flush();
+    if (phase !== "handed") expect(sent[0]).toContain("no agent started: Stalled");
+    expect(next.sweep()).toHaveLength(0);
+  });
+}
+
 test("shutdown after a cold launch preserves the original session identity until acknowledgement", async () => {
   const { hub, clock, open, restart } = fixture();
   open("Stalled");

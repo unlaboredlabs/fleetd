@@ -411,11 +411,11 @@ export class Executors {
    * answer. The node dedupes the copies (a launch on its session id, a send on its run id), so a slow node starts or
    * sends once. Only the node's refusal, a link that drops (the machine went offline) or that much silence fails it.
    */
-  callPatient(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number): Promise<SessionOutput> {
-    return step("node", `${operation} ${call.op}`, () => this.ask(machineId, operation, call, waitMs, Math.max(PATIENCE_MS, waitMs)));
+  callPatient(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, onHanded?: () => void): Promise<SessionOutput> {
+    return step("node", `${operation} ${call.op}`, () => this.ask(machineId, operation, call, waitMs, Math.max(PATIENCE_MS, waitMs), onHanded));
   }
 
-  private async ask(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number): Promise<SessionOutput> {
+  private async ask(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number, onHanded?: () => void): Promise<SessionOutput> {
     const session = "sessionId" in call && call.op !== "launch" && call.op !== "read_image" && call.op !== "read_download" && call.op !== "window" && call.op !== "release" && call.op !== "withdraw"
       ? call.sessionId
       : undefined;
@@ -438,6 +438,7 @@ export class Executors {
       }
     };
     sendCopy();
+    onHanded?.();
     const started = Date.now();
     const until = started + patienceMs;
     let gap = waitMs;

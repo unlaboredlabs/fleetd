@@ -1144,7 +1144,7 @@ export class Leads {
     );
     const launchedMs = nowMs(this.hub.clock);
     const proposed = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}` + (opts.switching ? `:${crypto.randomUUID()}` : "");
-    const clientRequestId = opts.follow ? opts.follow.identify(proposed, runMachine) : proposed;
+    const clientRequestId = opts.follow?.retry ?? proposed;
     const expectedSessionId = uuidFrom(`session\n${runMachine}\n${clientRequestId}`);
 
     let restored = false;
@@ -1195,6 +1195,13 @@ export class Leads {
     const checkFollow = () => {
       if (follow && !follow.current()) throw new ToolError("invalid", "This follow-up is no longer due.");
     };
+    let identified = false;
+    const identifyLaunch = () => {
+      if (follow && !identified) {
+        follow.identify(clientRequestId, runMachine);
+        identified = true;
+      }
+    };
     checkFollow();
     const threadId = await wiring.ports.launch(
       runMachine,
@@ -1209,13 +1216,18 @@ export class Leads {
         title: [...`fleetd lead: ${project.title}`].slice(0, 80).join(""),
         // The node's launch is idempotent on the id, so the id names this launch.
         clientRequestId,
-        ...(follow ? { beforeDispatch: () => { checkFollow(); follow.dispatched(); } } : {}),
+        ...(follow ? { beforeDispatch: () => {
+          checkFollow();
+          identifyLaunch();
+          return follow.dispatched;
+        } } : {}),
         ...(ahead || deferred !== undefined ? { ahead: true as const } : {}),
         ...(restored ? { restore: true as const } : {}),
       },
       ownWork ? "assistant" : "lead",
       r,
     );
+    identifyLaunch();
     follow?.dispatched();
     // A speculative handoff launches ahead with no turn. A new pick can arrive even while the machine answers;
     // never publish the losing session, reuse its request id or give it work.
