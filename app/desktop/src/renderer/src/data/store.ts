@@ -125,6 +125,7 @@ export interface DataState {
   readonly asOf?: number | undefined;
   /** The last event applied; older or repeated ones are ignored. */
   readonly cursor?: number | undefined;
+  readonly lastEventGap?: number | undefined;
   readonly machines: Readonly<Record<string, Machine>>;
   readonly projects: Readonly<Record<ProjectKey, ProjectSummary>>;
   readonly slots?: SlotState | undefined;
@@ -307,6 +308,7 @@ export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataS
           starting: false,
           generation: s.generation + 1,
           cursor: snap.cursor,
+          lastEventGap: s.cursor === snap.cursor ? s.lastEventGap : snap.cursor,
           machines: byId(snap.machines, (m) => m.machineId),
           projects: byId(snap.projects, projectKey),
           slots: snap.slots,

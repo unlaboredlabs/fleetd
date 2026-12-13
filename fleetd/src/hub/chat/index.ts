@@ -363,7 +363,8 @@ export class Chat {
    * and each open one stays open for an answer that names it: which one it meant is never read from its words. A turn
    * with none of the person's (a wake's, the ask for them) answers what they last said, as before, unless one waits for
    * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
-   * One a Send Now pushed aside is left to a reply naming it (`interrupted`).
+   * One a Send Now pushed aside is left to a reply naming it (`interrupted`). One whose turn ended before this one
+   * that no turn's end has checked yet (`unchecked`, asks.ts facts) waits for its unanswered check, as one deferred.
    */
   private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage, bound?: string[]) => Reach): string[] | undefined {
     const rows = c
@@ -398,7 +399,8 @@ export class Chat {
 
   /**
    * The runs other than their sends that each of the person's messages `ids` went in by: a fresh session's launch, or a
-   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority).
+   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority), or an
+   * ask's run that asked for them (`asked`).
    */
   private boundRuns(c: Database, r: ProjectRef, ids: string[]): Map<string, string[]> {
     const bound = new Map<string, string[]>();
@@ -406,7 +408,7 @@ export class Chat {
     const rows = c
       .query<{ run_id: string; id: string }, [string, string, string]>(
         `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
-         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', '$.unanswered')) j
+         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', iif(json_type(l.input, '$.asked') IS NULL, '$.unanswered', '$.asked'))) j
          WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
          AND j.value IN (SELECT value FROM json_each(?3))`,
       )
@@ -598,6 +600,22 @@ export class Chat {
     this.put(message);
     this.announce(message);
     return message;
+  }
+
+  /** The failed turn's run that held `message` (`ChatMessage.turnFailed`), or none, in place. */
+  setTurnFailed(message: ChatMessage, runId: string | undefined): ChatMessage {
+    if (message.turnFailed === runId) return message;
+    if (runId === undefined) delete message.turnFailed;
+    else message.turnFailed = runId;
+    message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
+    this.put(message);
+    this.announce(message);
+    return message;
+  }
+
+  /** The runs other than their sends that each of the person's messages `ids` went in by (`boundRuns`). */
+  runsBound(r: ProjectRef, ids: string[]): Map<string, string[]> {
+    return this.boundRuns(this.db.conn, r, ids);
   }
 
   /** A "Memory refreshed" line's changes, in place, as Undo marks them. */

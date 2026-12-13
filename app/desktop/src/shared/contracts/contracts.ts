@@ -2833,6 +2833,11 @@ export type ChatMessage = {
   state: ChatMessageState;
   /** Markdown. Empty while a streamed message has no text yet, and for an inline `item`. */
   text: string;
+  /**
+   * A person's message the lead's turn held when it failed before it replied, by that turn's run: the chat's line said
+   * so and asked them to send it again, so it waits on the lead no more. Sending the same words again takes it off.
+   */
+  turnFailed?: string;
   /** Set when the text was last appended to, or an item's state changed. */
   updatedAt?: Timestamp;
   /**

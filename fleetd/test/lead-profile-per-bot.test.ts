@@ -4,7 +4,8 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { mirror, send, sendHeld } from "../src/hub/chat/flow.ts";
-import { executors } from "../src/hub/executor/index.ts";
+import { ExecutorError, executors } from "../src/hub/executor/index.ts";
+import { put } from "../src/hub/intake/attachments.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, leadOrigin } from "../src/hub/leads/inputs.ts";
 import { nodeTurn } from "./lead-input.ts";
@@ -31,7 +32,9 @@ import { wireUsage } from "../src/hub/usage/loops.ts";
 import { resumedEvent, UsageState } from "../src/hub/usage/state.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import type { AiPicksGetOutput, ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
+import { CAP_CODEX } from "../src/shared/node_link.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { project } from "./work-kit.ts";
 
 const PERSON = caller("admin", true, { personId: "p_ada", name: "Ada" });
 
@@ -665,4 +668,149 @@ test("a model handoff that fails over to another machine keeps the entire unansw
   await until(() => !!area.switchError(PROJECT));
   expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
   expect(t.prompts[1]).toContain(`unanswered): ${text}`);
+});
+
+test("a switch to a model its computer's fleetd release can't run keeps the lead, says why, and switches once when it relinks updated", async () => {
+  const t = hubWithTools();
+  switches(t.hub).set("gpt-6.3-astra", true);
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  threadIs(t.hub, "idle");
+  // The computer's node runs a release from before Codex.
+  link(t.hub).lacks = (_m, cap) => cap === CAP_CODEX;
+  await set(t, "gpt-6.3-astra");
+  await until(() => !!area.switchError(PROJECT));
+  expect(area.switchError(PROJECT)).toContain(`The computer ${PROJECT.machineId} runs a fleetd release that can't run Codex`);
+  expect((await picksView(t)).leadSwitchError).toContain("can't run Codex");
+  // Nothing was retired or launched for it: the lead session is kept.
+  expect(t.interrupted).not.toContain(old.threadId);
+  expect(t.launched).toHaveLength(1);
+  // Reconnecting still old, and a message meanwhile, try nothing on that computer.
+  await area.switchIfDue(PROJECT);
+  const { leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "are you there", clientRequestId: "while-old" });
+  expect(leadWaiting).toContain("can't run Codex");
+  expect(t.launched).toHaveLength(1);
+  expect(t.interrupted).not.toContain(old.threadId);
+  // Updated: the relink switches it, once, however many tries arrive together.
+  link(t.hub).lacks = () => false;
+  events(t.hub).append({ type: "machine.online", machineId: PROJECT.machineId, at: isoMs(t.clock.now()), summary: "connected" });
+  await Promise.all([area.switchIfDue(PROJECT), area.switchIfDue(PROJECT)]);
+  await until(() => area.get(PROJECT)?.threadId !== old.threadId);
+  expect(t.launched).toHaveLength(2);
+  expect(t.interrupted.filter((id) => id === old.threadId)).toHaveLength(1);
+  expect(area.switchError(PROJECT)).toBeUndefined();
+});
+
+test("a new lead starts on a computer whose release runs its model, and waits for the update, saying so, when none does", async () => {
+  const t = hubWithTools();
+  switches(t.hub).set("gpt-6.3-astra", true);
+  const at = isoMs(t.clock.now());
+  const newer = "other-devbox";
+  for (const machineId of [PROJECT.machineId, newer]) store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
+  leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
+  const machines: string[] = [];
+  const launch = leadWiring(t.hub).ports.launch;
+  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
+    machines.push(machineId);
+    return launch(machineId, ...rest);
+  };
+  await set(t, "gpt-6.3-astra");
+  // The first computer in placement order runs a release from before Codex: the lead goes to the next.
+  link(t.hub).lacks = (m, cap) => m === PROJECT.machineId && cap === CAP_CODEX;
+  await leads(t.hub).start(PROJECT);
+  expect(machines).toEqual([newer]);
+  // With only the old one online, it waits for its update, not for a machine to come online.
+  const other = { machineId: PROJECT.machineId, projectId: "other" };
+  project(t.hub, other);
+  store(t.hub).machineUpsert({ machineId: newer, name: newer, nodeVersion: "1", status: "offline", lastSeenAt: at });
+  picks(t.hub).set(other, "leads", { model: "gpt-6.3-astra", reasoning: "high" });
+  await expect(leads(t.hub).start(other)).rejects.toThrow(`The computer ${PROJECT.machineId} runs a fleetd release that can't run Codex`);
+  expect(machines).toEqual([newer]);
+});
+
+test("a lead's failover and a message's move skip a computer whose release can't run its model", async () => {
+  const t = hubWithTools();
+  switches(t.hub).set("gpt-6.3-astra", true);
+  const at = isoMs(t.clock.now());
+  const [a, old, c] = [PROJECT.machineId, "other-devbox", "third-devbox"];
+  const status = (machineId: string, s: "online" | "offline") => store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: s, lastSeenAt: at });
+  for (const m of [a, old, c]) status(m, "online");
+  leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
+  const machines: string[] = [];
+  const launch = leadWiring(t.hub).ports.launch;
+  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
+    machines.push(machineId);
+    return launch(machineId, ...rest);
+  };
+  await set(t, "gpt-6.3-astra");
+  link(t.hub).lacks = (m, cap) => m === old && cap === CAP_CODEX;
+  const area = leads(t.hub);
+  await area.start(PROJECT);
+  expect(machines).toEqual([a]);
+  // Its computer stays offline past the grace: it moves to the next that runs its model, never the old one.
+  status(a, "offline");
+  area.noteMachineOffline(a, -1e12);
+  expect(await area.checkFailover()).toBe(1);
+  expect(machines).toEqual([a, c]);
+  // That one goes too, leaving only the old one: a message waits for its update, and nothing is tried there.
+  status(c, "offline");
+  area.noteMachineOffline(c, -1e12);
+  expect(await area.checkFailover()).toBe(0);
+  const { leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "still there?", clientRequestId: "only-old" });
+  expect(leadWaiting).toContain(`The computer ${old} runs a fleetd release that can't run Codex`);
+  expect(machines).toEqual([a, c]);
+});
+
+test.each(["immediate", "waiting for update", "usage hold", "registration retry"])("prepare the compatible computer before the first file and launch there once: %s", async (scenario) => {
+  const t = hubWithTools();
+  switches(t.hub).set("gpt-6.3-astra", true);
+  const at = isoMs(t.clock.now());
+  const [old, destination] = ["devbox-a", "devbox-b"];
+  for (const machineId of [old, destination]) store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
+  leadWiring(t.hub).ports.isOnline = () => true;
+  await set(t, "gpt-6.3-astra");
+  let blocked = scenario;
+  link(t.hub).lacks = (machine, cap) => cap === CAP_CODEX && (machine === old || blocked === "waiting for update");
+  leadWiring(t.hub).hooks.usageGate = (_project, machine) => machine === destination && blocked === "usage hold" ? "out of usage" : undefined;
+  const calls: string[][] = [];
+  const registered = new Set<string>();
+  executors(t.hub).isConnected = () => true;
+  executors(t.hub).call = async (machine, kind, input) => {
+    if (input.op === "repo_scan") return { kind: "repos", cloneRoot: "/repos", repos: [] };
+    if (input.op === "folder_make") return { kind: "folder", path: input.path };
+    if (input.op === "project_upsert" || input.op === "put_file") {
+      const key = `${machine}/${input.projectId}`;
+      if (input.op === "project_upsert" && blocked === "registration retry") throw ExecutorError.failed(machine, kind, "registration failed");
+      calls.push([input.op, machine, input.projectId]);
+      if (input.op === "project_upsert") {
+        registered.add(key);
+      } else {
+        if (!registered.has(key)) throw ExecutorError.failed(machine, kind, "unknown project");
+        link(t.hub).lacks = () => false;
+      }
+    }
+    return { kind: "done" };
+  };
+  const launch = leadWiring(t.hub).ports.launch;
+  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
+    calls.push(["launch", machineId, rest[0].projectId]);
+    return launch(machineId, ...rest);
+  };
+  const file = await put(t.hub, PERSON, { name: "proof.txt", dataB64: btoa("proof"), mime: "text/plain" });
+  const { message, leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "read this", attachments: [file.attachmentId], clientRequestId: "first-file" });
+  if (scenario !== "immediate") {
+    expect(leadWaiting).toContain(scenario === "registration retry" ? "registration failed" : scenario === "usage hold" ? "out of usage" : "can't run Codex");
+    expect(chat(t.hub).isHeld(message)).toBe(true);
+    expect(calls).toEqual([]);
+    blocked = "immediate";
+    await Promise.all([sendHeld(t.hub, PROJECT), sendHeld(t.hub, PROJECT)]);
+  }
+  expect(chat(t.hub).byId(message.messageId)?.delivery).toBe("turn");
+  expect(calls).toEqual([
+    ["project_upsert", destination, PROJECT.projectId],
+    ["put_file", destination, PROJECT.projectId],
+    ["launch", destination, PROJECT.projectId],
+  ]);
+  expect(t.prompts.at(-1)).toContain(".fleetd/attachments/chat/proof.txt");
+  expect(t.prompts.at(-1)).not.toContain("not delivered");
 });
