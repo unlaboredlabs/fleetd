@@ -7,23 +7,28 @@ const endsInQuestion = (line: string) => line.replace(/[\s*_`)"]+$/u, "").endsWi
 const questionMark = /\?[*_`)"]*(?:\s|$)/;
 const example = /^(?:```|~~~|>|\|)/;
 const listItem = /^\s*(?:\d{1,2}[.)]|[-*+])\s+/;
-const request = /\b(?:please|can|should|would|could|need|needed)\b/i;
+const request = /\b(?:you to answer|please answer|need (?:answers?|you)|(?:can|would|could) you|should (?:I|we|you))\b/i;
+
+function statementList(words: string): string[] {
+  if (questionMark.test(words)) return [];
+  const lines = words.split("\n").filter((line) => line.trim());
+  return lines.every((line) => listItem.test(line)) ? lines : [];
+}
 
 function introducedTopics(intro: string, body: string, next: string): boolean {
-  if (!intro.endsWith(":") || request.test(intro + body) || (!questionMark.test(next) && request.test(next))) return false;
+  if (!intro.endsWith(":") || request.test(intro) || request.test(body) || (!questionMark.test(next) && request.test(next))) return false;
   if (/\sanswers:$/i.test(intro) || /\b(?:around|answers|(?:to|will) answer)\s+(?:\S+\s+)?questions?:$/i.test(intro)) return true;
-  return /^\S+\s+\S+\s+.+:$/i.test(intro) && /^each\s+/i.test(next) && !questionMark.test(next);
+  if (!/\s(?:\S+\s+questions|will\s+\S+):$/i.test(intro)) return false;
+  if (/^each\s+/i.test(next) && !questionMark.test(next)) return true;
+  const topics = body.split(questionMark).length - 1;
+  return topics > 1 && statementList(next).length === topics;
 }
 
 function answeredByList(heading: string, words: string, after: string): boolean {
-  if (after || questionMark.test(words) || request.test(heading + words)) return false;
-  const lines = words.split("\n").filter((line) => line.trim());
-  if (!lines.length || !lines.every((line) => listItem.test(line))) return false;
-  if (/^(?:which|what)\b.+\bdoes\b.+\bshow\?$/i.test(heading)) return true;
-  const statements = lines.map((line) => line.replace(listItem, ""));
-  if (/^what (?:has )?changed\?$/i.test(heading)) return statements.every((line) => line.includes(" "));
-  if (!/^(?:what|why)\s+/i.test(heading) || /\bdo\b/i.test(heading)) return false;
-  return statements.every((line) => /^\S+\s+\S+\s+.+\.$/.test(line));
+  if (after || request.test(heading) || request.test(words) || !statementList(words).length) return false;
+  return /^(?:which|what)\b.+\bdoes\b.+\bshow\?$/i.test(heading)
+    || /^what (?:has )?changed\?$/i.test(heading)
+    || /^(?:why does .+|what slowed .+ down)\?$/i.test(heading);
 }
 
 /** An ask block identifies the decision, not its surrounding prose. Otherwise each bubble's own reply

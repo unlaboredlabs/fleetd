@@ -115,7 +115,16 @@ test("the lead's intent stays with its own bubble through storage, replay and a 
 });
 
 const changes = "- Added the trend chart\n- Moved details into the drilldown";
-for (const [posted, waiting] of [
+const rollout = "1. Release to everyone today.\n2. Start with a pilot.";
+const topics = "**Are we shipping faster? How much are we shipping? What’s slowing us down?**";
+for (const [posted, waiting, part = 0, count = 1] of [
+  ["I’d like you to answer two questions:\n\n1. Public or private?\n2. Ship now?", true, 1, 2],
+  ["Before I publish, I want you to answer this question: Which domain do you prefer?", true],
+  [`What is your preference?\n\n${rollout}`, true],
+  [`What rollout works best?\n\n${rollout}`, true],
+  ["The dashboard answers these questions: How fast can we ship? What’s slowing us down?", false],
+  [`I’ll redesign Factory around three questions: ${topics}\n\n- Order-to-merge trend.\n- Throughput.\n- Time we can save in review.`, false],
+  [`The dashboard covers three questions: ${topics}\n\n- Order-to-merge trend.\n- Throughput.\n- Time in review.`, false],
   ["I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**\n\nI’ll show each answer in its own chart.", false],
   ["The report answers this question: Are we shipping today?", false],
   ["Dashboard launch: Are we shipping today?\n\nReply yes or no before noon.", true],
@@ -138,7 +147,7 @@ for (const [posted, waiting] of [
       const push = switchOf(event, { kind: "message", project: PROJECT }, message);
       expect([store.state(PROJECT, false).needsYou, push]).toEqual(waiting ? [true, "needsMe"] : [false, "finished"]);
       expect(asksQuestion(posted)).toBe(waiting);
-      expect(questionParts(message.text, message.parts)).toEqual(waiting ? [{ part: 0, count: 1 }] : []);
+      expect(questionParts(message.text, message.parts)).toEqual(waiting ? [{ part, count }] : []);
       store.add(PROJECT, { author: "human", text: "Thanks" });
       expect(store.state(PROJECT, false).needsYou).toBe(false);
     } finally {
