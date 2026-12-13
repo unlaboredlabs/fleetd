@@ -7,7 +7,9 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import type { CallerAgent, LeadCaller } from "../lead_calls/types.ts";
 import { getOn } from "../people/store.ts";
-import { type Funding, requireSharedThread } from "../tasks/funding.ts";
+import * as repos from "../repos/store.ts";
+import { type Funding, requireSharedModel, requireSharedThread, SharedFundingRefusal } from "../tasks/funding.ts";
+import { holdsPr } from "../tasks/pr.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { leadOrigin, type LeadOrigin } from "./inputs.ts";
 import { readWorkstream } from "./records.ts";
@@ -29,7 +31,23 @@ export function reviewAccountGuard(hub: Hub, caller: LeadCaller) {
     const funding = requireOrderAccount(hub, r, change.workstreamId, caller.agent, origin, "spawn");
     const writer = change.taskId && TaskRecords.get(hub.db.conn, change.taskId)?.task;
     if (writer && writer.workstreamId !== change.workstreamId) requireOrderAccount(hub, r, writer.workstreamId, caller.agent, origin);
-    return funding;
+    const retry = (model: string, previous: Funding | undefined) => {
+      if (readWorkstream(hub.db.conn, change.workstreamId)?.startedBy) return previous;
+      const requesters = origin?.kind === "person" ? funding : [...new Set([...(previous ?? [null]), ...(funding ?? [])])];
+      const fix = "The review request is still open. Keep its assigned reviewers. Only retry on a direct request from someone authorized for this account. Don't ask anyone to repeat an instruction.";
+      if (!requesters?.length || requesters.includes(null)) {
+        throw new SharedFundingRefusal("forbidden", "This review retry has no verified requester for the shared account.", fix);
+      }
+      const repo = repos.of(hub.db.conn, r).find(repo => holdsPr(repo, change.prUrl));
+      try {
+        requireSharedModel(hub, requesters, model, repo?.checkout.machineId ?? r.machineId);
+      } catch (error) {
+        if (error instanceof SharedFundingRefusal) throw new SharedFundingRefusal(error.code, error.message, fix);
+        throw error;
+      }
+      return requesters;
+    };
+    return { funding, retry };
   };
 }
 
