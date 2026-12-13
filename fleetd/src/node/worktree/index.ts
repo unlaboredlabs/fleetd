@@ -256,6 +256,7 @@ export const removeDetached = (root: string, path: string, head?: string, before
   serial(root, async () => {
     if (!(await removable(root, path, null))) return;
     if (head && await refSha(path, "HEAD") !== head) throw new GitError(`${path} not removed: the detached checkout changed`);
+    if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
     await beforeRemove?.();
     await git(root, [...REMOVE, path]);
     requireAbsent(path);

@@ -4,7 +4,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
@@ -36,7 +36,10 @@ async function nodeKit() {
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
-  git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+  writeFileSync(join(repo, ".gitignore"), "/target/\n");
+  writeFileSync(join(repo, "Cargo.lock"), "lock");
+  git(repo, "add", ".gitignore", "Cargo.lock");
+  git(repo, "commit", "-q", "-m", "init");
   git(repo, "remote", "add", "origin", origin);
   git(repo, "push", "-q", "origin", "main");
   const node = join(home.dir, "node");
@@ -113,7 +116,6 @@ test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive
     const draft = join(kit.scratch("first"), "draft");
     writeFileSync(draft, "work");
     if (kind === "reader") {
-      writeFileSync(join(path, "Cargo.lock"), "lock");
       mkdirSync(join(path, "target"));
       writeFileSync(join(path, "target", "output"), "build");
     }
@@ -130,6 +132,32 @@ test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive
     expect(existsSync(path)).toBe(false);
     expect(existsSync(draft)).toBe(false);
     expect(kit.service.store.session("first")?.summary.worktreePath).toBeUndefined();
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("a dirty detached checkout keeps its staged draft, scratch and warm build", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("reader", "run", { type: "detached", baseRef: "main" });
+    await until("the reader", kit.done("reader", "run"));
+    const path = kit.service.store.session("reader")!.summary.worktreePath!;
+    mkdirSync(join(path, "target"));
+    writeFileSync(join(path, "target", "output"), "build");
+    writeFileSync(join(path, "draft"), "work");
+    expect(git(path, "add", "draft").status).toBe(0);
+    const remove = () => kit.call("stop", { sessionId: "reader", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git", message: expect.stringContaining("uncommitted changes") } });
+    expect(kit.service.store.session("reader")?.summary.worktreePath).toBe(path);
+    expect(readFileSync(join(path, "draft"), "utf8")).toBe("work");
+    expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
+    expect(existsSync(kit.scratch("reader"))).toBe(true);
+    expect(git(path, "restore", "--staged", "draft").status).toBe(0);
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    unlinkSync(join(path, "draft"));
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
   } finally {
     await kit.service.stopAll();
@@ -203,6 +231,63 @@ test("only the successor can remove a taken-over worktree and its shared scratch
     expect((await remove("next")).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     expect(existsSync(draft)).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("a predecessor's preview keeps the successor's shared worktree and scratch through restart", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    const draft = join(kit.scratch("first"), "cache");
+    writeFileSync(draft, "preview");
+    const kept = keptFile(join(kit.node, "hosts", "first"));
+    writeFileSync(kept, keptText([{ port: 5173, untilMs: Date.now() + 60_000 }]));
+    await kit.call("stop", { sessionId: "first", superseded: true });
+    await kit.launch("next", "two", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" });
+    await until("the second run", kit.done("next", "two"));
+    const remove = () => kit.call("stop", { sessionId: "next", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
+    await kit.reopen();
+    expect((await remove()).result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("share link") } });
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(draft, "utf8")).toBe("preview");
+    writeFileSync(kept, keptText([]));
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(draft)).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["skills", "first dispatch"])("a takeover failing at %s does not claim the folder on restart", async (stage) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    await kit.call("stop", { sessionId: "first", superseded: true });
+    const collision = join(kit.node, "sessions", "second");
+    const workspace = { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" };
+    const update = spyOn(kit.service, "update");
+    try {
+      if (stage === "skills") writeFileSync(collision, "not a directory");
+      else update.mockImplementationOnce(() => { throw new Error("cannot record first run"); });
+      expect((await kit.launch("second", "two", workspace)).result).toMatchObject({ err: { code: "internal" } });
+    } finally {
+      update.mockRestore();
+    }
+    expect(kit.service.store.runs("second")).toHaveLength(0);
+    if (stage === "skills") unlinkSync(collision);
+    await kit.reopen();
+    expect((await kit.launch("third", "three", workspace)).result).toMatchObject({ ok: { summary: { worktreePath: path } } });
+    await until("the retry", kit.done("third", "three"));
   } finally {
     await kit.service.stopAll();
     kit.home.done();

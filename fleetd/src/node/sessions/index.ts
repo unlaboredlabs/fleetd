@@ -518,7 +518,7 @@ export class SessionService {
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
   #removing = new Set<string>();
-  #takeovers = new Map<string, string>();
+  #takeovers = new Map<string, string[]>();
   /** What a start's `#spec` left out of its MCP servers, for the note its `#spawn` sends ahead (../mcp_reach.ts). */
   #mcpSkipped = new Map<string, string>();
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
@@ -587,7 +587,8 @@ export class SessionService {
     const lost: string[] = [];
     for (const row of service.store.sessions()) {
       const id = row.summary.sessionId;
-      if (row.local.scratchOf) service.#takeovers.set(row.local.scratchOf, id);
+      if (row.local.scratchOf && !row.local.takeoverFailed && (row.local.started || row.summary.latestRun || row.local.unsent))
+        service.#takeOver(row.local.scratchOf, id);
       // A wake for lost Monitors the last node recorded but never got to claude: the agent still hasn't been told.
       const active = row.summary.activeRunId;
       const unsent = active?.startsWith(`${id}-monitor-lost-`) && service.store.runs(id).some((r) => r.id === active && (r.status === "queued" || r.status === "starting"));
@@ -1450,10 +1451,16 @@ export class SessionService {
     }
   }
 
+  #takeOver(owner: string, id: string): void {
+    const chain = this.#takeovers.get(owner) ?? [owner];
+    chain.push(id);
+    this.#takeovers.set(owner, chain);
+  }
+
   #hasSuccessor(row: SessionRow): boolean {
     const owner = scratchOwner(row);
     const id = row.summary.sessionId;
-    return (this.#takeovers.get(owner) ?? owner) !== id || [...this.#launching.values()].some((launch) => launch.from === id);
+    return (this.#takeovers.get(owner)?.at(-1) ?? owner) !== id || [...this.#launching.values()].some((launch) => launch.from === id);
   }
 
   #launchOnce(launch: SessionLaunch): Promise<SessionOutput> {
@@ -1465,8 +1472,20 @@ export class SessionService {
       if (running.assignment !== assignment) throw invalid("The review assignment changed.");
       return running.result;
     }
-    const next = this.#launch(launch).finally(() => this.#launching.delete(id));
     const from = launch.workspace.type === "worktree" ? launch.workspace.fromSession : undefined;
+    const taking = from && !this.store.session(id);
+    const next = this.#launch(launch).catch((error) => {
+      const row = taking && this.store.session(id);
+      if (row && row.local.scratchOf && !row.summary.latestRun?.startedAt) {
+        const chain = this.#takeovers.get(row.local.scratchOf);
+        if (chain?.at(-1) === id) {
+          chain.pop();
+          row.local.takeoverFailed = true;
+          this.store.commit(row, [], false);
+        }
+      }
+      throw error;
+    }).finally(() => this.#launching.delete(id));
     this.#launching.set(id, { result: next, assignment, from });
     return next;
   }
@@ -1481,6 +1500,7 @@ export class SessionService {
       throw invalid("A review requires a detached checkout of the assigned head.");
     }
     if (existing) {
+      if (existing.local.takeoverFailed) throw invalid(`session ${id} failed to take over its working folder`);
       if ((launch.exactReview || existing.local.exactReview) && (launch.exactReview !== existing.local.exactReview ||
           launch.model !== existing.summary.model || launch.effort !== existing.summary.effort ||
           assignedHead !== existing.local.baseRef)) throw invalid("The review assignment changed.");
@@ -1630,10 +1650,6 @@ export class SessionService {
       if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
       stages.done("restore");
     }
-    this.store.commit(row, [], false);
-    if (taken) this.#takeovers.set(scratchOwner(taken), id);
-    if (launch.restore) dropStaged(this.home, id);
-    stages.done("store");
     const dir = join(this.home, "sessions", id);
     if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp });
     try {
@@ -1642,6 +1658,10 @@ export class SessionService {
       throw new Refusal("internal", `cannot keep the session's skills: ${(error as Error).message}`);
     }
     stages.done("record");
+    this.store.commit(row, [], false);
+    if (taken) this.#takeOver(scratchOwner(taken), id);
+    if (launch.restore) dropStaged(this.home, id);
+    stages.done("store");
     // A new worktree is set up first, while the run shows as starting; the brief goes to claude once it is done. One
     // started ahead starts claude now, unasked: a start that fails says nothing, and the first send starts it again.
     if (launch.ahead) {
@@ -3672,7 +3692,8 @@ export class SessionService {
     }
     // A dev server an open share link keeps runs from its worktree and scratch: both stay, the agent having ended, and
     // the hub's removal is tried again by the nightly sweep, days after any link's end (runner/kept.ts).
-    if (keepsOpen(hostDir(this.home, id), this.#now())) {
+    const shared = removeWorktree && row.local.scratchOf ? this.#takeovers.get(row.local.scratchOf) : undefined;
+    if ((shared ?? [id]).some((session) => keepsOpen(hostDir(this.home, session), this.#now()))) {
       if (removeWorktree && row.local.baseRef) throw invalid(`${row.local.cwd} not removed: a share link keeps its session's dev server running from it`);
       return { kind: "done" };
     }
