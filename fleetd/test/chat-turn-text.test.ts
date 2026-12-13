@@ -117,10 +117,25 @@ test("the lead's intent stays with its own bubble through storage, replay and a 
 const changes = "- Added the trend chart\n- Moved details into the drilldown";
 const rollout = "1. Release to everyone today.\n2. Start with a pilot.";
 const topics = "**Are we shipping faster? How much are we shipping? What’s slowing us down?**";
+const metrics = "- Median merge time fell by 10%.\n- We shipped 24 changes.";
+const refresh = "The charts refresh daily.";
+const choices = "For the dashboard, two questions:\n\n1. Public or private?\n2. Ship now?";
+const reportChoices = "The dashboard will show:\n\n1. Public or private?\n2. Ship now?";
+const recommendations = "- I recommend private.\n- I recommend waiting until tomorrow.";
+const pick = "Pick one for each before I publish.";
 for (const [posted, waiting, part = 0, count = 1] of [
+  [`The dashboard will show:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n${metrics}\n\n${refresh}`, false],
+  [`The dashboard will show:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n${refresh}\n\n${metrics}`, false],
+  [`The dashboard will show: Are we shipping faster? How much are we shipping?\n${metrics}\n\n${refresh}`, false],
+  [`${choices}\n${pick}\n\n${recommendations}`, true, 1, 2],
+  [`${choices}\n${recommendations}\n\n${pick}`, true, 1, 2],
+  [`${reportChoices}\n${pick}\n\n${recommendations}`, true, 1, 2],
+  [`${reportChoices}\n${recommendations}\n\n${pick}`, true, 1, 2],
+  ["The dashboard answers these questions: Which projects need your attention: blocked or overdue? Which builds failed?\n\nEach gets a chart.", false],
+  ["Should I ship this design?\nI recommend launching on Friday.", true],
+  [`The dashboard will answer: ${topics}\n\n- Order-to-merge trend with median and slowest 10% (p90).\n- Throughput and comparisons against the previous period.\n- Time spent in review, fixes, queues and CI.\n- Click any spike to see the individual changes behind it.\n\nOne prominent trend chart, restrained supporting visuals and deeper details on demand. No overwhelming wall of metrics.`, false],
   ["The dashboard answers these questions for you:\n\n1. Which builds failed?\n2. How often do we ship?\n\nEach gets a chart.", false],
   ["The dashboard answers: Are we shipping faster? I need your decision: public or private?", true],
-  ["For the dashboard, two questions:\n\n1. Public or private?\n2. Ship now?\n- I recommend private.\n- I recommend waiting until tomorrow.\n\nPick one for each before I publish.", true, 1, 2],
   ["Two decisions for you:\n\n1. Public or private?\n2. Ship now?\n\nEach requires your approval before I proceed.", true, 1, 2],
   ["I need two decisions from you: Public or private? Ship now?\n\nEach requires your approval.", true],
   ["The dashboard answers these questions: Which projects need your attention? Which builds failed?\n\nEach gets a chart.", false],
