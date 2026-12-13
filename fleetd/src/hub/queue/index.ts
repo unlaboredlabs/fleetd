@@ -14,6 +14,7 @@ import { triggerLines } from "../leads/lead_wakes.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import { getOn } from "../people/store.ts";
+import { render } from "../prompts/render.ts";
 import { prompts } from "../prompts/store.ts";
 import * as steers from "../steer/store.ts";
 import { requireDeferredFunding } from "../tasks/funding.ts";
@@ -128,54 +129,64 @@ export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
 /** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
 export type SteerWaiting = (steer: string, machineId: string) => void;
 
+function* wakeSlots(template: string, message: string) {
+  const parts = template.replace(/\n$/, "").split(/\{\{(state|events)\}\}/);
+  const names = parts.filter((_, index) => index % 2) as ("state" | "events")[];
+  const states = names.filter(name => name === "state").length;
+  const events = names.length - states;
+  const size = message.length - parts.filter((_, index) => index % 2 === 0).join("").length;
+  if (!events || !message.startsWith(parts[0]!) || !message.endsWith(parts.at(-1)!)) return;
+  const maxState = states ? Math.floor(size / states) : 0;
+  for (let state = 0; state <= maxState; state++) {
+    const lengths = { state, events: (size - state * states) / events };
+    if (!Number.isInteger(lengths.events)) continue;
+    const values = { state: "", events: "" };
+    let offset = parts[0]!.length;
+    const matches = names.every((name, index) => {
+      const end = offset + lengths[name];
+      const after = parts[2 * index + 2]!;
+      if (!message.startsWith(after, end) || !message.startsWith(values[name], offset)) return false;
+      values[name] = message.slice(offset, end);
+      offset = end + after.length;
+      return true;
+    });
+    if (matches) yield values;
+  }
+}
+
 function legacyWake(message: string, orders: Iterable<Workstream | undefined>, template?: string): string | undefined {
-  const texts: { slot: string; text: string; keep: boolean }[] = [];
+  const drafts = new Map<string, boolean>();
+  const intents = new Map<string, boolean>();
   for (const order of orders) {
     if (!order) return undefined;
     const keep = order.state === "open";
-    texts.push({ slot: "{{state}}", text: draftLines(order, "open"), keep });
+    const draft = draftLines(order, "open");
+    if (message.includes(draft)) drafts.set(draft, keep);
     if (template !== undefined || order.source.text.trim() !== order.title.trim()) {
       const [text] = triggerLines([{ kind: "intent", workstreamId: order.workstreamId, text: order.source.text }]);
-      texts.push({ slot: "{{events}}", text: text!, keep });
+      intents.set(text!, keep);
     }
   }
-  const parts = template?.replace(/\n$/, "").split(/(\{\{(?:state|events)\}\})/) ?? [];
-  const slots: { slot: string; start: number; end: number }[] = [];
-  let offset = 0;
-  for (let index = 1; index < parts.length; index += 2) {
-    const start = offset + parts[index - 1]!.length;
-    const after = parts[index + 1]!;
-    let minimum = start;
-    for (const { slot, text } of texts) {
-      if (slot !== parts[index]) continue;
-      const position = message.indexOf(text, start);
-      if (position >= 0) minimum = Math.max(minimum, position + text.length);
-    }
-    const end = index === parts.length - 2 ? message.length - after.length : message.indexOf(after, minimum);
-    if (end < start || !message.startsWith(parts[index - 1]!, offset) || !message.startsWith(after, end)) break;
-    slots.push({ slot: parts[index]!, start, end });
-    offset = end;
+  const filter = (value: string, blocks: Map<string, boolean>) => {
+    let padded = `\n${value}\n`;
+    for (const [block, keep] of blocks) if (!keep) padded = padded.replaceAll(`\n${block}\n`, "\n\n");
+    return padded.slice(1, -1);
+  };
+  if (template === undefined) return filter(filter(message, drafts), intents);
+  for (const { state, events } of wakeSlots(template, message)) {
+    const work = `\n${state}\n`;
+    if (![...drafts.keys()].every(block => work.includes(`\n${block}\n`))) continue;
+    const lines = `\n${events}\n`;
+    let offset = 0;
+    const complete = [...intents.keys()].every(block => {
+      const start = lines.indexOf(`\n${block}\n`, offset);
+      if (start < 0) return false;
+      offset = start + block.length + 1;
+      return true;
+    });
+    if (complete) return render(template, { state: filter(state, drafts), events: filter(events, intents) });
   }
-  const blocks: { start: number; text: string; keep: boolean }[] = [];
-  for (const { slot, text, keep } of texts) {
-    for (let start = message.indexOf(text); start >= 0; start = message.indexOf(text, start + text.length)) {
-      const end = start + text.length;
-      const lineStart = start === 0 || message[start - 1] === "\n";
-      const lineEnd = end === message.length || message[end] === "\n";
-      if (!(lineStart && lineEnd) && !slots.some(edge => edge.slot === slot &&
-        (lineStart || start === edge.start) && (lineEnd || end === edge.end))) continue;
-      blocks.push({ start, text, keep });
-    }
-  }
-  let result = "";
-  let cursor = 0;
-  for (const { start, text, keep } of blocks.sort((left, right) => left.start - right.start || right.text.length - left.text.length)) {
-    if (start < cursor) continue;
-    result += message.slice(cursor, start);
-    if (keep) result += text;
-    cursor = start + text.length;
-  }
-  return result + message.slice(cursor);
+  return undefined;
 }
 
 export class WriteQueue {

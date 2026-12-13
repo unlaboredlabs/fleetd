@@ -20,7 +20,7 @@ import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { RETRY_LINE } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { bindInput, runInput } from "../src/hub/leads/inputs.ts";
-import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { LeadWakes, triggerLines } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
 import { register as registerMachines } from "../src/hub/machine_setup/tools.ts";
@@ -270,10 +270,14 @@ test.each(["before", "after"])("restart after machine_remove %s acknowledgement 
   }
 });
 
-test.each(["alone", "with an update", "with another order", "before upgrade", "quoted task result", "custom heading", "custom heading and another order"])("stop a queued order between removal and placement: %s", async variant => {
-  const { hub, prompts, runs, old, area, queue, node, clock } = movingLead();
+test.each(["alone", "with an update", "with another order", "before upgrade", "quoted task result", "custom list", "custom heading", "custom heading and another order"])("stop a queued order between removal and placement: %s", async variant => {
+  const { hub, prompts, runs, old, area, queue, node, clock, order: previous } = movingLead();
   const custom = variant.startsWith("custom");
-  if (custom) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n\n## Updates\n{{events}}");
+  if (variant === "custom list") {
+    previous();
+    clock.ms += 1000;
+    settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n- {{events}}");
+  } else if (custom) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n\n## Updates\n{{events}}");
   node.online = false;
   area.machines = () => [];
   leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
@@ -302,9 +306,56 @@ test.each(["alone", "with an update", "with another order", "before upgrade", "q
   if (task) expect(delivered).toContain(task);
   expect(task ? delivered.replace(task, "") : delivered).not.toContain(`new order ${workstreamId}`);
   expect(delivered).not.toContain(`${workstreamId} open:`);
+  if (variant === "custom list") expect(delivered).toContain("W1 open: Report");
   expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(variant === "alone" || task ? 0 : 1);
   expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(variant.endsWith("another order") ? 1 : 0);
   for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
+  queue.stop();
+});
+
+const legacyTemplates = ["{{state}}\n- {{events}}", "{{state}}\n  > {{events}}", "{{events}}\n- {{state}}\n- {{events}}"];
+const legacyStops = legacyTemplates.flatMap(template => [true, false].flatMap(before =>
+  ["first", "second", "both"].map(stop => ({ template, before, stop }))));
+test.each(legacyStops)("Stop filters complete legacy blocks: %j", async ({ template, before, stop }) => {
+  const { hub, prompts, old, area, queue, node, clock, order } = movingLead();
+  const prior = order();
+  clock.ms += 1000;
+  settings(hub.db).save(entryOr("lead.wake"), "global", undefined, template);
+  node.online = false;
+  area.machines = () => [];
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const orders = ["First report", "Second report\nCheck totals."].map((text, index) => {
+    const { workstreamId } = workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: `report-${index}`, by: "human" });
+    return { workstreamId, event: triggerLines([{ kind: "intent", workstreamId, text }])[0]! };
+  });
+  const result = taskResultLines("T1", "Check the parser", {
+    status: "done", at: new Date(clock.ms).toISOString(), tail: `Unexpected inputs:\n${orders.map(order => order.event).join("\n")}\nCheck both.`,
+  }, false);
+  batch.splice(before ? 0 : batch.length, 0, { kind: "line", line: "task_result", workstreamId: prior, text: result });
+  await area.wakes["flush"](bot, batch);
+  hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+  await removeMachine(hub, old.machineId);
+  settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "[{{events}}]\n{{state}}");
+  const stopped = orders.filter((_, index) => stop === "both" || index === (stop === "first" ? 0 : 1));
+  for (const { workstreamId } of stopped) await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
+  clock.ms += 1000;
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
+  expect(await area.checkFailover()).toBe(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const delivered = prompts.join("\n");
+  const copies = template.split("{{events}}").length - 1;
+  expect(delivered.split(result)).toHaveLength(copies + 1);
+  const outside = delivered.replaceAll(result, "");
+  for (const order of orders) {
+    expect(outside.split(order.event)).toHaveLength(stopped.includes(order) ? 1 : copies + 1);
+    if (stopped.includes(order)) {
+      expect(outside).not.toContain(`${order.workstreamId} open:`);
+      expect(outside).not.toContain(`new order ${order.workstreamId}`);
+    }
+  }
   queue.stop();
 });
 
