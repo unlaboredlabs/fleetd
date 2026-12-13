@@ -3,7 +3,7 @@
 import type { ClaudeAccount, HubEvent } from "../../shared/contracts.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { accountFromKey, accountKey } from "../claude_accounts/setup.ts";
-import type { NewEvent } from "../store/new_event.ts";
+import { MAX_DATA_BYTES, type NewEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { limitOfEvent, parkedOf, type UsageClass, type UsageParked } from "./classify.ts";
 
@@ -39,7 +39,13 @@ export type ParkedThread = {
   parked: UsageParked;
 };
 
-type Hit = { threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean };
+type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean };
+
+function withHit(recent: Hit[], hit: Hit): Hit[] {
+  const hits = recent.filter((prior) => prior.threadId !== hit.threadId && prior.atMs > hit.atMs - BREAKER_WINDOW_MS);
+  hits.push(hit);
+  return hits;
+}
 
 /** One parked thread a check sent "continue" to, and what came of it so far. */
 export type Probe = { threadId: string; atMs: number; completed: boolean; limited: boolean };
@@ -131,6 +137,8 @@ function place(login: string): string {
   const [machine, account] = splitLogin(login);
   if (account === undefined) return machine;
   if (account === "hub") return `the workspace's API key on ${machine}`;
+  if (account === "google:local") return `${machine}'s Google sign-in`;
+  if (account === "openai:local") return `${machine}'s OpenAI sign-in`;
   // Google's and OpenAI's (model_accounts' `google:hub`, `openai:p_…`): a limit there holds only that provider's work.
   if (account === "google:hub") return `the workspace's Gemini key on ${machine}`;
   if (account.startsWith("google:")) return `${account.slice(7)}'s Google sign-in on ${machine}`;
@@ -147,6 +155,7 @@ function loginText(login: string): string {
 
 /** The account an event's data names, by its key. */
 function accountOfData(data: Record<string, unknown>): string | undefined {
+  if (typeof data.modelAccountKey === "string" && data.modelAccountKey.includes(":")) return data.modelAccountKey;
   const a = data.account as ClaudeAccount | undefined;
   if (!a || typeof a !== "object") return undefined;
   if (a.kind === "hub") return "hub";
@@ -154,9 +163,22 @@ function accountOfData(data: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+function legacyNoticeAccount(summary: string, machine: string): string | undefined {
+  const notice = /^(?:The (?:usage|rate) limit was reached on|Your proxy is limiting how fast|your proxy has no account available for .*; fleetd paused work on|Usage pause on|A turn succeeded on|Trying|Usage limit reset on) (.+)$/u.exec(summary)?.[1];
+  if (!notice) return undefined;
+  const person = /^(p_[a-z2-7]{8})'s /u.exec(notice)?.[1];
+  for (const provider of ["google", "openai"]) {
+    const key = `${provider}:${person ?? "hub"}`;
+    const where = place(loginKey(machine, key));
+    if (notice.startsWith(where) && /^(?:;| may call Claude;| lifted \(| again;)/u.test(notice.slice(where.length))) return key;
+  }
+  return undefined;
+}
+
 /** `data` with the login's account, when it is one. */
 function withAccount(data: Record<string, unknown>, login: string): Record<string, unknown> {
   const key = splitLogin(login)[1];
+  if (key?.includes(":")) return { ...data, modelAccountKey: key };
   const account = key === undefined ? undefined : accountFromKey(key);
   if (account) data.account = account;
   return data;
@@ -242,6 +264,16 @@ export class UsageState {
   private parkedList: [string, ParkedThread][] = [];
   /** Per login: a machine's own, or one Claude account on it. Read in key order, as Rust's BTreeMap. */
   readonly machines = new Map<string, MachineUsage>();
+  private readonly legacyLocalBreakers = new Map<string, string>();
+  private readonly legacyLocalHits = new Map<string, Hit[]>();
+
+  private legacyLocalLogin(machine: string, cls: unknown): string {
+    const hits = this.legacyLocalHits.get(machine)?.filter((hit) => hit.class === cls);
+    const login = hits?.[0]?.login;
+    if (!hits || !login || login === machine || this.machines.get(login)?.breaker) return machine;
+    if (cls !== "pool_exhausted" && hits.length < 2) return machine;
+    return hits.every((hit) => hit.login === login) ? login : machine;
+  }
 
   private machine(login: string): MachineUsage {
     let m = this.machines.get(login);
@@ -296,9 +328,9 @@ export class UsageState {
     const machineId = event.machineId;
     if (machineId === undefined) return;
     const data = (event.data ?? {}) as Record<string, unknown>;
-    const login =
+    let login =
       event.type === "usage.breaker" || event.type === "usage.resumed"
-        ? loginKey(machineId, accountOfData(data))
+        ? loginKey(machineId, accountOfData(data) ?? legacyNoticeAccount(event.summary, machineId))
         : loginKey(machineId, account);
     const atMs = parseMs(event.at) ?? 0;
     switch (event.type) {
@@ -328,11 +360,13 @@ export class UsageState {
         } else {
           m.streaks.delete(threadId);
         }
-        m.recent = m.recent.filter((h) => h.threadId !== threadId && h.atMs > atMs - BREAKER_WINDOW_MS);
-        const hit: Hit = { threadId, class: limit.class, atMs, proxy: limit.proxy };
+        const hit: Hit = { login, threadId, class: limit.class, atMs, proxy: limit.proxy };
         if (limit.resumeAt !== undefined) hit.resumeAt = limit.resumeAt;
         if (limit.model !== undefined) hit.model = limit.model;
-        m.recent.push(hit);
+        m.recent = withHit(m.recent, hit);
+        if (account === undefined || account === "google:local" || account === "openai:local") {
+          this.legacyLocalHits.set(machineId, withHit(this.legacyLocalHits.get(machineId) ?? [], hit));
+        }
         const parked = parkedOf(event);
         if (owner && parked) {
           const key = keyOf(thread);
@@ -372,6 +406,11 @@ export class UsageState {
         return;
       }
       case "usage.breaker": {
+        if (login === machineId) {
+          login = this.legacyLocalLogin(machineId, data.class);
+          if (login === machineId) this.legacyLocalBreakers.delete(machineId);
+          else this.legacyLocalBreakers.set(machineId, login);
+        }
         const m = this.machine(login);
         UsageState.remember(m, event);
         const cls = data.class;
@@ -389,6 +428,14 @@ export class UsageState {
         return;
       }
       case "usage.resumed": {
+        if (data.breakerCleared === true) {
+          const hits = this.legacyLocalHits.get(machineId);
+          if (login === machineId) this.legacyLocalHits.delete(machineId);
+          else if (hits) this.legacyLocalHits.set(machineId, hits.filter((hit) => hit.login !== login));
+        }
+        const legacy = this.legacyLocalBreakers.get(machineId);
+        if (legacy && login === machineId && (data.check === true || data.breakerCleared === true)) login = legacy;
+        if (login === legacy && data.breakerCleared === true) this.legacyLocalBreakers.delete(machineId);
         const m = this.machine(login);
         UsageState.remember(m, event);
         const by = str(data.by);
@@ -617,9 +664,10 @@ export function resumedEvent(
     kind: r.kind,
     ...(r.taskId !== undefined ? { taskId: r.taskId } : {}),
   }));
-  const data: Record<string, unknown> = { breakerCleared, by, threads };
+  const data = withAccount({ breakerCleared, by, threads }, login);
   if (by === "check" && !breakerCleared) data.check = true;
-  return { at, type: "usage.resumed", machineId: splitLogin(login)[0], summary, data: withAccount(data, login) };
+  while (threads.length && Buffer.byteLength(JSON.stringify(data)) > MAX_DATA_BYTES) threads.pop();
+  return { at, type: "usage.resumed", machineId: splitLogin(login)[0], summary, data };
 }
 
 /** The soft brake: new agents wait while a usage window of the machine's login is this used. */

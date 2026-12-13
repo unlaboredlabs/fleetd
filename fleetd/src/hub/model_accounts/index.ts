@@ -172,14 +172,19 @@ export function leadMoved(db: HubDb, machine: string, threadId: string): boolean
   }
 }
 
-/** The key of the account a task of `order` on `model` would run on, on `machine` (its usage pause holds it); none
- * for a model no provider beside Claude runs, or the machine's own sign-in. */
+export function localUsageKey(model: string | undefined): string | undefined {
+  const provider = providerOf(model);
+  return provider && `${provider.name}:local`;
+}
+
+/** The key of the account a task of `order` on `model` would run on, on `machine` (its usage pause holds it). */
 export function taskKey(db: HubDb, model: string | undefined, order: string | undefined, machine: string): string | undefined {
   const provider = providerOf(model);
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
     const on = setup.runsOn(whoseForTask(db, setup, order), machine);
+    if (on.kind === "machine_login") return localUsageKey(model);
     return on.kind === "account" ? modelAccountKey(provider.name, on.account) : undefined;
   } catch {
     return undefined;

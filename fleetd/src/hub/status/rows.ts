@@ -5,10 +5,10 @@ import type { Machine, ProjectRef, ProjectStatusRow, StaleMark } from "../../sha
 import type { Hub } from "../api/hub.ts";
 import { hubZone } from "../attention/index.ts";
 import { chatState } from "../chat/flow.ts";
-import { leadAccountKey } from "../claude_accounts/index.ts";
 import { leads } from "../leads/index.ts";
 import { eligibleLeadMachines, leadBlocker } from "../leads/placement.ts";
-import { threadMachineOf } from "../leads/stored.ts";
+import { threadMachineOf, threadOf } from "../leads/stored.ts";
+import { leadLogin, runningLogin } from "../leads/usage.ts";
 import { link } from "../link/index.ts";
 import { lookups } from "../orders/index.ts";
 import { store } from "../store/hub_store.ts";
@@ -87,15 +87,14 @@ export type Week = { merged: number; throughFleetdPct?: number };
 
 /**
  * What a row reads from areas still porting, each with the Rust hub's answer for a hub without it: the train's repos
- * and red-main note (train), the usage pause (usage), running agents (slots), the lead's Claude account
- * (claude_accounts) and the 7-day merges (metrics). Each area assigns its own onto this object when it starts.
+ * and red-main note (train), the usage pause (usage), running agents (slots) and the 7-day merges (metrics).
+ * Each area assigns its own onto this object when it starts.
  */
 export type StatusInputs = {
   trainRepos(): [repo: string, r: ProjectRef][];
   mainCiNote(repo: string): string | undefined;
   usageGate(machineId: string, account: string | undefined): string | undefined;
   agentsRunning(r: ProjectRef): number;
-  leadAccountKey(r: ProjectRef, runMachine?: string): string | undefined;
   /** Whether the project's lead runs on fleetd's computers while its machine is away (fleetd cloud's lead failover). */
   leadMoved(r: ProjectRef): boolean;
   /** Each project's 7-day merges, by `machine/project`, caught up first. */
@@ -111,7 +110,6 @@ export const statusInputs = (hub: Hub) =>
     mainCiNote: () => undefined,
     usageGate: () => undefined,
     agentsRunning: () => 0,
-    leadAccountKey: (r, runMachine) => leadAccountKey(h.db, r, runMachine),
     // A self-hosted workspace has no failover: its leads run on their machines.
     leadMoved: () => false,
     weeks: () => new Map(),
@@ -149,7 +147,9 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
   for (const [pk, title] of projects) {
     const r = projectRef(pk);
     const storedLead = leads(hub).records.leadGet(r);
-    const runMachineId = storedLead
+    const switching = storedLead && leads(hub).records.leadSwitchDue(r);
+    const placement = switching ? leads(hub).placement(leadMachines, storedLead) : undefined;
+    const runMachineId = placement?.kind === "move" ? placement.to : storedLead
       ? threadMachineOf(storedLead)
       : eligible.some((e) => e.machineId === r.machineId)
         ? r.machineId
@@ -158,11 +158,14 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     const mname = machine?.name ?? runMachineId;
     const repos = allRepos.filter(([, p]) => p === pk).map(([repo]) => repo);
     // The usage layer's pause, else a window claude rejected.
-    const gate = inputs.usageGate(runMachineId, inputs.leadAccountKey(r, runMachineId));
+    const { account, claude } = storedLead && !switching
+      ? runningLogin(hub, threadOf(storedLead))
+      : leadLogin(hub, r, runMachineId);
+    const gate = inputs.usageGate(runMachineId, account);
     const usagePaused = gate?.startsWith("usage: ") ? gate.slice(7) : gate;
     // A window claude rejected, until it resets: an older node keeps reporting it after.
     let usageHit: number | null | undefined;
-    for (const l of link(hub).load(runMachineId)?.limits ?? []) {
+    for (const l of claude ? link(hub).load(runMachineId)?.limits ?? [] : []) {
       if (l.status !== "rejected") continue;
       const resets = l.resetsAt === undefined ? undefined : parseMs(l.resetsAt);
       if (resets !== undefined && resets <= now) continue;
