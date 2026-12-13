@@ -82,7 +82,7 @@ for (const [text, waiting, unmarked = true] of [
   ["Which format for the revised report?\n\n- Condensed\n- Expanded", true],
   ["Which format for the revised report?\n\n- Condensed summary\n- Expanded detail", true],
   [`I’ll update Factory to answer three questions: ${topics.join(" ")}`, false],
-  ["The dashboard answers these questions:\n- Are we shipping faster? Yes, by two days.\n- How much are we shipping? Twelve changes per week.", false, false],
+  ["The dashboard answers these questions:\n- Are we shipping faster? Yes, by two days.\n- How much are we shipping? Twelve changes per week.", false],
   ["Still need answers on:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
   ["Two answers needed before release:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
   ["The test run shows two open questions:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],

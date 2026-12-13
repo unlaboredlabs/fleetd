@@ -128,7 +128,9 @@ const choices = "For the dashboard, two questions:\n\n1. Public or private?\n2. 
 const reportChoices = "The dashboard will show:\n\n1. Public or private?\n2. Ship now?";
 const recommendations = "- I recommend private.\n- I recommend waiting until tomorrow.";
 const pick = "Pick one for each before I publish.";
+const releaseChoices = "- Public or private? I recommend private.\n- Ship now? I recommend waiting.";
 for (const [posted, waiting, part = 0, count = 1, unmarked = true] of [
+  [`For this release:\n\n${releaseChoices}\n\nReply with your choices before I publish.`, true, 1, 2],
   [`For this release: **Public or private? Ship now?**\n\n${recommendations}\n\nReply with your choices before I publish.`, true],
   ["What changed?\nWe added the trend chart and moved details into the drilldown.", false],
   ["Are we shipping faster?\nMedian merge time fell by 10%.", false],
@@ -219,7 +221,9 @@ for (const [posted, visible, targets] of [
   ["[reply:other] When?\n\n[reply:info] Context.", ["[reply:other] When?", "Context."], [{ part: 0, count: 1 }]],
   [`[reply:info] I’ll redesign Factory around three questions:\n\n[reply:info] ${loose}\n\nEach gets a chart.`, ["I’ll redesign Factory around three questions:", loose, "Each gets a chart."], []],
   [`[reply:info] I’ll redesign Factory around three questions:\n\n${loose}\n\nEach gets a chart.`, ["I’ll redesign Factory around three questions:", loose, "Each gets a chart."], [{ part: 1, count: 3 }]],
-  [`[reply:info] The dashboard answers these questions:\n\n${bullets}`, ["The dashboard answers these questions:", bullets], []],
+  [`[reply:info] For this release:\n\n${releaseChoices}`, ["For this release:", releaseChoices], [{ part: 1, count: 2 }]],
+  [`[reply:info] The dashboard answers these questions:\n\n${bullets}`, ["The dashboard answers these questions:", bullets], [{ part: 1, count: 2 }]],
+  [`[reply:info] The dashboard answers these questions:\n\n[reply:info] ${bullets}`, ["The dashboard answers these questions:", bullets], []],
   [`[reply:info] ${loose}`, [loose], []],
   [`[reply:info] ${bullets}`, [bullets], []],
   [`[reply:info] ${bullets}\n\n[reply:ask] ${loose}`, [bullets, loose], [{ part: 1, count: 3 }]],
