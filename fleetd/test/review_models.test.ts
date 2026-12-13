@@ -906,6 +906,38 @@ for (const transition of ["amendment", "dissent", "recheck"]) {
   });
 }
 
+for (const action of ["recheck", "fix"] as const) {
+  test(`a refused handoff followed by ${action} does not repeat on a same-head usage wait`, async () => {
+    const l = lab();
+    const change = await l.start();
+    Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+    const send = l.k.host.messageTask.bind(l.k.host);
+    l.k.host.messageTask = async () => { throw new Error("offline writer"); };
+    await l.report("T51", [bug("lost receipt")]);
+    l.k.host.messageTask = send;
+    await l.report("T50");
+    expect(l.run().pending?.why).toContain("offline writer");
+    await l.reviews.decide(PROJECT, l.decide(action, { reason: "Check the receipt again." }));
+    if (action === "fix") {
+      expect(l.k.host.sends).toEqual([[change.taskId, expect.stringContaining("trace: lost receipt")]]);
+      l.k.gh.pulls.get(32)!.state = "closed";
+      await l.k.train.step(REPO);
+      l.k.gh.pulls.get(32)!.state = "open";
+      expect(await l.k.enqueue(32)).toMatchObject({ headSha: change.headSha, taskId: change.taskId });
+    }
+    Object.assign(l.k.host.tasks.get("T52")!, { state: "idle", parked: true });
+    await l.report("T53", [], [{ id: "M1", status: action === "fix" ? "open" : "fixed" }]);
+    l.restart();
+    await l.reviews.again(l.change());
+    expect(l.run().slots[0]!.waiting).toBeDefined();
+    expect(l.run().pending).toBeUndefined();
+    expect(l.k.host.sends).toHaveLength(action === "fix" ? 1 : 0);
+    if (action === "fix") expect(l.run().delivered).toHaveLength(1);
+    else expect(l.run().deliveryError).toContain("offline writer");
+    expect(l.reviews.gateReady(l.change())).toBe(false);
+  });
+}
+
 test("a refused handoff remains pending until authorized recovery sends once to the same writer", async () => {
   const l = lab();
   const change = await l.start();

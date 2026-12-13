@@ -56,6 +56,19 @@ function deliveryKey(f: StoredFinding) {
   return new Bun.CryptoHasher("sha256").update(JSON.stringify([findingFingerprint(f), f.evidence, f.repro])).digest("hex");
 }
 
+function partialFixes(run: Run, reports: LaneVerdict[]) {
+  if (!reports.length || dissent(reports)) return [];
+  const { merged, disputed } = evaluateRound(reports, run.earlier);
+  if (disputed) return [];
+  const seen = new Set(run.delivered);
+  return merged.filter(f => f.counts && (f.finding.evidence?.trim() || f.finding.repro)).map(toStoredFinding).filter(f => {
+    const key = deliveryKey(f);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** The saved choices and the person-only action must agree, even after a held head moves away and back. */
 function canAccept(change: Change, run: Run | undefined, decision: { headSha?: string; patchId: string } | undefined): boolean {
   return !!change.patchId && !!run?.settled && !run.pending && openFindings(run).length > 0 &&
@@ -754,19 +767,9 @@ export class Reviews implements ReviewGate {
       this.host.workstream(change.workstreamId)?.open;
   }
 
-  private async sendWhileWaiting(change: Change, run: Run, reports: LaneVerdict[], retry: boolean) {
+  private async sendWhileWaiting(change: Change, run: Run, fixes: StoredFinding[], retry: boolean) {
     const author = change.taskId;
-    if (!author || (run.writer !== undefined && run.writer !== author) || (run.deliveryError && !retry) || !reports.length || dissent(reports)) return;
-    const { merged, disputed } = evaluateRound(reports, run.earlier);
-    if (disputed) return;
-    const delivered = new Set(run.delivered);
-    const fixes = merged.filter(f => f.counts && (f.finding.evidence?.trim() || f.finding.repro)).map(toStoredFinding).filter(f => {
-      const key = deliveryKey(f);
-      if (delivered.has(key)) return false;
-      delivered.add(key);
-      return true;
-    });
-    if (!fixes.length) return;
+    if (!author || (run.writer !== undefined && run.writer !== author) || (run.deliveryError && !retry)) return;
     let pull: Pull;
     try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { return; }
     const live = this.train.records.get(change.changeId);
@@ -786,7 +789,7 @@ export class Reviews implements ReviewGate {
       run.deliveryError = `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`;
     } else {
       delete run.deliveryError;
-      run.delivered = [...delivered];
+      run.delivered = [...(run.delivered ?? []), ...fixes.map(deliveryKey)];
     }
     this.save(live, run);
   }
@@ -801,6 +804,9 @@ export class Reviews implements ReviewGate {
     if (fixes.length) {
       const failed = await tellWriter(this.train, change, author, this.message(change, run, author, fixes), REVIEWS_BY);
       if (failed !== undefined) return this.handoff(change, run, `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`);
+      if (run.deliveryError && run.writer === author && this.train.records.get(change.changeId)?.taskId === author) {
+        run.delivered = [...(run.delivered ?? []), ...fixes.map(deliveryKey)];
+      }
     }
     delete run.deliveryError;
     run.sent = true;
@@ -880,12 +886,18 @@ export class Reviews implements ReviewGate {
             this.limit(change, hold.why);
             return { kind: "blocked" };
           }
-        } else if ((retryWriter || run.slots.some(slot => slot.waiting)) && (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 < MAX_ROUNDS + (record?.extraRounds ?? 0)) {
-          await this.sendWhileWaiting(change, run, reports, retryWriter);
-          if (!this.current(change)) return { kind: "pending" };
+        } else if ((run.deliveryError || run.slots.some(slot => slot.waiting)) && (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 < MAX_ROUNDS + (record?.extraRounds ?? 0)) {
+          const fixes = partialFixes(run, reports);
+          if (fixes.length) {
+            await this.sendWhileWaiting(change, run, fixes, retryWriter);
+            if (!this.current(change)) return { kind: "pending" };
+            if (!run.pending && run.deliveryError) this.request(run, "dispute", run.deliveryError);
+          } else if (pendingDelivery) {
+            delete run.pending;
+            if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(id, "Review in progress.");
+          }
         }
       }
-      if (!run.pending && run.deliveryError && !run.settled && run.slots.some(slot => slot.reportId)) this.request(run, "dispute", run.deliveryError);
       this.save(change, run);
       this.snapshot(change, run);
     }
