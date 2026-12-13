@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // End-to-end desktop `@` mentions: typing `@` opens the picker from `chat_mentions` (bots and people who can see this
 // bot), keyboard selection inserts an inline mention chip and sends structured `mentions` on `chat_send`, sent bubbles
-// render inline mention chips and `"Sent to"` bot links, mirrored replies show `"Message from <bot>"`, and bubbles
+// render inline mention chips and `"Sent to"` bot links, mirrored replies show their direct sender, and bubbles
 // mentioning `me` are subtly marked.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,7 +23,7 @@ let host: HTMLDivElement;
 let root: Root | undefined;
 
 beforeAll(async () => {
-  await Promise.all([import("../../ui/markdown/MarkdownBody"), import("./MentionPicker"), import("./MentionLine")]);
+  await Promise.all([import("../../ui/markdown/MarkdownBody"), import("./MentionPicker"), import("./MentionLine"), import("./BotRelay")]);
 });
 beforeEach(() => {
   window.localStorage.clear();
@@ -79,12 +79,14 @@ const MESSAGES: ChatMessage[] = [
     text: "@Billing please check the webhook payload.",
     mentions: [{ kind: "bot", machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId, title: "Billing" }],
   }),
-  msg(3, {
+  msg(3, { author: "agent", by: "Billing", lead: { handle: "N1" }, text: "Can you check this?" }),
+  msg(4, {
     author: "agent",
     by: "Billing",
     text: "Checked — webhook v2 is live on staging.",
     mentionFrom: { machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId, title: "Billing", messageId: "mb-9" },
   }),
+  msg(5, { person: SAM, text: "Check the other webhook too.", mentionFrom: { ...BILLING_REF, title: "Billing", messageId: "mb-10" } }),
 ];
 
 const setBoxValue = (box: HTMLTextAreaElement, value: string, caret = value.length) => {
@@ -111,7 +113,7 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
         return Promise.resolve({
           ok: true,
           output: {
-            message: msg(4, {
+            message: msg(6, {
               person: SAM,
               text: i.text,
               clientRequestId: `key:${i.clientRequestId}`,
@@ -160,7 +162,7 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
     sendFrame(snapshot(1));
     layer.chat.open("devbox/storefront");
   });
-  await vi.waitFor(() => expect(host.querySelectorAll('[data-entry="message"]').length).toBe(3));
+  await vi.waitFor(() => expect(host.querySelectorAll('[data-entry="message"]').length).toBe(MESSAGES.length));
   // Who `me` is comes with hub_info, which can land after the history: the mark waits for it.
   await vi.waitFor(() => expect(host.querySelector('[data-entry="message"] [data-mentioned]')).not.toBeNull());
 
@@ -179,11 +181,17 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
     expect(rows[1]?.querySelector("[data-sent-to]")?.textContent).toContain("Billing");
   });
 
-  // 3. Mirrored bot reply shows `"Message from Billing"` linking to that bot's reply.
-  const from = rows[2]?.querySelector('[data-from="from"]');
-  expect(from?.textContent).toContain("Message from");
-  expect(from?.textContent).toContain("Billing");
-  expect(from?.querySelector("a")?.getAttribute("href")).toContain("message=mb-9");
+  const direct = rows[3]?.querySelector("[data-direct]");
+  expect(direct?.textContent).toContain("Direct message");
+  expect(direct?.querySelector("a")?.textContent).toBe("Billing");
+  expect(direct?.querySelector("a")?.getAttribute("href")).toContain("message=mb-9");
+  expect(direct?.querySelector('[data-avatar="bot"]')?.getAttribute("aria-hidden")).toBe("true");
+  expect(rows[3]?.querySelector("[data-from]")).toBeNull();
+  const relay = rows[2]?.querySelector<HTMLButtonElement>("[data-bot-relay] button[aria-expanded]");
+  act(() => relay?.click());
+  expect(relay?.getAttribute("aria-expanded")).toBe("true");
+  expect(rows[4]?.querySelector("[data-mention-from] a")?.getAttribute("href")).toContain("message=mb-10");
+  expect(host.querySelectorAll("[data-direct]")).toHaveLength(1);
 
   // 4. Typing `@` opens the picker with Bots then People; Enter picks Billing as an inline chip; Enter sends structured data.
   const box = host.querySelector<HTMLTextAreaElement>("[data-composer] textarea");
