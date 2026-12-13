@@ -545,6 +545,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   };
   const hintLine = driving ? "Tap or swipe to control. Pinch to zoom." : flat ? "Pinch to zoom. Drag to pan." : "Drag to turn. Pinch to zoom.";
   const paneEdge = pane === undefined ? undefined : { left: pane.left + pane.gap + space.lg };
+  const laptopBar = simulator && !pane && insets.top === 0 && box.width >= 500 && (insets.left > 0 || insets.right > 0);
 
   const image = (slot: "a" | "b") => {
     const f = slots[slot];
@@ -653,7 +654,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
         ) : null}
 
         {/* The bar: close, and who it is and who drives. */}
-        <View style={[styles.bar, { top: barTop }, simulator && styles.phoneBar, paneEdge]} pointerEvents="box-none">
+        <View style={[styles.bar, { top: barTop }, simulator && styles.phoneBar, laptopBar && styles.laptopBar, paneEdge]} pointerEvents="box-none">
           <Glass interactive style={simulator ? styles.phoneRound : styles.round}>
             <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.roundHit} onPress={close}>
               <Icon name="close" size={20} color={t.label} weight="semibold" />
@@ -893,6 +894,7 @@ const styles = StyleSheet.create({
   bar: { position: "absolute", left: space.lg, right: space.lg, height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
   round: { width: 48, height: 48, borderRadius: 24 },
   phoneBar: { height: 44, left: space.md, right: space.md },
+  laptopBar: { left: 64, right: 64 },
   phoneRound: { width: 44, height: 44, borderRadius: 22 },
   phoneTitle: { flex: 1, alignItems: "center" },
   paneHint: { textAlign: "center", margin: space.lg },
