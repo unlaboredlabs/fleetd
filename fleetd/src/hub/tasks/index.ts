@@ -90,7 +90,7 @@ import {
   taskUnreachableLines,
   taskWaitingLines,
 } from "./render.ts";
-import { type Reviewer, reviewerError } from "../reviews/plan.ts";
+import { type Reviewer, reviewerError, roster } from "../reviews/plan.ts";
 import { offered } from "../projects/picks.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
 import type { SpawnAsk } from "./resolve.ts";
@@ -2163,7 +2163,10 @@ export class Tasks {
         task = this.db.transaction(() => {
           const created = TaskRecords.create(this.db, draft);
           if (caller.funding) bindFunding(this.hub, created.taskId, caller.funding);
-          if (input.reviewers) this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(input.reviewers), Number(created.taskId.slice(1)));
+          if (input.reviewers) {
+            const assignment = { reviewers: roster(input.reviewers), funding: caller.funding ?? null };
+            this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(assignment), Number(created.taskId.slice(1)));
+          }
           input.onReviewCreated?.(created.taskId);
           return created;
         })();

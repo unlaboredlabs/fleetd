@@ -3,7 +3,7 @@
 // services (`HubHost`, hub_host.ts).
 import type { AiCompany, AiModel, Brief, Change, Effort, Merger, MergeMode, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
-import type { Reviewer } from "../reviews/plan.ts";
+import type { Slot } from "../reviews/plan.ts";
 import type { Lane } from "../reviews/panel_rules.ts";
 
 /** The parts of a Task the train and reviews read. */
@@ -136,7 +136,7 @@ export interface TrainHost {
   defaultProfile?(r: ProjectRef): string | undefined;
   /** The models the workspace offers (filtered to accounts usable for `workstreamId` when given). */
   offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
-  assignedReviewers?(change: Change): Reviewer[] | undefined;
+  assignedReviewers?(change: Change): Slot[] | undefined;
   /** Profile name for a resolved model + reasoning run (`projects/picks.ts` `profileFor`). */
   profileFor?(on: RunsOn): string;
   /** The workstream brief's goal text (passed to reviewers without the PR description). */
