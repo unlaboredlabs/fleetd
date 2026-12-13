@@ -68,6 +68,7 @@ import { standing, dropFact, reconcileAsks } from "./asks.ts";
 import { dueAskOf, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerQuote } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
+import { recoveryExpired, withRecovery } from "../leads/stalled.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -808,8 +809,9 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   // A resend has its own run, but answers the same authenticated input.
   if (again !== undefined) {
     // What its Send Now carried of another person's still goes in with it.
-    bindInput(hub, r, thread, sendRunId(thread, id), sentInput(hub, message));
-    return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
+    const input = sentInput(hub, message);
+    bindInput(hub, r, thread, sendRunId(thread, id), input);
+    return (await withRecovery(hub, r, input, id, againLine(message), text => writeQueue(hub).send(thread, text, id, undefined, { mode }))).queued;
   }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
@@ -817,7 +819,8 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const cut = now ? interrupting(hub, r, thread, message) : [];
   // Another person's ask it carries goes in with it, so the turn has no single requester (leadOrigin): the lead never
   // acts on that ask with this sender's authority.
-  bindInput(hub, r, thread, sendRunId(thread, id), sentInput(hub, message));
+  const input = sentInput(hub, message);
+  bindInput(hub, r, thread, sendRunId(thread, id), input);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const writer = writerName(hub.db, message.person);
   const aside = cut.map((m) => {
@@ -826,7 +829,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   });
   const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside, message.messageId)}` : files;
   const text = forLead(set, message, replied(hub, message), told, writer, when(hub, message));
-  const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
+  const out = await withRecovery(hub, r, input, id, text, prompt => writeQueue(hub).send(thread, prompt, id, undefined, { mode: now ? "now" : mode }));
   return out.queued;
 }
 
@@ -1280,7 +1283,10 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     case "write.expired": {
       // A research ask in a send that never reached the lead may go again.
       const request = (event.data as { clientRequestId?: unknown } | undefined)?.clientRequestId;
-      if (typeof request === "string") askExpired(hub, request);
+      if (typeof request === "string") {
+        askExpired(hub, request);
+        recoveryExpired(hub, request);
+      }
       return expired(hub, event.data);
     }
     case "write.waiting":
@@ -1398,6 +1404,7 @@ export async function run(hub: Hub): Promise<void> {
   // replies it missed landed and were checked.
   try {
     resumeOwed(hub);
+    recoveryExpired(hub);
   } catch (error) {
     console.warn("chat: owed research not resumed:", error);
   }

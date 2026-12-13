@@ -40,6 +40,7 @@ export type RowCtx = {
   queues: Map<string, number>;
   /** Per Change id: what holds its current change in review, for `ReviewSummary`. Absent when nothing does. */
   holds: Map<string, ReviewHold>;
+  recovery: Map<string, string>;
   /** Per Change id: one unified review council verdict (`PrRow.council`). Absent before fleetd reviews it. */
   councils: Map<string, PrCouncil>;
 };
@@ -54,7 +55,7 @@ export function rowCtx(tasks: Task[]): RowCtx {
     if (!tasksById.has(t.taskId)) tasksById.set(t.taskId, t);
     if (t.branch !== undefined) tasksByBranch.set(t.branch, t);
   }
-  return { tasksById, tasksByBranch, queues: new Map(), holds: new Map(), councils: new Map() };
+  return { tasksById, tasksByBranch, queues: new Map(), holds: new Map(), recovery: new Map(), councils: new Map() };
 }
 
 /** `normalize_iso`: an RFC 3339 time in the hub's own form, anything else as it came. */
@@ -290,6 +291,8 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
   if (pull) out.checks = checksSummary(pull.statusCheckRollup);
   if (council !== undefined) out.council = council;
   if (change) out.queue = queue(change, length);
+  const recovery = change && sameHead && out.state === "open" ? ctx.recovery.get(change.changeId) : undefined;
+  if (out.queue && recovery) out.queue.reason = clip(recovery, 2000);
   if (change?.urgent === true && !TERMINAL_STATES.includes(change.state)) out.urgent = true;
   const branch = pull && pull.headRefName !== "" ? pull.headRefName : change?.branch;
   if (branch !== undefined && branch !== "") out.branch = branch;
