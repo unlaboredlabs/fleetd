@@ -35,15 +35,16 @@ let linkat: ReturnType<typeof loadLinkat> | undefined;
 export function pinFrom(exe: string, home: string, pid: number, platform: NodeJS.Platform = process.platform, prefix = PREFIX, ops = system): string {
   const dir = join(home, DIR);
   mkdirPrivate(dir);
-  const running = ops.runningExes();
-  sweep(dir, pid, prefix, running, ops.alive);
+  const isRunning = runningPins(dir, ops.runningExes());
+  sweep(dir, pid, prefix, isRunning, ops.alive);
   // The file itself, not a symlink to it (an installed `fleetd` is often one), which the update would retarget.
   let source = exe;
   try {
     source = realpathSync(exe);
   } catch {}
-  const target = join(dir, `${prefix}${pid}`);
-  if (running.has(target)) {
+  const name = `${prefix}${pid}`;
+  const target = join(dir, name);
+  if (isRunning(name)) {
     const pinned = statSync(target, { bigint: true });
     const installed = statSync(source, { bigint: true });
     if (pinned.dev === installed.dev && pinned.ino === installed.ino) return target;
@@ -128,8 +129,13 @@ export function pinSelf(home: string, main: string = Bun.main, exe: string = pro
   }
 }
 
+function runningPins(dir: string, running: Set<string>) {
+  const resolved = realpathSync(dir);
+  return (name: string) => running.has(join(dir, name)) || (resolved !== dir && running.has(join(resolved, name)));
+}
+
 /** Removes the pins of processes that no longer run, unless a running process was started from one; never `pid`'s. */
-function sweep(dir: string, pid: number, prefix: string, running = runningExes(), isAlive = alive): void {
+function sweep(dir: string, pid: number, prefix: string, isRunning = runningPins(dir, runningExes()), isAlive = alive): void {
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -140,9 +146,8 @@ function sweep(dir: string, pid: number, prefix: string, running = runningExes()
     if (!name.startsWith(prefix)) continue;
     const other = Number(name.slice(prefix.length));
     if (!Number.isInteger(other) || other <= 0) continue;
-    const path = join(dir, name);
-    if (other === pid || isAlive(other) || running.has(path)) continue;
-    rmSync(path, { force: true });
+    if (other === pid || isAlive(other) || isRunning(name)) continue;
+    rmSync(join(dir, name), { force: true });
   }
 }
 

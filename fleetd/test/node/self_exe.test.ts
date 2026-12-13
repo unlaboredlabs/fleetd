@@ -2,7 +2,7 @@
 // one leaves the pin alone, and the next start removes only the pins nothing runs from, the Rust session host's
 // `fleetd-agent-` pins of older nodes included.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pinFrom } from "../../src/node/self_exe.ts";
 import { tempHome } from "../helpers.ts";
@@ -99,16 +99,44 @@ test("renaming a second hard link to the same inode leaves no staging link", () 
 
 test("PID reuse cannot replace a known running executable, but the same inode is already pinned", () => {
   const { installed, home, bin } = fixture();
-  const target = join(bin, "fleetd-bun-4242");
+  const alias = join(dirname(home), "alias");
+  symlinkSync(home, alias);
+  const target = join(alias, "bin", "fleetd-bun-4242");
   const active = { ...isolated, runningExes: () => new Set([target]) };
   linkSync(installed, target);
-  expect(pinFrom(installed, home, 4242, "linux", undefined, active)).toBe(target);
+  expect(pinFrom(installed, alias, 4242, "linux", undefined, active)).toBe(target);
   const next = join(home, "next");
   writeFileSync(next, "new binary");
-  expect(() => pinFrom(next, home, 4242, "linux", undefined, active)).toThrow("another running executable");
+  expect(() => pinFrom(next, alias, 4242, "linux", undefined, active)).toThrow("another running executable");
   expect(readFileSync(target, "utf8")).toBe("binary");
   expect(statSync(installed).nlink).toBe(2);
   expect(readdirSync(bin)).toEqual(["fleetd-bun-4242"]);
+});
+
+test.skipIf(process.platform !== "linux")("a running pin under a symlinked home survives PID reuse and sweeping", async () => {
+  const { installed, home, bin } = fixture();
+  const alias = join(dirname(home), "alias");
+  symlinkSync(home, alias);
+  const target = join(alias, "bin", "fleetd-bun-4242");
+  copyFileSync("/bin/sh", target);
+  const inode = statSync(target).ino;
+  const child = Bun.spawn([target, "-c", "echo ready; read line || :"], { cwd: home, env: { HOME: home }, stdin: "pipe", stdout: "pipe" });
+  try {
+    expect((await child.stdout.getReader().read()).done).toBe(false);
+    const executable = () => readlinkSync(`/proc/${child.pid}/exe`);
+    const resolved = join(realpathSync(bin), "fleetd-bun-4242");
+    expect(executable()).toBe(resolved);
+    const active = { ...isolated, runningExes: () => new Set([executable()]) };
+    expect(pinFrom(resolved, alias, 4242, "linux", undefined, active)).toBe(target);
+    expect(() => pinFrom(installed, alias, 4242, "linux", undefined, active)).toThrow("another running executable");
+    pinFrom(installed, alias, 4243, "linux", undefined, active);
+    expect(statSync(target).ino).toBe(inode);
+    expect(executable()).toBe(resolved);
+    expect(readdirSync(bin).sort()).toEqual(["fleetd-bun-4242", "fleetd-bun-4243"]);
+  } finally {
+    child.stdin.end();
+    await child.exited;
+  }
 });
 
 test("a reused PID never adopts or removes legacy temporary files or unknown names", () => {
