@@ -71,7 +71,7 @@ export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
   return offClaude(threadModel(hub, r));
 }
 
-function threadModel(hub: Hub, r: ThreadRef): string | undefined {
+export function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   const tracked = executors(hub).tracked(r)?.summary.model;
   if (tracked !== undefined) return tracked;
   const stored = hub.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM threads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);

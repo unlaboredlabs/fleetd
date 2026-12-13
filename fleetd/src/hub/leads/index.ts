@@ -69,6 +69,16 @@ const SETTLE_MS = 10_000;
 const threadKey = (t: ThreadRef) => `${t.machineId}/${t.threadId}`;
 const projectKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
+class UsageRefusal extends ToolError {
+  constructor(readonly machine: MachineId, what: string, paused: string) {
+    super(
+      "invalid",
+      `The lead was not ${what}: ${paused}.`,
+      "It goes on by itself at the reset. Once the login has capacity, the human can press Resume at the end of the \"Blocked: …\" line above the message box in the paused bot's chat.",
+    );
+  }
+}
+
 export class Leads {
   readonly records: LeadRecords;
   readonly wakes: LeadWakes;
@@ -76,7 +86,7 @@ export class Leads {
   parkedOf: ParkedOf = (thread) => leadWiring(this.hub).hooks.parkedOf?.(thread);
   /** Serializes start and restart, so two concurrent calls for one project launch one thread. */
   private readonly locks = new Map<string, Promise<void>>();
-  private readonly failures = new Map<string, string>();
+  private readonly failures = new Map<string, { message: string; usageMachine: MachineId | undefined }>();
   /** Set once this process marked the leads for its own restart: the switches are the next hub process's to make. */
   private restarting = false;
   /** SETTLE_MS, which a test shortens. */
@@ -169,17 +179,21 @@ export class Leads {
     return parseMs(m.lastSeenAt);
   }
 
+  placement(list: LeadMachine[], existing?: StoredLead) {
+    const current = existing ? threadMachineOf(existing) : undefined;
+    return placeLead(list, current, {
+      offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
+      nowMs: nowMs(this.hub.clock),
+      moveAfterMs: this.moveAfterMs,
+    });
+  }
+
   /** Picks the execution machine for launching `r`'s lead under sticky deterministic placement. */
   private pickRunMachine(r: ProjectRef, existing?: StoredLead): MachineId {
     const list = this.machines();
     // Unit tests with fake ports and no seeded machines keep using the project's machineId.
     if (list.length === 0) return existing ? threadMachineOf(existing) : r.machineId;
-    const current = existing ? threadMachineOf(existing) : undefined;
-    const decision = placeLead(list, current, {
-      offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
-      nowMs: nowMs(this.hub.clock),
-      moveAfterMs: this.moveAfterMs,
-    });
+    const decision = this.placement(list, existing);
     if (decision.kind === "stay" || decision.kind === "place") return decision.machineId;
     if (decision.kind === "move") return decision.to;
     if (decision.reason === "offline_grace") {
@@ -851,9 +865,15 @@ export class Leads {
   }
 
   switchError(r: ProjectRef): string | undefined {
-    if (this.records.handingOff(r)) return this.failures.get(projectKey(r));
+    if (this.records.handingOff(r)) return this.failures.get(projectKey(r))?.message;
     const lead = this.records.leadGet(r);
     return lead && this.startFailed(lead);
+  }
+
+  usageCleared(r: ProjectRef, machine?: MachineId): boolean {
+    const blockedOn = this.failures.get(projectKey(r))?.usageMachine;
+    if (blockedOn === undefined || (machine !== undefined && machine !== blockedOn)) return false;
+    return this.records.handingOff(r) && leadWiring(this.hub).hooks.usageGate?.(r, blockedOn) === undefined;
   }
 
   private rescue(r: ProjectRef, thread: ThreadRef): void {
@@ -876,6 +896,8 @@ export class Leads {
         const thread = threadOf(lead);
         this.failures.delete(projectKey(r));
         this.rescue(r, thread);
+        const refused = this.refusal(r, "switched", this.pickRunMachine(r, lead));
+        if (refused) throw refused;
         const ports = leadWiring(this.hub).ports;
         const previous = store(this.hub).threadGet(thread);
         const active = executors(this.hub).tracked(thread)?.activeRunId ??
@@ -906,7 +928,10 @@ export class Leads {
     } catch (error) {
       if (this.hub.shutdown.signal.aborted || !this.records.handingOff(r)) return undefined;
       const fix = error instanceof ToolError && error.fix ? error.fix : "Check the computer and account, then select the model again.";
-      this.failures.set(projectKey(r), `${error instanceof Error ? error.message : String(error)} ${fix}`);
+      this.failures.set(projectKey(r), {
+        message: `${error instanceof Error ? error.message : String(error)} ${fix}`,
+        usageMachine: error instanceof UsageRefusal ? error.machine : undefined,
+      });
       this.modelFailure(r);
       return undefined;
     } finally {
@@ -1001,7 +1026,7 @@ export class Leads {
    * Why a launch of the project's lead is refused now: its bot is archived, its bots moved to fleetd cloud, or its login
    * is out of usage. A restart asks first, so a refused one never stops the turn under way.
    */
-  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, checkUsage = true): ToolError | undefined {
+  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, options: { skipUsage?: boolean; model?: string | undefined } = {}): ToolError | undefined {
     const note = archivedNote(this.hub, r);
     if (note) return new ToolError("invalid", note.message, note.fix);
     const held = this.archived(r);
@@ -1009,17 +1034,10 @@ export class Leads {
     const wiring = leadWiring(this.hub);
     const moved = wiring.hooks.moved?.();
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
-    if (!checkUsage) return undefined;
+    if (options.skipUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
-    const paused = wiring.hooks.usageGate?.(r, runMachine);
-    if (paused !== undefined) {
-      return new ToolError(
-        "invalid",
-        `The lead was not ${what}: ${paused}.`,
-        "It goes on by itself at the reset. Once the login has capacity, the human can press Resume at the end of the \"Blocked: …\" line above the message box in the paused bot's chat.",
-      );
-    }
-    return undefined;
+    const paused = wiring.hooks.usageGate?.(r, runMachine, options.model);
+    return paused === undefined ? undefined : new UsageRefusal(runMachine ?? this.runMachineOf(r) ?? r.machineId, what, paused);
   }
 
   private async launch(
@@ -1030,13 +1048,13 @@ export class Leads {
     ahead = false,
     opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[] } = {},
   ): Promise<Lead> {
-    const earlyRefusal = this.refusal(r, "started", undefined, false);
+    const earlyRefusal = this.refusal(r, "started", undefined, { skipUsage: true });
     if (earlyRefusal) throw earlyRefusal;
     const wiring = leadWiring(this.hub);
     const existing = this.records.leadGet(r);
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
-    const refused = this.refusal(r, "started", runMachine);
-    if (refused) throw refused;
+    const preflight = this.refusal(r, "started", runMachine);
+    if (preflight) throw preflight;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
     let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
     if (
@@ -1121,6 +1139,8 @@ export class Leads {
     } catch (error) {
       console.warn("the lead's MCP servers were not read:", error);
     }
+    const refused = this.refusal(r, "started", runMachine, { model: choice.model });
+    if (refused) throw refused;
     const threadId = await wiring.ports.launch(
       runMachine,
       {
