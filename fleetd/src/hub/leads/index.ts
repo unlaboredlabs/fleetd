@@ -69,6 +69,8 @@ const SETTLE_MS = 10_000;
 const threadKey = (t: ThreadRef) => `${t.machineId}/${t.threadId}`;
 const projectKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
+type FirstMessage = string | ((machine: MachineId) => Promise<string>);
+
 class UsageRefusal extends ToolError {
   constructor(readonly machine: MachineId, what: string, paused: string) {
     super(
@@ -155,9 +157,8 @@ export class Leads {
   runMachineOf(r: ProjectRef): MachineId | undefined {
     const existing = this.records.leadGet(r);
     if (existing) return threadMachineOf(existing);
-    if (this.machines().length === 0) return r.machineId;
-    // Where pickRunMachine would place it, so a first message's files go to the computer its new lead starts on.
-    return eligibleLeadMachines(this.placementFor(r).list)[0]?.machineId;
+    const { list } = this.placementFor(r);
+    return list.length === 0 ? r.machineId : eligibleLeadMachines(list)[0]?.machineId;
   }
 
   /** Records when `machineId` went offline so failover waits `moveAfterMs` before moving its leads. */
@@ -230,7 +231,7 @@ export class Leads {
   private runtimeRefusal(r: ProjectRef, m: MachineId): ToolError | undefined {
     const runtime = missingRuntime(this.hub, m, leadProfileOf(this.hub, r).model);
     if (runtime === undefined) return undefined;
-    return new RuntimeWait(
+    return new ToolError(
       "invalid",
       `The computer ${m} runs a fleetd release that can't run ${runtime}, which the lead's model needs.`,
       `Run fleetd update on ${m}; the lead starts there by itself once it reconnects updated, and a running lead session is kept until then.`,
@@ -294,7 +295,7 @@ export class Leads {
     });
   }
 
-  private startWith(r: ProjectRef, first?: string, input?: LeadInput): Promise<{ lead: Lead; launched: boolean }> {
+  private startWith(r: ProjectRef, first?: FirstMessage, input?: LeadInput): Promise<{ lead: Lead; launched: boolean }> {
     return this.locked(r, async () => {
       this.refuseArchived(r);
       const held = this.archived(r);
@@ -322,7 +323,7 @@ export class Leads {
   }
 
   /** Starts the project's lead for its waiting orders; `first`, the chat message that starts it, ends its first message. */
-  async autoStart(r: ProjectRef, first?: string, input?: LeadInput): Promise<AutoStart> {
+  async autoStart(r: ProjectRef, first?: FirstMessage, input?: LeadInput): Promise<AutoStart> {
     try {
       this.refuseArchived(r);
       const held = this.archived(r);
@@ -796,7 +797,7 @@ export class Leads {
   }
 
   /** When fresh is due: a fresh lead session instead, from the digest (and memory), then the chat's tail and `first`. */
-  freshIfDue(r: ProjectRef, first: string, input?: LeadInput): Promise<Lead | undefined> {
+  freshIfDue(r: ProjectRef, first: FirstMessage, input?: LeadInput): Promise<Lead | undefined> {
     return this.locked(r, async () => {
       if (this.records.handingOff(r)) return undefined;
       const changed = this.mcpChanged(r);
@@ -805,7 +806,10 @@ export class Leads {
       const project = this.projectOf(r);
       // The old session's last wake stays until the new one is launched: a failed start leaves the lead as it was.
       const chatTail = this.recentChat(r);
-      const text = chatTail === undefined ? first.trim() : `${chatTail}\n\n${first.trim()}`;
+      const text = async (machine: MachineId) => {
+        const message = (typeof first === "string" ? first : await first(machine)).trim();
+        return chatTail === undefined ? message : `${chatTail}\n\n${message}`;
+      };
       const lead = await this.launch(r, project, existing.sessionGeneration + 1, text, false, { input });
       if (changed) {
         const names = newSince(changed.now, changed.before);
@@ -1076,7 +1080,7 @@ export class Leads {
     r: ProjectRef,
     project: ProjectSummary,
     sessionGeneration: number,
-    first?: string,
+    first?: FirstMessage,
     ahead = false,
     opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[] } = {},
   ): Promise<Lead> {
@@ -1099,6 +1103,7 @@ export class Leads {
       nodeProjectId = prep.nodeProjectId;
       workspaceRoot = prep.workspaceRoot;
     }
+    if (typeof first === "function") first = await first(runMachine);
 
     // Taken before the digest is read: every intent made before it is in the first message.
     const at = isoMs(nowMs(this.hub.clock));
@@ -1253,9 +1258,6 @@ function runsOn(launched: string): string {
     return launched;
   }
 }
-
-/** A lead that waits for its computer's fleetd update: `runtimeRefusal`. */
-class RuntimeWait extends ToolError {}
 
 /** The hub's leads area: `leads(hub).get(r)`, `leads(hub).list()`. */
 export const leads = (hub: Hub) => hub.area("leads", (h) => new Leads(h));

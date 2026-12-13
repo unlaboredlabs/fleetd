@@ -4,7 +4,7 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { mirror, send, sendHeld } from "../src/hub/chat/flow.ts";
-import { executors } from "../src/hub/executor/index.ts";
+import { ExecutorError, executors } from "../src/hub/executor/index.ts";
 import { put } from "../src/hub/intake/attachments.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, leadOrigin } from "../src/hub/leads/inputs.ts";
@@ -32,7 +32,6 @@ import { wireUsage } from "../src/hub/usage/loops.ts";
 import { resumedEvent, UsageState } from "../src/hub/usage/state.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import type { AiPicksGetOutput, ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
-import { link } from "../src/hub/link/server.ts";
 import { CAP_CODEX } from "../src/shared/node_link.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { project } from "./work-kit.ts";
@@ -706,7 +705,7 @@ test("a new lead starts on a computer whose release runs its model, and waits fo
   const t = hubWithTools();
   switches(t.hub).set("gpt-6.3-astra", true);
   const at = isoMs(t.clock.now());
-  const newer = "lab-b";
+  const newer = "other-devbox";
   for (const machineId of [PROJECT.machineId, newer]) store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
   leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
   const machines: string[] = [];
@@ -733,7 +732,7 @@ test("a lead's failover and a message's move skip a computer whose release can't
   const t = hubWithTools();
   switches(t.hub).set("gpt-6.3-astra", true);
   const at = isoMs(t.clock.now());
-  const [a, old, c] = ["lab-a", "lab-b", "lab-c"];
+  const [a, old, c] = [PROJECT.machineId, "other-devbox", "third-devbox"];
   const status = (machineId: string, s: "online" | "offline") => store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: s, lastSeenAt: at });
   for (const m of [a, old, c]) status(m, "online");
   leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
@@ -762,31 +761,56 @@ test("a lead's failover and a message's move skip a computer whose release can't
   expect(machines).toEqual([a, c]);
 });
 
-test("a first message's file goes to the computer its new lead starts on, not an older one ranked first", async () => {
+test.each(["immediate", "waiting for update", "usage hold", "registration retry"])("prepare the compatible computer before the first file and launch there once: %s", async (scenario) => {
   const t = hubWithTools();
   switches(t.hub).set("gpt-6.3-astra", true);
   const at = isoMs(t.clock.now());
-  const [old, b] = ["lab-a", "lab-b"];
-  for (const m of [old, b]) store(t.hub).machineUpsert({ machineId: m, name: m, nodeVersion: "1", status: "online", lastSeenAt: at });
+  const [old, destination] = ["devbox-a", "devbox-b"];
+  for (const machineId of [old, destination]) store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
   leadWiring(t.hub).ports.isOnline = () => true;
   await set(t, "gpt-6.3-astra");
-  link(t.hub).lacks = (m, cap) => m === old && cap === CAP_CODEX;
+  let blocked = scenario;
+  link(t.hub).lacks = (machine, cap) => cap === CAP_CODEX && (machine === old || blocked === "waiting for update");
+  leadWiring(t.hub).hooks.usageGate = (_project, machine) => machine === destination && blocked === "usage hold" ? "out of usage" : undefined;
   const calls: string[][] = [];
-  executors(t.hub).call = (async (machineId: string, _kind: string, input: { op: string }) => {
-    calls.push([input.op, machineId]);
-    return { kind: "ok" };
-  }) as never;
+  const registered = new Set<string>();
+  executors(t.hub).isConnected = () => true;
+  executors(t.hub).call = async (machine, kind, input) => {
+    if (input.op === "repo_scan") return { kind: "repos", cloneRoot: "/repos", repos: [] };
+    if (input.op === "folder_make") return { kind: "folder", path: input.path };
+    if (input.op === "project_upsert" || input.op === "put_file") {
+      const key = `${machine}/${input.projectId}`;
+      if (input.op === "project_upsert" && blocked === "registration retry") throw ExecutorError.failed(machine, kind, "registration failed");
+      calls.push([input.op, machine, input.projectId]);
+      if (input.op === "project_upsert") {
+        registered.add(key);
+      } else {
+        if (!registered.has(key)) throw ExecutorError.failed(machine, kind, "unknown project");
+        link(t.hub).lacks = () => false;
+      }
+    }
+    return { kind: "done" };
+  };
   const launch = leadWiring(t.hub).ports.launch;
   leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
-    calls.push(["launch", machineId]);
+    calls.push(["launch", machineId, rest[0].projectId]);
     return launch(machineId, ...rest);
   };
   const file = await put(t.hub, PERSON, { name: "proof.txt", dataB64: btoa("proof"), mime: "text/plain" });
-  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "read this", attachments: [file.attachmentId], clientRequestId: "first-file" });
-  expect(message.delivery).toBe("turn");
+  const { message, leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "read this", attachments: [file.attachmentId], clientRequestId: "first-file" });
+  if (scenario !== "immediate") {
+    expect(leadWaiting).toContain(scenario === "registration retry" ? "registration failed" : scenario === "usage hold" ? "out of usage" : "can't run Codex");
+    expect(chat(t.hub).isHeld(message)).toBe(true);
+    expect(calls).toEqual([]);
+    blocked = "none";
+    await Promise.all([sendHeld(t.hub, PROJECT), sendHeld(t.hub, PROJECT)]);
+  }
+  expect(chat(t.hub).byId(message.messageId)?.delivery).toBe("turn");
   expect(calls).toEqual([
-    ["put_file", b],
-    ["launch", b],
+    ["project_upsert", destination, PROJECT.projectId],
+    ["put_file", destination, PROJECT.projectId],
+    ["launch", destination, PROJECT.projectId],
   ]);
   expect(t.prompts.at(-1)).toContain(".fleetd/attachments/chat/proof.txt");
+  expect(t.prompts.at(-1)).not.toContain("not delivered");
 });
