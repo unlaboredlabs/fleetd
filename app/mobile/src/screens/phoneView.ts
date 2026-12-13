@@ -16,6 +16,12 @@ export function showEndInMenu(own: boolean, connected: boolean, driving: boolean
   return own && connected && !driving;
 }
 
+export function turnTransform(flat: boolean, degrees: number, scaleX: number, scaleY: number) {
+  "worklet";
+  if (flat) return [];
+  return [{ rotate: `${String(degrees)}deg` }, { scaleX }, { scaleY }];
+}
+
 export function turnScale(box: Size, device: Size, degrees: number, scale: number) {
   "worklet";
   if (degrees === 0) return scale;

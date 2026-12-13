@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
+import { moveOf } from "../../../desktop/src/renderer/screens/sessions/turn";
 import { zoomAbout } from "../../../desktop/src/shared/crop";
 import { clampView, PageTouches, toFrame } from "../screen";
-import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale } from "./phoneView";
+import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale, turnTransform } from "./phoneView";
 
 describe("phone inspection", () => {
+  it("keeps Flat at the input geometry even partway through a portrait-to-landscape turn", () => {
+    const box = { width: 390, height: 650 };
+    const frame = { width: 2400, height: 1080 };
+    const move = moveOf({ width: 292.5, height: 650 }, { width: 390, height: 175.5 }, -90);
+    if (move?.kind !== "turn") throw new Error("Expected a quarter turn");
+    const halfway = (1 + move.scale) / 2;
+    expect(turnTransform(false, move.degrees / 2, halfway, halfway)).toEqual([{ rotate: "45deg" }, { scaleX: halfway }, { scaleY: halfway }]);
+    expect(turnTransform(true, move.degrees / 2, halfway, halfway)).toEqual([]);
+    expect(toFrame({ x: 325, y: 325 }, box, frame, { zoom: 1, x: 0, y: 0 })).toEqual({ x: 2000, y: 540 });
+  });
+
   it("reloads an identical JPEG after repeated watches and retries without remounting the visible image", () => {
     const frame = { sessionId: "still", control: "agent", width: 100, height: 200, seq: 1, jpegB64: "same" } as const;
     const first = stageFrame({ top: "a" }, frame, 1);

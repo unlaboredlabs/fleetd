@@ -33,7 +33,7 @@ import { Icon } from "../ui/Icon";
 import { DeviceFrame } from "./DeviceFrame";
 import { DeviceStrip } from "./DeviceStrip";
 import { PhoneDock } from "./PhoneDock";
-import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale, type FrameSlots } from "./phoneView";
+import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale, turnTransform, type FrameSlots } from "./phoneView";
 import { usePhonePane } from "./usePhonePane";
 import { useReduceMotion } from "../ui/motion";
 import type { MenuItem } from "../ui/Menu";
@@ -468,9 +468,9 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   });
   moveTo.current = (frame) => {
     const was = stood.current;
+    if (was === null || reduce || flat) return;
     const next = placed({ width: frame.width, height: frame.height });
     const turnedTo = next.pose === undefined ? listed?.orientation : ROLL_WORD[next.pose.roll];
-    if (was === null || reduce) return;
     const move = moveOf(was.page, next.page, turnBetween(was.orientation, turnedTo));
     if (move === null) return;
     if (move.kind === "turn") {
@@ -491,7 +491,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const turningDuo = simulator && pose?.panel === "inner" ? device : undefined;
   const turning = useAnimatedStyle(() => {
     const scale = turningDuo && turnScale(boxV.value, turningDuo, spin.value, growX.value);
-    return { transform: [{ rotate: `${String(spin.value)}deg` }, { scaleX: scale ?? growX.value }, { scaleY: scale ?? growY.value }] };
+    return { transform: turnTransform(flat, spin.value, scale ?? growX.value, scale ?? growY.value) };
   });
   const host = hostOf(newest?.url);
   const canGo = addressable(state.hub.phase === "live" && state.hub.features?.includes(NAVIGATE) === true, card?.kind, control, ended);
