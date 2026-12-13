@@ -27,17 +27,18 @@ vi.mock("./scene", () => ({
   createStage: () => ({ resize, set: fit, software: () => false, picture: vi.fn(), dispose: vi.fn() }),
 }));
 
-function View({ control }: { control: boolean }) {
+function View({ control, flatOnly }: { control: boolean; flatOnly: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const flat = useRef<HTMLDivElement>(null);
-  const { handlers, toggleInspect } = useDeviceGestures(box, flat, stage as unknown as Stage, control ? input : undefined, place, pose);
-  return <><div ref={box} {...handlers}><div ref={flat} /></div><button onClick={toggleInspect}>Inspect</button></>;
+  const { handlers, toggleInspect } = useDeviceGestures(box, flat, flatOnly ? null : stage as unknown as Stage, control ? input : undefined, place, pose);
+  return <><div ref={box} {...handlers}><div ref={flat}><div /></div></div><button onClick={toggleInspect}>Inspect</button></>;
 }
 
-function setup() {
+function setup(flatOnly = false) {
   const host = document.createElement("div");
+  if (flatOnly) document.body.append(host);
   const root = createRoot(host);
-  const control = (on: boolean) => act(() => root.render(<View control={on} />));
+  const control = (on: boolean) => act(() => root.render(<View control={on} flatOnly={flatOnly} />));
   control(true);
   const box = host.firstElementChild as HTMLDivElement;
   box.getBoundingClientRect = () => new DOMRect(0, 0, 200, 400);
@@ -46,11 +47,17 @@ function setup() {
     box.dispatchEvent(new PointerEvent(`pointer${kind}`, { bubbles: true, clientX: x, clientY: 100, pointerId: id, pointerType: type }));
   };
   const inspect = () => act(() => host.querySelector("button")?.click());
-  const close = () => act(() => root.unmount());
+  const close = () => act(() => {
+    root.unmount();
+    host.remove();
+  });
   return { control, box, pointer, inspect, close };
 }
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
 
 describe("phone inspection", () => {
   it("measures the new dock layout before fitting a landscape pose", async () => {
@@ -137,12 +144,70 @@ describe("phone inspection", () => {
     close();
   });
 
+  it("delivers a stationary touch long before its release, only once", () => {
+    vi.useFakeTimers();
+    const { pointer, close } = setup();
+    pointer("down", 50, 1, "touch");
+    vi.advanceTimersByTime(100);
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    expect(input.onPointerUp).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(800);
+    pointer("up", 50, 1, "touch");
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    expect(input.onPointerUp).toHaveBeenCalledOnce();
+    close();
+  });
+
+  it("releases a forwarded drag on Inspect but drops pending touches on Inspect, handback or close", () => {
+    vi.useFakeTimers();
+    const { pointer, inspect, control, close } = setup();
+    pointer("down", 50);
+    pointer("move", 80);
+    inspect();
+    expect(input.onPointerUp).toHaveBeenCalledOnce();
+    pointer("up", 90);
+    inspect();
+    pointer("down", 50, 2, "touch");
+    inspect();
+    inspect();
+    pointer("down", 50, 3, "touch");
+    control(false);
+    control(true);
+    pointer("down", 50, 4, "touch");
+    close();
+    vi.advanceTimersByTime(900);
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    expect(input.onPointerUp).toHaveBeenCalledOnce();
+  });
+
+  it("maps the rotating flat display back to its pixels and ignores empty corners", () => {
+    const { box, pointer, close } = setup(true);
+    const frame = box.firstElementChild as HTMLDivElement;
+    const display = frame.firstElementChild as HTMLDivElement;
+    display.style.width = "200px";
+    display.style.height = "100px";
+    frame.style.transform = "matrix(0, 2, -2, 0, 10, 5)";
+    display.getBoundingClientRect = () => new DOMRect(10, -200, 200, 400);
+    pointer("down", 110);
+    expect(place.current?.(110, 100)).toEqual({ x: 0.75, y: 0.5 });
+    pointer("up", 110);
+    frame.style.transform = "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)";
+    display.getBoundingClientRect = () => new DOMRect(0, -106, 212, 212);
+    pointer("down", 5);
+    pointer("up", 5);
+    expect(input.onPointerDown).toHaveBeenCalledOnce();
+    expect(input.onPointerUp).toHaveBeenCalledOnce();
+    close();
+  });
+
   it("distinguishes a tap from an interrupted touch or a pinch without a stray remote press", () => {
+    vi.useFakeTimers();
     const { pointer, close } = setup();
     pointer("down", 50, 1, "touch");
     pointer("cancel", 50, 1, "touch");
     pointer("down", 50, 2, "touch");
     pointer("down", 150, 3, "touch");
+    vi.advanceTimersByTime(100);
     pointer("move", 180, 3, "touch");
     pointer("up", 50, 2, "touch");
     pointer("up", 180, 3, "touch");
@@ -150,8 +215,15 @@ describe("phone inspection", () => {
     expect(input.onPointerDown).not.toHaveBeenCalled();
     pointer("down", 50, 4, "touch");
     pointer("up", 50, 4, "touch");
+    vi.advanceTimersByTime(100);
     expect(input.onPointerDown).toHaveBeenCalledOnce();
     expect(input.onPointerUp).toHaveBeenCalledOnce();
+    pointer("down", 50, 5, "touch");
+    pointer("move", 60, 5, "touch");
+    vi.advanceTimersByTime(100);
+    pointer("up", 60, 5, "touch");
+    expect(input.onPointerDown).toHaveBeenCalledTimes(2);
+    expect(input.onPointerUp).toHaveBeenCalledTimes(2);
     close();
   });
 });

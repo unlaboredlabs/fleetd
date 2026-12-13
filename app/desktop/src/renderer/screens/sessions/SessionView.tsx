@@ -905,7 +905,10 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
   const finishScrub = () => {
     if (!resume.current) return;
     resume.current = false;
-    if (at < duration) play();
+    if (at >= duration) return;
+    if (replay === undefined) return play();
+    replay.replay.play("resume");
+    setPlaying(replay.replay.playing());
   };
   const snapshot = (i: number) => {
     pause();

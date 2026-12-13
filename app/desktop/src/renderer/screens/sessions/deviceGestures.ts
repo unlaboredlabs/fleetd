@@ -8,7 +8,11 @@ import type { Stage } from "./scene";
 export type FrameInput = ReturnType<typeof useFrameInput>;
 type Point = { x: number; y: number };
 type Press = PointerEvent<HTMLDivElement>;
-type Drag = { id: number; start: Point; kind: "device" | "pan" | "turn"; pending?: Press; moved?: boolean };
+type Drag = { id: number; start: Point; moved?: boolean } & (
+  | { kind: "device"; press: Press; pending?: number }
+  | { kind: "pan" | "turn" }
+);
+const PINCH_WINDOW_MS = 80;
 
 const arrows: Readonly<Record<string, readonly [number, number]>> = {
   ArrowUp: [0, -32], ArrowDown: [0, 32], ArrowLeft: [-32, 0], ArrowRight: [32, 0],
@@ -43,7 +47,8 @@ export function useDeviceGestures(
     if (!inspect) element.dataset.autofocus = "";
     element.focus({ preventScroll: true });
   }, [boxRef, takes, inspect]);
-  useLayoutEffect(() => {
+  useLayoutEffect(() => () => {
+    if (drag.current?.kind === "device") window.clearTimeout(drag.current.pending);
     drag.current = null;
     fingers.current.clear();
     keys.current.clear();
@@ -80,10 +85,21 @@ export function useDeviceGestures(
     }
   };
   const hit = (x: number, y: number) => {
-    const rect = (stage === null ? flatRef.current?.firstElementChild : boxRef.current)?.getBoundingClientRect();
+    const frame = stage === null ? flatRef.current : null;
+    const display = frame?.firstElementChild;
+    const rect = (stage === null ? display : boxRef.current)?.getBoundingClientRect();
     if (rect === undefined || rect.width === 0 || rect.height === 0) return false;
-    const u = (x - rect.left) / rect.width;
-    const v = (y - rect.top) / rect.height;
+    let u = (x - rect.left) / rect.width;
+    let v = (y - rect.top) / rect.height;
+    if (frame !== null && display != null) {
+      const matrix = getComputedStyle(frame).transform;
+      if (matrix !== "none") {
+        const local = new DOMMatrixReadOnly(matrix).inverse().transformPoint({ x: x - rect.left - rect.width / 2, y: y - rect.top - rect.height / 2, w: 0 });
+        const size = getComputedStyle(display);
+        u = 0.5 + local.x / Number.parseFloat(size.width);
+        v = 0.5 + local.y / Number.parseFloat(size.height);
+      }
+    }
     const point = stage === null ? (u >= 0 && u < 1 && v >= 0 && v < 1 ? { x: u, y: v } : null) : stage.pick(u, v);
     if (point === null) return false;
     placeRef.current = () => point;
@@ -96,8 +112,9 @@ export function useDeviceGestures(
     drag.current = null;
     if (current.kind !== "device" || remote === undefined) return;
     if (current.pending !== undefined) {
+      window.clearTimeout(current.pending);
       if (cancel) return;
-      remote.onPointerDown(current.pending);
+      remote.onPointerDown(current.press);
     }
     if (!cancel) hit(event.clientX, event.clientY);
     remote.onPointerUp(event);
@@ -113,14 +130,19 @@ export function useDeviceGestures(
       event.currentTarget.focus({ preventScroll: true });
       fingers.current.set(id, { x, y });
       if (fingers.current.size > 1) {
+        if (drag.current?.kind === "device") window.clearTimeout(drag.current.pending);
         drag.current = null;
         return;
       }
       if (remote !== undefined && hit(x, y)) {
-        const current: Drag = { id, start: { x, y }, kind: "device" };
+        const current: Drag = { id, start: { x, y }, kind: "device", press: { ...event, currentTarget: event.currentTarget } };
         drag.current = current;
-        if (event.pointerType === "touch") current.pending = { ...event, currentTarget: event.currentTarget };
-        else remote.onPointerDown(event);
+        if (event.pointerType === "touch") {
+          current.pending = window.setTimeout(() => {
+            delete current.pending;
+            remote.onPointerDown(current.press);
+          }, PINCH_WINDOW_MS);
+        } else remote.onPointerDown(event);
       } else {
         drag.current = { id, start: { x, y }, kind: event.shiftKey || stage === null ? "pan" : "turn" };
       }
@@ -148,8 +170,9 @@ export function useDeviceGestures(
       current.start = { x, y };
       if (current.kind === "device") {
         if (current.pending !== undefined) {
-          remote?.onPointerDown(current.pending);
+          window.clearTimeout(current.pending);
           delete current.pending;
+          remote?.onPointerDown(current.press);
         }
         if (hit(x, y)) remote?.onPointerMove(event);
       } else move(dx, dy, current.kind === "pan");
@@ -192,5 +215,9 @@ export function useDeviceGestures(
     onPaste: remote?.onPaste,
     onContextMenu: (event) => event.preventDefault(),
   };
-  return { handlers, inspect, toggleInspect: takes ? () => setInspect(!inspect) : undefined, face, zoomBy };
+  const toggleInspect = () => {
+    if (drag.current?.kind === "device") finish(drag.current.press, true);
+    setInspect(!inspect);
+  };
+  return { handlers, inspect, toggleInspect: takes ? toggleInspect : undefined, face, zoomBy };
 }

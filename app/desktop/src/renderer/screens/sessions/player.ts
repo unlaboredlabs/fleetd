@@ -211,10 +211,12 @@ export class Replay {
     return nearest;
   }
 
-  play(): void {
+  play(mode: "start" | "resume" = "start"): void {
     if (this.clock.playing || this.closed || this.failed) return;
     // At its end it starts again from the start; at the end of what is here so far, it plays on from there.
-    const from = this.time() >= this.track.endMs && this.complete ? 0 : this.time();
+    const ended = this.complete && this.time() >= this.track.endMs;
+    if (ended && mode === "resume") return;
+    const from = ended ? 0 : this.time();
     // After a paused seek the decoder was flushed: it starts again at the keyframe before.
     if (this.flushed || this.wanted !== undefined || from === 0) this.restart(from);
     this.clock = { at: from, since: this.now(), speed: this.clock.speed, playing: true };

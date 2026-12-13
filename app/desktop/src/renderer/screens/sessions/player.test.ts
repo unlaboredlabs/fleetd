@@ -122,14 +122,14 @@ describe("a recording's MP4", () => {
 });
 
 describe("the screen player's replay", () => {
-  const setup = () => {
+  const setup = (complete = true) => {
     const file = nodeMp4(FRAMES);
     const track = readMp4(file) as Track;
     const dec = fakeDecoder();
     const page = fakePage();
     const drawn: number[] = [];
     const times: number[] = [];
-    const replay = new Replay(file, track, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts), onTime: (t) => times.push(t) }, { make: dec.make, now: page.now, frame: page.frame });
+    const replay = new Replay(file, track, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts), onTime: (t) => times.push(t) }, { make: dec.make, now: page.now, frame: page.frame }, complete);
     return { replay, dec, page, drawn, times };
   };
 
@@ -155,6 +155,21 @@ describe("the screen player's replay", () => {
     expect(dec.fed.map((f) => f.first)).toEqual([4, 5, 6]);
     expect(dec.fed[0]?.type).toBe("key");
     expect(drawn).toEqual([2_080]);
+  });
+
+  it.each([true, false])("resumes scrubbing past the video without rewinding (complete: %s)", (complete) => {
+    const { replay } = setup(complete);
+    replay.play();
+    replay.pause();
+    replay.seek(60_000);
+    expect(replay.loaded().ms).toBeLessThan(60_000);
+    replay.play("resume");
+    expect(replay.time()).toBe(replay.loaded().ms);
+    expect(replay.playing()).toBe(!complete);
+    if (complete) {
+      replay.play();
+      expect(replay.time()).toBe(0);
+    }
   });
 
   it("past the end (a session longer than its video) shows its last picture, paused", async () => {
