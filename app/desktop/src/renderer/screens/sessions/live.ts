@@ -197,7 +197,9 @@ export function useFrameInput(
   const raf = useRef<number | undefined>(undefined);
   useEffect(() => () => {
     if (raf.current !== undefined) cancelAnimationFrame(raf.current);
-  }, []);
+    raf.current = undefined;
+    pending.current = null;
+  }, [enabled, sessionId]);
   const { hub } = useDataLayer();
   if (!enabled || frame === undefined) return undefined;
   const send = (input: BrowserInput) => sendInput(hub, sessionId, input);
@@ -208,12 +210,17 @@ export function useFrameInput(
   const button = (n: number) => BUTTONS[n] ?? "none";
   return {
     onPointerDown: (e: PointerEvent<HTMLElement>) => {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      if (place?.current == null) e.currentTarget.setPointerCapture(e.pointerId);
       e.currentTarget.focus();
       send({ kind: "mouse", action: "pressed", ...at(e), button: button(e.button), clickCount: e.detail === 2 ? 2 : 1, modifiers: modifiersOf(e) });
     },
-    onPointerUp: (e: PointerEvent<HTMLElement>) =>
-      send({ kind: "mouse", action: "released", ...at(e), button: button(e.button), clickCount: e.detail === 2 ? 2 : 1, modifiers: modifiersOf(e) }),
+    onPointerUp: (e: PointerEvent<HTMLElement>) => {
+      if (pending.current !== null) {
+        send(pending.current);
+        pending.current = null;
+      }
+      send({ kind: "mouse", action: "released", ...at(e), button: button(e.button), clickCount: e.detail === 2 ? 2 : 1, modifiers: modifiersOf(e) });
+    },
     onPointerMove: (e: PointerEvent<HTMLElement>) => {
       // One move a frame at most: the newest replaces any not sent yet.
       pending.current = { kind: "mouse", action: "moved", ...at(e), button: (e.buttons & 1) === 1 ? "left" : "none", modifiers: modifiersOf(e) };
