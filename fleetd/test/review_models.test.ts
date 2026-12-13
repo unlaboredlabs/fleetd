@@ -1075,7 +1075,10 @@ test("a refused handoff remains pending until authorized recovery sends once to 
   expect(l.run().sent).toBeUndefined();
   expect(attempts).toHaveLength(1);
   Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
-  await l.reviews.decide(PROJECT, fix, () => ["not-the-writer"]);
+  await l.reviews.decide(PROJECT, fix, () => ({
+    funding: ["not-the-writer"],
+    retry: () => { throw new Error("A writer handoff must not retry a reviewer."); },
+  }));
   await l.reviews.decide(PROJECT, fix);
   l.restart();
   await l.reviews.again(l.change());
