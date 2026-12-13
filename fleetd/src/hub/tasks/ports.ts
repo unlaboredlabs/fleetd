@@ -36,6 +36,7 @@ import { pendingQuestionText } from "../executor/thread_view.ts";
 import { stepOf } from "../agents/paging.ts";
 import { deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
 import { doneWhenText } from "../leads/digest.ts";
+import { noteResult } from "../leads/owed.ts";
 import { decisions } from "../ledger/decisions.ts";
 import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
@@ -337,6 +338,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
+            ...(request.funding ? { funding: request.funding } : {}),
             ...(request.steer ? { steer: request.steer } : {}),
             ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
@@ -497,8 +499,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       if (steer === undefined) throw new Error("the steer area isn't started");
       await steer.tell(helper, writer, text);
     },
-    wake: (r, kind, text, fold, workstreamId, ask) =>
-      leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(ask ? { ask } : {}), ...(fold !== undefined ? { fold } : {}), ...(workstreamId ? { workstreamId } : {}) }),
+    wake: (r, kind, text, fold, workstreamId, ask) => {
+      leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(ask ? { ask } : {}), ...(fold !== undefined ? { fold } : {}), ...(workstreamId ? { workstreamId } : {}) });
+      // A research order's last result: its answer is owed to the person until the lead settles it.
+      if (kind === "task_result" && workstreamId) noteResult(hub, r, workstreamId);
+    },
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
       const model = modelOf(hub, r, profile);

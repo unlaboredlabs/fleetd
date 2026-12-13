@@ -13,7 +13,7 @@ import { FilterBar } from "./FilterBar";
 import { Insights } from "./Insights";
 import { LinkedSheet, TranscriptSheet } from "./Sheets";
 import { Timeline } from "./Timeline";
-import { linkedKeeps, useLinked, useNames, useTimeData, useWindow, type Linked } from "./data";
+import { linkedKeeps, openSpansTo, useLinked, useNames, useTimeData, useWindow, type Linked } from "./data";
 import { loadFilters, queryOf, saveFilters, type Filters } from "./filters";
 import { ROLE_WORD, agentName, fmtDur, isMissingEmpty, missing, missingSentence } from "./format";
 import { barsFor, buildModel } from "./model";
@@ -151,7 +151,8 @@ export function TimeScreen(props: TimeScreenProps) {
       setTab("timeline");
       return;
     }
-    setLinked(l);
+    // Stamped with its opening, so an answer kept from an earlier opening is read again rather than shown as now.
+    setLinked({ ...l, openedMs: Date.now() });
   };
 
   const listHighlight = () => {
@@ -190,7 +191,7 @@ export function TimeScreen(props: TimeScreenProps) {
     [compareOn],
   );
 
-  const linkedAnswer = useLinked(query, linked, model?.spans ?? noSpans);
+  const linkedList = useLinked(query, linked, model?.spans ?? noSpans, data.spansReadMs);
   const windowAnswer = useWindow(windowAt);
 
   const waitingOnHub = offline !== undefined && !data.spansDone;
@@ -358,9 +359,10 @@ export function TimeScreen(props: TimeScreenProps) {
       />
       <LinkedSheet
         title={linked?.title}
-        answer={linkedAnswer}
+        answer={linkedList.answer}
         names={names}
         nowMs={nowMs}
+        asOfMs={linkedList.answer?.ok === true ? openSpansTo(query, linkedList.readMs, nowMs) : undefined}
         onClose={() => setLinked(undefined)}
         onSpan={(x) => {
           setLinked(undefined);
