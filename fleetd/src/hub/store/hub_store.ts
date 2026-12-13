@@ -17,6 +17,7 @@ import type { Executors } from "../executor/index.ts";
 import * as projectSettings from "../project_lead/store.ts";
 import * as avatar from "../projects/avatar.ts";
 import * as icon from "../projects/icon.ts";
+import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import type { HubDb } from "./db.ts";
 
@@ -159,11 +160,12 @@ export const MACHINE_KEEPS = [
 ] as const;
 
 /** `machineRemove`'s deletes, in the caller's transaction. Only machine-owned rows go; bots stay. How many rows went. */
-function forgetMachine(conn: Database, m: string): number {
+function forgetMachine(db: HubDb, m: string): number {
+  const { conn } = db;
   let n = 0;
   conn.query("UPDATE leads SET switch_due = 4 WHERE coalesce(thread_machine, machine_id) = ?").run(m);
-  const pending = conn.query<{ write_id: number; thread_id: string; client_request_id: string; steer_id: string | null; machine_id: string; project_id: string }, [string]>(
-    `SELECT q.write_id, q.thread_id, q.client_request_id, q.steer_id, l.machine_id, l.project_id FROM queued_writes q
+  const pending = conn.query<{ write_id: number; thread_id: string; client_request_id: string; steer_id: string | null; sent_ms: number | null; machine_id: string; project_id: string }, [string]>(
+    `SELECT q.write_id, q.thread_id, q.client_request_id, q.steer_id, q.sent_ms, l.machine_id, l.project_id FROM queued_writes q
      JOIN leads l ON coalesce(l.thread_machine, l.machine_id) = q.machine_id AND l.thread_id = q.thread_id
      JOIN projects p ON p.machine_id = l.machine_id AND p.project_id = l.project_id
      WHERE q.machine_id = ? AND q.wake_id IS NULL`).all(m);
@@ -172,8 +174,15 @@ function forgetMachine(conn: Database, m: string): number {
     if (row.steer_id) return conn.query(`SELECT 1 FROM steers s JOIN workstreams w ON w.n = CAST(substr(s.workstream_id, 2) AS INTEGER)
       WHERE s.n = CAST(substr(?, 2) AS INTEGER) AND s.run_id = ? AND s.task_id IS NULL AND w.machine_id = ? AND w.project_id = ?`)
       .get(row.steer_id, run, row.machine_id, row.project_id);
-    return conn.query(`SELECT 1 FROM lead_run_inputs WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`)
-      .get(row.machine_id, row.project_id, m, row.thread_id, run);
+    const binding = [row.machine_id, row.project_id, m, row.thread_id, run] as const;
+    const match = `machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`;
+    const input = conn.query(`SELECT json_type(input, '$.intents') IS NOT NULL AND json_type(input, '$.wakeEvents') IS NULL
+      AND json_type(input, '$.wakeTemplate') IS NULL AS legacy FROM lead_run_inputs WHERE ${match}`).get(...binding) as { legacy: number } | null;
+    if (input?.legacy && row.sent_ms === null && row.client_request_id.startsWith("fleetd-wake:")) {
+      const template = prompts(db).forThread(m, row.thread_id).get("lead.wake").text;
+      conn.query(`UPDATE lead_run_inputs SET input = json_insert(input, '$.wakeTemplate', ?) WHERE ${match}`).run(template, ...binding);
+    }
+    return input;
   });
   n += conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND write_id NOT IN (SELECT value FROM json_each(?))")
     .run(m, JSON.stringify(keep.map(row => row.write_id))).changes;
@@ -374,7 +383,7 @@ export class HubStore {
    * under the same project ids stay. Safe to run again. How many rows went.
    */
   machineRemove(machineId: MachineId): number {
-    return this.db.transaction((conn) => forgetMachine(conn, machineId));
+    return this.db.transaction(() => forgetMachine(this.db, machineId));
   }
 
   /**

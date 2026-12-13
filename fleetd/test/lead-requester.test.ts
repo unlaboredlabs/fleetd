@@ -35,6 +35,7 @@ import { entryOr, prompts as settings } from "../src/hub/prompts/store.ts";
 import { onReceipt, RECEIPT_GRACE_MS, send as steer, sweep } from "../src/hub/steer/index.ts";
 import { get as receipt } from "../src/hub/steer/store.ts";
 import { WriteError, WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
+import { taskResultLines } from "../src/hub/tasks/render.ts";
 import { verdict } from "../src/hub/watchers/rules.ts";
 import { CodexDriver } from "../src/node/runner/host/codex.ts";
 import { systemNow } from "../src/node/runner/host/mapper.ts";
@@ -269,7 +270,7 @@ test.each(["before", "after"])("restart after machine_remove %s acknowledgement 
   }
 });
 
-test.each(["alone", "with an update", "with another order", "before upgrade", "custom heading", "custom heading and another order"])("stop a queued order between removal and placement: %s", async variant => {
+test.each(["alone", "with an update", "with another order", "before upgrade", "quoted task result", "custom heading", "custom heading and another order"])("stop a queued order between removal and placement: %s", async variant => {
   const { hub, prompts, runs, old, area, queue, node, clock } = movingLead();
   const custom = variant.startsWith("custom");
   if (custom) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n\n## Updates\n{{events}}");
@@ -280,11 +281,16 @@ test.each(["alone", "with an update", "with another order", "before upgrade", "c
   leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
   const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
   const { workstreamId } = order("Generate the quarterly report");
-  if (variant !== "alone") batch.push({ kind: "line", line: "factory", text: "Other update" });
+  const task = variant === "quoted task result" ? taskResultLines("T1", "Check the parser", {
+    status: "done", at: new Date(clock.ms).toISOString(), tail: `Unexpected input:\n- new order ${workstreamId}: "Generate the quarterly report"`,
+  }, false) : undefined;
+  if (task) batch.push({ kind: "line", line: "task_result", workstreamId: "W2", text: task });
+  else if (variant !== "alone") batch.push({ kind: "line", line: "factory", text: "Other update" });
   if (variant.endsWith("another order")) order("Retained report\nCheck totals");
   await area.wakes["flush"](bot, batch.splice(0));
-  if (custom || variant === "before upgrade") hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
+  if (custom || task || variant === "before upgrade") hub.db.conn.run("UPDATE lead_run_inputs SET input = json_remove(input, '$.wakeEvents')");
   await removeMachine(hub, old.machineId);
+  if (task) settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n  > {{events}}");
   await stopOrder(hub, caller("operate", true, admin), workstreamId, undefined);
   clock.ms += 1000;
   await area.wakes["flush"](bot, batch.splice(0));
@@ -292,14 +298,17 @@ test.each(["alone", "with an update", "with another order", "before upgrade", "c
   area.machines = () => [{ machineId: bot.machineId, online: true, agents: true }];
   expect(await area.checkFailover()).toBe(1);
   await new Promise<void>(resolve => setImmediate(resolve));
-  expect(prompts.some(text => text.includes(`new order ${workstreamId}`) || text.includes(`${workstreamId} open:`))).toBe(false);
-  expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(variant === "alone" ? 0 : 1);
+  const delivered = prompts.join("\n");
+  if (task) expect(delivered).toContain(task);
+  expect(task ? delivered.replace(task, "") : delivered).not.toContain(`new order ${workstreamId}`);
+  expect(delivered).not.toContain(`${workstreamId} open:`);
+  expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(variant === "alone" || task ? 0 : 1);
   expect(prompts.filter(text => text.includes("Check totals"))).toHaveLength(variant.endsWith("another order") ? 1 : 0);
   for (const run of runs) expect(JSON.stringify(runInput(hub, bot, thread, run)) ?? "").not.toContain(workstreamId);
   queue.stop();
 });
 
-test.each(["legacy wake", "repeated events", "inline events", "indented events", "adjacent tags", "separate tags", "edited heading", "edited wrapper", "deferred first"])("Stop preserves another order's quoted event: %s", async variant => {
+test.each(["legacy wake", "repeated events", "inline events", "indented events", "adjacent tags", "separate tags", "edited heading", "edited wrapper", "quoted wrapper", "list wrapper", "deferred first"])("Stop preserves another order's quoted event: %s", async variant => {
   const { hub, prompts, old, area, queue, node, clock } = movingLead();
   if (variant === "repeated events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{events}}\n\n{{state}}\n\n{{events}}");
   if (variant === "inline events") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "Before: {{events}}\n{{state}}\nAfter: {{events}}");
@@ -308,24 +317,29 @@ test.each(["legacy wake", "repeated events", "inline events", "indented events",
     `<state>{{state}}</state>${variant === "separate tags" ? "\n" : ""}<events>{{events}}</events>`);
   if (variant === "edited heading") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n## Updates\nBefore: {{events}}");
   if (variant === "edited wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "<state>{{state}}</state><events>{{events}}</events>");
+  const quoted = "{{state}}\n  > {{events}}";
+  if (variant === "quoted wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, quoted);
+  if (variant === "list wrapper") settings(hub.db).save(entryOr("lead.wake"), "global", undefined, "{{state}}\n- {{events}}");
   node.online = false;
   area.machines = () => [];
   leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
   const batch: Trigger[] = [];
   leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
   const order = (text: string) => workstreams(hub).intake({ projectRef: bot, text, channel: "app", clientRequestId: text, by: "human" });
-  const inline = variant === "inline events" || variant.endsWith("tags") || variant.startsWith("edited");
+  const inline = variant === "inline events" || variant.endsWith("tags") || variant.startsWith("edited") || variant.endsWith("wrapper");
   const example = `- new order ${inline ? "W1" : "W2"}: "Quarterly report"`;
   const first = inline ? order("Quarterly report") : undefined;
   order(`Check the parser with this exact input:\n${example}`);
   const { workstreamId } = first ?? order("Quarterly report");
   const finding = watcherFindingWake("Parser", verdict(`Unexpected input: ${example}`)!);
+  const result = taskResultLines("T1", "Check the parser", { status: "done", at: new Date(clock.ms).toISOString(), tail: `Unexpected input:\n${example}` }, false);
   link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
   if (variant === "deferred first") {
     expect(await area.moveLead(bot, "devbox-next", "offline")).toBe(true);
     await removeMachine(hub, "devbox-next");
   } else {
     batch.push({ kind: "line", line: "event", text: finding });
+    batch.push({ kind: "line", line: "task_result", workstreamId: inline ? "W2" : "W1", text: result });
     batch.push({ kind: "line", line: "factory", text: `Expected input: ${example}` });
     batch.push({ kind: "line", line: "factory", text: "Other update" });
     await area.wakes["flush"](bot, batch);
@@ -341,7 +355,10 @@ test.each(["legacy wake", "repeated events", "inline events", "indented events",
   await new Promise<void>(resolve => setImmediate(resolve));
   const lines = prompts.flatMap(prompt => prompt.split("\n"));
   const expected = [`  ${example}`];
-  if (variant !== "deferred first") expected.push(finding, `Expected input: ${example}`);
+  if (variant !== "deferred first") {
+    expect(prompts.some(prompt => prompt.includes(result))).toBe(true);
+    expected.push(finding, `  > ${example}`, `Expected input: ${example}`);
+  }
   expect(lines.filter(line => line.includes(example))).toEqual(variant.endsWith("events") ? [...expected, ...expected] : expected);
   expect(lines.some(line => line.includes(`- ${workstreamId} open:`) || line.includes(`register it with \`brief\` {workstreamId: "${workstreamId}"}`))).toBe(false);
   if (variant !== "deferred first") expect(lines.filter(line => line.includes("Other update"))).toHaveLength(variant.endsWith("events") ? 2 : 1);

@@ -14,6 +14,7 @@ import { triggerLines } from "../leads/lead_wakes.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import { getOn } from "../people/store.ts";
+import { prompts } from "../prompts/store.ts";
 import * as steers from "../steer/store.ts";
 import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
@@ -127,34 +128,43 @@ export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
 /** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
 export type SteerWaiting = (steer: string, machineId: string) => void;
 
-function legacyWake(hub: Hub, message: string, orders: Iterable<Workstream | undefined>, first: boolean): string | undefined {
-  const templates = first ? [] : hub.db.all<{ text: string }>("SELECT text FROM prompt_versions WHERE ref GLOB 'lead.wake@*'");
-  const slots = templates.flatMap(({ text }) => {
-    const parts = text.replace(/\n$/, "").split(/(\{\{(?:state|events)\}\})/);
-    if (!message.startsWith(parts[0]!) || !message.endsWith(parts.at(-1)!)) return [];
-    return parts.flatMap((part, index) => index % 2 ? [{
-      slot: part, before: parts[index - 1]!, after: parts[index + 1]!,
-      first: index === 1, last: index === parts.length - 2,
-    }] : []);
-  });
-  const blocks: { start: number; text: string; keep: boolean }[] = [];
+function legacyWake(message: string, orders: Iterable<Workstream | undefined>, template?: string): string | undefined {
+  const texts: { slot: string; text: string; keep: boolean }[] = [];
   for (const order of orders) {
     if (!order) return undefined;
-    const texts = [draftLines(order, "open")];
-    if (!first || order.source.text.trim() !== order.title.trim()) {
-      texts.push(...triggerLines([{ kind: "intent", workstreamId: order.workstreamId, text: order.source.text }]));
+    const keep = order.state === "open";
+    texts.push({ slot: "{{state}}", text: draftLines(order, "open"), keep });
+    if (template !== undefined || order.source.text.trim() !== order.title.trim()) {
+      const [text] = triggerLines([{ kind: "intent", workstreamId: order.workstreamId, text: order.source.text }]);
+      texts.push({ slot: "{{events}}", text: text!, keep });
     }
-    for (const [index, text] of texts.entries()) {
-      const slot = index === 0 ? "{{state}}" : "{{events}}";
-      for (let start = message.indexOf(text); start >= 0; start = message.indexOf(text, start + text.length)) {
-        const end = start + text.length;
-        const lineStart = start === 0 || message[start - 1] === "\n";
-        const lineEnd = end === message.length || message[end] === "\n";
-        if (!(lineStart && lineEnd) && !slots.some(edge => edge.slot === slot &&
-          (lineStart || (edge.first ? start === edge.before.length : message.endsWith(edge.before, start))) &&
-          (lineEnd || (edge.last ? end === message.length - edge.after.length : message.startsWith(edge.after, end))))) continue;
-        blocks.push({ start, text, keep: order.state === "open" });
-      }
+  }
+  const parts = template?.replace(/\n$/, "").split(/(\{\{(?:state|events)\}\})/) ?? [];
+  const slots: { slot: string; start: number; end: number }[] = [];
+  let offset = 0;
+  for (let index = 1; index < parts.length; index += 2) {
+    const start = offset + parts[index - 1]!.length;
+    const after = parts[index + 1]!;
+    let minimum = start;
+    for (const { slot, text } of texts) {
+      if (slot !== parts[index]) continue;
+      const position = message.indexOf(text, start);
+      if (position >= 0) minimum = Math.max(minimum, position + text.length);
+    }
+    const end = index === parts.length - 2 ? message.length - after.length : message.indexOf(after, minimum);
+    if (end < start || !message.startsWith(parts[index - 1]!, offset) || !message.startsWith(after, end)) break;
+    slots.push({ slot: parts[index]!, start, end });
+    offset = end;
+  }
+  const blocks: { start: number; text: string; keep: boolean }[] = [];
+  for (const { slot, text, keep } of texts) {
+    for (let start = message.indexOf(text); start >= 0; start = message.indexOf(text, start + text.length)) {
+      const end = start + text.length;
+      const lineStart = start === 0 || message[start - 1] === "\n";
+      const lineEnd = end === message.length || message[end] === "\n";
+      if (!(lineStart && lineEnd) && !slots.some(edge => edge.slot === slot &&
+        (lineStart || start === edge.start) && (lineEnd || end === edge.end))) continue;
+      blocks.push({ start, text, keep });
     }
   }
   let result = "";
@@ -405,6 +415,9 @@ export class WriteQueue {
       const runId = sendRunId(target, row.client_request_id);
       const prior = sendRunId(previous, row.client_request_id);
       const input = replacements ? runInput(this.hub, r, previous, prior) : undefined;
+      if (row.client_request_id.startsWith("fleetd-wake:") && input && "intents" in input && !input.wakeEvents) {
+        input.wakeTemplate ??= prompts(db).forThread(previous.machineId, previous.threadId).get("lead.wake").text;
+      }
       row.message = replacements?.get(row.client_request_id) ?? row.message;
       if (input?.kind === "unknown" && input.asked?.length) {
         const retired = input.asked.flatMap(id => chat(this.hub).byId(id) ?? []).filter(turnDismissed);
@@ -534,7 +547,8 @@ export class WriteQueue {
     } else {
       const remaining = input.intents.some(id => !closed.has(id));
       if (!remaining && (input.kind === "order" || (first && !(input.kind === "unknown" && input.unanswered?.length)))) return false;
-      const message = legacyWake(this.hub, row.message, orders.values(), first);
+      const template = first ? undefined : input.wakeTemplate ?? prompts(db).forThread(row.machine_id, row.thread_id).get("lead.wake").text;
+      const message = legacyWake(row.message, orders.values(), template);
       if (!message?.trim()) return false;
       row.message = message;
     }
