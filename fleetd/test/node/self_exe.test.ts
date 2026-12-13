@@ -2,7 +2,7 @@
 // one leaves the pin alone, and the next start removes only the pins nothing runs from, the Rust session host's
 // `fleetd-agent-` pins of older nodes included.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pinFrom } from "../../src/node/self_exe.ts";
 import { tempHome } from "../helpers.ts";
@@ -107,14 +107,33 @@ test("a reused PID never adopts or removes legacy temporary files or unknown nam
   expect(readFileSync(target, "utf8")).toBe("binary");
 });
 
-test("a new pin leaves an interrupted writer's private staging untouched", () => {
+test("a hard stop mid-copy leaves the published pin intact and the next writer ignores private residue", () => {
   const { installed, home, bin } = fixture();
-  const interrupted = mkdtempSync(join(bin, ".fleetd-pin-"));
-  const partial = join(interrupted, "binary");
-  writeFileSync(partial, "partial");
-  const target = pin(installed, home, 4242, "darwin");
+  const target = join(bin, "fleetd-bun-4242");
+  writeFileSync(target, "previous");
+  const writer = `
+    import { writeFileSync } from "node:fs";
+    import { pinFrom } from ${JSON.stringify(import.meta.resolve("../../src/node/self_exe.ts"))};
+    pinFrom(${JSON.stringify(installed)}, ${JSON.stringify(home)}, 4242, "darwin", undefined, {
+      alive: () => false, runningExes: () => new Set(),
+      copyFileSync(_, dest) {
+        writeFileSync(dest, "partial");
+        process.kill(process.pid, "SIGKILL");
+      },
+    });
+  `;
+  const stopped = Bun.spawnSync([process.execPath, "-e", writer], { cwd: home, env: { HOME: home, FLEETD_HOME: home, TMPDIR: home } });
+  expect(stopped.signalCode).toBe("SIGKILL");
+  expect(readFileSync(target, "utf8")).toBe("previous");
+  const [stage, published] = readdirSync(bin).sort();
+  expect(stage).toMatch(/^\.fleetd-pin-/);
+  expect(published).toBe("fleetd-bun-4242");
+  const partial = join(bin, stage!, "binary");
+  expect(readFileSync(partial, "utf8")).toBe("partial");
+  expect(pin(installed, home, 4242, "darwin")).toBe(target);
   expect(readFileSync(target, "utf8")).toBe("binary");
   expect(readFileSync(partial, "utf8")).toBe("partial");
+  expect(readdirSync(bin).sort()).toEqual([stage, published]);
 });
 
 test("cleanup never removes unexpected files or masks the original copy error", () => {
