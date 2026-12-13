@@ -228,6 +228,55 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.direct {
+  --sender-inset: 41px;
+  padding-left: calc(var(--pad) + var(--sender-inset));
+}
+.directSender {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: 0 0 2px var(--space-3);
+  white-space: nowrap;
+}
+.directLink {
+  display: flex;
+  min-width: 0;
+  color: var(--text);
+  text-decoration: none;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  font-weight: var(--weight-strong);
+}
+.directLink:hover {
+  text-decoration: underline;
+}
+.directLink .directAvatar {
+  position: absolute;
+  left: calc(-1 * var(--sender-inset));
+  top: 1px;
+}
+.directLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 12px;
+  line-height: var(--leading-xs);
+  color: var(--quiet);
+}
+.direct .theirs {
+  border-top-left-radius: var(--tight);
+}
+@container (max-width: 480px) {
+  .direct {
+    --sender-inset: 37px;
+  }
+  .directSender {
+    padding-left: var(--space-2);
+  }
+}
 /* Yours, on the right. */
 .mine {
   align-items: flex-end;
