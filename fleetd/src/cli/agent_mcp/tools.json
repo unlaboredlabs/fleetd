@@ -2135,9 +2135,22 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read open findings, pending decisions and people's reviews. pr: URL or number; omitted: own or queued PRs.",
+   "description": "PR reviews. index:true lists findings; item reads evidence.",
    "inputSchema": {
     "properties": {
+     "cursor": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+     },
+     "index": {
+      "type": "boolean"
+     },
+     "item": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+     },
      "pr": {
       "maxLength": 500,
       "minLength": 1,
@@ -3905,6 +3918,15 @@
    }
   },
   "review_read": {
+   "/cursor": {
+    "expected": "a string"
+   },
+   "/index": {
+    "expected": "a boolean"
+   },
+   "/item": {
+    "expected": "a string"
+   },
    "/pr": {
     "expected": "a string"
    }

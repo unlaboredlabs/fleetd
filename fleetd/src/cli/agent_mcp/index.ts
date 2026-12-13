@@ -266,6 +266,9 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   } catch (unreachable) {
     return unreachableResult(unreachable);
   }
+  if (call.op === "review_read" && (call.index || call.item || call.cursor) && isObject(answer.result) && "prs" in answer.result) {
+    return errorResult("This workspace does not support review pages yet. Retry after the workspace updates.");
+  }
   return isObject(answer.result) && "op" in answer.result ? browserResult(answer) : toolResult(answer);
 }
 

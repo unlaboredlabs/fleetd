@@ -70,7 +70,7 @@ export function registerLeadCalls(hub: Hub): void {
   calls.register("review_verdict", (caller, call) =>
     leadReviewVerdict(hub, { projectRef: caller.projectRef, by: caller.by, threadId: caller.threadId, via: caller.via, ...(caller.agent.kind === "task" ? { task: caller.agent.taskId } : {}) }, call),
   );
-  calls.register("review_read", (caller, call) => reviewRead(hub, caller, call as { pr?: unknown }));
+  calls.register("review_read", (caller, call) => reviewRead(hub, caller, call));
   calls.register("review_plan", (caller, call) => {
     if (caller.agent.kind !== "lead") throw new ToolError("forbidden", "Only the bot's lead can answer a review request.");
     return trainArea(hub).reviews.decide(caller.projectRef, call as unknown as ReviewDecision, reviewAccountGuard(hub, caller));
