@@ -51,7 +51,7 @@ function isLeadThread(hub: Hub, machineId: string, threadId: string): boolean {
   try {
     return leads(hub)
       .records.leadsList()
-      .some((l) => threadMachineOf(l) === machineId && l.threadId === threadId);
+      .some((l) => threadMachineOf(l) === machineId && l.threadId === threadId && !leads(hub).records.handingOff(l.projectRef));
   } catch (error) {
     console.warn("usage: listing leads failed:", error);
     return false;

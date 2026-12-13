@@ -18,6 +18,8 @@ import { link } from "../link/server.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import { accountFromKey } from "../claude_accounts/setup.ts";
+import { accountOfData } from "../usage/state.ts";
+import { leadLogin } from "./usage.ts";
 import { providerFor, providerOf } from "../model_accounts/providers.ts";
 import { executors } from "../executor/index.ts";
 import { executorHooks } from "../executor/hooks.ts";
@@ -208,6 +210,14 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       (error) => console.info(`lead profile switch: ${r.projectId} on ${r.machineId} waits: ${error instanceof Error ? error.message : String(error)}`),
     );
   switchLeads();
+  follow(hub, ["usage.resumed"], (event) => {
+    const data = event.data as Record<string, unknown> | undefined;
+    if (!event.machineId || data?.breakerCleared !== true) return;
+    for (const project of area.records.leadsSwitchDue()) {
+      if (!area.waitingForUsage(project, event.machineId)) continue;
+      if (leadLogin(hub, project, event.machineId).account === accountOfData(data)) void switchLead(project);
+    }
+  });
   const sleep = o.sleep ?? hubSleep(hub);
   // Track already-offline machines at hub start and check failover once online machines link.
   for (const m of store(hub).machinesList()) {

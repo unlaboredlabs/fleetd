@@ -12,15 +12,21 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { WriteError, writeQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { accounts } from "../src/hub/claude_accounts/tools.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { queuePorts } from "../src/hub/leads/seams.ts";
+import { link } from "../src/hub/link/server.ts";
 import { picks } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { statusRows } from "../src/hub/status/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
+import { wireUsage } from "../src/hub/usage/loops.ts";
+import { usage } from "../src/hub/usage/wire.ts";
 import type { AiPicksGetOutput, ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -193,6 +199,115 @@ test("a restart a launch would refuse (out of usage, moved to the cloud) never s
 
 const set = (t: ReturnType<typeof hubWithTools>, model: string) =>
   t.call<AiPicksGetOutput>("ai_picks_set", { ...PROJECT, part: "leads", pick: { model, reasoning: "high" } });
+
+const astra = "gpt-6.3-astra";
+
+async function meteredLead() {
+  const fixture = hubWithTools();
+  const { hub, clock } = fixture;
+  const { machineId } = PROJECT;
+  const at = isoMs(clock.now());
+  store(hub).machineUpsert({ machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: at });
+  leadWiring(hub).ports.isOnline = () => true;
+  const held = { sealedOn: [{ machineId, fingerprint: "ab12cd34" }], updatedAt: at };
+  accounts(hub).putHubApi(held);
+  accounts(hub).putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+  switches(hub).set(astra, true);
+  picks(hub).set(PROJECT, "leads", { model: "claude-opus-5-5", reasoning: "max" });
+  wireUsage(hub);
+  const meter = usage(hub);
+  await meter.drain();
+  const pause = async (account: string, first = `${account}-one`) => {
+    for (const threadId of [first, `${account}-two`]) {
+      accounts(hub).setThreadAccountKey(machineId, threadId, account);
+      events(hub).append({ type: "thread.usage_limited", machineId, threadId, at, summary: "rate limited", data: { usageClass: "rate_limit", proxy: true } });
+    }
+    await meter.drain();
+  };
+  const select = async (model: string) => {
+    await set(fixture, model);
+    const release = await chat(hub).sending(PROJECT);
+    release();
+  };
+  const reason = () => statusRows(hub)[0]?.usagePausedReason;
+  return { ...fixture, area: leads(hub), meter, pause, select, reason };
+}
+
+test("an exhausted Claude key cannot block a switch to Astra or a fresh Astra start", async () => {
+  const fixture = await meteredLead();
+  const { hub, area, pause, select, reason, meter } = fixture;
+  await area.start(PROJECT);
+  const old = threadIs(hub, "failed");
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, old, "hub");
+  chat(hub).add(PROJECT, { author: "human", text: "continue my example" });
+  await pause("hub");
+  expect(reason()).toContain("workspace's API key");
+  await expect(area.switchSoon(PROJECT)).rejects.toThrow("workspace's API key");
+  link(hub).load = () => ({ cpus: 2, load1: 0, limits: [{ limitType: "five_hour", status: "rejected" }] });
+  await select(astra);
+  expect(area.switchError(PROJECT)).toBeUndefined();
+  expect(fixture.interrupted).toEqual([old]);
+  expect(fixture.launched).toEqual(["opus", `${astra}-high`]);
+  expect(fixture.prompts[1]?.match(/continue my example/g)).toHaveLength(1);
+  expect(reason()).toBeUndefined();
+  expect(statusRows(hub)[0]?.blockedReason).toBeUndefined();
+  expect(meter.gateFor(PROJECT.machineId, "hub")).toBeDefined();
+  await area.switchSoon(PROJECT);
+  expect(fixture.launched[2]).toBe(`${astra}-high`);
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, area.get(PROJECT)!.threadId, "openai:hub");
+  picks(hub).set(PROJECT, "leads", { model: "claude-opus-5-5", reasoning: "max" });
+  expect(reason()).toBeUndefined();
+});
+
+test("the target's own pause holds the handoff and its unanswered message until capacity returns", async () => {
+  const fixture = await meteredLead();
+  const { hub, area, pause, select, reason, meter } = fixture;
+  await area.start(PROJECT);
+  const old = threadIs(hub, "running");
+  chat(hub).add(PROJECT, { author: "human", text: "one outstanding request" });
+  await pause("hub", old);
+  await pause("openai:hub");
+  expect(meter.gateFor(PROJECT.machineId, "openai:hub")).toContain("OpenAI key");
+  expect(meter.gate(PROJECT.machineId)).toBeUndefined();
+  expect(reason()).toContain("workspace's API key");
+  await select(astra);
+  expect((await picksView(fixture)).leadSwitchError).toContain("OpenAI key");
+  expect(reason()).toContain("OpenAI key");
+  expect(area.records.handingOff(PROJECT)).toBe(true);
+  expect(fixture.interrupted).toEqual([]);
+  expect(fixture.launched).toEqual(["opus"]);
+  const continued: string[] = [];
+  queuePorts(hub).send = async (thread) => {
+    continued.push(thread.threadId);
+    return { queued: false };
+  };
+  const started = Promise.withResolvers<void>();
+  const unsubscribe = events(hub).subscribe((event) => {
+    if (event.type === "lead.started") started.resolve();
+  });
+  await meter.resume(PROJECT.machineId, "test");
+  await started.promise;
+  unsubscribe();
+  expect(continued).toEqual([]);
+  expect(meter.gateFor(PROJECT.machineId, "openai:hub")).toBeUndefined();
+  await Promise.all([area.switchIfDue(PROJECT), area.switchIfDue(PROJECT)]);
+  expect(fixture.interrupted).toEqual([old]);
+  expect(fixture.launched).toEqual(["opus", `${astra}-high`]);
+  expect(fixture.prompts[1]?.match(/one outstanding request/g)).toHaveLength(1);
+  expect(hub.db.all("SELECT thread_id FROM queued_writes")).toEqual([{ thread_id: area.get(PROJECT)!.threadId }]);
+  expect(area.records.handingOff(PROJECT)).toBe(false);
+});
+
+test("a target limit arriving during retirement is rechecked at launch", async () => {
+  const fixture = await meteredLead();
+  const { hub, area, pause, select } = fixture;
+  await area.start(PROJECT);
+  leadWiring(hub).ports.retire = () => pause("openai:hub");
+  await select(astra);
+  expect(area.switchError(PROJECT)).toContain("OpenAI key");
+  expect(fixture.launched).toEqual(["opus"]);
+  expect(area.records.handingOff(PROJECT)).toBe(true);
+});
 
 test("A → B → C while B launches: only C gets a turn, and neither an old reply nor an old tool can land", async () => {
   const t = hubWithTools();

@@ -146,7 +146,8 @@ function loginText(login: string): string {
 }
 
 /** The account an event's data names, by its key. */
-function accountOfData(data: Record<string, unknown>): string | undefined {
+export function accountOfData(data: Record<string, unknown>): string | undefined {
+  if (typeof data.modelAccountKey === "string" && data.modelAccountKey.includes(":")) return data.modelAccountKey;
   const a = data.account as ClaudeAccount | undefined;
   if (!a || typeof a !== "object") return undefined;
   if (a.kind === "hub") return "hub";
@@ -157,6 +158,7 @@ function accountOfData(data: Record<string, unknown>): string | undefined {
 /** `data` with the login's account, when it is one. */
 function withAccount(data: Record<string, unknown>, login: string): Record<string, unknown> {
   const key = splitLogin(login)[1];
+  if (key?.includes(":")) return { ...data, modelAccountKey: key };
   const account = key === undefined ? undefined : accountFromKey(key);
   if (account) data.account = account;
   return data;
