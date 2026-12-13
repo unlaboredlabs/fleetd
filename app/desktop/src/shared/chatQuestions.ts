@@ -7,7 +7,8 @@ const endsInQuestion = (line: string) => line.replace(/[\s*_`)"]+$/u, "").endsWi
 const questionMark = /\?[*_`)"]*(?:\s|$)/;
 const example = /^(?:```|~~~|>|\|)/;
 const listItem = /^\s*(?:\d{1,2}[.)]|[-*+])\s+/;
-const request = /\b(?:you to answer|please\s+\w+|need (?:answers?|your?)|(?:can|would|could) you|should (?:I|we|you))\b/i;
+const directAsk = /\b(?:please\s+\w+|(?:can|would|could) you|should (?:I|we|you))\b/i;
+const instruction = (words: string) => directAsk.test(words) || /\b(?:you to answer|need (?:answers?|your?))\b/i.test(words);
 
 function statementList(words: string): string[] {
   if (questionMark.test(words)) return [];
@@ -15,17 +16,18 @@ function statementList(words: string): string[] {
   return lines.every((line) => listItem.test(line)) ? lines : [];
 }
 
-function introducedTopics(intro: string, body: string, next: string): boolean {
-  if (!intro.endsWith(":") || request.test(intro) || request.test(body) || (!questionMark.test(next) && request.test(next))) return false;
+function introducedTopics(intro: string, body: string, next: string, attached: string): boolean {
+  if (!intro.endsWith(":") || /\b(?:for|from) you:$/i.test(intro) || instruction(intro)) return false;
+  if (directAsk.test(body) || instruction(attached) || (!questionMark.test(next) && instruction(next))) return false;
   if (/\sanswers:$/i.test(intro) || /\b(?:around|answers|(?:to|will) answer)\s+(?:\S+\s+)?questions?:$/i.test(intro)) return true;
   const topics = body.split(questionMark).length - 1;
   if (topics < 2) return false;
   if (/^each\s+/i.test(next) && !questionMark.test(next)) return true;
-  return /\s\S+\s+questions:$/i.test(intro) && statementList(next).length === topics;
+  return /\s(?:\S+\s+questions|will show):$/i.test(intro) && statementList(attached || next).length === topics;
 }
 
 function answeredByList(heading: string, words: string, after: string): boolean {
-  if (after || request.test(heading) || request.test(words) || !statementList(words).length) return false;
+  if (after || instruction(heading) || instruction(words) || !statementList(words).length) return false;
   return /^(?:which|what)\b.+\bdoes\b.+\bshow\?$/i.test(heading)
     || /^what (?:(?:has )?changed|did we change)\?$/i.test(heading)
     || /^(?:why does .+|what slowed .+ down)\?$/i.test(heading);
@@ -51,9 +53,11 @@ export function questionParts(text: string, parts?: readonly ChatPart[]): Questi
     if (!words.includes("?") || example.test(words)) return [];
     const previous = paragraphs[index - 1]?.words ?? "";
     const next = paragraphs[index + 1]?.words ?? "";
-    if (questions.length) {
+    const lastQuestion = questions.at(-1);
+    if (lastQuestion !== undefined) {
       const intro = lines[0]?.endsWith(":") ? lines[0] : previous;
-      if (introducedTopics(intro, questions.join("\n"), next)) return [];
+      const attached = lines.slice(lines.lastIndexOf(lastQuestion) + 1).join("\n").trim();
+      if (introducedTopics(intro, questions.join("\n"), next, attached)) return [];
       return [{ part, count: questions.length }];
     }
     const last = lines.findLastIndex((line) => !listItem.test(line));
@@ -65,7 +69,7 @@ export function questionParts(text: string, parts?: readonly ChatPart[]): Questi
     const split = end.indexOf(":") + 1;
     const intro = split ? end.slice(0, split) : lines[last - 1] ?? previous;
     const body = end.slice(split);
-    if (introducedTopics(intro, body, next)) return [];
+    if (introducedTopics(intro, body, next, attached ? following : "")) return [];
     if (answeredByList(end, following, after) || /^(?:yes|no)[.!](?:\s|$)/i.test(following)) return [];
     return [{ part, count: 1 }];
   });
