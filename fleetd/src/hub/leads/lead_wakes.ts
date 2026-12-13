@@ -1,6 +1,7 @@
 // Wakes to a lead: triggers for one lead are debounced and coalesced into a
 // single message, the code-rendered digest then one event line per trigger (`events`).
 import { confirmAsk, setFact } from "../chat/asks.ts";
+import { chat } from "../chat/index.ts";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
@@ -40,6 +41,9 @@ const ORDER_LINE = 300;
 /** One event line per trigger, in the order they came. */
 export function triggerLines(triggers: Trigger[]): string[] {
   return triggers.map((t) => {
+    if (t.kind === "line" && t.cutOff?.messageIds.length) {
+      return `${t.text} Answer the still-open messages ${t.cutOff.messageIds.map((id) => `[${id}]`).join(" ")} by id.`;
+    }
     if (t.kind === "line") return t.text;
     if (t.text.includes("\n") || [...t.text].length > ORDER_LINE) {
       // An order that says more than a line goes in whole: the one line would cut it.
@@ -356,6 +360,13 @@ export class LeadWakes {
         const w = this.records.workstreamGet(t.workstreamId);
         return !w || w.createdAt >= lead.startedAt ? [t] : [];
       }
+      if (t.cutOff) {
+        const { thread: from, messageIds } = t.cutOff;
+        if (from.threadId !== thread.threadId || from.machineId !== thread.machineId) return [];
+        const open = chat(this.hub).open(r).filter((message) => messageIds.includes(message.messageId));
+        if (messageIds.length && !open.length) return [];
+        return [{ ...t, cutOff: { thread, messageIds: open.map((message) => message.messageId) } }];
+      }
       if (t.mainRed !== undefined) {
         if (!online) return [];
         const notice = redPending(this.hub, r, t.mainRed);
@@ -398,6 +409,8 @@ export class LeadWakes {
       // (`ask` is set inside the triggers' callback, which TypeScript doesn't follow.)
       const asked = (ask as { ids: string[] } | undefined | null)?.ids;
       input = asked ? { kind: "unknown", asked } : { kind: "unknown" };
+      const cutOff = [...new Set(triggers.flatMap((trigger) => trigger.kind === "line" ? trigger.cutOff?.messageIds ?? [] : []))];
+      if (cutOff.length) input.cutOff = cutOff;
     } else {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.

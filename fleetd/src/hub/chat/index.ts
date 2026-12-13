@@ -412,8 +412,9 @@ export class Chat {
     const rows = c
       .query<{ run_id: string; id: string }, [string, string, string]>(
         `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
-         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', iif(json_type(l.input, '$.asked') IS NULL, '$.unanswered', '$.asked'))) j
+         json_each(l.input) field, json_each(l.input, '$.' || field.key) j
          WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
+         AND field.key IN ('messageIds', 'unanswered', 'asked', 'cutOff')
          AND j.value IN (SELECT value FROM json_each(?3))`,
       )
       .all(r.machineId, r.projectId, JSON.stringify(ids));

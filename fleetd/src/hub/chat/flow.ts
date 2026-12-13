@@ -322,19 +322,27 @@ function turnIncludes(runs: RunInfo[], first: string, matches: (id: string) => b
  * failed one, as a Codex turn closes each run when it takes a steer. Read from the node's runs alone; with none read,
  * only a message the failed run itself took in.
  */
-export async function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+export function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+  return withHeldByRun(hub, r, thread, runId, (held) => {
+    for (const message of held) chat(hub).setTurnEnd(message, { turnFailed: runId });
+  });
+}
+
+export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, take: (held: ChatMessage[]) => void): Promise<void> {
   // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
   // this failure never marks.
   const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
+  if (!attempts.size) return take([]);
   const runs = await executors(hub).views.runs(thread).catch((): RunInfo[] => []);
   if (hub.shutdown.signal.aborted) return;
   const c = chat(hub);
-  const open = c.open(r).filter((m) => attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
-  const bound = c.runsBound(r, open.map((m) => m.messageId));
-  for (const m of open) {
-    const ids = [sendRunId(thread, `chat:${m.messageId}`), ...(bound.get(m.messageId) ?? [])];
-    if (ids.some((id) => sameTurn(runs, id, runId))) c.setTurnEnd(m, { turnFailed: runId });
-  }
+  const bound = c.runsBound(r, [...attempts.keys()]);
+  const held = [...attempts.keys()].filter((id) => {
+    const ids = [sendRunId(thread, `chat:${id}`), ...(bound.get(id) ?? [])];
+    return ids.some((run) => sameTurn(runs, run, runId));
+  });
+  const open = c.open(r).filter((m) => held.includes(m.messageId) && attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
+  if (!held.length || open.length) take(open);
 }
 
 /** Reads the project's past into its chat, once. */

@@ -11,7 +11,7 @@ import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
 import { registerLeadCalls as checklistCalls } from "../checklist/calls.ts";
 import { chat } from "../chat/index.ts";
-import { failedHeld, state as chatStateUpdate } from "../chat/flow.ts";
+import { failedHeld, state as chatStateUpdate, withHeldByRun } from "../chat/flow.ts";
 import { mcpDownWake } from "../chat/lead_text.ts";
 import { latestRun } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
@@ -36,6 +36,7 @@ import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
 import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
+import { runInput } from "./inputs.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
 import { stopOrphans, syncAfterTurn } from "./sync.ts";
@@ -385,9 +386,9 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     if (found.end.kind === "own") {
       const carries = !carriedOn.has(key);
       // A turn the stall watchdog stopped: status + Activity say so, once per run, never "working" with nothing.
-      const stalled = e.data as { reason?: unknown; runId?: unknown } | undefined;
-      if (e.type === "thread.failed" && stalled?.reason === "stalled") {
-        const run = typeof stalled.runId === "string" ? stalled.runId : String(e.seq);
+      const failure = e.data as { reason?: unknown; runId?: unknown; error?: { class?: unknown } } | undefined;
+      if (e.type === "thread.failed" && failure?.reason === "stalled") {
+        const run = typeof failure.runId === "string" ? failure.runId : String(e.seq);
         const r = found.project;
         // Started again STALL_RESTARTS_MAX times in a row for the same message of the person's, and stalled each time:
         // its machine is the trouble. Nothing more starts by itself, and status + Activity say so.
@@ -404,12 +405,41 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));
+      } else if (typeof failure?.runId === "string" && (failure.error?.class === "overloaded" || failure.error?.class === "network")) {
+        const lead = area.records.leadGet(found.project);
+        if (!lead) return;
+        const thread = threadOf(lead);
+        const runId = failure.runId;
+        const input = runInput(hub, found.project, thread, runId);
+        carriedOn.add(key);
+        if (input?.kind === "unknown" && input.cutOff) return exhausted(hub, found.project, runId, input.cutOff);
+        if (!carries) return;
+        const { text } = found.end;
+        void withHeldByRun(hub, found.project, thread, runId, (held) => {
+          const messageIds = held.map((message) => message.messageId);
+          area.wakes.trigger(found.project, { kind: "line", line: "cut_off", text, cutOff: { thread, messageIds } });
+        }).catch((error) => console.warn("interrupted lead's messages not read:", error));
+        return;
       }
       if (!carries) return;
       carriedOn.add(key);
     }
     area.wakes.trigger(found.project, { kind: "line", line: "cut_off", text: found.end.text });
   });
+}
+
+function exhausted(hub: Hub, project: ProjectRef, runId: string, ids: string[]): void {
+  const conversation = chat(hub);
+  const open = conversation.open(project).filter((message) => ids.includes(message.messageId));
+  if (!open.length) return;
+  for (const message of open) conversation.setTurnEnd(message, { turnFailed: runId });
+  const latest = conversation.lastHuman(project);
+  conversation.activity(project, {
+    kind: "lead", tone: "danger", source: `lead_failed:${runId}`,
+    ...(latest && ids.includes(latest.messageId) ? { endsWait: true } : {}),
+    label: "The model request failed again. Check what ran before asking the lead to continue.",
+  });
+  chatStateUpdate(hub, project);
 }
 
 /** The chat's line for a lead's turn the stall watchdog stopped: that it carries on by itself, or what starts it again. */
