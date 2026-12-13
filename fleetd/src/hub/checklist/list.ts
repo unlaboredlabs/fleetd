@@ -66,7 +66,7 @@ export function idsFix(list: Checklist): string {
  * The call's edits, in order, on `list`; a refusal (thrown) leaves it as it was. Ids are never reused, so an id the
  * lead still holds from a removed item can't name a new one.
  */
-export function edited(list: Checklist, call: ChecklistCall, at: string): Checklist {
+export function edited(list: Checklist, call: ChecklistCall, at: string, live?: Liveness): Checklist {
   if (call.replace && list.items.length > CHECKLIST_MAX) {
     throw new ToolError("invalid", "Cannot replace a checklist with hidden completions.", "Edit or remove items by id instead.");
   }
@@ -99,7 +99,8 @@ export function edited(list: Checklist, call: ChecklistCall, at: string): Checkl
     }
     next.items[at_] = item(after);
   }
-  const open = next.items.length - doneCount(next);
+  let open = next.items.length - doneCount(next);
+  if (open > CHECKLIST_OPEN_MAX && live) open = next.items.length - doneCount(presentChecklist(next, live));
   if (open > CHECKLIST_OPEN_MAX) {
     throw new ToolError(
       "invalid",

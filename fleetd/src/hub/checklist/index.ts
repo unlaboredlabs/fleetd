@@ -13,6 +13,7 @@ import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { ENDED_STATES, numberOf, TaskRecords } from "../tasks/records.ts";
 import { changeRecords } from "../train/index.ts";
+import { ChangeRecords } from "../train/records.ts";
 import { parsePrUrl, TERMINAL_STATES } from "../train/states.ts";
 import { type Checklist, type ChecklistCall, closeReminder, digestOf, doneCount, edited, item, type Liveness, presentChecklist } from "./list.ts";
 
@@ -43,7 +44,7 @@ function writeOn(c: Database, r: ProjectRef, next: Checklist, nowMs: number): Ch
 export function apply(db: HubDb, r: ProjectRef, call: ChecklistCall, nowMs: number): { list: Checklist; changed: boolean } {
   return db.transaction((c) => {
     const list = readOn(c, r);
-    const next = edited(list, call, isoMs(nowMs));
+    const next = edited(list, call, isoMs(nowMs), livenessOn({ db }, r, nowMs, new ChangeRecords(db)));
     if (JSON.stringify(next.items.map(item)) === JSON.stringify(list.items.map(item)) && list.updatedMs !== undefined) {
       return { list, changed: false };
     }
@@ -103,9 +104,12 @@ export function changed(hub: Hub, r: ProjectRef, list: Checklist, by: string, pe
 type Outcome = { workstreamId: string; at: string };
 
 export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Liveness & { outcome(link: TodoLink): Outcome | undefined } {
+  return livenessOn(hub, r, nowMs, changeRecords(hub));
+}
+
+function livenessOn(hub: Pick<Hub, "db">, r: ProjectRef, nowMs: number, trains: ChangeRecords): Liveness & { outcome(link: TodoLink): Outcome | undefined } {
   const db = hub.db.conn;
   const now = isoMs(nowMs);
-  const trains = changeRecords(hub);
   const ours = (ref: ProjectRef) => ref.machineId === r.machineId && ref.projectId === r.projectId;
   const tasks = new Map<string, Task | undefined>();
   const changes = new Map<string, Change | undefined>();

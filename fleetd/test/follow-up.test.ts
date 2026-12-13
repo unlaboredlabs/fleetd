@@ -4,12 +4,15 @@ import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { apply, digestLines, read, remove } from "../src/hub/checklist/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { found } from "../src/hub/executor/sessions.ts";
 import { wakeStalledIncidents } from "../src/hub/leads/incident.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { recoveryExpired, STALLED_MS } from "../src/hub/leads/stalled.ts";
+import { wire } from "../src/hub/leads/wiring.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -124,6 +127,75 @@ test("a cold lead rechecks the item under its launch lock and never gets start i
   }
 });
 
+test("a deletion during launch preparation cancels the real port's dispatch", async () => {
+  const { hub, clock, sweep, ports } = fixture();
+  wire(hub);
+  ports.isOnline = () => true;
+  const executor = executors(hub);
+  executor.cachedRunner = () => ({ runner: "claude", login: "logged_in", supported: "test", versionOk: true, conformanceOk: true });
+  const outgoing: string[] = [];
+  executor.callPatient = async (_, operation) => { outgoing.push(operation); throw Error("No node"); };
+  const original = found.beforeLaunch;
+  try {
+    found.beforeLaunch = async () => { remove(hub.db, bot, [1], ++clock.ms); };
+    apply(hub.db, bot, { items: [{ state: "doing", text: "Deleted item" }] }, clock.ms);
+    clock.ms += 3 * STALLED_MS;
+    await leads(hub).wakes["flushInner"](bot, sweep());
+    expect(read(hub.db, bot).items).toHaveLength(0);
+    expect(outgoing).toHaveLength(0);
+    expect(hub.db.all("SELECT * FROM lead_follow_up")).toHaveLength(0);
+  } finally { found.beforeLaunch = original; }
+});
+
+test("shutdown after a cold launch preserves the original session identity until acknowledgement", async () => {
+  const { hub, clock, open, restart } = fixture();
+  open("Stalled");
+  clock.ms += 3 * STALLED_MS;
+  const ids: string[] = [];
+  for (const host of [hub, new Hub(hub.config, hub.db, clock)]) {
+    const pending: Trigger[] = [];
+    leadWakes(host).trigger = (_, trigger) => void pending.push(trigger);
+    leadWiring(host).ports.launch = async (_, input) => {
+      ids.push(input.clientRequestId);
+      if (host === hub) hub.shutdown.abort();
+      return "second";
+    };
+    wakeStalledIncidents(host);
+    await leads(host).wakes["flushInner"](bot, pending);
+    clock.ms += STALLED_MS + 1;
+  }
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).toBe(ids[0]);
+  expect(hub.db.all("SELECT request FROM lead_follow_up")).toEqual([{ request: null }]);
+  expect(restart().sweep()).toHaveLength(0);
+});
+
+test("an uncertain warm send cannot be replayed on a replacement thread", async () => {
+  const { hub, clock, open, sweep, flush, restart, ports, sent } = fixture();
+  open("Stalled");
+  clock.ms += STALLED_MS + 1;
+  ports.send = async () => {
+    hub.db.conn.run("CREATE TEMP TABLE pending AS SELECT * FROM lead_follow_up");
+    return false;
+  };
+  sweep();
+  await flush();
+  hub.db.conn.run("INSERT OR REPLACE INTO lead_follow_up SELECT * FROM pending");
+  const next = restart();
+  new LeadRecords(hub.db).leadPut({ projectRef: bot, threadId: "new", startedAt: new Date(++clock.ms).toISOString(), sessionGeneration: 2 });
+  store(hub).threadUpsert({ thread: { ...store(hub).threadGet({ ...bot, threadId: "lead" })!.thread, threadId: "new" } });
+  clock.ms += STALLED_MS + 1;
+  next.sweep();
+  await next.flush();
+  expect(sent).toHaveLength(0);
+  open("New obligation");
+  clock.ms += STALLED_MS + 1;
+  expect(next.sweep()).toHaveLength(1);
+  await next.flush();
+  expect(sent[0]).toContain("New obligation");
+  expect(sent[0]).not.toContain("no agent started: Stalled");
+});
+
 test("a hub lost after acceptance retries only the uncertain batch with the same node request", async () => {
   const { hub, clock, open, sweep, flush, restart } = fixture();
   open("First");
@@ -172,6 +244,28 @@ test("a closed plan no longer looks active; only a proven recovery of the exact 
   expect(items[0]?.text).toBe("Verify: Report");
   expect(digestLines(hub, bot, clock.ms)?.join("\n")).toContain("todo: Verify: Report");
   expect(read(hub.db, bot).items.every(item => item.state === "doing")).toBe(true);
+});
+
+test("only a proved recovery frees a slot for a new obligation, without rewriting stored items", async () => {
+  const { hub, clock, open, get } = fixture();
+  const records = new LeadRecords(hub.db);
+  const id = open("Restore");
+  const order = records.workstreamGet(id)!;
+  apply(hub.db, bot, { items: [
+    ...Array.from({ length: 49 }, (_, index) => ({ text: `Check ${index}` })),
+    { text: "Restore", state: "doing", link: { workstreamId: id } },
+  ] }, clock.ms);
+  const at = new Date(++clock.ms).toISOString();
+  const closed = { ...order, state: "done" as const, updatedAt: at, brief: { ...order.brief!, incident: { report: "Offline", retry: "Retry" } } };
+  records.workstreamPut(closed);
+  const add = () => apply(hub.db, bot, { items: [{ text: "New obligation" }] }, ++clock.ms);
+  expect(add).toThrow("51");
+  records.workstreamPut({ ...closed, recovery: { at, recovered: "Passed" } });
+  expect((await get()).items.filter(item => item.state !== "done")).toHaveLength(49);
+  expect(add().changed).toBe(true);
+  expect(read(hub.db, bot).items[49]?.state).toBe("doing");
+  expect((await get()).items.filter(item => item.state !== "done")).toHaveLength(50);
+  expect(add).toThrow("51");
 });
 
 test("the existing sweep finds a never-started order behind fifty others and a failed handoff, once across hosts", async () => {

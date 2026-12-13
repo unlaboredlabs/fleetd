@@ -1144,7 +1144,7 @@ export class Leads {
     );
     const launchedMs = nowMs(this.hub.clock);
     const proposed = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}` + (opts.switching ? `:${crypto.randomUUID()}` : "");
-    const clientRequestId = opts.follow ? opts.follow.identify(proposed) : proposed;
+    const clientRequestId = opts.follow ? opts.follow.identify(proposed, runMachine) : proposed;
     const expectedSessionId = uuidFrom(`session\n${runMachine}\n${clientRequestId}`);
 
     let restored = false;
@@ -1191,7 +1191,11 @@ export class Leads {
     }
     const refused = this.refusal(r, "started", runMachine, { model: choice.model });
     if (refused) throw refused;
-    if (opts.follow && !opts.follow.current()) throw new ToolError("invalid", "This follow-up is no longer due.");
+    const follow = opts.follow;
+    const checkFollow = () => {
+      if (follow && !follow.current()) throw new ToolError("invalid", "This follow-up is no longer due.");
+    };
+    checkFollow();
     const threadId = await wiring.ports.launch(
       runMachine,
       {
@@ -1205,12 +1209,14 @@ export class Leads {
         title: [...`fleetd lead: ${project.title}`].slice(0, 80).join(""),
         // The node's launch is idempotent on the id, so the id names this launch.
         clientRequestId,
+        ...(follow ? { beforeDispatch: () => { checkFollow(); follow.dispatched(); } } : {}),
         ...(ahead || deferred !== undefined ? { ahead: true as const } : {}),
         ...(restored ? { restore: true as const } : {}),
       },
       ownWork ? "assistant" : "lead",
       r,
     );
+    follow?.dispatched();
     // A speculative handoff launches ahead with no turn. A new pick can arrive even while the machine answers;
     // never publish the losing session, reuse its request id or give it work.
     if (this.hub.shutdown.signal.aborted) throw new ToolError("failed", "The workspace stopped during the launch.");

@@ -1,4 +1,4 @@
-import type { ProjectRef } from "../../shared/contracts.ts";
+import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
@@ -11,24 +11,25 @@ import { store } from "../store/hub_store.ts";
 import { liveness, read } from "./index.ts";
 import { linkEmpty, linkLive } from "./list.ts";
 
-type Due = { obligation: string; evidence: string; detail: string; retry?: string };
+type Dispatch = { request: string; thread: ThreadRef; machine: string };
+type Due = { obligation: string; evidence: string; detail: string; retry?: Dispatch };
 type Receipt = Pick<Due, "obligation" | "evidence"> & { request: string | null };
 
-function available(hub: Hub, project: ProjectRef): boolean {
+function available(hub: Hub, project: ProjectRef): ThreadRef | undefined {
+  if (hub.shutdown.signal.aborted) return;
   const records = new LeadRecords(hub.db);
   const lead = records.leadGet(project);
   const bot = store(hub).projectGet(project);
-  if (!lead || !bot || bot.archivedAt || records.handingOff(project)) return false;
+  if (!lead || !bot || bot.archivedAt || records.handingOff(project)) return;
   const thread = threadOf(lead);
   const state = store(hub).threadGet(thread)?.thread;
   const { hooks, ports } = leadWiring(hub);
   return !!state && !state.stale && (state.status === "idle" || state.status === "completed") &&
     ports.isOnline?.(thread.machineId) !== false && !hooks.leadWorking?.(project) && !hooks.moved?.() &&
-    !hooks.usageGate?.(project, thread.machineId) && !hooks.usageHold?.(thread) && !hooks.parkedOf?.(thread);
+    !hooks.usageGate?.(project, thread.machineId) && !hooks.usageHold?.(thread) && !hooks.parkedOf?.(thread) ? thread : undefined;
 }
 
-function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
-  if (!available(hub, project)) return [];
+function due(hub: Hub, project: ProjectRef, thread: ThreadRef, claiming?: string): Due[] {
   const { machineId, projectId } = project;
   const now = hub.clock.now();
   const before = now - STALLED_MS;
@@ -42,12 +43,17 @@ function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
   const pending: Due[] = [];
   function add(obligation: string, evidence: string, detail: string) {
     const prior = receipts.get(obligation);
-    let retry: string | undefined;
+    let retry: Dispatch | undefined;
     if (claiming) {
       if (prior?.request !== claiming || prior.evidence !== evidence) return;
     } else if (prior?.evidence === evidence && prior.request !== "") {
       if (!prior.request?.startsWith("pending:") || Number(prior.request.split(":")[1]) >= before) return;
-      retry = prior.request.split(":").slice(3).join(":");
+      const dispatch = prior.request.split(":").slice(3).join(":");
+      if (dispatch) {
+        if (!dispatch.startsWith("{")) return;
+        retry = JSON.parse(dispatch) as Dispatch;
+        if (retry.thread.machineId !== thread.machineId || retry.thread.threadId !== thread.threadId) return;
+      }
     }
     pending.push({ obligation, evidence, detail: oneLine(detail, 120), ...(retry ? { retry } : {}) });
   }
@@ -120,12 +126,13 @@ function due(hub: Hub, project: ProjectRef, claiming?: string): Due[] {
   }
   if (!pending.length || chat(hub).held(project).length || openFor(hub, project).length) return [];
   const retry = pending.find(item => item.retry)?.retry;
-  return pending.filter(item => item.retry === retry).slice(0, 50);
+  return pending.filter(item => item.retry?.request === retry?.request).slice(0, 50);
 }
 
 export function wakeUnattended(hub: Hub): void {
   for (const { projectRef } of new LeadRecords(hub.db).leadsList()) {
-    if (due(hub, projectRef).length) leadWakes(hub).trigger(projectRef, { kind: "line", line: "follow_up", text: "", fold: "follow_up" });
+    const thread = available(hub, projectRef);
+    if (thread && due(hub, projectRef, thread).length) leadWakes(hub).trigger(projectRef, { kind: "line", line: "follow_up", text: "", fold: "follow_up" });
   }
 }
 
@@ -135,35 +142,52 @@ function reminder(batch: Due[]): string {
   return `Follow up once. Verify outcomes and update the checklist or identify the blocker. This is not authorization to start, fund or retry work. Respect stops, denials and waits. Stay quiet if there is no news.\n${details.join("\n")}`;
 }
 
-export type FollowUp = { text: string; retry?: string; current(): boolean; identify(request: string): string; accepted(request?: string): void };
+export type FollowUp = {
+  text: string;
+  retry?: string;
+  current(): boolean;
+  identify(request: string, machine: string): string;
+  dispatched(): void;
+  accepted(request?: string): void;
+};
 
 export async function dispatchFollowUp(hub: Hub, project: ProjectRef, deliver: (follow: FollowUp) => Promise<void>): Promise<boolean> {
   const lease = `pending:${hub.clock.now()}:${crypto.randomUUID()}`;
   let token = lease;
-  const batch = hub.db.transaction(db => {
-    const items = due(hub, project);
-    if (items[0]?.retry) token = `${lease}:${items[0].retry}`;
+  const { batch, thread } = hub.db.transaction(db => {
+    const thread = available(hub, project);
+    const items = thread ? due(hub, project, thread) : [];
+    if (items[0]?.retry) token = `${lease}:${JSON.stringify(items[0].retry)}`;
     const claim = db.query(`INSERT INTO lead_follow_up (machine_id, project_id, obligation, evidence, request) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (machine_id, project_id, obligation) DO UPDATE SET evidence = excluded.evidence, request = excluded.request`);
     for (const item of items) claim.run(project.machineId, project.projectId, item.obligation, item.evidence, token);
-    return items;
+    return { batch: items, thread };
   });
-  if (!batch.length) return false;
+  if (!thread || !batch.length) return false;
   const text = reminder(batch);
   const retry = batch[0]?.retry;
   let sent = false;
+  let dispatched = false;
   try {
     await deliver({
       text,
-      ...(retry ? { retry } : {}),
-      current: () => reminder(due(hub, project, token)) === text,
-      identify: request => {
-        if (retry) return retry;
-        const next = `${lease}:${request}`;
+      ...(retry ? { retry: retry.request } : {}),
+      current: () => {
+        const current = available(hub, project);
+        return current?.machineId === thread.machineId && current.threadId === thread.threadId &&
+          reminder(due(hub, project, current, token)) === text;
+      },
+      identify: (request, machine) => {
+        if (retry) {
+          if (retry.machine !== machine) throw new Error("The follow-up's target changed.");
+          return retry.request;
+        }
+        const next = `${lease}:${JSON.stringify({ request, thread, machine })}`;
         hub.db.conn.query("UPDATE lead_follow_up SET request = ? WHERE request = ?").run(next, token);
         token = next;
         return request;
       },
+      dispatched: () => { dispatched = true; },
       accepted: request => {
         hub.db.conn.query("UPDATE lead_follow_up SET request = ? WHERE request = ?").run(request ?? null, token);
         sent = true;
@@ -171,6 +195,6 @@ export async function dispatchFollowUp(hub: Hub, project: ProjectRef, deliver: (
     });
     return sent;
   } finally {
-    if (!retry && !sent) hub.db.conn.query("DELETE FROM lead_follow_up WHERE request = ?").run(token);
+    if (!retry && !sent && !dispatched) hub.db.conn.query("DELETE FROM lead_follow_up WHERE request = ?").run(token);
   }
 }

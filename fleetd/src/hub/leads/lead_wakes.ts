@@ -490,7 +490,7 @@ export class LeadWakes {
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
         const proposed = wakeRequestId(r, lead.sessionGeneration, at);
-        const id = follow ? follow.identify(proposed) : proposed;
+        const id = follow ? follow.identify(proposed, thread.machineId) : proposed;
         const run = sendRunId(thread, id);
         this.hub.db.transaction(() => {
           bindInput(this.hub, r, thread, run, input);
@@ -507,6 +507,7 @@ export class LeadWakes {
         });
         try {
           queued = await withRecovery(this.hub, r, input, id, message, text => wiring.ports.send(thread, text, id));
+          follow?.dispatched();
         } catch (error) {
           if (!signal.aborted && input.kind === "unknown" && input.cutOff) failedDispatch(this.hub, r, thread, run, input.cutOff, error);
           throw error;
