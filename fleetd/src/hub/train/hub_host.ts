@@ -34,7 +34,8 @@ export type TasksPort = {
     caller: TaskCaller,
     input: { workstreamId: string; title: string; kind: "review" | "write"; prompt: string; pr: string; profile?: string; notDuplicateOf?: string[]; notDuplicateWhy?: string },
   ): Promise<Task>;
-  message(caller: TaskCaller, taskId: string, text: string): Promise<unknown>;
+  message(caller: TaskCaller, taskId: string, text: string): Promise<Task>;
+  queuedForUsage?(task: Task): boolean;
   holdMessage(taskId: string, text: string): Promise<void>;
   waitingOn(taskId: string, except?: string): string | undefined;
   cancel(caller: TaskCaller, taskId: string, reason?: string): Promise<unknown>;
@@ -133,9 +134,11 @@ export class HubHost implements TrainHost {
     try {
       const t = seams.task<Task>(this.hub.db.conn, taskId);
       if (!t) return undefined;
+      const waiting = t.kind === "review" && this.hub.peek<TasksPort>("tasks")?.queuedForUsage?.(t);
+      const parked = waiting ? { parked: true } : {};
       if (t.kind === "review" && t.threadRef) {
         const thread = store(this.hub).threadGet(t.threadRef)?.thread;
-        if (thread) return { ...taskView(t, thread.model), effort: thread.effort };
+        if (thread) return { ...taskView(t, thread.model), ...parked, effort: thread.effort };
       }
       let profile;
       if (t.profile !== undefined) {
@@ -143,7 +146,7 @@ export class HubHost implements TrainHost {
           profile = profiles(this.hub).byName(t.profile);
         } catch {}
       }
-      return { ...taskView(t, profile?.model), effort: profile?.effort };
+      return { ...taskView(t, profile?.model), ...parked, effort: profile?.effort };
     } catch (error) {
       console.warn(`train: task ${taskId} not read: ${error}`);
       return undefined;
@@ -199,7 +202,10 @@ export class HubHost implements TrainHost {
   }
 
   async messageTask(r: ProjectRef, by: string, taskId: string, text: string): Promise<void> {
-    await this.tasks().message({ projectRef: r, by }, taskId, text);
+    const task = await this.tasks().message({ projectRef: r, by }, taskId, text);
+    if (task?.state === "failed" || task?.state === "cancelled" || task?.state === "done") {
+      throw new Error(`The writer did not resume (${task.state}).`);
+    }
   }
 
   waitingOn(taskId: string, except?: string): string | undefined {

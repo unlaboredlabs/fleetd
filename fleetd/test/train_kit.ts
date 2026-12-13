@@ -745,7 +745,7 @@ export class FakeHost implements TrainHost {
   waitingOn(taskId: string, except?: string) {
     const w = this.tasks.get(taskId)?.state === "done" ? this.waits.get(taskId) : undefined;
     // A test's "wait_ci on <url>" is that one wait, as Tasks names it.
-    return except !== undefined && w === `wait_ci on ${except}` ? undefined : w;
+    return except !== undefined && (w === `wait_ci on ${except}` || w === `wait_ci on ${except} (merge)`) ? undefined : w;
   }
   async holdMessage(_r: ProjectRef, _by: string, taskId: string, text: string) {
     this.held.push([taskId, text]);

@@ -225,7 +225,8 @@ test("review_verdict takes a reviewer resumed from a usage pause before the trai
     asOf: at, lastProgressAt: at, stale: false, title: "Review", headline: "", latestMessageTail: "" } });
   Object.assign(k.host.tasks.get("T50")!, { state: "idle", parked: true });
   expect((await reviews.again(k.change(15))).kind).toBe("pending");
-  expect(k.host.wakes.some(w => w.includes("review_plan"))).toBe(true);
+  expect(k.host.wakes.some(w => w.includes("review_plan"))).toBe(false);
+  expect(k.host.spawns).toHaveLength(1);
   // The usage gate continues it; it reports before the train's next pass.
   Object.assign(k.host.tasks.get("T50")!, { state: "running", parked: undefined });
   const reviewer: LeadCaller = { via: ref.machineId, threadId: ref.threadId, projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T50" } };

@@ -4,7 +4,7 @@
 // history. The live strip isn't a row: it floats over the composer (live/LiveStrip.tsx), and neither is what the lead
 // is doing, a line beside it (TurnLine.tsx), so nothing in the list moves for either.
 import type { ChatItem } from "../../src/data/chat";
-import type { ChatMessage } from "../../src/data/chat-contract";
+import type { ChatMentionOrigin, ChatMessage } from "../../src/data/chat-contract";
 import { askAnswer, bubblesOf, quoted, replyOf } from "./bubbles";
 import { shortClock } from "./format";
 import { turnStamp } from "../../../shared/stamp";
@@ -38,6 +38,7 @@ export type Row =
       readonly head: boolean;
       readonly history: boolean;
       readonly by?: string | undefined;
+      readonly direct?: ChatMentionOrigin;
       /** Another person's (or lead's) message that explicitly `@mentioned` `me`: subtly marked on the bubble. */
       readonly mentionedMe?: boolean | undefined;
       /** Yours, answering a bubble: its quote, your words, and the message it is in when that is loaded. */
@@ -295,13 +296,14 @@ export function chatRows(i: RowsInput): Row[] {
     const by = otherPerson(item, i.me, i.names);
     const theirs = !isMine(item, i.me);
     const label = authorLabel(item, i.me, i.names);
+    const direct = !history && item.author === "agent" && item.message?.lead === undefined ? item.message?.mentionFrom : undefined;
     if (history && item.author !== "system") {
       const run = prev === undefined || prevLabel !== label || at.ms - prevMs > GROUP_MS;
       out.push({ kind: "message", key: item.id, item, run, end: true, head: run && theirs, history: true, ...(by === undefined ? {} : { by }) });
     } else if (item.kind === "event") out.push({ kind: "event", key: item.id, item });
     else if (item.kind === "secret" || item.kind === "gated") out.push({ kind: "inline", key: item.id, item });
     else {
-      const run = prev === undefined || prev.kind !== "message" || prevLabel !== label || at.ms - prevMs > GROUP_MS;
+      const run = direct !== undefined || prev === undefined || prev.kind !== "message" || prevLabel !== label || at.ms - prevMs > GROUP_MS;
       const closed = item.message?.closed;
       const mentioned = mentionsMe(item, i.me);
       out.push({
@@ -312,13 +314,14 @@ export function chatRows(i: RowsInput): Row[] {
         end: true,
         head: run && theirs,
         history: false,
+        ...(direct === undefined ? {} : { direct }),
         ...(by === undefined ? {} : { by }),
         ...(mentioned ? { mentionedMe: true } : {}),
         ...extras(i.items, n),
         ...(closed !== undefined ? { worked: turnStamp({ ms: 0, order: closed }) } : n === reply ? { worked } : {}),
       });
     }
-    prev = item;
+    prev = direct === undefined ? item : undefined;
     prevMs = at.ms;
     prevLabel = label;
   }

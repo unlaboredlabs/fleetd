@@ -3,9 +3,7 @@
 // cards. While the lead writes, its bot stands in the reply's place saying so (WakeRow.tsx) until the text is whole. Hovering a bubble shows its time and, on the
 // lead's and yours, Reply; right-clicking one copies it, and on those replies to it too. A reply of yours
 // shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A
-// message from another bot's lead, an agent or an integration is an ordinary bubble on the lead's side under one quiet
-// centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
-// says whom it went to.
+// mirrored reply carries the visiting bot's avatar and name; texts between two bots stay in BotRelay.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } from "react";
 import { clock } from "../../../shared/clock";
@@ -32,7 +30,7 @@ import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
-import { FromLabel } from "./FromLabel";
+import { DirectSender, FromLabel } from "./FromLabel";
 import { ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
@@ -432,13 +430,13 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
     <ImageViewerContext.Provider value={setViewing}>
       <div
         ref={box}
-        className={cx(s.message, r.run && (outside ? s.messageFrom : s.messageHead), r.history && s.quietMessage, mine && s.mine)}
+        className={cx(s.message, r.run && (outside && !r.direct ? s.messageFrom : s.messageHead), r.direct && s.direct, r.history && s.quietMessage, mine && s.mine)}
         data-entry="message"
         data-author={i.author}
         data-mine={mine ? "" : undefined}
         data-glide="row"
       >
-        {r.run && outside ? <FromLabel message={i.message} /> : null}
+        {r.direct ? <DirectSender origin={r.direct} /> : r.run && outside ? <FromLabel message={i.message} /> : null}
         {r.head && !mine && i.author !== "lead" && !outside ? (
           <div className={s.head} data-head>
             <Text size="xs" tone="quiet">

@@ -5,7 +5,8 @@ import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { LeadRecords } from "../src/hub/leads/records.ts";
+import { bindInput } from "../src/hub/leads/inputs.ts";
+import { LeadRecords, threadOf } from "../src/hub/leads/records.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -13,7 +14,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
 import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
-import { runOf } from "../src/hub/reviews/run.ts";
+import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
@@ -26,7 +27,8 @@ import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
 import { project, workstream } from "./work-kit.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
-import { turnFor } from "./lead-input.ts";
+import { UsageState } from "../src/hub/usage/state.ts";
+import { nodeTurn, turnFor } from "./lead-input.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -223,10 +225,10 @@ async function sharedReview() {
   accounts.putHubApi({ sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], updatedAt: change.createdAt });
   accounts.setSettings({ membersUseHubApi: false });
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
-  const decide = (decision: ReviewDecision) => leadCalls(hub).handler("review_plan")!(lead, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
+  const decide = (decision: ReviewDecision, threadId?: string) => leadCalls(hub).handler("review_plan")!({ ...lead, threadId }, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
   turnFor(hub, PROJECT, { personId: "p-bo", name: "Bo" });
   hub.db.conn.query("UPDATE people SET role = 'member' WHERE person_id = 'p-bo'").run();
-  return { l, change, hub, ports, decide, accounts };
+  return { l, change, hub, ports, decide, accounts, host };
 }
 
 test("a shared review plan and its retry use the deciding turn's funding", async () => {
@@ -234,7 +236,7 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   await decide(l.decide("plan", { reviewers: [pair[0]!] }));
   expect(ports.launches).toHaveLength(0);
   expect(l.run().pending?.kind).toBe("failure");
-  await decide(l.decide("retry"));
+  await expect(decide(l.decide("retry"))).rejects.toMatchObject({ code: "forbidden" });
   expect(ports.launches).toHaveLength(0);
   l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
   await l.k.train.step(REPO);
@@ -246,6 +248,136 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   turnFor(hub, PROJECT, { personId: "p-ada", name: "Ada" });
   await decide(l.decide("retry"));
   expect(ports.launches).toHaveLength(1);
+  hub.shutdown.abort();
+});
+
+async function failedExactReview(kind: "fresh" | "unmarked" | "migrated") {
+  const fixture = await sharedReview();
+  const { l, hub, host, change, accounts, ports, decide } = fixture;
+  l.k.host.task = id => host.task(id) ?? l.k.host.tasks.get(id);
+  const reviewers = pair.map(pick => ({ ...pick, mandate: "exact" as const }));
+  const plan = l.decide("plan", { reviewers });
+  accounts.setSettings({ membersUseHubApi: true });
+  if (kind === "fresh") await decide(plan);
+  else {
+    ports.pausedWhy = "Waiting for admission";
+    await l.reviews.decide(PROJECT, plan);
+  }
+  const [failed, other] = l.run().slots;
+  if (kind === "migrated") {
+    expect(hub.db.conn.query(`UPDATE tasks SET funding_requesters = '[null]'
+      WHERE 'T' || n = ? AND state = 'queued' AND thread_id IS NULL`).run(failed!.taskId!).changes).toBe(1);
+  }
+  if (kind === "fresh") await l.report(other!.taskId!, [bug("Missing refund")]);
+  await host.cancelTask(PROJECT, "lead", failed!.taskId!, "Stopped before reporting");
+  await l.reviews.again(l.change());
+  expect(l.run().pending?.kind).toBe("failure");
+  const thread = threadOf(new LeadRecords(hub.db).leadGet(PROJECT)!);
+  const { workstreamId } = change;
+  bindInput(hub, PROJECT, thread, "order", { kind: "order", workstreamId });
+  bindInput(hub, PROJECT, thread, "train", { kind: "background", continuations: [workstreamId], funding: [] });
+  const turn = (...ids: string[]) => nodeTurn(hub, thread, ids);
+  return { ...fixture, turn, thread, retry: l.decide("retry") };
+}
+
+for (const kind of ["unmarked", "migrated"] as const) {
+  test(`legacy exact retry (${kind}) needs direct authorization and preserves the other assignment`, async () => {
+    const { l, hub, ports, decide, turn, retry } = await failedExactReview(kind);
+    const before = l.run();
+    turn("train");
+    await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden", fix: expect.stringContaining("still open") });
+    expect(l.run()).toEqual(before);
+    expect(ports.launches).toHaveLength(0);
+    ports.pausedWhy = undefined;
+    turnFor(hub, PROJECT);
+    await Promise.all([decide(retry), decide(retry)]);
+    expect(ports.launches.map(call => call.request.funding)).toEqual([["p-owner"]]);
+    expect(l.run().slots[0]).toMatchObject({ ...pair[0], mandate: "exact", funding: ["p-owner"] });
+    expect(l.run().slots[1]).toEqual(before.slots[1]!);
+    hub.shutdown.abort();
+  });
+}
+
+test("only a verified turn can replace a failed exact reviewer's funding, even across a racing retry and delayed admission", async () => {
+  const { l, hub, ports, accounts, decide, turn, thread, retry } = await failedExactReview("fresh");
+  const before = l.run();
+  expect(before.slots[0]?.funding).toEqual(["p-bo"]);
+  expect(before.slots[1]?.reportId).toBeDefined();
+  const unrelated = workstream(hub, PROJECT, "Other order");
+  bindInput(hub, PROJECT, thread, "other", { kind: "order", workstreamId: unrelated.workstreamId });
+  turn("other");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  turnFor(hub, PROJECT);
+  await expect(decide(retry, "stale")).rejects.toMatchObject({ code: "forbidden" });
+  bindInput(hub, PROJECT, thread, "owner", { kind: "steer", personId: "p-owner" });
+  bindInput(hub, PROJECT, thread, "member", { kind: "steer", personId: "p-bo" });
+  turn("owner", "member");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  turn("owner", "other");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  accounts.setSettings({ membersUseHubApi: false });
+  turn("order");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  expect(l.run()).toEqual(before);
+  accounts.setSettings({ membersUseHubApi: true });
+  ports.pausedWhy = "Waiting for admission";
+  turn("train");
+  const continuation = decide(retry);
+  turnFor(hub, PROJECT);
+  const results = await Promise.all([continuation, decide(retry)]);
+  for (const result of results) expect(result.next).toContain("does not confirm a launch");
+  const queued = l.run().slots[0]!;
+  expect(queued.funding).toEqual(["p-bo"]);
+  expect(ports.launches).toHaveLength(2);
+  accounts.setSettings({ membersUseHubApi: false });
+  ports.pausedWhy = undefined;
+  const restarted = new Tasks(hub, ports);
+  await restarted["retryQueue"]();
+  await restarted.startsRecorded();
+  expect(restarted.get(queued.taskId!)?.state).toBe("failed");
+  await l.reviews.again(l.change());
+  expect(ports.launches).toHaveLength(2);
+  await decide(l.decide("retry"));
+  expect(ports.launches.map(call => call.request.funding)).toEqual([["p-bo"], ["p-bo"], ["p-owner"]]);
+  expect(l.run().slots[1]).toEqual(before.slots[1]!);
+  await l.report(l.run().slots[0]!.taskId!);
+  expect(openFindings(l.run())).toMatchObject([{ claim: "Missing refund" }]);
+  hub.shutdown.abort();
+});
+
+test("a train wake cannot bypass a refused retry by submitting the same exact plan", async () => {
+  const { l, hub, ports, accounts, decide, turn, retry } = await failedExactReview("fresh");
+  const before = l.run();
+  const reviewers = pair.map(pick => ({ ...pick, mandate: "exact" as const }));
+  const plan = l.decide("plan", { reviewers, reason: "Restart the required reviews." });
+  accounts.setSettings({ membersUseHubApi: false });
+  turn("train");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  await expect(decide(plan)).rejects.toMatchObject({ code: "forbidden" });
+  expect(ports.launches).toHaveLength(2);
+  expect(l.run()).toEqual(before);
+  turnFor(hub, PROJECT);
+  await decide(plan);
+  expect(ports.launches.slice(2).map(call => call.request.funding)).toEqual([["p-owner"], ["p-owner"]]);
+  expect(l.run().earlier).toMatchObject([{ claim: "Missing refund" }]);
+  hub.shutdown.abort();
+});
+
+test("an immediate account refusal after retry preflight reports the new failure instead of success", async () => {
+  const { l, hub, ports, accounts, decide, turn, retry } = await failedExactReview("fresh");
+  turn("order");
+  const spawn = l.k.host.spawnReview;
+  l.k.host.spawnReview = request => {
+    accounts.setSettings({ membersUseHubApi: false });
+    return spawn(request);
+  };
+  const result = await decide(retry);
+  expect(result.next).toContain("can't use the account");
+  expect(result.next).toContain("review_read");
+  expect(await decide(retry)).toEqual(result);
+  expect(l.run().pending?.kind).toBe("failure");
+  expect(l.run().pending?.request).not.toBe(retry.request);
+  expect(ports.launches).toHaveLength(2);
   hub.shutdown.abort();
 });
 
@@ -794,15 +926,304 @@ test("entering the update hold gives back a queued slot claim so other work can 
   } finally { k.hub.shutdown.abort(); await loop; }
 });
 
-test("a reviewer parked on a usage limit stays assigned: the lead is asked, and its verdict after resuming counts once", async () => {
+function legacyRetry(fixture: ReturnType<typeof lab>) {
+  const run = fixture.run();
+  run.pending = { kind: "failure", request: "old-request", why: run.slots.filter(slot => slot.failure || slot.waiting).map(slot => `${slot.model} (${slot.effort}): ${slot.failure ?? slot.waiting}`).join("; ") };
+  delete run.writer;
+  fixture.k.train.records.note(fixture.change().changeId, NEEDS_YOU_PREFIX + run.pending.why);
+  saveRun(fixture.k.db.conn, fixture.change().changeId, run, fixture.k.clock.ms);
+  return fixture.decide("retry");
+}
+
+test("two confirmed blockers reach the writer once while a required reviewer waits for usage", async () => {
+  const l = lab();
+  l.k.host.picked = pair.map(pick => ({ ...pick, mandate: "exact", fast: false }));
+  const change = await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("duplicate refund"), { ...bug("lost receipt"), repro: { command: "bun test", output: "receipt missing" } },
+    { ...bug("unrelated"), outOfScope: true }, { ...bug("styling"), severity: "nonBlocking" }]);
+  l.k.host.tasks.get("T51")!.state = "failed";
+  l.restart();
+  await l.reviews.again(l.change());
+  await l.reviews.again(l.change());
+  expect({ requests: l.k.host.wakes.length, sends: l.k.host.sends.length }).toEqual({ requests: 0, sends: 1 });
+  expect(l.k.host.sends[0]![0]).toBe(change.taskId!);
+  for (const claim of ["duplicate refund", "lost receipt"]) expect(l.k.host.sends[0]![1]).toContain(`trace: ${claim}`);
+  expect(l.k.host.sends[0]![1]).toContain("receipt missing");
+  expect(l.k.host.sends[0]![1]).not.toMatch(/trace: unrelated|styling/);
+  expect(l.run().earlier).toEqual([]);
+  expect(l.run().slots.map(slot => slot.mandate)).toEqual(["exact", "exact"]);
+  expect(getCouncil(l.k.db.conn, change.changeId)?.snapshot).toMatchObject({ short: "Waiting for usage", verdict: "reviewing", findings: [] });
+  expect(l.run().pending).toBeUndefined();
+  expect(l.run().settled).toBeUndefined();
+  expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(0);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  expect(l.k.host.spawns).toHaveLength(2);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  await l.report("T50", [bug("wrong customer")]);
+  expect(l.k.host.sends).toHaveLength(2);
+  expect(l.k.host.sends[1]![1]).toContain("trace: wrong customer");
+  expect(l.k.host.sends[1]![1]).not.toMatch(/duplicate refund|lost receipt/);
+  expect(openFindings(l.run())).toHaveLength(3);
+  expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(1);
+});
+
+test("a queued review uses the scheduler gate, not its stored reason, and cannot read its sibling's evidence", async () => {
+  const { l, hub, ports, accounts, change } = await sharedReview();
+  const host = new HubHost(hub);
+  l.k.host.task = id => host.task(id) ?? l.k.host.tasks.get(id);
+  accounts.setSettings({ membersUseHubApi: true });
+  ports.usagePaused = "Paused";
+  await l.reviews.decide(PROJECT, l.decide("plan", { reviewers: pair }));
+  const [first, second] = l.run().slots;
+  expect(first!.waiting).toBeDefined();
+  ports.usagePaused = undefined;
+  expect(host.task(first!.taskId!)?.parked).toBeUndefined();
+  ports.usagePaused = "Paused";
+  await l.report(second!.taskId!, [bug("lost receipt")]);
+  expect(l.k.host.sends).toHaveLength(1);
+  const reviewer = { projectRef: PROJECT, by: "reviewer", agent: { kind: "task" as const, taskId: first!.taskId! } };
+  expect(reviewRead(hub, reviewer, { pr: change.prUrl })).toMatchObject({ prs: [{ open: [], reviews: [] }] });
+  hub.shutdown.abort();
+});
+
+test("an early blocker wakes the writer waiting for this PR to merge without settling the review", async () => {
+  const l = lab();
+  const change = await l.start();
+  l.k.host.waits.set(change.taskId!, `wait_ci on ${change.prUrl} (merge)`);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("lost receipt")]);
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(l.k.host.held).toHaveLength(0);
+  expect(l.k.host.sends).toEqual([[change.taskId!, expect.stringContaining("trace: lost receipt")]]);
+  expect(l.run().settled).toBeUndefined();
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+});
+
+for (const transition of ["amendment", "dissent", "recheck"]) {
+  test(`an interrupted handoff needs verification after same-head ${transition}`, async () => {
+    const l = lab();
+    const change = await l.start();
+    Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+    const send = l.k.host.messageTask.bind(l.k.host);
+    let interrupted: ReturnType<typeof l.run> | undefined;
+    l.k.host.messageTask = async (...args) => {
+      interrupted = l.run();
+      await send(...args);
+    };
+    await l.report("T51", [bug("lost receipt")]);
+    l.k.host.messageTask = send;
+    saveRun(l.k.db.conn, change.changeId, interrupted!, l.k.clock.ms);
+    l.restart();
+    if (transition === "amendment") {
+      await l.reviews.again(l.change());
+      await l.reviews.amend({ repo: REPO, number: 32, headSha: change.headSha, confirm: true,
+        revision: l.reviews.assignment(l.change())!.revision, reviewers: [pair[1]!] }, () => undefined, () => {});
+      await l.reviews.again(l.change());
+      expect(l.run().pending).toBeUndefined();
+      await l.report("T52", [], [{ id: "M1", status: "open" }]);
+    } else {
+      await l.report("T50");
+      expect(l.run().pending?.why).toContain("Reviewers reported open issues");
+      if (transition === "recheck") {
+        await l.reviews.decide(PROJECT, l.decide("recheck", { reason: "Check the receipt again." }));
+        for (const id of ["T52", "T53"]) await l.report(id, [], [{ id: "M1", status: "open" }]);
+      }
+    }
+    expect(l.k.host.sends).toHaveLength(1);
+    expect(l.run().pending?.why).toContain("Check whether the writer received");
+    expect(l.reviews.gateReady(l.change())).toBe(false);
+  });
+}
+
+for (const action of ["recheck", "fix"] as const) {
+  test(`a refused handoff followed by ${action} does not repeat on a same-head usage wait`, async () => {
+    const l = lab();
+    const change = await l.start();
+    Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+    const send = l.k.host.messageTask.bind(l.k.host);
+    l.k.host.messageTask = async () => { throw new Error("offline writer"); };
+    await l.report("T51", [bug("lost receipt")]);
+    l.k.host.messageTask = send;
+    await l.report("T50");
+    expect(l.run().pending?.why).toContain("offline writer");
+    await l.reviews.decide(PROJECT, l.decide(action, { reason: "Check the receipt again." }));
+    if (action === "fix") {
+      expect(l.k.host.sends).toEqual([[change.taskId!, expect.stringContaining("trace: lost receipt")]]);
+      l.k.gh.pulls.get(32)!.state = "closed";
+      await l.k.train.step(REPO);
+      l.k.gh.pulls.get(32)!.state = "open";
+      expect(await l.k.enqueue(32)).toMatchObject({ headSha: change.headSha, taskId: change.taskId });
+    }
+    Object.assign(l.k.host.tasks.get("T52")!, { state: "idle", parked: true });
+    await l.report("T53", [], [{ id: "M1", status: action === "fix" ? "open" : "fixed" }]);
+    l.restart();
+    await l.reviews.again(l.change());
+    expect(l.run().slots[0]!.waiting).toBeDefined();
+    expect(l.run().pending).toBeUndefined();
+    expect(l.k.host.sends).toHaveLength(action === "fix" ? 1 : 0);
+    if (action === "fix") expect(l.run().delivered).toHaveLength(1);
+    else expect(l.run().deliveryError).toContain("offline writer");
+    expect(l.reviews.gateReady(l.change())).toBe(false);
+  });
+}
+
+test("a refused handoff remains pending until authorized recovery sends once to the same writer", async () => {
+  const l = lab();
+  const change = await l.start();
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  const host = new HubHost(hub);
+  const attempts: unknown[] = [];
+  hub.area("tasks", () => ({ message: async (caller: unknown, taskId: string, text: string) => {
+    attempts.push({ caller, taskId, text });
+    const task = l.k.host.tasks.get(taskId)!;
+    task.state = attempts.length === 1 ? "failed" : "running";
+    return task;
+  } }));
+  l.k.host.messageTask = host.messageTask.bind(host);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("lost receipt")]);
+  const fix = l.decide("fix");
+  l.restart();
+  await l.reviews.again(l.change());
+  await expect(l.reviews.decide(PROJECT, fix, () => { throw new Error("refused"); })).rejects.toThrow("refused");
+  expect(l.run().pending).toMatchObject({ kind: "dispute", request: fix.request });
+  expect(l.run().delivered).toBeUndefined();
+  expect(l.run().sent).toBeUndefined();
+  expect(attempts).toHaveLength(1);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  await l.reviews.decide(PROJECT, fix, () => ({
+    funding: ["not-the-writer"],
+    retry: () => { throw new Error("A writer handoff must not retry a reviewer."); },
+  }));
+  await l.reviews.decide(PROJECT, fix);
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual({ caller: { projectRef: PROJECT, by: "hub:reviews" }, taskId: change.taskId, text: expect.stringContaining("trace: lost receipt") });
+  expect(l.run().delivered).toHaveLength(1);
+  expect(l.run().pending).toBeUndefined();
+  expect(l.k.host.spawns).toHaveLength(2);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  hub.shutdown.abort();
+});
+
+test("a parked review resumes once, preserves dissent, and a lead fix cannot redeliver the same evidence", async () => {
+  const l = lab();
+  const change = await l.start();
+  const usage = new UsageState();
+  const reset = l.k.clock.ms + 1000;
+  usage.apply({ seq: 1, type: "thread.usage_limited", at: new Date(l.k.clock.ms).toISOString(), machineId: "devbox",
+    threadId: "review", summary: "paused", data: { usageClass: "usage_limit", resumeAt: new Date(reset).toISOString() } },
+  { kind: "review", taskId: "T50" }, undefined);
+  const resume = () => usage.due(reset).flatMap(due => usage.takeInOrder(due.threads))
+    .filter(thread => reviewCanResume(l.k.db, thread.taskId!)).map(thread => thread.taskId);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.reviews.again(change);
+  const stale = legacyRetry(l);
+  l.write("T51", [bug("lost refund")]);
+  l.restart();
+  await Promise.all([l.reviews.again(l.change()), l.reviews.again(l.change())]);
+  expect(l.k.host.sends).toHaveLength(1);
+  expect(l.k.host.wakes).toHaveLength(0);
+  await expect(l.reviews.decide(PROJECT, stale)).rejects.toThrow("no longer open");
+  expect(resume()).toEqual(["T50"]);
+  expect(resume()).toEqual([]);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  await l.report("T50");
+  expect(reviewCanResume(l.k.db, "T50")).toBe(false);
+  expect(l.run().pending?.kind).toBe("dispute");
+  await l.reviews.decide(PROJECT, l.decide("fix"));
+  expect(l.k.host.sends).toHaveLength(1);
+  expect(l.run().sent).toBe(true);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+});
+
+test("a push retires the wait, carries the evidence and requires both exact assignments anew", async () => {
+  const l = lab();
+  l.k.host.assignedReviewers = () => pair.map(pick => ({ ...pick, mandate: "exact", fast: false }));
+  const change = await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  await l.report("T51", [bug("lost receipt")]);
+  expect(l.k.host.sends).toHaveLength(1);
+  l.k.pr(32, change.branch, { "a.ts": "export const a = 2;\n" });
+  await l.k.train.refresh(REPO);
+  expect(reviewCanResume(l.k.db, "T50")).toBe(false);
+  expect(l.run().slots).toMatchObject(pair.map(pick => ({ ...pick, mandate: "exact" })));
+  expect(l.run().earlier).toMatchObject([{ id: "M1", evidence: "trace: lost receipt" }]);
+  expect(l.run().delivered).toBeUndefined();
+  l.write("T50", [bug("late")], [], change.headSha);
+  await l.reviews.handle({ seq: 2, eventType: "review.verdict", data: { taskId: "T50" } });
+  await l.report("T52", [], [{ id: "M1", status: "fixed" }]);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  await l.report("T53", [], [{ id: "M1", status: "fixed" }]);
+  expect(l.reviews.gateReady(l.change())).toBe(true);
+  expect(l.k.host.spawns).toHaveLength(4);
+  expect(l.k.host.sends).toHaveLength(1);
+});
+
+test("partial delivery requires the original eligible writer, fresh head and no known dissent", async () => {
+  const l = lab();
+  l.k.host.picked.push(l.k.host.picked[0]!);
+  const change = await l.start();
+  const writer = l.k.host.tasks.get(change.taskId!)!;
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  writer.state = "cancelled";
+  await l.report("T51", [bug("lost receipt")]);
+  expect(l.k.host.writerSpawns).toHaveLength(0);
+  writer.state = "done";
+  l.k.host.tasks.set("T33", { ...writer, taskId: "T33" });
+  l.k.train.records.put({ ...change, taskId: "T33" });
+  await l.reviews.again(change);
+  await l.reviews.again(l.change());
+  l.k.train.records.put(change);
+  await l.report("T52");
+  expect(l.k.host.sends).toHaveLength(0);
+  expect(l.reviews.gateReady(change)).toBe(false);
+
+  const moved = lab();
+  const before = await moved.start();
+  Object.assign(moved.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  moved.k.pr(32, before.branch, { "a.ts": "new version\n" });
+  await moved.report("T51", [bug("stale")]);
+  expect(moved.k.host.sends).toHaveLength(0);
+});
+
+test("only confirmed open evidence goes early, never at the round limit", async () => {
+  const l = lab();
+  const change = await l.start();
+  await l.report("T50", [bug("resolved")]);
+  await l.report("T51", [bug("still broken")]);
+  const answers = [{ id: "M1", status: "fixed" as const }, { id: "M2", status: "open" as const }];
+  l.k.pr(32, change.branch, { "a.ts": "second revision\n" });
+  await l.k.train.refresh(REPO);
+  Object.assign(l.k.host.tasks.get("T52")!, { state: "idle", parked: true });
+  await l.report("T53", [], answers);
+  expect(l.k.host.sends[1]![1]).toContain("trace: still broken");
+  expect(l.k.host.sends[1]![1]).not.toContain("trace: resolved");
+  await l.report("T52", [], answers);
+  expect(l.k.host.sends).toHaveLength(2);
+  l.k.pr(32, change.branch, { "a.ts": "third revision\n" });
+  await l.k.train.refresh(REPO);
+  Object.assign(l.k.host.tasks.get("T54")!, { state: "idle", parked: true });
+  await l.report("T55", [], [answers[1]!]);
+  expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(2);
+  expect(l.run().pending).toBeUndefined();
+  await l.report("T54", [], [answers[1]!]);
+  expect(getCouncil(l.k.db.conn, change.changeId)?.needsYou?.limit).toBe("rounds");
+  expect(l.k.host.sends).toHaveLength(2);
+});
+
+test("a reviewer parked on a usage limit stays assigned without a retry request, and its verdict after resuming counts once", async () => {
   const l = lab();
   await l.start();
   // One starts queued behind the usage pause, the other is parked mid-review.
   Object.assign(l.k.host.tasks.get("T50")!, { state: "queued", parked: true });
   Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  expect(l.run().pending?.kind).toBe("failure");
-  const stale = l.decide("retry");
+  expect(l.run().pending).toBeUndefined();
+  const stale = legacyRetry(l);
   // Persisted across a restart, then both continue at the reset.
   l.restart();
   for (const id of ["T50", "T51"]) Object.assign(l.k.host.tasks.get(id)!, { state: "running", parked: undefined });
@@ -816,14 +1237,14 @@ test("a reviewer parked on a usage limit stays assigned: the lead is asked, and 
   expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T51"]);
 });
 
-test("a parked reviewer that ends before the lead answers is asked about again with its real reason, also after a restart", async () => {
+test("a parked reviewer that ends without reporting requires a decision for the real reason, also after a restart", async () => {
   for (const end of [{ state: "cancelled" }, { state: "failed", resultTail: "Stopped" }, { state: "done" }] as const) {
     const l = lab();
     await l.start();
     await l.report("T50");
     Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
     await l.reviews.again(l.change());
-    const wait = l.decide("retry");
+    const wait = legacyRetry(l);
     Object.assign(l.k.host.tasks.get("T51")!, { ...end, parked: undefined });
     await l.reviews.again(l.change());
     l.restart();
@@ -846,7 +1267,7 @@ test("a lead's retry keeps a parked reviewer that has since reported, and replac
   Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
   Object.assign(l.k.host.tasks.get("T51")!, { state: "failed", resultTail: "Stopped" });
   await l.reviews.again(l.change());
-  const both = l.decide("retry");
+  const both = legacyRetry(l);
   Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
   await l.report("T50");
   await expect(l.reviews.decide(PROJECT, both)).rejects.toThrow("no longer open");
@@ -863,7 +1284,7 @@ test("a retry sent after the parked reviewer's verdict is stored, before the tra
   await l.report("T50");
   Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  const retry = l.decide("retry");
+  const retry = legacyRetry(l);
   Object.assign(l.k.host.tasks.get("T51")!, { state: "running", parked: undefined });
   l.write("T51");
   await expect(l.reviews.decide(PROJECT, retry)).rejects.toThrow("no longer open");
@@ -880,7 +1301,7 @@ test("a retry refused because the parked reviewer went on releases the hold, and
   const task = l.k.host.tasks.get("T51")!;
   Object.assign(task, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  const retry = l.decide("retry");
+  const retry = legacyRetry(l);
   Object.assign(task, { state: "running", parked: undefined });
   await expect(l.reviews.decide(PROJECT, retry)).rejects.toThrow("no longer open");
   l.restart();
@@ -891,16 +1312,25 @@ test("a retry refused because the parked reviewer went on releases the hold, and
   expect(l.change().lastError).toBe(NEEDS_YOU_PREFIX + l.run().pending!.why);
 });
 
-test("a lead's retry still replaces a parked reviewer, and the replaced one's late verdict never counts", async () => {
+test("a legacy retry cannot replace a parked reviewer; retrying a real failure leaves the parked slot alone", async () => {
   const l = lab();
   await l.start();
-  await l.report("T50");
   Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
   await l.reviews.again(l.change());
-  expect(l.run().pending?.kind).toBe("failure");
+  const stale = legacyRetry(l);
+  l.restart();
+  await expect(l.reviews.decide(PROJECT, stale)).rejects.toThrow("no longer open");
+  expect(l.run().pending).toBeUndefined();
+  expect(l.k.host.wakes).toHaveLength(0);
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "failed", resultTail: "usage limit" });
+  await l.reviews.again(l.change());
+  expect(l.run().pending?.why).not.toContain(pair[1]!.model);
   await l.reviews.decide(PROJECT, l.decide("retry"));
   expect(l.k.host.spawns).toHaveLength(3);
-  expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T52"]);
+  expect(l.run().slots.map(s => s.taskId)).toEqual(["T52", "T51"]);
+  expect(l.k.host.tasks.get("T51")?.state).toBe("idle");
+  await l.report("T50", [bug("late")]);
+  expect(l.k.host.sends).toHaveLength(0);
   Object.assign(l.k.host.tasks.get("T51")!, { state: "running", parked: undefined });
   await l.report("T51");
   expect(l.reviews.gateReady(l.change())).toBe(false);
