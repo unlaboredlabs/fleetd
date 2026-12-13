@@ -695,6 +695,8 @@ export class Reviews implements ReviewGate {
           for (const slot of run.slots) {
             if (slot.failure || reported) slot.funding = authority.retry(slot.model, this.inheritedFunding(slot));
           }
+        } else if (action === "plan" && run.slots.length && authority) {
+          for (const reviewer of reviewers) authority.retry(reviewer.model, undefined);
         }
         if ((action === "plan" && run.slots.length) || reported) {
           // Preserve any claims submitted before a crash, including when a new team must reassess them.

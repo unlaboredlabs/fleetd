@@ -345,6 +345,24 @@ test("only a verified turn can replace a failed exact reviewer's funding, even a
   hub.shutdown.abort();
 });
 
+test("a train wake cannot bypass a refused retry by submitting the same exact plan", async () => {
+  const { l, hub, ports, accounts, decide, turn, retry } = await failedExactReview("fresh");
+  const before = l.run();
+  const reviewers = pair.map(pick => ({ ...pick, mandate: "exact" as const }));
+  const plan = l.decide("plan", { reviewers, reason: "Restart the required reviews." });
+  accounts.setSettings({ membersUseHubApi: false });
+  turn("train");
+  await expect(decide(retry)).rejects.toMatchObject({ code: "forbidden" });
+  await expect(decide(plan)).rejects.toMatchObject({ code: "forbidden" });
+  expect(ports.launches).toHaveLength(2);
+  expect(l.run()).toEqual(before);
+  turnFor(hub, PROJECT);
+  await decide(plan);
+  expect(ports.launches.slice(2).map(call => call.request.funding)).toEqual([["p-owner"], ["p-owner"]]);
+  expect(l.run().earlier).toMatchObject([{ claim: "Missing refund" }]);
+  hub.shutdown.abort();
+});
+
 test("an immediate account refusal after retry preflight reports the new failure instead of success", async () => {
   const { l, hub, ports, accounts, decide, turn, retry } = await failedExactReview("fresh");
   turn("order");
