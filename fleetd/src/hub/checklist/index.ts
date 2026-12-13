@@ -135,12 +135,36 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
     decisions ??= new Set(openRequests(hub, r, Number.MAX_SAFE_INTEGER).map((request) => request.workstreamId));
     return decisions.has(id);
   };
+  let questions: Set<string> | undefined;
+  const hasQuestion = (id?: string) => {
+    if (!id) return false;
+    questions ??= new Set(hub.db.all<{ task_id: string; workstream_id: string }>(
+      `SELECT q.task_id, t.workstream_id FROM task_questions q
+         JOIN tasks t ON t.n = CAST(substr(q.task_id, 2) AS INTEGER)
+         JOIN workstreams w ON w.n = CAST(substr(t.workstream_id, 2) AS INTEGER)
+       WHERE t.machine_id = ? AND t.project_id = ? AND t.state = 'done' AND w.state = 'open'`,
+      [r.machineId, r.projectId],
+    ).flatMap((row) => [row.task_id, row.workstream_id]));
+    return questions.has(id);
+  };
+  let prWaits: Set<string> | undefined;
+  const waitingForPr = (url?: string) => {
+    if (!url) return false;
+    prWaits ??= new Set(hub.db.all<{ url: string }>(
+      `SELECT c.url FROM ci_waits c
+         JOIN tasks t ON t.n = CAST(substr(c.task_id, 2) AS INTEGER)
+         JOIN workstreams w ON w.n = CAST(substr(t.workstream_id, 2) AS INTEGER)
+       WHERE t.machine_id = ? AND t.project_id = ? AND t.state NOT IN ('cancelled', 'failed') AND w.state = 'open'`,
+      [r.machineId, r.projectId],
+    ).map((row) => row.url.toLowerCase()));
+    return prWaits.has(url.toLowerCase());
+  };
   const waiting = (record?: Task) => {
     if (!record) return false;
     if (active(record) || deciding(record.workstreamId) || onTrain(change(record.result?.prUrl ?? record.pr))) return true;
     return record.state === "done" && Boolean(
       db.query("SELECT 1 FROM ci_waits WHERE task_id = ? LIMIT 1").get(record.taskId) ||
-      db.query("SELECT 1 FROM task_questions WHERE task_id = ? LIMIT 1").get(record.taskId) ||
+      hasQuestion(record.taskId) ||
       TaskRecords.monitorWait(db, numberOf(record.taskId), now),
     );
   };
@@ -156,7 +180,8 @@ export function liveness(hub: Hub, r: ProjectRef, nowMs = hub.clock.now()): Live
     },
     waiting: (link) => {
       const pr = change(link.pr);
-      return deciding(link.workstreamId) || deciding(pr?.workstreamId) || waiting(task(link.taskId)) || waiting(task(pr?.taskId));
+      return deciding(link.workstreamId) || deciding(pr?.workstreamId) || hasQuestion(link.workstreamId) ||
+        waitingForPr(link.pr) || waiting(task(link.taskId)) || waiting(task(pr?.taskId));
     },
     belongs: (link, id) => task(link.taskId)?.workstreamId === id || change(link.pr)?.workstreamId === id,
   };

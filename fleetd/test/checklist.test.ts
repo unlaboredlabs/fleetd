@@ -9,6 +9,8 @@ import { Requests } from "../src/hub/approvals/store.ts";
 import { DIGEST_MAX_CHARS, renderLeadDigest } from "../src/hub/leads/digest.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { tasks } from "../src/hub/tasks/index.ts";
+import { waitCi } from "../src/hub/tasks/ci_wait.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ChecklistGetOutput, TodoItem } from "../src/shared/contracts.ts";
@@ -91,6 +93,54 @@ test("old closed orders and ended tasks need review, not automatic completion; w
     clock.ms++;
     expect(reminders()).toContain("Watching");
     expect(read(hub.db, PROJECT)).toEqual(list);
+  } finally { done(); }
+});
+
+test("an agent question protects both order and task links only while the order can accept an answer", async () => {
+  const { hub, clock, done } = testHub();
+  try {
+    const { workstreamId } = workstream(hub, PROJECT, "Scope");
+    const { taskId } = TaskRecords.create(hub.db.conn, {
+      taskId: "", projectRef: PROJECT, workstreamId, kind: "write", state: "done", title: "Scope", prompt: "", attempt: 1, createdAt: new Date(clock.ms).toISOString(),
+    });
+    hub.db.conn.query("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, ?, ?, ?)").run(taskId, "scope", clock.ms, "Scope?");
+    apply(hub.db, PROJECT, { items: [
+      { text: "Order", state: "doing", link: { workstreamId } },
+      { text: "Task", state: "doing", link: { taskId } },
+      { text: "Both", state: "doing", link: { workstreamId, taskId } },
+    ] }, clock.ms);
+    clock.ms += STALE_MS;
+    const digest = () => digestLines(hub, PROJECT, clock.ms)!.join("\n");
+    expect(digest()).not.toContain("Reconcile");
+    const closed = await workstreams(hub).close(PROJECT, workstreamId, "Stopped", lead.by);
+    clock.ms += STALE_MS;
+    for (const text of [closed.next, digest()]) expect(text.match(/- Reconcile \d+ doing/g)).toHaveLength(3);
+  } finally { done(); }
+});
+
+test("a dependency PR without a train entry stays live only during this project's wait for that PR", () => {
+  const { hub, clock, done } = testHub();
+  try {
+    const pr = "https://github.com/acme/app/pull/42";
+    apply(hub.db, PROJECT, { items: [{ text: "Upstream", state: "doing", link: { pr } }] }, clock.ms);
+    clock.ms += STALE_MS;
+    const arm = (projectRef: typeof PROJECT, url: string) => {
+      const { workstreamId } = workstream(hub, projectRef, "Publish");
+      const { taskId } = TaskRecords.create(hub.db.conn, {
+        taskId: "", projectRef, workstreamId, kind: "write", state: "done", title: "Publish", prompt: "", attempt: 1,
+        pr: "https://github.com/acme/app/pull/43", createdAt: new Date(clock.ms).toISOString(),
+      });
+      waitCi(tasks(hub), hub.db.conn, clock.ms, taskId, url, true);
+      return taskId;
+    };
+    const digest = () => digestLines(hub, PROJECT, clock.ms)!.join("\n");
+    arm({ ...PROJECT, projectId: "other" }, pr);
+    arm(PROJECT, `${pr}0`);
+    expect(digest()).toContain("nothing running");
+    const taskId = arm(PROJECT, pr);
+    expect(digest()).not.toContain("nothing running");
+    hub.db.conn.query("DELETE FROM ci_waits WHERE task_id = ?").run(taskId);
+    expect(digest()).toContain("nothing running");
   } finally { done(); }
 });
 
