@@ -16,7 +16,7 @@ import { profiles } from "../projects/profiles.ts";
 import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import type { Reviewer } from "../reviews/plan.ts";
+import { roster, type Reviewer, type Slot } from "../reviews/plan.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
@@ -297,7 +297,7 @@ export class HubHost implements TrainHost {
     return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);
   }
 
-  assignedReviewers(change: Change): Reviewer[] | undefined {
+  assignedReviewers(change: Change): Slot[] | undefined {
     if (!change.taskId || !change.branch) return undefined;
     const row = this.hub.db.conn.query<{ reviewers: string; branch: string | null }, [number, string, string, string]>(
       `SELECT reviewers, json_extract(data, '$.branch') AS branch FROM tasks
@@ -306,7 +306,16 @@ export class HubHost implements TrainHost {
     ).get(Number(change.taskId.slice(1)), change.projectRef.machineId, change.projectRef.projectId, change.workstreamId);
     // When the branch lookup is unavailable the PR URL may be only a link in the writer's result.
     if (!row?.branch || !writersBranch(change.taskId, row.branch, change.branch)) return undefined;
-    return JSON.parse(row.reviewers);
+    const saved: Reviewer[] | { reviewers: Reviewer[]; funding: ReviewSpawn["funding"] | null } = JSON.parse(row.reviewers);
+    if (Array.isArray(saved)) {
+      const picks = roster(saved);
+      if (workstreamGet(this.hub.db.conn, change.workstreamId)?.startedBy) return picks;
+      return picks.map(pick => ({ ...pick, funding: [null] }));
+    }
+    const picks = roster(saved.reviewers);
+    if (saved.funding === null) return picks;
+    const funding = saved.funding?.length ? saved.funding : [null];
+    return picks.map(pick => ({ ...pick, funding }));
   }
 
   profileFor(on: RunsOn): string {

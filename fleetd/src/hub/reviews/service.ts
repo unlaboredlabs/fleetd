@@ -407,10 +407,12 @@ export class Reviews implements ReviewGate {
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
     // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
-    const inherited = replacement ? undefined : previous?.slots ?? mandated;
-    const slots: Slot[] = roster(replacement ?? inherited ?? this.host.assignedReviewers?.(change) ?? []);
+    const assigned = replacement ? undefined : this.host.assignedReviewers?.(change);
+    const inherited = replacement ? undefined : previous?.slots ?? mandated ?? assigned;
+    const unknownRequester = assigned?.some(slot => slot.funding?.includes(null)) ? [null] : undefined;
+    const slots: Slot[] = roster(replacement ?? inherited ?? []);
     for (const [index, slot] of slots.entries()) {
-      const requesters = funding ?? this.inheritedFunding(inherited?.[index]);
+      const requesters = funding ?? this.inheritedFunding(inherited?.[index]) ?? unknownRequester;
       if (requesters) slot.funding = requesters;
     }
     const sameHead = prior?.headSha === change.headSha && prior.patchId === change.patchId;
@@ -495,6 +497,9 @@ export class Reviews implements ReviewGate {
         if (!slot.taskId) bind(task.taskId);
       } catch (error) {
         slot.failure = redact(oneLine(String(error), 500));
+        if (slot.funding?.includes(null) && error instanceof ToolError && error.code === "forbidden") {
+          slot.failure += " No verified requester for this shared review. Keep the assignment and retry only on a direct request from someone authorized for the account.";
+        }
         this.save(change, run);
       }
     }));
@@ -533,7 +538,6 @@ export class Reviews implements ReviewGate {
       return;
     }
     slot.reportId = row.n;
-    delete slot.funding;
     this.db.query(`INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking)
       VALUES (?, ?, ?, ?, ?)`).run(taskId, run.headSha, run.patchId, v.findings.filter(f => f.severity === "blocking" && !f.outOfScope).length, v.nonBlocking);
     return verdict;

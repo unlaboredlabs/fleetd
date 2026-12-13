@@ -711,7 +711,7 @@ export class SessionService {
       this.#retries.set(wait.runId, wait.attempt);
       this.#resend(id, wait.runId, Math.max(0, wait.atMs - Date.now()), wait.unread);
     }
-    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId);
+    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId, new Set(row.local.stoppedRetryIds));
     this.update(id, () => {});
   }
 
@@ -2022,11 +2022,14 @@ export class SessionService {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     live.lastActive = Date.now();
     if (alias) {
-      live.aliases.set(alias[0], alias[1]);
-      this.update(id, (c) => {
+      const active = this.update(id, (c) => {
+        if (!c.runs.some((run) => run.id === runId && isActive(run.status))) return false;
         (c.row.local.retryAliases ??= []).push(alias);
         if (c.row.local.retryWaits) c.row.local.retryWaits = c.row.local.retryWaits.filter((w) => w.runId !== alias[1]);
+        return true;
       });
+      if (!active) return;
+      live.aliases.set(alias[0], alias[1]);
     }
     this.#handoff(id, live, runId, command, note);
   }
@@ -2209,6 +2212,7 @@ export class SessionService {
       throw invalid(`session ${id} was superseded by a newer thread`);
     }
     latest.local.started = true;
+    delete latest.local.stoppedRetryIds;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
     if (start !== undefined) latest.local.pidStart = String(start);
@@ -2595,7 +2599,7 @@ export class SessionService {
 
   /** Applies one process's events in order until it exits. Text deltas go only to followers, at most one frame per
    * DELTA_EVERY_MS. */
-  async #pump(id: string, live: Live, startRun: string | undefined): Promise<void> {
+  async #pump(id: string, live: Live, startRun: string | undefined, stoppedRetryIds?: Set<string>): Promise<void> {
     let runId = startRun;
     let delta: { messageId: string; text: string } | undefined;
     let deltaTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2635,6 +2639,7 @@ export class SessionService {
       try {
         if (typeof event === "string") continue;
         const [kind, body] = Object.entries(event)[0] as [string, any];
+        if ((kind === "RunStarted" || kind === "Joined" || kind === "RunEnded") && stoppedRetryIds?.has(body.run_id)) continue;
         switch (kind) {
           case "Delta":
             if (!this.#followed.has(id)) break;
@@ -3687,17 +3692,35 @@ export class SessionService {
   }
 
   async #interrupt(id: string, runId: string | undefined, reason: string | undefined): Promise<SessionOutput> {
-    this.#session(id);
-    const active = this.store.runs(id).find((r) => isActive(r.status));
+    const { retryWaits } = this.#session(id).local;
+    let active = this.store.runs(id).find((r) => isActive(r.status));
     const why = reason?.trim() ? reason : "interrupted";
-    if (!active && !preservesQueued({ kind: "requested", why })) this.#withdrawLegacy(id, runId);
+    const cause: state.EndCause = { kind: "requested", why };
+    if (!active && !preservesQueued(cause)) this.#withdrawLegacy(id, runId);
     if (!active || (runId && runId !== active.id)) return { kind: "done" };
+    if (retryWaits?.length && !runId && !preservesQueued(cause)) {
+      this.#withdrawLegacy(id);
+      const pending = new Set(retryWaits.map((wait) => wait.runId));
+      active = this.update(id, (c) => {
+        const stopped = new Set([...(c.row.local.stoppedRetryIds ?? []), ...pending]);
+        for (const [alias, run] of c.row.local.retryAliases ?? []) if (pending.has(run)) stopped.add(alias);
+        c.row.local.stoppedRetryIds = [...stopped];
+        state.closeOut(c.runs.filter((run) => pending.has(run.id)), cause, c.at);
+        if (!c.runs.some((run) => isActive(run.status))) this.#cancelPending(c);
+        return c.runs.find((run) => isActive(run.status) && run.status !== "queued");
+      });
+      for (const run of pending) {
+        clearTimeout(this.#retryWaits.get(run)?.timer);
+        this.#retryWaits.delete(run);
+        this.#retries.delete(run);
+      }
+      if (!active) return { kind: "done" };
+    }
     // A run still in its worktree's setup: the setup ends, its command killed, and no claude starts for it.
     const settingUp = this.#cancelSetup(id, active.id);
     const live = this.#live.get(id);
     if (!live) {
       this.update(id, (c) => {
-        const cause: state.EndCause = { kind: "requested", why };
         const runs = this.#hostRuns(c, cause);
         this.#preserveQueuedRuns(id, { ...c, runs }, cause);
         state.closeOut(runs, cause, c.at);
@@ -3706,7 +3729,7 @@ export class SessionService {
       if (settingUp) await Promise.race([settingUp, Bun.sleep(EXIT_WAIT_MS)]);
       return { kind: "done" };
     }
-    live.ending = { kind: "requested", why };
+    live.ending = cause;
     if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
     live.link.send("Interrupt");
     setTimeout(() => {

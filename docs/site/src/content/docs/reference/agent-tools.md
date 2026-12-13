@@ -33,7 +33,7 @@ Each tool below says when only one of them gets it.
 - <span id="wait_ci"></span>`wait_ci`: Wait for CI to finish, or a PR to merge, then carry on. Agents only.
 - <span id="start_helper"></span>`start_helper`: Hand a question to a cheap helper agent that looks and reports back. Agents only.
 - <span id="monitor"></span>`monitor`: Run a background command and wake on output, exit, or timeout.
-- <span id="review_read"></span>`review_read`: Read the review findings on its PRs.
+- <span id="review_read"></span>`review_read`: Read review findings on a PR. Leads and writers can use `review_read({pr: "42", index: true})` even while another reviewer is still working. Long results return this index automatically. Keep the same `pr` and pass a finding’s `item` to read its evidence and reproduction. For more entries or parts, pass `nextCall` as the next call’s arguments. Join `part` strings in order and parse the result as JSON. If the selection is stale, start a new index. Only `open` IDs are for `review_plan`; submitted findings in an incomplete round are not a decision.
 - <span id="review_plan"></span>`review_plan`: Choose missing reviewers, retry a failed review, group findings or request a recheck. Lead only.
 - <span id="review_choose"></span>`review_choose`: Grant one more round when a PR's review stops at the round limit. Lead only.
 - <span id="change_enqueue"></span>`change_enqueue`: Put a PR on the merge train. Lead only.

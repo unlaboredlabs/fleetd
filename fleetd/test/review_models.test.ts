@@ -4,6 +4,9 @@ import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { found } from "../src/hub/executor/sessions.ts";
+import { link } from "../src/hub/link/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
 import { LeadRecords, threadOf } from "../src/hub/leads/records.ts";
@@ -21,7 +24,9 @@ import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { NEEDS_YOU_PREFIX } from "../src/hub/train/notes.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
-import { assignedReviewer } from "../src/hub/tasks/ports.ts";
+import { CAP_CLAUDE_ACCOUNTS, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
+import type { SessionLaunch } from "../src/shared/sessions.ts";
+import { assignedReviewer, hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
 import { project, workstream } from "./work-kit.ts";
@@ -88,7 +93,7 @@ test("a fresh bot with no instructions can assign its one usable model to an ind
     expect(k.ports.launches[0]!.request.systemPrompt).toContain("smallest fix");
     expect(k.ports.launches[0]!.request.systemPrompt).toContain("unrelated work");
     const assigned = new HubHost(k.hub).assignedReviewers({ projectRef, taskId: task.taskId, workstreamId: task.workstreamId, branch: task.branch } as Change)!;
-    expect(assigned).toEqual([pick]);
+    expect(assigned).toEqual([{ ...pick, funding: [null] }]);
     const l = lab();
     l.k.host.picked = assigned.map(p => ({ ...p, fast: false }));
     const change = await l.start();
@@ -203,32 +208,146 @@ test("missing plan survives absent lead and restart; only the owning lead can an
   expect(l.run().pending).toBeUndefined();
 });
 
-async function sharedReview() {
+function sharedSetup() {
   const l = lab();
-  l.k.host.assignedReviewers = () => undefined;
-  const change = await l.start();
+  const at = new Date(l.k.clock.now()).toISOString();
   const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
   const host = new HubHost(hub);
   hub.area("merge_train", () => ({ train: l.k.train, reviews: l.reviews, host }));
   registerLeadCalls(hub);
   project(hub, PROJECT);
   const order = workstream(hub, PROJECT, "Review");
-  expect(order.workstreamId).toBe(change.workstreamId);
   const ports = new FakePorts();
   ports.link(PROJECT.machineId);
   ports.workstreamOf = () => order;
-  hub.area("tasks", () => new Tasks(hub, ports));
+  const tasks = hub.area("tasks", () => new Tasks(hub, ports));
   slots(hub).observeMachine(PROJECT.machineId, "devbox", { cpus: 16, load1: 0.1, memTotalBytes: 32 * 2 ** 30 });
-  store(hub).machineUpsert({ machineId: PROJECT.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: change.createdAt });
+  store(hub).machineUpsert({ machineId: PROJECT.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: at });
   l.k.host.spawnReview = request => host.spawnReview(request);
   const accounts = new ClaudeAccountStore(hub.db);
-  accounts.putHubApi({ sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], updatedAt: change.createdAt });
+  accounts.putHubApi({ sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], updatedAt: at });
   accounts.setSettings({ membersUseHubApi: false });
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
   const decide = (decision: ReviewDecision, threadId?: string) => leadCalls(hub).handler("review_plan")!({ ...lead, threadId }, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
   turnFor(hub, PROJECT, { personId: "p-bo", name: "Bo" });
   hub.db.conn.query("UPDATE people SET role = 'member' WHERE person_id = 'p-bo'").run();
-  return { l, change, hub, ports, decide, accounts, host };
+  return { l, hub, ports, decide, accounts, host, tasks, lead, order };
+}
+
+async function sharedReview() {
+  const setup = sharedSetup();
+  setup.l.k.host.assignedReviewers = () => undefined;
+  const change = await setup.l.start();
+  expect(setup.order.workstreamId).toBe(change.workstreamId);
+  return { ...setup, change };
+}
+
+function reviewNode(hub: Hub) {
+  const calls: SessionLaunch[] = [];
+  const executor = executors(hub);
+  link(hub).can = (_, cap) => cap === CAP_EXACT_REVIEW || cap === CAP_CLAUDE_ACCOUNTS;
+  executor.rememberRunner(PROJECT.machineId, { runner: "claude", supported: ">=2", versionOk: true, login: "logged_in" });
+  executor.callPatient = async (_, operation, call) => {
+    if (call.op !== "launch") throw new Error(`Unexpected ${operation}`);
+    calls.push(call);
+    const at = new Date(hub.clock.now()).toISOString();
+    return { kind: "launched", summary: { sessionId: call.sessionId, projectId: call.projectId, title: "Review", status: "running",
+      runtimeMode: call.runtimeMode, model: call.model!, effort: call.effort!, createdAt: at, updatedAt: at } };
+  };
+  return calls;
+}
+
+for (const access of ["eligible", "revoked", "removed", "revoked during preparation", "legacy", "legacy verdict", "verified verdict on legacy writer", "stopped", "scheduled", "personal"] as const) {
+  test(`scheduled exact review checks the writer assignment's requester after admission and restart: ${access}`, async () => {
+    const { l, hub, ports, accounts, host, tasks, lead, order } = sharedSetup();
+    const { k } = l;
+    accounts.setSettings({ membersUseHubApi: true });
+    if (access === "scheduled") {
+      const thread = threadOf(new LeadRecords(hub.db).leadGet(PROJECT)!);
+      bindInput(hub, PROJECT, thread, "schedule", { kind: "order", workstreamId: order.workstreamId });
+      nodeTurn(hub, thread, ["schedule"]);
+    }
+    if (access === "personal") {
+      order.startedBy = { personId: "p-bo", name: "Bo" };
+      hub.db.conn.query("UPDATE workstreams SET data = ? WHERE 'W' || n = ?").run(JSON.stringify(order), order.workstreamId);
+      accounts.putSubscription("p-bo", { sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], connectedAt: order.createdAt });
+    }
+    const pick = { ...pair[0]!, mandate: "exact" as const };
+    const call = decodeLeadCall(callOf("lead", "spawn_agent", {
+      workstreamId: order.workstreamId, title: "Refund totals", prompt: "Fix the refund total", reviewers: [pick],
+    }));
+    const { task } = await leadCall(hub, tasks, lead, call as never) as { task: Task };
+    const funding = access === "scheduled" || access === "personal" ? undefined : ["p-bo"];
+    expect(ports.launches.map(call => call.request.funding)).toEqual([funding]);
+    expect(hub.db.conn.query("SELECT funding_requesters FROM tasks WHERE 'T' || n = ?").get(task.taskId)).toEqual({ funding_requesters: null });
+    if (access === "legacy") hub.db.conn.query("UPDATE tasks SET reviewers = ? WHERE 'T' || n = ?").run(JSON.stringify([pick]), task.taskId);
+    const calls = reviewNode(hub);
+    ports.launch = hubTaskPorts(hub).launch;
+    k.host.task = id => host.task(id) ?? k.host.tasks.get(id);
+    Object.assign(k.host, { assignedReviewers: host.assignedReviewers.bind(host) });
+    const prUrl = k.pr(32, task.branch!, { "a.ts": "export const a = 1;\n" }, { draft: true });
+    await k.train.enqueue(PROJECT, { taskId: task.taskId, prUrl });
+    turnFor(hub, PROJECT);
+    if (access === "revoked") accounts.setSettings({ membersUseHubApi: false });
+    if (access === "removed") hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = 'p-bo'").run();
+    if (access === "stopped") ports.pausedWhy = "Waiting for admission";
+    const train = k.restarted();
+    const reviews = withReviews(train, k.host);
+    k.gh.pulls.get(32)!.draft = false;
+    const before = found.beforeLaunch;
+    try {
+      if (access === "revoked during preparation") found.beforeLaunch = async () => accounts.setSettings({ membersUseHubApi: false });
+      await train.step(REPO);
+    } finally { found.beforeLaunch = before; }
+    if (access === "stopped") {
+      await host.cancelTask(PROJECT, "lead", l.run().slots[0]!.taskId!, "Stopped before review");
+      ports.pausedWhy = undefined;
+      await tasks["retryQueue"]();
+      await tasks.startsRecorded();
+    }
+    await train.step(REPO);
+    const slot = l.run().slots[0]!;
+    const legacyWriter = access === "legacy verdict" || access === "verified verdict on legacy writer";
+    if (access === "eligible" || legacyWriter || access === "scheduled" || access === "personal") {
+      expect(slot.failure).toBeUndefined();
+      const account = access === "personal" ? { kind: "person", personId: "p-bo" } : { kind: "hub" };
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ exactReview: true, model: pick.model, effort: pick.effort, claudeAccount: account });
+      const taskId = slot.taskId!;
+      const threadId = calls[0]!.sessionId;
+      const at = new Date(hub.clock.now()).toISOString();
+      store(hub).threadUpsert({ thread: { ...PROJECT, threadId, status: "running", model: pick.model, effort: pick.effort,
+        asOf: at, lastProgressAt: at, stale: false, title: "Review", headline: "", latestMessageTail: "" } });
+      await leadCalls(hub).handler("review_verdict")!({ ...lead, via: PROJECT.machineId, threadId, agent: { kind: "task", taskId } },
+        { op: "review_verdict", prHeadSha: l.change().headSha, summary: "Checked the complete diff against the goal and ran the focused tests.", findings: [] });
+      await reviews.handle({ seq: 1, eventType: "review.verdict", data: { taskId } });
+      expect(l.change().state).toBe("ready");
+      expect(listRounds(k.db.conn, l.change().changeId)).toHaveLength(1);
+      if (access !== "personal") {
+        if (access === "legacy verdict") {
+          const prior = l.run();
+          expect(prior.slots[0]!.reportId).toBeDefined();
+          delete prior.slots[0]!.funding;
+          saveRun(k.db.conn, l.change().changeId, prior, k.clock.now());
+        }
+        if (legacyWriter) hub.db.conn.query("UPDATE tasks SET reviewers = ? WHERE 'T' || n = ?").run(JSON.stringify([pick]), task.taskId);
+        accounts.setSettings({ membersUseHubApi: false });
+        k.pr(32, task.branch!, { "a.ts": "export const a = 2;\n" });
+        await train.step(REPO);
+        expect(calls).toHaveLength(access === "scheduled" ? 2 : 1);
+        expect(l.run().slots[0]).toMatchObject(pick);
+        expect(l.run().slots[0]!.funding).toEqual(access === "legacy verdict" ? [null] : funding);
+        if (access !== "scheduled") expect(l.run().pending?.why).toContain(access === "legacy verdict" ? "verified requester" : "can't use the account");
+      }
+    } else {
+      expect(calls).toHaveLength(0);
+      const why = access === "stopped" ? "Stopped" : access === "legacy" ? "verified requester" : "can't use the account";
+      expect(l.run().pending).toMatchObject({ kind: "failure", why: expect.stringContaining(why) });
+    }
+    expect(slot).toMatchObject(pick);
+    expect(slot.funding).toEqual(access === "legacy" ? [null] : funding);
+    hub.shutdown.abort();
+  });
 }
 
 test("a shared review plan and its retry use the deciding turn's funding", async () => {
@@ -636,7 +755,9 @@ test("a late unrelated verdict cannot hide the bound reports or replace open cla
   l.restart();
   const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
-  const result = reviewRead(hub, lead, { pr: current.prUrl }).prs[0]!;
+  const read = reviewRead(hub, lead, { pr: current.prUrl });
+  if (!("prs" in read)) throw new Error("Expected a short review");
+  const result = read.prs[0]!;
   expect(result.reviews.map(v => v.taskId)).toEqual(["T53", "T52"]);
   expect(result.open?.map(f => f.claim)).toEqual(["lost refund"]);
   expect(openBlocking(l.k.db, current.prUrl)).toContain("lost refund");
@@ -706,7 +827,7 @@ test("revision: the lead can find its pending decision past 200 newer Changes wi
   const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
   const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
   for (const pr of [c.prUrl, "#32", undefined]) {
-    expect(reviewRead(hub, lead, { pr }).prs).toMatchObject([{ pr: c.prUrl, decision: { request: l.run().pending!.request } }]);
+    expect(reviewRead(hub, lead, { pr })).toMatchObject({ prs: [{ pr: c.prUrl, decision: { request: l.run().pending!.request } }] });
   }
   expect(() => reviewRead(hub, { ...lead, projectRef: { ...PROJECT, projectId: "other" } }, { pr: c.prUrl })).toThrow("not one of");
 });
