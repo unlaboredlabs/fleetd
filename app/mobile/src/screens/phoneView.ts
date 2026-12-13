@@ -1,5 +1,20 @@
-import type { BrowserSession } from "../desktop";
+import type { BrowserFrame, BrowserSession } from "../desktop";
 import type { Size } from "../screen";
+
+type ImageSlot = { readonly frame: BrowserFrame; readonly watch: number; readonly key: number };
+export type FrameSlots = { readonly a?: ImageSlot; readonly b?: ImageSlot; readonly top: "a" | "b"; readonly loading?: boolean };
+
+export function stageFrame(slots: FrameSlots, frame: BrowserFrame, watch: number): FrameSlots {
+  const slot = slots.top === "a" ? "b" : "a";
+  const previous = slots[slot];
+  const reload = previous?.watch !== watch || (!slots.loading && previous.frame.jpegB64 === frame.jpegB64);
+  const key = (previous?.key ?? 0) + (reload ? 1 : 0);
+  return { ...slots, loading: true, [slot]: { frame, watch, key } };
+}
+
+export function showEndInMenu(own: boolean, connected: boolean, driving: boolean) {
+  return own && connected && !driving;
+}
 
 export function turnScale(box: Size, device: Size, degrees: number, scale: number) {
   "worklet";

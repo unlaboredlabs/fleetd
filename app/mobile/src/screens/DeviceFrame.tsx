@@ -47,15 +47,15 @@ export function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen
   const tint = body.finish.frame;
   const rail = useMemo(() => (split ? LEAF : PROFILE).map((light, index) => metal(tint, pose.panel === "cover" && index === 4 ? 0.15 : light)), [split, tint, pose.panel]);
   const rim = useMemo(() => [metal(tint, 0.49), metal(tint, 1.28), metal(tint, 0.68), metal(tint, 0.99), metal(tint, 0.43), metal(tint, 1.2), metal(tint, 0.59)] as const, [tint]);
-  const bezel = frame.bezelX * width;
-  const edge = Math.min(bezel / 2, three ? Math.max(1, depth * 0.066) : 1.5);
+  const bezel = three ? frame.bezelX * width : 0;
+  const edge = Math.min(bezel / 2, Math.max(1, depth * 0.066));
   const showWidth = width - 2 * bezel;
   const showHeight = height - 2 * bezel;
-  const outer = frame.outer.map((radius) => radius * width);
-  const inner = frame.inner.map((radius) => radius * width);
+  const outer = three ? frame.outer.map((radius) => radius * width) : [];
+  const inner = three ? frame.inner.map((radius) => radius * width) : [];
   const buttons = three && body.kind === "phone" && (body.form === "iphone" || body.form === "plain");
-  const island = frame.island;
-  const lens = frame.lens;
+  const island = three && frame.island;
+  const lens = three && frame.lens;
   const duo = body.kind === "duo";
   const leaves = duo ? [true, false] : [true];
   return (
@@ -79,7 +79,6 @@ export function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen
             <View style={[styles.glass, styles.clip, { inset: bezel }, corners(inner)]}>
               <View collapsable={false} style={StyleSheet.absoluteFill}>{screen}</View>
               {island ? <View pointerEvents="none" style={[styles.camera, { left: showWidth * island.left, top: showHeight * island.top, width: showWidth * island.width, height: showHeight * island.height }]} /> : null}
-              {!three && frame.crease ? <View pointerEvents="none" style={frame.crease === "down" ? styles.creaseDown : styles.creaseAcross} /> : null}
             </View>
             {lens ? <View pointerEvents="none" style={[styles.camera, { left: width * lens.left, top: height * lens.top, width: width * lens.width, height: height * lens.height }]} /> : null}
           </View>
@@ -145,6 +144,4 @@ const styles = StyleSheet.create({
   glass: { position: "absolute", backgroundColor: "#090a0d", borderCurve: "continuous" },
   camera: { position: "absolute", borderRadius: 999, backgroundColor: "#020304" },
   key: { position: "absolute", backgroundColor: "#959aa1", borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, borderColor: "#4e545d" },
-  creaseDown: { position: "absolute", top: 0, bottom: 0, left: "50%", width: StyleSheet.hairlineWidth, backgroundColor: "#00000033" },
-  creaseAcross: { position: "absolute", left: 0, right: 0, top: "50%", height: StyleSheet.hairlineWidth, backgroundColor: "#00000033" },
 });

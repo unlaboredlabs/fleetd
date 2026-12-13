@@ -1,9 +1,40 @@
 import { describe, expect, it } from "vitest";
 import { zoomAbout } from "../../../desktop/src/shared/crop";
 import { clampView, PageTouches, toFrame } from "../screen";
-import { orbit, phoneMode, recordingLine, turnScale } from "./phoneView";
+import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale } from "./phoneView";
 
 describe("phone inspection", () => {
+  it("reloads an identical JPEG after repeated watches and retries without remounting the visible image", () => {
+    const frame = { sessionId: "still", control: "agent", width: 100, height: 200, seq: 1, jpegB64: "same" } as const;
+    const first = stageFrame({ top: "a" }, frame, 1);
+    const second = stageFrame({ ...first, top: "b" }, frame, 2);
+    const third = stageFrame({ ...second, top: "a" }, frame, 3);
+    expect(second.b).toBe(first.b);
+    expect(third.a).toBe(second.a);
+    expect(third.b?.key).not.toBe(first.b?.key);
+    expect(stageFrame(third, frame, 3).b?.key).toBe(third.b?.key);
+    expect(stageFrame(third, frame, 4).b?.key).not.toBe(third.b?.key);
+  });
+
+  it("reloads the same inner picture after visiting the cover without interrupting an in-flight load", () => {
+    const frame = { sessionId: "duo", control: "agent", width: 200, height: 150, seq: 1, jpegB64: "inner" } as const;
+    const inner = stageFrame({ top: "a" }, frame, 1);
+    const cover = stageFrame({ ...inner, top: "b", loading: false }, { ...frame, seq: 2, jpegB64: "cover" }, 1);
+    const back = stageFrame({ ...cover, top: "a", loading: false }, { ...frame, seq: 3 }, 1);
+    expect(back.b?.key).not.toBe(inner.b?.key);
+    expect(back.a).toBe(cover.a);
+    expect(stageFrame(back, { ...frame, seq: 4 }, 1).b?.key).toBe(back.b?.key);
+    expect(stageFrame(back, { ...frame, seq: 5, jpegB64: "changed" }, 1).b?.key).toBe(back.b?.key);
+  });
+
+  it("keeps End Screen in the owner's menu without a loaded frame, separate from driving", () => {
+    const driving = phoneMode("human", false, false) === "drive";
+    expect(showEndInMenu(true, true, driving)).toBe(true);
+    expect(showEndInMenu(false, true, driving)).toBe(false);
+    expect(showEndInMenu(true, false, driving)).toBe(false);
+    expect(showEndInMenu(true, true, true)).toBe(false);
+  });
+
   it("keeps both directions of the Duo quarter turn within the viewport, without shrinking at rest", () => {
     for (const box of [{ width: 312, height: 451 }, { width: 394, height: 669 }, { width: 650, height: 350 }]) {
       for (const direction of [-1, 1]) {

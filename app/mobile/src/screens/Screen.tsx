@@ -33,7 +33,7 @@ import { Icon } from "../ui/Icon";
 import { DeviceFrame } from "./DeviceFrame";
 import { DeviceStrip } from "./DeviceStrip";
 import { PhoneDock } from "./PhoneDock";
-import { orbit, phoneMode, recordingLine, turnScale } from "./phoneView";
+import { orbit, phoneMode, recordingLine, showEndInMenu, stageFrame, turnScale, type FrameSlots } from "./phoneView";
 import { usePhonePane } from "./usePhonePane";
 import { useReduceMotion } from "../ui/motion";
 import type { MenuItem } from "../ui/Menu";
@@ -46,17 +46,17 @@ const SETTLE = { damping: 26, stiffness: 260, mass: 1 } as const;
  * Where the page goes in `box` for a picture of `size`: a phone screen's device (its body, pose and frame, the picture
  * inside its bezel), else the picture itself fitted to the box; and the picture's points per pixel there.
  */
-function layoutOf(kind: "ios" | "android" | undefined, model: string | undefined, fold: string | undefined, orientation: string | undefined, size: Size | undefined, box: Size) {
+function layoutOf(kind: "ios" | "android" | undefined, model: string | undefined, fold: string | undefined, orientation: string | undefined, size: Size | undefined, box: Size, flat: boolean) {
   const frame = size ?? { width: 1280, height: 800 };
   const body = bodyOf(kind, model, size);
   const pose = body === undefined ? undefined : poseOf(body, fold, orientation, size);
-  const shape = body === undefined || pose === undefined ? undefined : flatOf(body, pose);
+  const shape = flat || body === undefined || pose === undefined ? undefined : flatOf(body, pose);
   const deviceWidth = shape === undefined ? 0 : Math.min(box.width, box.height * shape.aspect);
   const device = shape === undefined ? undefined : { width: deviceWidth, height: deviceWidth / shape.aspect };
   const bezel = shape === undefined ? 0 : deviceWidth * shape.bezelX;
   const fitted = Math.min(box.width / frame.width, box.height / frame.height);
   const page = device === undefined ? { width: frame.width * fitted, height: frame.height * fitted } : { width: device.width - 2 * bezel, height: device.height - 2 * bezel };
-  return { body, pose, shape, device, page, fit: page.width / frame.width };
+  return { body, pose, device: flat ? page : device, page, fit: page.width / frame.width };
 }
 
 /** A device pose's turn (deviceModel's roll, anticlockwise) as the orientation word turn.ts reads. */
@@ -107,7 +107,8 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   }, [session, key, state.screens]);
 
   // The frames: watched while this is open, drawn at most MAX_FPS a second, into whichever image isn't on top.
-  const [slots, setSlots] = useState<{ readonly a?: BrowserFrame; readonly b?: BrowserFrame; readonly top: "a" | "b" }>({ top: "a" });
+  const [slots, setSlots] = useState<FrameSlots>({ top: "a" });
+  const watchId = useRef(0);
   const [newest, setNewest] = useState<BrowserFrame | undefined>(undefined);
   const newestRef = useRef<BrowserFrame | undefined>(undefined);
   // The performance card's counts, only while it is open.
@@ -120,10 +121,11 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const [perfMore, setPerfMore] = useState(false);
   useEffect(() => {
     if (!watching) return;
+    const watch = ++watchId.current;
     const pacer = new FramePacer<BrowserFrame>((f) => {
       newestRef.current = f;
       setNewest(f);
-      setSlots((s) => (s.top === "a" ? { ...s, b: f } : { ...s, a: f }));
+      setSlots((s) => stageFrame(s, f, watch));
     });
     const off = session.onFrame((f) => {
       if (f.sessionId !== sessionId) return;
@@ -156,10 +158,10 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
       moveTo.current(frame);
       setFresh(true);
     }
-    setSlots((s) => (s[slot] === frame && s.top !== slot && frame === newestRef.current ? { ...s, top: slot } : s));
+    setSlots((s) => (s[slot]?.frame === frame && s.top !== slot && frame === newestRef.current ? { ...s, top: slot, loading: false } : s));
   };
   const moveTo = useRef<(frame: BrowserFrame) => void>(() => {});
-  const shownFrame = slots[slots.top] ?? slots.a ?? slots.b;
+  const shownFrame = (slots[slots.top] ?? slots.a ?? slots.b)?.frame;
 
   const control = controlOf(listed, newest);
   const yours = control === "human";
@@ -233,7 +235,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   // any other screen's picture fits the box itself. The picture's shape says which device and how it stands.
   const [three, setThree] = useState(true);
   const flat = simulator && !three;
-  const placed = (size: Size | undefined) => layoutOf(flat ? undefined : phoneKind, listed?.model, listed?.fold, listed?.orientation, size, box);
+  const placed = (size: Size | undefined) => layoutOf(phoneKind, listed?.model, listed?.fold, listed?.orientation, size, box, flat);
   const { body, pose, device, page, fit } = placed(sized === undefined ? undefined : frameSize);
   copies.current = body?.kind === "duo" ? 2 : 1;
   const yaw = useSharedValue(0);
@@ -535,6 +537,9 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
     { label: "Fit Display", icon: "scan", onPress: () => front(true) },
     { label: perfOn ? "Hide Performance" : "Performance", icon: "perf", onPress: togglePerf },
   );
+  if (showEndInMenu(own, connected, driving) && asking === null) {
+    viewItems.push({ label: "End Screen", icon: "stop", destructive: true, onPress: () => void end() });
+  }
   const phoneAction = () => {
     if (mode === "waiting") {
       if (delayed && connected) return { label: "Retry", press: () => { setAttempt((value) => value + 1); void session.readScreens(key); } };
@@ -552,11 +557,12 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const laptopBar = simulator && !pane && insets.top === 0 && box.width >= 500 && (insets.left > 0 || insets.right > 0);
 
   const image = (slot: "a" | "b") => {
-    const f = slots[slot];
-    if (f === undefined) return null;
+    const imageSlot = slots[slot];
+    if (imageSlot === undefined) return null;
+    const f = imageSlot.frame;
     return (
       <Image
-        key={slot}
+        key={`${slot}:${imageSlot.key}`}
         source={{ uri: `data:image/jpeg;base64,${f.jpegB64}` }}
         onLoad={() => loaded(slot, f)}
         onError={() => {
