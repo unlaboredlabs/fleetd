@@ -27,6 +27,7 @@ export function MenuButton({
   hint,
   items,
   size,
+  above = true,
 }: {
   icon: IconName;
   label: string;
@@ -34,6 +35,7 @@ export function MenuButton({
   items: readonly MenuItem[];
   /** The circle's side. */
   size: number;
+  above?: boolean;
 }) {
   const t = useTheme();
   const ref = useRef<ComponentRef<typeof View>>(null);
@@ -68,7 +70,7 @@ export function MenuButton({
           <Icon name={icon} size={20} color={t.label} weight="medium" />
         </Pressable>
       </Glass>
-      <Menu above at={at} onClose={() => setAt(null)} items={items} />
+      <Menu above={above} at={at} onClose={() => setAt(null)} items={items} />
     </View>
   );
 }

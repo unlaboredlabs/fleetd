@@ -64,6 +64,7 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
   // "2d ago": read once a mount.
   const [now] = useState(() => Date.now());
   const progress = progressOf(items ?? []);
+  const truncated = list.data?.truncated === true;
   // Until you choose, Done folds while anything is still open.
   const [doneOpen, toggleDone] = useFold(`plan:${projectKey(project)}:done`, progress.total > 0 && progress.done === progress.total);
 
@@ -128,7 +129,9 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
     <div className={s.screen} data-screen={screen}>
       {items === undefined ? null : liveness}
       <div className={s.scroll}>
-        {items === undefined ? unread : items.length === 0 ? <ListNote>No checklist yet.</ListNote> : <Summary done={progress.done} doing={progress.doing} total={progress.total} />}
+        {items === undefined ? unread : truncated ? (
+          <ListNote>{list.data?.next ?? "All open items are shown. Older completions are kept."}</ListNote>
+        ) : items.length === 0 ? <ListNote>No checklist yet.</ListNote> : <Summary done={progress.done} doing={progress.doing} total={progress.total} />}
         {groupItems(items ?? [])
           .filter((g) => g.items.length > 0)
           .map((g) => (
@@ -140,9 +143,9 @@ export function ChecklistPane({ project, at = null }: { project: ProjectKey; at?
                   open={doneOpen}
                   onToggle={toggleDone}
                   end={
-                    <Tooltip content="Take the done ones off the list">
-                      <Button variant="quiet" size="sm" aria-label="Clear done" onClick={() => remove.done(g.items)}>
-                        Clear
+                    <Tooltip content={truncated ? "Take only the done items shown off the list" : "Take the done ones off the list"}>
+                      <Button variant="quiet" size="sm" aria-label={truncated ? "Clear shown done items" : "Clear done"} onClick={() => remove.done(g.items)}>
+                        {truncated ? "Clear shown" : "Clear"}
                       </Button>
                     </Tooltip>
                   }

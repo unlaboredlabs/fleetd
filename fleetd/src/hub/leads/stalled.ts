@@ -171,7 +171,7 @@ export function recoveryForCall(hub: Hub, project: ProjectRef, thread: ThreadRef
 }
 
 /** Whether anything of the order runs, is queued or waits: a live task, a done one's wait_ci or Monitor, a PR on the train. */
-function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string): boolean {
+export function busy(db: HubDb, r: ProjectRef, workstreamId: string, now: string): boolean {
   const tasks = db.all<{ n: number }>(
     `SELECT 1 AS n FROM tasks t WHERE t.machine_id = ?1 AND t.project_id = ?2 AND t.workstream_id = ?3
        AND (t.state IN ('queued', 'running', 'idle')

@@ -4,12 +4,14 @@
 // screenshot opens the share sheet. Each press is one screen_control. Its last icon shows the device in 3D or flat.
 import { ActionSheetIOS, Alert, Platform, Pressable, Share, StyleSheet, View } from "react-native";
 import { useState } from "react";
-import { appearanceWord, CONTROL_WORD, latLon, otherAppearance, PLACES, POSTURE, railOf, shotName, TEXT_SIZES, type BrowserSession, type StripControl } from "../desktop";
+import { appearanceWord, CONTROL_WORD, latLon, otherAppearance, PLACES, POSTURE, railOf, shotName, stripOf, TEXT_SIZES, type BrowserSession, type StripControl } from "../desktop";
 import { useHub } from "../hubContext";
 import { useTheme } from "../theme";
 import { Glass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
+import type { MenuItem } from "../ui/Menu";
+import { MenuButton } from "../ui/MenuButton";
 
 const ICON: Readonly<Record<Exclude<StripControl, "appearance">, IconName>> = {
   rotate_left: "rotateLeft",
@@ -30,6 +32,7 @@ export function DeviceStrip({
   three,
   onThree,
   onChanged,
+  menu,
 }: {
   screen: BrowserSession;
   name: string;
@@ -37,6 +40,7 @@ export function DeviceStrip({
   three: boolean;
   onThree: (three: boolean) => void;
   onChanged: () => void;
+  menu?: { driving: boolean; items: MenuItem[] };
 }) {
   const t = useTheme();
   const { session } = useHub();
@@ -113,6 +117,17 @@ export function DeviceStrip({
         return void press(c);
     }
   };
+
+  if (menu !== undefined) {
+    const controls = menu.driving ? stripOf(screen.controls ?? [], screen.folds).flat() : [];
+    const actions = controls.map((control): MenuItem => ({
+      label: control === "appearance" ? appearanceWord(screen.appearance) : control === "fold" ? "Posture" : CONTROL_WORD[control],
+      icon: control === "appearance" ? (screen.appearance === "dark" ? "lightMode" : "darkMode") : ICON[control],
+      presents: true,
+      onPress: () => onPress(control),
+    }));
+    return <MenuButton icon="more" label={menu.driving ? "Device controls and view options" : "View options"} size={44} above={false} items={[...actions, ...menu.items]} />;
+  }
 
   return (
     <Glass style={styles.strip}>

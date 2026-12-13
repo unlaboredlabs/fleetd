@@ -37,12 +37,12 @@ const settle = async () => {
 };
 
 /** A hub with `items` on storefront's list; checklist_remove takes them off and is kept. Unconnected with `offline`. */
-async function mount(items: TodoItem[], { offline = false, launch }: { offline?: boolean; launch?: (layer: ReturnType<typeof createDataLayer>) => void } = {}) {
+async function mount(items: TodoItem[], { offline = false, truncated = false, launch }: { offline?: boolean; truncated?: boolean; launch?: (layer: ReturnType<typeof createDataLayer>) => void } = {}) {
   const hub = { items, removes: [] as ChecklistRemoveInput[] };
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const api: HubApi = {
     call: (tool, input) => {
-      if (tool === "checklist_get") return Promise.resolve({ ok: true, output: { projectRef: project, items: hub.items, updatedAt: AT } });
+      if (tool === "checklist_get") return Promise.resolve({ ok: true, output: { projectRef: project, items: hub.items, updatedAt: AT, truncated } });
       if (tool === "checklist_remove") {
         const remove = input as ChecklistRemoveInput;
         hub.removes.push(remove);
@@ -98,6 +98,15 @@ const undoGone = async () => {
 };
 
 const LIST = [todo(1, "done", "Receipts"), todo(2, "doing", "Dark mode"), todo(3, "todo", "Release notes"), todo(4, "done", "Gift cards")];
+
+it("marks a partial history instead of counting it as the whole plan and clears only the done items shown", async () => {
+  const { hub } = await mount(LIST, { truncated: true });
+  expect(host.textContent).toContain("Older completions are kept");
+  expect(host.querySelector('[role="progressbar"]')).toBeNull();
+  await click("Clear shown done items");
+  await undoGone();
+  expect(hub.removes).toEqual([{ projectRef: project, ids: [1, 4] }]);
+});
 
 it("deletes an item from its hover button at once, and Undo puts it back without the hub hearing", async () => {
   const { hub } = await mount(LIST);
