@@ -31,6 +31,7 @@ export interface ScreenCard {
   readonly reason?: string;
   readonly purpose: string;
   readonly kind: "browser" | "android" | "ios" | "linux_desktop" | "mac";
+  readonly model?: string;
   readonly control: Control;
   /** A person opened it themselves (New screen): theirs to drive, with no agent to hand it to. */
   readonly own: boolean;
@@ -54,6 +55,7 @@ export const cardOf = (s: BrowserSession): ScreenCard => ({
   ...(s.closesAt === undefined ? {} : { closesAt: s.closesAt }),
   ...(s.takeoverReason === undefined || s.control !== "agent" ? {} : { reason: s.takeoverReason }),
   purpose: s.purpose,
+  ...(s.model === undefined ? {} : { model: s.model }),
   kind: KINDS.has(s.kind ?? "") ? (s.kind as ScreenCard["kind"]) : "browser",
   control: controlOf(s, undefined),
   own: s.openedBy !== undefined,
@@ -183,17 +185,17 @@ const fitScale = (box: Size, frame: Size): number => {
 };
 
 /** The farthest the frame's centre moves from the box's, each way, at `zoom`: it never leaves a gap it could fill. */
-const reachOf = (box: Size, frame: Size, zoom: number): { x: number; y: number } => {
+const reachOf = (box: Size, frame: Size, zoom: number, fit: number): { x: number; y: number } => {
   "worklet";
-  const s = fitScale(box, frame) * zoom;
+  const s = fit * zoom;
   return { x: Math.max(0, (frame.width * s - box.width) / 2), y: Math.max(0, (frame.height * s - box.height) / 2) };
 };
 
 /** A view kept in bounds: zoom 1..MAX_ZOOM, the offset inside its reach. */
-export const clampView = (box: Size, frame: Size, v: View): View => {
+export const clampView = (box: Size, frame: Size, v: View, fit = fitScale(box, frame)): View => {
   "worklet";
   const zoom = Math.min(MAX_ZOOM, Math.max(1, v.zoom));
-  const r = reachOf(box, frame, zoom);
+  const r = reachOf(box, frame, zoom, fit);
   // + 0: no -0 where it can't move.
   return { zoom, x: Math.min(r.x, Math.max(-r.x, v.x)) + 0, y: Math.min(r.y, Math.max(-r.y, v.y)) + 0 };
 };

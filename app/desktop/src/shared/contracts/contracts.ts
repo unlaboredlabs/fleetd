@@ -7697,6 +7697,7 @@ export type PrCouncilChoice = {
 export type PrCouncilAsk = {
   choices: PrCouncilChoice[];
   limit: PrCouncilLimit;
+  revision?: string;
   why: string;
 };
 
@@ -7758,6 +7759,7 @@ export type ReviewChooseInput = {
   choice: ReviewChoice;
   number: number;
   repo: GitHubRepo;
+  revision?: string;
 };
 
 export type ReviewChooseOutput = {

@@ -102,6 +102,7 @@ export interface Info {
   readonly agents?: readonly AgentRow[];
   readonly orders?: readonly OrderCard[];
   readonly checklist?: readonly TodoItem[];
+  readonly checklistTruncated?: boolean;
   readonly prs?: readonly PrRow[];
   /** Its skills, for its Skills row's count. */
   readonly skills?: readonly SkillSummary[];
@@ -148,7 +149,7 @@ export const readInfo = async (hub: Hub, p: ProjectRef, nowMs: number, has: { re
   await Promise.all([
     // Those that ended in the last day too: each opens the record the workspace kept of it.
     land(hub.call("agents_list", { projectRef, endedSince: new Date(nowMs - 86_400_000).toISOString() }), (r) => (r.ok ? { agents: r.output.agents } : failed(r))),
-    land(hub.call("checklist_get", { projectRef }), (r) => (r.ok ? { checklist: r.output.items } : failed(r))),
+    land(hub.call("checklist_get", { projectRef }), (r) => (r.ok ? { checklist: r.output.items, checklistTruncated: r.output.truncated === true } : failed(r))),
     land(hub.call("orders_board", { projectRef }), (r) => (r.ok ? { orders: r.output.orders } : failed(r))),
     shipping(),
     ...(has.skills ? [land(hub.call("skills_list", { projectRef }), (r) => (r.ok ? { skills: r.output.skills } : failed(r)))] : []),

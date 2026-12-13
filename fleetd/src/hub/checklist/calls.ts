@@ -8,7 +8,7 @@ import { state } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
 import { statusLineProblem } from "../chat/status_line.ts";
 import { apply, changed } from "./index.ts";
-import { checkCall } from "./list.ts";
+import { checkCall, checklistReply } from "./list.ts";
 
 export { checkCall } from "./list.ts";
 
@@ -36,12 +36,7 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
       changed(hub, r, list, caller.by, undefined, now);
       next = "The human sees it in the panel's Checklist tab.";
     }
-    // What is open and what this call changed, whole; items done before it by their ids only, out of the lead's context.
-    const at = isoMs(now);
-    const shown = list.items.filter((i) => i.state !== "done" || i.updatedAt === at);
-    const doneIds = list.items.filter((i) => !shown.includes(i)).map((i) => i.id);
-    if (doneIds.length > 0) next = `${next} Items done before this call are in doneIds, by id only.`;
-    out = { items: shown, ...(doneIds.length > 0 ? { doneIds } : {}), next };
+    out = checklistReply(list, isoMs(now), next);
   }
   if (status !== undefined) {
     chat(hub).setStatus(r, (status as string).trim());

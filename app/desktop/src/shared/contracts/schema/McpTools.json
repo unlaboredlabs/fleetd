@@ -15885,6 +15885,9 @@
         "limit": {
           "$ref": "#/$defs/PrCouncilLimit"
         },
+        "revision": {
+          "type": "string"
+        },
         "why": {
           "type": "string"
         }
@@ -19619,6 +19622,11 @@
         },
         "repo": {
           "$ref": "defs.json#/$defs/GitHubRepo"
+        },
+        "revision": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [

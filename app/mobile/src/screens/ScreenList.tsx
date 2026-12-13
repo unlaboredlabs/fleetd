@@ -17,6 +17,7 @@ import { PRESSED_OPACITY } from "../ui/motion";
 import { SHEET_GONE_MS } from "./manage/arrival";
 import { sheetOptions } from "./manage/parts";
 import { ICON } from "./ScreenCards";
+import { recordingLine } from "./phoneView";
 import { useNow } from "./time";
 
 /** The most ended screens the sheet lists: the rest are on their agents' pages. */
@@ -91,9 +92,12 @@ export function ScreenList({ navigation, route }: NativeStackScreenProps<RootPar
         </ListSection>
       )}
       {ended.length === 0 ? null : (
-        <ListSection header="Ended" footer="Each agent's page lists its screens; their recordings play in the desktop app, under Screens.">
+        <ListSection header="Ended" footer="Find older screens on each agent’s page. Watch recordings in Screens on desktop or web.">
           {ended.map((s) => {
             const c = cardOf(s);
+            if ((c.kind === "ios" || c.kind === "android") && c.endedAsking?.askedAgain !== false) {
+              return <ListRow key={c.id} icon={ICON[c.kind]} title={c.purpose} detail={recordingLine(s)} value={listTime(s.endedAt ?? s.startedAt, now)} />;
+            }
             return <ListRow key={c.id} icon={ICON[c.kind]} title={c.purpose} detail={cardTitle(c, who)} value={listTime(s.endedAt ?? s.startedAt, now)} onPress={() => open(c.id)} />;
           })}
         </ListSection>
@@ -110,7 +114,7 @@ const Tile = memo(function Tile({ card, who, width, onOpen }: { card: ScreenCard
   const asking = card.reason !== undefined;
   const yours = card.control === "human";
   const state = asking ? "Needs you" : yours ? "Yours" : card.control === "handing_back" ? "Handed back" : "Live";
-  const title = cardTitle(card, who);
+  const title = !asking && (card.kind === "ios" || card.kind === "android") && card.model ? card.model : cardTitle(card, who);
   const line = card.reason ?? card.purpose;
   return (
     <Pressable

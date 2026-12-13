@@ -14,7 +14,7 @@ import { Council } from "./Council";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const STOPPED: PrCouncil = {
+const STOPPED = {
   verdict: "needs-you",
   line: "Review reached 3 rounds; back with the lead.",
   short: "3 rounds",
@@ -78,7 +78,7 @@ const STOPPED: PrCouncil = {
       { id: "merge", label: "Merge as is", personOnly: true },
     ],
   },
-};
+} satisfies PrCouncil;
 
 let host: HTMLDivElement;
 let root: Root;
@@ -169,8 +169,9 @@ it("sends the person's choice to the workspace as review_choose, then says it's 
 
 it("shows the workspace's refusal and keeps the choices", async () => {
   refuse = { message: "Only a person may choose Merge as is." };
-  await render(STOPPED);
+  await render({ ...STOPPED, ask: { ...STOPPED.ask, revision: "displayed-review" } });
   await press("Merge as is");
+  expect(calls).toContainEqual({ tool: "review_choose", input: { repo: "acme/storefront", number: 232, choice: "merge", revision: "displayed-review" } });
   expect(host.querySelector("[role='alert']")?.textContent).toBe("Only a person may choose Merge as is.");
   expect(button("One more round")?.disabled).toBe(false);
 });
