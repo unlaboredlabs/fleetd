@@ -495,7 +495,7 @@ export class Hands {
           if (waited) await this.awaitDirect(generation);
           if (generation !== this.generation) break;
           if (continuing && !this.finger) continue;
-          if (input.kind === "touch" && this.touchLag > 0) {
+          if ((input.kind === "touch" || input.kind === "key") && this.touchLag > 0) {
             const remaining = at + this.touchLag - this.clock.now();
             if (remaining > 0) await this.pause(remaining);
             if (generation !== this.generation) break;

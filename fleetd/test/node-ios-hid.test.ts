@@ -214,7 +214,7 @@ test("handback releases only delivered keys and modifiers even when a paste bloc
   expect(said).toEqual(["keyboard 225 down", "keyboard 42 down", "keyboard 42 up", "keyboard 225 up"]);
 });
 
-test("queued taps keep their gap without delaying a fresh tap after the queue drains", async () => {
+test("queued taps and interleaved Backspace keep their timing without delaying a fresh tap", async () => {
   const ready = Promise.withResolvers<void>();
   const received: number[] = [];
   let now = 0;
@@ -227,18 +227,23 @@ test("queued taps keep their gap without delaying a fresh tap after the queue dr
     },
   };
   const hands = new Hands(runner, 3, undefined, agentDevice().run, () => (now >= 1400 ? to : undefined), () => now < 1400, clock);
-  for (const at of [0, 900]) {
-    now = at;
-    hands.send(touch("down", 603, 957));
-    now += 80;
-    hands.send(touch("up", 603, 957));
-  }
+  hands.send(touch("down", 603, 957));
+  now = 80;
+  hands.send(touch("up", 603, 957));
+  now = 1200;
+  hands.send({ kind: "key", key: "Backspace", down: true, modifiers: 0 });
+  now = 1240;
+  hands.send(touch("down", 603, 957));
+  now = 1280;
+  hands.send({ kind: "key", key: "Backspace", down: false, modifiers: 0 });
+  now = 1320;
+  hands.send(touch("up", 603, 957));
   now = 1400;
   ready.resolve();
   await hands.idle();
   now = 3000;
   hands.send(touch("down", 603, 957));
-  expect(received).toEqual([1400, 1480, 2300, 2380, 3000]);
+  expect(received).toEqual([1400, 1480, 2600, 2640, 2680, 2720, 3000]);
 });
 
 test("an in-flight fallback is logged but never retried across handback", async () => {
