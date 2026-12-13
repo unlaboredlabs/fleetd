@@ -722,7 +722,7 @@ export class Reviews implements ReviewGate {
               setNeedsYou(this.db, id, { limit: "rounds", why, patchId, headSha: change.headSha, atMs: this.nowMs() }, this.nowMs());
             } else if (must.length && !change.taskId) {
               this.request(run!, "dispute", NO_WRITER);
-            } else if (must.length && (disputed || must.length > 1 || reports.some(v => !v.findings.some(f => f.severity === "blocking" && !f.outOfScope) && !v.resolved?.some(a => a.status === "open")))) {
+            } else if (must.length && (disputed || reports.some(v => !v.findings.some(f => f.severity === "blocking" && !f.outOfScope) && !v.resolved?.some(a => a.status === "open")))) {
               this.request(run!, "dispute", "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck.");
             }
             this.save(change, run!);
