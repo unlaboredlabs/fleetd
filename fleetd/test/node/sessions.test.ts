@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { toThreadSummary } from "../../src/hub/executor/shell_mapper.ts";
+import { RETRY_LINE } from "../../src/hub/leads/cut_off.ts";
 import { HostedDown } from "../../src/node/place/hosted.ts";
 import * as places from "../../src/node/place/index.ts";
 import { processPlace } from "../../src/node/place/process.ts";
@@ -276,13 +277,18 @@ for (const cause of ["watchdog", "host exit"]) test(`legacy Claude keeps never-h
   await ok("stop", { sessionId });
 });
 
-test("legacy Claude keeps a never-handed request separate when the replacement sandbox fails", async () => {
-  const sessionId = "devbox-legacy-replace";
+for (const { failures, update } of [
+  { failures: 0 },
+  { failures: 1, update: "Routine update" },
+  { failures: 2 },
+  { failures: 3, update: RETRY_LINE },
+]) test(`legacy Claude delivers real inputs once across ${failures} replacement sandbox failures`, async () => {
+  const sessionId = `devbox-legacy-replace-${failures}`;
   let starts = 0;
   const place = spyOn(places, "pick").mockReturnValue({
     ...processPlace,
     async start(launch) {
-      if (++starts === 2) throw new HostedDown("provider unavailable");
+      if (++starts > 1 && starts <= failures + 1) throw new HostedDown("provider unavailable");
       return processPlace.start(launch);
     },
   });
@@ -296,25 +302,38 @@ test("legacy Claude keeps a never-handed request separate when the replacement s
     await ok("send", { sessionId, runId: "cancel", text: "Withdraw this", leadGroup: "bo" });
     const direct = { sessionId, runId: "person", text: "Direct request", leadGroup: "ada" };
     await ok("send", direct);
+    if (!failures) await ok("withdraw", { sessionId, runId: "cancel" });
     process.kill(service.store.session(sessionId)!.local.pid!, "SIGTERM");
-    await until("the failed replacement", () => !summary(sessionId)?.activeRunId);
-    expect(summary(sessionId)?.latestRun).toMatchObject({ id: "person", status: "failed", failure: { class: "sandbox" } });
-    await service.shutdown();
-    service = await SessionService.start(config());
-    service.attach(frame => frames.push(frame));
-    await ok("subscribe", { caughtUp: true });
-    expect(await ok("withdraw", { sessionId, runId: "cancel" })).toMatchObject({ cancelled: true });
-    expect(service.store.session(sessionId)?.local.leadGroups).toEqual([["person", "ada"]]);
-    await ok("send", direct);
-    expect(starts).toBe(2);
-    await ok("send", { sessionId, runId: "recovery", text: "Routine update" });
-    await until("the recovery", () => !summary(sessionId)?.activeRunId);
+    await until("the replacement", () => !summary(sessionId)?.activeRunId);
+    let latest = direct.runId;
+    for (let attempt = 1; attempt <= failures; attempt++) {
+      expect(summary(sessionId)?.latestRun).toMatchObject({ id: latest, status: "failed", failure: { class: "sandbox" } });
+      if (attempt === failures) {
+        await service.shutdown();
+        service = await SessionService.start(config());
+        service.attach(frame => frames.push(frame));
+        await ok("subscribe", { caughtUp: true });
+        expect(await ok("withdraw", { sessionId, runId: "cancel" })).toMatchObject({ cancelled: true });
+        expect(service.store.session(sessionId)?.local.leadGroups).toEqual([["person", "ada"]]);
+        await ok("send", direct);
+        expect(starts).toBe(failures + 1);
+      }
+      const request = attempt === 1 && update ? { runId: "update", text: update } : { runId: `retry-${attempt}`, text: RETRY_LINE, startRetry: true };
+      latest = request.runId;
+      await ok("send", { sessionId, ...request });
+      await until("the recovery", () => !summary(sessionId)?.activeRunId);
+      await ok("send", { sessionId, ...request });
+    }
+    await ok("send", { sessionId, runId: "late", text: RETRY_LINE, startRetry: true });
+    await until("the late reminder", () => !summary(sessionId)?.activeRunId);
     const [messages] = service.store.newestMessages(sessionId, 20);
     expect(messages.filter(message => message.role === "assistant").map(message => [message.runId, message.text]).sort()).toEqual([
-      ["person", "ok: Direct request"], ["recovery", "ok: Routine update"],
+      ["person", "ok: Direct request"], ...(update ? [["update", `ok: ${update}`]] : []),
     ]);
-    expect(service.store.runs(sessionId).map(run => run.carriedRunIds)).toEqual([[], [], [], []]);
-    expect(starts).toBe(3);
+    expect(service.store.runs(sessionId).filter(run => run.startedAt).map(run => run.id)).toEqual(["routine", "person", ...(update ? ["update"] : [])]);
+    expect(service.store.runs(sessionId).every(run => run.carriedRunIds?.length === 0)).toBe(true);
+    expect(summary(sessionId)?.latestRun?.status).toBe("completed");
+    expect(starts).toBe(failures + 2);
   } finally {
     place.mockRestore();
     await ok("stop", { sessionId });

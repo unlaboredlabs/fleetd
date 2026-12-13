@@ -358,7 +358,8 @@ async function sendWithin(
   while (s.updating.has(key)) await s.updating.get(key);
   // Checked on the link the send goes out on, after every wait above.
   const project = leadProject(hub, r);
-  const group = project && leadGroup(hub, project, runInput(hub, project, r, runId));
+  const input = project && runInput(hub, project, r, runId);
+  const group = project && leadGroup(hub, project, input);
   let mode = opts.mode;
   if (project && mode === "boundary" && !nodeCan(hub, r.machineId, CAP_LEAD_GROUP)) {
     const active = ex.synchronizedThread(r);
@@ -377,6 +378,7 @@ async function sendWithin(
       text: update ? update.prefix + message : message,
       ...(mode !== undefined && mode !== "plain" ? { mode } : {}),
       ...(group ? { leadGroup: group } : {}),
+      ...(!update && input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),
       ...(skills ? { skills } : {}),

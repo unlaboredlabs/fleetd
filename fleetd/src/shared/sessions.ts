@@ -308,6 +308,7 @@ export type SessionCall =
       text: string;
       mode?: SendMode;
       leadGroup?: string;
+      startRetry?: true;
       steer?: SteerTag;
       mcp?: McpSessionConfig;
       skills?: SkillBundle[];

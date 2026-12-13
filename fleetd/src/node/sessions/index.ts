@@ -1142,7 +1142,7 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup);
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1739,7 +1739,7 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string): Promise<{ queued: boolean; differentText?: true }> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true): Promise<{ queued: boolean; differentText?: true }> {
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
@@ -1758,6 +1758,11 @@ export class SessionService {
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
+      const retry = startRetry && c.row.local.role === "lead" && !steer && !leadGroup && mode === "plain";
+      if (retry && !c.row.local.legacyWaiting && (!c.row.local.unsent?.length || c.row.local.unsentRunIds?.length === 0)) {
+        state.closeOut([c.runs.at(-1)!], { kind: "requested", why: "no pending start" }, c.at);
+        return { again: false };
+      }
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       if (queued && track && (c.row.local.legacyWaiting || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
@@ -1765,6 +1770,7 @@ export class SessionService {
         const groups = new Map(local.leadGroups);
         if (local.legacyWaiting || !leadGroup || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
           const waiting = local.legacyWaiting ??= { ids: [], passes: 0 };
+          if (retry) (waiting.startRetries ??= []).push(runId);
           if (mode === "now") {
             waiting.ids.unshift(runId);
             waiting.passes = MAX_PASSES;
@@ -1982,6 +1988,14 @@ export class SessionService {
     const live = this.#live.get(id);
     const waiting = row.local.legacyWaiting!;
     if (!live || live.closing || live.link.ending || this.#stopping || row.local.superseded || runs.some(run => isActive(run.status) && !waiting.ids.includes(run.id))) return;
+    const retries = waiting.startRetries;
+    if (retries?.length && (!row.local.unsent?.length || row.local.unsentRunIds?.length === 0)) {
+      this.update(id, change => {
+        delete change.row.local.legacyWaiting!.startRetries;
+        state.closeOut(change.runs.filter(run => retries.includes(run.id)), { kind: "requested", why: "sandbox started" }, change.at);
+      });
+      return;
+    }
     const groups = new Map(row.local.leadGroups);
     const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || instructionChange(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
@@ -3646,7 +3660,8 @@ export class SessionService {
     const held = this.#session(id).local.legacyWaiting;
     if (!held || (runId && !held.ids.includes(runId))) return false;
     this.update(id, change => {
-      const targets = change.runs.filter(run => runId ? run.id === runId : held.ids.includes(run.id));
+      const all = !runId || held.ids.every(id => id === runId || held.startRetries?.includes(id));
+      const targets = change.runs.filter(run => all ? held.ids.includes(run.id) : run.id === runId);
       for (const run of pausedLegacy(change)) if (targets.includes(run)) run.status = "queued";
       for (const run of targets) change.steers.withdrawn(run.id, true, !runId);
       state.closeOut(targets, { kind: "requested", why: runId ? "withdrawn" : "interrupted" }, change.at);

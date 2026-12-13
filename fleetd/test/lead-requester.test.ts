@@ -10,6 +10,7 @@ import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { RETRY_LINE } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { runInput } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
@@ -139,6 +140,30 @@ test("a move delivers held human and agent messages once with distinct bindings"
     if (message === first) expect(guard).not.toThrow();
     else expect(guard).toThrow("admins");
   }
+});
+
+test("only a pure start retry is control, not a batched update or identical prose", async () => {
+  const { hub, say, clock } = setup(true);
+  await say(admin, "Start");
+  const sent: { text: string; startRetry?: true }[] = [];
+  executors(hub).callPatient = async (_machine, _op, call) => {
+    if (call.op !== "send") throw Error(call.op);
+    sent.push(call);
+    return { kind: "sent", runId: call.runId, queued: false };
+  };
+  const wakes = new LeadWakes(hub);
+  leadWiring(hub).ports.send = async (target, text, id) => (await writeQueue(hub).send(target, text, id)).queued;
+  const prose = { kind: "line", line: "cut_off", text: RETRY_LINE } as const;
+  const retry = { ...prose, startRetry: true } as const;
+  await wakes["flushInner"](bot, [retry]);
+  clock.ms++;
+  await wakes["flushInner"](bot, [retry, { kind: "line", line: "quiet", text: "Real update" }]);
+  clock.ms++;
+  await wakes["flushInner"](bot, [prose]);
+  expect(sent.map(call => call.startRetry)).toEqual([true, undefined, undefined]);
+  expect(sent[1]?.text).toContain("Real update");
+  expect(sent[1]?.text).not.toContain(RETRY_LINE);
+  expect(sent[2]?.text).toContain(RETRY_LINE);
 });
 
 for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
