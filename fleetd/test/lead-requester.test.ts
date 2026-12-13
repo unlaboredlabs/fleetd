@@ -283,6 +283,45 @@ test.each(["lost ack", "batched", "lost ack with another draft"])("an ahead move
   queue.stop();
 });
 
+test.each([false, true])("an unconfirmed intent stays out of later failovers and routine updates (queued update: %s)", async update => {
+  const { hub, prompts, runs, old, area, queue, sendWith, clock } = movingLead();
+  const machines = [old.machineId, bot.machineId, "devbox-next"];
+  let active = 0;
+  area.machines = () => machines.map((machineId, index) => ({ machineId, agents: true, online: index === active }));
+  queue.writer.isConnected = machine => machine === machines[active];
+  queue.writer.sendWith = async (target, text, key, opts) => {
+    if (target.threadId !== old.threadId) return sendWith(target, text, key, opts);
+    expect(text).toContain("Daily report");
+    active++;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  leadWiring(hub).ports.send = async (target, text, key) => (await queue.send(target, text, key)).queued;
+  const batch: Trigger[] = [];
+  leadWakes(hub).trigger = (_, trigger) => batch.push(trigger);
+  const draft = workstreams(hub).intake({ projectRef: bot, text: "Daily report", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  await area.wakes["flush"](bot, batch);
+  expect(active).toBe(1);
+  if (update) {
+    clock.ms++;
+    await area.wakes["flush"](bot, [{ kind: "line", line: "factory", text: "Other update" }]);
+  }
+  link(hub).can = (_, cap) => cap === CAP_LAUNCH_AHEAD || cap === CAP_LEAD_GROUP;
+  for (; active < machines.length; active++) {
+    area.noteMachineOffline(machines[active - 1]!);
+    clock.ms += 125_000;
+    expect(await area.checkFailover()).toBe(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+    expect(prompts.some(text => text.includes("Daily report"))).toBe(false);
+    expect(prompts.filter(text => text.includes("Other update"))).toHaveLength(update ? 1 : 0);
+    expect(runs).toHaveLength(update ? 1 : 0);
+  }
+  expect(area.wakes.digest(bot)).not.toContain("Daily report");
+  workstreams(hub).briefCreate(bot, draft.workstreamId, { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] });
+  expect(area.wakes.digest(bot)).toContain("Daily report");
+  queue.stop();
+});
+
 test.each([false, true])("a moved reminder cannot repeat a lost acknowledgement (batched: %s)", async batched => {
   const { hub, prompts, old, area, queue, node, sendWith, ask } = movingLead();
   queue.writer.sendWith = async (target, text, key, opts) => {

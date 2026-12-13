@@ -7,6 +7,7 @@ import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
 import { dispatchFollowUp, type FollowUp } from "../checklist/follow_up.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
+import { writeQueue } from "../queue/index.ts";
 import * as repos from "../repos/store.ts";
 import { digestLine as steerLine } from "../steer/index.ts";
 import { events } from "../store/events.ts";
@@ -254,9 +255,11 @@ export class LeadWakes {
   digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true, queuedDrafts?: ReadonlySet<string>): { text: string; idleSince?: number; red: RedNotice[] } {
     const hooks = leadWiring(this.hub).hooks;
     const project = store(this.hub).projectGet(r);
-    const workstreams = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 })
-      .filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
-    const since = clean ? undefined : this.records.leadGet(r)?.lastWakeAt;
+    const lead = clean ? undefined : this.records.leadGet(r);
+    const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
+    if (!queuedDrafts && open.some(work => !work.brief)) queuedDrafts = writeQueue(this.hub).queuedDrafts(r, lead && threadOf(lead));
+    const workstreams = open.filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
+    const since = lead?.lastWakeAt;
     const requests = openRequests(this.hub, r, 50);
     const decisions = decisionsInProject(this.hub, r, 500);
     const tasks = hooks.tasks?.digestLines(r, since, 50);

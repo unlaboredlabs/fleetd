@@ -228,20 +228,23 @@ export class WriteQueue {
     this.enqueue(target, message, request, undefined, {});
   }
 
-  queuedDrafts(r: ProjectRef, thread: ThreadRef): Set<string> {
-    const drafts = new Set<string>();
+  private draftIds(r: ProjectRef, thread: ThreadRef, row: Pick<Row, "client_request_id" | "sent_ms">): string[] {
+    const input = runInput(this.hub, r, thread, sendRunId(thread, row.client_request_id));
+    if (!input || input.kind === "chat" || input.kind === "steer") return [];
+    if (input.intents) return input.intents;
+    if (row.sent_ms === null && !row.client_request_id.startsWith("fleetd-wake:")) return [];
+    if (input.kind === "order") return [input.workstreamId];
+    return input.kind === "background" ? input.continuations ?? [] : [];
+  }
+
+  queuedDrafts(r: ProjectRef, thread?: ThreadRef): Set<string> {
+    const retired = this.hub.db.all<{ id: string }>(`SELECT intent.value AS id FROM lead_run_inputs runs, json_each(runs.input, '$.unconfirmedIntents') intent
+      WHERE runs.machine_id = ? AND runs.project_id = ? AND json_type(runs.input, '$.unconfirmedIntents') = 'array'`, [r.machineId, r.projectId]);
+    const drafts = new Set(retired.map(row => row.id));
+    if (!thread) return drafts;
     const rows = this.hub.db.all<Pick<Row, "client_request_id" | "sent_ms">>(
       "SELECT client_request_id, sent_ms FROM queued_writes WHERE machine_id = ? AND thread_id = ?", [thread.machineId, thread.threadId]);
-    for (const row of rows) {
-      const input = runInput(this.hub, r, thread, sendRunId(thread, row.client_request_id));
-      if (!input || input.kind === "chat" || input.kind === "steer") continue;
-      if (input.intents) {
-        for (const id of input.intents) drafts.add(id);
-      } else if (row.sent_ms !== null || row.client_request_id.startsWith("fleetd-wake:")) {
-        if (input.kind === "order") drafts.add(input.workstreamId);
-        if (input.kind === "background") for (const id of input.continuations ?? []) drafts.add(id);
-      }
-    }
+    for (const row of rows) for (const id of this.draftIds(r, thread, row)) drafts.add(id);
     return drafts;
   }
 
@@ -292,6 +295,10 @@ export class WriteQueue {
       if (row.sent_ms === null) continue;
       this.take(row);
       const runId = sendRunId(previous, row.client_request_id);
+      const intents = this.draftIds(r, previous, row);
+      if (intents.length) db.conn.query(`UPDATE lead_run_inputs SET input = json_set(input, '$.unconfirmedIntents', json(?))
+        WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`)
+        .run(JSON.stringify(intents), r.machineId, r.projectId, previous.machineId, previous.threadId, runId);
       const what = messages.length === 1 ? `message ${messages[0]!.messageId}` : "an update";
       const label = `The previous computer may have received ${what} before the lead moved. Check what ran before sending it again.`;
       for (const message of messages) conversation.setTurnEnd(conversation.setWaitingOn(message, undefined), { turnFailed: runId });

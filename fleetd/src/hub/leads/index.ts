@@ -1130,10 +1130,10 @@ export class Leads {
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
-    const queuedDrafts = opts.transfer && existing ? writeQueue(this.hub).queuedDrafts(r, threadOf(existing)) : undefined;
+    const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter(work => !work.brief);
+    const queuedDrafts = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
     const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts);
-    const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 })
-      .filter((w) => w.brief === undefined && !queuedDrafts?.has(w.workstreamId));
+    const drafts = open.filter(work => !queuedDrafts?.has(work.workstreamId));
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
