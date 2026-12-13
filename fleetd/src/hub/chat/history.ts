@@ -4,7 +4,7 @@
 import type { ChatAuthor, ChatHistorySource, Workstream } from "../../shared/contracts.ts";
 import { createHash } from "node:crypto";
 import { parseMs } from "../store/time.ts";
-import { answerMarker } from "./answers.ts";
+import { answerMarker, bubbleMarker } from "./answers.ts";
 import type { NewMessage } from "./rules.ts";
 
 const entry = (author: ChatAuthor, history: ChatHistorySource, source: string, text: string, atMs: number): NewMessage => ({
@@ -65,10 +65,10 @@ export function question(data: Json): NewMessage[] {
 /** The key of a lead message read off its thread, shared by the live mirror and the history read. */
 export const leadSource = (threadId: string, messageId: string) => `lead:${threadId}:${messageId}`;
 
-/** A reply's words as two posts of it compare: what leadText leaves, without the `[m12]`s it opens with. */
+/** A reply's words as two posts of it compare: what leadText leaves, without opening ids or reply intent. */
 export function replyWords(text: string): string {
   const t = leadText(text);
-  return t.slice(answerMarker(t)?.cut ?? 0).trim();
+  return t.slice(bubbleMarker(t)?.cut ?? 0).trim();
 }
 
 /**

@@ -9,6 +9,7 @@
     "fleetd/test/fake-app.ts",
     "fleetd/test/fake-node.ts",
     "app/desktop/src/shared/contracts",
+    "app/desktop/src/shared/chatQuestions.ts",
     "app/desktop/src/shared/hub.ts",
     "app/desktop/src/shared/hubs.ts",
     "app/desktop/src/shared/pairing.ts",

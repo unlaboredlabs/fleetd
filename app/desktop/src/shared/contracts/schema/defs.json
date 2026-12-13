@@ -1520,7 +1520,7 @@
           "description": "The lead flagged it for the person's look (`nudge`)."
         },
         "parts": {
-          "description": "A final lead message of more than one bubble, or with a block: its bubbles in order. Absent: `text` is one\nbubble (and while a message streams).",
+          "description": "A final lead message of more than one bubble, or with a block or reply intent: its bubbles in order. Absent: `text` is one\nbubble (and while a message streams).",
           "items": {
             "$ref": "#/$defs/ChatPart"
           },
@@ -1743,6 +1743,14 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "reply": {
+          "description": "Whether the lead requests a reply to this bubble. Absent: infer from its words.",
+          "enum": [
+            "ask",
+            "info"
+          ],
+          "type": "string"
         },
         "start": {
           "maximum": 9007199254740991,

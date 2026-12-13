@@ -26,6 +26,8 @@ paths=(
   package.json app/desktop/src/shared/hub.ts app/desktop/src/shared/hubs.ts app/desktop/src/shared/pairing.ts
   app/desktop/src/shared/accounts.ts app/mobile/src/hub/pairLink.ts app/mobile/src/pushPayload.ts app/mobile/src/bytes.ts
   app/mobile/src/projectKey.ts app/desktop/src/shared/providers.ts
+  # Which lead bubbles wait on the person, shared by the chat, push and desktop.
+  app/desktop/src/shared/chatQuestions.ts
   # The audit log's CSV, which `fleetd audit --csv` writes as the app's Export does.
   app/desktop/src/shared/auditCsv.ts
   # The safe name a file goes in the chat under, which the hub stores attachments by and the apps match them with.

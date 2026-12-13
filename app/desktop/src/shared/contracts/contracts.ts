@@ -2806,7 +2806,7 @@ export type ChatMessage = {
   /** The lead flagged it for the person's look (`nudge`). */
   nudge?: ChatNudge;
   /**
-   * A final lead message of more than one bubble, or with a block: its bubbles in order. Absent: `text` is one
+   * A final lead message of more than one bubble, or with a block or reply intent: its bubbles in order. Absent: `text` is one
    * bubble (and while a message streams).
    */
   parts?: ChatPart[];
@@ -3006,6 +3006,8 @@ export type ChatPart = {
   answers?: ChatAnswers;
   block?: ChatBlock;
   end: number;
+  /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
+  reply?: "ask" | "info";
   start: number;
 };
 
@@ -7605,6 +7607,7 @@ export type PrGetOutput = {
   links: PrLinks;
   next?: string;
   pr: PrRow;
+  reviewAssignment?: ReviewAssignment;
   /** Newest first: agent verdicts and people's reviews. */
   reviews: PrReviewEntry[];
   truncated?: boolean;
@@ -7722,6 +7725,32 @@ export type PrPriorityOutput = {
   next?: string;
   truncated?: boolean;
   urgent: boolean;
+};
+
+export type ReviewSlot = {
+  effort: Effort;
+  mandate?: "required" | "exact";
+  model: ModelName;
+};
+
+export type ReviewAssignment = {
+  headSha: CommitSha;
+  models: AiModel[];
+  reviewers: ReviewSlot[];
+  revision: string;
+};
+
+export type ReviewAmendInput = {
+  confirm: true;
+  headSha: CommitSha;
+  number: number;
+  repo: GitHubRepo;
+  reviewers: ReviewSlot[];
+  revision: string;
+};
+
+export type ReviewAmendOutput = {
+  next: string;
 };
 
 export type ReviewChooseInput = {
@@ -13374,6 +13403,7 @@ export interface ToolMap {
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
+  review_amend: { input: ReviewAmendInput; output: ReviewAmendOutput };
   review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };
   sandbox_connect: { input: SandboxConnectInput; output: SandboxState };
   sandbox_disconnect: { input: SandboxDisconnectInput; output: SandboxState };

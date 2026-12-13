@@ -46,6 +46,8 @@ test("lead_start launches once with the lead prompt and digest; a wake reaches i
   expect(launches[0]?.prompt).toContain("# bot Shop,");
   expect(launches[0]?.prompt).toContain("- W1 open: add dark mode");
   expect(launches[0]?.system).toContain("## Automations");
+  expect(launches[0]?.system).toContain("[reply:ask]");
+  expect(launches[0]?.system).toContain("[reply:info]");
   await tools.call(hub, caller("operate"), "lead_start", { machineId: "lab-a", projectId: "p1" });
   expect(launches.length).toBe(1);
   expect(events(hub).page(0).events.filter((e) => e.type === "lead.started").length).toBe(1);

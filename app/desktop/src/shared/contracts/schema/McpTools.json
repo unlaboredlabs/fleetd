@@ -11401,6 +11401,12 @@
         "pr_priority.output": {
           "$ref": "#/$defs/PrPriorityOutput"
         },
+        "review_amend.input": {
+          "$ref": "#/$defs/ReviewAmendInput"
+        },
+        "review_amend.output": {
+          "$ref": "#/$defs/ReviewAmendOutput"
+        },
         "review_choose.input": {
           "$ref": "#/$defs/ReviewChooseInput"
         },
@@ -12217,6 +12223,8 @@
         "requests_list.output",
         "pr_priority.input",
         "pr_priority.output",
+        "review_amend.input",
+        "review_amend.output",
         "review_choose.input",
         "review_choose.output",
         "sandbox_connect.input",
@@ -15784,6 +15792,9 @@
         },
         "pr": {
           "$ref": "#/$defs/PrRow"
+        },
+        "reviewAssignment": {
+          "$ref": "#/$defs/ReviewAssignment"
         },
         "reviews": {
           "description": "Newest first: agent verdicts and people's reviews.",
@@ -19511,6 +19522,89 @@
       "required": [
         "urgent"
       ],
+      "type": "object"
+    },
+    "ReviewAmendInput": {
+      "properties": {
+        "confirm": {
+          "const": true,
+          "type": "boolean"
+        },
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/ReviewSlot"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "revision": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["repo", "number", "headSha", "revision", "reviewers", "confirm"],
+      "type": "object"
+    },
+    "ReviewAmendOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        }
+      },
+      "required": ["next"],
+      "type": "object"
+    },
+    "ReviewAssignment": {
+      "properties": {
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/AiModel"
+          },
+          "type": "array"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/ReviewSlot"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": ["headSha", "models", "reviewers", "revision"],
+      "type": "object"
+    },
+    "ReviewSlot": {
+      "properties": {
+        "effort": {
+          "$ref": "#/$defs/Effort"
+        },
+        "mandate": {
+          "enum": ["required", "exact"],
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName"
+        }
+      },
+      "required": ["model", "effort"],
       "type": "object"
     },
     "ReviewChooseInput": {
