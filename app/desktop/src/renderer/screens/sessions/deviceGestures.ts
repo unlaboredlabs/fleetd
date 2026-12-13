@@ -40,7 +40,7 @@ export function useDeviceGestures(
   useLayoutEffect(() => {
     const element = boxRef.current;
     if (!takes || element === null) return;
-    if (document.activeElement === document.body) element.dataset.autofocus = "";
+    if (!inspect) element.dataset.autofocus = "";
     element.focus({ preventScroll: true });
   }, [boxRef, takes, inspect]);
   useLayoutEffect(() => {

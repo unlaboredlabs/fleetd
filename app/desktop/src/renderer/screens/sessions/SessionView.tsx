@@ -573,7 +573,6 @@ function Frame({
         input={input}
         placeRef={place ?? ownPlace}
         label={model ?? (kind === "ios" ? "The iPhone" : "The phone")}
-        {...(caption === undefined ? {} : { caption })}
       />
     );
   }

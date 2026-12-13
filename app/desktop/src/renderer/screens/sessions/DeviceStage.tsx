@@ -60,7 +60,6 @@ export function DeviceStage({
   input,
   placeRef,
   label,
-  caption,
   waiting,
 }: {
   body: Body;
@@ -76,8 +75,6 @@ export function DeviceStage({
   /** Set to the 3D display's point lookup while 3D shows, for `input`'s coordinates. */
   placeRef: RefObject<Place | null>;
   label: string;
-  /** Words on the display before its first picture. */
-  caption?: string;
   waiting?: string | undefined;
 }) {
   // What the person chose on this computer, if they have.
@@ -118,10 +115,7 @@ export function DeviceStage({
         {...handlers}
       >
         <Flat body={body} pose={pose} screen={screen} away={stage !== null} frame={flat} />
-        {three ? <canvas ref={canvas} className={s.modelCanvas} data-stage="" /> : null}
-        {stage !== null && surface === undefined && caption !== undefined ? (
-          <span className={s.modelCaption}><Text size="xs" tone="quiet">{caption}</Text></span>
-        ) : null}
+        {three ? <canvas ref={canvas} className={s.modelCanvas} data-stage="" style={{ visibility: stage === null ? "hidden" : "visible" }} /> : null}
         {waiting === undefined ? null : <span className={s.waiting} role="status"><Text size="xs" tone="quiet">{waiting}</Text></span>}
       </div>
       {rail(view)}
@@ -201,6 +195,8 @@ function useStage(
 ) {
   // The stage, once three.js (its own chunk, loaded only for a 3D device) has made it.
   const [made, setMade] = useState<Stage | null>(null);
+  const [ready, setReady] = useState<Stage | null>(null);
+  const measure = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     if (!three) return undefined;
     const el = canvas.current;
@@ -221,9 +217,15 @@ function useStage(
         const st = built;
         onRenderer(st.software() ? "software" : "gpu");
 
-        const resize = () => st.resize(holder.clientWidth, holder.clientHeight);
-        resize();
-        observer = new ResizeObserver(resize);
+        let last: Box | undefined;
+        measure.current = () => {
+          const width = holder.clientWidth;
+          const height = holder.clientHeight;
+          if (width === last?.width && height === last.height) return;
+          last = { width, height };
+          st.resize(width, height);
+        };
+        observer = new ResizeObserver(measure.current);
         observer.observe(holder);
         setMade(st);
       },
@@ -232,11 +234,14 @@ function useStage(
     return () => {
       gone = true;
       observer?.disconnect();
+      measure.current = null;
       setMade(null);
+      setReady(null);
       built?.dispose();
     };
   }, [three, box, canvas, onRenderer]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    measure.current?.();
     made?.set({ body, pose });
   }, [made, body, pose]);
   // The picture: its canvas the display's texture, redrawn on each new picture.
@@ -244,7 +249,19 @@ function useStage(
     if (made === null) return undefined;
     made.picture(surface?.element);
     if (surface === undefined) return undefined;
-    return surface.onPicture(() => made.changed());
+    let frame: number | undefined;
+    const reveal = () => {
+      frame ??= requestAnimationFrame(() => setReady(made));
+    };
+    if (surface.width > 0) reveal();
+    const stop = surface.onPicture(() => {
+      made.changed();
+      reveal();
+    });
+    return () => {
+      stop();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, [made, surface]);
-  return three ? made : null;
+  return three && surface !== undefined ? ready : null;
 }

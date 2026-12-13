@@ -67,7 +67,7 @@ export class Surface implements ScreenSurface {
   height = 0;
   panel?: "inner" | "outer";
 
-  constructor(readonly element: HTMLCanvasElement) {}
+  constructor(readonly element: HTMLCanvasElement, private readonly demand?: (taken: boolean) => void) {}
 
   /** Draws `image` (a VideoFrame, an ImageBitmap) at its size: the canvas is resized only when the size changes, in the
    * same task as the drawing, so it never shows cleared. */
@@ -83,14 +83,12 @@ export class Surface implements ScreenSurface {
     for (const fn of this.listeners) fn();
   }
 
-  /** Whether anyone takes its pictures (a 3D frame's texture): a hidden canvas nobody takes needs none drawn. */
-  taken(): boolean {
-    return this.listeners.size > 0;
-  }
-
   onPicture(cb: () => void): () => void {
     this.listeners.add(cb);
-    return () => this.listeners.delete(cb);
+    if (this.listeners.size === 1) this.demand?.(true);
+    return () => {
+      if (this.listeners.delete(cb) && this.listeners.size === 0) this.demand?.(false);
+    };
   }
 
   /** Puts the canvas in `host` (the page's place in a frame); the returned function takes it out. */

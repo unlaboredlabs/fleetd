@@ -3,7 +3,8 @@ import { act, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useDeviceGestures, type FrameInput } from "./deviceGestures";
-import type { Place } from "./DeviceStage";
+import { DeviceStage, type Place } from "./DeviceStage";
+import { bodyOf } from "./deviceModel";
 import type { Stage } from "./scene";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,6 +19,13 @@ const stage = {
   pick: (x: number, y: number) => x < 0.1 ? null : { x, y },
   turnBy: vi.fn(), panBy: vi.fn(), zoomBy: vi.fn(), face: vi.fn(),
 };
+
+const resize = vi.fn();
+const fit = vi.fn();
+vi.mock("./webgl", () => ({ webgl: () => "gpu" }));
+vi.mock("./scene", () => ({
+  createStage: () => ({ resize, set: fit, software: () => false, picture: vi.fn(), dispose: vi.fn() }),
+}));
 
 function View({ control }: { control: boolean }) {
   const box = useRef<HTMLDivElement>(null);
@@ -45,6 +53,27 @@ function setup() {
 afterEach(() => vi.clearAllMocks());
 
 describe("phone inspection", () => {
+  it("measures the new dock layout before fitting a landscape pose", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const body = bodyOf("ios", "iPhone 17");
+    if (body === undefined) throw new Error("Missing phone");
+    const render = (roll: 0 | 90) => act(() => root.render(
+      <DeviceStage body={body} pose={{ ...pose, roll }} surface={undefined} flatOnly={false} screen={() => null} rail={() => null} input={undefined} placeRef={place} label="Phone" />,
+    ));
+    render(0);
+    await act(() => vi.dynamicImportSettled());
+    const holder = host.querySelector("canvas")?.parentElement;
+    if (!holder) throw new Error("Missing stage");
+    Object.defineProperties(holder, { clientWidth: { value: 463 }, clientHeight: { value: 314 } });
+    resize.mockClear();
+    fit.mockClear();
+    render(90);
+    expect(resize).toHaveBeenCalledWith(463, 314);
+    expect(resize).toHaveBeenCalledBefore(fit);
+    act(() => root.unmount());
+  });
+
   it("keeps an outside drag local even when it crosses the screen, and releases a captured press at its last hit", () => {
     const { pointer, close } = setup();
     pointer("down", 5);
