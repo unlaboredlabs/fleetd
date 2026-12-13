@@ -28,7 +28,7 @@ import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
 import { recentlyEnded } from "../agent/model";
-import { agentLines, agentModel, checklist, endedDetail, deleteBlocked, deleteWords, machineName, subtitle, type DeleteWords, type Tone } from "./model";
+import { agentLines, agentModel, checklist, endedDetail, deleteBlocked, deleteWords, machineName, openChanges, subtitle, type DeleteWords, type Tone } from "./model";
 import { errorWords, Problem, useBotLocked } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
@@ -186,6 +186,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const agents = agentLines(v?.agents ?? []);
   const ended = recentlyEnded(v?.agents ?? [], now.nowMs);
   const list = checklist(v?.checklist ?? []);
+  const changes = openChanges(v?.prs ?? []);
 
   const remove = async () => {
     setBusy("delete");
@@ -290,6 +291,19 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           ))}
         </ListSection>
       )}
+
+      {changes.length > 0 ? (
+        <ListSection header="Shipping" plain>
+          {changes.map((change) => (
+            <ListRow
+              key={`${change.repo}:${change.number}`}
+              title={change.title}
+              detail={`${change.repo} #${change.number}`}
+              onPress={() => navigation.navigate("Pr", { key, ...change })}
+            />
+          ))}
+        </ListSection>
+      ) : null}
 
       <Problem text={v?.error === undefined ? undefined : `Not everything was read: ${errorWords(v.error)}`} />
 
