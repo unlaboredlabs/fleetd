@@ -257,7 +257,7 @@ function reviewNode(hub: Hub) {
   return calls;
 }
 
-for (const access of ["eligible", "revoked", "removed", "revoked during preparation", "legacy", "stopped", "scheduled", "personal"] as const) {
+for (const access of ["eligible", "revoked", "removed", "revoked during preparation", "legacy", "legacy verdict", "verified verdict on legacy writer", "stopped", "scheduled", "personal"] as const) {
   test(`scheduled exact review checks the writer assignment's requester after admission and restart: ${access}`, async () => {
     const { l, hub, ports, accounts, host, tasks, lead, order } = sharedSetup();
     const { k } = l;
@@ -307,7 +307,8 @@ for (const access of ["eligible", "revoked", "removed", "revoked during preparat
     }
     await train.step(REPO);
     const slot = l.run().slots[0]!;
-    if (access === "eligible" || access === "scheduled" || access === "personal") {
+    const legacyWriter = access === "legacy verdict" || access === "verified verdict on legacy writer";
+    if (access === "eligible" || legacyWriter || access === "scheduled" || access === "personal") {
       expect(slot.failure).toBeUndefined();
       const account = access === "personal" ? { kind: "person", personId: "p-bo" } : { kind: "hub" };
       expect(calls).toHaveLength(1);
@@ -322,12 +323,21 @@ for (const access of ["eligible", "revoked", "removed", "revoked during preparat
       await reviews.handle({ seq: 1, eventType: "review.verdict", data: { taskId } });
       expect(l.change().state).toBe("ready");
       expect(listRounds(k.db.conn, l.change().changeId)).toHaveLength(1);
-      if (access === "eligible") {
+      if (access !== "personal") {
+        if (access === "legacy verdict") {
+          const prior = l.run();
+          expect(prior.slots[0]!.reportId).toBeDefined();
+          delete prior.slots[0]!.funding;
+          saveRun(k.db.conn, l.change().changeId, prior, k.clock.now());
+        }
+        if (legacyWriter) hub.db.conn.query("UPDATE tasks SET reviewers = ? WHERE 'T' || n = ?").run(JSON.stringify([pick]), task.taskId);
         accounts.setSettings({ membersUseHubApi: false });
         k.pr(32, task.branch!, { "a.ts": "export const a = 2;\n" });
         await train.step(REPO);
-        expect(calls).toHaveLength(1);
-        expect(l.run().pending?.why).toContain("can't use the account");
+        expect(calls).toHaveLength(access === "scheduled" ? 2 : 1);
+        expect(l.run().slots[0]).toMatchObject(pick);
+        expect(l.run().slots[0]!.funding).toEqual(access === "legacy verdict" ? [null] : funding);
+        if (access !== "scheduled") expect(l.run().pending?.why).toContain(access === "legacy verdict" ? "verified requester" : "can't use the account");
       }
     } else {
       expect(calls).toHaveLength(0);
