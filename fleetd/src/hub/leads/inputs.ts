@@ -10,7 +10,7 @@ import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[] };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[]; asked?: string[] };
 export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
