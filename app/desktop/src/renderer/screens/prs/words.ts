@@ -110,6 +110,7 @@ export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRo
   if (waits === "held") return { word: "held", sentence: "Held until someone lets it merge.", tone: "needs-you" };
   const held = q.state === "reviewing" && pr.review !== undefined ? heldHint({ ...pr, review: pr.review }) : undefined;
   if (held !== undefined) return { word: "changes requested", sentence: `Changes requested: ${held.text}.`, tone: held.tone };
+  if (q.state === "reviewing" && q.reason?.startsWith("Recovery needed:")) return { word: "blocked", sentence: q.reason, tone: "failed" };
   return { word: known.word, sentence: queueSentence(q), tone: known.tone };
 };
 

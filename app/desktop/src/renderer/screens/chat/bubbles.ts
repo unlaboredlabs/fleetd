@@ -55,12 +55,6 @@ export function readable(block: ChatBlock): boolean {
   return false;
 }
 
-/** Numbered items at the start of a line ("1. …", "2) …"): the lead asks its questions as a numbered list. */
-export const countQuestions = (text: string): number => {
-  const numbered = text.split("\n").filter((l) => /^ {0,3}\d{1,2}[.)]\s+\S/.test(l)).length;
-  return numbered > 0 ? numbered : text.includes("?") ? 1 : 0;
-};
-
 const bubblesCache = new WeakMap<ChatItem, readonly Bubble[]>();
 
 /** The bubbles of a message, in order; none while it streams (the typing bubble stands in). */

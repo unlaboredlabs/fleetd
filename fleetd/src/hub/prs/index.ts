@@ -12,6 +12,7 @@ import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { clip, isoMs, tasks } from "../train/seams.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
+import { stranded } from "../train/stranded.ts";
 import { type GhPull, type GhReview, PrsGitHub } from "./github.ts";
 import { agentOf, councilFor, normalizeIso, roleOf, type PageLanding, type RowCtx } from "./join.ts";
 
@@ -118,12 +119,15 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
 
 /** Additional holds not in the council: legacy bindings and people's reviews on GitHub. */
 export function fillHolds(hub: Hub, ctx: RowCtx, changes: Change[]): void {
+  const records = new ChangeRecords(hub.db);
   const findings = hub.db.conn.query<{ n: number | null }, [string, string, string]>(
     `SELECT SUM(b.blocking) AS n FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
        WHERE t.change_id = ?1 AND t.role NOT IN ('resolved', 'superseded') AND b.blocking > 0 AND b.pr_head_sha = ?3 AND (?2 = '' OR b.patch_id = ?2)`,
   );
   for (const c of changes) {
     if (TERMINAL_STATES.includes(c.state) || ctx.holds.has(c.changeId)) continue;
+    const recovery = stranded(records, c, hub.clock.now());
+    if (recovery) ctx.recovery.set(c.changeId, recovery.shipping);
     const council = ctx.councils.get(c.changeId);
     let blocking = 0;
     if (council === undefined) {
