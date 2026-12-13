@@ -224,7 +224,7 @@ export class Workstreams {
     if (waited.length > 0) {
       next += ` Dropped the CI and merge waits of ${waited.join(", ")}: they won't wake, so nobody confirms those runs or merges.`;
     }
-    const reminder = onClose(this.hub, caller, id);
+    const reminder = onClose(this.hub, caller, id, by);
     if (reminder) next += `\n${reminder}`;
     return { workstreamId: id, state: "done", next };
   }

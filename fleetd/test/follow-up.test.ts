@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { effectsOf } from "../../app/desktop/src/renderer/src/data/effects.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
@@ -13,7 +14,9 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { recoveryExpired, STALLED_MS } from "../src/hub/leads/stalled.ts";
 import { wire } from "../src/hub/leads/wiring.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
@@ -289,6 +292,43 @@ test("a closed plan no longer looks active; only a proven recovery of the exact 
   expect(items[0]?.text).toBe("Verify: Report");
   expect(digestLines(hub, bot, clock.ms)?.join("\n")).toContain("todo: Verify: Report");
   expect(read(hub.db, bot).items.every(item => item.state === "doing")).toBe(true);
+});
+
+test("reopening a cached desktop plan refreshes once per close that changes a linked item", async () => {
+  const { hub, clock, open, get } = fixture();
+  const records = new LeadRecords(hub.db);
+  const restore = open("Restore checkout");
+  const order = records.workstreamGet(restore)!;
+  records.workstreamPut({ ...order, brief: { ...order.brief!, incident: { report: "Offline", retry: "Run checkout" } } });
+  const report = open("Report");
+  const edited = open("Just edited");
+  const { list } = apply(hub.db, bot, { items: [
+    { text: order.title, state: "doing", link: { workstreamId: restore } },
+    { text: "Confirm totals", state: "doing", link: { workstreamId: restore } },
+    { text: "Report", state: "doing", link: { workstreamId: report } },
+    { text: "Just edited", state: "doing", link: { workstreamId: edited } },
+  ] }, clock.ms);
+  let cached = await get();
+  expect(cached.items.every(item => item.state === "doing")).toBe(true);
+  const close = async (id: string, done?: number) => {
+    const { cursor } = events(hub).page(0);
+    await workstreams(hub).close(bot, id, "Closed", "lead", id === restore ? { recovered: "Checkout passed" } : {});
+    const updates = events(hub).page(cursor).events;
+    const refreshes = updates.flatMap(event => effectsOf(event).invalidate).filter(change => change.tool === "checklist_get");
+    expect(refreshes.map(change => change.where)).toEqual(done === undefined ? [] : [bot]);
+    if (refreshes.length) {
+      expect(updates.find(event => event.type === "checklist.changed")?.data).toMatchObject({ by: "lead", done, total: 4 });
+      cached = await get();
+    }
+  };
+  await close(edited);
+  clock.ms++;
+  await close(report, 0);
+  expect(cached.items[2]?.text).toBe("Verify: Report");
+  await close(restore, 1);
+  expect(cached.items.map(item => item.state)).toEqual(["done", "todo", "todo", "doing"]);
+  await close(open("Unrelated"));
+  expect(read(hub.db, bot)).toEqual(list);
 });
 
 test("only a proved recovery frees a slot for a new obligation, without rewriting stored items", async () => {
