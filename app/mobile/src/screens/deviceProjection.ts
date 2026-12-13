@@ -16,7 +16,7 @@ function basis(yaw: number, pitch: number, turn: number) {
   };
 }
 
-export function projection(width: number, height: number, depth: number, split: Split, yaw: number, pitch: number, turn: number) {
+export function projection(width: number, height: number, depth: number, split: Split, yaw: number, pitch: number, turn: number, orthographic = false) {
   "worklet";
   const book = split === "down" ? turn : 0;
   const laptop = split === "across" ? turn : 0;
@@ -24,7 +24,7 @@ export function projection(width: number, height: number, depth: number, split: 
   const vertical = Math.max(-40, Math.min(80 - laptop, pitch + 1.6 * laptop));
   const first = basis(horizontal, vertical - laptop, book);
   const second = split ? basis(horizontal, vertical + laptop, -book) : first;
-  const distance = Math.max(900, 2 * width, 2 * height);
+  const distance = orthographic ? Infinity : Math.max(900, 2 * width, 2 * height);
   let minX = 0;
   let maxX = 0;
   let minY = 0;
@@ -45,10 +45,26 @@ export function projection(width: number, height: number, depth: number, split: 
     maxY = Math.max(maxY, screenY);
   }
   const fit = Math.min(1, width / Math.max(1, maxX - minX), height / Math.max(1, maxY - minY));
-  return { first, second, distance, fit, centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2 };
+  return { first, second, split, distance, fit, centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2 };
 }
 
 export type Projection = ReturnType<typeof projection>;
+
+export function androidPlane(view: Projection, first: boolean, depth: number) {
+  "worklet";
+  const { centerX, centerY, fit } = view;
+  const axes = first ? view.first : view.second;
+  const sum = Math.atan2(axes.xy - axes.yx, axes.xx + axes.yy);
+  const difference = Math.atan2(axes.xy + axes.yx, axes.xx - axes.yy);
+  return {
+    translateX: -fit * (depth * axes.zx + centerX),
+    translateY: -fit * (depth * axes.zy + centerY),
+    rotate: (sum + difference) / 2,
+    scaleX: fit,
+    scaleY: fit * axes.zz,
+    innerRotate: (sum - difference) / 2,
+  };
+}
 
 export function plane(view: Projection, first: boolean, depth: number) {
   "worklet";

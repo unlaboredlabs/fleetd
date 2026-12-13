@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plane, projection } from "./deviceProjection";
+import { androidPlane, plane, projection } from "./deviceProjection";
 
 function point(matrix: number[], left: number, top: number) {
   const axis = (index: number) => matrix[index]! * left + matrix[index + 4]! * top + matrix[index + 12]!;
@@ -23,6 +23,27 @@ describe("native device projection", () => {
         for (const end of [-1, 1]) {
           const at = (first: boolean) => point(plane(view, first, 0), split === "down" ? 0 : end * 167, split === "down" ? end * 128.5 : 0);
           expect(at(true)).toEqual(at(false));
+        }
+      }
+    }
+  });
+
+  it("reproduces the common Android projection with nested 2D rotations and scales", () => {
+    for (const split of ["down", "across"] as const) {
+      for (const [yaw, pitch, turn] of [[45, 0, 0], [77, 0, 0], [-65, -32, 25], [65, 32, 25]] as const) {
+        const view = projection(390, 278, 11, split, yaw, pitch, turn, true);
+        for (const depth of [0, 11]) {
+          for (const first of [true, false]) {
+            const { translateX, translateY, rotate, scaleX, scaleY, innerRotate } = androidPlane(view, first, depth);
+            const matrix = plane(view, first, depth);
+            for (const [left, top] of [[0, 139], [195, 0], [-195, -139]] as const) {
+              const horizontal = scaleX * (left * Math.cos(innerRotate) - top * Math.sin(innerRotate));
+              const vertical = scaleY * (left * Math.sin(innerRotate) + top * Math.cos(innerRotate));
+              const [screenX, screenY] = point(matrix, left, top);
+              expect(horizontal * Math.cos(rotate) - vertical * Math.sin(rotate) + translateX).toBeCloseTo(screenX, 6);
+              expect(horizontal * Math.sin(rotate) + vertical * Math.cos(rotate) + translateY).toBeCloseTo(screenY, 6);
+            }
+          }
         }
       }
     }

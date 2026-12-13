@@ -1,10 +1,12 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { useLayoutEffect, useMemo, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
 import { flatOf, type Body, type Pose } from "../desktop";
-import { plane, projection, type Projection, type Split } from "./deviceProjection";
+import { androidPlane, plane, projection, type Projection } from "./deviceProjection";
 
+const ANDROID = Platform.OS === "android";
+const SHADOW_MARGIN = 24;
 const FOLD_SPRING = { damping: 30, stiffness: 180, mass: 1 } as const;
 const PROFILE = [0.44, 0.72, 0.71, 0.69, 0.69, 0.7, 0.76, 0.94];
 const LEAF = [0.46, 0.73, 0.69, 0.96];
@@ -17,23 +19,6 @@ function metal(color: number, light: number) {
 function corners(radii: readonly number[], inset = 0) {
   const radius = (index: number) => Math.max(0, (radii[index] ?? 0) - inset);
   return { borderTopLeftRadius: radius(0), borderTopRightRadius: radius(1), borderBottomRightRadius: radius(2), borderBottomLeftRadius: radius(3) };
-}
-
-function half(radii: readonly number[], split: Split, first: boolean) {
-  if (!split) return radii;
-  return radii.map((radius, index) => {
-    const outside = split === "down" ? index === 0 || index === 3 : index < 2;
-    return first === outside ? radius : 0;
-  });
-}
-
-function inset(amount: number, split: Split, first: boolean) {
-  return {
-    left: split === "down" && !first ? 0 : amount,
-    right: split === "down" && first ? 0 : amount,
-    top: split === "across" && !first ? 0 : amount,
-    bottom: split === "across" && first ? 0 : amount,
-  };
 }
 
 export function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen }: {
@@ -57,7 +42,7 @@ export function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen
   }, [folds, hinge, turn]);
   const view = useDerivedValue(() => {
     const inspect = three && folds;
-    return projection(width, height, depth, split, inspect ? yaw.value : 0, inspect ? pitch.value : 0, inspect && split ? hinge.value : 0);
+    return projection(width, height, depth, split, inspect ? yaw.value : 0, inspect ? pitch.value : 0, inspect && split ? hinge.value : 0, ANDROID);
   });
   const tint = body.finish.frame;
   const rail = useMemo(() => (split ? LEAF : PROFILE).map((light, index) => metal(tint, pose.panel === "cover" && index === 4 ? 0.15 : light)), [split, tint, pose.panel]);
@@ -71,55 +56,70 @@ export function DeviceFrame({ body, pose, size, three, folds, yaw, pitch, screen
   const buttons = three && body.kind === "phone" && (body.form === "iphone" || body.form === "plain");
   const island = frame.island;
   const lens = frame.lens;
+  const duo = body.kind === "duo";
+  const leaves = duo ? [true, false] : [true];
   return (
-    <View style={{ width, height, flexDirection: split === "across" ? "column" : "row" }}>
-      {(split ? [true, false] : [true]).map((first) => {
-        const radii = half(outer, split, first);
-        const origin = split === "down" ? (first ? "right center" : "left center") : split === "across" ? (first ? "center bottom" : "center top") : "center";
-        const pivot = { view, first, origin };
-        return (
-          <View key={String(first)} style={{ width: split === "down" ? width / 2 : width, height: split === "across" ? height / 2 : height }}>
-            {three ? rail.map((backgroundColor, index) => (
-              <Plane key={index} {...pivot} depth={depth * (1 - index / rail.length)}>
-                <View style={[styles.layer, corners(radii), { backgroundColor }, index === 0 && styles.shadow]} />
-                {buttons && index === 4 ? <Keys width={width} height={height} roll={pose.roll} scale={depth / body.depth} /> : null}
-              </Plane>
-            )) : null}
-            <Plane {...pivot} depth={0}>
-              <View style={[styles.layer, styles.clip, corners(radii), { backgroundColor: metal(tint, 1) }]}>
-                {three ? (
-                  <LinearGradient
-                    colors={rim}
-                    start={{ x: 0.14, y: 0 }} end={{ x: 0.86, y: 1 }} style={StyleSheet.absoluteFill}
-                  />
-                ) : null}
-                <View style={[styles.glass, inset(edge, split, first), corners(radii, edge)]} />
-                <View style={[styles.glass, styles.clip, inset(bezel, split, first), corners(half(inner, split, first))]}>
-                  <View collapsable={false} style={{ position: "absolute", width: showWidth, height: showHeight, left: split === "down" && !first ? -showWidth / 2 : 0, top: split === "across" && !first ? -showHeight / 2 : 0 }}>
-                    {screen}
-                  </View>
-                  {island ? <View pointerEvents="none" style={[styles.camera, { left: showWidth * island.left, top: showHeight * island.top, width: showWidth * island.width, height: showHeight * island.height }]} /> : null}
-                  {!three && frame.crease ? <View pointerEvents="none" style={frame.crease === "down" ? styles.creaseDown : styles.creaseAcross} /> : null}
-                </View>
-                {lens ? <View pointerEvents="none" style={[styles.camera, { left: width * lens.left, top: height * lens.top, width: width * lens.width, height: height * lens.height }]} /> : null}
-              </View>
-            </Plane>
+    <View style={{ width, height }}>
+      {three ? rail.flatMap((backgroundColor, index) => leaves.map((first) => (
+        <Plane key={`${index}-${first}`} view={view} first={first} size={size} duo={duo} depth={depth * (1 - index / rail.length)}>
+          <View style={[styles.layer, corners(outer), { backgroundColor }, index === 0 && styles.shadow]} />
+          {buttons && index === 4 ? <Keys width={width} height={height} roll={pose.roll} scale={depth / body.depth} /> : null}
+        </Plane>
+      ))) : null}
+      {leaves.map((first) => (
+        <Plane key={String(first)} view={view} first={first} size={size} duo={duo} depth={0}>
+          <View style={[styles.layer, styles.clip, corners(outer), { backgroundColor: metal(tint, 1) }]}>
+            {three ? (
+              <LinearGradient
+                colors={rim}
+                start={{ x: 0.14, y: 0 }} end={{ x: 0.86, y: 1 }} style={StyleSheet.absoluteFill}
+              />
+            ) : null}
+            <View style={[styles.glass, { inset: edge }, corners(outer, edge)]} />
+            <View style={[styles.glass, styles.clip, { inset: bezel }, corners(inner)]}>
+              <View collapsable={false} style={StyleSheet.absoluteFill}>{screen}</View>
+              {island ? <View pointerEvents="none" style={[styles.camera, { left: showWidth * island.left, top: showHeight * island.top, width: showWidth * island.width, height: showHeight * island.height }]} /> : null}
+              {!three && frame.crease ? <View pointerEvents="none" style={frame.crease === "down" ? styles.creaseDown : styles.creaseAcross} /> : null}
+            </View>
+            {lens ? <View pointerEvents="none" style={[styles.camera, { left: width * lens.left, top: height * lens.top, width: width * lens.width, height: height * lens.height }]} /> : null}
           </View>
-        );
-      })}
+        </Plane>
+      ))}
     </View>
   );
 }
 
-function Plane({ view, first, origin, depth, children }: {
+function Plane({ view, first, duo, size, depth, children }: {
   view: SharedValue<Projection>;
   first: boolean;
-  origin: string;
+  duo: boolean;
+  size: { width: number; height: number };
   depth: number;
   children: ReactNode;
 }) {
-  const moved = useAnimatedStyle(() => ({ transform: [{ matrix: plane(view.value, first, depth) }] }));
-  return <Animated.View pointerEvents={depth ? "none" : "auto"} style={[StyleSheet.absoluteFill, { transformOrigin: origin }, moved]}>{children}</Animated.View>;
+  const moved = useAnimatedStyle(() => {
+    if (!ANDROID) return { transform: [{ matrix: plane(view.value, first, depth) }] };
+    const { translateX, translateY, rotate, scaleX, scaleY } = androidPlane(view.value, first, depth);
+    return { transform: [{ translateX }, { translateY }, { rotate: `${rotate}rad` }, { scaleX }, { scaleY }] };
+  });
+  const inner = useAnimatedStyle(() => ANDROID ? { transform: [{ rotate: `${androidPlane(view.value, first, depth).innerRotate}rad` }] } : {});
+  const mask = useAnimatedStyle(() => ({
+    left: !first && view.value.split === "down" ? "50%" : -SHADOW_MARGIN,
+    right: first && view.value.split === "down" ? "50%" : -SHADOW_MARGIN,
+    top: !first && view.value.split === "across" ? "50%" : -SHADOW_MARGIN,
+    bottom: first && view.value.split === "across" ? "50%" : -SHADOW_MARGIN,
+    opacity: first || view.value.split ? 1 : 0,
+  } as const));
+  const face = duo ? (
+    <Animated.View style={[styles.mask, mask]}>
+      <View style={[size, first ? styles.start : styles.end]}>{children}</View>
+    </Animated.View>
+  ) : children;
+  return (
+    <Animated.View pointerEvents={depth ? "none" : "auto"} style={[StyleSheet.absoluteFill, moved]}>
+      {ANDROID ? <Animated.View style={[StyleSheet.absoluteFill, inner]}>{face}</Animated.View> : face}
+    </Animated.View>
+  );
 }
 
 function Keys({ width, height, roll, scale }: { width: number; height: number; roll: number; scale: number }) {
@@ -136,6 +136,9 @@ function Keys({ width, height, roll, scale }: { width: number; height: number; r
 }
 
 const styles = StyleSheet.create({
+  mask: { position: "absolute", overflow: "hidden" },
+  start: { position: "absolute", left: SHADOW_MARGIN, top: SHADOW_MARGIN },
+  end: { position: "absolute", right: SHADOW_MARGIN, bottom: SHADOW_MARGIN },
   layer: { ...StyleSheet.absoluteFill, borderCurve: "continuous" },
   shadow: { boxShadow: "0 6px 14px #151b2529, 0 1px 3px #11162233" },
   clip: { overflow: "hidden" },
