@@ -39,7 +39,13 @@ export type ParkedThread = {
   parked: UsageParked;
 };
 
-type Hit = { threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean };
+type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean };
+
+function withHit(recent: Hit[], hit: Hit): Hit[] {
+  const hits = recent.filter((prior) => prior.threadId !== hit.threadId && prior.atMs > hit.atMs - BREAKER_WINDOW_MS);
+  hits.push(hit);
+  return hits;
+}
 
 /** One parked thread a check sent "continue" to, and what came of it so far. */
 export type Probe = { threadId: string; atMs: number; completed: boolean; limited: boolean };
@@ -259,17 +265,14 @@ export class UsageState {
   /** Per login: a machine's own, or one Claude account on it. Read in key order, as Rust's BTreeMap. */
   readonly machines = new Map<string, MachineUsage>();
   private readonly legacyLocalBreakers = new Map<string, string>();
+  private readonly legacyLocalHits = new Map<string, Hit[]>();
 
-  private legacyLocalLogin(machine: string, cls: unknown, atMs: number): string {
-    let candidate: string | undefined;
-    for (const login of [machine, loginKey(machine, "google:local"), loginKey(machine, "openai:local")]) {
-      const state = this.machines.get(login);
-      const hits = state?.recent.filter((hit) => hit.class === cls && hit.atMs > atMs - BREAKER_WINDOW_MS && hit.atMs <= atMs);
-      if (!hits?.length) continue;
-      if (login === machine || candidate || state?.breaker || (cls !== "pool_exhausted" && hits.length < 2)) return machine;
-      candidate = login;
-    }
-    return candidate ?? machine;
+  private legacyLocalLogin(machine: string, cls: unknown): string {
+    const hits = this.legacyLocalHits.get(machine)?.filter((hit) => hit.class === cls);
+    const login = hits?.[0]?.login;
+    if (!hits || !login || login === machine || this.machines.get(login)?.breaker) return machine;
+    if (cls !== "pool_exhausted" && hits.length < 2) return machine;
+    return hits.every((hit) => hit.login === login) ? login : machine;
   }
 
   private machine(login: string): MachineUsage {
@@ -357,11 +360,13 @@ export class UsageState {
         } else {
           m.streaks.delete(threadId);
         }
-        m.recent = m.recent.filter((h) => h.threadId !== threadId && h.atMs > atMs - BREAKER_WINDOW_MS);
-        const hit: Hit = { threadId, class: limit.class, atMs, proxy: limit.proxy };
+        const hit: Hit = { login, threadId, class: limit.class, atMs, proxy: limit.proxy };
         if (limit.resumeAt !== undefined) hit.resumeAt = limit.resumeAt;
         if (limit.model !== undefined) hit.model = limit.model;
-        m.recent.push(hit);
+        m.recent = withHit(m.recent, hit);
+        if (account === undefined || account === "google:local" || account === "openai:local") {
+          this.legacyLocalHits.set(machineId, withHit(this.legacyLocalHits.get(machineId) ?? [], hit));
+        }
         const parked = parkedOf(event);
         if (owner && parked) {
           const key = keyOf(thread);
@@ -402,7 +407,7 @@ export class UsageState {
       }
       case "usage.breaker": {
         if (login === machineId) {
-          login = this.legacyLocalLogin(machineId, data.class, atMs);
+          login = this.legacyLocalLogin(machineId, data.class);
           if (login === machineId) this.legacyLocalBreakers.delete(machineId);
           else this.legacyLocalBreakers.set(machineId, login);
         }
@@ -423,6 +428,11 @@ export class UsageState {
         return;
       }
       case "usage.resumed": {
+        if (data.breakerCleared === true) {
+          const hits = this.legacyLocalHits.get(machineId);
+          if (login === machineId) this.legacyLocalHits.delete(machineId);
+          else if (hits) this.legacyLocalHits.set(machineId, hits.filter((hit) => hit.login !== login));
+        }
         const legacy = this.legacyLocalBreakers.get(machineId);
         if (legacy && login === machineId && (data.check === true || data.breakerCleared === true)) login = legacy;
         if (login === legacy && data.breakerCleared === true) this.legacyLocalBreakers.delete(machineId);

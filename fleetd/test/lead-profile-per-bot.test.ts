@@ -24,7 +24,7 @@ import { picks } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { statusRows } from "../src/hub/status/index.ts";
-import { events } from "../src/hub/store/events.ts";
+import { events, type NewEvent } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import { wireUsage } from "../src/hub/usage/loops.ts";
@@ -312,31 +312,41 @@ test("a target limit arriving during retirement is rechecked at launch", async (
   expect(area.records.handingOff(PROJECT)).toBe(true);
 });
 
-test.each(["open", "cleared", "mixed"])("replay a pre-split local login pause: %s", async (scenario) => {
+test.each(["open", "cleared", "mixed", "node ahead", "second pause"])("replay a pre-split local login pause: %s", async (scenario) => {
   const { hub, clock, meter } = await meteredLead();
   accounts(hub).removeHubApi();
   const { machineId } = PROJECT;
-  const at = isoMs(clock.now());
   const gemini = "gemini-4-neon";
   const opus = "claude-opus-5-5";
   const old = new UsageState();
-  for (const threadId of ["one", "two"]) {
-    const model = scenario === "mixed" && threadId === "one" ? opus : gemini;
+  const append = (event: NewEvent) => {
+    old.apply(events(hub).append(event), undefined, undefined);
+  };
+  const hit = (threadId: string, model: string, delta: number) => {
+    const at = isoMs(clock.now() + delta);
     store(hub).threadUpsert({ thread: {
       ...PROJECT, threadId, model, title: "example", status: "failed", headline: "", latestMessageTail: "", lastProgressAt: at, stale: false, asOf: at,
     } });
-    const hit = events(hub).append({ type: "thread.usage_limited", at, machineId, threadId, summary: "rate limited", data: { model, usageClass: "rate_limit" } });
-    old.apply(hit, undefined, undefined);
+    append({ type: "thread.usage_limited", at, machineId, threadId, summary: "rate limited", data: { model, usageClass: "rate_limit" } });
+  };
+  if (scenario === "second pause") {
+    hit("first", gemini, -60_000);
+    hit("second", gemini, -50_000);
+    append(old.trip(machineId, isoMs(clock.now() - 50_000))![0]);
+    hit("inflight", opus, -45_000);
+    append(resumedEvent(machineId, isoMs(clock.now() - 40_000), [], true, "reset")!);
   }
-  events(hub).append(old.trip(machineId, at)![0]);
-  if (scenario === "cleared") events(hub).append(resumedEvent(machineId, at, [], true, "reset")!);
+  hit("one", scenario === "mixed" ? opus : gemini, -30_000);
+  hit("two", gemini, scenario === "node ahead" ? 500 : 0);
+  append(old.trip(machineId, isoMs(clock.now()))![0]);
+  if (scenario === "cleared") append(resumedEvent(machineId, isoMs(clock.now()), [], true, "reset")!);
   const stop = new AbortController();
   const serving = meter.serve(stop.signal);
   await meter.drain();
   stop.abort();
   await serving;
   const gate = leadWiring(hub).hooks.usageGate!;
-  expect(!!gate(PROJECT, machineId, gemini)).toBe(scenario === "open");
+  expect(!!gate(PROJECT, machineId, gemini)).toBe(scenario !== "cleared" && scenario !== "mixed");
   expect(!!gate(PROJECT, machineId, opus)).toBe(scenario === "mixed");
 });
 
