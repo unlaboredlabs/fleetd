@@ -1,11 +1,14 @@
 // The session service over a session host (test/node/fake-host.ts, the Rust `session-host`'s socket protocol):
 // projects, launches in the root and a worktree, the machine and thread streams, a permission asked and answered,
 // a stop that removes its worktree, and a session re-adopted from its host after the node restarted.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { toThreadSummary } from "../../src/hub/executor/shell_mapper.ts";
+import { HostedDown } from "../../src/node/place/hosted.ts";
+import * as places from "../../src/node/place/index.ts";
+import { processPlace } from "../../src/node/place/process.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
@@ -271,6 +274,51 @@ for (const cause of ["watchdog", "host exit"]) test(`legacy Claude keeps never-h
   expect(service.store.runs(sessionId).map(run => run.carriedRunIds)).toEqual([[], [], []]);
   expect(service.store.session(sessionId)?.local.pid === pid).toBe(cause === "watchdog");
   await ok("stop", { sessionId });
+});
+
+test("legacy Claude keeps a never-handed request separate when the replacement sandbox fails", async () => {
+  const sessionId = "devbox-legacy-replace";
+  let starts = 0;
+  const place = spyOn(places, "pick").mockReturnValue({
+    ...processPlace,
+    async start(launch) {
+      if (++starts === 2) throw new HostedDown("provider unavailable");
+      return processPlace.start(launch);
+    },
+  });
+  try {
+    await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+    await ok("launch", {
+      sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" },
+      prompt: "hang: routine", runId: "routine", role: "lead", place: "boat",
+    });
+    await until("the routine turn", () => summary(sessionId)?.latestRun?.status === "running");
+    await ok("send", { sessionId, runId: "cancel", text: "Withdraw this", leadGroup: "bo" });
+    const direct = { sessionId, runId: "person", text: "Direct request", leadGroup: "ada" };
+    await ok("send", direct);
+    process.kill(service.store.session(sessionId)!.local.pid!, "SIGTERM");
+    await until("the failed replacement", () => !summary(sessionId)?.activeRunId);
+    expect(summary(sessionId)?.latestRun).toMatchObject({ id: "person", status: "failed", failure: { class: "sandbox" } });
+    await service.shutdown();
+    service = await SessionService.start(config());
+    service.attach(frame => frames.push(frame));
+    await ok("subscribe", { caughtUp: true });
+    expect(await ok("withdraw", { sessionId, runId: "cancel" })).toMatchObject({ cancelled: true });
+    expect(service.store.session(sessionId)?.local.leadGroups).toEqual([["person", "ada"]]);
+    await ok("send", direct);
+    expect(starts).toBe(2);
+    await ok("send", { sessionId, runId: "recovery", text: "Routine update" });
+    await until("the recovery", () => !summary(sessionId)?.activeRunId);
+    const [messages] = service.store.newestMessages(sessionId, 20);
+    expect(messages.filter(message => message.role === "assistant").map(message => [message.runId, message.text]).sort()).toEqual([
+      ["person", "ok: Direct request"], ["recovery", "ok: Routine update"],
+    ]);
+    expect(service.store.runs(sessionId).map(run => run.carriedRunIds)).toEqual([[], [], [], []]);
+    expect(starts).toBe(3);
+  } finally {
+    place.mockRestore();
+    await ok("stop", { sessionId });
+  }
 });
 
 test("legacy Claude interrupts immediately for Send Now and never releases held sends after Stop", async () => {

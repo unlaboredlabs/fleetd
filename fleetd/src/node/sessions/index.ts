@@ -506,6 +506,19 @@ type Change = {
   announce: boolean;
 };
 
+function pausedLegacy({ row, runs }: Change): RunInfo[] {
+  const held = row.local.legacyWaiting;
+  return held ? runs.filter(run => run.status === "failed" && run.failure?.class === "sandbox" && !run.startedAt && held.ids.includes(run.id)) : [];
+}
+
+function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: string): void {
+  run.status = "failed";
+  run.endedAt = change.at;
+  run.failure = { class: cls, message: headUtf16(message, 4000) || "failed", retries: 0 };
+  run.end = state.failureEnd(run.failure);
+  if (cls === "sandbox" && change.row.local.setup) change.row.local.setupPending = true;
+}
+
 export class SessionService {
   readonly store: NodeStore;
   readonly config: SessionConfig;
@@ -968,7 +981,8 @@ export class SessionService {
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
-      for (const r of changed) if (!isActive(r.status)) steers.ended(r.id, r.status === "completed", r.failure?.message);
+      const paused = pausedLegacy(c);
+      for (const r of changed) if (!isActive(r.status) && !paused.includes(r)) steers.ended(r.id, r.status === "completed", r.failure?.message);
       if (steers.tracks.length) row.local.steerTracks = steers.tracks;
       else delete row.local.steerTracks;
       if (changed.length && row.local.carriedInputs) {
@@ -977,6 +991,7 @@ export class SessionService {
       }
       if (changed.length && (row.local.leadGroups || row.local.legacyWaiting || row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        for (const run of paused) active.add(run.id);
         const waiting = row.local.legacyWaiting;
         if (waiting) {
           waiting.ids = waiting.ids.filter(run => active.has(run));
@@ -1010,7 +1025,7 @@ export class SessionService {
     if (c.row.summary.activeRunId) this.#active.add(id);
     else this.#active.delete(id);
     if (this.#active.size !== wasActive) for (const fn of this.#onRunning) fn(this.#active.size);
-    if (c.row.local.legacyWaiting) this.#releaseLegacy(id, c);
+    if (c.row.local.legacyWaiting && c.row.summary.activeRunId) this.#releaseLegacy(id, c);
     return out;
   }
 
@@ -1732,6 +1747,12 @@ export class SessionService {
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean; held?: true } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
+      for (const run of pausedLegacy(c)) {
+        run.status = "queued";
+        delete run.failure;
+        delete run.end;
+        delete run.endedAt;
+      }
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
@@ -1764,6 +1785,7 @@ export class SessionService {
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
     if (recorded.held) {
+      if (!session?.summary.activeRunId) this.#restartLegacy(id);
       if (mode === "now") live?.link.send("Interrupt");
       return { queued: true };
     }
@@ -1922,15 +1944,10 @@ export class SessionService {
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
-        run.status = "failed";
-        run.endedAt = c.at;
-        run.failure = { class: cls, message: headUtf16(message, 4000) || "failed", retries: 0 };
-        run.end = state.failureEnd(run.failure);
+        markFailed(c, run, cls, message);
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
-        if (cls !== "sandbox") return;
         if (text) this.#keepUnsent(c, run, text);
-        if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
   }
@@ -1943,14 +1960,21 @@ export class SessionService {
   #restartLegacy(id: string): void {
     if (this.#stopping || this.#live.has(id)) return;
     const row = this.store.session(id);
-    if (!row?.local.legacyWaiting || row.local.superseded || this.#hasSuccessor(row)) return;
+    if (!row?.local.legacyWaiting || !row.summary.activeRunId || row.local.superseded || this.#hasSuccessor(row)) return;
     const waiting = row.local.legacyWaiting;
     if (this.store.runs(id).some(run => isActive(run.status) && !waiting.ids.includes(run.id))) return;
     void this.#ensureLive(id, true).then(() => {
       if (!this.#stopping) this.update(id, () => {});
     }, error => {
       if (this.#stopping) return;
-      for (const run of this.#session(id).local.legacyWaiting?.ids ?? []) this.#failRun(id, run, failureOf(error), (error as Error).message);
+      this.update(id, change => {
+        const held = change.row.local.legacyWaiting;
+        if (!held) return;
+        for (const run of change.runs) {
+          if (!held.ids.includes(run.id) || run.status !== "queued") continue;
+          markFailed(change, run, failureOf(error), (error as Error).message);
+        }
+      });
     });
   }
 
@@ -3623,6 +3647,7 @@ export class SessionService {
     if (!held || (runId && !held.ids.includes(runId))) return false;
     this.update(id, change => {
       const targets = change.runs.filter(run => runId ? run.id === runId : held.ids.includes(run.id));
+      for (const run of pausedLegacy(change)) if (targets.includes(run)) run.status = "queued";
       for (const run of targets) change.steers.withdrawn(run.id, true, !runId);
       state.closeOut(targets, { kind: "requested", why: runId ? "withdrawn" : "interrupted" }, change.at);
     });
@@ -3634,7 +3659,7 @@ export class SessionService {
     this.#session(id);
     const queued = this.store.runs(id).some((r) => r.id === runId && r.status === "queued");
     const live = this.#live.get(id);
-    if (queued && this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
+    if (this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
     if (!live || !queued) return { kind: "withdrawn", cancelled: false };
     const answered = new Promise<boolean>((resolve) => this.#withdrawWaiters.set(runId, resolve));
     // A run sent again (`#resend`) waits in the agent under its newest uuid.
@@ -3649,8 +3674,9 @@ export class SessionService {
   async #interrupt(id: string, runId: string | undefined, reason: string | undefined): Promise<SessionOutput> {
     this.#session(id);
     const active = this.store.runs(id).find((r) => isActive(r.status));
-    if (!active || (runId && runId !== active.id)) return { kind: "done" };
     const why = reason?.trim() ? reason : "interrupted";
+    if (!active && !preservesQueued({ kind: "requested", why })) this.#withdrawLegacy(id, runId);
+    if (!active || (runId && runId !== active.id)) return { kind: "done" };
     // A run still in its worktree's setup: the setup ends, its command killed, and no claude starts for it.
     const settingUp = this.#cancelSetup(id, active.id);
     const live = this.#live.get(id);
@@ -3747,6 +3773,7 @@ export class SessionService {
         this.#retryWaits.delete(runId);
       }
     }
+    if (!row.summary.activeRunId && row.local.legacyWaiting) this.#withdrawLegacy(id);
     // Mark superseded before sending shutdown/awaiting exit so RunEnded, #autoPush, or send during shutdown cannot push or run it.
     if (superseded && !row.local.superseded) {
       this.update(id, (c) => {
