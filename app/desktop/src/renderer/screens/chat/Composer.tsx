@@ -586,7 +586,7 @@ const sendableOf = (item: ChatItem) => ({
  */
 export function ReceiptMarkView({ item, latest }: { item: ChatItem; latest: boolean }) {
   const m = receiptMark(sendableOf(item), latest);
-  if (m === undefined) return null;
+  if (m === undefined) return item.message?.history === undefined ? <span className={c.receiptMark} aria-hidden /> : null;
   return (
     <Tooltip content={m.words}>
       <span className={c.receiptMark} data-mark={m.mark} data-receipt-mark="" tabIndex={-1} aria-label={m.words}>

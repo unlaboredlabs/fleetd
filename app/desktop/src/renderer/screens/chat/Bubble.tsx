@@ -290,13 +290,13 @@ const BubbleLine = memo(function BubbleLine(props: {
       {/* Not Tab stops: → from the bubble reaches them (keys.ts). */}
       <span className={s.aside} data-line-actions="">
         {answers ? (
-          <>
-            <Tooltip content="Reply">
-              <Button variant="quiet" iconOnly aria-label="Reply" onClick={reply} tabIndex={-1}>
-                <Reply />
-              </Button>
-            </Tooltip>
-          </>
+          <Tooltip content="Reply">
+            <Button variant="quiet" iconOnly aria-label="Reply" onClick={reply} tabIndex={-1}>
+              <Reply />
+            </Button>
+          </Tooltip>
+        ) : mine && actions !== undefined && item.state !== "sent" ? (
+          <span className={s.replySpace} aria-hidden />
         ) : null}
         {props.worked !== undefined && actions !== undefined ? (
           // Under the pointer a turn's stamp stands in its time's place, and opens what the turn did; the time until it loads.

@@ -438,6 +438,9 @@
 .mine .aside {
   flex-direction: row-reverse;
 }
+.replySpace {
+  width: var(--control);
+}
 .line:hover > .aside,
 .line:focus-within > .aside {
   opacity: 1;

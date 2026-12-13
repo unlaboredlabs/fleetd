@@ -7,10 +7,39 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { CHAT_SENDS } from "../fixtures/composer/sends.ts";
 import { launch, show } from "./harness.ts";
 
 test.describe.configure({ mode: "parallel" });
+
+test("wrapping sends keep the same width while sending, confirmed, superseded or failed", async () => {
+  const { page, settled, close } = await launch("composer-sends");
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settled();
+    await show(page, "chat", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+    const box = page.getByRole("textbox", { name: "Message the lead" });
+    const send = async (text: string, receipt: string) => {
+      await box.fill(text);
+      await box.press("Enter");
+      const row = page.locator("[data-mine]").filter({ hasText: text });
+      await expect(row.locator(receipt)).toBeVisible();
+      return row;
+    };
+    const width = (row: Locator) => row.locator("[data-bubble]").evaluate((bubble) => bubble.getBoundingClientRect().width);
+    const sent = await send(CHAT_SENDS.queued, '[data-mark="delivered"]');
+    const confirmed = await width(sent);
+    const pending = await send(CHAT_SENDS.sending, '[data-mark="sending"]');
+    const failed = await send(CHAT_SENDS.refused, '[data-receipt="failed"]');
+    await expect(sent.locator("[data-mark]")).toHaveCount(0);
+    await expect(sent.getByRole("button", { name: "Reply" })).toHaveCount(1);
+    await expect(pending.getByRole("button", { name: "Reply" })).toHaveCount(0);
+    for (const row of [pending, sent, failed]) expect(await width(row)).toBe(confirmed);
+  } finally {
+    await close();
+  }
+});
 
 test("the macOS app menu has an Edit menu wired to the text actions", async () => {
   test.skip(process.platform !== "darwin", "macOS only");
