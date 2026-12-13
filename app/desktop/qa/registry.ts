@@ -36,6 +36,7 @@ export const fixtures = [
   "node-too-old",
   // Max agents and profiles per project (fixtures/settings).
   "settings-agents",
+  "settings-local",
   // Settings' Hub group (fixtures/admin) as a member.
   "admin-member",
   // Connections (fixtures/connections, D653): a custom MCP on the tailnet, added and tested through Tailscale.
