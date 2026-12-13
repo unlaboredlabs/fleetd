@@ -134,7 +134,37 @@ test("handback and stop discard the waiting finger and its batch before direct o
   }
 });
 
-test("a cancellation during a delayed drag lifts once at the last delivered point, never the queued destination", async () => {
+test("handback before the first delayed move cancels the contact instead of tapping its starting point", async () => {
+  const { to, said } = told();
+  const ready = Promise.withResolvers<void>();
+  const paused = Promise.withResolvers<void>();
+  const moving = Promise.withResolvers<void>();
+  let now = 0;
+  const clock = {
+    now: () => now,
+    sleep: () => {
+      if (now < 1400) return ready.promise;
+      paused.resolve();
+      return moving.promise;
+    },
+  };
+  const hands = new Hands(runner, 3, undefined, agentDevice().run, () => (now >= 1400 ? to : undefined), () => now < 1400, clock);
+  hands.send(touch("down", 603, 1500));
+  now = 120;
+  hands.send(touch("move", 603, 1300));
+  now = 300;
+  hands.send(touch("up", 603, 900));
+  now = 1400;
+  ready.resolve();
+  await paused.promise;
+  now = 1460;
+  hands.release();
+  await hands.idle();
+  moving.resolve();
+  expect(said).toEqual(["touch down 603 1500 0", "touch cancel 603 1500 0"]);
+});
+
+test("a cancellation during a delayed drag cancels once at the last delivered point, never the queued destination", async () => {
   const { to, said } = told();
   const ready = Promise.withResolvers<void>();
   const moving = Promise.withResolvers<void>();
@@ -166,7 +196,49 @@ test("a cancellation during a delayed drag lifts once at the last delivered poin
   await hands.idle();
   held.resolve();
   hands.stop();
-  expect(said).toEqual(["touch down 600 900 0", "touch move 600 750 0", "touch up 600 750 0"]);
+  expect(said).toEqual(["touch down 600 900 0", "touch move 600 750 0", "touch cancel 600 750 0"]);
+});
+
+test("handback releases only delivered keys and modifiers even when a paste blocks key up", async () => {
+  const { to, said } = told();
+  const pending = Promise.withResolvers<Ran>();
+  const hands = new Hands(runner, 3, undefined, () => pending.promise, () => to);
+  hands.send({ kind: "key", key: "Backspace", down: true, modifiers: 8 });
+  hands.send({ kind: "text", text: "é" });
+  hands.send({ kind: "key", key: "Backspace", down: false, modifiers: 8 });
+  hands.send({ kind: "key", key: "Enter", down: true, modifiers: 0 });
+  hands.release();
+  pending.resolve({ ok: true, said: "", ms: 200 });
+  await hands.idle();
+  hands.stop();
+  expect(said).toEqual(["keyboard 225 down", "keyboard 42 down", "keyboard 42 up", "keyboard 225 up"]);
+});
+
+test("queued taps keep their gap without delaying a fresh tap after the queue drains", async () => {
+  const ready = Promise.withResolvers<void>();
+  const received: number[] = [];
+  let now = 0;
+  const to = { screen, tell: () => received.push(now) };
+  const clock = {
+    now: () => now,
+    sleep: async (ms: number) => {
+      if (now < 1400) return ready.promise;
+      now += ms;
+    },
+  };
+  const hands = new Hands(runner, 3, undefined, agentDevice().run, () => (now >= 1400 ? to : undefined), () => now < 1400, clock);
+  for (const at of [0, 900]) {
+    now = at;
+    hands.send(touch("down", 603, 957));
+    now += 80;
+    hands.send(touch("up", 603, 957));
+  }
+  now = 1400;
+  ready.resolve();
+  await hands.idle();
+  now = 3000;
+  hands.send(touch("down", 603, 957));
+  expect(received).toEqual([1400, 1480, 2300, 2380, 3000]);
 });
 
 test("an in-flight fallback is logged but never retried across handback", async () => {

@@ -69,6 +69,7 @@ export function edgeOf(x: number, y: number, [width, height]: [number, number]):
 
 /** One screen's person's inputs as HID commands: a finger, the wheel as a finger of its own, keys. */
 export class Touches {
+  private readonly keys = new Map<number, Direct>();
   /** The wheel's finger while it is down, where it is now, and the lift that waits. */
   private wheel: { x: number; y: number; to: Direct; lift: ReturnType<typeof setTimeout> } | undefined;
 
@@ -116,7 +117,11 @@ export class Touches {
         const held = MODIFIERS.filter(([bit]) => input.modifiers & bit).map(([, u]) => u);
         const state = input.down ? "down" : "up";
         const order = input.down ? [...held, usage] : [usage, ...held.reverse()];
-        for (const u of order) to.tell(`keyboard ${u} ${state}`);
+        for (const code of order) {
+          to.tell(`keyboard ${code} ${state}`);
+          if (input.down) this.keys.set(code, to);
+          else this.keys.delete(code);
+        }
         return true;
       }
       case "text": {
@@ -134,12 +139,18 @@ export class Touches {
     }
   }
 
+  cancel(): void {
+    this.liftWheel("cancel");
+    for (const [code, to] of [...this.keys].reverse()) to.tell(`keyboard ${code} up`);
+    this.keys.clear();
+  }
+
   /** The wheel's finger lifts, if it is down. */
-  liftWheel(): void {
+  liftWheel(action: "up" | "cancel" = "up"): void {
     const w = this.wheel;
     if (!w) return;
     clearTimeout(w.lift);
     this.wheel = undefined;
-    w.to.tell(`touch up ${Math.round(w.x)} ${Math.round(w.y)} 0`);
+    w.to.tell(`touch ${action} ${Math.round(w.x)} ${Math.round(w.y)} 0`);
   }
 }

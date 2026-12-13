@@ -409,7 +409,8 @@ export class Hands {
   /** The gestures that went straight, as agent-device would have run them: the action log's words. */
   private readonly logged: Gestures;
   /** Which way the finger down now went: its moves and lift go the same way. */
-  private finger: { to: Direct; x: number; y: number; lag: number } | "agent-device" | undefined;
+  private finger: { to: Direct; x: number; y: number } | "agent-device" | undefined;
+  private touchLag = 0;
   private generation = 0;
   private wake: (() => void) | undefined;
   private drained: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -452,10 +453,11 @@ export class Hands {
     this.wake?.();
     this.queue.length = 0;
     this.directBy = undefined;
-    this.touches.liftWheel();
+    this.touchLag = 0;
+    this.touches.cancel();
     const finger = this.finger;
     this.finger = undefined;
-    if (finger && finger !== "agent-device") this.touches.feed({ kind: "touch", action: "up", x: finger.x, y: finger.y }, finger.to);
+    if (finger && finger !== "agent-device") finger.to.tell(`touch cancel ${Math.round(finger.x)} ${Math.round(finger.y)} 0`);
   }
 
   release(cancel = true): void {
@@ -492,13 +494,11 @@ export class Hands {
           const waited = !continuing && this.waiting();
           if (waited) await this.awaitDirect(generation);
           if (generation !== this.generation) break;
-          if (continuing) {
-            if (!this.finger) continue;
-            if (this.finger !== "agent-device" && this.finger.lag > 0) {
-              const remaining = at + this.finger.lag - this.clock.now();
-              if (remaining > 0) await this.pause(remaining);
-              if (generation !== this.generation) break;
-            }
+          if (continuing && !this.finger) continue;
+          if (input.kind === "touch" && this.touchLag > 0) {
+            const remaining = at + this.touchLag - this.clock.now();
+            if (remaining > 0) await this.pause(remaining);
+            if (generation !== this.generation) break;
           }
           if (this.straight(input, at, waited || !!queued)) continue;
           const args = this.gestures.feed(input, at);
@@ -529,6 +529,7 @@ export class Hands {
       this.working = false;
       if (this.queue.length && !this.stopped) void this.work();
       else {
+        if (!this.finger) this.touchLag = 0;
         this.drained?.resolve();
         this.drained = undefined;
       }
@@ -540,7 +541,8 @@ export class Hands {
     let to = this.direct();
     if (input.kind === "touch") {
       if (input.action === "down") {
-        this.finger = to ? { to, x: input.x, y: input.y, lag: delayed ? this.clock.now() - at : 0 } : "agent-device";
+        this.finger = to ? { to, x: input.x, y: input.y } : "agent-device";
+        this.touchLag = to && delayed ? this.clock.now() - at : 0;
       } else {
         const finger = this.finger;
         if (input.action === "up") this.finger = undefined;
