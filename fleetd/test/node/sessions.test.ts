@@ -277,13 +277,14 @@ for (const cause of ["watchdog", "host exit"]) test(`legacy Claude keeps never-h
   await ok("stop", { sessionId });
 });
 
-for (const { failures, update } of [
+for (const { failures, update, role = "lead" } of [
   { failures: 0 },
   { failures: 1, update: "Routine update" },
   { failures: 2 },
+  { failures: 2, role: "assistant" },
   { failures: 3, update: RETRY_LINE },
-]) test(`legacy Claude delivers real inputs once across ${failures} replacement sandbox failures`, async () => {
-  const sessionId = `devbox-legacy-replace-${failures}`;
+]) test(`legacy Claude delivers real inputs once across ${failures} replacement sandbox failures (${role})`, async () => {
+  const sessionId = `devbox-legacy-replace-${role}-${failures}`;
   let starts = 0;
   const place = spyOn(places, "pick").mockReturnValue({
     ...processPlace,
@@ -295,8 +296,8 @@ for (const { failures, update } of [
   try {
     await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
     await ok("launch", {
-      sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" },
-      prompt: "hang: routine", runId: "routine", role: "lead", place: "boat",
+      sessionId, projectId: "p1", runtimeMode: role === "assistant" ? "approval-required" : "full-access", workspace: { type: "root" },
+      prompt: "hang: routine", runId: "routine", role, place: "boat",
     });
     await until("the routine turn", () => summary(sessionId)?.latestRun?.status === "running");
     await ok("send", { sessionId, runId: "cancel", text: "Withdraw this", leadGroup: "bo" });

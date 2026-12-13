@@ -1758,7 +1758,7 @@ export class SessionService {
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
-      const retry = startRetry && c.row.local.role === "lead" && !steer && !leadGroup && mode === "plain";
+      const retry = startRetry && track && !steer && !leadGroup && mode === "plain";
       if (retry && !c.row.local.legacyWaiting && (!c.row.local.unsent?.length || c.row.local.unsentRunIds?.length === 0)) {
         state.closeOut([c.runs.at(-1)!], { kind: "requested", why: "no pending start" }, c.at);
         return { again: false };
