@@ -202,8 +202,9 @@ test("a fixed partial finding keeps its ID when the replacement reports a differ
   ]);
 });
 
-test("an old One more round click cannot override a grant after a same-head reviewer change", async () => {
-  const { kit, hub, owner, tools, reviews, change, write, input, amend, run } = await lab([first]);
+async function roundLimit() {
+  const fixture = await lab([first]);
+  const { kit, reviews, change, write } = fixture;
   const council = () => getCouncil(kit.db.conn, change.changeId)!;
   const resolved = [{ id: "M1", status: "open" as const }];
   write("T50", { blocking: 1, findings: [{ severity: "blocking", claim: "Original defect" }] });
@@ -215,7 +216,13 @@ test("an old One more round click cannot override a grant after a same-head revi
     await reviews.again(kit.change(7));
   }
   expect(council()).toMatchObject({ round: 3, needsYou: { limit: "rounds" } });
+  const revision = (await fixture.read()).pr.council!.ask!.revision;
   await reviews.choose(REPO, 7, "round", { by: "lead", isPerson: false, authorize: project => expect(project).toEqual(PROJECT) });
+  return { ...fixture, council, resolved, revision };
+}
+
+test("an old One more round click cannot override a grant after a same-head reviewer change", async () => {
+  const { kit, hub, owner, tools, reviews, write, input, amend, run, council, resolved } = await roundLimit();
   const grant = council().choice;
   expect(grant).toMatchObject({ choice: "round", by: "lead", headSha: kit.change(7).headSha });
   expect(await amend({ ...await input(), reviewers: [first, second] })).toHaveProperty("output");
@@ -232,6 +239,45 @@ test("an old One more round click cannot override a grant after a same-head revi
   expect(stale).toMatchObject({ error: { error: { code: "invalid" } } });
   const audit = kit.db.conn.query<{ data: string }, []>("SELECT data FROM audit_log ORDER BY n LIMIT 1").get();
   expect(JSON.parse(audit!.data).supersededChoice).toEqual(grant);
+});
+
+test("only the displayed replacement verdict can be accepted at the next same-head limit", async () => {
+  const { kit, hub, owner, tools, reviews, write, input, amend, run, read, revision } = await roundLimit();
+  expect(await amend(await input())).toHaveProperty("output");
+  const live = kit.change(7);
+  await reviews.again(live);
+  write("T53", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  await reviews.again(live);
+  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
+  for (const choice of ["merge", "round"]) {
+    for (const click of [{ ...pr, choice }, { ...pr, choice, revision }]) {
+      expect(await tools.call(hub, owner, "review_choose", click)).toMatchObject({ error: { error: { code: "invalid" } } });
+      expect(reviews.gateReady(live)).toBe(false);
+    }
+  }
+  const current = (await read()).pr.council!.ask!.revision;
+  expect(revision).toBeDefined();
+  expect(current).not.toBe(revision);
+  expect(await tools.call(hub, owner, "review_choose", { ...pr, choice: "merge", revision: current })).toHaveProperty("output");
+  expect(reviews.gateReady(live)).toBe(true);
+});
+
+test("an amendment reserves a partial finding inherited from a push before the first roster change", async () => {
+  const { kit, reviews, change, write, input, amend, run } = await lab();
+  write("T50", { blocking: 1, findings: [{ severity: "blocking", claim: "Original partial defect" }] });
+  await reviews.again(change);
+  kit.pr(7, change.branch, { "file.md": "new diff after partial report\n" });
+  await kit.train.step(REPO);
+  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original partial defect" }]);
+  expect(await amend(await input())).toHaveProperty("output");
+  const live = kit.change(7);
+  await reviews.again(live);
+  write("T54", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  await reviews.again(live);
+  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
+  expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
+    { state: "open", claim: "Replacement defect" }, { state: "fixed", claim: "Original partial defect" },
+  ]);
 });
 
 test("a push during replacement review reserves the partial blocker's ID after both reviewers resolve it", async () => {

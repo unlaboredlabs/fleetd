@@ -356,7 +356,10 @@ export class Reviews implements ReviewGate {
     const fresh = claims.filter(f => f.bucket === "must" && (retain || !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
       a.by === f.by && a.evidence === f.evidence && JSON.stringify(a.repro) === JSON.stringify(f.repro))));
     const open = assignMustFixIds([...earlier, ...fresh], rounds, run?.retained);
-    retain?.push(...open.slice(earlier.length), ...claims.filter(f => f.bucket === "note"));
+    if (retain) {
+      const reserved = new Set([...rounds.flatMap(round => round.findings), ...retain].map(f => f.id));
+      retain.push(...open.filter(f => !reserved.has(f.id)), ...claims.filter(f => f.bucket === "note"));
+    }
     return open;
   }
 
@@ -697,6 +700,7 @@ export class Reviews implements ReviewGate {
       settled: !!run.settled && !run.pending && run.headSha === change.headSha && run.patchId === change.patchId,
       mergedAsIs: this.override(change), needsYou: rec?.needsYou, followups: listFollowups(this.db, change.changeId),
       commentUrl: reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl)), repo: change.repo, headSha: change.headSha });
+    if (council.ask && run.generation) council.ask.revision = run.generation;
     if (run.pending && !rec?.needsYou) {
       council.line = "Waiting for the lead to answer a review question.";
       council.short = "Waiting for lead";
@@ -756,7 +760,7 @@ export class Reviews implements ReviewGate {
     }
     if (record?.needsYou) {
       const shown = record.snapshot?.ask?.choices.some(c => c.id === "merge");
-      if (run && shown !== canAccept(change, run, record.needsYou)) this.snapshot(change, run);
+      if (run && (shown !== canAccept(change, run, record.needsYou) || record.snapshot?.ask?.revision !== run.generation)) this.snapshot(change, run);
       this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }
@@ -902,6 +906,7 @@ export class Reviews implements ReviewGate {
     prNumber: number,
     choice: "round" | "merge",
     actor: { by: string; isPerson: boolean; authorize: (project: ProjectRef, change: Change) => void },
+    revision?: string,
   ): Promise<PrCouncil> {
     return this.lock.run(async () => {
       if (choice === "merge" && !actor.isPerson) {
@@ -920,6 +925,9 @@ export class Reviews implements ReviewGate {
       }
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
       const run = runOf(this.db, change.changeId);
+      if ((revision !== undefined && revision !== run?.generation) || (actor.isPerson && run?.amended && !revision)) {
+        throw new ToolError("invalid", "This review changed. Reload the PR and check the current findings before choosing.");
+      }
       if (choice === "merge" && !canAccept(change, run, rec?.needsYou ?? rec?.choice)) {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }

@@ -14,7 +14,7 @@ export const readPr = async (hub: Hub, repo: string, number: number): Promise<Go
 };
 
 /** A person's choice when the review stopped at a limit: the workspace starts it and the PR's record says so. */
-export const choose = async (hub: Hub, repo: string, number: number, choice: ReviewChoice): Promise<Got<ReviewChooseOutput>> => {
-  const r = await hub.call("review_choose", { repo, number, choice });
+export const choose = async (hub: Hub, repo: string, number: number, choice: ReviewChoice, revision?: string): Promise<Got<ReviewChooseOutput>> => {
+  const r = await hub.call("review_choose", { repo, number, choice, ...(revision !== undefined ? { revision } : {}) });
   return r.ok ? { ok: true, value: r.output } : r;
 };
