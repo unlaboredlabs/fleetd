@@ -20,7 +20,7 @@ const thread = { machineId: project.machineId, threadId: "lead" };
 const followUps = ["Check the delay", "Fix it", "Tell me when it's verified", "Keep going until then"];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
+test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", "next", "pending", "offline", "reconnect"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
   const fixture = testHub();
   const { clock } = fixture;
   let hub = fixture.hub;
@@ -29,9 +29,9 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 r
   const sends: string[] = [];
   const runs: string[] = [];
   const wire = () => {
-    start(hub);
     const wakes = leads(hub).wakes as { debouncer: Debouncer<Trigger> };
     wakes.debouncer = new Debouncer(() => clock.ms, 10, 20, 5, () => new Promise<void>((resolve) => pending.push(resolve)));
+    start(hub);
     const writer = writeQueue(hub).writer;
     writer.isConnected = () => true;
     writer.sendWith = async (target, text, id) => {
@@ -40,10 +40,21 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 r
       return {};
     };
     executors(hub).views.runs = async () => runs.map((id, index) => {
-      const next = index < followUps.length - 1 ? runs[index + 1] : undefined;
+      const next = index < followUps.length - 1 || (outcome === "steer" && index === 4) ? runs[index + 1] : undefined;
       return { id, ordinal: index + 1, ...(next ? { status: "interrupted" as const, supersededBy: next } : { status: "failed" as const }) };
     });
     executors(hub).call = async () => ({ kind: "done" });
+  };
+  const restart = async () => {
+    hub.shutdown.abort();
+    await tick();
+    hub = new Hub({ home: fixture.home, listen: { host: "127.0.0.1", port: 0 } }, hub.db, clock);
+    wire();
+    await tick();
+  };
+  const flush = async () => {
+    for (const release of pending.splice(0)) release();
+    await tick();
   };
   const status = (status: string, run: string) => {
     store(hub).threadUpsert({ thread: { ...project, ...thread, status, lastProgressAt: at() } as never, lastRunId: run });
@@ -68,14 +79,33 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 r
       messages.push(message.messageId);
     }
     const original = runs.at(-1)!;
+    const listed = executors(hub).views.runs;
+    const unrelated = outcome === "offline" || outcome === "reconnect"
+      ? chat(hub).add(project, { author: "human", text: "A different question", delivery: "queued" }).message : undefined;
+    if (unrelated) executors(hub).views.runs = async () => { throw new Error("offline"); };
     await failed(original);
     await failed(original);
+    if (outcome === "reconnect") {
+      const ready = Promise.withResolvers<void>();
+      executors(hub).isConnected = () => false;
+      executors(hub).awaitReady = () => ready.promise;
+      await flush();
+      expect(sends).toHaveLength(4);
+      executors(hub).isConnected = () => true;
+      ready.resolve();
+      await tick();
+    }
+    executors(hub).views.runs = listed;
+    if (outcome === "pending") {
+      await restart();
+      await failed(original);
+      expect(leads(hub).wakes.pending(project)).toBe(true);
+    }
     const markers = messages.map((id) => `[${id}]`).join(" ");
     if (outcome === "stale") chat(hub).add(project, { author: "lead", text: `${markers} Verified.` });
     leads(hub).wakes.trigger(project, { kind: "line", line: "task_result", text: "Routine update" });
     expect(chatState(hub, project).waitEndedAt).toBeUndefined();
-    for (const release of pending.splice(0)) release();
-    await tick();
+    await flush();
     expect(sends).toHaveLength(5);
     expect(sends[4]).toContain("Routine update");
     if (outcome === "stale") {
@@ -85,13 +115,9 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 r
     }
     expect(sends[4]).toContain("check it before you repeat it");
     expect(sends[4]).toContain(markers);
+    expect(sends[4]!.split(markers)).toHaveLength(2);
     const recovery = runs.at(-1)!;
-    if (outcome === "restart") {
-      hub.shutdown.abort();
-      await tick();
-      hub = new Hub({ home: fixture.home, listen: { host: "127.0.0.1", port: 0 } }, hub.db, clock);
-      wire();
-    }
+    if (outcome === "restart" || outcome === "pending") await restart();
     status("running", recovery);
     expect(leadOrigin(hub, project)).toEqual({ kind: "unknown" });
     expect(turnMessages(hub, project, thread)?.messageIds).toEqual(messages);
@@ -106,14 +132,19 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 r
       await mirror(hub, project, thread);
       expect(chat(hub).open(project)).toEqual([]);
       expect(chat(hub).page(project, undefined, undefined, 50).messages.map((message) => message.text)).toEqual([...followUps, "Verified."]);
-    } else if (outcome === "stop") {
+    } else if (outcome === "stop" || unrelated) {
       expect(await stopLead(hub, project)).toBe(true);
-      expect(chat(hub).open(project)).toEqual([]);
+      expect(chat(hub).open(project).map((message) => message.messageId)).toEqual(unrelated ? [unrelated.messageId] : []);
       expect(messages.every((id) => chat(hub).byId(id)?.turnStopped)).toBe(true);
     } else {
       const newer = outcome === "newer" ? chat(hub).add(project, { author: "human", text: "A different question", delivery: "queued" }).message : undefined;
-      await failed(recovery, "network");
-      await failed(recovery, "network");
+      if (outcome === "steer") {
+        const { message } = await send(hub, caller("operate", true), { projectRef: project, text: "Include all dates", clientRequestId: "steer" });
+        messages.push(message.messageId);
+      }
+      const last = runs.at(-1)!;
+      await failed(last, "network");
+      await failed(last, "network");
       expect(events(hub).page(0).events.filter((event) => event.type === "chat.activity")).toHaveLength(1);
       if (newer) {
         expect(chatState(hub, project).waitEndedAt).toBeUndefined();
@@ -121,7 +152,18 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale"])("a 503 r
       } else {
         expect(chatState(hub, project).waitEndedNotice?.label).toBe("The model request failed again. Check what ran before asking the lead to continue.");
       }
-      expect(messages.every((id) => chat(hub).byId(id)?.turnFailed === recovery)).toBe(true);
+      expect(messages.every((id) => chat(hub).byId(id)?.turnFailed === last)).toBe(true);
+      if (outcome === "next") {
+        const { message } = await send(hub, caller("operate", true), { projectRef: project, text: "Please continue", clientRequestId: "continue" });
+        const next = runs.at(-1)!;
+        status("running", next);
+        await failed(next);
+        await failed(next);
+        await flush();
+        expect(sends).toHaveLength(7);
+        expect(sends[6]).toContain(`[${message.messageId}]`);
+        expect(sends[6]).not.toContain(markers);
+      }
     }
     expect(pending).toHaveLength(0);
   } finally {

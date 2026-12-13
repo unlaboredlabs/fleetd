@@ -11,7 +11,7 @@ import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
 import { registerLeadCalls as checklistCalls } from "../checklist/calls.ts";
 import { chat } from "../chat/index.ts";
-import { failedHeld, state as chatStateUpdate, withHeldByRun } from "../chat/flow.ts";
+import { failedHeld, state as chatStateUpdate } from "../chat/flow.ts";
 import { mcpDownWake } from "../chat/lead_text.ts";
 import { latestRun } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
@@ -36,7 +36,7 @@ import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
 import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
-import { runInput } from "./inputs.ts";
+import { beginRecovery, pendingRecoveries } from "./recovery.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
 import { stopOrphans, syncAfterTurn } from "./sync.ts";
@@ -299,6 +299,12 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   };
   // Leads whose turn was cut off carry on; one woken after its own turn ended badly waits for a completed turn.
   const carriedOn = new Set<string>();
+  for (const lead of area.records.leadsList()) {
+    for (const trigger of pendingRecoveries(hub, lead)) {
+      carriedOn.add(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`);
+      area.wakes.trigger(lead.projectRef, trigger);
+    }
+  }
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed"], (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     if (e.machineId !== undefined && e.threadId !== undefined) {
@@ -410,14 +416,9 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         if (!lead) return;
         const thread = threadOf(lead);
         const runId = failure.runId;
-        const input = runInput(hub, found.project, thread, runId);
         carriedOn.add(key);
-        if (input?.kind === "unknown" && input.cutOff) return exhausted(hub, found.project, runId, input.cutOff);
-        if (!carries) return;
-        const { text } = found.end;
-        void withHeldByRun(hub, found.project, thread, runId, (held) => {
-          const messageIds = held.map((message) => message.messageId);
-          area.wakes.trigger(found.project, { kind: "line", line: "cut_off", text, cutOff: { thread, messageIds } });
+        void beginRecovery(hub, found.project, { thread, runId, carries }, found.end.text).then((trigger) => {
+          if (trigger) area.wakes.trigger(found.project, trigger);
         }).catch((error) => console.warn("interrupted lead's messages not read:", error));
         return;
       }
@@ -426,20 +427,6 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     }
     area.wakes.trigger(found.project, { kind: "line", line: "cut_off", text: found.end.text });
   });
-}
-
-function exhausted(hub: Hub, project: ProjectRef, runId: string, ids: string[]): void {
-  const conversation = chat(hub);
-  const open = conversation.open(project).filter((message) => ids.includes(message.messageId));
-  if (!open.length) return;
-  for (const message of open) conversation.setTurnEnd(message, { turnFailed: runId });
-  const latest = conversation.lastHuman(project);
-  conversation.activity(project, {
-    kind: "lead", tone: "danger", source: `lead_failed:${runId}`,
-    ...(latest && ids.includes(latest.messageId) ? { endsWait: true } : {}),
-    label: "The model request failed again. Check what ran before asking the lead to continue.",
-  });
-  chatStateUpdate(hub, project);
 }
 
 /** The chat's line for a lead's turn the stall watchdog stopped: that it carries on by itself, or what starts it again. */

@@ -16,6 +16,8 @@ import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
 import { taskOrder } from "../chat/about.ts";
 import { sendRunId } from "../executor/sessions.ts";
+import { executors } from "../executor/index.ts";
+import { finishRecovery, resolveRecovery } from "./recovery.ts";
 import { bindInput, localOrder, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
@@ -41,7 +43,7 @@ const ORDER_LINE = 300;
 /** One event line per trigger, in the order they came. */
 export function triggerLines(triggers: Trigger[]): string[] {
   return triggers.map((t) => {
-    if (t.kind === "line" && t.cutOff?.messageIds.length) {
+    if (t.kind === "line" && t.cutOff?.messageIds?.length) {
       return `${t.text} Answer the still-open messages ${t.cutOff.messageIds.map((id) => `[${id}]`).join(" ")} by id.`;
     }
     if (t.kind === "line") return t.text;
@@ -339,9 +341,28 @@ export class LeadWakes {
 
   private async flushInner(r: ProjectRef, all: Trigger[]): Promise<void> {
     // A flush due after the hub stopped has no store to read.
-    if (this.hub.shutdown.signal.aborted) return;
+    const signal = this.hub.shutdown.signal;
+    if (signal.aborted) return;
     const key = keyOf(r);
     if (archivedNote(this.hub, r)) return void console.info(`lead wake of ${key} dropped: archived`);
+    for (const trigger of all) {
+      if (trigger.kind !== "line" || !trigger.cutOff || trigger.cutOff.messageIds) continue;
+      const read = await resolveRecovery(this.hub, r, trigger.cutOff);
+      if (signal.aborted) return;
+      if (!read) continue;
+      if (read.messageIds) {
+        trigger.cutOff = read;
+        continue;
+      }
+      const node = executors(this.hub);
+      if (!node.isConnected(read.thread.machineId)) {
+        void node.awaitReady(read.thread.machineId, signal).then(() => {
+          if (!signal.aborted) this.trigger(r, trigger);
+        });
+      } else {
+        chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: "The lead’s run history is unavailable. Check its computer before continuing." });
+      }
+    }
     const lead = this.records.leadGet(r);
     // No lead yet: its first message carries the digest, which shows the same state.
     if (!lead) return void console.info(`lead wake of ${key} dropped: project has no lead`);
@@ -362,10 +383,13 @@ export class LeadWakes {
       }
       if (t.cutOff) {
         const { thread: from, messageIds } = t.cutOff;
-        if (from.threadId !== thread.threadId || from.machineId !== thread.machineId) return [];
+        if (!messageIds || from.threadId !== thread.threadId || from.machineId !== thread.machineId) return [];
         const open = chat(this.hub).open(r).filter((message) => messageIds.includes(message.messageId));
-        if (messageIds.length && !open.length) return [];
-        return [{ ...t, cutOff: { thread, messageIds: open.map((message) => message.messageId) } }];
+        if (messageIds.length && !open.length) {
+          finishRecovery(this.hub, r, t.cutOff);
+          return [];
+        }
+        return [{ ...t, cutOff: { ...t.cutOff, messageIds: open.map((message) => message.messageId) } }];
       }
       if (t.mainRed !== undefined) {
         if (!online) return [];
@@ -435,7 +459,11 @@ export class LeadWakes {
     let current = lead;
     let queued = false;
     let request: string | undefined;
+    const recovered = () => {
+      for (const trigger of triggers) if (trigger.kind === "line" && trigger.cutOff) finishRecovery(this.hub, r, trigger.cutOff);
+    };
     if (fresh) {
+      recovered();
       current = this.records.leadGet(r) ?? lead;
       if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "asked");
     } else {
@@ -449,7 +477,10 @@ export class LeadWakes {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
         const id = wakeRequestId(r, lead.sessionGeneration, at);
         const run = sendRunId(thread, id);
-        bindInput(this.hub, r, thread, run, input);
+        this.hub.db.transaction(() => {
+          bindInput(this.hub, r, thread, run, input);
+          recovered();
+        });
         if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
         alerts.push(...red.filter((notice) => !alerts.some((alert) => alert.key === notice.key)));
         if (alerts.length) withoutRed(this.hub).set(id, () => {

@@ -328,21 +328,30 @@ export function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: st
   });
 }
 
-export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, take: (held: ChatMessage[]) => void): Promise<void> {
+export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, take: (held: ChatMessage[], turn: Set<string> | undefined) => void): Promise<void> {
   // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
   // this failure never marks.
   const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  if (!attempts.size) return take([]);
-  const runs = await executors(hub).views.runs(thread).catch((): RunInfo[] => []);
+  const turn = new Set([runId]);
+  if (!attempts.size) return take([], turn);
+  const runs = await executors(hub).views.runs(thread).catch(() => undefined);
   if (hub.shutdown.signal.aborted) return;
+  const prior = new Map<string, string[]>();
+  for (const run of runs ?? []) {
+    if (!run.supersededBy || run.supersededByStop) continue;
+    const ids = prior.get(run.supersededBy) ?? [];
+    ids.push(run.id);
+    prior.set(run.supersededBy, ids);
+  }
+  for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
   const c = chat(hub);
   const bound = c.runsBound(r, [...attempts.keys()]);
   const held = [...attempts.keys()].filter((id) => {
     const ids = [sendRunId(thread, `chat:${id}`), ...(bound.get(id) ?? [])];
-    return ids.some((run) => sameTurn(runs, run, runId));
+    return ids.some((run) => turn.has(run));
   });
   const open = c.open(r).filter((m) => held.includes(m.messageId) && attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
-  if (!held.length || open.length) take(open);
+  if (!held.length || open.length) take(open, runs ? turn : undefined);
 }
 
 /** Reads the project's past into its chat, once. */
