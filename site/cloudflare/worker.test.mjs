@@ -68,6 +68,47 @@ test("clean URLs, every legacy docs redirect and query strings", async () => {
   }
 });
 
+test("the Mac function filename redirects to its clean URL", async () => {
+  for (const suffix of ["", "/"]) {
+    const response = await get(`/api/download-mac.mjs${suffix}?via=site`);
+    assert.equal(response.status, 308);
+    assert.equal(response.headers.get("location"), "/api/download-mac?via=site");
+    checkHeaders(response, 0);
+  }
+});
+
+test("redirects encode query components for Location and the URL again for the HTML link", async () => {
+  for (const [path, destination] of [["/docs/cli", "/docs/reference/cli"], ["/pricing.html", "/pricing"],
+    ["/updates/edge/assets/file", `${media}/updates/edge/assets/file`]]) {
+    const response = await get(`${path}?ref=foo+bar&next=a%2fb&ref=%2B&flag&empty=`, { accept: "text/html" });
+    assert.equal(response.headers.get("location"), `${destination}?ref=foo%20bar&next=a%2Fb&ref=%2B&flag&empty=`);
+    assert.ok((await response.text()).includes(`<a href="${destination}?ref=foo%2520bar&next=a%252Fb&ref=%252B&flag&empty=">here</a>`));
+  }
+});
+
+test("static assets handle single byte ranges even when the binding ignores them", async () => {
+  const assets = { ASSETS: { fetch: () => new Response("abcdef", { headers: { etag: '"v1"', "content-length": "6" } }) } };
+  const read = (range, headers, method = "GET") => serve(new Request("https://fleetd.sh/hero/fold-phone-dark.mp4", {
+    headers: { range: `bytes=${range}`, ...headers }, method,
+  }), assets);
+  for (const [range, expected, body] of [["0-1", "0-1", "ab"], ["3-", "3-5", "def"], ["-2", "4-5", "ef"], ["2-8", "2-5", "cdef"]]) {
+    const response = await read(range);
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("content-range"), `bytes ${expected}/6`);
+    assert.equal(response.headers.get("accept-ranges"), "bytes");
+    assert.equal(response.headers.get("content-length"), String(body.length));
+    assert.equal(await response.text(), body);
+  }
+  const head = await read("0-1", { "if-range": '"v1"' }, "HEAD");
+  assert.equal(head.status, 206);
+  assert.equal(await head.text(), "");
+  assert.equal((await read("0-1", { "if-range": '"other"' })).status, 200);
+  assert.equal((await read("0-1,4-5")).status, 200);
+  const invalid = await read("6-");
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get("content-range"), "bytes */6");
+});
+
 test("Mac links use the real HEAD check and fall back to the release", async () => {
   for (const path of ["/download/mac", "/download/mac/", "/api/download-mac"]) {
     for (const status of [200, 302, 404, 500, null]) {
@@ -87,6 +128,24 @@ test("Mac links use the real HEAD check and fall back to the release", async () 
 });
 
 const expo = { "expo-channel-name": "edge", "expo-platform": "ios", "expo-runtime-version": "1.0_test-X" };
+test("304s omit Content-Type, keep caching headers, and retain security headers only for proxied feeds", async () => {
+  const cached = () => new Response(null, { status: 304, headers: { "content-type": "text/plain", etag: '"v1"' } });
+  for (const path of ["/install.sh", "/docs", "/updates", "/updates/edge/served.txt"]) {
+    const request = new Request(`https://fleetd.sh${path}`, { headers: { ...expo, "if-none-match": '"v1"' } });
+    const response = await serve(request, { ASSETS: { fetch: cached } }, {}, cached);
+    assert.equal(response.status, 304);
+    assert.equal(response.headers.has("content-type"), false);
+    assert.equal(response.headers.get("etag"), '"v1"');
+    if (path.startsWith("/updates")) {
+      checkHeaders(response, 0);
+      assert.equal(response.headers.get("cache-control"), "private, max-age=0");
+    } else {
+      for (const { key } of vercel.headers[0].headers) assert.equal(response.headers.has(key), false);
+      assert.equal(response.headers.get("cache-control"), path === "/install.sh" ? "public, max-age=300" : "public, max-age=0, must-revalidate");
+    }
+  }
+});
+
 test("stage10 wins over stage50, stable ignores rollout and each platform keeps its own manifest", async () => {
   const groups = [["00", "stage10/"], ["0F", "stage10/"], ["19", "stage10/"], ["1a", "stage10/"], ["1A", "stage10/"],
     ["1b", "stage50/"], ["7f", "stage50/"], ["80", ""], ["ff", ""], ["zz", ""], ["0", ""], ["", ""]];

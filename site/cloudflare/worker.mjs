@@ -19,10 +19,19 @@ const DOCS = new Map([
   ["/docs/several-hubs", "/docs/several-workspaces"],
 ]);
 
-function redirect(request, location, status = 308) {
+function redirectQuery(search) {
+  const parts = search.slice(1).split("&").filter(Boolean).map((part) => {
+    const [key, value] = new URLSearchParams(`?${part}`).entries().next().value;
+    if (!key || !part.includes("=")) return encodeURIComponent(key || value);
+    return `${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+  });
+  return parts.length ? `?${parts.join("&")}` : "";
+}
+
+function redirect(request, location, status = 308, security = { "strict-transport-security": "max-age=63072000" }) {
   const html = request.headers.get("accept")?.includes("text/html");
   const message = html
-    ? `<!doctype html>\n<!-- https://vercel.app -->\n<h1>Redirecting (${status})</h1>\nThe document has moved\n<a href="${location}">here</a>\n`
+    ? `<!doctype html>\n<!-- https://vercel.app -->\n<h1>Redirecting (${status})</h1>\nThe document has moved\n<a href="${encodeURI(location)}">here</a>\n`
     : "Redirecting...\n";
   return new Response(request.method === "HEAD" ? null : message, {
     status,
@@ -30,7 +39,7 @@ function redirect(request, location, status = 308) {
       location,
       "cache-control": REVALIDATE,
       "content-type": html ? "text/html" : "text/plain",
-      "strict-transport-security": "max-age=63072000",
+      ...security,
     },
   });
 }
@@ -61,11 +70,28 @@ async function download(url, fetcher, context) {
   return response;
 }
 
+async function partial(response, headers, range) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const size = bytes.length;
+  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (start > end) {
+    headers.set("content-range", `bytes */${size}`);
+    return new Response(bytes, { status: 416, headers });
+  }
+  headers.set("content-range", `bytes ${start}-${end}/${size}`);
+  headers.set("content-length", String(end - start + 1));
+  return new Response(bytes.subarray(start, end + 1), { status: 206, headers });
+}
+
 async function asset(request, assets, pathname) {
   const target = new URL(request.url);
   const clean = pathname.replace(/\/$/u, "");
   target.pathname = clean === "/docs" ? "/docs/index.html" : /\.[^/]+$/u.test(clean) ? clean : `${clean}.html`;
-  const response = await assets.fetch(new Request(target, request));
+  const range = request.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/iu);
+  const source = new Request(target, request);
+  if (range) source.headers.delete("range");
+  const response = await assets.fetch(range && request.method === "HEAD" ? new Request(source, { method: "GET" }) : source);
   const headers = new Headers(response.headers);
   if (response.status === 404 || target.pathname.endsWith(".html")) headers.set("content-type", "text/html; charset=utf-8");
   else if (target.pathname.endsWith(".css")) headers.set("content-type", "text/css; charset=utf-8");
@@ -76,6 +102,13 @@ async function asset(request, assets, pathname) {
   else if (target.pathname.endsWith(".ico")) headers.set("content-type", "image/vnd.microsoft.icon");
   else if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
   headers.set("cache-control", REVALIDATE);
+  if (response.status === 200) {
+    headers.set("accept-ranges", "bytes");
+    const validator = request.headers.get("if-range");
+    if (range && (range[1] || range[2]) && (!validator || validator === headers.get("etag") || validator === headers.get("last-modified"))) {
+      return partial(response, headers, range);
+    }
+  }
   return new Response(response.body, { status: response.status, headers });
 }
 
@@ -91,12 +124,13 @@ export async function serve(request, env, context, fetcher = fetch) {
   }
   if (url.hostname === "www.fleetd.sh") return redirect(request, `https://fleetd.sh${pathname}${search}`);
   const clean = pathname.replace(/\/$/u, "");
+  if (clean === "/api/download-mac.mjs") return redirect(request, "/api/download-mac" + redirectQuery(search), 308, SECURITY);
   if (clean.endsWith(".html") || clean.endsWith("/index")) {
     const destination = clean.replace(/\.html$/u, "").replace(/\/index$/u, "").replace(/^\/+/u, "/");
-    return redirect(request, (destination || "/") + search);
+    return redirect(request, (destination || "/") + redirectQuery(search));
   }
-  if (DOCS.has(clean)) return redirect(request, DOCS.get(clean) + search);
-  if (/^\/updates\/(edge|stable)\/assets\/[^/]+$/u.test(pathname)) return redirect(request, MEDIA + pathname + search, 302);
+  if (DOCS.has(clean)) return redirect(request, DOCS.get(clean) + redirectQuery(search));
+  if (/^\/updates\/(edge|stable)\/assets\/[^/]+$/u.test(pathname)) return redirect(request, MEDIA + pathname + redirectQuery(search), 302);
 
   const installer = pathname === "/install.sh" || (pathname === "/" && /^(curl|Wget|fetch)\//iu.test(request.headers.get("user-agent")));
   const phone = pathname === "/updates";
@@ -117,7 +151,9 @@ export async function serve(request, env, context, fetcher = fetch) {
   }
 
   const headers = new Headers(response.headers);
-  for (const [name, value] of Object.entries(SECURITY)) headers.set(name, value);
+  if (response.status !== 304 || proxy) {
+    for (const [name, value] of Object.entries(SECURITY)) headers.set(name, value);
+  }
   if (!headers.has("cache-control")) headers.set("cache-control", REVALIDATE);
   if (mac) headers.set("cache-control", "public, max-age=0");
   if (pathname === "/") headers.set("vary", "User-Agent");
@@ -132,6 +168,7 @@ export async function serve(request, env, context, fetcher = fetch) {
     headers.set("expo-sfv-version", "0");
     headers.set("vary", "expo-channel-name, expo-runtime-version, expo-platform, eas-client-id");
   }
+  if (response.status === 304) headers.delete("content-type");
   return new Response(request.method === "HEAD" ? null : response.body, { status: response.status, headers });
 }
 

@@ -28,6 +28,11 @@ async function requests() {
   for (const path of ["/", "/home/", "/docs/", "/docs/reference/cli/", "/docs/index", "/docs/index.html", "/pricing.html?q=1",
     "/404-missing", "/install.sh", "/download/mac", "/download/mac/", "/api/download-mac", "/updates", "/updates/"]) add(path);
   add("/download/mac", browser, "HEAD");
+  for (const path of ["/api/download-mac.mjs", "/docs/cli?ref=foo+bar", "/pricing.html?ref=a%2Fb", "/updates/edge/assets/foo?ref=foo+bar"]) add(path);
+  for (const path of ["/hero/fold-phone-dark.mp4", "/install.sh", "/docs", "/docs/pagefind/pagefind.js"]) {
+    add(path, { ...browser, range: "bytes=0-1" });
+  }
+  for (const path of ["/install.sh", "/docs", "/updates/edge/served.txt"]) cases.push({ path, headers: browser, revalidate: true });
   for (const agent of ["curl/8.1", "Wget/1.2", "fetch/1.0", "wget/1.0"]) add("/", { "user-agent": agent });
   for (const old of ["cli", "concepts", "projects-and-orders", "navi", "projects", "time-inspector", "integrations", "moving-a-hub", "several-hubs"]) {
     add(`/docs/${old}`);
@@ -46,6 +51,7 @@ async function requests() {
         if (prefix) headers["eas-client-id"] = prefix + "000000-0000-4000-8000-000000000000";
         add("/updates", headers);
         if (!prefix) {
+          if (channel === "edge") cases.push({ path: "/updates", headers, revalidate: true });
           add(`/updates/${channel}/${runtime}/${platform}`);
           add("/updates", { ...headers, "expo-runtime-version": "missing" });
         }
@@ -55,10 +61,18 @@ async function requests() {
   return cases;
 }
 
-async function fingerprint(origin, { path, headers, method }) {
-  const response = await fetch(new URL(path, origin), { headers, method, redirect: "manual", signal: AbortSignal.timeout(30000) });
+async function fingerprint(origin, { path, headers, method, revalidate }) {
+  const url = new URL(path, origin);
+  if (revalidate) {
+    const head = await fetch(url, { method: "HEAD", headers, redirect: "manual", signal: AbortSignal.timeout(30000) });
+    const tag = head.headers.get("etag");
+    if (!tag) throw new Error(`Missing ETag on ${url}`);
+    headers = { ...headers, "if-none-match": tag };
+  }
+  const response = await fetch(url, { headers, method, redirect: "manual", signal: AbortSignal.timeout(30000) });
   const sha256 = createHash("sha256").update(new Uint8Array(await response.arrayBuffer())).digest("hex");
-  return { status: response.status, ...Object.fromEntries(fields.map((key) => [key, response.headers.get(key)])), sha256 };
+  const compared = headers.range ? [...fields, "content-range", "accept-ranges"] : fields;
+  return { status: response.status, ...Object.fromEntries(compared.map((key) => [key, response.headers.get(key)])), sha256 };
 }
 
 const entries = values.baseline ? JSON.parse(fs.readFileSync(values.baseline, "utf8")) : (await requests()).map((request) => ({ request }));
