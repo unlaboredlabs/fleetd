@@ -141,7 +141,11 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
   }
   const order = requireTaskAccount(hub, task, by.kind === "human" ? by.caller : undefined);
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
-  if (isClosed(order.state)) throw invalid(`${task.workstreamId} has ended.`, "Open a new order for the remaining work.");
+  if (isClosed(order.state)) {
+    const closed = steerTasks(hub).closedOrder(task.taskId);
+    if (closed) throw invalid(...closed);
+    throw invalid(`${task.workstreamId} has ended.`, "Open a new order for the remaining work.");
+  }
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
   return { projectRef: r, workstreamId: task.workstreamId, title: order.title, task, thread: task.threadRef };
 }
@@ -203,9 +207,6 @@ function cut(hub: Hub, steer: Steer, crid: string): boolean {
  */
 export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> {
   const to = resolveSteer(hub, by, req.target);
-  // An ended task of a closed order never runs again, so nothing would ever carry this to it.
-  const closed = to.task && (to.task.state === "done" || to.task.state === "failed") ? steerTasks(hub).closedOrder(to.task.taskId) : undefined;
-  if (closed) throw invalid(...closed);
   const crid = `steer:${stored(by)}:${req.clientRequestId}`;
   const now = nowMs(hub.clock);
   const text = jsTake(req.text, STEER_TEXT_MAX);
