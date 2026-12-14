@@ -175,16 +175,22 @@ test("only a hosted relay retries a lost guest link once, never an HTTP answer o
   const hosted = openaiRelay({ ...selected, hostedRelay: true }, { [AUTH_ENV]: "fixture-capability" });
   const linked = openaiRelay(selected, { [AUTH_ENV]: "fixture-key" });
   const call = (relay = hosted) => fetch(`${relay.url}/responses`, { ...turn(), headers: { "x-client-request-id": "same-turn" } });
+  const relayId = (index: number) => /x-fleetd-relay-id: ([\da-f-]+)/i.exec(requests[index]!)?.[1];
   try {
     expect(await (await call()).text()).toBe("ok");
     expect(requests).toHaveLength(2);
     expect(requests[0]).toMatch(/x-client-request-id: same-turn/i);
+    expect(relayId(0)).toHaveLength(36);
     expect(requests[1]).toBe(requests[0]!);
     mode = "down";
     expect((await call()).status).toBe(502);
     expect(requests).toHaveLength(4);
+    expect(relayId(2)).toHaveLength(36);
+    expect(relayId(2)).not.toBe(relayId(0));
+    expect(relayId(3)).toBe(relayId(2));
     expect((await call(linked)).status).toBe(502);
     expect(requests).toHaveLength(5);
+    expect(requests[4]).not.toMatch(/x-fleetd-relay-id/i);
     mode = "answered";
     expect((await call()).status).toBe(502);
     expect(requests).toHaveLength(6);

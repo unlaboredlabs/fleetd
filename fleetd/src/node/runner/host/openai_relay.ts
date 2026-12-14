@@ -77,6 +77,7 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       const tokens = [credentials.token];
       const headers = new Headers(request.headers);
       for (const name of ["host", "accept-encoding", "content-length", "chatgpt-account-id"]) headers.delete(name);
+      if (spec?.hostedRelay) headers.set("x-fleetd-relay-id", crypto.randomUUID());
       headers.set("authorization", `Bearer ${credentials.token}`);
       if (credentials.account) headers.set("chatgpt-account-id", credentials.account);
       let body: Record<string, unknown>;
