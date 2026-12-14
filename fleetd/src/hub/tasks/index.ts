@@ -930,6 +930,12 @@ export class Tasks {
     }
   }
 
+  /** The machine a spawn of `input` in bot `r` would run on, as its launch picks it (`runsOn`). */
+  async spawnMachine(r: ProjectRef, input: SpawnInput): Promise<MachineId> {
+    const repo = await this.spawnRepo(r, input).catch(() => undefined);
+    return this.runsOn({ projectRef: r, ...(repo ? { repoId: repo.repoId } : {}) } as Task);
+  }
+
   /** The machine the task runs on: its repo checkout's. */
   private runsOn(task: Task): MachineId {
     try {

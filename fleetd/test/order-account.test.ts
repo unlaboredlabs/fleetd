@@ -29,7 +29,7 @@ import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
 import { resolveSteer, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
+import { leadCall, registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -244,6 +244,23 @@ test("a member's spawn is checked on the account its launch would really pick: a
   k.ports.spawnProfile = () => profiles(k.hub).create({ name: "astra", model: "gpt-6.3-astra", effort: "high", default: false }, AT).name;
   // On devbox the launch would pick Ada's own ChatGPT sign-in: the key is on "other" only.
   expect(await k.spawn(k.shared)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("Ada's own account") } });
+});
+
+test("a member's spawn is checked on the machine its agent would really run on: once the bot moved, the moved checkout's sign-in", async () => {
+  const k = await sharedOrder();
+  // The lead and the bot's checkout moved to "other", where only Ada's own ChatGPT sign-in is; the key is on devbox.
+  store(k.hub).machineUpsert({ machineId: "other", name: "other", nodeVersion: "1", status: "online", lastSeenAt: AT });
+  k.ports.link("other");
+  slots(k.hub).observeMachine("other", "other", { cpus: 16, load1: 0.5, memTotalBytes: 32 * GIB });
+  store(k.hub).checkoutUpsert(bot, "other", "shop-b", "/home/runner/shop", "", Date.now());
+  k.hub.db.conn.query("UPDATE leads SET thread_machine = ?").run("other");
+  new ModelAccountStore(k.hub.db, PROVIDERS.find((p) => p.name === "openai")!).putSubscription(ada.personId, { connectedAt: AT, sealedOn: [{ machineId: "other", fingerprint: "ab12cd34" }] });
+  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+  k.accounts.setSettings({ membersUseHubApi: true });
+  k.ports.spawnProfile = () => profiles(k.hub).create({ name: "astra", model: "gpt-6.3-astra", effort: "high", default: false }, AT).name;
+  turnFor(k.hub, bot, bo);
+  const spawn = { op: "task_spawn", kind: "read", workstreamId: k.shared, title: "Report", prompt: "Check the report" } as const;
+  await expect(leadCall(k.hub, k.tasks, k.lead, spawn)).rejects.toThrow("Ada's own account");
 });
 
 test("a member's steer into a shared order isn't refused for the owner's sign-ins on other providers: the lead's turn for it is the member's own", async () => {

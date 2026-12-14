@@ -105,7 +105,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
       if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
-      requireTurnAccount(hub, caller, spawn.workstreamId, undefined, spawnLaunch(hub, t, r, spawn));
+      requireTurnAccount(hub, caller, spawn.workstreamId, undefined, await spawnLaunch(hub, t, r, spawn));
       const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawned = await t.spawnNoted(lead, spawn);
       const task = spawned.task;
@@ -191,9 +191,9 @@ export function registerLeadCalls(hub: Hub): void {
   }
 }
 
-/** Where a spawn's agent would launch: the model of the profile it would get, on its bot's machine; undefined when that
- * can't be read yet (the spawn then refuses on its own). */
-function spawnLaunch(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): LaunchAt | undefined {
+/** Where a spawn's agent would launch: the model of the profile it would get, on the machine its checkout is on (the
+ * lead's, once the bot moved); undefined when that can't be read yet (the spawn then refuses on its own). */
+async function spawnLaunch(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): Promise<LaunchAt | undefined> {
   try {
     const profile = t.ports.spawnProfile(r, {
       kind: spawn.kind,
@@ -204,7 +204,7 @@ function spawnLaunch(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): Laun
       ...(spawn.routine === true ? { routine: true } : {}),
     });
     const model = modelOf(hub, r, profile);
-    return model === undefined ? undefined : { model, machine: r.machineId };
+    return model === undefined ? undefined : { model, machine: await t.spawnMachine(r, spawn) };
   } catch {
     return undefined;
   }
