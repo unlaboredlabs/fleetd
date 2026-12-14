@@ -9,24 +9,25 @@
 // fingerprint, then spreads it to the others as a Claude subscription (../claude_accounts/spread.ts).
 import type { ModelSubscription, Person, PersonModel } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_MODEL_ACCOUNTS } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_MODEL_ACCOUNTS } from "../../shared/node_link.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { accountRemoved, me as person, refOf, RUNS_ON_GONE } from "../claude_accounts/people.ts";
-import type { Setup } from "../claude_accounts/setup.ts";
+import { accountKey, accountOf, newAccountId, type Setup } from "../claude_accounts/setup.ts";
 import { spread } from "../claude_accounts/spread.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import type { Usage } from "../usage/service.ts";
 import { ModelAccountStore } from "./index.ts";
 import { type Provider, providerFor } from "./providers.ts";
 
 const STARTED_NEXT = "Agents started from now on run this way; a running agent keeps the account it started on.";
 
 /** Where each person's sign-in waits for its code: the machine it started on, by `provider/person`. */
-const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, { machine: string }>());
+const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, { machine: string; account: string }>());
 
 export function register(tools: Registry): void {
   tools.add("model_accounts_get", (hub, caller, input) => {
@@ -62,16 +63,21 @@ export function register(tools: Registry): void {
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
     const key = `${s.provider.name}/${p.personId}`;
     const current = waiting(hub).get(key);
-    const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, p.personId);
+    const target = code !== undefined ? current?.account : input.add ? newAccountId(p.personId) : firstKey(s, p.personId);
+    if (!target) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
+    const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, target);
     if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
+    const account = code === undefined && target === p.personId && !s.subscription(target) && nodeCan(hub, m, CAP_ACCOUNT_SLOTS)
+      ? newAccountId(p.personId) : target;
+    if (account !== p.personId && !nodeCan(hub, m, CAP_ACCOUNT_SLOTS)) throw new ToolError("invalid", `Update fleetd on ${m} to connect another account.`);
     if (!ready(hub, m) || !nodeCan(hub, m, s.provider.spreadsWith)) {
       throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press ${s.provider.signIn} again while ${m} is online.`);
     }
     // A replacement login or logout while this node call is in flight must win, even on
     // the same machine. Compare attempts, not just machine ids.
-    const attempt = current && code !== undefined ? current : { machine: m };
+    const attempt = current && code !== undefined ? current : { machine: m, account };
     waiting(hub).set(key, attempt);
-    const out = await sessionCall(hub, m, { op: "model_signin", provider: s.provider.name, personId: p.personId, ...(code !== undefined ? { code } : {}) });
+    const out = await sessionCall(hub, m, { op: "model_signin", provider: s.provider.name, personId: account, ...(code !== undefined ? { code } : {}) });
     if (waiting(hub).get(key) !== attempt) throw new ToolError("invalid", "That sign-in was cancelled.");
     const loginUrl = typeof out.loginUrl === "string" ? out.loginUrl : undefined;
     const signedIn = typeof out.signedIn === "string" ? out.signedIn : undefined;
@@ -86,21 +92,23 @@ export function register(tools: Registry): void {
     if (signedIn === undefined || fingerprint === undefined) {
       throw new ToolError("failed", `${m} kept no sign-in.`, `Press ${s.provider.signIn} again: each sign-in page's code works once.`);
     }
-    const before = s.subscription(p.personId);
+    const before = s.subscription(account);
     // A new sign-in replaces the one before everywhere: the others forget theirs, then get this one.
     const others = (before?.sealedOn ?? []).filter((x) => x.machineId !== m && x.fingerprint !== fingerprint).map((x) => x.machineId);
+    const same = before?.sealedOn.some((seal) => seal.fingerprint === fingerprint);
     const subscription: ModelSubscription = {
-      connectedAt: before && before.sealedOn.some((x) => x.fingerprint === fingerprint) ? before.connectedAt : isoMs(hub.clock.now()),
+      connectedAt: same && before ? before.connectedAt : isoMs(hub.clock.now()),
       plan: signedIn,
       sealedOn: [
         ...(before?.sealedOn ?? []).filter((x) => x.machineId !== m && x.fingerprint === fingerprint),
         { machineId: m, fingerprint },
       ].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0)),
     };
-    s.putSubscription(p.personId, subscription);
+    s.putSubscription(account, subscription);
+    if (!same && (before || account === p.personId)) await hub.peek<Usage>("usage")?.reconnected(`${s.provider.name}:${account}`);
     // A lead refused for the account it ran on carries on with this one.
     signedInAgain(hub);
-    await forgetOn(hub, s.provider, p.personId, others);
+    await forgetOn(hub, s.provider, account, others);
     void spread(hub);
     return { signedIn, me: personModel(s.setup(), p), next: STARTED_NEXT };
   });
@@ -108,8 +116,10 @@ export function register(tools: Registry): void {
   tools.add("model_signin_remove", async (hub, caller, input) => {
     const s = store_(hub, input.provider);
     const p = me(hub, caller, s.provider);
-    const before = s.subscription(p.personId);
-    await disconnect(hub, s, p.personId);
+    const account = input.accountId ?? firstKey(s, p.personId);
+    if (account !== p.personId && !accountOf(p.personId, account)) throw new ToolError("invalid", "That isn't one of your accounts.");
+    const before = s.subscription(account);
+    await disconnect(hub, s, p.personId, account);
     if (before) {
       accountRemoved(hub, refOf(p), `${s.provider.title} sign-in`);
       signedInAgain(hub);
@@ -120,14 +130,7 @@ export function register(tools: Registry): void {
 
 /** A person's setup on the provider, as the tools show it. */
 export function personModel(setup: Setup, p: Person): PersonModel {
-  const id = p.personId;
-  const subscription = setup.subscriptions.get(id) as ModelSubscription | undefined;
-  return {
-    person: refOf(p),
-    ...(subscription !== undefined ? { subscription } : {}),
-    mayUseHubApi: setup.mayUseHubApi(id),
-    runsOn: setup.runsOn({ person: id }),
-  };
+  return setup.person(p);
 }
 
 function store_(hub: Hub, name: unknown): ModelAccountStore {
@@ -145,13 +148,18 @@ const me = (hub: Hub, caller: Caller, provider: Provider) =>
 
 const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_ACCOUNTS);
 
+function firstKey(store: ModelAccountStore, person: string): string {
+  const first = store.setup().accountsOf(person)[0];
+  return first ? accountKey(first) : person;
+}
+
 /** The machine a sign-in starts on: one already holding the person's, else the first agent machine online that can. */
 function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {
   const held = s.subscription(personId)?.sealedOn.map((x) => x.machineId) ?? [];
   const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
   const ids = [...held, ...machines.map((x) => x.machineId)];
   // One that can bring it to the others first (a ChatGPT sign-in goes only to nodes that leave its renewal to the workspace).
-  const found = ids.find((m) => ready(hub, m) && nodeCan(hub, m, s.provider.spreadsWith));
+  const found = ids.find((m) => ready(hub, m) && nodeCan(hub, m, s.provider.spreadsWith) && (!personId.includes(".") || nodeCan(hub, m, CAP_ACCOUNT_SLOTS)));
   if (found !== undefined) return found;
   const online = machines.find((x) => linked(hub, x.machineId));
   if (online) {
@@ -184,19 +192,25 @@ async function forgetOn(hub: Hub, provider: Provider, personId: string, machines
 }
 
 /** Cancel the waiting sign-in too: it may be on a machine that never held the old one. */
-async function disconnect(hub: Hub, s: ModelAccountStore, personId: string): Promise<void> {
+async function disconnect(hub: Hub, s: ModelAccountStore, personId: string, account: string): Promise<void> {
   const key = `${s.provider.name}/${personId}`;
-  const machines = new Set(s.subscription(personId)?.sealedOn.map((x) => x.machineId));
+  const machines = new Set(s.subscription(account)?.sealedOn.map((x) => x.machineId));
   const attempt = waiting(hub).get(key);
-  if (attempt) machines.add(attempt.machine);
-  waiting(hub).delete(key);
-  s.removeSubscription(personId);
-  await forgetOn(hub, s.provider, personId, [...machines]);
+  if (attempt?.account === account) {
+    machines.add(attempt.machine);
+    waiting(hub).delete(key);
+  }
+  s.removeSubscription(account);
+  await forgetOn(hub, s.provider, account, [...machines]);
 }
 
 /** Forgets a removed person's sign-ins and picks on every provider (`person_remove`): nobody's work runs on them again. */
 export async function forgetPerson(hub: Hub, personId: string, providers: readonly Provider[]): Promise<void> {
   for (const provider of providers) {
-    await disconnect(hub, new ModelAccountStore(hub.db, provider), personId);
+    const accounts = new ModelAccountStore(hub.db, provider);
+    const keys = new Set(accounts.setup().accountsOf(personId).map(accountKey));
+    const attempt = waiting(hub).get(`${provider.name}/${personId}`);
+    if (attempt) keys.add(attempt.account);
+    for (const key of keys) await disconnect(hub, accounts, personId, key);
   }
 }

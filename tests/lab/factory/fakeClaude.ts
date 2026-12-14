@@ -247,6 +247,10 @@ const turn = async (msg: Msg) => {
     lifecycle(userUuid, "cancelled");
     return;
   }
+  const plan = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (plan === "lab-offline-0" || plan === "lab-offline-1") {
+    out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: plan === "lab-offline-0" ? 0.63 : 0.38 }, session_id: sessionId, uuid: randomUUID() });
+  }
   const reply = cannedReply(text) ?? (streamMs > 0 ? STREAMED : "lab-ok");
   const messageId = streamMs > 0 ? await stream(reply, streamMs, userUuid) : undefined;
   if (interrupted) {

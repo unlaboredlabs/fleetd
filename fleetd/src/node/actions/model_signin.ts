@@ -17,7 +17,7 @@ import { invalid } from "./refusal.ts";
 const DIR = "model-accounts";
 /** Where agy keeps its sign-in in its home. */
 const AGY_SIGNIN = join("antigravity-cli", "antigravity-oauth-token");
-const PERSON = /^p_[a-z2-7]{8}$/;
+const PERSON = /^p_[a-z2-7]{8}(\.[0-9a-f]{32})?$/;
 const PROVIDERS = ["google", "openai"];
 
 /** A person's folder for `provider`; refuses a provider this node doesn't run or an id that is no person's. */

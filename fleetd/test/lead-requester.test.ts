@@ -24,7 +24,8 @@ import { LeadWakes, triggerLines } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
 import { register as registerMachines } from "../src/hub/machine_setup/tools.ts";
-import { CAP_LAUNCH_AHEAD, CAP_LEAD_GROUP } from "../src/shared/node_link.ts";
+import { CAP_LAUNCH_AHEAD, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { answer as memoryCall } from "../src/hub/memory/calls.ts";
@@ -99,18 +100,22 @@ test("an automation draft and the direct request starting the lead have independ
   registerLeadCalls(hub);
   workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
   await say(admin, "Direct request");
+  // The launch is Ada's turn; the automation's draft, no person's, wakes the lead in a turn of its own.
+  expect(runs).toHaveLength(1);
+  expect(prompts[0]).toContain("Direct request");
+  expect(prompts[0]).not.toContain("Routine draft");
+  const [draft] = leads(hub).records.workstreamsList({ projectRef: bot, state: "open", limit: 5 });
+  leadWiring(hub).ports.send = async (target, text, key) => (await writeQueue(hub).send(target, text, key)).queued;
+  await leads(hub).wakes["flush"](bot, [{ kind: "intent", workstreamId: draft!.workstreamId, text: "Routine draft" }]);
   expect(runs).toHaveLength(2);
-  expect(prompts).toHaveLength(2);
-  expect(prompts[0]).toContain("Routine draft");
-  expect(prompts[0]).not.toContain("Direct request");
-  expect(prompts[1]).toContain("Direct request");
-  expect(prompts[1]).not.toContain("Routine draft");
-  nodeTurn(hub, thread, [runs[0]!], [runs[1]!]);
+  expect(prompts.at(-1)).toContain("Routine draft");
+  expect(prompts.at(-1)).not.toContain("Direct request");
+  nodeTurn(hub, thread, [runs[1]!], [runs[0]!]);
   expect(guard).toThrow("admins");
-  nodeTurn(hub, thread, [runs[1]!]);
+  nodeTurn(hub, thread, [runs[0]!]);
   expect(await leadCalls(hub).answer(bot.machineId, {
     id: "direct", cwd: "/srv/shop", threadId: thread.threadId,
-    call: { op: "brief_create", text: "Report", requestedBy: said.get(runs[1]!), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+    call: { op: "brief_create", text: "Report", requestedBy: said.get(runs[0]!), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   })).toMatchObject({ result: { workstreamId: "W2" } });
   expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(admin);
 });
@@ -121,6 +126,9 @@ test("an unsent chat split from a draft is held again on expiry and keeps its or
   queue.writer.isConnected = () => false;
   queue.writer.awaitLive = (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve()));
   workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  // Ada's own draft: a launch takes only its asker's pending orders.
+  const [draft] = leads(hub).records.workstreamsList({ projectRef: bot, state: "open", limit: 5 });
+  leads(hub).records.workstreamPut({ ...draft!, startedBy: admin });
   const { message } = await send(hub, caller("operate", true, admin), { projectRef: bot, text: "Direct request", client: "app", clientRequestId: "new" });
   expect(prompts[0]).not.toContain(message.text);
   const [pending] = hub.db.all<{ expires_ms: number; client_request_id: string }>("SELECT expires_ms, client_request_id FROM queued_writes");
@@ -789,8 +797,17 @@ test("only a pure start retry is control, not a batched update or identical pros
   expect(sent[2]?.text).toContain(RETRY_LINE);
 });
 
+/** Ada and Bo signed in to ChatGPT on the machine, which runs each Codex turn on the sign-in of who asked. */
+function signedInToChatGpt(hub: ReturnType<typeof setup>["hub"]) {
+  store(hub).machineUpsert({ machineId: bot.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: new Date(0).toISOString() });
+  const openai = new ModelAccountStore(hub.db, PROVIDERS.find((p) => p.name === "openai")!);
+  for (const p of [admin, member]) openai.putSubscription(p.personId, { connectedAt: new Date(0).toISOString(), sealedOn: [{ machineId: bot.machineId, fingerprint: "ab12cd34" }] });
+  link(hub).can = (_, cap) => cap === CAP_MODEL_ACCOUNTS || cap === CAP_MODEL_TURN_ACCOUNT;
+}
+
 for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
   const { hub, say, said, runs, clock, guard } = setup(true);
+  signedInToChatGpt(hub);
   registerLeadCalls(hub);
   await say(member, "Start");
   const model = "gpt-6.3-astra";
@@ -870,6 +887,7 @@ for (const busy of [false, true]) test(`a direct request and concurrent routine 
 
 test("an older node gets a plain send for a known incompatible turn but can still steer the same person", async () => {
   const { hub, say } = setup(true);
+  signedInToChatGpt(hub);
   const first = await say(admin);
   const model = "gpt-6.3-astra";
   store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "running", model, lastProgressAt: new Date(hub.clock.now()).toISOString() } as never });

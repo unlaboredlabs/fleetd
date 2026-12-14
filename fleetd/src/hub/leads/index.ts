@@ -5,7 +5,7 @@
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
+import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { answering, turnDismissed } from "../chat/answers.ts";
@@ -14,7 +14,7 @@ import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
 import type { FollowUp } from "../checklist/follow_up.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
-import { leadMoved } from "../claude_accounts/index.ts";
+import { leadMoved, type Whose } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
 import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
@@ -40,7 +40,7 @@ import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
 import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
-import { turnPayer } from "./payer.ts";
+import { byAsker, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
@@ -454,7 +454,9 @@ export class Leads {
           // If a human message was delivered right before the old machine crashed mid-turn, it isn't in the last
           // turn-end transcript copy yet: forward unanswered human messages so the moved lead replies once.
           if (openIds.size > 0) {
-            const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
+            // One asker's: the others' stay open, and the end of its turn asks for them, each in a turn of their own.
+            const { now } = byAsker(this.hub, r, recent.filter((m) => openIds.has(m.messageId)).reverse().map((m) => m.messageId));
+            const pending = recent.filter((m) => now.includes(m.messageId)).reverse();
             recovered = pending.map((m) => m.messageId);
             const parts: string[] = [];
             for (const msg of pending) parts.push(await formatMsg(msg));
@@ -589,8 +591,9 @@ export class Leads {
     // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
     const thread = threadOf(lead);
     if (!this.settled(r)) return false;
-    if (threadOffClaude(this.hub, thread)) return modelLeadMoved(this.hub.db, thread.machineId, lead.threadId);
-    // A node that takes each turn's account moves the lead to it itself, in the same session.
+    // A node that takes each turn's account moves the lead to it itself, between turns (`send.claudeAccount`,
+    // `send.modelAccount`): which account the hub would pick for no one in particular is no reason to start again.
+    if (threadOffClaude(this.hub, thread)) return !link(this.hub).can(thread.machineId, CAP_MODEL_TURN_ACCOUNT) && modelLeadMoved(this.hub.db, thread.machineId, lead.threadId);
     return !link(this.hub).can(thread.machineId, CAP_TURN_ACCOUNT) && leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
   }
 
@@ -693,7 +696,7 @@ export class Leads {
       await this.switchIfDue(r);
       return true;
     }
-    const refused = this.refusal(r, "restarted");
+    const refused = this.refusal(r, "restarted", undefined, this.restartPayer(r));
     if (refused) throw refused;
     if (o.waitForMessage === true) this.waitsForMessage.add(projectKey(r));
     this.records.leadSwitchSet(r, "asked");
@@ -760,7 +763,7 @@ export class Leads {
     const lead = this.records.leadGet(r)!;
     if (this.records.leadRestartAsked(r)) {
       // A launch refused since the ask (archived, moved, out of usage) stops nothing: the ask is dropped.
-      const refused = this.refusal(r, "restarted");
+      const refused = this.refusal(r, "restarted", undefined, this.restartPayer(r));
       if (refused) {
         this.records.leadSwitchSet(r, false);
         throw refused;
@@ -1054,8 +1057,9 @@ export class Leads {
     for (const m of messages) {
       if (m.author === "human" && !settled.has(m.messageId) && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
     }
-    const history = recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true });
-    return { first: startedAgain(history, open), ids: [...open] };
+    const mine = this.oneAsker(r, open);
+    const history = recap(messages, ofChat(this.hub.db, r), { unanswered: mine, keepOpen: true });
+    return { first: startedAgain(history, mine), ids: [...mine] };
   }
 
   /** The drafts waiting for this lead whose order says more than its title, oldest first, as a wake says a new order. */
@@ -1073,8 +1077,21 @@ export class Leads {
    */
   private startedAgain(r: ProjectRef): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
-    const open = unanswered(messages);
+    const open = this.oneAsker(r, unanswered(messages));
     return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true }), open), ids: [...open] };
+  }
+
+  /** Whose a restart's first turn is: the asker of the messages it takes (`startedAgain`), held by their usage pause. */
+  private restartPayer(r: ProjectRef): { payer?: Whose } {
+    const ids = [...this.oneAsker(r, unanswered(this.chatRows(r)))];
+    const payer = ids.length ? turnPayer(this.hub, r, { kind: "unknown", unanswered: ids }) : undefined;
+    return payer ? { payer } : {};
+  }
+
+  /** Of a restart's open messages, the first asker's (`byAsker`): the others' stay open, and the end of its turn asks
+   * for them, each in a turn of their own, on their own accounts. */
+  private oneAsker(r: ProjectRef, open: ReadonlySet<string>): Set<string> {
+    return new Set(byAsker(this.hub, r, [...open]).now);
   }
 
   /** The project's chat newest first, none held for the lead. */
@@ -1109,7 +1126,7 @@ export class Leads {
    * Why a launch of the project's lead is refused now: its bot is archived, its bots moved to fleetd cloud, or its login
    * is out of usage. A restart asks first, so a refused one never stops the turn under way.
    */
-  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, options: { skipUsage?: boolean; model?: string | undefined } = {}): ToolError | undefined {
+  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, options: { skipUsage?: boolean; model?: string | undefined; payer?: Whose } = {}): ToolError | undefined {
     const note = archivedNote(this.hub, r);
     if (note) return new ToolError("invalid", note.message, note.fix);
     const held = this.archived(r);
@@ -1119,7 +1136,7 @@ export class Leads {
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
     if (options.skipUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
-    const paused = wiring.hooks.usageGate?.(r, runMachine, options.model ?? this.launchProfile(r, runMachine ?? this.runMachineOf(r) ?? r.machineId).model);
+    const paused = wiring.hooks.usageGate?.(r, runMachine, options.model ?? this.launchProfile(r, runMachine ?? this.runMachineOf(r) ?? r.machineId).model, options.payer);
     return paused === undefined ? undefined : new UsageRefusal(runMachine ?? this.runMachineOf(r) ?? r.machineId, what, paused);
   }
 
@@ -1138,7 +1155,10 @@ export class Leads {
     const existing = this.records.leadGet(r);
     if (existing?.removed && !opts.move) throw noLeadMachine(this.machines());
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
-    const preflight = this.refusal(r, "started", runMachine) ?? this.runtimeRefusal(r, runMachine);
+    // Held by the usage pause of the login its first turn runs on (its asker's, `turnPayer`), before the computer is
+    // prepared; checked again below on the first turn as it goes, once the pending orders it carries are known.
+    const asker = ahead ? undefined : turnPayer(this.hub, r, opts.unanswered?.length ? { kind: "unknown", unanswered: opts.unanswered } : opts.input);
+    const preflight = this.refusal(r, "started", runMachine, asker ? { payer: asker } : {}) ?? this.runtimeRefusal(r, runMachine);
     if (preflight) throw preflight;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
     let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
@@ -1160,8 +1180,13 @@ export class Leads {
     // A new session's first state is clean: the old session's last wake is not this one's.
     const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter(work => !work.brief);
     const queuedDrafts = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
-    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts);
-    const drafts = open.filter(work => !queuedDrafts?.has(work.workstreamId));
+    // The first turn takes only its own payer's pending orders (leads/payer.ts): each other payer's wakes the lead in a
+    // turn of its own, on their accounts, or waits for them (lead_wakes.ts `wakeOwed`).
+    const whose: Whose = asker ?? { hub: true };
+    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts, whose);
+    const unqueued = open.filter(work => !queuedDrafts?.has(work.workstreamId));
+    const drafts = unqueued.filter((work) => samePayer(orderPayer(this.hub, work.workstreamId), whose));
+    const othersOrders = unqueued.filter((work) => !drafts.includes(work));
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
@@ -1206,6 +1231,7 @@ export class Leads {
     let deferredIntents: string[] | undefined;
     let separateRecap = !!(opts.transfer && opts.switching && opts.unanswered?.length);
     let prompt: string;
+    let carried: Workstream[] = [];
     if (restored) {
       prompt = leadMovedPrompt({ noRepo });
     } else {
@@ -1220,6 +1246,7 @@ export class Leads {
         input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
+      carried = drafts.filter((work) => work.source.text.trim() !== work.title.trim() || digest.includes(`{workstreamId: "${work.workstreamId}"}`));
       if (separateDigest) {
         deferredIntents = drafts.map(draft => draft.workstreamId);
         if (drafts.length === 1 && first === undefined) pendingDraft = drafts[0]!.workstreamId;
@@ -1246,7 +1273,12 @@ export class Leads {
     } catch (error) {
       console.warn("the lead's MCP servers were not read:", error);
     }
-    const refused = this.refusal(r, "started", runMachine, { model: choice.model });
+    // The launch's first turn runs on whoever asked for it: its login's usage pause is the one that holds it. A first
+    // turn deferred to a send of its own is still its turn (the session starts on its payer's account); the pending
+    // drafts a launch carries ahead of it are their starters'.
+    const payer = ahead ? undefined
+      : turnPayer(this.hub, r, separateDrafts ? { kind: "background", continuations: drafts.map((draft) => draft.workstreamId) } : input);
+    const refused = this.refusal(r, "started", runMachine, { model: choice.model, ...(payer ? { payer } : {}) });
     if (refused) throw refused;
     const follow = opts.follow;
     const checkFollow = () => {
@@ -1261,7 +1293,6 @@ export class Leads {
     };
     checkFollow();
     const group = !ahead && deferred === undefined && leadGroup(this.hub, r, input);
-    const payer = !ahead && deferred === undefined ? turnPayer(this.hub, r, input) : undefined;
     const threadId = await wiring.ports.launch(
       runMachine,
       {
@@ -1313,6 +1344,10 @@ export class Leads {
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
+      this.wakes.owe(othersOrders.map((work) => work.workstreamId));
+      // Its own payer's orders its first message names are owed no turn any more; one it left out (a restored transcript,
+      // or past the digest's cap) still is, and wakes it next (`wakeOwed` below).
+      this.wakes.taken(carried.map((work) => work.workstreamId));
       opts.follow?.accepted();
       const combined = deferred !== undefined && pendingDraft && existing && writeQueue(this.hub).prependDraft(r, threadOf(existing), pendingDraft, deferred);
       if (deferred !== undefined && !combined) {
@@ -1335,6 +1370,7 @@ export class Leads {
         queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
       }
     });
+    this.wakes.wakeOwed(r);
     this.failures.delete(projectKey(r));
     if (leadProfile.model !== preferred.model) {
       const from = (previous && profiles(this.hub).byName(previous)?.model) || preferred.model;

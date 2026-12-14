@@ -59,11 +59,13 @@ type Step =
 export function PlanSignIn({
   provider,
   machineId,
+  add,
   onDone,
   onToken,
 }: {
   provider: PlanProvider;
   machineId?: string | undefined;
+  add?: boolean | undefined;
   onDone: () => void;
   onToken?: (() => void) | undefined;
 }) {
@@ -79,7 +81,7 @@ export function PlanSignIn({
   const place: SignInPlace =
     machineId !== undefined ? (machineId === RUNNER_ID || machines[machineId]?.runner === true ? "computer" : "machine") : !team ? "machine" : provider === "openai" ? "server" : "computer";
   const wait = useSignInWait(sign?.step === "starting", p.company, place);
-  const on = machineId === undefined ? {} : { machineId };
+  const on = { ...(machineId === undefined ? {} : { machineId }), ...(add ? { add: true as const } : {}) };
   const start = () => {
     setCode("");
     setSign({ step: "starting" });

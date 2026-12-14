@@ -3336,12 +3336,37 @@ export type ClaimState = "active" | "landed" | "released" | "expired";
 export type ClaudeAccount = {
   kind: "hub";
 } | {
+  /** One of the person's extra accounts: `<personId>.<32 lowercase hex>`. Absent: their first account. */
+  accountId?: ClaudeAccountId;
   kind: "person";
   personId: PersonId;
 };
 
+/** One of a person's extra Claude accounts: `<personId>.<32 lowercase hex>` (ClaudeAccount.accountId). */
+export type ClaudeAccountId = string;
+
+/** One of a person's Claude accounts as Settings shows it: never the token, only where it is and how much room it has
+ * left. */
+export type ClaudeAccountRow = {
+  account: ClaudeAccount;
+  connectedAt: Timestamp;
+  lastTest?: ClaudeTest;
+  limited?: boolean;
+  /** At a usage limit until then: new work goes to another of their accounts meanwhile. */
+  limitedUntil?: Timestamp;
+  plan?: string;
+  /** How much of its usage is left, 0 to 100, from Claude's latest reading of its busiest window; absent until one is
+   * read. */
+  room?: number;
+  sealedOn: ClaudeSealedOn[];
+  /** Made by Sign in with Claude; absent: a pasted token. */
+  signedIn?: true;
+};
+
 export type ClaudeAccountTestInput = {
   account: ClaudeTestTarget;
+  /** With account mine: which of the caller's extra accounts; absent: their first. */
+  accountId?: ClaudeAccountId;
   /** Where to try it; default: the first machine online that holds it. */
   machineId?: MachineId;
 };
@@ -3466,6 +3491,11 @@ export type ClaudeSettingsSetOutput = {
 /** Sign in with Claude: the caller's own subscription made on an agent machine, which runs `claude setup-token` and
  * keeps the token it prints. Without code it starts; with code it finishes on the machine where it started. */
 export type ClaudeSigninInput = {
+  /** One of the caller's extra accounts (ClaudeAccount.accountId): replace that one. Absent with no add: their first
+   * account. */
+  accountId?: ClaudeAccountId;
+  /** Connect another account of the caller's besides those they have: the hub makes its accountId. */
+  add?: true;
   /** The code Claude's sign-in page showed; absent starts a sign-in. */
   code?: string;
   /** The machine to sign in on; absent: one already holding the caller's subscription, else the first agent machine
@@ -3493,7 +3523,10 @@ export type ClaudeSubscription = {
   signedIn?: true;
 };
 
-export type ClaudeSubscriptionRemoveInput = { [key: string]: unknown };
+export type ClaudeSubscriptionRemoveInput = {
+  /** The account to remove: accountId, or personId for the original sign-in. Absent: the first account. */
+  accountId?: ClaudeAccountId | PersonId;
+};
 
 export type ClaudeSubscriptionRemoveOutput = {
   me: PersonClaude;
@@ -3502,6 +3535,11 @@ export type ClaudeSubscriptionRemoveOutput = {
 };
 
 export type ClaudeSubscriptionSetInput = {
+  /** One of the caller's extra accounts (ClaudeAccount.accountId): replace that one. Absent with no add: their first
+   * account. */
+  accountId?: ClaudeAccountId;
+  /** Connect another account of the caller's besides those they have: the hub makes its accountId. */
+  add?: true;
   /** The caller's long-lived token (`claude setup-token`) sealed to each machine agents run on. */
   sealed: ClaudeSeal[];
 };
@@ -5394,6 +5432,7 @@ export type LoginKind = "subscription" | "api_key" | "custom_base_url" | "unknow
 
 /** One claude.ai usage window, as claude's `rate_limit_event` last reported it. */
 export type LoginLimit = {
+  account?: string;
   /** claude's own name for the window, e.g. "five_hour", "seven_day". */
   limitType: string;
   /** When claude reported it; absent from older nodes. Without it a reading's age is unknown. */
@@ -6901,6 +6940,7 @@ export type KnownModelProvider = "google" | "openai";
 export type ModelProvider = KnownModelProvider | (string & {});
 
 export type ModelSigninInput = {
+  add?: true;
   /** The code the sign-in page showed; absent starts a sign-in. */
   code?: string;
   /** The machine to start the sign-in on; absent: one already holding the person's sign-in, else the first agent
@@ -6920,6 +6960,7 @@ export type ModelSigninOutput = {
 };
 
 export type ModelSigninRemoveInput = {
+  accountId?: ClaudeAccountId;
   provider: ModelProvider;
 };
 
@@ -7406,6 +7447,8 @@ export type PersonAvatarSetOutput = {
 
 /** One person's Claude setup. */
 export type PersonClaude = {
+  /** Each of their Claude accounts, the first (subscription) first, with how much room it has left. */
+  accounts?: ClaudeAccountRow[];
   /** Absent: their subscription once connected, else the hub's API. */
   choice?: ClaudeChoice;
   /** Whether the hub's API is theirs to use: it is set up, and they administer the hub or members may use it. */
@@ -7418,6 +7461,7 @@ export type PersonClaude = {
 
 /** One person's setup on a model provider, as PersonClaude is for Claude. */
 export type PersonModel = {
+  accounts?: ClaudeAccountRow[];
   /** Absent: their own sign-in once connected, else the workspace's key. */
   choice?: ClaudeChoice;
   /** Whether the workspace's key is theirs to use: it is saved, and they administer the workspace or members may use it. */
