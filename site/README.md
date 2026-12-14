@@ -304,7 +304,7 @@ npm run build --prefix docs/site
 node docs/site/search.mjs
 node site/build.mjs
 node --test site/site.test.mjs site/cloudflare/worker.test.mjs
-npx --yes wrangler@4.173.1 dev --local --config site/cloudflare/wrangler.json
+npm exec --yes -- wrangler@4.173.1 dev --local --config site/cloudflare/wrangler.json
 ```
 
 The search builder indexes in page-name order, not filesystem order. The clip map sorts keys instead of recording
