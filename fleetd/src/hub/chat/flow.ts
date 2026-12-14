@@ -66,7 +66,7 @@ import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
 import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
-import { addressedIds, answerMarker, answerQuote, markAnswers } from "./answers.ts";
+import { addressedIds, answerIds, answerMarker, answerQuote, markAnswers } from "./answers.ts";
 import { answerFinder } from "./stored_answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { recoveryExpired, withRecovery } from "../leads/stalled.ts";
@@ -1127,7 +1127,13 @@ function repeatsReply(hub: Hub, raw: ChatMessage, posted: ChatMessage): boolean 
   return final.parts?.every((part, index) => {
     const original = posted.parts?.find((other) => other.start === part.start && other.end === part.end);
     const marked = (posted.addressed?.length ?? 0) > 1 ? raw.parts?.[index] : undefined;
-    if (marked && part.answers?.messageId !== original?.answers?.messageId && answerMarker(raw.text.slice(marked.start, marked.end))) return false;
+    if (marked && part.answers?.messageId !== original?.answers?.messageId) {
+      const ids = answerMarker(raw.text.slice(marked.start, marked.end))?.messageIds;
+      if (ids) {
+        const jointOpening = index === 0 && posted.addressed?.every((id) => ids.includes(id));
+        if (!jointOpening || answerIds({ ...raw, parts: raw.parts?.slice(1) }).length) return false;
+      }
+    }
     if (!part.reply) return true;
     return (part.reply === "ask") === asksQuestion(posted.text, [original ?? { start: part.start, end: part.end }]);
   }) ?? true;

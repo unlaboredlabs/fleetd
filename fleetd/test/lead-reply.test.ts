@@ -90,6 +90,14 @@ function steered(hub: Parameters<typeof nodeRuns>[0], joined: string[], queued: 
   nodeRuns(hub, thread, "gpt-6.3-astra", runs);
 }
 
+async function reopen(hub: ReturnType<typeof setup>["hub"]) {
+  const tools = new Registry();
+  registerChat(tools);
+  const reopened = await tools.call(hub, caller("read", true, ada), "chat_history", { projectRef: bot });
+  if ("error" in reopened) throw reopened.error;
+  return reopened.output as ChatHistoryOutput;
+}
+
 test("rapid A and B: a reply for A alone leaves B waiting, and B gets its own reply mid-turn", async () => {
   const { hub, say, reply, open, leadBubbles } = setup();
   const a = await say("Which queue should we use? Give me a recommendation");
@@ -240,13 +248,29 @@ test("a busy reply's two info bubbles appear once without a false wait when the 
   expect(posted).toMatchObject({ result: { messageId: original.messageId } });
   expect(original).toMatchObject({ text, addressed: [message.messageId], parts: [{ reply: "info" }, { reply: "info" }] });
   await finish([run], text);
-  const tools = new Registry();
-  registerChat(tools);
-  const reopened = await tools.call(hub, caller("read", true, ada), "chat_history", { projectRef: bot });
-  if ("error" in reopened) throw reopened.error;
-  const { messages, state } = reopened.output as ChatHistoryOutput;
+  const { messages, state } = await reopen(hub);
   expect({ ids: messages.map((entry) => entry.messageId), waiting: state.needsYou }).toEqual({ ids: [message.messageId, original.messageId], waiting: false });
   expect(messages[1]).toMatchObject({ text, parts: [{ reply: "info" }, { reply: "info" }] });
+});
+
+test("reversing a joint reply's opening IDs keeps one answer and leaves the queued question open", async () => {
+  const { hub, say, reply, finish } = setup();
+  const first = await say("Which queue should we use?");
+  const second = await say("What is blocking staging?");
+  const queued = await say("Is production ready?");
+  const runs = [first.run, second.run];
+  steered(hub, runs, [queued.run]);
+  const from = first.message.messageId;
+  const to = second.message.messageId;
+  const text = "Use the managed queue.\n\nStaging is waiting on the schema change.";
+  const posted = await reply(`[${from}] [${to}] ${text}`);
+  await finish(runs, `[${to}] [${from}] ${text}`);
+  const { messages } = await reopen(hub);
+  const answers = messages.filter((entry) => entry.author === "lead");
+  expect(answers.map((entry) => entry.addressed)).toEqual([[from, to]]);
+  expect(posted).toMatchObject({ result: { messageId: answers[0]!.messageId } });
+  expect(answers[0]).toMatchObject({ text, parts: [{ answers: { messageId: from } }, {}] });
+  expect([...unanswered(messages.toReversed())]).toEqual([queued.message.messageId]);
 });
 
 test.each([
@@ -275,6 +299,21 @@ test("the same visible paragraphs reassigned to different questions are not an e
   await reply(`[${from}] [reply:info] Ready.\n\n[${to}] [reply:info] Pending.`);
   await finish(runs, `[${to}] Ready.\n\n[${from}] Pending.`);
   expect(leadBubbles().map((entry) => entry.addressed)).toEqual([[from, to], [to, from]]);
+});
+
+test("a joint opening that adds the later paragraph's recipient still posts as a correction", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const first = await say("Import?");
+  const second = await say("Export?");
+  const queued = await say("Deploy?");
+  const runs = [first.run, second.run];
+  steered(hub, runs, [queued.run]);
+  const from = first.message.messageId;
+  const to = second.message.messageId;
+  const text = `Ready.\n\n[${to}] Needs a new key.`;
+  await reply(`[${from}] ${text}`);
+  await finish(runs, `[${to}] [${from}] ${text}`);
+  expect(leadBubbles().map((entry) => entry.parts?.[0]?.answers?.messageId)).toEqual([from, to]);
 });
 
 test("repeating the sole addressed ID on a later paragraph does not duplicate a busy reply", async () => {
