@@ -3,8 +3,8 @@
 // loading), adds its height under the end the reader is at, and the rows are drawn
 // where they were, the new one hanging behind the composer's glass island (the list runs on under it to the window's
 // edge), then spring up by that height. So a bubble rises from behind the island with the rows above it, and nothing
-// ever crosses anything. It is one additive transform on the rows (composite
-// "add"): a burst sums, and a reply arriving mid-glide adds its height to the motion already running, with no restart.
+// ever crosses anything. A single translate, separate from the virtualizer's transform, travels only as far as the
+// rows retained above the new viewport. A second arrival replaces it rather than pushing the sheet farther down.
 // The bubble itself only fades in (view.module.css .enter); text never scales. Scrolled up, or with reduced motion,
 // the list takes its new place at once.
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
@@ -68,20 +68,26 @@ export function glideOf(was: Place, now: Pick<Place, "height" | "view" | "width"
  * The glide on a VirtualList's rows. It follows the end itself as the list grows, in the same frame (a ResizeObserver
  * runs after layout and before paint), so the jump to the end and the rows drawn back where they were land together.
  */
-export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | null>, rows: readonly Row[]): void {
+export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | null>, rows: readonly Row[], active = true): void {
   const rowsNow = useRef(rows);
   useLayoutEffect(() => {
     rowsNow.current = rows;
   });
   useEffect(() => {
+    if (!active) return;
     const v = list.current;
     const el = v?.scrollElement;
     const inner = el?.firstElementChild;
     const sheet = inner?.firstElementChild;
     if (!v || !el || !inner || !(sheet instanceof HTMLElement)) return;
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    let motion: Animation | undefined;
+    const stop = () => {
+      motion?.cancel();
+      motion = undefined;
+    };
     const finishEntrance = () => {
-      for (const animation of sheet.getAnimations()) animation.finish();
+      stop();
       for (const bubble of sheet.querySelectorAll(`.${s.enter}`)) {
         for (const animation of bubble.getAnimations()) animation.finish();
       }
@@ -115,7 +121,7 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
     // the observer, which still has to see where it was before. Avoid reading el.scrollHeight/clientHeight/clientWidth
     // on every scroll tick: use the virtualizer's cached total size and only update top while height is unchanged.
     const onScroll = () => {
-      if (v.options.scrollEndThreshold < 0) return;
+      if (v.options.scrollEndThreshold < 0) return stop();
       const total = v.getTotalSize();
       const height = total > 0 ? Math.max(total, was.view) : el.scrollHeight;
       if (height === was.height) {
@@ -135,7 +141,7 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
       was = look();
       const visible = was.view - v.options.paddingEnd;
       if (was.top - before.top >= visible) return finishEntrance();
-      if (reduce.matches) return;
+      if (reduce.matches || document.hidden) return stop();
       const anchor = anchorOf(before, rowsNow.current, (key) => v.measurementsCache.find((m) => m.key === key)?.start);
       const spring = glideOf(before, was, anchor, v.options.scrollEndThreshold);
       if (spring === undefined) return;
@@ -143,15 +149,25 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
       was = look();
       const by = was.top - before.top;
       if (by <= 0) return;
-      if (by >= visible || sheet.getBoundingClientRect().top + by >= el.getBoundingClientRect().top + visible) return finishEntrance();
+      if (by >= visible) return finishEntrance();
+      stop();
+      const topRow = v.getVirtualItemForOffset(was.top);
+      if (!topRow) return;
+      const first = v.measurementsCache[Math.max(0, topRow.index - v.options.overscan)];
+      if (!first) return;
+      const travel = Math.min(by, was.top - first.start);
+      if (travel <= 0) return;
       const { ms, ease } = springCurve(spring);
-      sheet.animate([{ transform: `translateY(${String(by)}px)` }, { transform: "translateY(0px)" }], { duration: ms, easing: ease, composite: "add" });
+      motion = sheet.animate([{ translate: `0 ${String(travel)}px` }, { translate: "0 0" }], { duration: ms, easing: ease });
     });
     ro.observe(inner);
+    document.addEventListener("visibilitychange", stop);
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      stop();
+      document.removeEventListener("visibilitychange", stop);
       ro.disconnect();
       el.removeEventListener("scroll", onScroll);
     };
-  }, [list]);
+  }, [active, list]);
 }
