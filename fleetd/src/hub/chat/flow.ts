@@ -1131,7 +1131,9 @@ function repeatsReply(hub: Hub, raw: ChatMessage, posted: ChatMessage): boolean 
       const ids = answerMarker(raw.text.slice(marked.start, marked.end))?.messageIds;
       if (ids) {
         const jointOpening = index === 0 && posted.addressed?.every((id) => ids.includes(id));
-        if (!jointOpening || answerIds({ ...raw, parts: raw.parts?.slice(1) }).length) return false;
+        if (!jointOpening) return false;
+        const later = answerIds({ ...raw, parts: raw.parts?.slice(1) });
+        if (later.some((id) => id !== original?.answers?.messageId)) return false;
       }
     }
     if (!part.reply) return true;

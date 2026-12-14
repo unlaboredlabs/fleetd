@@ -253,7 +253,10 @@ test("a busy reply's two info bubbles appear once without a false wait when the 
   expect(messages[1]).toMatchObject({ text, parts: [{ reply: "info" }, { reply: "info" }] });
 });
 
-test("reversing a joint reply's opening IDs keeps one answer and leaves the queued question open", async () => {
+test.each([
+  ["unmarked", "Use the managed queue.", "Staging is waiting on the schema change.", false],
+  ["for the first question", "Both are blocked.", "The queue needs approval.", true],
+])("reversing a joint reply's opening IDs keeps one answer with a later paragraph %s", async (_kind, start, end, repeatFirst) => {
   const { hub, say, reply, finish } = setup();
   const first = await say("Which queue should we use?");
   const second = await say("What is blocking staging?");
@@ -262,14 +265,15 @@ test("reversing a joint reply's opening IDs keeps one answer and leaves the queu
   steered(hub, runs, [queued.run]);
   const from = first.message.messageId;
   const to = second.message.messageId;
-  const text = "Use the managed queue.\n\nStaging is waiting on the schema change.";
+  const text = `${start}\n\n${repeatFirst ? `[${from}] ` : ""}${end}`;
   const posted = await reply(`[${from}] [${to}] ${text}`);
   await finish(runs, `[${to}] [${from}] ${text}`);
   const { messages } = await reopen(hub);
   const answers = messages.filter((entry) => entry.author === "lead");
   expect(answers.map((entry) => entry.addressed)).toEqual([[from, to]]);
   expect(posted).toMatchObject({ result: { messageId: answers[0]!.messageId } });
-  expect(answers[0]).toMatchObject({ text, parts: [{ answers: { messageId: from } }, {}] });
+  expect(answers[0]?.text).toBe(`${start}\n\n${end}`);
+  expect(answers[0]?.parts?.map((part) => part.answers?.messageId)).toEqual([from, repeatFirst ? from : undefined]);
   expect([...unanswered(messages.toReversed())]).toEqual([queued.message.messageId]);
 });
 
