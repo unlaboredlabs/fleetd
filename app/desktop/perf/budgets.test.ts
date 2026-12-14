@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { regressionLimit, regressions, startTimes, type Results } from "./budgets.ts";
+import { keyTimes, regressions, startTimes, type Results } from "./budgets.ts";
 
-const base: Results = { firstPaintMs: 300, firstPaintRefMs: 200, firstPaintOverMs: 100, chatShownMs: 500, chatOverMs: 300, idleMemoryMb: 200, idleRssMb: 500, scrollFps: 60, streamFps: 60, keyP95Ms: 6, keyRefP50Ms: 2, keyOverMs: 4, chatOpenBlankFrames: 0, chatOpenMovedPx: 0, botSettingsShownMs: 100 };
+const base: Results = { firstPaintMs: 300, firstPaintRefMs: 200, firstPaintOverMs: 100, chatShownMs: 500, chatOverMs: 300, idleMemoryMb: 200, idleRssMb: 500, scrollFps: 60, streamFps: 60, keyP95Ms: 6, keyRefP50Ms: 2, keyCpuPercent: 65, chatOpenBlankFrames: 0, chatOpenMovedPx: 0, botSettingsShownMs: 100 };
 
 describe("budgets", () => {
 
@@ -10,21 +10,21 @@ describe("budgets", () => {
     // A slow runner (both launches slower, the app's overhead the same; both key presses twice as slow) and summed RSS
     // doubling are not regressions.
     expect(
-      regressions({ firstPaintMs: 900, firstPaintRefMs: 800, firstPaintOverMs: 100, chatShownMs: 1100, chatOverMs: 300, idleMemoryMb: 260, idleRssMb: 1000, scrollFps: 61, streamFps: 59, keyP95Ms: 12, keyRefP50Ms: 4, keyOverMs: 8, chatOpenBlankFrames: 0, chatOpenMovedPx: 0, botSettingsShownMs: 300 }, base),
+      regressions({ firstPaintMs: 900, firstPaintRefMs: 800, firstPaintOverMs: 100, chatShownMs: 1100, chatOverMs: 300, idleMemoryMb: 260, idleRssMb: 1000, scrollFps: 61, streamFps: 59, keyP95Ms: 12, keyRefP50Ms: 4, keyCpuPercent: 65, chatOpenBlankFrames: 0, chatOpenMovedPx: 0, botSettingsShownMs: 300 }, base),
     ).toEqual([{ metric: "idleMemoryMb", value: 260, limit: 230, base: 200 }]);
-    expect(regressions({ ...base, firstPaintOverMs: 161, chatOverMs: 391, scrollFps: 50, streamFps: 20, keyP95Ms: 8.1, keyOverMs: 6.1 }, base).map((r) => r.metric)).toEqual([
+    expect(regressions({ ...base, firstPaintOverMs: 161, chatOverMs: 391, scrollFps: 50, streamFps: 20, keyP95Ms: 8.1, keyCpuPercent: 100 }, base).map((r) => r.metric)).toEqual([
       "firstPaintOverMs",
       "chatOverMs",
       "scrollFps",
       "streamFps",
-      "keyOverMs",
+      "keyCpuPercent",
     ]);
   });
 });
 
 describe("CI's runs against perf/baseline-linux.json", () => {
   const baseline = JSON.parse(readFileSync(new URL("./baseline-linux.json", import.meta.url), "utf8")) as Results;
-  const rest = { idleMemoryMb: 370, idleRssMb: 600, scrollFps: 60, streamFps: 60, keyP95Ms: baseline.keyP95Ms, keyRefP50Ms: baseline.keyRefP50Ms, keyOverMs: baseline.keyOverMs, chatOpenBlankFrames: 0, chatOpenMovedPx: 0, botSettingsShownMs: 100 };
+  const rest = { idleMemoryMb: 370, idleRssMb: 600, scrollFps: 60, streamFps: 60, keyP95Ms: baseline.keyP95Ms, keyRefP50Ms: baseline.keyRefP50Ms, keyCpuPercent: baseline.keyCpuPercent, chatOpenBlankFrames: 0, chatOpenMovedPx: 0, botSettingsShownMs: 100 };
   // The warm launches the desktop-budgets job logged, ms.
   // Main at 6e93c42a7, re-run (Xeon 6975P): red, its runner slow for a few launches in a row.
   const noisy = { app: [368, 911, 717, 762, 377], chat: [478, 1027, 833, 879, 491], bare: [225, 366, 404, 207, 195] };
@@ -45,37 +45,34 @@ describe("CI's runs against perf/baseline-linux.json", () => {
     expect(regressions({ ...rest, ...startTimes(slower(120)) }, baseline).map((r) => r.metric)).toEqual(["firstPaintOverMs", "chatOverMs"]);
   });
 
-  // One commit's key presses on each of Nov 27's one-off runs, ms: the median over round pairs of the composer's p50
-  // over the bare textarea's, and the textarea's own; then the same with #2250's :has() rule put back.
-  const fixed = {
-    xeon6975P: [[2.95, 1.5], [2.55, 1.25], [2.5, 1.2], [2.8, 1.5], [2.4, 1.2], [3.2, 1.6], [3.4, 1.8]],
-    xeon8573C: [[3.2, 1.55]],
-    epyc7763: [[4.05, 2]],
-    epyc9V45: [[3.15, 1.75]],
-    epyc9V74: [[3.5, 1.7], [3.6, 1.8]],
-  };
-  const slowed = {
-    xeon6975P: [[4.9, 1.3], [5.85, 1.7], [5.4, 1.4], [5.6, 1.5], [5.9, 1.55]],
-    xeon8573C: [[7, 2]],
-    epyc7763: [[7.3, 1.9], [8.75, 2.3]],
-    epyc9V74: [[6.5, 1.8], [7.4, 2]],
-  };
-  const keys = ([keyOverMs = 0, keyRefP50Ms = 0]: number[]) => ({ ...rest, ...startTimes(green), keyOverMs, keyRefP50Ms });
-  const runs = (kinds: Record<string, number[][]>) => Object.values(kinds).flat();
-
-  it("scales keypress to the runner's bare textarea, so every kind of runner passes the same code with room to spare", () => {
-    for (const run of runs(fixed)) {
-      expect(regressions(keys(run), baseline)).toEqual([]);
-      // The fast 6975P sat at 91% of the p95 gate's limit, and failed PRs at it; none of these reads past 80%.
-      const limit = regressionLimit("keyOverMs", ((run[1] ?? 0) * baseline.keyOverMs) / baseline.keyRefP50Ms) ?? 0;
-      expect((run[0] ?? 0) / limit).toBeLessThan(0.8);
-    }
+  const round = (p50: number, work: number, thread: number) => ({ p50, p95: p50 * 2, slow: 0, work, thread });
+  const keys = (extra: number) => ({
+    ...rest,
+    ...startTimes(green),
+    ...keyTimes({
+      rounds: [round(5.2, 0.78 + extra, 4), round(5.3, 0.8 + extra, 4), round(8.45, 1.4 + extra, 7)],
+      bareRounds: [round(1.4, 0.1, 1.2), round(1.3, 0.1, 1.3), round(2.15, 0.2, 2.1)],
+    }),
   });
 
-  it("fails #2250's slowdown, and a composer 40% slower, on every kind of runner", () => {
-    for (const run of runs(slowed)) expect(regressions(keys(run), baseline).map((r) => r.metric)).toEqual(["keyOverMs"]);
-    // Each fixed run's composer p50 (over plus the textarea) taking 40% longer.
-    const slower = runs(fixed).map(([over = 0, ref = 0]) => [(over + ref) * 1.4 - ref, ref]);
-    for (const run of slower) expect(regressions(keys(run), baseline).map((r) => r.metric)).toEqual(["keyOverMs"]);
+  it("ignores presentation stalls that put the same composer 3.8, 4 and 6.3 ms over bare", () => {
+    expect(keys(0).keyCpuPercent).toBeCloseTo(65);
+    expect(regressions(keys(0), baseline)).toEqual([]);
+  });
+
+  it("fails a composer doing 2 ms more work per key", () => {
+    expect(regressions(keys(2), baseline).map((result) => result.metric)).toEqual(["keyCpuPercent"]);
+  });
+
+  it("pairs the CPU samples before taking the median, so one busy round does not count", () => {
+    const result = keyTimes({
+      rounds: [round(5, 6, 8), round(5, 1, 4), round(10, 2, 8)],
+      bareRounds: [round(1, 0.1, 1), round(2, 0.1, 2), round(4, 0.2, 4)],
+    });
+    expect(result.keyCpuPercent).toBe(50);
+  });
+
+  it("cannot pass without the paired renderer clock", () => {
+    expect(() => keyTimes({ rounds: [round(5, 0.8, 4)], bareRounds: [round(1, 0.1, 0)] })).toThrow("missing keypress CPU");
   });
 });

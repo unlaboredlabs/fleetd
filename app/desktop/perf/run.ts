@@ -5,7 +5,7 @@
 //   --json FILE          also write the numbers as JSON
 //   --baseline FILE      exit 1 when a number regressed past budgets.ts's limit from FILE (the Linux CI job)
 //   --parts A,B          measure only these parts (start, open, stream, scroll, keys), as CI's jobs side by side do
-//   --keys N             type N keys a round instead of all of KEYS (CI, which gates their p50 and not their p95)
+//   --keys N             type N keys a round instead of all of KEYS (CI gates CPU, not the p95)
 //   (CI gates first paint only over a bare Electron window, perf/reference, which moves with the runner too, and times
 //   the start again once before a regression in it counts: a runner's slow spell can outlast a set; keypress only over
 //   a bare textarea typed in turn with the composer, in one pass)
@@ -51,19 +51,13 @@ const SCROLL_MS = 4_000;
  */
 const SCROLL_ROUNDS = 5;
 // About 160 keys a round: a p95 over fewer swings with two or three slow ones on a shared CI runner. CI types half
-// (--keys 82): it gates the rounds' p50s, which a few slow keys barely move, and the p95 is the Mac budget's.
+// (--keys 82): it gates renderer CPU, and the p95 is the Mac budget's.
 const KEYS = "the writer ran the tests again and asked for a review. "
   .repeat(3)
   .slice(0, flags.keys === undefined ? undefined : Number(flags.keys))
   .trim();
 if (KEYS.length < 40) throw new Error(`--keys ${flags.keys}: a round needs at least 40 keys`);
-/**
- * Rounds of KEYS timed after an untimed first one, in the composer and the bare textarea in turn; the medians of the
- * rounds' p95s and p50s count, and CI gates the p50s. A shared runner stalls now and then for a second or two, and in
- * a single round that put 16 slow keys into its p95 (17 ms against a usual 6-11); a p50 moves with them far less.
- * Ten, timed once, with no second pass: every 10 rounds of the same commit read the app over the textarea within
- * ±12% of its median on Nov 27's runs (budgets.ts keyOverMs).
- */
+/** Paired rounds after warm-up. The median pair's CPU ratio counts, not a ratio of independent medians. */
 const KEY_ROUNDS = 10;
 /** Rounds of STREAM_MS timed after an untimed first one, each on a reloaded window (its fixture replays from the start); the median round's rate counts. */
 const STREAM_ROUNDS = 5;
@@ -308,12 +302,25 @@ const typeRound = async ({ browser, page, box }: Typed, timed: boolean): Promise
   if (!timed) {
     await type();
     await box.fill("");
-    return { p95: Number.NaN, p50: Number.NaN, slow: 0 };
+    return { p95: Number.NaN, p50: Number.NaN, slow: 0, work: 0, thread: 0 };
   }
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  const metrics = async () => new Map((await cdp.send("Performance.getMetrics")).metrics.map(({ name, value }) => [name, value]));
+  const before = await metrics();
   const latencies = keyLatencies(await traced(browser, type));
+  const after = await metrics();
+  await cdp.detach();
+  const perKey = (name: string) => {
+    const seconds = (after.get(name) ?? Number.NaN) - (before.get(name) ?? Number.NaN);
+    if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`invalid renderer ${name}`);
+    return (seconds * 1000) / KEYS.length;
+  };
+  const work = perKey("ScriptDuration") + perKey("RecalcStyleDuration") + perKey("LayoutDuration");
+  const thread = perKey("ThreadTime");
   await box.fill("");
   if (latencies.length < KEYS.length * 0.9) throw new Error(`the trace has ${latencies.length} key presses for ${KEYS.length} keys`);
-  return { p95: quantile(latencies, 0.95), p50: quantile(latencies, 0.5), slow: latencies.filter((l) => l >= 16).length };
+  return { p95: quantile(latencies, 0.95), p50: quantile(latencies, 0.5), slow: latencies.filter((l) => l >= 16).length, work, thread };
 };
 
 /**
@@ -466,7 +473,7 @@ const keysPart = (): Promise<Measured> =>
         detail: {
           keyP95Ms: `the chat's composer; EventLatency, key press to presentation; median of ${typed.rounds.length} rounds of ${KEYS.length} keys, p95/p50 (keys at 16 ms or more): ${keyRounds(typed.rounds)} ms`,
           keyRefP50Ms: `p50 of a bare textarea's key presses in a bare Electron window, a round each in turn with the composer; p95/p50: ${keyRounds(typed.bareRounds)} ms`,
-          keyOverMs: "the composer's p50 over the bare textarea's, by round pairs: what the app adds to a key press; CI gates this",
+          keyCpuPercent: `script + style + layout / bare renderer CPU, ms per key by pair: ${typed.rounds.map((round, index) => `${round.work.toFixed(2)}/${typed.bareRounds[index]?.thread.toFixed(2)}`).join(", ")}`,
         },
       };
     } finally {
@@ -503,7 +510,7 @@ const main = async () => {
     if (value === undefined) return [];
     const ok = withinBudget(metric, value);
     // Frame rates to a tenth: 56.7 fps misses a budget of 57, and printed whole it would read 57 next to MISS.
-    const shown = metric === "keyP95Ms" || metric === "keyRefP50Ms" || metric === "keyOverMs" || metric === "scrollFps" || metric === "streamFps" ? value.toFixed(1) : value.toFixed(0);
+    const shown = metric === "keyP95Ms" || metric === "keyRefP50Ms" || metric === "keyCpuPercent" || metric === "scrollFps" || metric === "streamFps" ? value.toFixed(1) : value.toFixed(0);
     const gate = rule.limit !== undefined ? `budget ${rule.higher ? "≥" : "<"} ${rule.limit} ${rule.unit}` : rule.regress !== undefined ? "CI regression" : "information";
     const verdict = ok === undefined ? "    " : ok ? "ok  " : "MISS";
     return [{ ok, line: `  ${rule.label.padEnd(19)} ${`${shown} ${rule.unit}`.padStart(8)}   ${gate.padEnd(17)} ${verdict}  ${detail[metric] ?? ""}` }];
