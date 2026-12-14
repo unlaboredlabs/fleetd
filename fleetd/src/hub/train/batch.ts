@@ -11,7 +11,7 @@ import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
 import { DRAFT, errorText, WAIT_OWN_RED } from "./records.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
-import { landedBase, restack } from "./restack.ts";
+import { restack, waitingForBase } from "./restack.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
@@ -288,6 +288,12 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
       settled = true;
       continue;
     }
+    const restacked = await restack(t, change, pull, "merge");
+    if (restacked === "held") continue;
+    if (restacked) {
+      settled = true;
+      continue;
+    }
     const waiting = await next.waitingOn(t, change);
     const decided = await t.mergeDecision(change);
     t.noteDecision(change, decided);
@@ -308,14 +314,6 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     }
     if (hold === PEOPLE || hold === HELD || hold === person.APPROVAL) await person.waits(t, change, pull, hold);
     if (hold !== undefined) continue;
-    // Stacked on a PR's branch: once that PR merged, it goes into its base, never into the landed branch.
-    // Held for its base (closed unmerged, or a move GitHub refused): out of the batch, and no pass is spent on it.
-    const restacked = await restack(t, change, pull);
-    if (restacked === "held") continue;
-    if (restacked) {
-      settled = true;
-      continue;
-    }
     // Regenerated first, or still being regenerated: its new head comes through as a push.
     if (await earlyMigration(t, change, pull)) continue;
     out.push({ change, pull });
@@ -794,6 +792,12 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   for (const m of inCi) {
     try {
       const p = await t.github.pull(repo, m.change.prNumber);
+      const main = await next.defaultBase(t, repo, p);
+      if (p.base.ref !== main) {
+        moved.push(m.change.changeId);
+        why ??= waitingForBase(p.base.ref, main);
+        continue;
+      }
       const drafted = p.draft && p.state === "open" && !p.merged;
       if (!drafted && p.state === "open" && !p.merged && !held(p) && p.head.sha.toLowerCase() === m.change.headSha) {
         const decided = await t.mergeDecision(m.change);
@@ -805,22 +809,6 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     } catch (error) {
       moved.push(m.change.changeId);
       why ??= githubWhy(error);
-    }
-  }
-  // A base that landed while the batch was in CI (the PR under its stacked members merged, or closed unmerged): nothing
-  // merges into it. Its members go back in line, where each is pointed at where that branch went, or held (restack.ts).
-  for (const m of why === undefined ? inCi : []) {
-    try {
-      const p = await t.github.pull(repo, m.change.prNumber);
-      const landed = await landedBase(t, m.change, p);
-      if (landed === undefined) continue;
-      moved.push(...inCi.map((c) => c.change.changeId));
-      why = `${landed.why} while batch #${pr} was in CI; it merges into no landed branch`;
-      break;
-    } catch (error) {
-      moved.push(m.change.changeId);
-      why = githubWhy(error);
-      break;
     }
   }
   if (why !== undefined) return { kind: "members", ids: moved, why };
@@ -873,6 +861,13 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   }
   const message = withTrailers(memberLines(merging), merging.map((m) => m.change), t.fixesOf(merging.map((m) => m.change)));
   const [heading, commitBody] = (await t.unlinkOpen(repo, [`${title} (#${pr})`, message], [pr, ...numbers])) as [string, string];
+  try {
+    const pull = await t.github.pull(repo, pr);
+    const main = await next.defaultBase(t, repo, pull);
+    if (base !== main || pull.base.ref !== main) return back({ kind: "moved", why: `batch #${pr} must be built and merged into ${main}` });
+  } catch (error) {
+    return back({ kind: "failed", why: githubWhy(error) });
+  }
   const preMergeGuard = guardReviews();
   if (preMergeGuard !== undefined) return preMergeGuard;
   // From the merge to its members' closes, an update waits for it before it restarts the hub.

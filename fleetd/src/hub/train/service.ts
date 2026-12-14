@@ -29,7 +29,7 @@ import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
-import { landedBase, restack, waitsBelow } from "./restack.ts";
+import { restack, waitingForBase } from "./restack.ts";
 import { repoChecks, type Cached as RepoChecksCached } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -1590,6 +1590,7 @@ export class Train {
     if (pull.merged) return this.mergedOnGitHub(change, pull);
     if (pull.state !== "open") return this.closed(change);
     if (pull.head.sha.toLowerCase() !== change.headSha) return this.readyMoved(change, pull);
+    if (await restack(this, change, pull, "merge")) return;
     // A Change in review goes only as a re-review, which runs alongside its CI.
     const rebasing = this.update(change.changeId, ["ready", "reviewing"], (c) => ({ ...c, state: "rebasing" }));
     if (!rebasing) return;
@@ -1737,7 +1738,7 @@ export class Train {
     let message: string;
     for (;;) {
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
-      if (await this.leftBeforeMerge(merging)) return;
+      if (await this.leftBeforeMerge(merging, base)) return;
       const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
       if (checked === MOVED) return;
       // Re-check immediately before github.merge (after all awaits) so a late blocking verdict during baseSinceCi stops the merge.
@@ -1814,7 +1815,7 @@ export class Train {
    * held), turned back into a draft (back in line as a draft, `DRAFT`, until it is marked ready), closed or merged on
    * GitHub, or pushed to (leftCi). Thrown when GitHub doesn't answer: no merge unread.
    */
-  private async leftBeforeMerge(change: Change): Promise<boolean> {
+  private async leftBeforeMerge(change: Change, base: string): Promise<boolean> {
     const pull = await this.github.pull(change.repo, change.prNumber);
     if (pull.merged || pull.state !== "open") await this.leftCi(change, { closed: true });
     else if (pull.head.sha.toLowerCase() !== change.headSha) await this.leftCi(change, {});
@@ -1826,12 +1827,10 @@ export class Train {
       console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
     } else {
-      // Its base landed while it was in CI (the PR under a stacked one merged), or that PR closed unmerged: nothing
-      // merges into it. Back in line, where it is pointed at where that branch went and tested there, or held (restack.ts).
-      const landed = await landedBase(this, change, pull);
-      if (landed === undefined) return false;
-      console.info(`train: ${change.changeId}'s base during its CI: ${landed.why}; it goes back in line`);
-      this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${landed.why}; it merges into no landed branch`) }));
+      const main = await next.defaultBase(this, change.repo, pull);
+      if (pull.base.ref === main && base === main) return false;
+      const why = pull.base.ref !== main ? waitingForBase(pull.base.ref, main) : `${BASE_MOVED}${base}`;
+      this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(why) }));
     }
     return true;
   }
@@ -1882,14 +1881,13 @@ export class Train {
         });
       }
       // On a branch that landed: pointed at its base and rebased onto it first, never bounced for the old branch's conflict.
-      else if (await restack(this, change, pull)) {
+      else if (await restack(this, change, pull, "refresh")) {
         this.records.endWait(change.changeId, STRANDED);
         continue;
       }
       else if (change.state === "queued" && pull.draft) this.holdDraft(change, pull);
-      else if (inLine && conflicts(pull)) {
-        // On the branch of a PR it waits on, which the train rebased: it moves onto that one's base once it lands.
-        if (!(await waitsBelow(this, change, pull))) await conflicted(this, change, pull, `conflicts with ${pull.base.ref}, so GitHub runs no CI on it`);
+      else if (inLine && conflicts(pull) && pull.base.ref === this.sync.base(repo)) {
+        await conflicted(this, change, pull, `conflicts with ${pull.base.ref}, so GitHub runs no CI on it`);
       }
       else if (change.state === "ready") {
         // The train takes it from here, and reads a moved head then.
@@ -1945,6 +1943,7 @@ export class Train {
 
   /** A Change in line whose head has no check `checksStartWait` after the train first saw it (D191). */
   private async unstartedChecks(change: Change, base: string): Promise<void> {
+    if (base !== this.sync.base(change.repo)) return;
     const head = change.headSha;
     const now = this.nowMs();
     this.records.startWait(change, WAIT_UNSTARTED, head, now, WAITING);

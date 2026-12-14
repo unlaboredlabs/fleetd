@@ -39,6 +39,36 @@ function stacked(k: Kit, n: number, branch: string, on: string, base: string, fi
 
 const merges = (k: Kit) => k.gh.log.filter((l) => l.startsWith("merge "));
 
+test("a reviewed child never squashes into its blocked parent, even after the parent pushes again", async () => {
+  const k = kit();
+  const parent = "fleetd/T2907-accounts";
+  stacked(k, 2907, parent, "main", "main", { "accounts.md": "accounts\n" });
+  stacked(k, 2917, "fleetd/T2907-accounts-2", parent, parent, { "pool.md": "pool\n" });
+  git(k.clone, ["checkout", "-q", parent]);
+  writeFileSync(join(k.clone, "fix.md"), "fix\n");
+  git(k.clone, ["add", "-A"]);
+  git(k.clone, ["commit", "-q", "-m", "fix"]);
+  git(k.clone, ["push", "-q", "origin", parent]);
+  const tip = git(k.origin, ["rev-parse", parent]);
+  k.gate.blocking.add("X1");
+  await k.enqueue(2907);
+  await k.enqueue(2917);
+  expect(k.change(2917).after ?? []).toEqual([]);
+  await k.settle();
+  expect(k.change(2907).state).toBe("reviewing");
+  expect(merges(k)).toEqual([]);
+  expect(git(k.origin, ["rev-parse", parent])).toBe(tip);
+  expect(k.change(2917)).toMatchObject({ state: "ready", lastError: `held: its base is ${parent}; waiting for the PR to target main` });
+
+  k.gate.blocking.clear();
+  await k.train.step(REPO);
+  expect(merges(k)).toEqual(["merge #2907"]);
+  k.gh.pulls.get(2917)!.base = "main";
+  await k.settle();
+  expect(merges(k)).toEqual(["merge #2907", "merge #2917"]);
+  expect(git(k.origin, ["show", "main:pool.md"])).toBe("pool");
+});
+
 test("a stacked PR into main whose lower PR is red waits, held on it, and lands once the lower one is fixed", async () => {
   const k = kit();
   stacked(k, 41, "fleetd/T41-core", "main", "main", { "core.md": "core\n", FAIL: "x\n" });
@@ -131,34 +161,62 @@ const wrapped = (wrap: (args: string[], gh: Kit["gh"]) => ReturnType<Kit["gh"]["
   return k;
 };
 
-test("a stacked PR whose base lands while it is in CI never merges into the landed branch: it goes back in line, onto main, and lands there", async () => {
-  let land: (() => void) | undefined;
-  const k = wrapped((args) => {
-    // The train's green status on #82's head, just before it merges: #81 lands on main by a person's hand then.
-    if (land && args.some((a) => a.includes("/statuses/")) && args.includes("state=success")) {
-      land();
-      land = undefined;
+test("the repo's current default, not a cached main, decides where a PR may land", async () => {
+  const k = kit();
+  git(k.origin, ["branch", "trunk", "main"]);
+  k.train.sync.setBase(REPO, "main");
+  const read = k.gh.pullJson.bind(k.gh);
+  k.gh.pullJson = (number, pull) => ({ ...read(number, pull), base: { ref: pull.base, repo: { default_branch: "trunk" } } });
+  k.pr(21, "fleetd/T21-pricing", { "pricing.md": "pricing\n" }, { mergeable: false });
+  await k.enqueue(21);
+  await k.settle();
+  expect(k.change(21)).toMatchObject({ state: "ready", lastError: "held: its base is main; waiting for the PR to target trunk" });
+  Object.assign(k.gh.pulls.get(21)!, { base: "trunk", mergeable: true });
+  await k.settle();
+  expect(k.change(21).state).toBe("merged");
+  expect(git(k.origin, ["show", "trunk:pricing.md"])).toBe("pricing");
+});
+
+test("a PR retargeted during CI never merges into the other branch and moves back to main once that branch lands", async () => {
+  const k = wrapped((args, gh) => {
+    if (gh.pulls.get(81)?.state === "open" && args.some((a) => a.includes("/statuses/")) && args.includes("state=success")) {
+      gh.pulls.get(82)!.base = "fleetd/T81-core";
     }
     return undefined;
   });
   stacked(k, 81, "fleetd/T81-core", "main", "main", { "core.md": "core\n" });
-  stacked(k, 82, "fleetd/T81-core-2", "fleetd/T81-core", "fleetd/T81-core", { "api.md": "api\n" });
-  // #81's writer pushes again after #82 was cut from it: #82 doesn't hold #81's head, so it waits on nothing.
-  git(k.clone, ["checkout", "-q", "fleetd/T81-core"]);
-  writeFileSync(join(k.clone, "fix.md"), "fix\n");
-  git(k.clone, ["add", "-A"]);
-  git(k.clone, ["commit", "-q", "-m", "fix"]);
-  git(k.clone, ["push", "-q", "origin", "fleetd/T81-core:fleetd/T81-core"]);
-  land = () => Object.assign(k.gh.pulls.get(81)!, { state: "closed", merged: true, mergedAt: "2026-10-17T10:05:00Z" });
+  stacked(k, 82, "fleetd/T81-core-2", "main", "main", { "api.md": "api\n" });
   await k.enqueue(82);
-  expect(k.change(82).after ?? []).toEqual([]);
+  await k.settle();
+  expect(merges(k)).toEqual([]);
+  expect(k.change(82).lastError).toContain("waiting for the PR to target main");
+  Object.assign(k.gh.pulls.get(81)!, { state: "closed", merged: true, mergedAt: "2026-10-17T10:05:00Z" });
   await k.settle(30);
-  expect(land).toBeUndefined();
   expect(k.gh.pulls.get(82)!.base).toBe("main");
   expect(k.change(82).state).toBe("merged");
   // Its commit is on main, and never went into the landed branch.
   expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).toContain("api.md");
   expect(git(k.origin, ["ls-tree", "--name-only", "fleetd/T81-core"]).split("\n")).not.toContain("api.md");
+});
+
+test.each(["member", "batch"])("a batch cannot land when its %s PR is retargeted in CI", async (which) => {
+  const k = kit();
+  git(k.origin, ["branch", "release", "main"]);
+  const tip = k.gh.headOf("release");
+  k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
+  k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
+  await k.enqueue(11);
+  await k.enqueue(12);
+  k.gh.runs = () => {
+    const batch = [...k.gh.pulls.values()].find((pull) => pull.branch === "fleetd/train/batch");
+    if (batch && k.change(12).state === "ci") (which === "member" ? k.gh.pulls.get(12)! : batch).base = "release";
+    return [{ id: 1, name: "ci", status: "completed", conclusion: "success" }];
+  };
+  await k.train.step(REPO);
+  expect([...k.gh.pulls.values()].some((pull) => pull.base === "release")).toBe(true);
+  expect(merges(k)).toEqual([]);
+  expect(k.gh.headOf("release")).toBe(tip);
+  expect(k.change(12).state).toBe("ready");
 });
 
 test("a stack of three, each PR based on the branch before, enqueued top first, lands bottom up, each into main", async () => {
