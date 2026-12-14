@@ -24,6 +24,7 @@ import type {
   VaultImportCard,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { closedCommand } from "../approvals/outcome.ts";
 import { leadWakes } from "../api/leads.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
@@ -518,15 +519,23 @@ export class Chat {
 
   /** An inline item (a secret to enter, a command to approve) as a lead message. */
   item(r: ProjectRef, item: ChatItem, person?: PersonRef): ChatMessage {
-    return this.add(r, { author: "lead", item, source: `item:${(item as { requestId: string }).requestId}`, ...(person ? { for: person } : {}) }).message;
+    const text = closedCommand(item);
+    return this.add(r, { author: "lead", ...(text ? { text } : { item }), source: `item:${item.requestId}`, ...(person ? { for: person } : {}) }).message;
   }
 
   /** An item's new state, in place. */
   updateItem(requestId: string, item: ChatItem): ChatMessage | undefined {
     const message = this.bySourceAnywhere(`item:${requestId}`);
     if (!message) return undefined;
-    if (JSON.stringify(message.item) === JSON.stringify(item)) return message;
-    message.item = item;
+    const text = closedCommand(item);
+    if (text) {
+      if (!message.item && message.text === text) return message;
+      delete message.item;
+      message.text = text;
+    } else {
+      if (JSON.stringify(message.item) === JSON.stringify(item)) return message;
+      message.item = item;
+    }
     message.updatedAt = this.nowTs();
     this.put(message);
     this.announce(message);

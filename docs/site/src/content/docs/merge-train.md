@@ -106,6 +106,9 @@ offers repo admins a button to turn just that rule off.
 
 ## What happens to each PR {#steps}
 
+The train merges only into the repo's default branch. A PR that targets another branch can be reviewed, but waits
+until it targets the default branch. For a stack, the train retargets each PR once the one below it lands.
+
 1. **Review.** A fresh reviewer agent reads the PR. Blocking problems go back to the agent that wrote it.
 2. **Update.** fleetd brings the PR up to date with its base branch.
 3. **CI.** It waits for the repo's checks. A failed check is re-run once, to rule out a flaky test.

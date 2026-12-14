@@ -332,6 +332,29 @@ read l
   }
 });
 
+test("a lead's turn for another person runs on that person's Claude account, the same conversation started again on it", async () => {
+  await ok("claude_account_secret", { account: { kind: "person", personId: "p_aaaaaaaa" }, set: { sealed: sealed("tok-alice-0123") } });
+  await ok("claude_account_secret", { account: { kind: "person", personId: "p_bbbbbbbb" }, set: { sealed: sealed("tok-bob-4567") } });
+  const alice = { kind: "person", personId: "p_aaaaaaaa" };
+  const bob = { kind: "person", personId: "p_bbbbbbbb" };
+  const env = () => readFileSync(join(nodeHome, "hosts", "s7.env"), "utf8").split("\n");
+  const done = (run: string) => () => service.store.session("s7")?.summary.latestRun?.id === run && service.store.session("s7")?.summary.latestRun?.status === "completed";
+  await ok("launch", { sessionId: "s7", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "lead", claudeAccount: alice });
+  await until("Alice's turn", done("r1"));
+  expect(env()).toContain("CLAUDE_CODE_OAUTH_TOKEN=tok-alice-0123");
+  // Bob's turn: the process on Alice's account ends between turns, and his runs on his.
+  await ok("send", { sessionId: "s7", runId: "r2", text: "Bob asks", claudeAccount: bob });
+  await until("Bob's turn", done("r2"));
+  expect(env()).toContain("CLAUDE_CODE_OAUTH_TOKEN=tok-bob-4567");
+  expect(env()).not.toContain("CLAUDE_CODE_OAUTH_TOKEN=tok-alice-0123");
+  expect(service.store.session("s7")?.local.claudeAccount).toEqual(bob);
+  // His next turn stays on his.
+  await ok("send", { sessionId: "s7", runId: "r3", text: "Bob again", claudeAccount: bob });
+  await until("Bob's next turn", done("r3"));
+  expect(env()).toContain("CLAUDE_CODE_OAUTH_TOKEN=tok-bob-4567");
+  await ok("stop", { sessionId: "s7" });
+});
+
 test("a session whose Claude account is gone fails to start rather than run on the machine's login", async () => {
   await ok("claude_account_secret", { account: { kind: "person", personId: "p_gone0000" }, set: { sealed: sealed("tok-gone") } });
   await ok("claude_account_secret", { account: { kind: "person", personId: "p_gone0000" } });

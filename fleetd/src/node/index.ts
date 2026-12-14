@@ -85,7 +85,7 @@ export const CAPABILITIES = [
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
   CAP.LANDED_LOG, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.CODEX, CAP.ONEPASSWORD,
   CAP.ONEPASSWORD_CARDS, CAP.CLAUDE_MODELS, CAP.PROVIDER_MODELS, CAP.MODEL_TEST, CAP.MODEL_TEST_SIGNIN, CAP.BUILD_BUN, CAP.VAULT, CAP.LAUNCH_AHEAD, CAP.REJOIN, CAP.MCP_TAILNET,
-  CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN,
+  CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN, CAP.TURN_ACCOUNT,
   CAP.BACKGROUND_UNTIL, CAP.GIT_IDENTITY, CAP.EXACT_LEAD, CAP.LEAD_GROUP,
 ];
 
@@ -691,7 +691,9 @@ export async function startNode(
       case "gated_task_run": {
         const task = frame as TaskFrame;
         const node = { machineId: config.machineId, roots, hubId: ctx.hubId, fingerprint: machineFingerprint() };
-        const result = taskCommand(task, node, config.runner || hasBox(task.threadId) ? undefined : sessions.store,
+        const result = taskCommand(task, node, config.runner || hasBox(task.threadId) ? undefined : {
+          session: (id) => sessions.gatedSession(id), project: (id) => sessions.store.project(id),
+        },
           (command) => gated.run(command, ctx.hubId, secretsCtx));
         void result.then((r) => ctx.send({ t: "gated_result", ...r }), logFailed(frame.t));
         return;

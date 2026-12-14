@@ -1478,6 +1478,11 @@ export type KnownAutoUpdateResult = "done" | "partial" | "failed";
 export type AutoUpdateResult = KnownAutoUpdateResult | (string & {});
 
 export type Automation = {
+  /**
+   * The person who made it, or asked the lead for it: the orders it opens are theirs and run on their accounts. Absent
+   * for one made before it was recorded, whose orders run on the workspace's.
+   */
+  askedBy?: PersonRef;
   automationId: AutomationId;
   /**
    * Whether the person stands behind its prompt: they made or edited it in the app, or approved it on the card

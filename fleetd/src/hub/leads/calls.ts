@@ -22,7 +22,7 @@ export function registerLeadCalls(hub: Hub): void {
     return { runId };
   });
   leadCalls(hub).register("brief_create", (caller, call) => {
-    const c = call as { workstreamId?: string; text?: string; brief?: Brief; asked?: string; recurred?: boolean };
+    const c = call as { workstreamId?: string; text?: string; brief?: Brief; asked?: string; recurred?: boolean; requestedBy?: string };
     if (!c.brief || !Array.isArray(c.brief.doneWhen)) throw new ToolError("invalid", "Invalid brief_create call: brief needs its doneWhen lines.");
     const ws = workstreams(hub);
     // With a workstream, `asked` is a project message folded into it; opening one, the message it is for.
@@ -33,7 +33,14 @@ export function registerLeadCalls(hub: Hub): void {
       return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked, c.recurred === true);
     }
     const { workstreamId } = ws.open(
-      { projectRef: caller.projectRef, text: c.text ?? "", clientRequestId: requestId(), channel: "lead", by: caller.by },
+      {
+        projectRef: caller.projectRef,
+        text: c.text ?? "",
+        clientRequestId: requestId(),
+        channel: "lead",
+        by: caller.by,
+        ...(c.requestedBy !== undefined ? { requestedBy: c.requestedBy } : {}),
+      },
       c.asked,
     );
     return ws.briefCreate(caller.projectRef, workstreamId, c.brief);

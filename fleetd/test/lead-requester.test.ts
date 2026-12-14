@@ -78,19 +78,24 @@ function setup(dispatch = false) {
       return {};
     },
   }));
+  const said = new Map<string, string>();
   const say = async (person: typeof member, text = "Check the report", client: "app" | "shortcuts" = "app") => {
     const who = { ...caller("operate", true, person), keyId: person.personId };
     const { message } = await send(hub, who, { projectRef: bot, text, client, clientRequestId: crypto.randomUUID() });
     expect(message.person).toEqual(person);
+    said.set(runs.at(-1)!, message.messageId);
     return runs.at(-1)!;
   };
   const guard = () => requireLeadForAdmin(hub, bot, "automations");
-  const open = () => workstreams(hub).open({ projectRef: bot, channel: "lead", text: "Report", by: "lead", clientRequestId: crypto.randomUUID() }).workstreamId;
-  return { hub, say, guard, open, runs, prompts, clock: t.clock };
+  // The lead names the message that asked (`requestedBy`, by the run it went in as); with none, no person asked.
+  const open = (asked?: string) =>
+    workstreams(hub).open({ projectRef: bot, channel: "lead", text: "Report", by: "lead", clientRequestId: crypto.randomUUID(), ...(asked ? { requestedBy: said.get(asked)! } : {}) })
+      .workstreamId;
+  return { hub, say, said, guard, open, runs, prompts, clock: t.clock };
 }
 
 test("an automation draft and the direct request starting the lead have independent turns", async () => {
-  const { hub, say, runs, prompts, guard } = setup();
+  const { hub, say, said, runs, prompts, guard } = setup();
   registerLeadCalls(hub);
   workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
   await say(admin, "Direct request");
@@ -105,7 +110,7 @@ test("an automation draft and the direct request starting the lead have independ
   nodeTurn(hub, thread, [runs[1]!]);
   expect(await leadCalls(hub).answer(bot.machineId, {
     id: "direct", cwd: "/srv/shop", threadId: thread.threadId,
-    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+    call: { op: "brief_create", text: "Report", requestedBy: said.get(runs[1]!), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   })).toMatchObject({ result: { workstreamId: "W2" } });
   expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(admin);
 });
@@ -785,7 +790,7 @@ test("only a pure start retry is control, not a batched update or identical pros
 });
 
 for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
-  const { hub, say, runs, clock, guard } = setup(true);
+  const { hub, say, said, runs, clock, guard } = setup(true);
   registerLeadCalls(hub);
   await say(member, "Start");
   const model = "gpt-6.3-astra";
@@ -845,7 +850,7 @@ for (const busy of [false, true]) test(`a direct request and concurrent routine 
   await wake();
   expect(await leadCalls(hub).answer(bot.machineId, {
     id: "c1", cwd: "/srv/shop", threadId: thread.threadId,
-    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+    call: { op: "brief_create", text: "Report", requestedBy: said.get(direct), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   })).toMatchObject({ result: { workstreamId: "W1" } });
   expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(admin);
   expect(delivered).toEqual([...first, direct]);
@@ -890,20 +895,20 @@ for (const [first, second] of [[admin, member], [member, admin]] as const) {
     expect(a).not.toBe(b);
     const accounts = new ClaudeAccountStore(hub.db).setup();
     nodeTurn(hub, thread, [a], [b]);
-    const original = open();
+    const original = open(a);
     expect(whoseForTask(hub.db, accounts, original)).toEqual({ person: first.personId });
     if (first === admin) expect(guard).not.toThrow();
     else expect(guard).toThrow("admins");
     nodeTurn(hub, thread, [a, b]);
     expect(guard).toThrow("admins");
-    expect(open).toThrow("no clear requester");
+    expect(() => open()).toThrow("say whose ask");
     expect(personMessages(hub, bot)).toEqual([[], undefined]);
     nodeTurn(hub, thread, [b]);
     touched(hub, bot, original);
     expect(personMessages(hub, bot)).toEqual([["Second report"], undefined]);
     if (second === admin) expect(guard).not.toThrow();
     else expect(guard).toThrow("admins");
-    expect(whoseForTask(hub.db, accounts, open())).toEqual({ person: second.personId });
+    expect(whoseForTask(hub.db, accounts, open(b))).toEqual({ person: second.personId });
   });
 }
 
@@ -915,9 +920,9 @@ test("an older node can identify a lone input but cannot vouch for overlapping r
   expect(guard).not.toThrow();
   nodeTurn(hub, thread, [a, b], [], true);
   expect(guard).toThrow("admins");
-  expect(open).toThrow("no clear requester");
+  expect(() => open()).toThrow("can't be read whole");
   nodeTurn(hub, thread, [b], [], true);
-  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(member);
+  expect(readWorkstream(hub.db.conn, open(b))?.startedBy).toEqual(member);
 });
 
 test("an anonymous shell cannot open an order or borrow the lead's active chat requester", async () => {
@@ -934,12 +939,12 @@ test("an anonymous shell cannot open an order or borrow the lead's active chat r
 });
 
 test("unknown or removed senders cannot open personal orders or write another person's memory", async () => {
-  const { hub, say, guard } = setup();
+  const { hub, say, said, guard } = setup();
   registerLeadCalls(hub);
   const a = await say(admin);
-  const brief = () => leadCalls(hub).answer(bot.machineId, {
+  const brief = (asked = a) => leadCalls(hub).answer(bot.machineId, {
     id: "c1", cwd: "/srv/shop", threadId: thread.threadId,
-    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+    call: { op: "brief_create", text: "Report", requestedBy: said.get(asked) ?? asked, brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   });
   const remember = () => memoryCall(hub, { projectRef: bot, by: "lead", agent: { kind: "lead" } }, { op: "remember", scope: "user", text: "Use short lines." });
   nodeTurn(hub, thread, [a]);
@@ -951,15 +956,18 @@ test("unknown or removed senders cannot open personal orders or write another pe
     nodeTurn(hub, thread, runs);
     expect(guard).toThrow("admins");
     expect(remember).toThrow("no one person");
-    expect(await brief()).toMatchObject({ error: { code: "forbidden" } });
   }
+  // Whatever the turn took in, the message the lead names says who asked; an id that is no person's message opens nothing.
+  expect(await brief(b)).toMatchObject({ result: { workstreamId: "W2" } });
+  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(member);
+  expect(await brief("m_nosuchmessage")).toMatchObject({ error: { code: "invalid" } });
   nodeTurn(hub, thread, [a]);
   hub.db.conn.run("UPDATE people SET role = 'member' WHERE person_id = 'admin'");
   expect(guard).toThrow("admins");
   hub.db.conn.run("UPDATE people SET removed_ms = 10 WHERE person_id = 'admin'");
   expect(remember).toThrow("no one person");
-  expect(await brief()).toMatchObject({ error: { code: "forbidden" } });
-  expect(readWorkstream(hub.db.conn, "W2")).toBeUndefined();
+  expect(await brief()).toMatchObject({ error: { code: "invalid", message: expect.stringContaining("no longer on this workspace") } });
+  expect(readWorkstream(hub.db.conn, "W3")).toBeUndefined();
   for (const p of [member, admin]) expect(Memory.of(hub).read(userTarget(p.personId))).toBe("");
   nodeTurn(hub, thread, [b]);
   remember();
@@ -968,8 +976,9 @@ test("unknown or removed senders cannot open personal orders or write another pe
 
 test("a personal order takes a follow-up only from its starter, and a shared one's uses the sender", async () => {
   const { hub, say, open, guard } = setup();
-  nodeTurn(hub, thread, [await say(admin)]);
-  const personal = open();
+  const asked = await say(admin);
+  nodeTurn(hub, thread, [asked]);
+  const personal = open(asked);
   const shared = workstreams(hub).open({ projectRef: bot, text: "Shared", clientRequestId: "shared", channel: "api", by: "test" }).workstreamId;
   expect(readWorkstream(hub.db.conn, shared)?.startedBy).toBeUndefined();
   const follow = (person: typeof admin, order: string) => steer(hub, { kind: "human", caller: caller("operate", true, person) }, {
@@ -981,7 +990,6 @@ test("a personal order takes a follow-up only from its starter, and a shared one
     nodeTurn(hub, thread, [(await follow(person, order)).runId!]);
     if (person === admin) expect(guard).not.toThrow();
     else expect(guard).toThrow("admins");
-    expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(person);
   }
 });
 
@@ -1038,11 +1046,13 @@ test("relayed and agent inputs never confer personal approval; same-person follo
   const second = await say(admin, "Follow up");
   nodeTurn(hub, thread, [first, second]);
   expect(guard).not.toThrow();
-  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(admin);
-  nodeTurn(hub, thread, [await say(admin, "Relayed", "shortcuts")]);
+  expect(readWorkstream(hub.db.conn, open(first))?.startedBy).toEqual(admin);
+  const relayed = await say(admin, "Relayed", "shortcuts");
+  nodeTurn(hub, thread, [relayed]);
   expect(guard).toThrow("admins");
   expect(personMessages(hub, bot)).toEqual([[], undefined]);
-  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(admin);
+  // A relay is still its sender's own message: an order the lead names it for is theirs to pay for.
+  expect(readWorkstream(hub.db.conn, open(relayed))?.startedBy).toEqual(admin);
   await send(hub, caller("operate"), { projectRef: bot, text: "Agent update", clientRequestId: "update" });
   const agent = runs.at(-1)!;
   nodeTurn(hub, thread, [agent]);
@@ -1050,7 +1060,8 @@ test("relayed and agent inputs never confer personal approval; same-person follo
   expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
   nodeTurn(hub, thread, [first, agent]);
   expect(guard).toThrow("admins");
-  expect(open).toThrow("no clear requester");
+  // An admin's ask batched with an agent's message is still theirs to pay for, though it confers no approval.
+  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(admin);
   store(hub).machineProjectForget(bot);
   expect(hub.db.all("SELECT 1 FROM lead_run_inputs")).toHaveLength(0);
 });
@@ -1090,8 +1101,9 @@ test("a replacement link must replay its inputs before the lead can use them", a
 
 test("a train notification still reaches its local order's starter without granting their role", async () => {
   const { hub, say, guard, clock, open } = setup();
-  nodeTurn(hub, thread, [await say(admin)]);
-  const order = open();
+  const asked = await say(admin);
+  nodeTurn(hub, thread, [asked]);
+  const order = open(asked);
   const wakes = new LeadWakes(hub);
   leadWiring(hub).ports.send = async (target, _message, id) => {
     nodeTurn(hub, target, [sendRunId(target, id)]);
@@ -1130,7 +1142,7 @@ test("a provider turn retains every delivered steer even when only the last run 
   const mixed = [replaced(a, b, 1), replaced(b, c, 2), replaced(c, d, 3)];
   nodeRuns(hub, thread, model, [...mixed, { id: d, ordinal: 4, status: "running" }]);
   expect(guard).toThrow("admins");
-  expect(open).toThrow("no clear requester");
+  expect(() => open()).toThrow("say whose ask");
   expect(personMessages(hub, bot)).toEqual([[], undefined]);
   // Only an explicit link counts; a later queued input does not, even while the lead waits for approval.
   nodeRuns(hub, thread, model, [replaced(a, c, 1), { id: c, ordinal: 2, status: "waiting" }, { id: b, ordinal: 3, status: "queued" }]);
@@ -1159,10 +1171,10 @@ for (const model of ["gpt-6.3-astra", "gemini-4-neon"]) {
       ];
       nodeRuns(hub, thread, model, runs, true);
       expect(guard).toThrow("admins");
-      expect(open).toThrow("no clear requester");
+      expect(() => open()).toThrow("can't be read whole");
       nodeRuns(hub, thread, model, runs);
       expect(guard).toThrow("admins");
-      expect(open).toThrow("no clear requester");
+      expect(() => open()).toThrow("say whose ask");
     }
   });
 }
@@ -1192,10 +1204,10 @@ test("legacy follow distinguishes a clean next turn from a continued steer or un
   expect(guard).not.toThrow();
   observe({ id: b, ordinal: 1, status: "interrupted", end: "superseded", supersededBy: a, startedAt: now });
   expect(guard).toThrow("admins");
-  expect(open).toThrow("no clear requester");
+  expect(() => open()).toThrow("say whose ask");
   observe({ id: b, ordinal: 1, status: "interrupted", end: "node_restarted" });
   expect(guard).toThrow("admins");
-  expect(open).toThrow("no clear requester");
+  expect(() => open()).toThrow("can't be read whole");
 });
 
 test("legacy follow withholds a surviving retry that a later preserved message may have joined", async () => {
@@ -1230,7 +1242,7 @@ test("legacy follow withholds a surviving retry that a later preserved message m
     observe(retry, { id: later, ordinal: 4, status: "failed", ...lost });
     if (retry === a) await watching;
     expect(guard).toThrow("admins");
-    expect(open).toThrow("no clear requester");
+    expect(() => open()).toThrow("can't be read whole");
   }
   // Still queued, the later message is not part of the retry's turn.
   observe(a, { id: b, ordinal: 4, status: "queued" });
@@ -1248,7 +1260,7 @@ test("recovered messages keep their own requester or make a combined turn ambigu
       { id: next, ordinal: 2, status: "running", carriedRunIds: [first] },
     ]);
     expect(guard).toThrow("admins");
-    expect(open).toThrow("no clear requester");
+    expect(() => open()).toThrow("say whose ask");
   }
   nodeRuns(hub, thread, "claude", [{ id: c, ordinal: 1, status: "running", carriedRunIds: null }]);
   expect(guard).toThrow("admins");

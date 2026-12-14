@@ -143,6 +143,28 @@ export function turnPeople(hub: Hub, r: ProjectRef, threadId?: string): string[]
   return [...people];
 }
 
+/**
+ * The people who asked for something in the lead's current turn: the authors of its people's chat messages and steers,
+ * whoever scheduled a wake, and the authors of the messages a recovery hands back, whatever else entered it too (an
+ * agent's result, another bot's message). Undefined when the turn can't be read.
+ */
+export function turnAskers(hub: Hub, r: ProjectRef): string[] | undefined {
+  const inputs = turnInputs(hub, r);
+  if (!inputs) return undefined;
+  const people = new Set<string>();
+  for (const input of inputs) {
+    if (input.kind === "steer" || input.kind === "wake") people.add(input.personId);
+    else if (input.kind === "chat" || input.kind === "unknown") {
+      const ids = input.kind === "chat" ? input.messageIds : [...(input.unanswered ?? []), ...(input.cutOff ?? [])];
+      for (const id of ids) {
+        const m = chat(hub).byId(id);
+        if (m && same(m.projectRef, r) && m.author === "human" && m.person && !m.history) people.add(m.person.personId);
+      }
+    }
+  }
+  return [...people];
+}
+
 export function inputOrigin(hub: Hub, r: ProjectRef, inputs: LeadInput[]): LeadOrigin {
   const unknown = { kind: "unknown" } as const;
   if (!inputs.length) return unknown;

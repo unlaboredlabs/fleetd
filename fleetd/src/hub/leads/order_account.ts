@@ -26,6 +26,19 @@ export function starterPresent(hub: Hub, personId: string): boolean {
   return !!starter && !starter.removedAt;
 }
 
+/** The person whose own plan shared work runs on: `task`'s own thread's account when it has one, else the hub's Claude
+ * way (the owner's plan where there is no key). Undefined on a workspace key or the machine's own login. */
+function sharedPlan(hub: Hub, task?: Task): string | undefined {
+  const accounts = new ClaudeAccountStore(hub.db);
+  if (task?.threadRef) {
+    const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
+    const payer = key?.slice(key.indexOf(":") + 1);
+    return payer === undefined || payer === "hub" ? undefined : payer;
+  }
+  const on = accounts.setup().runsOn({ hub: true });
+  return on.kind === "account" && on.account.kind === "person" ? on.account.personId : undefined;
+}
+
 /** Shared work runs on a workspace key: `task`'s own thread when it has one (the account it was launched on; none
  * recorded is the machine's own login), else any provider's key on some machine. */
 function onWorkspaceKey(hub: Hub, task?: Task): boolean {
@@ -42,8 +55,8 @@ function onWorkspaceKey(hub: Hub, task?: Task): boolean {
 
 /**
  * Why `personId`'s own word can't give order `w`'s agents work, naming who can; undefined when it can. A personal order
- * takes it only from its starter. A shared order on the workspace's key takes it from whoever may use that key: anyone
- * while members may, else an owner or admin. With `task`, the agent the word is for, its own thread's account says
+ * takes it only from its starter, and a shared one on a person's own plan only from them. A shared order on the
+ * workspace's key takes it from whoever may use that key: anyone while members may, else an owner or admin. With `task`, the agent the word is for, its own thread's account says
  * whether that is the workspace's key.
  */
 export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefined, task?: Task): string | undefined {
@@ -51,6 +64,12 @@ export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefin
     if (personId === w.startedBy.personId) return undefined;
     const starter = getOn(hub.db.conn, w.startedBy.personId)?.name ?? w.startedBy.name;
     return `${w.workstreamId} runs on ${starter}'s account, so only ${starter} can give its agents work.`;
+  }
+  // Shared work on a person's own plan (the owner's, with no key) takes new work only from them: never a teammate's.
+  const plan = sharedPlan(hub, task);
+  if (plan !== undefined && plan !== personId) {
+    const name = getOn(hub.db.conn, plan)?.name ?? "another person";
+    return `${w.workstreamId} runs on ${name}'s own account, so only ${name} can give its agents work.`;
   }
   if (new ClaudeAccountStore(hub.db).settings().membersUseHubApi || !onWorkspaceKey(hub, task)) return undefined;
   const person = personId === undefined ? undefined : getOn(hub.db.conn, personId);
