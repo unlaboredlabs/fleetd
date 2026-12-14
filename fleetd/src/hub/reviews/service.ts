@@ -956,7 +956,9 @@ export class Reviews implements ReviewGate {
     delete run.sent;
     const deliveryHold = run.pending?.kind === "dispute" &&
       (run.deliveryError || run.pending.why === NO_WRITER || run.pending.why.startsWith("Could not send blockers to writer:"));
-    if (deliveryHold) delete run.pending;
+    if (deliveryHold && run.deliveryError && run.pending?.why.startsWith(`${run.deliveryError} `)) {
+      this.request(run, "dispute", run.pending.why.slice(run.deliveryError.length + 1));
+    } else if (deliveryHold) delete run.pending;
     delete run.deliveryError;
     this.save(change, run);
     if (deliveryHold) this.snapshot(change, run);

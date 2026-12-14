@@ -1284,6 +1284,30 @@ for (const action of ["recheck", "fix"] as const) {
   });
 }
 
+test("writer takeover clears a refused handoff but preserves the reviewers' disagreement", async () => {
+  const l = lab();
+  const change = await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  const send = l.k.host.messageTask.bind(l.k.host);
+  l.k.host.messageTask = async () => { throw new Error("offline writer"); };
+  await l.report("T51", [bug("lost receipt")]);
+  l.k.host.messageTask = send;
+  await l.report("T50");
+  expect(l.run().pending?.why).toContain("offline writer");
+  const writer = l.k.host.tasks.get(change.taskId!)!;
+  writer.state = "cancelled";
+  for (const taskId of ["T33", "T34"]) l.k.host.tasks.set(taskId, { ...writer, taskId, state: "running" });
+  l.k.host.underWay.push({ taskId: "T33", workstreamId: change.workstreamId, text: "Take over", pr: change.prUrl, notDuplicateOf: [writer.taskId] });
+  await l.reviews.again(l.change());
+  expect(l.change().taskId).toBe("T33");
+  expect(l.run().pending?.why).toContain("recheck");
+  expect(l.run().pending?.why).not.toContain("offline writer");
+  await l.k.train.enqueue(PROJECT, { taskId: "T34", prUrl: change.prUrl });
+  expect(l.k.host.sends).toHaveLength(0);
+  await l.reviews.decide(PROJECT, l.decide("fix"));
+  expect(l.k.host.sends).toEqual([["T34", expect.stringContaining("lost receipt")]]);
+});
+
 test("a refused handoff remains pending until authorized recovery sends once to the same writer", async () => {
   const l = lab();
   const change = await l.start();
