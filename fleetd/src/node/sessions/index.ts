@@ -1388,9 +1388,12 @@ export class SessionService {
 
   async #projectWorktrees(projectId: string): Promise<SessionOutput> {
     const root = this.#projectRoot(projectId);
-    const held = this.store
+    const retained = this.store
       .sessions()
-      .filter((r) => r.summary.projectId === projectId && r.local.baseRef && r.summary.worktreePath && existsSync(r.local.cwd));
+      .filter((r) => r.summary.projectId === projectId && r.local.baseRef && r.summary.worktreePath);
+    if (retained.some((row) => clone.onVolume(this.home, row.local.cwd)) && !clone.mounted(this.home))
+      throw invalid("worktree volume missing: mount it before checking this bot's worktrees");
+    const held = retained.filter((row) => existsSync(row.local.cwd));
     const [dirty, baseBranch] = await Promise.all([
       worktree.uncommittedAll(held.map((r) => r.local.cwd)),
       worktree.hasCommit(root).then((has) => (has ? worktree.knownDefaultBranch(root) : undefined)),

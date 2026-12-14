@@ -15,7 +15,7 @@
 //
 // TODO(bun): the action log of the session's runs, and following a background run to its end.
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readdirSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { copyFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import type { ScreenControl } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -168,7 +168,19 @@ export async function place(part: string, dest: string, folder: boolean): Promis
   mkdirSync(dirname(dest), { recursive: true });
   if (!folder) {
     if (existsSync(dest) && statSync(dest).isDirectory()) throw new Error(`${dest} is a folder`);
-    return renameSync(part, dest);
+    try {
+      return renameSync(part, dest);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    }
+    const stage = mkdtempSync(join(dirname(dest), ".mac-pull-"));
+    try {
+      const file = join(stage, "pull.part");
+      await copyFile(part, file);
+      return renameSync(file, dest);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
   }
   const listed = await run(["tar", "-tvzf", part]);
   if (listed.code !== 0) throw new Error("the folder's archive doesn't read");
