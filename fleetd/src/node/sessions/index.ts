@@ -49,7 +49,7 @@ import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVar, orderVarsForSpawn, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -861,10 +861,16 @@ export class SessionService {
     return this.store.project(projectId)?.workspaceRoot;
   }
 
-  #secrets(row: SessionRow): [string, string][] {
-    const project = projectVars(this.home, row.summary.projectId);
-    const secretValues = new Set(projectSecrets(this.home, row.summary.projectId));
-    const out: [string, string][] = project.filter(([, v]) => secretValues.has(v));
+  #projectEnv(projectId: string) {
+    const entries = projectEntries(this.home, projectId);
+    const project: [string, string][] = entries.map(({ name, value }) => [name, value]);
+    const secretValues = new Set(entries.filter((entry) => entry.secret).map((entry) => entry.value));
+    const secrets = project.filter(([, value]) => secretValues.has(value));
+    return { project, secrets, secretNames: new Set(secrets.map(([name]) => name)) };
+  }
+
+  #secrets(row: SessionRow, project = this.#projectEnv(row.summary.projectId).secrets): [string, string][] {
+    const out = [...project];
     if (row.local.orderId) out.push(...orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars);
     out.push(...mcp.sessionSecrets(this.home, join(this.home, "sessions", row.summary.sessionId)));
     const account = row.local.claudeAccount as ClaudeAccount | undefined;
@@ -889,19 +895,18 @@ export class SessionService {
   /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
    * starting leads and agents pick up added, edited or removed variables on their very next shell command. */
   #refreshProjectEnv(projectId: string): void {
-    const project = projectVars(this.home, projectId);
+    const { project, secrets, secretNames } = this.#projectEnv(projectId);
     for (const row of this.store.sessions()) {
       if (row.summary.projectId !== projectId) continue;
       const id = row.summary.sessionId;
       const live = this.#live.get(id);
-      if (live) live.secrets = this.#secrets(row);
+      if (live) live.secrets = this.#secrets(row, secrets);
       const envFile = join(this.home, "sessions", id, "env.sh");
       if (!existsSync(envFile)) continue;
       const role = row.local.role ?? "worker";
       const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
       const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
       try {
-        const secretNames = new Set(projectSecrets(this.home, row.summary.projectId).length ? project.filter(([, v]) => projectSecrets(this.home, row.summary.projectId).includes(v)).map(([n]) => n) : []);
         writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
       } catch {}
     }
@@ -2467,14 +2472,13 @@ export class SessionService {
     // shell env), never into Claude's own process env, so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can
     // never hijack the harness's model login. Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const project = projectVars(this.home, row.summary.projectId);
+    const { project, secretNames } = this.#projectEnv(row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
     const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
     // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
     // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
     const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     const envFile = join(dir, "env.sh");
-    const secretNames = new Set(projectSecrets(this.home, row.summary.projectId).length ? project.filter(([, v]) => projectSecrets(this.home, row.summary.projectId).includes(v)).map(([n]) => n) : []);
     writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
