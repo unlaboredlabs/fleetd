@@ -29,7 +29,7 @@ export function enrolledIdentity(hub: Hub, machineId: string) {
 }
 
 /** Re-read at approval, synchronously with dispatch. A previously valid task id isn't authority. */
-function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string) {
+function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string, confirming = false) {
   const db = hub.db.conn;
   const project = store(hub).projectGet(bot);
   const lead = new LeadRecords(hub.db).leadGet(bot);
@@ -37,19 +37,20 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string) 
   const task = TaskRecords.get(db, taskId)?.task;
   if (!lead || !project || archived(db, bot) || repos.holders(db, bot).length) throw unavailable();
   if (!order || order.state !== "open" || order.workstreamId !== orderId || !same(order.projectRef, bot)) throw unavailable();
+  const finished = confirming && task?.state === "done" && !TaskRecords.worktreeRemoved(db, taskId);
   if (!task || task.taskId !== taskId || task.workstreamId !== orderId || !same(task.projectRef, bot) || !task.threadRef ||
-      task.screens || task.helperOf || task.kind !== "write" || task.state !== "running") throw unavailable();
+      task.screens || task.helperOf || task.kind !== "write" || (!finished && task.state !== "running")) throw unavailable();
   const starter = order.startedBy?.personId;
   const person = starter && getOn(db, starter);
   if (!person || person.removedAt) throw unavailable();
   const { machineId, threadId } = task.threadRef;
   const machine = store(hub).machineGet(machineId);
   const enrollment = enrolledIdentity(hub, machineId);
-  const place = slots(hub).placeOf(taskId);
-  if (!enrollment || !machine || machine.runner || machine.agentsMac || machine.status !== "online" || place !== LOCAL || slots(hub).placeOfThread(task.threadRef) !== LOCAL ||
+  const expectedPlace = finished ? undefined : LOCAL;
+  if (!enrollment || !machine || machine.runner || machine.agentsMac || machine.status !== "online" || slots(hub).placeOf(taskId) !== expectedPlace || slots(hub).placeOfThread(task.threadRef) !== expectedPlace ||
       !nodePort(hub).linked(machineId) || !nodePort(hub).can(machineId, CAP_GATED_TASK_RUN)) throw unavailable();
   const thread = executors(hub).synchronizedThread(task.threadRef)?.summary;
-  if (!thread || thread.machineId !== machineId || thread.threadId !== threadId || thread.status !== "running" || TaskRecords.byThread(db, task.threadRef)?.task.taskId !== taskId) throw unavailable();
+  if (!thread || thread.machineId !== machineId || thread.threadId !== threadId || thread.status !== (finished ? "completed" : "running") || TaskRecords.byThread(db, task.threadRef)?.task.taskId !== taskId) throw unavailable();
   const found = task.repoId ? repos.get(db, task.repoId) : undefined;
   if (task.repoId && (!found || !same(found.project, bot))) throw unavailable();
   const repo = found?.repo;
@@ -60,7 +61,7 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string) 
   if (!workspaceRoot || !projectId || projectId !== thread.projectId) throw unavailable();
   return {
     enrollment, machineId, machineName: machine.name, version: machine.nodeVersion, projectId, workspaceRoot,
-    threadId, orderId, taskId, attempt: task.attempt, starter, lead: threadOf(lead), generation: lead.sessionGeneration,
+    threadId, orderId, taskId, starter, lead: threadOf(lead), generation: lead.sessionGeneration,
   };
 }
 
@@ -100,7 +101,7 @@ export function checkedTaskRun(hub: Hub, r: HumanRequest, saved: TaskRoute, pers
   const spec = r.taskGated;
   if (!spec || !spec.cwd || r.gated || !r.workstreamId || !saved.binding) throw unavailable();
   const { binding, ...scope } = saved;
-  const current = taskTarget(hub, r.projectRef, r.workstreamId, spec.taskId);
+  const current = taskTarget(hub, r.projectRef, r.workstreamId, spec.taskId, true);
   if (!personId || current.starter !== personId) throw new ToolError("forbidden", "Only the person who started the order can approve this command.");
   if (spec.machineId !== current.machineId || spec.machineName !== current.machineName ||
       JSON.stringify(scope) !== JSON.stringify(current)) throw unavailable();

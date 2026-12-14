@@ -16,6 +16,7 @@ import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { approvalNotice } from "../src/hub/push/payload.ts";
 import { slots } from "../src/hub/slots/index.ts";
+import { steerTasks } from "../src/hub/steer/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { taskCommand, type TaskFrame } from "../src/node/gated/target.ts";
@@ -23,7 +24,7 @@ import type { SessionRow } from "../src/node/sessions/store.ts";
 import type { GatedRun } from "../src/node/wire.ts";
 import type { HumanRequest } from "../src/shared/contracts.ts";
 import { tempHome } from "./helpers.ts";
-import { answering, nodeTurn, turnFor } from "./lead-input.ts";
+import { answering, nodeRuns, nodeTurn, turnFor } from "./lead-input.ts";
 import { AT, key, kit, project } from "./work-kit.ts";
 
 const bot = { machineId: "home", projectId: "shop" };
@@ -85,6 +86,7 @@ function setup() {
   }));
   registerLeadCalls(hub);
   const a = approvals(hub);
+  const wakeRequest = a.deps.hub.wakeRequest;
   const woke = Promise.withResolvers<HumanRequest>();
   a.deps.hub.wakeRequest = async (r) => { woke.resolve(r); };
   const ask = (extra = {}) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, threadId: "th-lead",
@@ -96,8 +98,44 @@ function setup() {
     const request = a.get(requestId)!;
     return { request, input: { requestId, decision: "approve", confirmationId: request.taskGated?.confirmationId } };
   };
-  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, wake: woke.promise };
+  const finish = (attempt = task.attempt) => {
+    const completed = { id: "run", ordinal: 1, status: "completed" } as const;
+    nodeRuns(hub, writer, "test", [completed]);
+    session.summary.status = "idle";
+    session.summary.latestRun = completed;
+    TaskRecords.put(hub.db.conn, { task: { ...task, attempt, state: "done", endedAt: AT } });
+    slots(hub).release(task.taskId);
+  };
+  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, finish, wakeRequest, wake: woke.promise };
 }
+
+test("the starter can approve the same folder after the writer finishes, and the result wakes it", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.finish();
+  const told = Promise.withResolvers<string>();
+  steerTasks(k.hub).message = async (_, id, text) => { if (id === k.task.taskId) told.resolve(text); };
+  k.a.deps.hub.wakeRequest = k.wakeRequest;
+  expect(await k.refused(key("operate", { human: true, person: { personId: "p-bo", name: "Bo" } }), "approval_answer", input)).toBe("forbidden");
+  await k.ok(human, "approval_answer", input);
+  expect(await told.promise).toContain("example");
+  expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
+  expect(k.ran).toHaveLength(1);
+});
+
+test("another turn in the same writer session keeps the card, but a different thread does not", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  const changed = await k.pending();
+  k.finish(k.task.attempt + 1);
+  await k.ok(human, "approval_answer", input);
+  expect((await k.wake).state).toBe("ran");
+  const replacement = { ...writer, threadId: "replacement" };
+  nodeRuns(k.hub, replacement, "test", [{ id: "next", ordinal: 1, status: "completed" }]);
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done", threadRef: replacement } });
+  expect(await k.refused(human, "approval_answer", changed.input)).toBe("invalid");
+  expect(k.ran).toHaveLength(1);
+});
 
 test("the person sees the exact command and linked folder; a legacy app or downgraded hub cannot approve it", async () => {
   const k = setup();
