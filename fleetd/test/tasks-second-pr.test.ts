@@ -9,12 +9,13 @@ import { P, tasksKit, until } from "./tasks-kit.ts";
 type Pull = { number: number; state: string; merged_at?: string | null; draft?: boolean; head: { ref: string; repo: { full_name: string } } };
 
 /** A GitHub that lists `pulls` of acme/shop as `pulls?head=` and `pulls?state=open` do; `paths` keeps what was asked. */
-function github(pulls: () => Pull[], openDown = false) {
+function github(pulls: () => Pull[], openDown: boolean | "silent" = false) {
   const paths: string[] = [];
   const get = async (path: string) => {
     paths.push(path);
     const head = /[?&]head=acme:([^&]+)/.exec(path)?.[1];
     if (head !== undefined) return { ok: true as const, value: pulls().filter((p) => p.head.ref === head) };
+    if (path.includes("state=open") && openDown === "silent") return new Promise<never>(() => {});
     if (path.includes("state=open") && openDown) return { ok: false as const, status: 503, message: "Service Unavailable" };
     if (path.includes("state=open")) return { ok: true as const, value: pulls().filter((p) => p.state === "open").sort((a, b) => b.number - a.number) };
     return { ok: false as const, status: 404, message: "Not Found" };
@@ -31,13 +32,13 @@ const pull = (number: number, ref: string, state: "open" | "merged" | "closed", 
 });
 
 /** A writer ends with GitHub holding `pulls`; its task once the lookup set its PR, and the kit. */
-async function writerEnds(pulls: (branch: string) => Pull[], { openDown = false, report = "Opened the follow-up PR." } = {}) {
+async function writerEnds(pulls: (branch: string) => Pull[], { openDown = false as boolean | "silent", report = "Opened the follow-up PR." } = {}) {
   const k = tasksKit();
   let branch = "";
   const gh = github(() => pulls(branch), openDown);
   taskHooks(k.hub).train = { onTaskPr: () => {}, github: gh.github };
   const real = hubTaskPorts(k.hub);
-  k.ports.branchPr = (remote, b, taskId) => real.branchPr(remote, b, taskId);
+  k.ports.branchPr = (remote, b, taskId, confirmed) => real.branchPr(remote, b, taskId, confirmed);
   void k.t.run();
   const task = await k.spawn("Bank sync");
   branch = task.branch!;
@@ -79,6 +80,19 @@ test("a merged PR its branch's read confirmed stays its result when the repo's o
   const { k, task } = await writerEnds((b) => [pull(60, b, "merged")], { openDown: true, report: "Verified. Related work by someone else: https://github.com/acme/shop/pull/90" });
   expect(task.result?.prUrl).toBe("https://github.com/acme/shop/pull/60");
   k.hub.shutdown.abort();
+});
+
+test("a merged PR its branch's read confirmed stays its result when the repo's open PRs aren't read before the lookup's deadline", async () => {
+  // The lookup's deadline (PR_LOOKUP_TIMEOUT_MS) passes in 50 ms here.
+  const timers = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => timers(fn, ms === 60_000 ? 50 : ms, ...rest)) as typeof setTimeout;
+  try {
+    const { k, task } = await writerEnds((b) => [pull(60, b, "merged")], { openDown: "silent", report: "Verified. Related work by someone else: https://github.com/acme/shop/pull/90" });
+    expect(task.result?.prUrl).toBe("https://github.com/acme/shop/pull/60");
+    k.hub.shutdown.abort();
+  } finally {
+    globalThis.setTimeout = timers;
+  }
 });
 
 test("writersOpenPr takes the newest open PR of the writer's other branches", () => {

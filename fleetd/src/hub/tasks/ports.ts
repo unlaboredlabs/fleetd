@@ -180,9 +180,10 @@ export interface TaskPorts {
   changes(thread: ThreadRef): Promise<ThreadChanges | undefined>;
   /**
    * The PR whose head is `branch` in the repo at `remote`: its open one; else task `taskId`'s newest open one from another
-   * of its branches (`writersOpenPr`); else its merged one. Throws a BranchPrError.
+   * of its branches (`writersOpenPr`); else its merged one. Throws a BranchPrError. `confirmed` is told the branch's own
+   * answer (open, else merged) once it is read, before the writer's other branches are.
    */
-  branchPr(remote: string, branch: string, taskId: TaskId): Promise<string | undefined>;
+  branchPr(remote: string, branch: string, taskId: TaskId, confirmed?: (pr: string | undefined) => void): Promise<string | undefined>;
   /** The train queues a finished task's PR found after its `task.completed`. */
   prFound(taskId: TaskId): void;
   /** What the thread waits on a human for, if anything. */
@@ -424,7 +425,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         return undefined;
       }
     },
-    branchPr: async (remote, branch, taskId) => {
+    branchPr: async (remote, branch, taskId, confirmed) => {
       const repo = githubRepo(remote);
       if (repo === undefined) throw { kind: "no_reader" } satisfies BranchPrError;
       const train = hooks().train;
@@ -450,6 +451,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       };
       const own = (await list(`repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=10`)) as BranchPull[];
       if (own.some((p) => p.state === "open")) return openElseMerged(repo, own);
+      confirmed?.(openElseMerged(repo, own));
       // None open on its branch: a resumed writer's newer PR from another of its branches, before the merged one.
       // That read failing leaves the branch's own answer, as before: never a link in the report instead.
       const open = (await list(`repos/${repo}/pulls?state=open&sort=created&direction=desc&per_page=100`).catch(() => [])) as OpenHeadPull[];
