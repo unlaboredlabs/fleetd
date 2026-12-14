@@ -18,11 +18,14 @@ import type {
 } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
 import { activePeople } from "./people.ts";
-import { accountFromKey, accountKey, launchAccount, leadAccountMoved, type NodeAccounts, type Refusal, Setup, type Whose } from "./setup.ts";
+import { roomReader } from "./room.ts";
+import { accountFromKey, accountKey, type CurrentAccount, launchAccount, leadAccountMoved, type NodeAccounts, type Refusal, Setup, type Whose } from "./setup.ts";
 
 export {
   accountFromKey,
   accountKey,
+  accountOf,
+  newAccountId,
   CONNECT_REFUSAL,
   isRefusal,
   launchAccount,
@@ -95,10 +98,10 @@ export class ClaudeAccountStore {
   /** Every connected subscription, by person. */
   subscriptions(): Map<string, ClaudeSubscription> {
     const rows = this.db.conn
-      .query<{ account: string; data: string }, [string, string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?, ?)")
+      .query<{ account: string; data: string }, [string, string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?, ?) ORDER BY rowid")
       .all(HUB, GEMINI, OPENAI);
     const out = new Map<string, ClaudeSubscription>();
-    for (const r of rows.sort((a, b) => (a.account < b.account ? -1 : 1))) {
+    for (const r of rows) {
       const s = parse<ClaudeSubscription>(r.data);
       if (s) out.set(r.account, this.present(s));
     }
@@ -164,6 +167,8 @@ export class ClaudeAccountStore {
       new Map(people.map((p) => [p.personId, p.role])),
       undefined,
       new Map(people.map((p) => [p.personId, p.name])),
+      "claude",
+      roomReader(this.db),
     );
   }
 }
@@ -192,20 +197,20 @@ const unread = (error: unknown): Refusal => ({
 });
 
 /** `launchAccount` for a task of `order` in project `r` on `machine`. */
-export function forTask(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, order: string | undefined, machine: string) {
+export function forTask(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, order: string | undefined, machine: string, current?: CurrentAccount) {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    return launchAccount(setup, whoseForTask(db, setup, order), machine, () => node(machine));
+    return launchAccount(setup, whoseForTask(db, setup, order), machine, () => node(machine), current);
   } catch (e) {
     return unread(e);
   }
 }
 
 /** `launchAccount` for the lead of project `r` on `runMachine` (default: `r.machineId`), for a turn `whose` is. */
-export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, runMachine = r.machineId, whose: Whose = whoseForLead()) {
+export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, runMachine = r.machineId, whose: Whose = whoseForLead(), current?: CurrentAccount) {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    return launchAccount(setup, whose, runMachine, () => node(runMachine));
+    return launchAccount(setup, whose, runMachine, () => node(runMachine), current);
   } catch (e) {
     return unread(e);
   }
@@ -238,7 +243,7 @@ export function orderRefusal(db: HubDb, r: ProjectRef, order: string, machine?: 
 export function taskAccountKey(db: HubDb, r: ProjectRef, order: string | undefined, machine: string): string | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
+    const on = setup.runsOn(whoseForTask(db, setup, order), machine, undefined, "gate");
     return on.kind === "account" ? accountKey(on.account) : undefined;
   } catch {
     return undefined;
@@ -246,10 +251,10 @@ export function taskAccountKey(db: HubDb, r: ProjectRef, order: string | undefin
 }
 
 /** The key of the account the lead of project `r` runs on (`runMachine` defaults to `r.machineId`). */
-export function leadAccountKey(db: HubDb, r: ProjectRef, runMachine = r.machineId): string | undefined {
+export function leadAccountKey(db: HubDb, r: ProjectRef, runMachine = r.machineId, payer?: Whose): string | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForLead(), runMachine);
+    const on = setup.runsOn(payer ?? whoseForLead(), runMachine, undefined, "gate");
     return on.kind === "account" ? accountKey(on.account) : undefined;
   } catch {
     return undefined;

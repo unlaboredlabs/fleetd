@@ -180,9 +180,13 @@ export const CAP_KEY_FALLBACK = "key_fallback";
 /** Takes `claude_signin`: Sign in with Claude, `claude setup-token` run on the machine for a person, its token kept as
  * their subscription. */
 export const CAP_CLAUDE_SIGNIN = "claude_signin";
+export const CAP_ACCOUNT_SLOTS = "claude_account_slots";
 /** Takes `send.claudeAccount`: the turn runs on that Claude account (whoever asked for it), the session's process
  * started again on it between turns when it ran on another. */
 export const CAP_TURN_ACCOUNT = "claude_turn_account";
+/** The node takes each send's account on a provider beside Claude (`send.modelAccount`): a session on another one
+ * starts a new conversation on it between turns, opened with a note and the brief. */
+export const CAP_MODEL_TURN_ACCOUNT = "model_turn_account";
 /** The node runs the Rust build of its `nodeVersion`, or the Bun one, and takes `NodeUpdate.flavour`. A node listing
  * neither is older and says nothing of its flavour. */
 export const CAP_BUILD_RUST = "build_rust";
@@ -282,6 +286,7 @@ export type NodeNetwork = {
 
 /** One claude.ai usage window, as claude's `rate_limit_event` last reported it. */
 export type LoginLimit = {
+  account?: string;
   limitType: string;
   utilization?: number;
   resetsAt?: Timestamp;

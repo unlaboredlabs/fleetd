@@ -6,8 +6,8 @@
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
 // (Models.tsx), and the models each company offers, switched on or off (AiModels.tsx).
 import { Check, MoreHorizontal } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
+import { useEffect, useState, type ReactNode } from "react";
+import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
@@ -16,7 +16,7 @@ import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { PauseNotice } from "../admin/PauseNotice";
 import { useAdministers } from "../admin/role";
-import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, sealedLine, testLine } from "./claudeModel";
+import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, roomWords, sealedLine, testLine } from "./claudeModel";
 import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
 import { useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
@@ -49,7 +49,7 @@ type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest
 type Item = { label: string; onSelect: () => void; danger?: true } | { label: string; checked: boolean; onChecked: (on: boolean) => void };
 
 /** What opens under a row: a form. */
-type Panel = { kind: "plan" | "key" | "token" };
+type Panel = { kind: "plan" | "add" | "key" | "token" };
 
 /** What a person's work or the leads run on, in words: "your subscription", "each machine's own sign-in"; null for nothing to say. */
 function runsOnWhat(runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
@@ -395,7 +395,7 @@ function useKeyTest(tool: "gemini_key_test" | "openai_key_test", read: "antigrav
 }
 
 /** A confirm before something is removed, as the row's last word. */
-type Removing = { title: string; description: string; action: string; onRemove: () => Promise<unknown> };
+type Removing = { title: string; description: string; action: string; onRemove: () => Promise<unknown>; accountId?: string };
 
 function useRowState() {
   const [panel, setPanel] = useState<Panel | undefined>(undefined);
@@ -465,36 +465,12 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
   const signIn = me !== undefined && sub === undefined ? signInPress("claude", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
   const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
   const more: Item[] = [
-    // Each press starts a new sign-in: again, or with another account.
-    ...(sub === undefined
-      ? []
-      : [
-          { label: "Sign in with another account", onSelect: () => row.setPanel({ kind: "plan" }) },
-          { label: row.testing ? "Testing…" : "Test your sign-in", onSelect: () => testClaude("mine") },
-        ]),
+    ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your sign-in", onSelect: () => testClaude("mine") }]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => testClaude("hub_api") }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
-    ...(sub === undefined
-      ? []
-      : [
-          {
-            label: "Sign out",
-            danger: true as const,
-            onSelect: () =>
-              row.setRemoving({
-                title: "Sign out of Claude?",
-                description: signOutWords(team),
-                action: "Sign out",
-                onRemove: () =>
-                  hubCall("claude_subscription_remove", {}).then(() => {
-                    if (triedTarget === "mine") setClaudeTried(undefined, undefined);
-                  }),
-              }),
-          },
-        ]),
     ...(admin && key !== undefined
       ? [
           {
@@ -538,7 +514,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       more={more}
       removes={removes}
       panelOpen={row.panel !== undefined}
-      onCancel={row.panel?.kind === "plan" || row.panel?.kind === "token" ? () => row.setPanel(undefined) : undefined}
+      onCancel={row.panel?.kind === "plan" || row.panel?.kind === "add" || row.panel?.kind === "token" ? () => row.setPanel(undefined) : undefined}
       notices={
         <>
           {view.notices}
@@ -547,6 +523,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
         </>
       }
     >
+      <AccountList company="claude" me={me} row={row} nowMs={nowMs} onRemoved={() => { if (triedTarget === "mine") setClaudeTried(undefined, undefined); }} />
       {row.panel?.kind === "plan" ? (
         <PlanSignIn
           provider="claude"
@@ -559,6 +536,110 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
+  );
+}
+
+export function PersonalPlans() {
+  const live = useLive();
+  const claude = useToolQuery("claude_accounts_get", noInput, { enabled: live });
+  const google = usePlan("google");
+  const openai = usePlan("openai");
+  if (!live || !(claude.data?.me ?? google.me ?? openai.me)) return null;
+  return (
+    <SettingsSection title="Your AI accounts">
+      <SettingsList label="Your AI accounts">
+        <PersonalPlan company="claude" me={claude.data?.me} />
+        <PersonalPlan company="google" me={google.me} />
+        <PersonalPlan company="openai" me={openai.me} />
+      </SettingsList>
+    </SettingsSection>
+  );
+}
+
+type PersonalAccount = PersonModel | ClaudeAccountsGetOutput["me"];
+
+function PersonalPlan({ company, me }: { company: Company; me: PersonalAccount }) {
+  const row = useRowState();
+  const nowMs = useNow(true, 60_000);
+  if (!me) return null;
+  const close = () => row.setPanel(undefined);
+  return (
+    <CompanyRow
+      company={company}
+      ready
+      words={undefined}
+      hint=""
+      connected={me.subscription !== undefined}
+      signIn={me.subscription ? undefined : () => row.setPanel({ kind: "plan" })}
+      more={[]}
+      removes={[]}
+      onCancel={close}
+      panelOpen={row.panel !== undefined}
+    >
+      <AccountList company={company} me={me} row={row} nowMs={nowMs} />
+      {row.panel?.kind === "plan" ? <PlanSignIn provider={company} onDone={close} /> : null}
+      {row.removing ? <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} /> : null}
+    </CompanyRow>
+  );
+}
+
+const slot = ({ account }: ClaudeAccountRow) => account.kind === "person" ? account.accountId ?? account.personId : "hub";
+
+function AccountList({ company, me, row, nowMs, onRemoved }: {
+  company: Company;
+  me: PersonalAccount;
+  row: ReturnType<typeof useRowState>;
+  nowMs: number;
+  onRemoved?: () => void;
+}) {
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const team = useHub().cloud === true;
+  const { removing, setRemoving } = row;
+  useEffect(() => {
+    if (removing?.accountId && !me?.accounts?.some((entry) => slot(entry) === removing.accountId)) setRemoving(undefined);
+  }, [me?.accounts, removing, setRemoving]);
+  if (!me?.subscription) return null;
+  const accounts: ClaudeAccountRow[] = me.accounts ?? [{ account: { kind: "person", personId: me.person.personId }, ...me.subscription }];
+  const remove = (entry: ClaudeAccountRow, position: number) => {
+    const target = me.accounts === undefined ? {} : { accountId: slot(entry) };
+    row.setRemoving({
+      ...target,
+      title: `Remove ${COMPANY[company].name} account ${String(position)}?`,
+      description: accounts.length > 1 ? "Your work will use your remaining accounts." : signOutWords(team),
+      action: "Remove",
+      onRemove: async () => {
+        if (company === "claude") await hubCall("claude_subscription_remove", target);
+        else await hubCall("model_signin_remove", { provider: company, ...target });
+        refetch(PLAN_READS);
+        onRemoved?.();
+      },
+    });
+  };
+  return (
+    <div className={a.accounts}>
+      <ul aria-label={`Your ${COMPANY[company].name} accounts`}>
+        {accounts.map((entry, index) => {
+          const label = `Account ${String(index + 1)}`;
+          return (
+            <li key={slot(entry)} className={a.account} aria-label={label}>
+              <span>{entry.plan ? `${label} · ${entry.plan}` : label}</span>
+              <span className={(entry.limitedUntil ? Date.parse(entry.limitedUntil) > nowMs : entry.limited) ? a.limited : a.room}>{roomWords(entry, nowMs)}</span>
+              <span className={a.spacer} />
+              <Button size="sm" variant="ghost" onClick={() => remove(entry, index + 1)}>
+                Remove
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {row.panel?.kind === "add" ? <PlanSignIn provider={company} add onDone={() => row.setPanel(undefined)} /> : null}
+      {me.accounts !== undefined && row.panel === undefined ? (
+        <Button size="sm" variant="link" onClick={() => row.setPanel({ kind: "add" })}>
+          Add another account
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -617,13 +698,11 @@ export function claudeView(
 function usePlan(provider: KnownModelProvider) {
   const live = useLive();
   const read = useToolQuery("model_accounts_get", { provider }, { enabled: live });
-  const hubCall = useHubCall();
   const me: PersonModel | undefined = read.data?.me;
   return {
     answered: read.data !== undefined || read.error !== null,
     me,
     leadsRunOn: read.data?.leadsRunOn,
-    signOut: () => hubCall("model_signin_remove", { provider }),
   };
 }
 
@@ -635,7 +714,6 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
   const name = useMachineName();
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
-  const team = useHub().cloud === true;
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const row = useRowState();
@@ -664,17 +742,11 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
   const signIn = plan.me !== undefined && sub === undefined ? signInPress("google", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
   const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
   const more: Item[] = [
-    // One sign-in for every place work runs: the workspace brings it to each machine and to fleetd's computers. Each
-    // press starts a new one, to sign in again or with another account.
-    ...(sub === undefined ? [] : [{ label: "Sign in with another account", onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => row.test(keyTest) }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
-    ...(sub === undefined
-      ? []
-      : [{ label: "Sign out", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of Google?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
     ...(admin && key !== undefined
       ? [
           {
@@ -719,6 +791,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
         </>
       }
     >
+      <AccountList company="google" me={plan.me} row={row} nowMs={nowMs} />
       {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
         <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
@@ -735,7 +808,6 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
   const plan = usePlan("openai");
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
-  const team = useHub().cloud === true;
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const row = useRowState();
@@ -761,17 +833,12 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
     .join(" ");
   const signIn = plan.me !== undefined && sub === undefined ? signInPress("openai", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
   const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
-  // One ChatGPT sign-in per person: the workspace brings it to every machine their work runs on and renews it there.
   const more: Item[] = [
-    ...(sub === undefined ? [] : [{ label: "Sign in with another account", onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => row.test(keyTest) }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
-    ...(sub === undefined
-      ? []
-      : [{ label: "Sign out", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of ChatGPT?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
     ...(admin && key !== undefined
       ? [
           {
@@ -816,6 +883,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
         </>
       }
     >
+      <AccountList company="openai" me={plan.me} row={row} nowMs={nowMs} />
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
         <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />

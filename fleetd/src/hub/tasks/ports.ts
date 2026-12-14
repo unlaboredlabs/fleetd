@@ -628,7 +628,7 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
 }
 
 /** The model a task on `profile` runs (the bot's Agents pick's for none); undefined when the profiles can't be read. */
-function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string | undefined {
+export function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string | undefined {
   try {
     return profiles(hub).chosen(profile ?? pickProfile(hub, r, "agents")).model;
   } catch {
