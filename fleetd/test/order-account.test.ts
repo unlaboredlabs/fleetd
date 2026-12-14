@@ -313,11 +313,13 @@ test("only the starter can steer a personal task directly or give its finished a
   expect(hub.db.all("SELECT 1 FROM steers")).toHaveLength(1);
 });
 
-test("direct requests on a shared agent need access to its account; the lead's messages do only on the workspace's key", async () => {
+test("direct requests on a shared agent need access to its account, and so do the lead's messages for one person", async () => {
   const { accounts, shared, spawn, refused, ok, callLead, message, direct } = await sharedOrder();
-  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
   const started = await spawn(shared);
   if ("error" in started) throw new Error(started.error.message);
+  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  // With the shared work on the owner's own plan now, Bo's turn can't put more of it there.
+  expect(await spawn(shared)).toMatchObject({ error: { code: "forbidden" } });
   const { taskId, threadRef } = started.result.task as Task;
   const steer = { ...direct, target: { taskId } };
   const wake = { target: threadRef, schedule: { kind: "every", everySec: 60 }, message: "Check", clientRequestId: "later" };
@@ -325,8 +327,9 @@ test("direct requests on a shared agent need access to its account; the lead's m
     accounts.setThreadAccountKey(bot.machineId, threadRef!.threadId, account);
     expect(await refused(device(bo), "steer_send", steer)).toBe("forbidden");
     expect(await refused(device(bo), "wake_set", wake)).toBe("forbidden");
-    // This turn is Bo's alone: the lead can't pass his word on to an agent on the key he is barred from (order-entry.test.ts).
-    expect(await callLead({ ...message, taskId })).toHaveProperty(account === "openai:hub" ? "error.code" : "result", ...(account === "openai:hub" ? ["forbidden"] : []));
+    // This turn is Bo's alone: the lead can't pass Bo's word on to an agent on the owner's own plan, nor on the key Bo is
+    // barred from (order-entry.test.ts).
+    expect(await callLead({ ...message, taskId })).toHaveProperty("error.code", "forbidden");
   }
   accounts.setSettings({ membersUseHubApi: true });
   expect(await ok(device(bo), "wake_set", wake)).toHaveProperty("wakeId");
