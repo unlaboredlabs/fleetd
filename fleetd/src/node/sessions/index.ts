@@ -952,6 +952,11 @@ export class SessionService {
     return this.store.session(id)?.local.cwd;
   }
 
+  gatedSession(id: string): SessionRow | undefined {
+    const row = this.store.session(id);
+    return row && !this.#removing.has(scratchOwner(row)) ? row : undefined;
+  }
+
   /** What the session runs on the Linux desktop its agent opens (SessionLaunch.desktopStart). */
   desktopStart(id: string): string | undefined {
     return this.store.session(id)?.local.desktopStart;
