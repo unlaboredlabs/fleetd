@@ -71,6 +71,7 @@ const notPorted = (what: string) => new Error(`${what} isn't running on this wor
 export function taskView(task: Task, model?: string): TaskView {
   const view: TaskView = { taskId: task.taskId, projectRef: task.projectRef, workstreamId: task.workstreamId, kind: task.kind, state: task.state };
   const result = (task as { result?: { prUrl?: string; tail?: string } }).result;
+  if (task.pr !== undefined) view.pr = task.pr;
   if (result?.prUrl !== undefined) view.prUrl = result.prUrl;
   if (result?.tail !== undefined) view.resultTail = result.tail;
   if (task.profile !== undefined) view.profile = task.profile;
@@ -186,9 +187,14 @@ export class HubHost implements TrainHost {
     const { machineId, projectId } = change.projectRef;
     return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null }>(
       `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl
-       FROM tasks WHERE machine_id = ? AND project_id = ? AND workstream_id = ? AND n > ?
-       AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write' ORDER BY n DESC`,
-      [machineId, projectId, change.workstreamId, after]);
+       FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND n > ?4
+       AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write'
+       AND (workstream_id = ?3 OR (
+         EXISTS (SELECT 1 FROM json_each(tasks.data, '$.notDuplicateOf') WHERE value = ?5)
+         AND EXISTS (SELECT 1 FROM workstreams w WHERE w.n = CAST(substr(tasks.workstream_id, 2) AS INTEGER)
+           AND w.machine_id = ?1 AND w.project_id = ?2 AND w.state = 'open')))
+       ORDER BY workstream_id = ?3 DESC, n DESC`,
+      [machineId, projectId, change.workstreamId, after, `T${after}`]);
   }
 
   /** The write tasks of the project's open orders that are queued, running or idle, each with its title and prompt. */

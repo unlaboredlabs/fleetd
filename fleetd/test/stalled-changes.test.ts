@@ -84,6 +84,54 @@ test("an explicit older writer remains assigned until a new takeover", async () 
   expect(writerOf(kit.train, change.prUrl)).toBe(successor.taskId);
 });
 
+test("another open order can take over only by naming the PR and the replaced writer", async () => {
+  const kit = rig();
+  const old = kit.writer("failed");
+  const change = kit.park(7, old);
+  const other = workstream(kit.hub, PROJECT, "Recover web");
+  const sibling = { ...old, taskId: "", state: "running" as const, workstreamId: other.workstreamId, pr: change.prUrl };
+  TaskRecords.create(kit.hub.db.conn, sibling);
+  expect(writerOf(kit.train, change.prUrl)).toBe(old.taskId);
+  const takeover = { ...sibling, notDuplicateOf: [old.taskId] };
+  const owner = TaskRecords.create(kit.hub.db.conn, takeover);
+  const sent: string[] = [];
+  kit.host.messageTask = async (_, __, taskId) => { sent.push(taskId); };
+  await kit.train.tellAuthor(change, "conflicts with main");
+  expect(sent).toEqual([owner.taskId]);
+  const local = kit.writer("running", change.prUrl);
+  const competing = { ...sibling, notDuplicateOf: [owner.taskId] };
+  TaskRecords.create(kit.hub.db.conn, competing);
+  expect(writerOf(kit.train, change.prUrl)).toBe(local.taskId);
+});
+
+for (const scenario of ["mixed waits", "skipped writer", "late wait"]) {
+  test(`a pending merge reaches only the current writer: ${scenario}`, async () => {
+    const kit = rig();
+    const url = `https://github.com/${repo}/pull/7`;
+    const original = kit.writer("running", scenario === "late wait" ? undefined : url);
+    const change = kit.park(7, original, { state: "ready" });
+    const waiting = scenario === "skipped writer" ? kit.writer("running", url) : original;
+    const owner = kit.writer("running", url);
+    if (scenario === "late wait") await kit.train.enqueue(PROJECT, { taskId: owner.taskId, prUrl: url });
+    kit.wait(waiting, url);
+    if (scenario === "mixed waits") kit.wait(owner, url, false);
+    kit.train.update(change.changeId, undefined, current => ({ ...current, state: "merged" }));
+    const service = tasks(kit.hub);
+    const sent: string[] = [];
+    service.message = async (_, taskId) => {
+      sent.push(taskId);
+      return service.get(taskId)!;
+    };
+    await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
+      writer: target => writerOf(kit.train, targetUrl(target)),
+      state: () => "merged",
+      read: async () => ({ kind: "over", why: "was merged" }),
+      merge: async () => ({ kind: "merged" }),
+    });
+    expect(sent).toEqual([owner.taskId]);
+  });
+}
+
 for (const merged of [false, true]) {
   test(`a takeover transfers only the old writer's ${merged ? "merge" : "CI"} wait`, async () => {
     const kit = rig();

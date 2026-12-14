@@ -18,6 +18,7 @@ export type TaskView = {
   state: string;
   /** Parked on a usage limit: it goes on by itself once the limit resets. */
   parked?: boolean;
+  pr?: string;
   /** `result.prUrl`. */
   prUrl?: string;
   /** `result.tail`. */

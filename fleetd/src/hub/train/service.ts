@@ -636,8 +636,8 @@ export class Train {
   }
 
   assignWriter(change: Change, taskId: string, explicit = false) {
-    const { changeId, taskId: previous, prUrl } = change;
-    return this.records.db.transaction(db => {
+    const { changeId, taskId: previous } = change;
+    return this.records.db.transaction(() => {
       const assigned = this.update(changeId, undefined, stored => ({ ...stored, taskId }));
       if (!assigned) return;
       if (explicit) {
@@ -646,12 +646,29 @@ export class Train {
         if (newest) this.records.startWait(assigned, WRITER_OVERRIDE, taskId, this.nowMs(), newest.taskId);
       }
       if (previous && previous !== taskId) {
-        db.query(`UPDATE ci_waits SET task_id = ? WHERE task_id = ? AND url = ? COLLATE NOCASE
-          AND NOT EXISTS (SELECT 1 FROM ci_waits WHERE task_id = ? AND url = ? COLLATE NOCASE)`)
-          .run(taskId, previous, prUrl, taskId, prUrl);
-        db.query("DELETE FROM ci_waits WHERE task_id = ? AND url = ? COLLATE NOCASE").run(previous, prUrl);
+        this.records.startWait(assigned, `former_writer:${previous}`, assigned.headSha, this.nowMs(), taskId);
+        this.transferWriterWaits(assigned);
       }
       return assigned;
+    });
+  }
+
+  transferWriterWaits(change: Change) {
+    const { taskId, prUrl } = change;
+    if (!taskId) return;
+    const waits = this.records.db.all<{ rowid: number; task_id: string }>(
+      `SELECT rowid, task_id FROM ci_waits WHERE url = ? COLLATE NOCASE
+       ORDER BY merged IS NOT NULL DESC, task_id = ? DESC`, [prUrl, taskId]);
+    const [keep, ...duplicates] = waits.filter(wait => {
+      if (wait.task_id === taskId || this.records.wait(change.changeId, `former_writer:${wait.task_id}`)) return true;
+      const task = this.host.task(wait.task_id);
+      return task?.kind === "write" && task.workstreamId === change.workstreamId && sameRef(task.projectRef, change.projectRef) &&
+        [task.pr, task.prUrl].some(url => url && prKey(url) === prKey(prUrl));
+    });
+    if (!keep || (keep.task_id === taskId && !duplicates.length)) return;
+    this.records.db.transaction(db => {
+      for (const wait of duplicates) db.query("DELETE FROM ci_waits WHERE rowid = ?").run(wait.rowid);
+      if (keep.task_id !== taskId) db.query("UPDATE ci_waits SET task_id = ? WHERE rowid = ?").run(taskId, keep.rowid);
     });
   }
 
