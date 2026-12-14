@@ -69,7 +69,7 @@ export type BoxOptions = {
 
 /** A port in the box (on its loopback, or on `addr`, an address of the guest's own) whose connections the node pipes
  * to `to`, as this machine reaches it. */
-export type Relay = { port: number; addr?: string; to: { host: string; port: number } };
+export type Relay = { port: number; addr?: string; to: { host: string; port: number }; admit?: () => false | (() => void) };
 
 const relayKey = (port: number, addr?: string) => `${addr ?? ""}|${port}`;
 
@@ -319,7 +319,13 @@ export class Box {
     if ("tailnetDns" in target) return this.#tailnetDns(target.tailnetDns);
     if (!("tcp" in target)) return undefined;
     const relay = this.#relays.get(relayKey(target.tcp, target.addr));
-    if (relay) return connect({ host: relay.to.host, port: relay.to.port, noDelay: true });
+    if (relay) {
+      const finished = relay.admit?.();
+      if (finished === false) return new Duplex({ read() {}, write() {} });
+      const socket = connect({ host: relay.to.host, port: relay.to.port, noDelay: true, allowHalfOpen: !!finished });
+      if (finished) socket.once("close", finished);
+      return socket;
+    }
     if (target.addr === undefined && this.#tcp.has(target.tcp)) return connect({ host: "127.0.0.1", port: target.tcp, noDelay: true });
     return undefined;
   }
