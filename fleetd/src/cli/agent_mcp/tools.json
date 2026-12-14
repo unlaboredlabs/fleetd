@@ -2166,7 +2166,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Answer review_read: plan with reason, retry failed slots, fix open ids (group duplicates), or recheck with reason. Keep mandates.",
+   "description": "Plan, retry failed slots, fix (group duplicates) or recheck with reason (request may be an open must-fix id). Keep mandates.",
    "inputSchema": {
     "properties": {
      "repo": {

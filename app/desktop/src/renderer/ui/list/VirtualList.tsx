@@ -1,5 +1,6 @@
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { cx } from "../lib/cx";
 import { setListScrolling } from "./scrollState";
 import s from "./VirtualList.module.css";
@@ -154,6 +155,11 @@ export interface VirtualListProps<T> {
 export function holdScroll(v: Virtualizer<HTMLDivElement, Element>): void {
   const el = v.scrollElement;
   if (el && Math.abs((v.scrollOffset ?? 0) - el.scrollTop) >= 1) el.dispatchEvent(new Event("scroll"));
+}
+
+function jumpsViewport(instance: Virtualizer<HTMLDivElement, Element>, target: number): boolean {
+  const view = (instance.scrollRect?.height ?? 0) - instance.options.paddingEnd;
+  return view > 0 && Math.abs(target - (instance.scrollOffset ?? target)) >= view;
 }
 
 /** How many rows' heights a `heights` map keeps, the oldest dropped first. */
@@ -339,7 +345,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         }
         report(el.scrollTop, false);
       };
-      const onScroll = () => {
+      const onScroll = (event: Event) => {
         const top = el.scrollTop;
         if (!useEnd) {
           lastScrollAt = performance.now();
@@ -347,7 +353,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
             idleTimer = win.setTimeout(checkIdle, instance.options.isScrollingResetDelay);
           }
         }
-        report(top, true);
+        if (event.isTrusted && jumpsViewport(instance, top)) flushSync(() => report(top, true));
+        else report(top, true);
       };
       const onScrollEnd = () => {
         report(el.scrollTop, false);
@@ -402,6 +409,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       if (!el) return;
       if (behavior === undefined) el.scrollTop = target;
       else el.scrollTo({ top: target, behavior });
+      if (behavior === "auto" && followOutput && jumpsViewport(instance, target)) holdScroll(instance);
     },
     // Reuse ResizeObserver's borderBoxSize when available, and when called from React's ref callback (entry === undefined)
     // return the cached/estimated size so commitAttachRef never forces interleaved per-row layout thrash; during

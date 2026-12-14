@@ -43,6 +43,12 @@ test("linked execution rechecks the worker, order and physical folder, without a
     }
     row.summary.status = "idle";
     expect((await send(run)).error).toBeDefined();
+    row.summary.latestRun = { id: "last", ordinal: 1, status: "completed" };
+    expect((await send(probe)).error).toBeDefined();
+    expect((await send(run)).exitCode).toBe(0);
+    row.local.superseded = true;
+    expect((await send(run)).error).toBeDefined();
+    delete row.local.superseded;
     row.summary.status = "running";
     row.local.hosted = "hosted";
     expect((await send(run)).error).toBeDefined();
@@ -55,7 +61,7 @@ test("linked execution rechecks the worker, order and physical folder, without a
     symlinkSync(root, cwd);
     expect((await send(probe)).error).toBeDefined();
     expect((await send(run)).error).toBeDefined();
-    expect(ran).toHaveLength(1);
+    expect(ran).toHaveLength(2);
   } finally {
     home.done();
   }
