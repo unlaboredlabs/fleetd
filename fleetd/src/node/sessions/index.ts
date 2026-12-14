@@ -517,9 +517,14 @@ const sameAccount = (a: ClaudeAccount | undefined, b: ClaudeAccount | undefined)
 const planOf = (row: SessionRow): ClaudeAccount | undefined =>
   providerOfModel(row.summary.model) === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
 
-/** The session goes on on `account` from its next start: Claude resumes its conversation there; Antigravity and Codex
- * open a new one (`newConversation`), as theirs stays with the account it ran on. */
-function takeAccount({ row }: Change, account: ClaudeAccount): void {
+/** The session goes on on run `runId`'s account (`runAccounts`) from its next start, with that turn's leave to go on on
+ * the workspace's key, never the account it leaves's: Claude resumes its conversation there; Antigravity and Codex open
+ * a new one (`newConversation`), as theirs stays with the account it ran on. */
+function takeAccount({ row }: Change, runId: string): void {
+  const [, account, fallback] = row.local.runAccounts?.find(([run]) => run === runId) ?? [];
+  if (account === undefined) return;
+  if (fallback) row.local.keyFallback = true;
+  else delete row.local.keyFallback;
   const provider = providerOfModel(row.summary.model);
   if (provider === "claude") row.local.claudeAccount = account;
   else {
@@ -1181,7 +1186,7 @@ export class SessionService {
           const row = this.store.session(c.sessionId);
           const provider = row ? providerOfModel(row.summary.model) : "claude";
           const account = provider === "claude" ? c.claudeAccount : c.modelAccount?.provider === provider ? c.modelAccount.account : undefined;
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, account);
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1778,7 +1783,7 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true, account?: ClaudeAccount): Promise<{ queued: boolean; differentText?: true }> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true, account?: ClaudeAccount, keyFallback?: true): Promise<{ queued: boolean; differentText?: true }> {
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
@@ -1798,9 +1803,9 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
-      if (account !== undefined) (c.row.local.runAccounts ??= []).push([runId, account]);
+      if (account !== undefined) (c.row.local.runAccounts ??= []).push(keyFallback ? [runId, account, true] : [runId, account]);
       if (other && !queued) {
-        takeAccount(c, account);
+        takeAccount(c, runId);
         moved = true;
       }
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
@@ -2099,7 +2104,7 @@ export class SessionService {
     if (account === undefined || sameAccount(account, live.account)) return true;
     this.#closeForAccount(id);
     this.update(id, (c) => {
-      if (!sameAccount(account, planOf(c.row))) takeAccount(c, account);
+      if (!sameAccount(account, planOf(c.row))) takeAccount(c, runId);
       const waiting = (c.row.local.legacyWaiting ??= { ids: [], passes: 0 });
       if (!waiting.ids.includes(runId)) waiting.ids.unshift(runId);
       if (note) {

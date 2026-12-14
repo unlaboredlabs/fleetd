@@ -79,9 +79,9 @@ export type SessionLocal = {
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   leadGroups?: [runId: string, group: string][];
-  /** The account each run still under way was sent for (`send.claudeAccount`, `send.modelAccount`): a held one waits
-   * for its process. */
-  runAccounts?: [runId: string, account: ClaudeAccount][];
+  /** The account each run still under way was sent for (`send.claudeAccount`, `send.modelAccount`), and whether its
+   * plan may go on on the workspace's key (`send.keyFallback`): a held one waits for its process. */
+  runAccounts?: [runId: string, account: ClaudeAccount, keyFallback?: true][];
   /** A session on Antigravity or Codex moved to another account (`send.modelAccount`): its next start opens a new
    * conversation, with a note and the brief, as its conversation stayed with the account it ran on. */
   newConversation?: true;

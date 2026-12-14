@@ -249,11 +249,12 @@ function twoSignins(id: string) {
   return { folder, google, prompts, done, on };
 }
 
-test("a turn for Bo queued behind Ada's waits for her turn's end, then runs on his sign-in, never on her process", async () => {
+test("a turn for Bo queued behind Ada's waits for her turn's end, then runs on his sign-in with his own key leave, never on her process", async () => {
   const { folder, google, prompts, done, on } = twoSignins("gq1");
   try {
-    await ok("launch", { sessionId: "gq1", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    await ok("launch", { sessionId: "gq1", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa"), keyFallback: true });
     const pending = await until("Ada's turn waits on a permission", () => summary("gq1")?.pendingPermission);
+    expect(service.store.session("gq1")?.local.keyFallback).toBe(true);
     writeFileSync(agyLog, "");
     expect(await ok("send", { sessionId: "gq1", runId: "r2", text: "Bo order wake", modelAccount: google("p_bbbbbbbb") })).toMatchObject({ queued: true });
     await ok("answer", { sessionId: "gq1", requestId: pending.requestId, decision: { behavior: "allow" } });
@@ -263,6 +264,8 @@ test("a turn for Bo queued behind Ada's waits for her turn's end, then runs on h
     expect(rest).toEqual([]);
     expect(said).toContain(ACCOUNT_MOVED_NOTE);
     expect(said).toContain("Bo order wake");
+    // Ada's leave to go on on the workspace's key stayed with her sign-in: Bo's send carried none.
+    expect(service.store.session("gq1")?.local.keyFallback).toBeUndefined();
     await ok("stop", { sessionId: "gq1" });
   } finally {
     rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });

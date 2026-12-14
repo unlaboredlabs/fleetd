@@ -23,6 +23,9 @@ import { workstream } from "./work-kit.ts";
 import { setFact } from "../src/hub/chat/asks.ts";
 import { dueAskOf } from "../src/hub/chat/unanswered.ts";
 import { turnPayer } from "../src/hub/leads/payer.ts";
+import { switches } from "../src/hub/projects/models.ts";
+import { picks } from "../src/hub/projects/picks.ts";
+import type { Whose } from "../src/hub/claude_accounts/index.ts";
 
 type Wakes = { flush: (r: typeof bot, triggers: unknown[]) => Promise<void> };
 /** A wake of the lead as its batch flushes. */
@@ -169,4 +172,40 @@ test("Ada's and Bo's unanswered messages are asked one person's at a time, each 
   // Bo's is still owed, for the next reminder; a recovery holding both people's is no one's to guess.
   expect(dueAskOf(hub, bot, false)?.ids).toEqual([ids[1]!]);
   expect(turnPayer(hub, bot, { kind: "unknown", cutOff: ids })).toEqual({ hub: true });
+});
+
+test("a member's first turn deferred behind their own pending order launches on their sign-in, its usage checked only there", async () => {
+  const { hub, said } = hubOf();
+  new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
+  const area = leads(hub);
+  const wire = leadWiring(hub);
+  const order = workstream(hub, bot, "Ship web");
+  area.records.workstreamPut({ ...order, startedBy: bo, source: { ...order.source, text: "Ship web", at: order.createdAt } });
+  // Its old session is gone: Bo's message starts a fresh one.
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: true, asOf: AT } });
+  switches(hub).set(MODEL, true);
+  picks(hub).set(bot, "leads", { model: MODEL, reasoning: "high" });
+  const gated: (Whose | undefined)[] = [];
+  wire.hooks.usageGate = (_r, _m, _model, payer) => void gated.push(payer);
+  const launched: { payer?: Whose; on: unknown }[] = [];
+  wire.ports.launch = async (_m, req) => {
+    const on = forLaunch(hub.db, req.choice.model, undefined, machine, () => "runs", req.payer);
+    launched.push({ ...(req.payer ? { payer: req.payer } : {}), on });
+    return "new-lead";
+  };
+  await area.freshIfDue(bot, "yes", chatInput(said(bo)));
+  // The launch carries Bo's pending order ahead of his message: both his, so it starts on his sign-in.
+  expect(launched).toEqual([{ payer: { person: bo.personId }, on: person(bo) }]);
+  // No usage pause but his was asked about: never the owner's login for his turn.
+  expect(gated.length).toBeGreaterThan(0);
+  expect(gated).toEqual(gated.map(() => ({ person: bo.personId })));
+});
+
+test("a Codex lead on a member's sign-in isn't started again only because the hub's own way would pick another", () => {
+  const { hub } = hubOf();
+  // The owner's sign-in is what work no person asked for would run on; the lead's thread is on Ada's.
+  new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+  const moved = () => (leads(hub) as unknown as { accountMoved(r: typeof bot): boolean }).accountMoved(bot);
+  expect(moved()).toBe(false);
 });

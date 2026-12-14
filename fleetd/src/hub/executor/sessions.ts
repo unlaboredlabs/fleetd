@@ -463,6 +463,9 @@ async function sendWithin(
   if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   const claudeAccount = turnAccount(hub, r, project, input);
   const modelAccount = modelTurnAccount(hub, r, project, input);
+  // The turn's own leave to go on on the workspace's key at its plan's limit: a session moving to it takes this one.
+  const plan = claudeAccount ?? modelAccount?.account;
+  const fallback = plan?.kind === "person" && nodeCan(hub, r.machineId, CAP_KEY_FALLBACK) && keyFallback(hub.db, threadModel(hub, r), plan.personId, r.machineId);
   // Context recovery sends this literal command. A chat template can start with a path instead.
   const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
   const sending = (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
@@ -478,6 +481,7 @@ async function sendWithin(
       ...(!update && input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
       ...(claudeAccount !== undefined ? { claudeAccount } : {}),
       ...(modelAccount !== undefined ? { modelAccount } : {}),
+      ...(fallback ? { keyFallback: true as const } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),
       ...(skills ? { skills } : {}),

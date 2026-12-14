@@ -5,7 +5,7 @@
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
+import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCOUNT } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { answering, turnDismissed } from "../chat/answers.ts";
@@ -589,8 +589,9 @@ export class Leads {
     // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
     const thread = threadOf(lead);
     if (!this.settled(r)) return false;
-    if (threadOffClaude(this.hub, thread)) return modelLeadMoved(this.hub.db, thread.machineId, lead.threadId);
-    // A node that takes each turn's account moves the lead to it itself, in the same session.
+    // A node that takes each turn's account moves the lead to it itself, between turns (`send.claudeAccount`,
+    // `send.modelAccount`): which account the hub would pick for no one in particular is no reason to start again.
+    if (threadOffClaude(this.hub, thread)) return !link(this.hub).can(thread.machineId, CAP_MODEL_TURN_ACCOUNT) && modelLeadMoved(this.hub.db, thread.machineId, lead.threadId);
     return !link(this.hub).can(thread.machineId, CAP_TURN_ACCOUNT) && leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
   }
 
@@ -1138,7 +1139,10 @@ export class Leads {
     const existing = this.records.leadGet(r);
     if (existing?.removed && !opts.move) throw noLeadMachine(this.machines());
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
-    const preflight = this.refusal(r, "started", runMachine) ?? this.runtimeRefusal(r, runMachine);
+    // Held by the usage pause of the login its first turn runs on (its asker's, `turnPayer`), before the computer is
+    // prepared; checked again below on the first turn as it goes, once the pending orders it carries are known.
+    const asker = ahead ? undefined : turnPayer(this.hub, r, opts.input);
+    const preflight = this.refusal(r, "started", runMachine, asker ? { payer: asker } : {}) ?? this.runtimeRefusal(r, runMachine);
     if (preflight) throw preflight;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
     let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
@@ -1246,8 +1250,11 @@ export class Leads {
     } catch (error) {
       console.warn("the lead's MCP servers were not read:", error);
     }
-    // The launch's first turn runs on whoever asked for it: its login's usage pause is the one that holds it.
-    const payer = !ahead && deferred === undefined ? turnPayer(this.hub, r, input) : undefined;
+    // The launch's first turn runs on whoever asked for it: its login's usage pause is the one that holds it. A first
+    // turn deferred to a send of its own is still its turn (the session starts on its payer's account); the pending
+    // drafts a launch carries ahead of it are their starters'.
+    const payer = ahead ? undefined
+      : turnPayer(this.hub, r, separateDrafts ? { kind: "background", continuations: drafts.map((draft) => draft.workstreamId) } : input);
     const refused = this.refusal(r, "started", runMachine, { model: choice.model, ...(payer ? { payer } : {}) });
     if (refused) throw refused;
     const follow = opts.follow;
