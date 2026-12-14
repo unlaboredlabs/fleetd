@@ -1,8 +1,7 @@
 // The five budgets (docs/build/electron-app-spec.md: measured on an M-series Mac, scripts/perf-mac.sh) and the
 // regression rules the Linux CI job applies against perf/baseline-linux.json. CI runners are not the budget machine
 // and differ from each other, so CI gates regressions only, and the app's start and keypress there only relative to a
-// bare Electron window in the same job: the start over a bare window's, the composer's key presses over a bare
-// textarea's, each scaled by its reference (Rule.scaledBy).
+// bare Electron window in the same job: the start over a bare window's, the composer's CPU relative to a bare textarea's.
 
 export interface Results {
   /** Fastest warm launch, ms from spawning the app until its window is shown and has painted its first content (startTimes). */
@@ -36,8 +35,8 @@ export interface Results {
   readonly keyP95Ms: number;
   /** p50, ms, of a bare textarea's key presses in a bare Electron window (perf/reference keys.html), typed a round each in turn with the composer. The median of the rounds' p50s. */
   readonly keyRefP50Ms: number;
-  /** What the app adds to a key press over the bare textarea's: the median over round pairs of the composer's p50 minus the textarea's. CI gates it. */
-  readonly keyOverMs: number;
+  /** Median over round pairs of the composer's script, style and layout CPU as a percentage of bare renderer CPU. */
+  readonly keyCpuPercent: number;
   /**
    * Frames drawn with no messages between the click on a chat in the sidebar and its first frame with them, summed over
    * the scroll-open fixture's chats opened cold and again (perf/run.ts chatOpens): a blank stage or "Loading…" line.
@@ -68,7 +67,7 @@ interface Rule {
   readonly regress?: { readonly ratio: number; readonly slack: number };
   /**
    * The baseline is first scaled by this run's reading of that reference over the baseline's: the bare Electron start
-   * for the app's start, the bare textarea's key press for the composer's. What the app adds to a start is its own
+   * for the app's start. What the app adds to a start is its own
    * JavaScript, as CPU-bound as Electron's start, so it reads ~1.3× a bare start on every runner while in ms it spreads
    * 1.5× between them (main's runs, Nov 13 to 23: chat over bare 248 ms on an EPYC 9V45, 259 on a Xeon 6975P, 374 on
    * an EPYC 7763). Unscaled, a fixed limit sat inside the 7763's own spread (352 to 403 for one app).
@@ -97,14 +96,9 @@ export const RULES: Record<Metric, Rule> = {
   // The budget's, not gated in CI: the same code read 6.5 to 9.5 ms on a Xeon 6975P and 12.6 to 14.0 on a Xeon 8370C.
   keyP95Ms: { label: "keypress to screen", unit: "ms", higher: false, limit: 16 },
   keyRefP50Ms: { label: "bare textarea", unit: "ms", higher: false },
-  // The bare textarea's input, compositing and swap subtracted, what is left is the app's own work, and it moves with
-  // the runner as the textarea's does. On the one-off runs of Nov 27 (Xeon 6975P, 8573C, EPYC 7763, 9V45, 9V74), every
-  // 10 rounds of one commit read the app's p50 1.77 to 2.18 times the textarea's (median 2.00), and 3.38 to 4.08 with
-  // #2250's :has() rule put back (its ~40% on each key's p95). The p95s spread twice as wide (3.05 to 3.92 times on 22
-  // runs), and gated on the whole p95 scaled by the bare start, a +50% margin let #2250 through and left every run
-  // after it on a fast-starting 6975P at its limit. +33% puts the limit at 2.66: the worst of those runs reads 82% of
-  // it, and the same composer 40% slower reads at least 2.88.
-  keyOverMs: { label: "keypress over bare", unit: "ms", higher: false, regress: { ratio: 0.33, slack: 0.5 }, scaledBy: "keyRefP50Ms" },
+  // EventLatency includes scheduling and swap waits that differ between windows even over ten warmed rounds. Gate
+  // renderer work on the thread clock instead, relative to the CPU it takes this runner to type in a plain textarea.
+  keyCpuPercent: { label: "keypress CPU", unit: "%", higher: false, regress: { ratio: 0.5, slack: 0 } },
   // A chat opens on its whole content, where it stays: no frame without its messages and nothing moving after. Counted
   // in frames and pixels, not time, so a slow runner reads what a fast one does; any at all is a regression.
   chatOpenBlankFrames: { label: "chat open blank", unit: "frames", higher: false, limit: 1, regress: { ratio: 0, slack: 0 } },
@@ -119,13 +113,19 @@ export interface KeyRound {
   readonly p95: number;
   readonly p50: number;
   readonly slow: number;
+  readonly work: number;
+  readonly thread: number;
 }
 
 /** The keypress results from rounds typed in the composer and the bare textarea in turn, paired by index. */
-export const keyTimes = ({ rounds, bareRounds }: { rounds: ReadonlyArray<KeyRound>; bareRounds: ReadonlyArray<KeyRound> }): Pick<Results, "keyP95Ms" | "keyRefP50Ms" | "keyOverMs"> => ({
+export const keyTimes = ({ rounds, bareRounds }: { rounds: ReadonlyArray<KeyRound>; bareRounds: ReadonlyArray<KeyRound> }): Pick<Results, "keyP95Ms" | "keyRefP50Ms" | "keyCpuPercent"> => ({
   keyP95Ms: median(rounds.map((r) => r.p95)),
   keyRefP50Ms: median(bareRounds.map((r) => r.p50)),
-  keyOverMs: median(rounds.map((r, i) => r.p50 - (bareRounds[i]?.p50 ?? Number.NaN))),
+  keyCpuPercent: median(rounds.map((round, index) => {
+    const thread = bareRounds[index]?.thread;
+    if (thread === undefined || thread <= 0 || round.work <= 0) throw new Error("missing keypress CPU sample");
+    return (100 * round.work) / thread;
+  })),
 });
 
 export const METRICS = Object.keys(RULES) as ReadonlyArray<Metric>;
