@@ -15,7 +15,7 @@ import { uuidFrom } from "../executor/index.ts";
 import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
 import type { CallerAgent } from "../lead_calls/types.ts";
-import { requireOrderAccount } from "../leads/order_account.ts";
+import { requireTaskAccount } from "../leads/order_account.ts";
 import { bindInput } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
@@ -139,7 +139,7 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
   } else if (by.from.taskId === target.taskId) {
     throw invalid(`${target.taskId} is you.`, "Call `agents` to find the agent you mean, or ask your lead with ask_lead.");
   }
-  const order = requireOrderAccount(hub, r, task.workstreamId, by.kind === "human" ? by.caller : undefined);
+  const order = requireTaskAccount(hub, task, by.kind === "human" ? by.caller : undefined);
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
   if (isClosed(order.state)) throw invalid(`${task.workstreamId} has ended.`, "Open a new order for the remaining work.");
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
