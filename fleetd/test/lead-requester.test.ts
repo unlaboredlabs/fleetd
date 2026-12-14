@@ -100,18 +100,22 @@ test("an automation draft and the direct request starting the lead have independ
   registerLeadCalls(hub);
   workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
   await say(admin, "Direct request");
+  // The launch is Ada's turn; the automation's draft, no person's, wakes the lead in a turn of its own.
+  expect(runs).toHaveLength(1);
+  expect(prompts[0]).toContain("Direct request");
+  expect(prompts[0]).not.toContain("Routine draft");
+  const [draft] = leads(hub).records.workstreamsList({ projectRef: bot, state: "open", limit: 5 });
+  leadWiring(hub).ports.send = async (target, text, key) => (await writeQueue(hub).send(target, text, key)).queued;
+  await leads(hub).wakes["flush"](bot, [{ kind: "intent", workstreamId: draft!.workstreamId, text: "Routine draft", left: true }]);
   expect(runs).toHaveLength(2);
-  expect(prompts).toHaveLength(2);
-  expect(prompts[0]).toContain("Routine draft");
-  expect(prompts[0]).not.toContain("Direct request");
-  expect(prompts[1]).toContain("Direct request");
-  expect(prompts[1]).not.toContain("Routine draft");
-  nodeTurn(hub, thread, [runs[0]!], [runs[1]!]);
+  expect(prompts.at(-1)).toContain("Routine draft");
+  expect(prompts.at(-1)).not.toContain("Direct request");
+  nodeTurn(hub, thread, [runs[1]!], [runs[0]!]);
   expect(guard).toThrow("admins");
-  nodeTurn(hub, thread, [runs[1]!]);
+  nodeTurn(hub, thread, [runs[0]!]);
   expect(await leadCalls(hub).answer(bot.machineId, {
     id: "direct", cwd: "/srv/shop", threadId: thread.threadId,
-    call: { op: "brief_create", text: "Report", requestedBy: said.get(runs[1]!), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+    call: { op: "brief_create", text: "Report", requestedBy: said.get(runs[0]!), brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
   })).toMatchObject({ result: { workstreamId: "W2" } });
   expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(admin);
 });
@@ -122,6 +126,9 @@ test("an unsent chat split from a draft is held again on expiry and keeps its or
   queue.writer.isConnected = () => false;
   queue.writer.awaitLive = (_, signal) => new Promise(resolve => signal?.addEventListener("abort", () => resolve()));
   workstreams(hub).intake({ projectRef: bot, text: "Routine draft", channel: "automation", clientRequestId: "draft", by: "automation:daily" });
+  // Ada's own draft: a launch takes only its asker's pending orders.
+  const [draft] = leads(hub).records.workstreamsList({ projectRef: bot, state: "open", limit: 5 });
+  leads(hub).records.workstreamPut({ ...draft!, startedBy: admin });
   const { message } = await send(hub, caller("operate", true, admin), { projectRef: bot, text: "Direct request", client: "app", clientRequestId: "new" });
   expect(prompts[0]).not.toContain(message.text);
   const [pending] = hub.db.all<{ expires_ms: number; client_request_id: string }>("SELECT expires_ms, client_request_id FROM queued_writes");

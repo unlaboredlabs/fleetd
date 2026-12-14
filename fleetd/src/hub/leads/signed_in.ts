@@ -21,7 +21,7 @@ export function signedOut(hub: Hub, lead: StoredLead): boolean {
 }
 
 /** A Claude account was connected again, or one removed: every lead refused for its sign-in carries on, and every task
- * waiting for a sign-in (its person's removed) looks again. */
+ * or lead wake waiting for a sign-in (its person's removed) looks again. */
 export function signedInAgain(hub: Hub): void {
   // The machines' verdicts hang on which companies the workspace uses (join_uses.ts): one held for Claude's login
   // comes online now that OpenAI or Google runs its bots. Only a link the hub already serves (peek never makes one).
@@ -29,6 +29,8 @@ export function signedInAgain(hub: Hub): void {
   tasks(hub).retrySoon();
   const area = leads(hub);
   for (const lead of area.records.leadsList()) {
+    // A wake held for its payer's account (lead_wakes.ts `holdForAccount`) looks again: it runs now, or keeps waiting.
+    area.wakes.retryHeld(lead.projectRef);
     if (area.usageCleared(lead.projectRef)) void area.switchIfDue(lead.projectRef).catch((error) => console.warn("lead model switch:", error));
     else if (signedOut(hub, lead)) area.wakes.trigger(lead.projectRef, { kind: "line", line: "cut_off", text: SIGNED_IN_LINE });
   }

@@ -30,6 +30,7 @@ import type { Whose } from "../src/hub/claude_accounts/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { wireUsage } from "../src/hub/usage/loops.ts";
 import { usage } from "../src/hub/usage/wire.ts";
+import { signedInAgain } from "../src/hub/leads/signed_in.ts";
 
 type Wakes = { flush: (r: typeof bot, triggers: unknown[]) => Promise<void> };
 /** A wake of the lead as its batch flushes. */
@@ -273,8 +274,8 @@ test("a member's first turn deferred behind their own pending order launches on 
   expect(gated).toEqual(gated.map(() => ({ person: bo.personId })));
 });
 
-test("a fresh launch carrying Ada's and Bo's pending orders starts on Bo's for his message and his order; Ada's goes in a turn of its own, hers", async () => {
-  const { hub, said } = hubOf();
+test("a fresh launch carrying Ada's and Bo's pending orders starts on Bo's for his message and his order; Ada's wakes the lead in a turn of its own, hers", async () => {
+  const { hub, said, sends, on } = hubOf();
   new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
   const area = leads(hub);
   const orders = new Map<string, string>();
@@ -294,15 +295,25 @@ test("a fresh launch carrying Ada's and Bo's pending orders starts on Bo's for h
   await area.freshIfDue(bot, "yes", chatInput(said(bo)));
   expect(launched.map((l) => l.payer)).toEqual([{ person: bo.personId }]);
   expect(launched[0]!.prompt).toContain("Work on Bo's report");
-  expect(launched[0]!.prompt).not.toContain("Work on Ada's report");
-  // Ada's order waits in the queue for a turn of its own, bound to her order: her accounts.
-  const queued = hub.db.all<{ client_request_id: string; message: string }>("SELECT client_request_id, message FROM queued_writes ORDER BY write_id");
-  const hers = queued.find((row) => row.message.includes("Work on Ada's report"));
-  expect(hers).toBeDefined();
-  const inputs = hub.db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map((row) => JSON.parse(row.input) as LeadInput);
-  const bound = inputs.find((input) => input.kind === "background" && input.continuations?.includes(orders.get(ada.personId)!));
-  expect(bound && turnPayer(hub, bot, bound)).toEqual({ person: ada.personId });
+  expect(launched[0]!.prompt).not.toContain("Ada report");
+  // Ada's order is left to a wake of its own, which goes on her sign-in.
+  const hers = orders.get(ada.personId)!;
+  const left = { kind: "intent", workstreamId: hers, text: "Work on Ada's report", left: true } as const;
+  expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.left === true && t.workstreamId === hers)).toBe(true);
+  sendsOnWake(hub);
+  await flush(area, [left]);
+  expect(sends.map(on)).toEqual([person(ada)]);
+  expect(JSON.stringify(sends[0])).toContain("Work on Ada's report");
+  expect(JSON.stringify(sends[0])).not.toContain("Bo report");
 });
+
+/** Wakes go straight to the node, each carrying its payer's account. */
+function sendsOnWake(hub: ReturnType<typeof hubOf>["hub"]) {
+  leadWiring(hub).ports.send = async (target, text, id) => {
+    await sendBrief(hub, target, text, id);
+    return false;
+  };
+}
 
 test("a Codex lead on a member's sign-in isn't started again only because the hub's own way would pick another", () => {
   const { hub } = hubOf();
@@ -383,76 +394,122 @@ function twoOrders(o: { boSignedIn?: boolean } = {}) {
   return { ...k, area, orders, prompts, queue, stop: () => queue.stop() };
 }
 
-test("Ada's order left out of Bo's fresh launch is a draft the queue tracks: a move carries it once, never in Bo's turn", async () => {
-  const { hub, said, area, orders, prompts, queue, stop } = twoOrders();
+test("Ada's order left out of Bo's fresh launch keeps one wake of its own: a move adds none, and closed it never goes", async () => {
+  const { hub, said, sends, area, orders, prompts, stop } = twoOrders();
   try {
     leadWiring(hub).ports.launch = async (_m, req) => (prompts.push(req.prompt), "new-lead");
     await area.freshIfDue(bot, "yes", chatInput(said(bo)));
     const hers = orders.get(ada.personId)!;
-    expect(queue.queuedDrafts(bot, { machineId: machine, threadId: "new-lead" })).toEqual(new Set([hers]));
-    // The lead moves before her turn reaches the node: its first message leaves her order to her own turn, moved along.
+    const mine = (t: { kind: string; workstreamId?: string }) => t.kind === "intent" && t.workstreamId === hers;
+    expect(area.wakes.pending(bot, mine)).toBe(true);
+    // The lead moves before her wake goes: its first message leaves her order out still, and her one wake stays.
     const other = "other";
     store(hub).machineUpsert({ machineId: other, name: other, nodeVersion: "1", status: "online", lastSeenAt: AT });
     const signins = new ModelAccountStore(hub.db, openai);
     for (const who of [ada, bo, ola]) signins.putSubscription(who.personId, { ...signin, sealedOn: [...signin.sealedOn, { machineId: other, fingerprint: "ab12cd34" }] });
-    const can = link(hub).can;
-    link(hub).can = (m, c) => c === CAP_LAUNCH_AHEAD || can(m, c);
     leadWiring(hub).ports.launch = async (_m, req) => (prompts.push(req.prompt), "moved");
     expect(await area.moveLead(bot, other, "offline")).toBe(true);
     expect(prompts.at(-1)).not.toContain("Work on Ada's report");
-    const moved = hub.db.all<{ id: string; message: string }>("SELECT client_request_id AS id, message FROM queued_writes WHERE thread_id = 'moved'");
-    const theirs = moved.filter((row) => row.message.includes("Work on Ada's report"));
-    expect(theirs).toHaveLength(1);
-    const input = hub.db.all<{ input: string }>("SELECT input FROM lead_run_inputs WHERE run_id = ?", [sendRunId({ machineId: other, threadId: "moved" }, theirs[0]!.id)])[0];
-    expect(turnPayer(hub, bot, JSON.parse(input!.input) as LeadInput)).toEqual({ person: ada.personId });
+    expect(hub.db.all<{ message: string }>("SELECT message FROM queued_writes").some((row) => row.message.includes("Work on Ada's report"))).toBe(false);
+    // Closed before it goes, it never does.
+    area.records.workstreamPut({ ...area.records.workstreamGet(hers)!, state: "stopped" });
+    sendsOnWake(hub);
+    const before = sends.length;
+    await flush(area, [{ kind: "intent", workstreamId: hers, text: "Work on Ada's report", left: true }]);
+    expect(sends.length).toBe(before);
   } finally {
     stop();
   }
 });
 
-test("Ada's order left out of Bo's fresh launch and closed before her turn goes is never sent", async () => {
-  const { hub, said, sends, area, orders, queue, stop } = twoOrders();
-  try {
-    queue.writer.isConnected = () => true;
-    executors(hub).callPatient = executors(hub).call;
-    leadWiring(hub).ports.launch = async () => {
-      const hers = area.records.workstreamGet(orders.get(ada.personId)!)!;
-      area.records.workstreamPut({ ...hers, state: "stopped" });
-      return "new-lead";
-    };
-    await area.freshIfDue(bot, "yes", chatInput(said(bo)));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(sends.length).toBeGreaterThan(0);
-    expect(sends.some((s) => JSON.stringify(s).includes("Work on Ada's report"))).toBe(false);
-    expect(hub.db.all("SELECT 1 FROM queued_writes")).toEqual([]);
-  } finally {
-    stop();
-  }
-});
+/** The wake lines in the bot's chat about `title`. */
+const linesAbout = (hub: ReturnType<typeof hubOf>["hub"], title: string) =>
+  events(hub).page(0).events.flatMap((e) => (e.type === "chat.activity" ? [(e.data as { label: string }).label] : [])).filter((label) => label.includes(title));
 
-test("Bo's order, with no sign-in of his, waits open for him with one line naming his: never in Ada's launch, restart or wake", async () => {
-  const { hub, said, area, orders, queue, stop } = twoOrders({ boSignedIn: false });
+test("Bo's order, with no sign-in of his, waits for him with one line: never in Ada's launch, never queued to expire, and goes on his once he signs in", async () => {
+  const { hub, said, sends, on, area, orders, stop } = twoOrders({ boSignedIn: false });
   try {
     leadWiring(hub).ports.launch = async () => "new-lead";
     await area.freshIfDue(bot, "yes", chatInput(said(ada)));
-    // Never queued to be refused and dropped: it stays open, unqueued, for a turn of his once he can pay for it.
+    const his = orders.get(bo.personId)!;
+    const wake = { kind: "intent", workstreamId: his, text: "Work on Bo's report", left: true } as const;
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+    sendsOnWake(hub);
+    await flush(area, [wake]);
+    // Held for him, not sent, not queued: one line names whose sign-in it needs.
+    expect(sends.some((s) => JSON.stringify(s).includes("Work on Bo's report"))).toBe(false);
     expect(hub.db.all<{ message: string }>("SELECT message FROM queued_writes").some((row) => row.message.includes("Work on Bo's report"))).toBe(false);
-    expect(area.records.workstreamGet(orders.get(bo.personId)!)!.state).toBe("open");
-    const lines = events(hub).page(0).events.flatMap((e) => (e.type === "chat.activity" ? [(e.data as { label: string }).label] : []))
-      .filter((label) => label.includes("Bo report"));
-    expect(lines).toEqual(["Waiting for Bo's ChatGPT sign-ins: none is connected. “Bo report” waits for them."]);
-    // It waits for him: no other payer's turn is told to take it up, a wake's digest or a restart for Ada's message.
+    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT sign-ins: none is connected. “Bo report” waits for them."]);
     expect(area.wakes.digest(bot)).not.toContain("Bo report");
+    // He signs in: his wake goes again, on his sign-in.
+    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    await flush(area, [wake]);
+    const theirs = sends.filter((s) => JSON.stringify(s).includes("Work on Bo's report"));
+    expect(theirs.map(on)).toEqual([person(bo)]);
+  } finally {
+    stop();
+  }
+});
+
+test("Restart lead for Ada's waiting message, Bo signed in, never tells her turn of his order: it wakes the lead on its own, his", async () => {
+  const { hub, said, area, orders, stop } = twoOrders();
+  try {
+    store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+    said(ada);
     const restarts: { payer?: Whose; prompt: string }[] = [];
     leadWiring(hub).ports.launch = async (_m, req) => (restarts.push({ ...(req.payer ? { payer: req.payer } : {}), prompt: req.prompt }), "restarted");
     expect(await area.switchSoon(bot)).toBe(true);
     expect(restarts.map((l) => l.payer)).toEqual([{ person: ada.personId }]);
     expect(restarts[0]!.prompt).toContain("Work on Ada's report");
     expect(restarts[0]!.prompt).not.toContain("Bo report");
-    expect(restarts[0]!.prompt).not.toContain("Work on Bo's report");
-    // Once he signs in, it is his to run again.
-    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
-    expect(area.wakes.digest(bot)).toContain("Bo report");
+    const his = orders.get(bo.personId)!;
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.left === true && t.workstreamId === his)).toBe(true);
+    // A wake of Ada's own shows her none of his either.
+    expect(area.wakes.digestToSend(bot, false, true, true, undefined, { person: ada.personId }).text).not.toContain("Bo report");
+  } finally {
+    stop();
+  }
+});
+
+test("a Claude lead switched to Codex never takes Bo's order on his Claude sign-in alone: his wake waits for his ChatGPT one, out of Ada's launch", async () => {
+  const { hub, said, sends, area, orders, stop } = twoOrders({ boSignedIn: false });
+  try {
+    // Everyone has a Claude sign-in, Bo no ChatGPT one; the lead's Claude pick is out of capacity, so it starts on Codex.
+    const claude = "claude-opus-5-5";
+    for (const p of [ola, ada, bo]) new ClaudeAccountStore(hub.db).putSubscription(p.personId, signin);
+    switches(hub).set(claude, true);
+    picks(hub).set(bot, "leads", { model: claude, reasoning: "high" });
+    picks(hub).set(bot, "agents", { model: MODEL, reasoning: "high" });
+    usage(hub).outOfCapacity = (_m, _a, chosen) => chosen === claude;
+    nodeRuns(hub, { machineId: machine, threadId: "new-lead" }, MODEL, [{ id: "r1", ordinal: 1, status: "completed" }]);
+    const prompts: string[] = [];
+    const models: string[] = [];
+    leadWiring(hub).ports.launch = async (_m, req) => (prompts.push(req.prompt), models.push(req.choice.model ?? ""), "new-lead");
+    await area.freshIfDue(bot, "yes", chatInput(said(ada)));
+    expect(models).toEqual([MODEL]);
+    expect(prompts[0]).toContain("Work on Ada's report");
+    expect(prompts[0]).not.toContain("Bo report");
+    const his = orders.get(bo.personId)!;
+    sendsOnWake(hub);
+    await flush(area, [{ kind: "intent", workstreamId: his, text: "Work on Bo's report", left: true }]);
+    expect(sends.some((s) => JSON.stringify(s).includes("Work on Bo's report"))).toBe(false);
+    expect(hub.db.all<{ message: string }>("SELECT message FROM queued_writes").some((row) => row.message.includes("Work on Bo's report"))).toBe(false);
+    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT sign-ins: none is connected. “Bo report” waits for them."]);
+  } finally {
+    stop();
+  }
+});
+
+test("a queued send dropped undelivered gives back the pending orders it carried: each wakes the lead again", () => {
+  const { hub, area, orders, stop } = twoOrders();
+  try {
+    const his = orders.get(bo.personId)!;
+    bindInput(hub, bot, thread, sendRunId(thread, "dropped"), { kind: "background", continuations: [his], intents: [his] });
+    area.wakes.givenBack(thread, "dropped");
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.left === true && t.workstreamId === his)).toBe(true);
   } finally {
     stop();
   }

@@ -40,7 +40,7 @@ import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
 import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
-import { byAsker, orderPayer, ordersWaitingForAccount, turnPayer } from "./payer.ts";
+import { byAsker, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
@@ -1179,12 +1179,14 @@ export class Leads {
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
     const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter(work => !work.brief);
-    // An order whose payer has no account to run on waits for them, out of this launch and its digest.
-    const waitingForAccount = ordersWaitingForAccount(this.hub, r, open.map((work) => work.workstreamId), runMachine);
-    const queued = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
-    const queuedDrafts = waitingForAccount.size ? new Set([...(queued ?? []), ...waitingForAccount.keys()]) : queued;
-    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts);
-    const drafts = open.filter(work => !queuedDrafts?.has(work.workstreamId));
+    const queuedDrafts = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
+    // The first turn takes only its own payer's pending orders (leads/payer.ts): each other payer's wakes the lead in a
+    // turn of its own, on their accounts, whatever accounts anyone has now.
+    const whose: Whose = asker ?? { hub: true };
+    const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts, whose);
+    const unqueued = open.filter(work => !queuedDrafts?.has(work.workstreamId));
+    const drafts = unqueued.filter((work) => samePayer(orderPayer(this.hub, work.workstreamId), whose));
+    const othersOrders = unqueued.filter((work) => !drafts.includes(work));
     const manual = wiring.ports.oneLeadMode(runMachine);
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
@@ -1225,7 +1227,6 @@ export class Leads {
 
     let input: LeadInput = opts.input ?? { kind: "background" };
     let separateDrafts = false;
-    let draftGroups: Workstream[][] = [];
     let pendingDraft: string | undefined;
     let deferredIntents: string[] | undefined;
     let separateRecap = !!(opts.transfer && opts.switching && opts.unanswered?.length);
@@ -1243,19 +1244,7 @@ export class Leads {
       } else if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
         input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
       }
-      // A first turn carries one payer's pending orders (leads/payer.ts), its asker's first: each other starter's go in a
-      // turn of their own after it, on their own accounts.
-      if (separateDrafts) {
-        const byPayer = new Map<string, Workstream[]>();
-        const asker = JSON.stringify(turnPayer(this.hub, r, input) ?? null);
-        byPayer.set(asker, []);
-        for (const draft of drafts) {
-          const key = JSON.stringify(orderPayer(this.hub, draft.workstreamId));
-          byPayer.set(key, [...(byPayer.get(key) ?? []), draft]);
-        }
-        draftGroups = [...byPayer.values()].filter((group) => group.length > 0);
-      }
-      const waiting = this.waitingOrders(separateDrafts ? [...draftGroups[0]!] : drafts);
+      const waiting = this.waitingOrders(drafts);
       if (separateDigest) {
         deferredIntents = drafts.map(draft => draft.workstreamId);
         if (drafts.length === 1 && first === undefined) pendingDraft = drafts[0]!.workstreamId;
@@ -1286,7 +1275,7 @@ export class Leads {
     // turn deferred to a send of its own is still its turn (the session starts on its payer's account); the pending
     // drafts a launch carries ahead of it are their starters'.
     const payer = ahead ? undefined
-      : turnPayer(this.hub, r, separateDrafts ? { kind: "background", continuations: draftGroups[0]!.map((draft) => draft.workstreamId) } : input);
+      : turnPayer(this.hub, r, separateDrafts ? { kind: "background", continuations: drafts.map((draft) => draft.workstreamId) } : input);
     const refused = this.refusal(r, "started", runMachine, { model: choice.model, ...(payer ? { payer } : {}) });
     if (refused) throw refused;
     const follow = opts.follow;
@@ -1362,16 +1351,6 @@ export class Leads {
         bindInput(this.hub, r, target, sendRunId(target, request), input);
         claimRecovery(this.hub, request, recovery);
         writeQueue(this.hub).firstTurn(target, deferred, request);
-        // Each other payer's pending orders go in a turn of their own, as drafts the queue tracks (a move leaves them out
-        // of its first message, a closed one is dropped).
-        for (const [i, group] of draftGroups.slice(1).entries()) {
-          const theirs = this.waitingOrders([...group]);
-          if (theirs === undefined) continue;
-          const orders = `${clientRequestId}:orders:${i + 1}`;
-          const ids = group.map((draft) => draft.workstreamId);
-          bindInput(this.hub, r, target, sendRunId(target, orders), { kind: "background", continuations: ids, intents: ids });
-          writeQueue(this.hub).firstTurn(target, theirs, orders);
-        }
       } else if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
       if (opts.move && !opts.switching && opts.input?.kind === "chat") {
@@ -1385,18 +1364,7 @@ export class Leads {
         queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
       }
     });
-    // One plain line per payer whose orders wait for an account of theirs.
-    const waits = new Map<string, { fix: string; titles: string[] }>();
-    for (const work of open) {
-      const why = waitingForAccount.get(work.workstreamId);
-      if (!why) continue;
-      const line = waits.get(why.message) ?? waits.set(why.message, { fix: why.fix, titles: [] }).get(why.message)!;
-      line.titles.push(`“${work.title}”`);
-    }
-    for (const [message, { fix, titles }] of waits) {
-      chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${message} ${titles.join(", ")} ${titles.length === 1 ? "waits" : "wait"} for them.`, detail: fix,
-        source: `orders_wait:${clientRequestId}:${message}` });
-    }
+    this.wakes.leftOut(r, othersOrders);
     this.failures.delete(projectKey(r));
     if (leadProfile.model !== preferred.model) {
       const from = (previous && profiles(this.hub).byName(previous)?.model) || preferred.model;

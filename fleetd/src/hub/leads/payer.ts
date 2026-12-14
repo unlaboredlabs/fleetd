@@ -6,11 +6,10 @@
 import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
-import { ClaudeAccountStore, orderRefusal, type Whose, whoseForTask } from "../claude_accounts/index.ts";
+import { ClaudeAccountStore, type Whose, whoseForTask } from "../claude_accounts/index.ts";
 import type { Refusal } from "../claude_accounts/setup.ts";
-import { orderRefusal as modelOrderRefusal, providerOf } from "../model_accounts/index.ts";
+import { ModelAccountStore, providerOf } from "../model_accounts/index.ts";
 import { getOn } from "../people/store.ts";
-import { runsOn } from "../projects/picks.ts";
 import type { LeadInput } from "./inputs.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -66,20 +65,19 @@ export function orderPayer(hub: Hub, id: string): Whose {
   return whoseForTask(hub.db, new ClaudeAccountStore(hub.db).setup(), id);
 }
 
-/**
- * Of bot `r`'s orders `ids` with no brief yet, those whose payer has no account to run its lead's model on `machine`,
- * each with why. They wait for their own payer: out of every launch and digest (so no one else's turn takes them up)
- * until that payer can run them, with one plain line naming whose accounts they need.
- */
-export function ordersWaitingForAccount(hub: Hub, r: ProjectRef, ids: readonly string[], machine = r.machineId): Map<string, Refusal> {
-  const waiting = new Map<string, Refusal>();
-  if (ids.length === 0) return waiting;
-  const model = runsOn(hub, r, "leads").model;
-  for (const id of ids) {
-    const why = providerOf(model) ? modelOrderRefusal(hub.db, model, id, machine) : orderRefusal(hub.db, r, id, machine);
-    if (why) waiting.set(id, why);
+/** Whether two payers are the same one: a person and the same person, or the hub's and the hub's. */
+export const samePayer = (a: Whose, b: Whose) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Why `payer`'s turn can't run on `model` on `machine` now (no account of theirs to run on), or undefined. */
+export function payerRefusal(hub: Hub, payer: Whose, model: string | undefined, machine: string): Refusal | undefined {
+  try {
+    const provider = providerOf(model);
+    const setup = provider ? new ModelAccountStore(hub.db, provider).setup() : new ClaudeAccountStore(hub.db).setup();
+    const on = setup.runsOn(payer, machine);
+    return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
+  } catch {
+    return undefined;
   }
-  return waiting;
 }
 
 /**

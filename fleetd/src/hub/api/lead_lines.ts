@@ -42,7 +42,8 @@ export type ReviewLimitNotice = { fold: string; current(): Promise<boolean>; acc
 
 /** Why a lead wakes: a person's order, or a line the area that raises it renders itself. */
 export type Trigger =
-  | { kind: "intent"; workstreamId: WorkstreamId; text: string }
+  /** `left`: an order a launch left out of its first message for another payer's turn: it wakes the lead anyway. */
+  | { kind: "intent"; workstreamId: WorkstreamId; text: string; left?: true }
   /** `fold`: lines with the same fold say one thing's newest state (a task's turn end or result), so a later one
    * replaces any still held or pending for the lead. */
   | { kind: "line"; line: LineKind; text: string; fold?: string; mainRed?: string; reviewLimit?: ReviewLimitNotice; workstreamId?: WorkstreamId; verifiedRequest?: true; ask?: { taskId: string; questionId: string }; cutOff?: InterruptedRun; startRetry?: true };

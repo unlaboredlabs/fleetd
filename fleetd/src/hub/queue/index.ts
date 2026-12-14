@@ -528,8 +528,7 @@ export class WriteQueue {
     this.hub.db.conn.query("SELECT 1 FROM queued_writes WHERE write_id = ?").get(writeId) !== null;
 
   private currentWake(row: Row): boolean {
-    // A launch's first turn, or a turn of another payer's pending orders it left out (`:orders:<n>`, leads `launch`).
-    const first = row.client_request_id.startsWith("fleetd-lead:") && /:(first|orders:\d+)$/.test(row.client_request_id);
+    const first = row.client_request_id.startsWith("fleetd-lead:") && row.client_request_id.endsWith(":first");
     if (!first && !row.client_request_id.startsWith("fleetd-wake:")) return true;
     const db = this.hub.db;
     const thread = { machineId: row.machine_id, threadId: row.thread_id };
