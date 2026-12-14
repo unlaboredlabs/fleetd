@@ -388,7 +388,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
   [
     "Bots and repos",
     [
-      ["project_setup", "Set up its bot: instructions, setup commands and variables, when you ask."],
+      ["project_setup", "Set a repo's setup commands, or change the bot's settings when you ask."],
       ["repo_add", "Add a repo to its bot, when you ask."],
       ["repo_create", "Make a new GitHub repo for its bot, once you say yes."],
       ["repo_remove", "Take a repo out of its bot, when you ask."],

@@ -415,7 +415,7 @@ function fromPrompts(error: unknown): unknown {
 }
 
 async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
-  onlyLead(caller, "project_setup");
+  onlyLead(caller, "project_setup", call.setup === undefined ? undefined : "Ask the bot's lead in chat to change its setup commands.");
   const r = caller.projectRef;
   const c = call as SetupCall;
   const db = hub.db.conn;
