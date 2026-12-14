@@ -15,7 +15,7 @@ import type { NodeFrame } from "../../src/node/wire.ts";
 import { HostLink, marker, PROTOCOL, shutdown, stop } from "../../src/node/runner/host.ts";
 import { Box } from "../../src/node/sandbox/box.ts";
 import { GUEST_PROTOCOL } from "../../src/node/sandbox/guest.ts";
-import { HOST, Mux, type Target } from "../../src/node/sandbox/mux.ts";
+import { HOST, Mux, pair, type Target } from "../../src/node/sandbox/mux.ts";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-box-"));
@@ -277,6 +277,44 @@ test("a box opens channels to its node.sock and its forwards only, and none name
   expect(reached).toBe(0);
   box.close();
 }, 30_000);
+
+test("a draining relay waits for the guest's end and leaves the next request unforwarded", async () => {
+  const [node, guest] = pair();
+  const mux = new Mux(guest, { control: (message) => mux.control({ id: message.id, ok: {} }), open: () => undefined, closed: () => {} });
+  mux.control({ op: "hello", protocol: GUEST_PROTOCOL, host: null });
+  let posts = 0;
+  const server = createServer((socket) => socket.end(`answer ${++posts}`));
+  servers.push(server);
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const box = await Box.open({ session: "drain", dial: async () => node, nodeSock: "node.sock", tcp: [], lead: channels(leadHooks()) });
+  try {
+    const finished = Promise.withResolvers<void>();
+    let active = false;
+    const waiting = Promise.withResolvers<void>();
+    await box.relay({ port: 18745, to: { host: "127.0.0.1", port: (server.address() as { port: number }).port }, admit() {
+      if (active) {
+        waiting.resolve();
+        return false;
+      }
+      active = true;
+      return () => { active = false; finished.resolve(); };
+    } });
+    const first = probe();
+    mux.open(2, { tcp: 18745 }, first.local);
+    await within(first.end, 2_000, "the relay answer");
+    expect(first.text()).toBe("answer 1");
+    expect(active).toBe(true);
+    const next = probe();
+    mux.open(3, { tcp: 18745 }, next.local);
+    await within(waiting.promise, 2_000, "a request during drain");
+    first.local.push(null);
+    await within(finished.promise, 2_000, "the guest's end");
+    expect(posts).toBe(1);
+    expect(next.local.writableEnded).toBe(false);
+  } finally {
+    box.close();
+  }
+});
 
 test.skipIf(process.platform !== "linux")("a relay reaches a host elsewhere through the node, at an address of the box's own, across a dropped link", async () => {
   // "Another tailnet host": an address no box listens on and the node reaches on its own (127.0.0.5 on Linux).
