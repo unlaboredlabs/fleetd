@@ -234,6 +234,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
         envAt = envPath();
         await onBox("PUT", `${box(id)}/files`, { body: { path: envAt, content: envFile(s.env) }, signal: s.signal });
       }
+      if (s.signal?.aborted) throw new ProviderError("failed", "cancelled");
       await run(id, launcher(s.argv, { envAt, cwd: s.cwd, log: START_LOG, first: NO_SMTP }), false, s.signal);
     },
 
@@ -246,6 +247,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
         hosted.set(`${id}:${port}`, url);
       }
       const token = new URL(url).searchParams.get("_token") ?? "";
+      if (c.signal?.aborted) throw new ProviderError("failed", "cancelled");
       return dial({ name: NAME, url, headers: { [SECRET_HEADER]: secret }, secrets: [token, secret], signal: c.signal, WebSocket: o.WebSocket });
     },
 
