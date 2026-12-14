@@ -920,7 +920,7 @@ test("an older node can identify a lone input but cannot vouch for overlapping r
   expect(guard).not.toThrow();
   nodeTurn(hub, thread, [a, b], [], true);
   expect(guard).toThrow("admins");
-  expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
+  expect(() => open()).toThrow("can't be read whole");
   nodeTurn(hub, thread, [b], [], true);
   expect(readWorkstream(hub.db.conn, open(b))?.startedBy).toEqual(member);
 });
@@ -1060,7 +1060,8 @@ test("relayed and agent inputs never confer personal approval; same-person follo
   expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
   nodeTurn(hub, thread, [first, agent]);
   expect(guard).toThrow("admins");
-  expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
+  // An admin's ask batched with an agent's message is still theirs to pay for, though it confers no approval.
+  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(admin);
   store(hub).machineProjectForget(bot);
   expect(hub.db.all("SELECT 1 FROM lead_run_inputs")).toHaveLength(0);
 });
@@ -1170,7 +1171,7 @@ for (const model of ["gpt-6.3-astra", "gemini-4-neon"]) {
       ];
       nodeRuns(hub, thread, model, runs, true);
       expect(guard).toThrow("admins");
-      expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
+      expect(() => open()).toThrow("can't be read whole");
       nodeRuns(hub, thread, model, runs);
       expect(guard).toThrow("admins");
       expect(() => open()).toThrow("say whose ask");
@@ -1206,7 +1207,7 @@ test("legacy follow distinguishes a clean next turn from a continued steer or un
   expect(() => open()).toThrow("say whose ask");
   observe({ id: b, ordinal: 1, status: "interrupted", end: "node_restarted" });
   expect(guard).toThrow("admins");
-  expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
+  expect(() => open()).toThrow("can't be read whole");
 });
 
 test("legacy follow withholds a surviving retry that a later preserved message may have joined", async () => {
@@ -1241,7 +1242,7 @@ test("legacy follow withholds a surviving retry that a later preserved message m
     observe(retry, { id: later, ordinal: 4, status: "failed", ...lost });
     if (retry === a) await watching;
     expect(guard).toThrow("admins");
-    expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
+    expect(() => open()).toThrow("can't be read whole");
   }
   // Still queued, the later message is not part of the retry's turn.
   observe(a, { id: b, ordinal: 4, status: "queued" });

@@ -346,6 +346,11 @@
      "recurred": {
       "type": "boolean"
      },
+     "requestedBy": {
+      "description": "Opening an order: the id of the person's own chat message that asked for it (their request, or their yes to your proposal), whenever they sent it. Its author is who asked: the order runs on their accounts. Leave it out only for work no person asked for (another bot's ask, your own housekeeping).",
+      "pattern": "^m[1-9][0-9]*$",
+      "type": "string"
+     },
      "text": {
       "maxLength": 4000,
       "minLength": 1,

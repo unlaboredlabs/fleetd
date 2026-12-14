@@ -11,7 +11,7 @@ import { leadWakes } from "./seams.ts";
 import { checkQueued, leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
 import { askedBy } from "./requested_by.ts";
-import { turnPeople } from "./inputs.ts";
+import { turnAskers } from "./inputs.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
@@ -28,6 +28,8 @@ export type IntakeInput = {
   by: string;
   /** The lead's `requestedBy`: the person's own chat message in this bot that asked for the order. */
   requestedBy?: string;
+  /** An automation's: the person who made it (`Automation.askedBy`), who asked for its orders. */
+  startedBy?: PersonRef;
 };
 
 const sameProject = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -87,30 +89,29 @@ export class Workstreams {
   }
 
   /**
-   * Who asked for an order the lead opens: the author of the message it names (`requestedBy`). In a turn only people's
-   * own words started (`turnPeople`), that is one of them, and with none named the turn's one person: the order runs on
-   * their accounts, never on the workspace's key or the owner's because the lead named nobody.
+   * Who asked for an order the lead opens: the author of the message it names (`requestedBy`), whenever it was sent and
+   * whatever else the turn took in. With none named, the one person who asked for something in the turn (`turnAskers`):
+   * the order runs on their accounts, never on the workspace's key or the owner's because the lead named nobody. A turn
+   * no person's word entered opens shared work; one that can't be read opens none without a named message.
    */
   private askerOf(input: IntakeInput): { person: PersonRef; message?: ChatMessage } | undefined {
     const r = input.projectRef;
-    const asker = input.requestedBy !== undefined ? askedBy(this.hub, r, input.requestedBy) : undefined;
-    const people = turnPeople(this.hub, r);
-    if (!people?.length) return asker;
-    const name = (id: string) => getOn(this.hub.db.conn, id)?.name ?? id;
-    const words = people.map(name).join(" and ");
-    if (asker) {
-      if (people.includes(asker.person.personId)) return asker;
-      throw new ToolError("forbidden", `requestedBy names ${asker.person.name}'s message, but this turn is ${words}'s word alone.`, `Give the id of ${words}'s own message that asked for this.`);
-    }
-    if (people.length > 1) throw new ToolError("invalid", `This turn holds ${words}'s words: say whose ask this order is.`, "Give requestedBy: the id of the person's own message that asked for it.");
+    const cite = "Give requestedBy: the id of the person's own message that asked for it.";
+    if (input.requestedBy !== undefined) return askedBy(this.hub, r, input.requestedBy);
+    const people = turnAskers(this.hub, r);
+    if (!people) throw new ToolError("invalid", "This turn can't be read whole: say whose ask this order is.", `${cite} Work no person asked for opens from a later turn.`);
+    if (!people.length) return undefined;
+    const words = people.map((id) => getOn(this.hub.db.conn, id)?.name ?? id).join(" and ");
+    if (people.length > 1) throw new ToolError("invalid", `This turn holds ${words}'s words: say whose ask this order is.`, cite);
     const p = getOn(this.hub.db.conn, people[0]!);
-    return p && !p.removedAt ? { person: refOf(p) } : undefined;
+    if (!p || p.removedAt) throw new ToolError("forbidden", `${words} is no longer in this workspace: nothing opens on their ask.`);
+    return { person: refOf(p) };
   }
 
   private create(input: IntakeInput, wake: boolean, asked?: string): { workstreamId: string } {
     if (!store(this.hub).projectGet(input.projectRef)) throw noProject(input.projectRef);
     // Who asked: the author of the message the lead names, whenever it was sent and whatever else its turn took in.
-    const asker = input.channel === "lead" ? this.askerOf(input) : undefined;
+    const asker = input.channel === "lead" ? this.askerOf(input) : input.startedBy ? { person: input.startedBy } : undefined;
     const { workstream, created } = this.records.workstreamCreate({
       projectRef: input.projectRef,
       title: titleOf(input.text),
