@@ -4,11 +4,11 @@
 // only to that order's (in place of the project's of the same name), none to another project's. A secret one is masked
 // in what the session reports, and the node keeps no copy of a value beyond its own 0600 files and the claude's
 // environment.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import { loadOrCreateBoxKey, NodeBoxKey } from "../../src/node/identity.ts";
 import { startupCleanups } from "../../src/node/index.ts";
 import { deliverSecret } from "../../src/node/secrets/index.ts";
 import { sessionVarsPath } from "../../src/node/secrets/env.ts";
@@ -117,8 +117,15 @@ test("vault variables reach shell commands via CLAUDE_ENV_FILE without leaking i
   // Updating a bot's variables while a session is already running refreshes its env.sh immediately for subsequent
   // shell commands without touching Claude's process environment.
   const ROTATED_KEY = "sk-ant-bot-rotated-key-3344";
-  await ok("project_env", { projectId: "p1", set: [{ name: "ANTHROPIC_API_KEY", sealed: sealed(ROTATED_KEY) }], remove: ["API_URL"] });
+  const opens = spyOn(NodeBoxKey.prototype, "open");
+  try {
+    await ok("project_env", { projectId: "p1", set: [{ name: "ANTHROPIC_API_KEY", sealed: sealed(ROTATED_KEY) }], remove: ["API_URL"] });
+    expect(opens.mock.calls.length).toBeLessThanOrEqual(2 + 1 + 2);
+  } finally {
+    opens.mockRestore();
+  }
   expect(shellEnvOf("s-project", ["API_URL", "ANTHROPIC_API_KEY"])).toEqual([undefined, ROTATED_KEY]);
+  expect(shellEnvOf("s-order", ["SHARED", "ANTHROPIC_API_KEY"])).toEqual(["from-order", ROTATED_KEY]);
   expect(envOf("s-project").ANTHROPIC_API_KEY).toBe(WORKSPACE_ANTHROPIC_KEY);
 });
 
