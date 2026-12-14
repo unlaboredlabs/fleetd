@@ -217,7 +217,9 @@ test("each blocker goes once, only on an independent eligible wake, even across 
   const second = kit.park(8, kit.writer("cancelled"));
   await kit.scan();
   expect(kit.sent).toHaveLength(0);
+  // Ada's too: a wake splits per payer, and this one stays a mixed wake of two orders.
   const other = workstream(hub, PROJECT, "Other order");
+  leads(hub).records.workstreamPut({ ...other, startedBy: starter });
   expect((await wake(order.workstreamId, other.workstreamId)).text).not.toContain("Recovery needed:");
   expect((await wake(other.workstreamId)).text).not.toContain("Recovery needed:");
   kit.wiring.hooks.leadWorking = () => true;
