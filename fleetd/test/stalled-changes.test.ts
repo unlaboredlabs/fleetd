@@ -192,7 +192,7 @@ const starter = { personId: "ada", name: "Ada" };
 function delivery() {
   const kit = rig();
   const { hub, order, clock } = kit;
-  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('ada', 'Ada', 'admin', 1), ('bo', 'Bo', 'member', 2)");
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('ada', 'Ada', 'owner', 1), ('bo', 'Bo', 'member', 2)");
   leads(hub).records.workstreamPut({ ...order, startedBy: starter });
   leads(hub).records.leadPut({ projectRef: PROJECT, threadId: thread.threadId, startedAt: order.createdAt, sessionGeneration: 1 });
   const sent: { text: string; id: string }[] = [];

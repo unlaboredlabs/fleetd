@@ -162,6 +162,19 @@ test("a payer with no usable account waits with one plain line, never on a teamm
   expect(sends.length).toBe(sent);
 });
 
+test("with every account removed, a member's turn waits for their own sign-in, never running on the machine's login", async () => {
+  const { accounts, said, sends, turn } = hubOf();
+  accounts.removeHubApi();
+  for (const p of [ola, ada, bo]) accounts.removeSubscription(p.personId);
+  const before = sends.length;
+  await expect(turn(chatInput(said(bo)))).rejects.toThrow("Waiting for Bo's Claude accounts: none is connected.");
+  expect(sends.length).toBe(before);
+  // The machine's own login is the owner's: their turns and the hub's keep running on it, as before anything was set up.
+  expect(await turn(chatInput(said(ola)))).toBeUndefined();
+  expect(await turn({ kind: "background" })).toBeUndefined();
+  expect(sends.length).toBe(before + 2);
+});
+
 test("a payer at their usage limit waits it out, never going on on a teammate's account", async () => {
   const { hub, accounts, sends } = hubOf({ membersUseKey: false });
   const u = usage(hub);
