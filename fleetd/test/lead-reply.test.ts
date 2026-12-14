@@ -2,11 +2,13 @@
 // that entered the running turn (the node's run list and dispatch's bindings, never the text) and that no lead
 // message answers yet (recap's `unanswered`), and always names them, so a newer message stays waiting.
 import { afterEach, expect, test } from "bun:test";
+import { Registry } from "../src/hub/api/registry.ts";
 import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAskOf, unanswered as checkUnanswered } from "../src/hub/chat/unanswered.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
+import { register as registerChat } from "../src/hub/chat/tools.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -18,7 +20,7 @@ import { unanswered } from "../src/hub/leads/recap.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import type { ChatMessage } from "../src/shared/contracts.ts";
+import type { ChatHistoryOutput, ChatMessage } from "../src/shared/contracts.ts";
 import type { RunInfo } from "../src/shared/sessions.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns, nodeTurn } from "./lead-input.ts";
@@ -61,17 +63,29 @@ function setup() {
   const open = () => unanswered(recent());
   const recent = () => hub.db.all<{ data: string }>("SELECT data FROM chat_messages WHERE project_id = 'shop' ORDER BY seq DESC").map((r) => JSON.parse(r.data) as ChatMessage);
   const leadBubbles = () => recent().filter((m) => m.author === "lead").reverse();
-  return { hub, say, reply, open, leadBubbles, clock: t.clock };
+  const finish = async (joined: string[], text: string) => {
+    const runs = turnRuns(joined, "completed");
+    nodeRuns(hub, thread, "gpt-6.3-astra", runs);
+    const messages: ThreadMessage[] = [{ id: "last", runId: joined.at(-1)!, role: "assistant", text, createdAt: new Date(t.clock.now()).toISOString() }];
+    Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+    await mirror(hub, bot, thread);
+    await mirror(hub, bot, thread);
+  };
+  return { hub, say, reply, open, leadBubbles, finish, clock: t.clock };
+}
+
+function turnRuns(joined: string[], status: "running" | "completed"): RunInfo[] {
+  return joined.map((id, i) => ({
+    id,
+    ordinal: i + 1,
+    status: i === joined.length - 1 ? status : "interrupted",
+    ...(i < joined.length - 1 ? { supersededBy: joined[i + 1] } : {}),
+  }));
 }
 
 /** A Codex turn: each earlier run joined the next by a steer at a model step; `queued` wait for the next step. */
 function steered(hub: Parameters<typeof nodeRuns>[0], joined: string[], queued: string[] = []) {
-  const runs: RunInfo[] = joined.map((id, i) => ({
-    id,
-    ordinal: i + 1,
-    status: i === joined.length - 1 ? "running" : "interrupted",
-    ...(i < joined.length - 1 ? { supersededBy: joined[i + 1] } : {}),
-  }));
+  const runs = turnRuns(joined, "running");
   queued.forEach((id, i) => runs.push({ id, ordinal: joined.length + i + 1, status: "queued" }));
   nodeRuns(hub, thread, "gpt-6.3-astra", runs);
 }
@@ -214,6 +228,98 @@ test("a quiet finish after a reply for A alone still leaves B for the unanswered
   expect(chat(hub).answered(bot, b.message)).toBe(false);
   await reply(`[${b.message.messageId}] Nothing is blocked.`);
   expect(chat(hub).answered(bot, b.message)).toBe(true);
+});
+
+test("a busy reply's two info bubbles appear once without a false wait when the final drops both markers", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const { message, run } = await say("What does the dashboard answer?");
+  steered(hub, [run]);
+  const text = "The dashboard is ready.\n\nIt answers: What slows us down?";
+  const posted = await reply("[reply:info] The dashboard is ready.\n\n[reply:info] It answers: What slows us down?");
+  const original = leadBubbles()[0]!;
+  expect(posted).toMatchObject({ result: { messageId: original.messageId } });
+  expect(original).toMatchObject({ text, addressed: [message.messageId], parts: [{ reply: "info" }, { reply: "info" }] });
+  await finish([run], text);
+  const tools = new Registry();
+  registerChat(tools);
+  const reopened = await tools.call(hub, caller("read", true, ada), "chat_history", { projectRef: bot });
+  if ("error" in reopened) throw reopened.error;
+  const { messages, state } = reopened.output as ChatHistoryOutput;
+  expect({ ids: messages.map((entry) => entry.messageId), waiting: state.needsYou }).toEqual({ ids: [message.messageId, original.messageId], waiting: false });
+  expect(messages[1]).toMatchObject({ text, parts: [{ reply: "info" }, { reply: "info" }] });
+});
+
+test.each([
+  ["explicit ask", "[reply:info] What slows us down?", "[reply:ask] What slows us down?"],
+  ["correction", "[reply:info] Build passed.", "Build failed."],
+  ["literal marker", "Use [reply:info] here.", "Use here."],
+  ["fenced marker", "```\n[reply:info] Example\n```", "```\nExample\n```"],
+])("a final with a changed %s still posts after a busy reply", async (kind, posted, final) => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const { run } = await say("Progress?");
+  steered(hub, [run]);
+  await reply(`[reply:info] Update.\n\n${posted}`);
+  await finish([run], `Update.\n\n${final}`);
+  expect(leadBubbles()).toHaveLength(2);
+  expect(chat(hub).state(bot, false).needsYou).toBe(kind === "explicit ask");
+});
+
+test("the same visible paragraphs reassigned to different questions are not an echo", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const first = await say("Import?");
+  const second = await say("Export?");
+  const runs = [first.run, second.run];
+  steered(hub, runs);
+  const from = first.message.messageId;
+  const to = second.message.messageId;
+  await reply(`[${from}] [reply:info] Ready.\n\n[${to}] [reply:info] Pending.`);
+  await finish(runs, `[${to}] Ready.\n\n[${from}] Pending.`);
+  expect(leadBubbles().map((entry) => entry.addressed)).toEqual([[from, to], [to, from]]);
+});
+
+test("repeating the sole addressed ID on a later paragraph does not duplicate a busy reply", async () => {
+  const { hub, say, reply, leadBubbles, finish, open } = setup();
+  const first = await say("Is the import ready?");
+  const second = await say("Check the export too.");
+  const runs = [first.run, second.run];
+  const id = first.message.messageId;
+  steered(hub, runs);
+  await reply(`[${id}] [reply:info] Import passed.\n\n[reply:info] All rows imported.`);
+  await finish(runs, `[${id}] [reply:info] Import passed.\n\n[${id}] [reply:info] All rows imported.`);
+  expect(leadBubbles().map((entry) => entry.addressed)).toEqual([[id]]);
+  expect([...open()]).toEqual([second.message.messageId]);
+});
+
+test("a shared opening does not hide a correction to which question each later paragraph answers", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const first = await say("Import?");
+  const second = await say("Export?");
+  const runs = [first.run, second.run];
+  steered(hub, runs);
+  const from = first.message.messageId;
+  const to = second.message.messageId;
+  const status = (ready: string, pending: string) =>
+    `[${from}] [${to}] [reply:info] Status.\n\n[${ready}] [reply:info] Ready.\n\n[${pending}] [reply:info] Pending.`;
+  await reply(status(from, to));
+  await finish(runs, status(to, from));
+  expect(leadBubbles().map((entry) => entry.parts?.map((part) => part.answers?.messageId))).toEqual([
+    [from, from, undefined],
+    [from, undefined, from],
+  ]);
+});
+
+test("an explicit ask repeating a question already waiting for an answer posts only once", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const first = await say("Check the import.");
+  const second = await say("Can I deploy?");
+  const runs = [first.run, second.run];
+  steered(hub, runs);
+  const start = `[${second.message.messageId}] [reply:info] Build passed.\n\n`;
+  await reply(`${start}Which environment?`);
+  expect(chat(hub).state(bot, false).needsYou).toBe(true);
+  await finish(runs, `${start}[reply:ask] Which environment?`);
+  expect(leadBubbles()).toHaveLength(1);
+  expect(chat(hub).state(bot, false).needsYou).toBe(true);
 });
 
 test("the turn's final text that repeats its reply posts nothing more; new words still post, and a nudge stays for them", async () => {
