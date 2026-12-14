@@ -17,7 +17,7 @@ import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
-import { pollCiWaits, targetUrl } from "../src/hub/tasks/ci_wait.ts";
+import { pollCiWaits, targetUrl, waitCi } from "../src/hub/tasks/ci_wait.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { tellWriter } from "../src/hub/train/back.ts";
 import { trainArea } from "../src/hub/train/index.ts";
@@ -104,8 +104,8 @@ test("another open order can take over only by naming the PR and the replaced wr
   expect(writerOf(kit.train, change.prUrl)).toBe(local.taskId);
 });
 
-for (const source of ["local", "recovery", "separate recovery"]) {
-  test(`a recovery that names the intermediate ${source} writer gets the first wake`, async () => {
+for (const source of ["local", "recovery", "separate recovery", "recovery back to local"]) {
+  test(`the last writer gets the first wake through a takeover: ${source}`, async () => {
     const kit = rig();
     const first = kit.writer("failed", `https://github.com/${repo}/pull/7`);
     const change = kit.park(7, first);
@@ -117,7 +117,7 @@ for (const source of ["local", "recovery", "separate recovery"]) {
     const order = source === "separate recovery" ? workstream(kit.hub, PROJECT, "First recovery") : other;
     const middle = source === "local" ? kit.writer("done", change.prUrl) : replace([first.taskId], order);
     kit.wait(middle, change.prUrl);
-    const current = replace([first.taskId, middle.taskId]);
+    const current = replace([first.taskId, middle.taskId], source === "recovery back to local" ? kit.order : other);
     const sent: string[] = [];
     kit.host.messageTask = async (_, __, taskId) => { sent.push(taskId); };
     await kit.train.tellAuthor(change, "conflicts with main");
@@ -134,6 +134,33 @@ for (const source of ["local", "recovery", "separate recovery"]) {
     expect(sent).toEqual([current.taskId, current.taskId]);
   });
 }
+
+test("closing the original order cannot drop a recovery writer's inherited merge wait alongside its CI wait", async () => {
+  const kit = rig();
+  const first = kit.writer("done", `https://github.com/${repo}/pull/7`);
+  const change = kit.park(7, first, { state: "reviewing" });
+  const service = tasks(kit.hub);
+  const arm = (task: Task, merge: boolean) => waitCi(service, kit.hub.db.conn, kit.clock.ms, task.taskId, change.prUrl, merge);
+  arm(first, true);
+  const other = workstream(kit.hub, PROJECT, "Recover web");
+  const current = TaskRecords.create(kit.hub.db.conn, {
+    ...first, taskId: "", workstreamId: other.workstreamId, state: "running", notDuplicateOf: [first.taskId],
+  });
+  arm(current, false);
+  expect(writerOf(kit.train, change.prUrl)).toBe(current.taskId);
+  kit.train.update(change.changeId, undefined, stored => ({ ...stored, state: "merged" }));
+  service.endFor(PROJECT, kit.order.workstreamId);
+  const sent: string[] = [];
+  service.message = async (_, taskId) => {
+    sent.push(taskId);
+    return service.get(taskId)!;
+  };
+  await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
+    writer: target => writerOf(kit.train, targetUrl(target)), state: () => "merged",
+    read: async () => ({ kind: "over", why: "was merged" }), merge: async () => ({ kind: "merged" }),
+  });
+  expect(sent).toEqual([current.taskId]);
+});
 
 for (const late of [false, true]) {
   test(`green CI ${late ? "after review" : "during review"} does not consume an inherited merge wait`, async () => {

@@ -86,7 +86,7 @@ export interface TrainHost {
   task(taskId: string): TaskView | undefined;
   /** The project's write tasks that are running or done, with their branches. */
   writers(projectRef: ProjectRef): [string, string][];
-  prWriters(change: Change, after: number): { taskId: string; workstreamId: string; pr?: string | null; prUrl?: string | null }[];
+  prWriters(change: Change, after: number): { taskId: string; pr?: string | null; prUrl?: string | null }[];
   /** Tasks.message from `by`; throws its message. */
   messageTask(projectRef: ProjectRef, by: string, taskId: string, text: string): Promise<void>;
   /** What an ended task still waits on that may wake it by itself (its wait_ci, a Monitor), besides its waits on the

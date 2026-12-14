@@ -96,8 +96,10 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
   if (open >= PER_TASK) throw tooManyWaits(taskId, open);
   // Asked again, a wait keeps its start and the failure it last woke for; the newest call says which kind it is.
   db.query(
-    `INSERT INTO ci_waits (task_id, url, created_ms, merged) VALUES (?, ?, ?, ?)
-     ON CONFLICT (task_id, url) DO UPDATE SET
+    `INSERT INTO ci_waits (rowid, task_id, url, created_ms, merged) VALUES (
+       (SELECT rowid FROM ci_waits WHERE task_id = ?1 AND url = ?2 ORDER BY (merged IS NULL) = (?4 IS NULL) DESC LIMIT 1),
+       ?1, ?2, ?3, ?4)
+     ON CONFLICT DO UPDATE SET
        created_ms = CASE WHEN (excluded.merged IS NULL) = (merged IS NULL) THEN created_ms ELSE excluded.created_ms END,
        merged = CASE WHEN excluded.merged IS NULL THEN NULL ELSE COALESCE(merged, '') END`,
   ).run(taskId, canonical, now, merged ? "" : null);
@@ -161,15 +163,10 @@ function setErrors(db: Database, wait: WaitRow, errors: number): void {
 function waiter(db: Database, wait: WaitRow, target: Target, reads: CiReads) {
   if (target.kind !== "pr" || !reads.writer) return wait.task_id;
   try {
-    const owner = reads.writer(target);
-    const stored = db.query<{ task_id: string }, [number, string, number, string | null]>(
+    reads.writer(target);
+    return db.query<{ task_id: string }, [number, string, number, string | null]>(
       "SELECT task_id FROM ci_waits WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS ?")
       .get(wait.rowid, wait.url, wait.created_ms, wait.merged)?.task_id;
-    if (!stored || !owner || stored === owner) return stored;
-    const former = db.query(`SELECT 1 FROM train_waits WHERE kind = ? AND change_id = (
-      SELECT 'X' || n FROM changes WHERE repo = ? AND pr_number = ? ORDER BY n DESC LIMIT 1)`)
-      .get(`former_writer:${stored}`, target.repo.toLowerCase(), target.number);
-    return former ? owner : stored;
   } catch (error) {
     console.warn(`ci wait: writer not read (${wait.url}):`, error);
     return undefined;

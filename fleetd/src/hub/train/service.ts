@@ -636,7 +636,7 @@ export class Train {
       const next = matches[0];
       if (!next) return current === after ? undefined : current;
       for (const other of matches.slice(1)) {
-        if (next.workstreamId !== change.workstreamId || other.workstreamId === change.workstreamId) displaced?.push(other.taskId);
+        if (numberOf(other.taskId) < numberOf(next.taskId)) displaced?.push(other.taskId);
       }
       if (current !== after) displaced?.push(current);
       current = next.taskId;
@@ -668,21 +668,21 @@ export class Train {
     if (!taskId) return;
     const waits = this.records.db.all<{ rowid: number; task_id: string; merging: number }>(
       `SELECT rowid, task_id, merged IS NOT NULL AS merging FROM ci_waits WHERE url = ? COLLATE NOCASE
-       ORDER BY task_id = ? DESC, merging DESC`, [prUrl, taskId]);
-    const [keep, ...others] = waits.filter(wait => {
+       ORDER BY task_id = ? DESC`, [prUrl, taskId]);
+    const writers = waits.filter(wait => {
       if (wait.task_id === taskId || this.records.wait(change.changeId, `former_writer:${wait.task_id}`)) return true;
       const task = this.host.task(wait.task_id);
       return task?.kind === "write" && task.workstreamId === change.workstreamId && sameRef(task.projectRef, change.projectRef) &&
         [task.pr, task.prUrl].some(url => url && prKey(url) === prKey(prUrl));
     });
-    if (!keep || (keep.task_id === taskId && !others.length)) return;
+    if (writers.every(wait => wait.task_id === taskId)) return;
     this.records.db.transaction(db => {
-      const distinct = others.find(wait => wait.merging !== keep.merging);
-      if (distinct) this.records.startWait(change, `former_writer:${distinct.task_id}`, change.headSha, this.nowMs(), taskId);
-      for (const wait of others) {
-        if (wait !== distinct) db.query("DELETE FROM ci_waits WHERE rowid = ?").run(wait.rowid);
+      const kept = new Set<number>();
+      for (const wait of writers) {
+        if (kept.has(wait.merging)) db.query("DELETE FROM ci_waits WHERE rowid = ?").run(wait.rowid);
+        else if (wait.task_id !== taskId) db.query("UPDATE ci_waits SET task_id = ? WHERE rowid = ?").run(taskId, wait.rowid);
+        kept.add(wait.merging);
       }
-      if (keep.task_id !== taskId) db.query("UPDATE ci_waits SET task_id = ? WHERE rowid = ?").run(taskId, keep.rowid);
     });
   }
 
