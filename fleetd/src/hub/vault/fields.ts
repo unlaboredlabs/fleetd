@@ -156,15 +156,32 @@ const RUNS_CODE = new Set([
   // An everyday tool's own options that name a command to run: tar's checkpoint action, make's --eval, a traced
   // shell's prompt, rsync's remote shell, go's -toolexec, cargo's compiler wrapper.
   "TAR_OPTIONS", "MAKEFLAGS", "PS4", "RSYNC_RSH", "GOFLAGS", "RUSTC_WRAPPER",
+  // The compiler a build runs: cargo's, make's and every configure script's.
+  "RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CC", "CXX",
 ]);
 const RUNS_CODE_PREFIXES = ["LD_", "DYLD_", "GIT_", "BASH_FUNC_", "NPM_CONFIG_"];
 
-/** `checkEnvName`, and refused too: a name that runs code in later sessions. For a variable an agent stores. */
+/** Variables that change where later sessions' commands connect or which settings they read: a proxy, the
+ * certificates trusted, a package index, the Docker daemon, the folder tools read their config from. An agent's
+ * `vault_store` never sets one either (git's and npm's own are RUNS_CODE_PREFIXES'). Compared in capitals. */
+const REDIRECTS = new Set([
+  "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+  "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "BUN_CONFIG_REGISTRY", "UV_INDEX_URL",
+  "DOCKER_HOST", "XDG_CONFIG_HOME",
+]);
+
+/** `checkEnvName`, and refused too: a name that runs code in later sessions, or sends their traffic or settings
+ * elsewhere. For a variable an agent stores. */
 export function checkStoreName(name: string): void {
   checkEnvName(name);
   const upper = name.toUpperCase();
+  const fix = "Store it under a plain name; a person may set it in the bot's Vault.";
   if (RUNS_CODE.has(upper) || RUNS_CODE_PREFIXES.some((p) => upper.startsWith(p))) {
-    throw invalid(`${name} changes what later sessions run: an agent can't store it.`, "Store it under a plain name; a person may set it in the bot's Vault.");
+    throw invalid(`${name} changes what later sessions run: an agent can't store it.`, fix);
+  }
+  if (REDIRECTS.has(upper)) {
+    throw invalid(`${name} changes where later sessions connect or read their settings: an agent can't store it.`, fix);
   }
 }
 

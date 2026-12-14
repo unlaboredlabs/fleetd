@@ -53,15 +53,53 @@ export function toolsList(tools: Registry): { tools: JsonObject[] } {
   };
 }
 
+/**
+ * The sessions one key keeps at once. There is no DELETE and a session never ends by itself, so a key that keeps
+ * opening them would grow the workspace's memory for its whole life: past this, the key's least recently used session
+ * closes instead. Its next request gets 404, at which a client starts a new session (as `fleetd mcp` does).
+ */
+export const MAX_SESSIONS_PER_KEY = 32;
+
 /** The tools/list result and the sessions `initialize` opened, for the hub's life (there is no DELETE). */
 export class McpEndpoint {
   private list: { tools: JsonObject[] } | undefined;
   /** The list as sent, serialized once: it is the largest answer /mcp gives. */
   private listJson: string | undefined;
-  /** Session id → negotiated protocol. */
-  private readonly sessions = new Map<string, string>();
+  /** Session id → negotiated protocol, and the key that opened it. */
+  private readonly sessions = new Map<string, { protocol: string; keyId: string }>();
+  /** Each key's open sessions, the least recently used first. */
+  private readonly byKey = new Map<string, Set<string>>();
 
   constructor(private readonly tools: Registry) {}
+
+  /** The sessions open now, every key's together. */
+  sessionCount(): number {
+    return this.sessions.size;
+  }
+
+  /** A new session of `keyId`'s; its least recently used ones make way past MAX_SESSIONS_PER_KEY. */
+  private open(keyId: string, protocol: string): string {
+    const mine = this.byKey.get(keyId) ?? new Set<string>();
+    this.byKey.set(keyId, mine);
+    for (const oldest of mine) {
+      if (mine.size < MAX_SESSIONS_PER_KEY) break;
+      mine.delete(oldest);
+      this.sessions.delete(oldest);
+    }
+    const session = crypto.randomUUID();
+    mine.add(session);
+    this.sessions.set(session, { protocol, keyId });
+    return session;
+  }
+
+  /** The session's protocol, and the session now its key's most recently used; undefined when there is none. */
+  private use(session: string): string | undefined {
+    const found = this.sessions.get(session);
+    if (found === undefined) return undefined;
+    const theirs = this.byKey.get(found.keyId);
+    if (theirs?.delete(session)) theirs.add(session);
+    return found.protocol;
+  }
 
   /** Built on first use, once every module has registered its tools. */
   toolsList(): { tools: JsonObject[] } {
@@ -101,8 +139,7 @@ export class McpEndpoint {
       const params = rpc.params;
       const requested = isObject(params ?? null) ? (params as JsonObject).protocolVersion : undefined;
       const protocol = PROTOCOLS.find((p) => p === requested) ?? PROTOCOLS[0];
-      const session = crypto.randomUUID();
-      this.sessions.set(session, protocol);
+      const session = this.open(caller.keyId, protocol);
       const result = {
         protocolVersion: protocol,
         capabilities: { logging: {}, tools: { listChanged: true }, completions: {} },
@@ -122,7 +159,7 @@ export class McpEndpoint {
         rpcError(id ?? null, -32600, "MCP-Session-Id header is required; send initialize to start a session", "InvalidRequest"),
       );
     }
-    const protocol = this.sessions.get(sessionId);
+    const protocol = this.use(sessionId);
     if (protocol === undefined) return empty(404);
     const asked = req.headers.get(PROTOCOL_HEADER);
     if (asked !== null) {

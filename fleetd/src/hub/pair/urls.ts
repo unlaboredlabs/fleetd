@@ -46,7 +46,7 @@ export function expand6(addr: string): string[] {
   );
 }
 
-const isLoopback = (ip: string) => {
+export const isLoopback = (ip: string) => {
   if (isIP(ip) === 4) return v4(ip)[0] === 127;
   const g = expand6(ip);
   return g.slice(0, 7).every((x) => x === "0") && g[7] === "1";

@@ -17,6 +17,8 @@ export function nodeKey() {
 
 export type FakeNodeOptions = {
   machineId?: string;
+  /** The name its hello gives; its machine id by default. */
+  name?: string;
   key?: ReturnType<typeof nodeKey>;
   enrollToken?: string;
   capabilities?: string[];
@@ -88,7 +90,7 @@ export class FakeNode {
     this.sendNow({
       t: "hello",
       machineId: this.machineId,
-      name: this.machineId,
+      name: o.name ?? this.machineId,
       tags: [],
       nodeVersion: o.nodeVersion ?? "0.0.0-test",
       protocol: o.protocol ?? PROTOCOL_VERSION,

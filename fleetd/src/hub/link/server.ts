@@ -160,7 +160,10 @@ class Refused extends Error {
   }
 }
 
-/** A hello, checked for the fields NodeHello requires. */
+/** A machine's name, in characters: a hello's longer one is cut to it, as a device's name is at pairing. */
+export const MAX_MACHINE_NAME = 64;
+
+/** A hello, checked for the fields NodeHello requires; its name cut to MAX_MACHINE_NAME. */
 function readHello(frame: Record<string, unknown>): NodeHello | undefined {
   const str = (v: unknown) => typeof v === "string";
   const optional = (v: unknown) => v === undefined || v === null || typeof v === "string";
@@ -181,6 +184,9 @@ function readHello(frame: Record<string, unknown>): NodeHello | undefined {
   ) {
     return undefined;
   }
+  // Checked by length first: spreading megabytes into characters to count them is the cost this spares.
+  const name = frame.name as string;
+  if (name.length > MAX_MACHINE_NAME) frame.name = [...name.slice(0, MAX_MACHINE_NAME * 2)].slice(0, MAX_MACHINE_NAME).join("");
   return frame as unknown as NodeHello;
 }
 

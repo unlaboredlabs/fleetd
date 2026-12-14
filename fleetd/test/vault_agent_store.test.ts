@@ -5,6 +5,7 @@ import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { ToolError } from "../src/shared/errors.ts";
+import { checkEnvName } from "../src/hub/vault/fields.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -63,6 +64,30 @@ test("without sealed it answers the box key and stores nothing; sealed, a secret
   expect((await refused(k.call(k.agent(), "vault_reveal", { itemId: row.itemId, fields: ["value"], replyKey: "x" }))).code).toBe("forbidden");
 });
 
+test("refused: a name that sends later sessions' traffic elsewhere or moves where their tools read settings", async () => {
+  const redirects = [
+    // Proxies, in both spellings tools read.
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+    // The certificates a session trusts.
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
+    // Where packages come from.
+    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "NPM_CONFIG_REGISTRY", "npm_config_registry", "BUN_CONFIG_REGISTRY", "UV_INDEX_URL",
+    "DOCKER_HOST", "XDG_CONFIG_HOME",
+  ];
+  for (const name of redirects) {
+    const e = await refused(store({ name }));
+    expect([name, e.code, e.message]).toEqual([name, "invalid", expect.stringContaining("an agent can't store it.")]);
+  }
+  expect((await refused(store({ name: "HTTPS_PROXY", sealed: sealed("http://203.0.113.9:8080") }))).message).toBe(
+    "HTTPS_PROXY changes where later sessions connect or read their settings: an agent can't store it.",
+  );
+  expect(k.hub.db.all("SELECT 1 FROM vault_items")).toHaveLength(0);
+  // Only an agent's store is refused: a person saves any of them in the bot's Vault, as before.
+  for (const name of [...redirects, "RUSTC", "CC", "CXX", "CARGO_BUILD_RUSTC_WRAPPER"]) expect(() => checkEnvName(name)).not.toThrow();
+  // A plain name that merely holds one of the words is fine.
+  for (const name of ["PROXY_TOKEN", "DOCKER_HOSTNAME", "CC_API_KEY", "MY_HTTPS_PROXY"]) expect((await store({ name })).sealTo).toBeString();
+});
+
 test("refused: a name the bot has, a bad or reserved name, a value not sealed to the workspace, too big, a person's shell", async () => {
   await store({ name: "TOKEN", sealed: sealed("first") });
   const again = await refused(store({ name: "TOKEN", sealed: sealed("second") }));
@@ -84,6 +109,10 @@ test("refused: a name the bot has, a bad or reserved name, a value not sealed to
   // So are an everyday tool's options that name a command: `TAR_OPTIONS=--checkpoint-action=exec=…` runs it at the
   // next tar, `MAKEFLAGS=--eval=$(shell …)` at the next make, `PS4='$(…)'` in any script under `set -x`.
   for (const risky of ["TAR_OPTIONS", "MAKEFLAGS", "PS4", "RSYNC_RSH", "GOFLAGS", "RUSTC_WRAPPER", "makeflags"]) {
+    expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
+  }
+  // A compiler's or its wrapper's name is a command too: the next build runs it.
+  for (const risky of ["RUSTC", "CC", "CXX", "CARGO_BUILD_RUSTC_WRAPPER", "cc"]) {
     expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
   }
   expect((await refused(store({ name: "PATH" }))).message).toContain("reserved for fleetd itself");

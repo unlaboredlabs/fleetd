@@ -19,6 +19,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { isHuman } from "../api/grants.ts";
 import { hubId } from "../link/server.ts";
+import { clientOf } from "../http/client.ts";
 import { json, type Route } from "../http/route.ts";
 import { announce, change } from "../people/events.ts";
 import { people } from "../people/store.ts";
@@ -36,6 +37,12 @@ export const POLL_INTERVAL_SEC = 2;
 const MAX_STARTS = 10;
 /** Sign-ins open at once, from everyone together. */
 const MAX_PENDING = 200;
+/**
+ * Sign-ins one address keeps open at once. A sign-in waits ten minutes and a start takes no key, so without this two
+ * addresses starting as fast as they may held all MAX_PENDING and nobody else could sign in. Past it, the address's
+ * oldest makes way: a person who ran `fleetd login` again and again is never told to wait.
+ */
+export const MAX_PENDING_PER_ADDRESS = 5;
 const MAX_DEVICE_NAME = 64;
 
 type Answer = { allow: false } | { allow: true; personId: PersonId; role: Role };
@@ -44,6 +51,8 @@ type Pending = {
   tokenHash: string;
   userCode: string;
   deviceName: string;
+  /** Whose it is: the starting address's `bucket`. */
+  from: string;
   expiresMs: number;
   lastPollMs: number;
   answer?: Answer;
@@ -77,8 +86,17 @@ export class Logins {
     return true;
   }
 
-  start(deviceName: string, now: number): { deviceCode: string; token: string; pending: Pending } | undefined {
+  /** The sign-ins open now. */
+  pendingCount(): number {
+    return this.byDevice.size;
+  }
+
+  start(deviceName: string, now: number, addr?: string): { deviceCode: string; token: string; pending: Pending } | undefined {
     this.sweep(now);
+    const from = bucket(addr);
+    // Oldest first, as a Map keeps them: the address's own make way before the workspace's count is looked at.
+    const theirs = [...this.byDevice.values()].filter((p) => p.from === from);
+    for (const old of theirs.slice(0, Math.max(0, theirs.length - (MAX_PENDING_PER_ADDRESS - 1)))) this.close(old);
     if (this.byDevice.size >= MAX_PENDING) return undefined;
     const deviceCode = secret("");
     const token = secret("");
@@ -87,6 +105,7 @@ export class Logins {
       tokenHash: sha256(token),
       userCode: newCode(),
       deviceName,
+      from,
       expiresMs: now + LOGIN_TTL_MS,
       lastPollMs: 0,
     };
@@ -138,7 +157,9 @@ const roleEverywhere = (caller: Caller): Role | undefined =>
   (["admin", "operate", "read"] as const).find((role) => allowsEverywhere(caller, role));
 
 /** `POST /login/start`. */
-export const loginStart: Route = async (req, { hub, ip }) => {
+export const loginStart: Route = async (req, { hub, ip: peer }) => {
+  // Behind a proxy on the workspace's machine, the client it names: the peer there is everyone.
+  const ip = clientOf(hub, req, peer);
   const now = hub.clock.now();
   const all = logins(hub);
   if (!all.allowStart(ip, now)) {
@@ -148,7 +169,7 @@ export const loginStart: Route = async (req, { hub, ip }) => {
   if (request === undefined) {
     return failure(400, "invalid", 'Expected {"deviceName": "<this computer\'s name>"}.', "Sign in with `fleetd login`.");
   }
-  const started = all.start(deviceName(request.deviceName), now);
+  const started = all.start(deviceName(request.deviceName), now, ip);
   if (started === undefined) {
     return failure(429, "rate_limited", "Too many sign-ins are waiting on this workspace.", "Wait a few minutes, then run `fleetd login` again.");
   }
