@@ -38,7 +38,7 @@ export type LineKind =
 
 export type InterruptedRun = { thread: ThreadRef; runId: string; carries: boolean; messageIds?: string[] };
 
-export type ReviewLimitNotice = { fold: string; current(): boolean; accepted(): void };
+export type ReviewLimitNotice = { fold: string; current(): Promise<boolean>; accepted(): void };
 
 /** Why a lead wakes: a person's order, or a line the area that raises it renders itself. */
 export type Trigger =

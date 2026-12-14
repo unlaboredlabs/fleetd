@@ -385,6 +385,11 @@ export class LeadWakes {
     const wiring = leadWiring(this.hub);
     const thread = threadOf(lead);
     const online = wiring.ports.isOnline?.(thread.machineId) !== false;
+    const limits = new Set<Trigger>();
+    if (online) for (const trigger of all) {
+      if (trigger.kind === "line" && trigger.reviewLimit && await trigger.reviewLimit.current()) limits.add(trigger);
+      if (signal.aborted) return;
+    }
     // The lead's first message listed every intent made before it started; a wake would say it twice.
     // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped,
     // and one answered for some of its messages asks only for the rest.
@@ -405,7 +410,7 @@ export class LeadWakes {
         }
         return [{ ...t, cutOff: { ...t.cutOff, messageIds: open.map((message) => message.messageId) } }];
       }
-      if (t.reviewLimit && !t.reviewLimit.current()) return [];
+      if (t.reviewLimit && !limits.has(t)) return [];
       if (t.mainRed !== undefined) {
         if (!online) return [];
         const notice = redPending(this.hub, r, t.mainRed);
@@ -520,9 +525,9 @@ export class LeadWakes {
         });
         if (input.kind === "unknown" && input.asked) setFact(this.hub, r, input.asked, "queued", run);
         alerts.push(...red.filter((notice) => !alerts.some((alert) => alert.key === notice.key)));
-        if (follow || alerts.length) withoutRed(this.hub).set(id, () => {
+        if (follow || alerts.length || limits.size) withoutRed(this.hub).set(id, () => {
           if (follow) throw new RedDeferred();
-          triggers = triggers.filter((trigger) => trigger.kind !== "line" || trigger.mainRed === undefined);
+          triggers = triggers.filter((trigger) => trigger.kind !== "line" || (trigger.mainRed === undefined && !trigger.reviewLimit));
           if (!triggers.length) throw new RedDeferred();
           alerts.length = 0;
           return renderWake(set, this.digestToSend(r, false, false).text, triggers);

@@ -18,6 +18,7 @@ import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { WriteQueue } from "../src/hub/queue/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
 import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
@@ -1315,7 +1316,7 @@ test("partial delivery requires the original eligible writer, fresh head and no 
   expect(moved.k.host.sends).toHaveLength(0);
 });
 
-test("the last round's parked review reaches the lead once through restart before and after the wake flush", async () => {
+async function parkedLastRound() {
   const fixture = lab();
   const { k } = fixture;
   const first = await fixture.start();
@@ -1356,6 +1357,11 @@ test("the last round's parked review reaches the lead once through restart befor
       await wakes["flushing"];
     } };
   };
+  return { fixture, k, first, head, fixed, sent, restart };
+}
+
+test("the last round's parked review reaches the lead once through restart before and after the wake flush", async () => {
+  const { fixture, k, first, head, fixed, sent, restart } = await parkedLastRound();
   const before = await restart();
   expect(before.pending).toHaveLength(1);
   before.hub.shutdown.abort();
@@ -1394,6 +1400,59 @@ test("the last round's parked review reaches the lead once through restart befor
   expect(k.host.spawns).toHaveLength(6);
   after.hub.shutdown.abort();
 });
+
+test("a hold added while the last-round notice is pending defers it until release", async () => {
+  const { k, sent, restart } = await parkedLastRound();
+  const { hub, train, flush } = await restart();
+  const pull = k.gh.pulls.get(32)!;
+  pull.labels.push("hold");
+  await train.step(REPO);
+  await flush();
+  expect(sent).toHaveLength(0);
+  pull.labels.pop();
+  await train.step(REPO);
+  await flush();
+  expect(sent).toEqual([expect.stringContaining("balance doubled")]);
+  hub.shutdown.abort();
+});
+
+for (const fallback of [false, true]) {
+  test(`a last-round notice stays out of ${fallback ? "a fallback write with other work" : "an offline lead's queue"}`, async () => {
+    const { fixture, k, first, head, sent, restart } = await parkedLastRound();
+    const { hub, train, flush } = await restart();
+    let online = false;
+    const queue = new WriteQueue(hub, {
+      isConnected: () => online,
+      awaitLive: (_machine, signal) => new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve())),
+      sendWith: async (_target, message) => { sent.push(message); return {}; },
+    });
+    const { ports } = leadWiring(hub);
+    ports.isOnline = () => fallback || online;
+    ports.send = async (target, text, id) => (await queue.send(target, text, id)).queued;
+    if (fallback) leadWakes(hub).trigger(PROJECT, { kind: "line", line: "task_result", text: "Other work" });
+    await flush();
+    expect(k.db.all("SELECT 1 FROM train_waits WHERE kind LIKE 'review-limit:%'")).toHaveLength(0);
+    if (fallback) {
+      k.pr(32, first.branch, { "a.ts": "fourth revision\n" });
+      await train.step(REPO);
+      expect(fixture.change().headSha).not.toBe(head);
+      online = true;
+      await queue["flush"](PROJECT.machineId);
+      expect(sent).toEqual([expect.stringContaining("Other work")]);
+      expect(sent[0]).not.toContain("balance doubled");
+    } else {
+      expect(k.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+      k.clock.ms += 25 * 60 * 60 * 1000;
+      hub.shutdown.abort();
+      const resumed = await restart();
+      await resumed.flush();
+      expect(sent).toEqual([expect.stringContaining("balance doubled")]);
+      resumed.hub.shutdown.abort();
+    }
+    queue.stop();
+    hub.shutdown.abort();
+  });
+}
 
 test("only confirmed open evidence goes early, never at the round limit", async () => {
   const l = lab();

@@ -814,15 +814,15 @@ export class Reviews implements ReviewGate {
     const unseen = (finding: StoredFinding) => records.wait(changeId, key(finding))?.head !== headSha;
     const fresh = fixes.filter(unseen);
     if (!fresh.length) return;
-    const pull = await this.partialPull(change, run);
-    if (!pull || held(pull)) return;
-    const current = () => {
+    const current = async () => {
+      const pull = await this.partialPull(change, run);
+      if (!pull || held(pull) || this.stopped.signal.aborted) return false;
       const active = runOf(this.db, changeId);
       const order = this.host.workstream(workstreamId);
       return !!active && active.generation === run.generation && !active.pending && !active.settled && !active.deliveryError &&
         !!order?.open && sameRef(order.projectRef, projectRef) && !!this.stillWaiting(change, run, false) && fresh.every(unseen);
     };
-    if (!current()) return;
+    if (!await current()) return;
     const accepted = () => {
       if (!this.current(change)) return;
       this.db.transaction(() => {
