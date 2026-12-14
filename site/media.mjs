@@ -49,7 +49,7 @@ export function files() {
 
 /** home.html with each media file in `urls` (name -> URL) loaded from there, and the rest from site/. */
 export function rewrite(html, urls) {
-  const clips = Object.fromEntries([...urls].filter(([name]) => !name.endsWith(".jpg")));
+  const clips = Object.fromEntries([...urls].filter(([name]) => !name.endsWith(".jpg")).sort());
   return html.replace(LITERAL, (whole, name) => urls.get(name) ?? whole).replace(MAP, `var fleetdMedia=${JSON.stringify(clips)};`);
 }
 

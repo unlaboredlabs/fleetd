@@ -18,5 +18,8 @@ GEMINI.md
 /site/docs/
 # The Vercel build's assembled output directory (site/build.mjs, outputDirectory in site/vercel.json).
 /site/dist/
+/.wrangler/
+/site/cloudflare/.wrangler/
+/site/cloudflare/node_modules/
 # A bun install at the root writes a lockfile nothing uses: the root package.json is the package fleetd's cloud pins, and the runtime's own lock is fleetd/bun.lock.
 /bun.lock

@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm ci --prefix ../docs/site --no-audit --no-fund && npm run build --prefix ../docs/site && npx --yes pagefind@1.5.2 --site docs && node build.mjs",
+  "buildCommand": "npm ci --prefix ../docs/site --no-audit --no-fund && npm run build --prefix ../docs/site && node ../docs/site/search.mjs && node build.mjs",
   "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../docs/site && node media.mjs unchanged",
   "outputDirectory": "dist",
   "cleanUrls": true,

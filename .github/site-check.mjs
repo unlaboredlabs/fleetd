@@ -146,7 +146,7 @@ if (media.status !== 0) errors.push(media.stderr.trim() || "site/media.mjs check
 const distCheck = spawnSync(process.execPath, ["site/build.mjs", "check"], { encoding: "utf8" });
 process.stdout.write(distCheck.stdout);
 if (distCheck.status !== 0) errors.push(distCheck.stderr.trim() || "site/build.mjs check failed");
-const siteTests = spawnSync(process.execPath, ["--test", "site/site.test.mjs"], { encoding: "utf8" });
+const siteTests = spawnSync(process.execPath, ["--test", "site/site.test.mjs", "site/cloudflare/worker.test.mjs"], { encoding: "utf8" });
 process.stdout.write(siteTests.stdout);
 if (siteTests.status !== 0) errors.push(siteTests.stderr.trim() || "site/site.test.mjs failed");
 
