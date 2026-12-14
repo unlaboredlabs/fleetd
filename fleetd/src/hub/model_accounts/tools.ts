@@ -20,6 +20,7 @@ import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import type { Usage } from "../usage/service.ts";
 import { ModelAccountStore } from "./index.ts";
 import { type Provider, providerFor } from "./providers.ts";
 
@@ -94,8 +95,9 @@ export function register(tools: Registry): void {
     const before = s.subscription(account);
     // A new sign-in replaces the one before everywhere: the others forget theirs, then get this one.
     const others = (before?.sealedOn ?? []).filter((x) => x.machineId !== m && x.fingerprint !== fingerprint).map((x) => x.machineId);
+    const same = before?.sealedOn.some((seal) => seal.fingerprint === fingerprint);
     const subscription: ModelSubscription = {
-      connectedAt: before && before.sealedOn.some((x) => x.fingerprint === fingerprint) ? before.connectedAt : isoMs(hub.clock.now()),
+      connectedAt: same && before ? before.connectedAt : isoMs(hub.clock.now()),
       plan: signedIn,
       sealedOn: [
         ...(before?.sealedOn ?? []).filter((x) => x.machineId !== m && x.fingerprint === fingerprint),
@@ -103,6 +105,7 @@ export function register(tools: Registry): void {
       ].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0)),
     };
     s.putSubscription(account, subscription);
+    if (!same && (before || account === p.personId)) await hub.peek<Usage>("usage")?.reconnected(`${s.provider.name}:${account}`);
     // A lead refused for the account it ran on carries on with this one.
     signedInAgain(hub);
     await forgetOn(hub, s.provider, account, others);

@@ -656,6 +656,8 @@ export type Resumed = { threadId: string; kind: ParkedKind; taskId?: string };
 /** Why a usage.resumed went out, as its `by` says: "reset", "check", "unchecked", "turn", or who ran usage_resume. */
 function resumedWhy(by: string): string {
   switch (by) {
+    case "signin":
+      return "a new sign-in replaced this login";
     case "reset":
       return "the limit reset";
     case "check":

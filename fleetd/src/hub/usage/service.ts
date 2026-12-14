@@ -318,6 +318,19 @@ export class Usage {
     return this.op(() => this.pump());
   }
 
+  reconnected(account: string): Promise<void> {
+    return this.op(async () => {
+      await this.pump();
+      for (const [login, state] of this.state.machines) {
+        if (splitLogin(login)[1] !== account) continue;
+        const parked = this.state.parkedOn(login);
+        if (!state.breaker && !state.exhausted.size && !state.recent.length && !parked.length) continue;
+        this.emit(resumedEvent(login, isoMs(this.nowMs()), [], true, "signin")!);
+        await this.resumeThreads(login, parked, false, "signin");
+      }
+    });
+  }
+
   /** Why a new turn may not start on the machine's own login now, as a queued reason ("usage: paused until …"). */
   gate(machineId: string): string | undefined {
     return this.gateFor(machineId, undefined);

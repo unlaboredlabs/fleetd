@@ -9,12 +9,13 @@ const readers = new WeakMap<HubDb, RoomOf>();
 export const setRoomReader = (db: HubDb, read: RoomOf): void => void readers.set(db, read);
 export const roomReader = (db: HubDb): RoomOf | undefined => readers.get(db);
 
-export function windowsRoom(limits: LoginLimit[], key: string, nowMs: number): Room | undefined {
+export function windowsRoom(limits: LoginLimit[], key: string, nowMs: number, connectedAt?: string): Room | undefined {
   let room: number | undefined;
   let until: number | undefined;
   const latest = new Map<string, LoginLimit>();
   for (const limit of limits) {
     if (limit.account !== key) continue;
+    if (connectedAt && limit.observedAt && limit.observedAt < connectedAt) continue;
     const previous = latest.get(limit.limitType);
     if (!previous || (limit.observedAt ?? "") >= (previous.observedAt ?? "")) latest.set(limit.limitType, limit);
   }

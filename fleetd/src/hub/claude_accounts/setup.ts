@@ -29,7 +29,7 @@ export type Whose = { hub: true } | { person: string } | { removed: true; why?: 
 export { accountFromKey, accountKey, accountOf, modelAccountKey };
 export const newAccountId = (personId: string) => `${personId}.${crypto.randomUUID().replaceAll("-", "")}`;
 export type Room = { limited?: boolean; until?: string; room?: number };
-export type RoomOf = (key: string, machine?: string) => Room | undefined;
+export type RoomOf = (key: string, machine?: string, connectedAt?: string) => Room | undefined;
 export type CurrentAccount = string | { retry: string };
 
 /** One way some work could run, and whether it is there. */
@@ -112,7 +112,7 @@ export class Setup {
   }
 
   room(account: ClaudeAccount, machine?: string): Room | undefined {
-    return this.reading?.(modelAccountKey(this.provider, account), machine);
+    return this.reading?.(modelAccountKey(this.provider, account), machine, this.subscriptions.get(accountKey(account))?.connectedAt);
   }
 
   private plans(person: string): Way[] {

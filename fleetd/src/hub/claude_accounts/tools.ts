@@ -19,6 +19,7 @@ import { resumeAllIntros } from "../projects/intro.ts";
 import { invalidateServed } from "../projects/served.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import type { Usage } from "../usage/service.ts";
 import { accountKey, accountOf, ClaudeAccountStore, newAccountId } from "./index.ts";
 import { accountRemoved, activePeople, administrator, me as person, refOf, RUNS_ON_GONE } from "./people.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
@@ -168,8 +169,10 @@ export function register(tools: Registry): void {
     if (seals.length > 0 && (await tokenRefused(hub, account, seals))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
     const [held, problems] = await relay(hub, account, seals, undefined, before?.sealedOn ?? []);
     if (held.length === 0) throw noneTook(problems);
-    const subscription = { sealedOn: held, connectedAt: before?.connectedAt ?? isoMs(hub.clock.now()) };
+    const same = before?.sealedOn.some((old) => held.some((seal) => seal.fingerprint === old.fingerprint));
+    const subscription = { sealedOn: held, connectedAt: same && before ? before.connectedAt : isoMs(hub.clock.now()) };
     s.putSubscription(accountKey(account), subscription);
+    if (!same && (before || accountKey(account) === p.personId)) await hub.peek<Usage>("usage")?.reconnected(accountKey(account));
     // A lead Claude refused for its sign-in carries on with this one.
     signedInAgain(hub);
     void spread(hub);
@@ -211,8 +214,10 @@ export function register(tools: Registry): void {
     if (fingerprint === undefined) throw new ToolError("failed", `${m} kept no subscription.`, SIGN_IN_AGAIN);
     // A new token replaces the one before everywhere: the other machines forget theirs, then get this one.
     const others = (before?.sealedOn ?? []).filter((x) => x.machineId !== m).map((x) => x.machineId);
-    const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: before?.connectedAt ?? isoMs(hub.clock.now()), signedIn: true };
+    const same = before?.sealedOn.some((seal) => seal.fingerprint === fingerprint);
+    const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: same && before ? before.connectedAt : isoMs(hub.clock.now()), signedIn: true };
     s.putSubscription(key, subscription);
+    if (!same && (before || key === p.personId)) await hub.peek<Usage>("usage")?.reconnected(key);
     // A lead Claude refused for its sign-in carries on with this one.
     signedInAgain(hub);
     await forget(hub, account, others);

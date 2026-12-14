@@ -92,8 +92,8 @@ function accountOf(hub: Hub, thread: ThreadKey): string | undefined {
   }
 }
 
-function roomOn(hub: Hub, u: Usage, key: string): Room | undefined {
-  const reading = windowsRoom(link(hub).accountLimits(), key, hub.clock.now());
+function roomOn(hub: Hub, u: Usage, key: string, connectedAt?: string): Room | undefined {
+  const reading = windowsRoom(link(hub).accountLimits(), key, hub.clock.now(), connectedAt);
   const paused = u.limited(key);
   if (!paused) return reading;
   const until = [reading?.until, paused.until].filter(Boolean).sort().at(-1);
@@ -175,7 +175,7 @@ export const usage = (hub: Hub): Usage =>
           await queuePorts(h).send(thread, message, id);
         },
       });
-      setRoomReader(h.db, (key) => roomOn(h, meter, key));
+      setRoomReader(h.db, (key, _machine, connectedAt) => roomOn(h, meter, key, connectedAt));
       return meter;
     },
   );
