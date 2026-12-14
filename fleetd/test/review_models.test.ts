@@ -20,7 +20,7 @@ import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
-import { openFindings, replacementModel, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
+import { openFindings, replacementModel, replanError, type ReviewDecision, unchangedFindings } from "../src/hub/reviews/plan.ts";
 import { latest, openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
 import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -75,6 +75,12 @@ function lab() {
 }
 
 test("cloud #1737: fresh demands on untouched lines cannot keep restarting review after each fix", async () => {
+  const removed = [1, 2, 3].map(line => ({ ...bug("removed guard"), line }));
+  const deletionNotes = (after?: string) => unchangedFindings(removed, "before", "after", async (_, sha) =>
+    sha === "before" ? "start\nguard\ncharge\n" : after);
+  expect(await deletionNotes("start\ncharge\n")).toEqual([0, 2]);
+  expect(await deletionNotes("start\nguard\n")).toEqual([0]);
+  expect(await deletionNotes()).toEqual([]);
   const fixture = lab();
   const { k, report, change, run } = fixture;
   k.host.picked = k.host.picked.slice(0, 1);
@@ -94,6 +100,12 @@ test("cloud #1737: fresh demands on untouched lines cannot keep restarting revie
   expect(latest(k.db, first.prUrl, { run: run() })[0]?.items?.map(item => item.severity)).toEqual(["nonBlocking", "nonBlocking"]);
   expect(fixture.reviews.gateReady(change())).toBe(true);
   expect(change().reviews[0]).toMatchObject({ blocking: 0, nonBlocking: 2 });
+  const github = k.train.github;
+  const file = (path: string, sha: string) => github.reviewFile(REPO, path, sha);
+  const base = await github.branchSha(REPO, "main");
+  expect(await unchangedFindings([bug("new file defect")], base, change().headSha, file)).toEqual([]);
+  const missing = "f".repeat(40);
+  expect(await unchangedFindings([bug("late demand")], missing, change().headSha, file)).toEqual([0]);
 });
 
 test("only a falling must-fix count extends the cap, one round at a time", async () => {

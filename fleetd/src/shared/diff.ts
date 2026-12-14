@@ -255,9 +255,13 @@ function edits(l1: string[], l2: string[]) {
 }
 
 export function changedLines(original: string, modified: string) {
-  return edits(lineSplit(original), lineSplit(modified))
-    .filter(edit => edit.new.end > edit.new.start)
-    .map(edit => ({ first: edit.new.start + 1, last: edit.new.end }));
+  const before = lineSplit(original);
+  const after = lineSplit(modified);
+  if (!after.length) return before.length ? [{ first: 1, last: before.length }] : [];
+  return edits(before, after).map(({ new: { start, end } }) => ({
+    first: Math.min(start + 1, after.length),
+    last: Math.max(start + 1, end),
+  }));
 }
 
 /** `diffy::create_patch(original, modified)`, as text. */

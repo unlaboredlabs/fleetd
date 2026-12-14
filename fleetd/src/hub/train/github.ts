@@ -1048,6 +1048,16 @@ export class TrainGitHub {
     throw GhError.failed(`${path} on ${branch}: ${r.message}`);
   }
 
+  async reviewFile(repo: string, path: string, sha: string): Promise<string | undefined | null> {
+    const text = await this.file(repo, path, sha);
+    if (text !== undefined) return text;
+    const commit = `repos/${repo}/git/commits/${sha}`;
+    const result = await this.call("GET", commit);
+    if (result.ok) return undefined;
+    if (result.status === 404) return null;
+    throw TrainGitHub.failed(commit, result.status, result.message);
+  }
+
   /** The names of the files in the directory `dir` on `branch`; none when it has no such directory. */
   async fileNames(repo: string, rawDir: string, branch: string): Promise<string[]> {
     const at = encodeUrl(branch, false);

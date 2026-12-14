@@ -137,7 +137,7 @@ export function replacementModel(slot: Slot, slots: readonly Slot[], picks: read
 }
 
 export async function unchangedFindings(findings: ReviewFinding[], previous: string, head: string,
-  file: (path: string, sha: string) => Promise<string | undefined>) {
+  file: (path: string, sha: string) => Promise<string | undefined | null>) {
   const byPath = new Map<string, ReturnType<typeof changedLines>>();
   const notes: number[] = [];
   for (const [index, finding] of findings.entries()) {
@@ -148,7 +148,7 @@ export async function unchangedFindings(findings: ReviewFinding[], previous: str
       let ranges = byPath.get(path);
       if (!ranges) {
         const [before, after] = await Promise.all([file(path, previous), file(path, head)]);
-        ranges = after === undefined || after === before ? [] : changedLines(before ?? "", after);
+        ranges = before === null || after === null || after === before ? [] : changedLines(before ?? "", after ?? "");
         byPath.set(path, ranges);
       }
       if (ranges.some(({ first, last }) => first <= endLine && last >= line)) continue;

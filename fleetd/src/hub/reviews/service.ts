@@ -559,7 +559,7 @@ export class Reviews implements ReviewGate {
       const verdict: ReviewVerdict = JSON.parse(row.data);
       if (!Array.isArray(verdict.findings)) continue;
       const notes = await unchangedFindings(verdict.findings, run.previous, run.headSha,
-        (path, sha) => this.train.github.file(change.repo, path, sha));
+        (path, sha) => this.train.github.reviewFile(change.repo, path, sha));
       slot.scope = { reportId: row.n, notes };
       updated = true;
       if (!notes.length) continue;
@@ -698,7 +698,7 @@ export class Reviews implements ReviewGate {
           if (retired.changes) retiring.push(slot.taskId);
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
-          previous: listRounds(this.db, change.changeId).at(-1)?.headSha,
+          previous: run.settled ? (earlier.length ? run.headSha : undefined) : run.previous,
           slots, earlier, retained, retiring, writer: run.writer, delivered: run.delivered, deliveryError: run.deliveryError };
         const superseded = getCouncil(this.db, change.changeId)?.choice;
         if (superseded) this.db.query("UPDATE review_councils SET choice = NULL WHERE change_id = ?").run(change.changeId);
