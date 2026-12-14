@@ -2,8 +2,9 @@
 // hub keeps the hub's API configuration, each person's subscription and choice, and the hub-wide switch, with each
 // node's fingerprint and never a key or token (`claude_accounts`, `claude_choices`, `claude_settings`).
 //
-// At each launch the hub works out whose work it is (`whoseForTask`, `whoseForLead`) and what that runs on
-// (`Setup.runsOn`), sends the account in the launch and records it per thread (`thread_accounts`).
+// At each launch the hub works out whose work it is (`whoseForTask`, a lead's turn's payer: leads/payer.ts) and what
+// that runs on (`Setup.runsOn`), sends the account in the launch (and a lead's in each turn) and records it per thread
+// (`thread_accounts`).
 import type {
   GeminiKey,
   OpenaiKey,
@@ -161,6 +162,8 @@ export class ClaudeAccountStore {
       this.subscriptions(),
       people.find((p) => p.role === "owner")?.personId,
       new Map(people.map((p) => [p.personId, p.role])),
+      undefined,
+      new Map(people.map((p) => [p.personId, p.name])),
     );
   }
 }
@@ -180,7 +183,7 @@ export function whoseForTask(db: HubDb, setup: Setup, order?: string): Whose {
   return setup.roles.has(started) ? { person: started } : { removed: true };
 }
 
-/** Whose work a lead is: every project's lead is the hub's (D491). */
+/** Whose a lead's turn is when no person asked for it: the hub's (D491). A person's ask is theirs (leads/payer.ts). */
 export const whoseForLead = (): Whose => ({ hub: true });
 
 const unread = (error: unknown): Refusal => ({
@@ -198,11 +201,11 @@ export function forTask(db: HubDb, node: (m: string) => NodeAccounts, r: Project
   }
 }
 
-/** `launchAccount` for the lead of project `r` on `runMachine` (default: `r.machineId`). */
-export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, runMachine = r.machineId) {
+/** `launchAccount` for the lead of project `r` on `runMachine` (default: `r.machineId`), for a turn `whose` is. */
+export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, runMachine = r.machineId, whose: Whose = whoseForLead()) {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    return launchAccount(setup, whoseForLead(), runMachine, () => node(runMachine));
+    return launchAccount(setup, whose, runMachine, () => node(runMachine));
   } catch (e) {
     return unread(e);
   }

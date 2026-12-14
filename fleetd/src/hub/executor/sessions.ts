@@ -1,9 +1,12 @@
 // The executor's session calls (`send`, `send_with`, `withdraw`,
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
-import type { DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
-import { leadGroup, runInput } from "../leads/inputs.ts";
+import { CAP_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
+import { current, turnPayer } from "../leads/payer.ts";
+import { forLead, forTask, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import type {
   McpSessionConfig,
   PermissionDecision,
@@ -328,6 +331,37 @@ export const sendBrief = (hub: Hub, r: ThreadRef, message: string, clientRequest
 export const sendMonitor = (hub: Hub, r: ThreadRef, message: string, runId: string) =>
   sendWithin(hub, r, message, runId, {}, false);
 
+/** claude_accounts `node_accounts`: whether the machine's node runs Claude accounts. */
+const nodeAccounts = (hub: Hub, m: string): NodeAccounts =>
+  link(hub).can(m, CAP_CLAUDE_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_CLAUDE_ACCOUNTS) ? "too_old" : "offline";
+
+/**
+ * The Claude account a turn on Claude thread `r` runs on, where its node takes one per turn (CAP_TURN_ACCOUNT): a
+ * lead's (of `project`), whoever asked for the turn (leads/payer.ts); a task's, whoever asked for its order. Recorded
+ * as the thread's before it goes, as a launch's is. Undefined: the account the thread runs on, or the machine's own login. A payer with
+ * no account to run on refuses the turn in plain words, never runs it on someone else's.
+ */
+function turnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefined, input: LeadInput | undefined): ClaudeAccount | undefined {
+  if (!nodeCan(hub, r.machineId, CAP_TURN_ACCOUNT) || threadOffClaude(hub, r)) return undefined;
+  const node = (m: string) => nodeAccounts(hub, m);
+  let on: ReturnType<typeof forLead>;
+  if (project) {
+    on = forLead(hub.db, node, project, r.machineId, turnPayer(hub, project, input) ?? current(hub, r));
+  } else {
+    const task = TaskRecords.byThread(hub.db.conn, r)?.task;
+    if (!task) return undefined;
+    on = forTask(hub.db, node, task.projectRef, task.workstreamId, r.machineId);
+  }
+  if (isRefusal(on)) throw ExecutorError.failed(r.machineId, "send", on.message, on.fix);
+  if (on === undefined) return undefined;
+  try {
+    accounts(hub).setThreadAccount(r.machineId, r.threadId, on);
+  } catch (error) {
+    throw ExecutorError.failed(r.machineId, "send", `the thread's account was not recorded: ${(error as Error).message}`);
+  }
+  return on;
+}
+
 /** A send, `patient`: again and again while a busy node doesn't answer (`callPatient`); else once, as `call`. */
 async function sendWithin(
   hub: Hub,
@@ -366,6 +400,7 @@ async function sendWithin(
     if (active?.activeRunId && (!active.turnRunIds?.length || active.turnRunIds.some(id => leadGroup(hub, project, runInput(hub, project, r, id)) !== group))) mode = "plain";
   }
   if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
+  const claudeAccount = turnAccount(hub, r, project, input);
   // Context recovery sends this literal command. A chat template can start with a path instead.
   const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
   const sending = (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
@@ -379,6 +414,7 @@ async function sendWithin(
       ...(mode !== undefined && mode !== "plain" ? { mode } : {}),
       ...(group ? { leadGroup: group } : {}),
       ...(!update && input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
+      ...(claudeAccount !== undefined ? { claudeAccount } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),
       ...(skills ? { skills } : {}),

@@ -44,9 +44,9 @@ export function wire(hub: Hub): void {
       if (input.restore && !link(hub).can(machineId, CAP_SESSION_RESTORE)) {
         throw new ToolError("invalid", `fleetd on ${machineId} is too old to resume a moved lead.`, `Run fleetd update on ${machineId}.`);
       }
-      // A project's lead runs on the hub's account on `machineId`.
+      // A lead's first turn runs on the account of whoever asked for it, else the hub's on `machineId`.
       const bot = projectRef ?? { machineId, projectId: input.projectId };
-      const account = offClaude(input.choice.model) ? undefined : accountForLead(hub.db, (m) => nodeAccounts(hub, m), bot, machineId);
+      const account = offClaude(input.choice.model) ? undefined : accountForLead(hub.db, (m) => nodeAccounts(hub, m), bot, machineId, input.payer);
       if (isRefusal(account)) throw new ToolError("invalid", account.message, account.fix);
       try {
         const out = await launch(hub, machineId, input, {

@@ -5,7 +5,7 @@
 import type { ChatMessage, HubEvent, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
+import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { answering, turnDismissed } from "../chat/answers.ts";
@@ -40,6 +40,7 @@ import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
 import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
+import { turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
@@ -588,7 +589,9 @@ export class Leads {
     // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
     const thread = threadOf(lead);
     if (!this.settled(r)) return false;
-    return threadOffClaude(this.hub, thread) ? modelLeadMoved(this.hub.db, thread.machineId, lead.threadId) : leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
+    if (threadOffClaude(this.hub, thread)) return modelLeadMoved(this.hub.db, thread.machineId, lead.threadId);
+    // A node that takes each turn's account moves the lead to it itself, in the same session.
+    return !link(this.hub).can(thread.machineId, CAP_TURN_ACCOUNT) && leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
   }
 
   /**
@@ -1258,11 +1261,13 @@ export class Leads {
     };
     checkFollow();
     const group = !ahead && deferred === undefined && leadGroup(this.hub, r, input);
+    const payer = !ahead && deferred === undefined ? turnPayer(this.hub, r, input) : undefined;
     const threadId = await wiring.ports.launch(
       runMachine,
       {
         projectId: nodeProjectId,
         ...(group ? { leadGroup: group } : {}),
+        ...(payer ? { payer } : {}),
         prompt,
         systemPrompt: start.system,
         profile: leadProfile.name,

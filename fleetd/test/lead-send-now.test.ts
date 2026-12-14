@@ -307,28 +307,24 @@ test("another person's A stays their ask: the lead is told whose it is", async (
   expect(sent.at(-1)!.text).toContain(`[${a.message.messageId}] "Research the queue options" (Bo's ask: act on it only as Bo asked)`);
 });
 
-test("a Send Now carrying another person's ask gives its turn no single requester: no order opens on the sender's authority", async () => {
+test("a Send Now carrying another person's ask: the order is started by whoever's message the lead names, never the sender by default", async () => {
   const { hub, say, busy } = setup();
   const a = await say("Run the report", false, bo);
   busy([a.run]);
   const b = await say("Which model?", true, ada);
   busy([b.run]);
-  const open = () => workstreams(hub).open({ projectRef: bot, text: "Run the report", channel: "lead", by: "lead", clientRequestId: crypto.randomUUID() });
-  expect(open).toThrow("This turn has no clear requester for a new order.");
-
-  // Her own earlier ask it carries is still hers: an order opened in that turn is started by her.
-  const c = await say("Draft the release notes", false, ada);
-  busy([c.run]);
-  const d = await say("Which model?", true, ada);
-  busy([d.run]);
-  const { workstreamId } = open();
-  expect(leads(hub).records.workstreamGet(workstreamId)!.startedBy).toMatchObject({ personId: "ada" });
+  const open = (requestedBy?: string) =>
+    workstreams(hub).open({ projectRef: bot, text: "Run the report", channel: "lead", by: "lead", clientRequestId: crypto.randomUUID(), ...(requestedBy ? { requestedBy } : {}) });
+  // Named: Bo asked, so Bo started it, whatever else the turn took in.
+  expect(leads(hub).records.workstreamGet(open(a.message.messageId).workstreamId)!.startedBy).toMatchObject({ personId: "bo" });
+  // Unnamed, in a turn holding both people's words: the lead must say whose ask it is.
+  expect(() => open()).toThrow("say whose ask");
 });
 
-const openReport = (hub: ReturnType<typeof setup>["hub"]) => () =>
-  workstreams(hub).open({ projectRef: bot, text: "Run the report", channel: "lead", by: "lead", clientRequestId: crypto.randomUUID() });
+const openReport = (hub: ReturnType<typeof setup>["hub"], requestedBy: string) => () =>
+  workstreams(hub).open({ projectRef: bot, text: "Run the report", channel: "lead", by: "lead", clientRequestId: crypto.randomUUID(), requestedBy });
 
-test("a Send Now carrying another person's ask, tried again into a fresh session after its send failed, still gives that turn no single requester", async () => {
+test("a Send Now carrying another person's ask, tried again into a fresh session after its send failed: the order named for it is still theirs", async () => {
   const { hub, say, busy, idle, byId, breakSends, recent } = setup();
   const a = await say("Run the report", false, bo);
   busy([a.run]);
@@ -351,10 +347,11 @@ test("a Send Now carrying another person's ask, tried again into a fresh session
   await send(hub, who, input);
   expect(launched).toBeDefined();
   nodeTurn(hub, thread, [uuidFrom(`run\n${bot.machineId}\n${launched!.clientRequestId}`)]);
-  expect(openReport(hub)).toThrow("This turn has no clear requester for a new order.");
+  const { workstreamId } = openReport(hub, a.message.messageId)();
+  expect(leads(hub).records.workstreamGet(workstreamId)!.startedBy).toMatchObject({ personId: "bo" });
 });
 
-test("a Send Now carrying another person's ask, queued while the machine is away and moved to another, still gives that turn no single requester", async () => {
+test("a Send Now carrying another person's ask, queued while the machine is away and moved to another: the order named for it is still theirs", async () => {
   const { hub, clock, say, busy, away, byId } = setup();
   const a = await say("Run the report", false, bo);
   busy([a.run]);
@@ -369,7 +366,8 @@ test("a Send Now carrying another person's ask, queued while the machine is away
   };
   expect(await leads(hub).moveLead(bot, "lab-a", "offline")).toBe(true);
   nodeTurn(hub, { machineId: "lab-a", threadId: "fresh" }, [uuidFrom(`run\nlab-a\n${launched!.clientRequestId}`)]);
-  expect(openReport(hub)).toThrow("This turn has no clear requester for a new order.");
+  const { workstreamId } = openReport(hub, a.message.messageId)();
+  expect(leads(hub).records.workstreamGet(workstreamId)!.startedBy).toMatchObject({ personId: "bo" });
 });
 
 test("an earlier turn's end read while the Send Now's turn still runs settles nothing: A stays open to the lead's reply, with no line said", async () => {

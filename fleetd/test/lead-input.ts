@@ -40,5 +40,8 @@ export function answering(hub: Hub, r: ProjectRef, ...messages: ChatMessage[]) {
 
 export function turnFor(hub: Hub, r: ProjectRef, person: PersonRef = { personId: "p-owner", name: "Ola" }) {
   hub.db.conn.query("INSERT OR IGNORE INTO people (person_id, name, role, created_ms) VALUES (?, ?, 'owner', 0)").run(person.personId, person.name);
-  answering(hub, r, chat(hub).add(r, { author: "human", person, text: "Check the report", delivery: "turn" }).message);
+  const { message } = chat(hub).add(r, { author: "human", person, text: "Check the report", delivery: "turn" });
+  answering(hub, r, message);
+  // What the lead names as `requestedBy` when it opens an order for this ask.
+  return message.messageId;
 }

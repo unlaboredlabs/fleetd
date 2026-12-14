@@ -2,6 +2,7 @@
 // and machine event log, with the same schema the Rust node keeps, so either opens the other's. Contract types are
 // stored as JSON next to the few columns queries need.
 import { Database } from "bun:sqlite";
+import type { ClaudeAccount } from "../../shared/contracts.ts";
 import type { Plan } from "../worktree/setup.ts";
 import type { Track } from "./steers.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
@@ -78,6 +79,8 @@ export type SessionLocal = {
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   leadGroups?: [runId: string, group: string][];
+  /** The Claude account each run still under way was sent for (`send.claudeAccount`): a held one waits for its process. */
+  runAccounts?: [runId: string, account: ClaudeAccount][];
   legacyWaiting?: { ids: string[]; passes: number; startRetries?: string[] };
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
   stoppedFor?: { run: string; next: string };
