@@ -1,6 +1,6 @@
 // Every link on fleetd.sh resolves. Run by CI from the repo root:
 //   node .github/docs-links.mjs              internal: each href/src in site/home.html, site/pricing.html, the legal and support pages and the built docs' pages
-//                                            (site/docs/**/*.html) names a file in site/ (clean URLs as Vercel serves
+//                                            (site/docs/**/*.html) names a file in site/ (clean URLs as the Worker serves
 //                                            them) and an id on that page
 //                                            Also: each moved section in docs/site/src/old-anchors.mjs leads to a page
 //                                            and an id that exist, and is gone from the page it moved from
@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { OLD_ANCHORS } from "../docs/site/src/old-anchors.mjs";
+import { DOCS } from "../site/cloudflare/worker.mjs";
 import { resolve } from "./docs-serve.mjs";
 
 // Starlight's own assets (_astro/, pagefind/) hold no pages.
@@ -39,20 +40,9 @@ const idsOf = (file) => {
   if (!ids.has(file)) ids.set(file, new Set([...fs.readFileSync(file, "utf8").matchAll(/\sid="([^"]+)"/gu)].map((m) => m[1])));
   return ids.get(file);
 };
-// site/vercel.json's redirects off the site (/download/mac), by their literal path: a link to one is checked as the
-// address it leads to, with the external links. A link to a redirect within the site still fails: link the page.
-const AWAY = new Map(
-  JSON.parse(fs.readFileSync("site/vercel.json", "utf8"))
-    .redirects.filter((r) => /^https?:\/\//u.test(r.destination) && /^[/a-z0-9-]+(\{\/\}\?)?$/u.test(r.source))
-    .map((r) => [r.source.replace("{/}?", ""), r.destination]),
-);
-// Its rewrites to a function of the site's (/download/mac → site/api/download-mac.mjs, which answers a redirect that
-// always lands): a link to one passes while that function is there.
-const SERVED = new Map(
-  JSON.parse(fs.readFileSync("site/vercel.json", "utf8"))
-    .rewrites.filter((r) => /^\/api\/[a-z0-9-]+$/u.test(r.destination) && /^[/a-z0-9-]+(\{\/\}\?)?$/u.test(r.source))
-    .map((r) => [r.source.replace("{/}?", ""), `site${r.destination}.mjs`]),
-);
+for (const [from, to] of DOCS) {
+  if (!resolve(to)) errors.push(`Worker redirect ${from} → ${to}: no file serves it`);
+}
 const decode = (s) => s.replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">");
 
 for (const page of PAGES) {
@@ -73,16 +63,7 @@ for (const page of PAGES) {
       continue;
     }
     const [where, anchor] = link.split("#");
-    const away = AWAY.get(where.replace(/(.)\/$/u, "$1"));
-    if (away !== undefined) {
-      external.set(away, page);
-      continue;
-    }
-    const served = SERVED.get(where.replace(/(.)\/$/u, "$1"));
-    if (served !== undefined) {
-      if (!fs.existsSync(served)) errors.push(`${page}: ${link}: ${served} is not there to answer it`);
-      continue;
-    }
+    if (where === "/download/mac" || where === "/download/mac/") continue;
     const target = where === "" ? page : resolve(where.split("?")[0]);
     if (target === undefined) errors.push(`${page}: ${link}: no file in site/ serves ${where}`);
     else if (anchor !== undefined && anchor !== "" && target.endsWith(".html") && !idsOf(target).has(anchor)) {

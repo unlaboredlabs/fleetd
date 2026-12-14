@@ -691,7 +691,9 @@ export async function startNode(
       case "gated_task_run": {
         const task = frame as TaskFrame;
         const node = { machineId: config.machineId, roots, hubId: ctx.hubId, fingerprint: machineFingerprint() };
-        const result = taskCommand(task, node, config.runner || hasBox(task.threadId) ? undefined : sessions.store,
+        const result = taskCommand(task, node, config.runner || hasBox(task.threadId) ? undefined : {
+          session: (id) => sessions.gatedSession(id), project: (id) => sessions.store.project(id),
+        },
           (command) => gated.run(command, ctx.hubId, secretsCtx));
         void result.then((r) => ctx.send({ t: "gated_result", ...r }), logFailed(frame.t));
         return;

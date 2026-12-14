@@ -140,7 +140,9 @@ test.each(["send", "takeover"])("a %s arriving during idle release continues the
     await until("the writer", kit.done("writer", "first"));
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    expect(kit.service.gatedSession("writer")).toBeDefined();
     const stop = kit.call("stop", { sessionId: "writer", idle: true });
+    expect(kit.service.gatedSession("writer")).toBeUndefined();
     const next = wake === "send"
       ? kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })
       : kit.launch("successor", "next", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "writer" });

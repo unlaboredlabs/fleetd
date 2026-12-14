@@ -53,7 +53,7 @@ function setup() {
   hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES (?, ?)").run(writer.machineId, "test-node");
   store(hub).checkoutUpsert(bot, writer.machineId, "shop", root);
   nodeTurn(hub, writer, ["run"]);
-  const worker = executors(hub).tracked(writer);
+  let worker = executors(hub).tracked(writer);
   turnFor(hub, bot, person);
   const syncWriter = () => {
     const lead = executors(hub).tracked;
@@ -105,7 +105,10 @@ function setup() {
   };
   const endSession = () => {
     const completed = { id: "run", ordinal: 1, status: "completed" } as const;
+    const lead = executors(hub).tracked;
     nodeRuns(hub, writer, "test", [completed]);
+    worker = executors(hub).tracked(writer);
+    executors(hub).tracked = lead;
     session.summary.status = "idle";
     session.summary.latestRun = completed;
   };
@@ -137,6 +140,18 @@ test("the starter's admin device can approve after completion on the self-hosted
   expect(await told.promise).toContain("example");
   expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
   expect(k.ran).toHaveLength(1);
+});
+
+test("the lead can request a command after the writer finishes only while its checkout exists", async () => {
+  const sample = setup();
+  sample.finish();
+  const { input } = await sample.pending();
+  expect(sample.ran).toHaveLength(0);
+  await sample.ok(human, "approval_answer", input);
+  expect((await sample.wake).state).toBe("ran");
+  renameSync(sample.cwd, `${sample.cwd}-removed`);
+  expect(await sample.ask()).toHaveProperty("error");
+  expect(sample.ran).toHaveLength(1);
 });
 
 test("a completed writer still requires the order starter and both machine grants", async () => {

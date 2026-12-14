@@ -163,7 +163,7 @@ carry on. The bot's status says why.
 
 | New agents wait while | They start again |
 |---|---|
-| Free disk is below 10% of it, or 20 GB if more | 10% above that |
+| Free disk is below 10% of the disk, with a minimum reserve of 20 GB and a maximum of 100 GB | 10% above that reserve |
 | A Claude usage window is 90% used | Below 85%, or at the reset |
 
 Change the disk limit with `minFreeGb` in [node.json](/docs/config-and-files#node-json).

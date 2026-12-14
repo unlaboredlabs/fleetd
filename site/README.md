@@ -1,8 +1,7 @@
 # fleetd.sh
 
-The static site behind `curl -fsSL https://fleetd.sh | sh`. `vercel.json` serves `install.sh` at `/` to curl, Wget and
-fetch user agents and `home.html` to everyone else. `install.sh` is also at `/install.sh` for reading first, and `/download/mac` (the hero's Download for Mac) redirects to the Mac app's disk image on the edge release (`.github/release/macos-dmg.sh`), or to that release's page (the app's .zip) while there's none yet (`api/download-mac.mjs`, a Vercel function the rewrite sends it to). Every
-answer carries a Content-Security-Policy (`vercel.json`'s `/(.*)` headers): scripts and styles from the site itself
+The static site behind `curl -fsSL https://fleetd.sh | sh`. The Cloudflare Worker serves `install.sh` at `/` to curl, Wget and
+fetch user agents and `home.html` to everyone else. `install.sh` is also at `/install.sh` for reading first, and `/download/mac` (the hero's Download for Mac) redirects to the Mac app's disk image on the edge release (`.github/release/macos-dmg.sh`), or to that release's page (the app's .zip) while there's none yet (`cloudflare/download-mac.mjs`). Each page carries a Content-Security-Policy (`cloudflare/worker.mjs`): scripts and styles from the site itself
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
 with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (two sentences for a reader who
@@ -17,7 +16,7 @@ plans as the rest of it. That page holds the cloud's plans (Free, for agents on 
 self-hosted and cloud side by side; its prices are fleetd-cloud's (`src/billing/stripe/prices.ts`, `src/billing/rates.ts`)
 and the docs' Billing page, so change the three together. It is dark until
 the reader picks Light with the small icon at the footer's end; the choice is kept under the docs' `starlight-theme` key, where anything but
-`light` (the docs' Auto included) reads as dark. `fleetd.txt` is its plain-text twin (not `index.txt`: Vercel would serve that at `/` and break the curl rewrite) for agents, and `fonts/`
+`light` (the docs' Auto included) reads as dark. `fleetd.txt` is its plain-text twin for agents, and `fonts/`
 holds the self-hosted Geist and Geist Mono (Vercel's, SIL OFL, the licence alongside), each one variable woff2 from the `geist` npm package.
 
 The bot is the app's own: `pebble.js` is `app/desktop`'s bot code (`src/shared/bot.ts`, the rig, and
@@ -67,11 +66,8 @@ it with the open still can flash even when the two images align: the browser com
 The open still is for no script, reduced motion, playback failure and a change of layout or theme. The layout check
 verifies that the video stays visible after ending and compares it with that fallback at 2×.
 
-There is deliberately no `index.html` at the root: Vercel serves files before applying rewrites, so an `index.html`
-would win over the user-agent rewrite at `/`. `docs/index.html` is `/docs` and fine. `cleanUrls` serves
-`docs/<page>.html` at `/docs/<page>`.
-
-Vercel serves `404.html`, with a 404, for any address it has no file for, `/docs` ones included (the docs turn off
+The Worker serves `docs/index.html` at `/docs` and `docs/<page>.html` at `/docs/<page>`.
+It serves `404.html`, with a 404, for any address it has no file for, `/docs` ones included (the docs turn off
 their own); it shows at the missing address, so its links and assets are absolute. `robots.txt` names `sitemap.xml`
 (home, pricing, the legal pages and support) and the docs' own sitemap. `favicon.ico` and `apple-touch-icon.png` come from `npm run icons` in
 `app/mobile`, with `icon.svg`. `card.jpg` is the link card (og:image) of home, pricing and the docs: the page's own hero
@@ -127,7 +123,7 @@ reviewed) as PNGs in the test's output, `<piece>-<theme>.png` (`ask`, `agent-<n>
 order's own view lists it once finished, `pr-<n>-review`, `pr-<n>-ready`, `done-wide` for the loop and `done` for one
 column); each becomes `factory/<piece>-<theme>.webp`, lossless (Pillow's
 `save(..., lossless=True, method=6)`), and the page sizes them at half their pixels. They're small and served from
-Vercel with the page, not R2.
+the Worker with the page, not R2.
 
 "Others chase complexity. We chase simplicity.", after it, shows the app in a small window of its own
 (1024x640 points, a Mac's frame and traffic lights) as it closes its sidebar (⌘B), then its panel (⌥⌘B), with the app's
@@ -190,14 +186,14 @@ a key. Review the result with `git diff docs/site`.
 ## Docs (fleetd.sh/docs)
 
 The docs are an [Astro Starlight](https://starlight.astro.build) site in `docs/site/`. Its build, `site/docs/`, and
-its search index, `site/docs/pagefind`, are not committed: git ignores them, and the Vercel build of `site/` makes both
-(`buildCommand` in `vercel.json`, a pinned Pagefind). After editing a page, commit only the sources; to build them
+its search index, `site/docs/pagefind`, are not committed: git ignores them, and the Cloudflare site workflow builds both. After editing a page, commit only the sources; to build them
 locally:
 
 ```sh
 (cd fleetd && bun run docs)             # only when the CLI or the prompt registry changed
 npm ci --prefix docs/site
 npm run build --prefix docs/site
+node docs/site/search.mjs
 ```
 
 Before opening a PR that touches `docs/site/` or `site/`, run the `site` job's checks too: the merge train waits for
@@ -285,15 +281,15 @@ $ fleetd doctor
   ` ```text ` block instead.
 - Never invent or edit output by hand inside a capture block.
 
-## Cloudflare staging
+## Cloudflare deployment
 
-`site/cloudflare/worker.mjs` serves the same static build and feeds on `fleetd-site.2092756604628.workers.dev`.
-It has no production routes in Wrangler. The `Cloudflare site` workflow builds on changes in `site/` or `docs/site/`.
-It needs the Actions secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit). Until both
-are set the workflow only builds. Main deploys the staging Worker; a same-repo PR uploads an undeployed version
+`site/cloudflare/worker.mjs` serves fleetd.sh and redirects www to the apex. Cloudflare routes `fleetd.sh/*` and
+`www.fleetd.sh/*` to `fleetd-site` in the zone, not in Wrangler. Leave the wildcard alone and keep the push relay DNS-only.
+The `Cloudflare site` workflow builds on changes in `site/` or `docs/site/`. It needs the Actions secrets
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit). Main deploys production; a same-repo PR uploads an undeployed version
 with an alias linked in the job summary. Forks build without publishing. Configure Cloudflare Access on this Worker
 for **Previews only**, with the team's existing allow policy. The job checks for the login redirect on the current
-version before uploading, then again on the alias. Only the publishing runner receives credentials; it uses the
+version before uploading, then again on the alias. Only the publishing runner receives the Worker token; it uses the
 base branch's Wrangler configuration, not the PR's, and uploads an already bundled Worker and assets.
 
 From the repo root, with Node 24:
@@ -309,15 +305,13 @@ npm exec --yes -- wrangler@4.173.1 dev --local --config site/cloudflare/wrangler
 
 The search builder indexes in page-name order, not filesystem order. The clip map sorts keys instead of recording
 the order R2 requests completed in. Both make byte comparisons reproducible. In another terminal, compare the built
-pages, docs, search index, installer, redirects and live feeds with Vercel (no redirects followed):
+pages, docs, search index, installer, redirects and live feeds with production (no redirects followed):
 
 ```sh
-node site/cloudflare/parity.mjs http://127.0.0.1:8787
-node site/cloudflare/parity.mjs https://fleetd-site.2092756604628.workers.dev --save /tmp/fleetd-before.json
+node site/cloudflare/parity.mjs http://127.0.0.1:8787 --save /tmp/fleetd-before.json
 ```
 
-Only a completely matching run writes the baseline. After cutover compare against the saved **pre-cutover**
-fingerprints, not against the site's new origin twice:
+Only a completely matching run writes the baseline. After a routing change compare against the saved fingerprints:
 
 ```sh
 node site/cloudflare/parity.mjs https://fleetd.sh --baseline /tmp/fleetd-before.json
@@ -326,46 +320,17 @@ node site/cloudflare/parity.mjs https://fleetd.sh --baseline /tmp/fleetd-before.
 Recheck any moving rollout against the release's `served.txt` and validate the phone manifest IDs before proceeding.
 The desktop updater itself reads GitHub Releases (`app/desktop/src/main/update-feed.ts`), not `/updates`.
 
-## Vercel project settings
-
-- **Import** the GitHub repo `unlaboredlabs/fleetd`.
-- **Root Directory:** `site`
-- **Framework Preset:** Other
-- **Build Command:** Override on, left empty; `buildCommand` in `vercel.json` takes precedence. It builds `docs/site`
-  into `docs/`, runs Pagefind 1.5.2 on `docs/` for the search index, and runs `node build.mjs` to assemble `dist/` with
-  only the static files the site serves (rewriting `dist/home.html` to load R2-hosted `showcase-*` clips and posters
-  from `media.unlabored.net`, and omitting those R2 files, `api/`, `README.md`, `vercel.json`, and scripts from the
-  deployment). Bump the Pagefind version with `docs/site/package-lock.json`, so the deployed index matches a local
-  build.
-- **Output Directory:** leave the default; `outputDirectory` in `vercel.json` is `dist`, built by `build.mjs`.
-- **Install Command:** Override on, left empty
-- **Production Branch:** `main`
-- **Ignored Build Step** (Settings → Git): leave it; `ignoreCommand` in `vercel.json` takes precedence. It runs
-  `git diff --quiet HEAD^ HEAD -- . ../docs/site && node media.mjs unchanged`, skipping a build (exit code 0) when the
-  commit doesn't touch `site/` or `docs/site` and production already serves all R2 media. Vercel runs it from the root
-  directory.
-- **Deploy Hook** (Settings → Git): one for `main`, saved as the repository's `SITE_DEPLOY_HOOK` Actions secret.
-  `site-media.yml` calls it after uploading a new `showcase-*` recording if production still serves any clip from Vercel.
-- **Deployment Retention Policy** (Settings → Build and Deployment): keep a short retention window on previews,
-  canceled, errored, and superseded production deployments so old deployments do not accumulate storage.
-- **Domains:** `fleetd.sh` (production), and `www.fleetd.sh` redirecting to `fleetd.sh`.
-
 ## Media on R2
 
 The clips and posters (`showcase-*`) are served from Cloudflare R2 (the `fleetd-media` bucket at
-`https://media.unlabored.net`, `BASE` in `media.mjs`), not from Vercel, whose bandwidth would cost far more. Each file
+`https://media.unlabored.net`, `BASE` in `media.mjs`). Each file
 is the object `<name>.<16 hex of its sha256>.<ext>`, with `Cache-Control: public, max-age=31536000, immutable`, so a
 new recording gets new names and no cache serves a stale clip. `home.html` itself names the repo's files, which a local
-preview loads; the Vercel build (`media.mjs build`) rewrites its poster paths, and fills `fleetdMedia`, the clips' map,
-with the R2 URL of each file that `BASE` already answers for, and leaves the rest on Vercel.
+preview loads; the build (`build.mjs`) rewrites its poster paths, and fills `fleetdMedia`, the clips' map,
+with the R2 URL of each file that `BASE` already answers for, and keeps the rest in the Worker's static assets.
 
-On a push to main that changes them, the Site media workflow (`.github/workflows/site-media.yml`, `media.mjs upload`)
-puts each file the bucket doesn't hold yet, over R2's S3 API with the runner's `aws`, then, while fleetd.sh/home still
-serves any of them from Vercel, calls the deploy hook (`SITE_DEPLOY_HOOK`, Vercel project settings above). Vercel's own
-deploy of that push usually runs before the upload ends: it keeps the new files on Vercel, and the hook's deploy
-switches them. So the page never names an object that isn't there. Without the hook, they switch with the next
-production deploy, which the Ignored Build Step lets through for it. The workflow skips, and passes, until the
-repository has:
+On main the Cloudflare site workflow runs `node site/media.mjs upload` before building. It uploads only missing
+objects over R2's S3 API with the runner's `aws`. The upload skips until the repository has:
 
 | name | kind | value |
 |---|---|---|
@@ -374,10 +339,10 @@ repository has:
 | `R2_SECRET_ACCESS_KEY` | Actions secret | that token's secret access key |
 
 The bucket needs `media.unlabored.net` as its custom domain (R2 › the bucket › Settings › Custom Domains). The page
-loads the media without `crossorigin`, so the bucket needs no CORS rule. Run the workflow by hand (Actions › Site media
-› Run workflow) after setting them or the hook, or after emptying the bucket. `.github/site-check.mjs` (CI's `site` job) runs `node
+loads the media without `crossorigin`, so the bucket needs no CORS rule. Run the workflow by hand (Actions › Cloudflare site
+› Run workflow) after setting them, or after emptying the bucket. `.github/site-check.mjs` (CI's `site` job) runs `node
 site/media.mjs check`: it fails when the page names a media file that isn't in `site/`, so it wouldn't be uploaded, or
-one a build would leave on Vercel. To check the live page:
+one a build would leave in the static assets. To check the live page:
 
 ```sh
 curl -fsS https://fleetd.sh/home | grep -o 'https://media.unlabored.net/showcase-[^" ]*' | sort -u   # every file, on R2
@@ -388,17 +353,17 @@ curl -fsSI "$(curl -fsS https://fleetd.sh/home | grep -o 'https://media.unlabore
 ## Phone app updates
 
 `/updates` serves the phone app's over-the-air update manifests (fleetd.sh/docs/mobile#updates) straight from
-Cloudflare R2 (`fleetd-media`, under `media.unlabored.net/updates/<channel>/`), so OTA bundles never enter Vercel
+Cloudflare R2 (`fleetd-media`, under `media.unlabored.net/updates/<channel>/`), so OTA bundles never enter Worker
 deployments and OTA releases or rollout ticks never redeploy the site. Each release still publishes
 `mobile-updates.tar.gz` on its GitHub release (`rollout.ts` for `edge`, `build-release.yml` for `stable`), and uploads
 the channel's content-addressed assets (immutable, skipped when already in R2), signed manifests, and
 `served.txt` / `updates.txt` (all `no-store`) to R2 with `site/mobile-updates.mjs upload`. Run the Site media workflow
 (`site-media.yml`, `node site/mobile-updates.mjs sync`) to re-sync R2 from GitHub releases if needed.
 
-In `vercel.json`, header-matching rewrites send `GET /updates` (by `expo-channel-name`, `eas-client-id`,
+In `cloudflare/worker.mjs`, the Worker routes `GET /updates` (by `expo-channel-name`, `eas-client-id`,
 `expo-runtime-version`, and `expo-platform`) to `media.unlabored.net/updates/<channel>/[stage10/|stage50/]<runtime>/<platform>`
 with the multipart boundary and `expo-updates` protocol headers; `/updates/<channel>/assets/<file>` redirects (302) to
-R2 so asset downloads never traverse Vercel bandwidth; and `/updates/<channel>/*` proxies `served.txt` and `updates.txt`
+R2 so asset downloads bypass the Worker; and `/updates/<channel>/*` proxies `served.txt` and `updates.txt`
 from R2. A runtime version without a manifest gets a 404, and the app keeps the bundle it has.
 `app/mobile/scripts/updates.test.ts` checks the routes against the files a release writes.
 
@@ -409,7 +374,7 @@ curl -sD - -o /dev/null https://<deployment>/updates -H 'expo-channel-name: edge
 
 ## Check a deployment
 
-The header rewrite does not run under `vercel dev`, so check a preview deployment:
+Use the live hostname below. Private preview URLs require a Cloudflare Access session.
 
 ```sh
 curl -fsSL https://<deployment>/ | head -3     # the installer: "#!/bin/sh" ...

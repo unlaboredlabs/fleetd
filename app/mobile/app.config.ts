@@ -16,7 +16,7 @@
 //   updates at all: an unsigned bundle is never loaded. FLEETD_UPDATES_CHANNEL (edge or stable, default edge) is the
 //   expo-channel-name it asks FLEETD_UPDATES_URL (default https://fleetd.sh/updates; a fork with its own certificate
 //   sets its own) for, with its runtime version and platform: scripts/updates.ts writes those manifests on each
-//   release, and site/vercel.json routes the headers to them.
+//   release, and site/cloudflare/worker.mjs routes the headers to them.
 // - FLEETD_GOOGLE_SERVICES_FILE: the Firebase project's google-services.json, for FCM on Android. Without it the app
 //   builds and runs, and gets no notifications: Android gives it no push token.
 // - FLEETD_ANDROID_KEYSTORE: a keystore that signs release builds (plugins/android-signing.js), else debug-signed.

@@ -1,6 +1,6 @@
 """Render the landing page devices and the two 60 fps films per theme (site/README.md).
 
-The site serves the finished files directly; no renderer is needed on Vercel.
+The site serves the finished files directly; no renderer is needed on Cloudflare.
 """
 
 import argparse
