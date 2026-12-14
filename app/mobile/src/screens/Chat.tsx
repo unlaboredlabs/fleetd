@@ -1,7 +1,8 @@
 // One project's chat, as iOS 26's Messages draws one: the thread runs under a glass title and a
 // floating glass composer, with soft edges where it meets them. Newest at the bottom, older pages as you scroll up;
-// the person's bubbles on the right and the lead's on the left, grouped by burst, a quiet centred time over a group once
-// an hour passed; another bot's, an agent's or an integration's as ordinary bubbles under a quiet "Message from" line; pictures
+// the person's bubbles on the right; the lead's, a teammate's, an agent's and a visiting bot's direct reply on the left,
+// each flush at one edge under a compact header (avatar and name) where the sender changes, grouped by burst; a quiet
+// centred time over a group once an hour passed; texts between two bots as their centred "Message from" line; pictures
 // and files inline; the lead's text as it streams and the desktop's turn line while it works; blocks and approvals as
 // cards; a skill its lead saved as one quiet line that opens it; no screen of its agents', but one asking for you now
 // (a captcha, a sign-in) as one card where it asked, and a mark beside the title while any is live (ScreenCards.tsx),
@@ -29,8 +30,8 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { botNamed, chatItems, emptyChat, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { chatItems, emptyChat, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -1346,8 +1347,8 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
       </Animated.View>
     );
   }
-  const direct = row.side === "them" ? directReplyOf(row.item) : undefined;
-  const item = <ItemView item={row.item} side={row.side} first={row.first} direct={direct !== undefined} chatKey={chatKey} title={title} me={me} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
+  const headed = row.head === true;
+  const item = <ItemView item={row.item} side={row.side} first={row.first} headed={headed} chatKey={chatKey} title={title} me={me} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
   const body =
     row.side === "center" ? (
       item
@@ -1356,24 +1357,16 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
         {item}
       </Revealed>
     );
-  // Another bot, an agent, an integration, or a teammate: named once over their group, on a line of its own that a
-  // swipe for the times leaves where it is.
-  const otherPerson = row.first && row.side === "them" ? otherPersonOf(row.item, me) : undefined;
-  const sender = row.first && row.side === "them" && otherPerson === undefined ? senderOf(row.item) : undefined;
+  // Who wrote the bubbles under it, on a line of its own over them that a swipe for the times leaves where it is: the
+  // lead, a teammate, an agent or a visiting bot's direct reply, each bubble flush at the thread's one left edge.
   const content = (
     <>
-      {direct !== undefined ? (
-        <DirectSender origin={direct} onOpen={actions.openBot} />
-      ) : otherPerson !== undefined ? (
-        <SenderLine way="person" name={otherPerson.name} personId={otherPerson.personId} />
-      ) : sender === undefined ? null : (
-        <SenderLine way={sender.way} name={sender.name} />
-      )}
+      {headed ? <SenderHeader item={row.item} chatKey={chatKey} title={title} onOpen={actions.openBot} /> : null}
       {body}
     </>
   );
   if (motion === undefined) {
-    if (onLayout === undefined && litStyle === undefined && otherPerson === undefined && sender === undefined && direct === undefined) return body;
+    if (onLayout === undefined && litStyle === undefined && !headed) return body;
     return (
       <View onLayout={onLayout} style={litStyle}>
         {content}
@@ -1480,7 +1473,7 @@ function ItemView({
   item,
   side,
   first,
-  direct,
+  headed,
   chatKey,
   title,
   me,
@@ -1491,7 +1484,8 @@ function ItemView({
   item: ChatItem;
   side: "me" | "them" | "center";
   first: boolean;
-  direct: boolean;
+  /** Under its sender's header, which has the group's room above it. */
+  headed: boolean;
   chatKey: Key;
   title: string;
   me: string | undefined;
@@ -1501,7 +1495,7 @@ function ItemView({
 }) {
   const t = useTheme();
   const session = useSession();
-  const gap = first ? styles.groupGap : styles.tightGap;
+  const gap = headed ? styles.headedGap : first ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
   if (inline?.kind === "command_approval") return <InlineApproval chatKey={chatKey} item={inline} />;
   if (inline?.kind === "secret_request" && inline.secureInput?.signIn !== undefined) {
@@ -1664,7 +1658,6 @@ function ItemView({
           <BubbleView
             key={i}
             bubble={b}
-            direct={direct && i === 0}
             canAnswer={canAnswer}
             chatKey={chatKey}
             actions={actions}
@@ -1685,7 +1678,7 @@ function ItemView({
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
   const linked = item.author === "human" || !item.text.includes("artifact:") ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
-    <View style={[styles.them, direct ? styles.directBody : gap]}>
+    <View style={[styles.them, gap]}>
       {shown}
       {linked}
       {media}
@@ -1699,71 +1692,54 @@ function ItemView({
 }
 
 /**
- * Who wrote the bubbles under it when it isn't the chat's own lead: "Message from [Shop's avatar] Shop", or "Message to"
- * for this lead's text to another bot. Small, quiet and centred, as the time line is, with as much room above as below;
- * the message itself is an ordinary bubble. The other bot's picture where the hub knows it by that name.
+ * The header over an incoming group, the desktop's own (screens/chat/FromLabel.tsx): the sender's avatar and name, left
+ * at the bubbles' edge. The lead by its bot, a teammate by their picture, an agent by the key that wrote it; a visiting
+ * bot's direct reply adds a quiet envelope, and its name opens the reply where it came from.
  */
-function SenderLine({ way, name, personId }: { way: "from" | "to" | "person"; name: string; personId?: string }) {
+function SenderHeader({ item, chatKey, title, onOpen }: { item: ChatItem; chatKey: Key; title: string; onOpen: ThreadActions["openBot"] }) {
   const t = useTheme();
-  const bot = useHubSelect((s) => {
-    if (way === "person" || s.projects === undefined) return undefined;
-    const bots = Object.values(s.projects);
-    return bots.find((p) => p.title === name) ?? botNamed(name, bots);
-  });
-  if (way === "person") {
+  const direct = directReplyOf(item);
+  const person = item.author === "human" ? item.message?.person : undefined;
+  const key = direct === undefined ? (item.author === "lead" ? chatKey : undefined) : keyOf(direct);
+  const bot = useHubSelect((s) => (key === undefined ? undefined : s.projects?.[key]));
+  const name = direct !== undefined ? (bot?.title ?? direct.title) : item.author === "lead" ? title : (person?.name ?? agentName(item.message));
+  const avatar =
+    person !== undefined ? (
+      <Avatar person name={name} size={HEADER_AVATAR} picture={{ personId: person.personId }} />
+    ) : (
+      <Avatar name={name} size={HEADER_AVATAR} picture={direct === undefined ? bot : (bot ?? direct)} />
+    );
+  const named = (
+    <Text style={[type.footnote, styles.strong, styles.headerName, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
+      {name}
+    </Text>
+  );
+  if (direct === undefined) {
     return (
-      <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={name}>
-        <Avatar person name={name} size={SENDER_AVATAR} picture={personId === undefined ? undefined : { personId }} />
-        <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
-          {name}
-        </Text>
+      <View style={styles.header} accessible accessibilityRole="header" accessibilityLabel={name}>
+        {avatar}
+        {named}
       </View>
     );
   }
-  const words = way === "from" ? "Message from" : "Message to";
-  return (
-    <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={`${words} ${name}`}>
-      <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
-        {words}
-      </Text>
-      <Avatar name={name} size={SENDER_AVATAR} picture={bot} />
-      <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
-        {name}
-      </Text>
-    </View>
-  );
-}
-
-const DIRECT_AVATAR = 28;
-const DIRECT_INSET = DIRECT_AVATAR + space.sm;
-
-function DirectSender({ origin, onOpen }: { origin: ChatMentionOrigin; onOpen: ThreadActions["openBot"] }) {
-  const t = useTheme();
-  const key = keyOf(origin);
-  const bot = useHubSelect((state) => state.projects?.[key]);
-  const name = origin.title;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${name}, Direct message`}
       accessibilityHint="Opens the original reply"
       hitSlop={8}
-      onPress={() => onOpen(key, origin.messageId)}
-      style={({ pressed }) => [styles.directSender, pressed && styles.pressed]}
+      onPress={() => onOpen(keyOf(direct), direct.messageId)}
+      style={({ pressed }) => [styles.header, pressed && styles.pressed]}
     >
-      <View style={styles.directAvatar}>
-        <Avatar name={name} size={DIRECT_AVATAR} picture={bot ?? origin} />
-      </View>
-      <Text style={[type.subhead, styles.strong, styles.senderName, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
-        {name}
-      </Text>
-      <View style={styles.directLabel}>
-        <Icon name="envelope" size={13} color={t.secondary} />
-        <Text style={[type.caption, { color: t.secondary }]} maxFontSizeMultiplier={1.4}>Direct message</Text>
-      </View>
+      {avatar}
+      {named}
+      <Icon name="envelope" size={13} color={t.secondary} />
     </Pressable>
   );
 }
+
+/** The header's avatar, its name's line high so the two centre: the desktop's 20. */
+const HEADER_AVATAR = 20;
 
 /** Quiet line under a bubble that `@mentioned` another bot: "Sent to [bot] Shop", tappable to open that bot's chat. */
 function SentToBots({ bots, align, onOpen }: { bots: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>>; align: "left" | "right"; onOpen: (key: Key) => void }) {
@@ -1825,9 +1801,6 @@ function MentionOriginLine({ origin, align, onOpen }: { origin: ChatMentionOrigi
     </Pressable>
   );
 }
-
-/** The sender line's avatar: about the height of its words' capitals and descenders. */
-const SENDER_AVATAR = 16;
 
 /**
  * A send still on its way, once it's slow (sendWait): the desktop's waiting mark, an open ring of cells, beside the
@@ -2142,7 +2115,6 @@ function PreviewCard({ name, label, port }: { name: string; label: string | unde
 
 function BubbleView({
   bubble,
-  direct,
   canAnswer,
   chatKey,
   actions,
@@ -2158,7 +2130,6 @@ function BubbleView({
   onMentionPress,
 }: {
   bubble: BubbleData;
-  direct: boolean;
   canAnswer: boolean;
   chatKey: Key;
   actions: ThreadActions;
@@ -2191,7 +2162,7 @@ function BubbleView({
             answers === undefined && jumbo(bubble.text) > 0 ? (
               <Jumbo side="them" text={bubble.text} count={jumbo(bubble.text)} />
             ) : (
-              <Bubble side={direct ? "direct" : "them"} mentioned={mentioned}>
+              <Bubble side="them" mentioned={mentioned}>
                 {answers === undefined ? null : <Quote who={answers.by} quote={answers.quote} onAccent={false} onPress={() => actions.jumpTo(answers.messageId)} />}
                 <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} holdsBlocks={holdsBlocks} mentions={mentions} onMentionPress={onMentionPress} />
               </Bubble>
@@ -2376,12 +2347,11 @@ const styles = StyleSheet.create({
   note: { marginTop: 3, marginRight: 4, textAlign: "right", flexShrink: 1 },
   noteRow: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: space.sm, maxWidth: "100%" },
   them: { alignItems: "flex-start", paddingRight: 56, gap: metrics.gap },
-  directSender: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, marginTop: metrics.burstGap, paddingLeft: DIRECT_INSET + space.sm },
-  directAvatar: { position: "absolute", top: 0, left: 0 },
-  directLabel: { flexDirection: "row", alignItems: "center", gap: space.xs },
-  directBody: { marginTop: metrics.gap, paddingLeft: DIRECT_INSET, paddingRight: 56 - DIRECT_INSET },
+  // The header: avatar, name and a direct reply's envelope 4 apart, the group's room above it and the bubble 4 under it.
+  header: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: space.xs, marginTop: metrics.burstGap, paddingRight: 56 },
+  headerName: { flexShrink: 1, lineHeight: HEADER_AVATAR },
+  headedGap: { marginTop: metrics.gap },
   // As far from the bubble before it as from its own: the group's gap above, and the row's gap under it.
-  sender: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs, marginTop: metrics.burstGap, paddingHorizontal: space.xl },
   senderName: { flexShrink: 1 },
   mentionMeta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, marginTop: 2 },
   mentionMetaRight: { justifyContent: "flex-end", marginRight: 4 },
