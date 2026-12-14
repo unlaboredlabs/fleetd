@@ -1,9 +1,10 @@
 // Shared by the two trains. A slot is a lead assignment, not a provider, a vote or a suggestion.
 import type { AiModel, ReviewSlot } from "../../shared/contracts.ts";
-import { companyOf } from "../../shared/ai_models.ts";
+import { companyOf, tierOf } from "../../shared/ai_models.ts";
+import { changedLines } from "../../shared/diff.ts";
 import type { StoredFinding } from "./council_view.ts";
 import type { LaneVerdict, Merged } from "./panel_rules.ts";
-import type { ReviewFinding } from "./verdict_input.ts";
+import type { ReviewFinding, ReviewVerdict } from "./verdict_input.ts";
 
 /** Only the person can mandate reviewers. An exact mandate on any slot fixes the whole roster. */
 export type Reviewer = ReviewSlot;
@@ -88,13 +89,22 @@ export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonl
 }
 
 /** `waiting`: its assigned task resumes automatically. `failure`: it can no longer report. */
-export type Slot = Reviewer & { taskId?: string; reportId?: number; failure?: string; waiting?: string; funding?: (string | null)[] };
+export type Slot = Reviewer & {
+  taskId?: string;
+  reportId?: number;
+  failure?: string;
+  waiting?: string;
+  funding?: (string | null)[];
+  scope?: { reportId: number; notes: number[] };
+  substitutedFor?: string;
+};
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
   generation?: string;
   amended?: true;
   retained?: StoredFinding[];
   retiring?: string[];
+  exhausted?: string[];
   patchId: string;
   headSha: string;
   slots: Slot[];
@@ -113,3 +123,44 @@ export type Run = {
 
 export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, mandate }) => ({ model, effort, ...(mandate ? { mandate } : {}) }));
 export const openFindings = (run: Run) => (run.settled ?? run.earlier).filter(f => f.bucket === "must");
+
+export function replacementModel(slot: Slot, slots: readonly Slot[], picks: readonly string[], offered: readonly AiModel[], unavailable: ReadonlySet<string>) {
+  if (slot.mandate || slots.some(other => other.mandate === "exact")) return;
+  const eligible = offered.filter(model => !model.fast && !model.off && model.refused === undefined && model.efforts.includes(slot.effort) &&
+    model.id !== slot.model && !unavailable.has(model.id));
+  const preferred = [...slots.map(other => other.model), ...picks].find(id => eligible.some(model => model.id === id));
+  if (preferred) return preferred;
+  const exhausted = new Set([slot.model, ...unavailable].map(id => companyOf(id)));
+  const tiers = ["strongest", "strong", "fast", "fastest"];
+  return eligible.filter(model => !exhausted.has(model.company))
+    .sort((left, right) => tiers.indexOf(tierOf(left.id)) - tiers.indexOf(tierOf(right.id)))[0]?.id;
+}
+
+export async function unchangedFindings(findings: ReviewFinding[], previous: string, head: string,
+  file: (path: string, sha: string) => Promise<string | undefined | null>) {
+  const byPath = new Map<string, ReturnType<typeof changedLines>>();
+  const notes: number[] = [];
+  for (const [index, finding] of findings.entries()) {
+    if (finding.severity !== "blocking" || finding.outOfScope) continue;
+    const { line, endLine = line } = finding;
+    const path = finding.path?.replace(/^\.\//, "");
+    if (previous !== head && line && endLine && path && !path.split("/").some(part => !part || part === ".." || part === ".")) {
+      let ranges = byPath.get(path);
+      if (!ranges) {
+        const [before, after] = await Promise.all([file(path, previous), file(path, head)]);
+        ranges = before === null || after === null || after === before ? [] : changedLines(before ?? "", after ?? "");
+        byPath.set(path, ranges);
+      }
+      if (ranges.some(({ first, last }) => first <= endLine && last >= line)) continue;
+    }
+    notes.push(index);
+  }
+  return notes;
+}
+
+export function scopedVerdict(verdict: ReviewVerdict, reportId: number, slot?: Slot): ReviewVerdict {
+  const notes = slot?.scope?.reportId === reportId ? slot.scope.notes : undefined;
+  if (!notes?.length || !verdict.findings) return verdict;
+  return { ...verdict, blocking: verdict.blocking - notes.length, nonBlocking: verdict.nonBlocking + notes.length,
+    findings: verdict.findings.map((finding, index) => notes.includes(index) ? { ...finding, severity: "nonBlocking" } : finding) };
+}

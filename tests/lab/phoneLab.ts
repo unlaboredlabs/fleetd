@@ -338,6 +338,29 @@ await withFactory(
       }
       fs.writeFileSync(replies, JSON.stringify(canned));
       ok("docs' lead answered a burst of asks, each bubble pointing at its own");
+      if (process.argv.includes("--screen-check")) {
+        const storefront = seeded[PROJECTS.findIndex((p) => p.title === "storefront")]!;
+        const payments = seeded[PROJECTS.findIndex((p) => p.title === "payments")]!;
+        const update = "The checkout layout passed on mobile Safari.";
+        const question = "Is checkout ready? @payments did the card tests pass?";
+        fs.writeFileSync(replies, JSON.stringify([
+          [update, "Thanks, that covers the last browser on the list."],
+          ["mentioned this bot from storefront's chat", "Yes, the card tests passed for both new and saved cards."],
+          [question, "The checkout page is ready. All browser checks passed."],
+          ...canned,
+        ]));
+        cursor = await f.cursor();
+        const sent = await f.callTool("chat_send", { projectRef: storefront, text: update, clientRequestId: randomUUID() });
+        check(!sent.isError, "factory agent posts its checkout update");
+        await turnEnds("storefront reads the agent update", threads.get("storefront")!, cursor);
+        cursor = await f.cursor();
+        await must("chat_send", { projectRef: storefront, text: question, mentions: [{ kind: "bot", ...payments }], clientRequestId: randomUUID() });
+        await turnEnds("storefront answers about checkout", threads.get("storefront")!, cursor);
+        await turnEnds("payments replies directly in storefront", threads.get("payments")!, cursor);
+        fs.writeFileSync(replies, JSON.stringify(canned));
+        const { messages } = await must("chat_history", { projectRef: storefront });
+        check(messages.some((m: { author: string; mentionFrom?: Ref }) => m.author === "agent" && m.mentionFrom?.projectId === payments.projectId), "storefront has a direct reply from payments");
+      }
       // An order of inventory's waiting on the person: the lead's gated command, Approve or Deny in its chat.
       const workstreamId = f.workstream("Ship the low-stock alert fix.");
       const gated = f.lead("gated_run", {

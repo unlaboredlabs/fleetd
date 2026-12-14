@@ -100,6 +100,7 @@ export interface TrainHost {
   /** Tasks.spawn of a write task; throws its message. Absent: a PR whose writer can't go on is its lead's. */
   spawnWriter?(spawn: WriterSpawn): Promise<TaskView>;
   workstream(workstreamId: string): WorkstreamView | undefined;
+  orderBusy(projectRef: ProjectRef, workstreamId: string): boolean;
   /** EventLog.append at now, on the project. */
   appendEvent(projectRef: ProjectRef, eventType: string, summary: string, data: unknown): void;
   eventsHead(): number;
@@ -137,6 +138,7 @@ export interface TrainHost {
   defaultProfile?(r: ProjectRef): string | undefined;
   /** The models the workspace offers (filtered to accounts usable for `workstreamId` when given). */
   offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
+  reviewFallback?(change: Change): { picks: string[]; models: AiModel[] };
   assignedReviewers?(change: Change): Slot[] | undefined;
   /** Profile name for a resolved model + reasoning run (`projects/picks.ts` `profileFor`). */
   profileFor?(on: RunsOn): string;

@@ -21,7 +21,8 @@ const loggedOut = { runner: "claude", supported: ">=2", versionOk: true, login: 
 const followUps = ["Check the delay", "Fix it", "Tell me when it's verified", "Keep going until then"];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
+test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a 503 recovery carries only the interrupted messages, without authority: %s", async (outcome) => {
+  const inputs = outcome === "joined" ? ["Check the queue", ...followUps] : followUps;
   const fixture = testHub();
   const { clock } = fixture;
   let hub = fixture.hub;
@@ -41,6 +42,7 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", 
       return {};
     };
     executors(hub).views.runs = async () => runs.map((id, index) => {
+      if (outcome === "joined") return { id, ordinal: index + 1, status: "failed" as const, ...(index && index < inputs.length ? { joinedTo: runs[0] } : {}) };
       const next = index < followUps.length - 1 || (outcome === "steer" && index === 4) ? runs[index + 1] : undefined;
       return { id, ordinal: index + 1, ...(next ? { status: "interrupted" as const, supersededBy: next } : { status: "failed" as const }) };
     });
@@ -75,7 +77,7 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", 
     wire();
     status("running", "busy");
     const messages: string[] = [];
-    for (const text of followUps) {
+    for (const text of inputs) {
       const { message } = await send(hub, caller("operate", true), { projectRef: project, text, clientRequestId: text });
       messages.push(message.messageId);
     }
@@ -144,32 +146,36 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "stale", "steer", 
     leads(hub).wakes.trigger(project, { kind: "line", line: "task_result", text: "Routine update" });
     expect(chatState(hub, project).waitEndedAt).toBeUndefined();
     await flush();
-    expect(sends).toHaveLength(5);
-    expect(sends[4]).toContain("Routine update");
+    expect(sends).toHaveLength(inputs.length + 1);
+    const continuation = sends.at(-1)!;
+    expect(continuation).toContain("Routine update");
     if (outcome === "stale") {
-      expect(sends[4]).not.toContain("cut off");
+      expect(continuation).not.toContain("cut off");
       expect(chat(hub).open(project)).toEqual([]);
       return;
     }
-    expect(sends[4]).toContain("check it before you repeat it");
-    expect(sends[4]).toContain(markers);
-    expect(sends[4]!.split(markers)).toHaveLength(2);
+    expect(continuation).toContain("check it before you repeat it");
+    expect(continuation).toContain(markers);
+    expect(continuation.split(markers)).toHaveLength(2);
     const recovery = runs.at(-1)!;
     if (outcome === "restart" || outcome === "pending") await restart();
     status("running", recovery);
     expect(leadOrigin(hub, project)).toEqual({ kind: "unknown" });
     expect(turnMessages(hub, project, thread)?.messageIds).toEqual(messages);
     expect(chatState(hub, project).waitEndedNotice).toBeUndefined();
-    if (outcome === "answered") {
-      const text = `${markers} Verified.`;
+    if (outcome === "answered" || outcome === "joined") {
+      const answer = "A stale lock delayed the queue. I removed it and verified all five jobs finished.";
+      const text = `${markers} ${answer}`;
       const createdAt = at();
       executors(hub).views.messages = async () => [{ id: "answer", role: "assistant", runId: recovery, text, createdAt }];
-      executors(hub).views.runs = async () => [{ id: recovery, ordinal: 5, status: "completed" }];
+      executors(hub).views.runs = async () => [{ id: recovery, ordinal: inputs.length + 1, status: "completed" }];
       status("completed", recovery);
       await mirror(hub, project, thread);
       await mirror(hub, project, thread);
       expect(chat(hub).open(project)).toEqual([]);
-      expect(chat(hub).page(project, undefined, undefined, 50).messages.map((message) => message.text)).toEqual([...followUps, "Verified."]);
+      const page = chat(hub).page(project, undefined, undefined, 50).messages;
+      expect(page.map((message) => message.text)).toEqual([...inputs, answer]);
+      expect(page.at(-1)?.addressed).toEqual(messages);
     } else if (outcome === "stop" || unrelated) {
       expect(await stopLead(hub, project)).toBe(true);
       expect(chat(hub).open(project).map((message) => message.messageId)).toEqual(unrelated ? [unrelated.messageId] : []);

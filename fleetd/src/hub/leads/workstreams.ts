@@ -142,7 +142,7 @@ export class Workstreams {
     this.records.workstreamPut(next);
     if (starts) {
       this.event(next, "workstream.running", `${id} is running: ${w.title}`, { workstreamId: id });
-      return { workstreamId: id, state: w.state, next: `Brief set. ${running}` };
+      return { workstreamId: id, state: w.state, next: `Brief set. ${running} Start all independent parts this turn.` };
     }
     this.event(next, "workstream.state", `${id} brief edited`, { workstreamId: id, state: w.state, briefEdited: true });
     return { workstreamId: id, state: w.state, next: `Brief edited. ${running}` };

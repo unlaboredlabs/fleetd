@@ -240,7 +240,8 @@ test("an old One more round click cannot override a grant after a same-head revi
   expect(run()).toEqual(replacement);
   for (const taskId of ["T53", "T54"]) expect(kit.host.task(taskId)?.state).toBe("running");
   expect(await amend(await input())).toHaveProperty("output");
-  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original defect" }, { id: "M2", claim: "Replacement defect" }]);
+  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original defect" }]);
+  expect(run().retained).toContainEqual(expect.objectContaining({ bucket: "note", claim: "Replacement defect" }));
   expect(council().extraRounds).toBe(1);
   expect(stale).toMatchObject({ error: { error: { code: "invalid" } } });
   const audit = kit.db.conn.query<{ data: string }, []>("SELECT data FROM audit_log ORDER BY n LIMIT 1").get();
@@ -252,9 +253,9 @@ test("only the displayed replacement verdict can be accepted at the next same-he
   expect(await amend(await input())).toHaveProperty("output");
   const live = kit.change(7);
   await reviews.again(live);
-  write("T53", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  write("T53", { resolved: [{ id: "M1", status: "open" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
   await reviews.again(live);
-  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
+  expect(run().settled).toMatchObject([{ id: "M1", claim: "Original defect" }, { bucket: "note", claim: "Replacement defect" }]);
   for (const choice of ["merge", "round"]) {
     for (const click of [{ ...pr, choice }, { ...pr, choice, revision }]) {
       expect(await tools.call(hub, owner, "review_choose", click)).toMatchObject({ error: { error: { code: "invalid" } } });
@@ -360,6 +361,12 @@ test("prior clean approvals cannot carry, even after an A to B to A replacement;
   write("T52");
   await reviews.handle({ seq: 2, eventType: "review.verdict", data: { taskId: "T52" } });
   expect(kit.change(7).reviews.map(review => review.taskId)).toEqual(["T52"]);
+  expect(await amend({ ...await input(), reviewers: [first] })).toHaveProperty("output");
+  await reviews.again(kit.change(7));
+  write("T53", { blocking: 1, findings: [{ severity: "blocking", path: "file.md", line: 1, claim: "Newly discovered defect" }] });
+  await reviews.again(kit.change(7));
+  expect(run().settled).toMatchObject([{ bucket: "must", claim: "Newly discovered defect" }]);
+  expect(reviews.gateReady(kit.change(7))).toBe(false);
   setNeedsYou(kit.db.conn, changeId, { limit: "rounds", patchId: patchId!, headSha, why: "Review limit", atMs: 1 }, 1);
   expect((await read()).reviewAssignment).toBeUndefined();
 });

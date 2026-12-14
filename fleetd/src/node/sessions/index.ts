@@ -511,6 +511,10 @@ function pausedLegacy({ row, runs }: Change): RunInfo[] {
   return held ? runs.filter(run => run.status === "failed" && run.failure?.class === "sandbox" && !run.startedAt && held.ids.includes(run.id)) : [];
 }
 
+function joinedRuns(runs: RunInfo[], runId: string): RunInfo[] {
+  return runs.filter(run => run.joinedTo === runId && isActive(run.status));
+}
+
 function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: string): void {
   run.status = "failed";
   run.endedAt = change.at;
@@ -701,7 +705,13 @@ export class SessionService {
   #adopt(row: SessionRow, link: HostLink): void {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
-    live.aliases = new Map(row.local.retryAliases);
+    for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
+      live.aliases.set(uuid, runId);
+      if (attempt) {
+        const owner = this.store.run(id, runId)?.joinedTo ?? runId;
+        this.#retries.set(owner, Math.max(attempt, this.#retries.get(owner) ?? 0));
+      }
+    }
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
@@ -1951,6 +1961,7 @@ export class SessionService {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
         markFailed(c, run, cls, message);
+        for (const joined of joinedRuns(c.runs, runId)) markFailed(c, joined, cls, message);
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (text) this.#keepUnsent(c, run, text);
@@ -2024,7 +2035,7 @@ export class SessionService {
     if (alias) {
       const active = this.update(id, (c) => {
         if (!c.runs.some((run) => run.id === runId && isActive(run.status))) return false;
-        (c.row.local.retryAliases ??= []).push(alias);
+        (c.row.local.retryAliases ??= []).push([...alias, this.#retries.get(runId)]);
         if (c.row.local.retryWaits) c.row.local.retryWaits = c.row.local.retryWaits.filter((w) => w.runId !== alias[1]);
         return true;
       });
@@ -2697,6 +2708,15 @@ export class SessionService {
                 run.status = "running";
                 run.startedAt ??= c.at;
               }
+              if (run && isActive(run.status) && runId && runId !== joined && providerOfModel(c.row.summary.model) === "claude") {
+                run.joinedTo = runId;
+                for (const member of joinedRuns(c.runs, joined)) member.joinedTo = runId;
+                const attempt = this.#retries.get(joined);
+                if (attempt !== undefined) {
+                  this.#retries.set(runId, Math.max(attempt, this.#retries.get(runId) ?? 0));
+                  this.#retries.delete(joined);
+                }
+              }
             });
             break;
           case "AssistantText":
@@ -2852,6 +2872,8 @@ export class SessionService {
   }
 
   #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = [], toolCalls?: number): void {
+    const ended = this.store.run(id, runId);
+    if (ended?.joinedTo || this.#retryWaits.get(runId)?.sessionId === id) return;
     // A hosted session's turn ended: its box's work comes back to the machine, then any new commits on its task
     // branch are pushed (only if the box is cleanly on the task branch); a local writer pushes right away before
     // stopIdle can remove it from #live.
@@ -2868,11 +2890,11 @@ export class SessionService {
       const failure = outcome.Failed;
       // claude never said `started` and no API call answered: it never took the message in, so a retry sends the
       // message itself.
-      const unread = failure.apiStatus === undefined && this.store.runs(id).some((r) => r.id === runId && r.status === "starting");
+      const unread = failure.apiStatus === undefined && ended?.status === "starting";
       if (unread && claude.sessionInUse(failure.message) && this.#resendRefused(id, live, runId)) return;
       // The agent's process ended for the subagent the turn before it ran (host/acp.ts): its message goes again at once,
       // in a new one, as the same run. As often as that happens: each time a turn ran a subagent, not a retry's count.
-      const waiting = this.store.runs(id).some((r) => r.id === runId && (r.status === "queued" || r.status === "starting"));
+      const waiting = ended?.status === "queued" || ended?.status === "starting";
       if (waiting && failure.message.includes(CLOSED_TEXT)) {
         // Held as a retry only until it is sent (so the old process's exit doesn't close it out), never counted.
         this.#retries.set(runId, 0);
@@ -2898,7 +2920,7 @@ export class SessionService {
         retries = attempt - 1;
       }
     }
-    this.#retries.delete(runId);
+    const retried = this.#retries.delete(runId);
     const model = this.store.session(id)?.summary.model;
     const offClaude = model !== undefined && (antigravity.agyModel(model) !== undefined || codex.codexModel(model) !== undefined);
     if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "auth" && offClaude) {
@@ -2931,13 +2953,19 @@ export class SessionService {
     const endedBy = cause && state.causeEndedBy(cause);
     this.update(id, (c) => {
       const at = state.ending(c.runs, runId);
-      let wasQueued = false;
-      if (at !== undefined) {
-        const run = c.runs[at]!;
-        wasQueued = run.status === "queued";
+      const root = at === undefined ? undefined : c.runs[at];
+      const turn = root ? [root, ...joinedRuns(c.runs, root.id)] : [];
+      if (turn.length > 1 && retried) {
+        const members = new Set(turn);
+        const settled = c.runs.filter(run => !isActive(run.status) || members.has(run));
+        const slots = settled.map(run => run.ordinal);
+        settled.sort((left, right) => Number(members.has(left)) - Number(members.has(right)));
+        settled.forEach((run, index) => run.ordinal = slots[index]!);
+      }
+      for (const run of turn) {
         // A queued run never reached the agent: keep its message for the next send on process death, node restart, or watchdog interrupt.
         if (
-          wasQueued &&
+          run.status === "queued" &&
           !live.withdrawn.has(run.id) &&
           (typeof outcome === "object" && "Failed" in outcome
             ? true
@@ -2955,17 +2983,17 @@ export class SessionService {
           run.status = "interrupted";
           run.supersededBy = this.#resolve(live, outcome.Superseded.by);
           const stop = c.row.local.stoppedFor;
-          if (stop?.run === run.id && stop.next === run.supersededBy) run.supersededByStop = true;
+          if (stop?.run === (run.joinedTo ?? run.id) && stop.next === run.supersededBy) run.supersededByStop = true;
         } else {
           run.status = "failed";
           run.failure = { ...(outcome as { Failed: NonNullable<RunInfo["failure"]> }).Failed, retries };
         }
         run.endedAt = c.at;
-        if (usage) run.usage = usage as RunInfo["usage"];
+        if (usage && run === root) run.usage = usage as RunInfo["usage"];
         run.end = end;
         if (endedBy && end === "requested") run.endedBy = endedBy;
         else delete run.endedBy;
-        if (toolCalls !== undefined) run.toolCalls = toolCalls;
+        if (toolCalls !== undefined) run.toolCalls = run === root ? toolCalls : 0;
       }
       if (!c.runs.some((r) => isActive(r.status))) live.ending = undefined;
       // A turn that went through to its end took in the notice of a Monitor whose time ran out during it, unless the
@@ -3009,7 +3037,7 @@ export class SessionService {
           // A pending retry or send outlives the host. A different turn still working in the dead
           // process has no timer to bring it back, even if it had previously retried itself.
           const runs = this.#hostRuns(c, cause);
-          const lostRuns = requested ? runs : runs.filter((r) => !this.#retryWaits.has(r.id) && !this.#dispatching.has(r.id));
+          const lostRuns = requested ? runs : runs.filter((r) => !this.#retryWaits.has(r.joinedTo ?? r.id) && !this.#dispatching.has(r.joinedTo ?? r.id));
           this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
           closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
@@ -3638,7 +3666,10 @@ export class SessionService {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         // A continuation is not the original input. Neither its Seen nor its answer can confirm
         // that input; leave already-observed delivery intact, and do not replay uncertain work.
-        if (!unread && instead === undefined) this.update(id, (c) => c.steers.ended(runId, false));
+        if (!unread && instead === undefined) this.update(id, (c) => {
+          c.steers.ended(runId, false);
+          for (const joined of joinedRuns(c.runs, runId)) c.steers.ended(joined.id, false);
+        });
         const uuid = crypto.randomUUID();
         // Unstarted sends from a closed host keep their place against new steers. Never replay a stop.
         const steer = uncounted && this.store.session(id)?.local.queuedSteers?.includes(runId);
@@ -3705,6 +3736,7 @@ export class SessionService {
       this.#withdrawLegacy(id);
       const pending = new Set(retryWaits.map((wait) => wait.runId));
       active = this.update(id, (c) => {
+        for (const run of c.runs) if (run.joinedTo && pending.has(run.joinedTo)) pending.add(run.id);
         const stopped = new Set([...(c.row.local.stoppedRetryIds ?? []), ...pending]);
         for (const [alias, run] of c.row.local.retryAliases ?? []) if (pending.has(run)) stopped.add(alias);
         c.row.local.stoppedRetryIds = [...stopped];
@@ -3736,8 +3768,9 @@ export class SessionService {
     if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
     live.link.send("Interrupt");
     setTimeout(() => {
+      if (this.#live.get(id) !== live) return;
       const still = this.store.runs(id).some((r) => r.id === active.id && isActive(r.status));
-      if (still && this.#live.get(id) === live) {
+      if (still) {
         live.closing = true;
         live.link.send(shutdown(0));
       }

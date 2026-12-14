@@ -9,10 +9,13 @@ import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "../leads/index.ts";
-import { orderRefusal } from "../model_accounts/index.ts";
+import { busy } from "../leads/stalled.ts";
+import { orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
+import { orderRefusal as claudeRefusal, taskAccountKey } from "../claude_accounts/index.ts";
+import { usage } from "../usage/wire.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
-import { offered, pickProfile, profileFor } from "../projects/picks.ts";
+import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
 import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
 import { store } from "../store/hub_store.ts";
@@ -261,6 +264,10 @@ export class HubHost implements TrainHost {
     }
   }
 
+  orderBusy(projectRef: ProjectRef, workstreamId: string): boolean {
+    return busy(this.hub.db, projectRef, workstreamId, isoMs(this.hub.clock.now()));
+  }
+
   appendEvent(r: ProjectRef, eventType: string, summary: string, data: unknown): void {
     try {
       seams.emit(this.hub, r, eventType, summary, data);
@@ -296,6 +303,19 @@ export class HubHost implements TrainHost {
     const all = offered(this.hub);
     if (workstreamId === undefined) return all;
     return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);
+  }
+
+  reviewFallback({ projectRef, workstreamId }: Change) {
+    const { db } = this.hub;
+    const machine = projectRef.machineId;
+    const picks = [runsOn(this.hub, projectRef, "agents").model, runsOn(this.hub, projectRef, "leads").model];
+    const models = this.offeredModels(projectRef, workstreamId).filter(({ id }) => {
+      const provider = providerOf(id);
+      if (provider ? orderRefusal(db, id, workstreamId, machine) : claudeRefusal(db, projectRef, workstreamId, machine)) return false;
+      const account = provider ? taskKey(db, id, workstreamId, machine) : taskAccountKey(db, projectRef, workstreamId, machine);
+      return usage(this.hub).gateFor(machine, account) === undefined;
+    });
+    return { picks, models };
   }
 
   assignedReviewers(change: Change): Slot[] | undefined {
