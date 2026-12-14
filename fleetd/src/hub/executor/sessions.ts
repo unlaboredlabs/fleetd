@@ -496,6 +496,7 @@ async function sendWithin(
       ...(!update && input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
       ...(claudeAccount !== undefined ? { claudeAccount } : {}),
       ...(modelAccount !== undefined ? { modelAccount } : {}),
+      ...(retry && modelAccount?.provider === "google" ? { usageRetry: true as const } : {}),
       ...(fallback ? { keyFallback: true as const } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),

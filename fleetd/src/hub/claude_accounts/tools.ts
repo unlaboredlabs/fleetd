@@ -40,14 +40,15 @@ const slotReady = (hub: Hub, m: string, account: ClaudeAccount) => account.kind 
 const signinReady = (hub: Hub, m: string, account: ClaudeAccount) => linked(hub, m) && nodeCan(hub, m, CAP_CLAUDE_SIGNIN) && slotReady(hub, m, account);
 
 /** The account of `p` a call names: a new one (`add`), one of theirs (`accountId`), else their first. */
-function named(p: Person, input: Record<string, unknown>): ClaudeAccount {
+function named(p: Person, input: Record<string, unknown>, store?: ClaudeAccountStore): ClaudeAccount {
   const first: ClaudeAccount = { kind: "person", personId: p.personId };
   if (input.add === true) {
     if (input.accountId !== undefined) throw new ToolError("invalid", "Give add or accountId, not both.");
     return { ...first, accountId: newAccountId(p.personId) };
   }
   const id = input.accountId;
-  if (id === undefined || id === p.personId) return first;
+  if (id === undefined) return store?.setup().accountsOf(p.personId)[0] ?? first;
+  if (id === p.personId) return first;
   if (typeof id !== "string" || !accountOf(p.personId, id)) throw new ToolError("invalid", `${String(id)} isn't one of your Claude accounts.`, "Open Settings › AI to see your accounts.");
   return { ...first, accountId: id };
 }
@@ -158,9 +159,11 @@ export function register(tools: Registry): void {
     const p = me(hub, caller);
     const seals = checkSeals(input.sealed ?? []);
     const s = accounts(hub);
-    const account = named(p, input);
-    const before = s.subscription(accountKey(account));
-    if (account.kind === "person" && account.accountId !== undefined && input.add !== true && !before) throw notYours(account.accountId);
+    const target = named(p, input, s);
+    const before = s.subscription(accountKey(target));
+    if (target.kind === "person" && target.accountId !== undefined && input.add !== true && !before) throw notYours(target.accountId);
+    const account = !before && accountKey(target) === p.personId && seals.every(({ machineId }) => nodeCan(hub, machineId, CAP_ACCOUNT_SLOTS))
+      ? named(p, { add: true }) : target;
     // A token Claude refuses is never saved: no machine gets it, and the one before it stays.
     if (seals.length > 0 && (await tokenRefused(hub, account, seals))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
     const [held, problems] = await relay(hub, account, seals, undefined, before?.sealedOn ?? []);
@@ -184,11 +187,13 @@ export function register(tools: Registry): void {
     const s = accounts(hub);
     const waiting = code !== undefined ? signinWaiting(hub).get(p.personId) : undefined;
     if (code !== undefined && !waiting) throw new ToolError("invalid", "No Claude sign-in is waiting for a code.", SIGN_IN_AGAIN);
-    const account = waiting?.account ?? named(p, input);
+    const target = waiting?.account ?? named(p, input, s);
+    const before = s.subscription(accountKey(target));
+    if (target.kind === "person" && target.accountId !== undefined && input.add !== true && !before && !waiting) throw notYours(target.accountId);
+    const m = waiting?.machine ?? signinMachine(hub, target, before?.sealedOn ?? [], input.machineId);
+    const account = !waiting && !before && accountKey(target) === p.personId && nodeCan(hub, m, CAP_ACCOUNT_SLOTS)
+      ? named(p, { add: true }) : target;
     const key = accountKey(account);
-    const before = s.subscription(key);
-    if (account.kind === "person" && account.accountId !== undefined && input.add !== true && !before && !waiting) throw notYours(account.accountId);
-    const m = waiting?.machine ?? signinMachine(hub, account, before?.sealedOn ?? [], input.machineId);
     if (!signinReady(hub, m, account)) throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `${SIGN_IN_AGAIN.slice(0, -1)} while ${m} is online.`);
     const attempt = waiting ?? { machine: m, account };
     signinWaiting(hub).set(p.personId, attempt);
@@ -218,7 +223,7 @@ export function register(tools: Registry): void {
   tools.add("claude_subscription_remove", async (hub, caller, input) => {
     const p = me(hub, caller);
     const s = accounts(hub);
-    const account = named(p, input);
+    const account = named(p, input, s);
     const pending = signinWaiting(hub).get(p.personId);
     if (pending && accountKey(pending.account) === accountKey(account)) signinWaiting(hub).delete(p.personId);
     const before = s.subscription(accountKey(account));

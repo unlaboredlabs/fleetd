@@ -62,10 +62,12 @@ export function register(tools: Registry): void {
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
     const key = `${s.provider.name}/${p.personId}`;
     const current = waiting(hub).get(key);
-    const account = code !== undefined ? current?.account : input.add ? newAccountId(p.personId) : p.personId;
-    if (!account) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
-    const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, account);
+    const target = code !== undefined ? current?.account : input.add ? newAccountId(p.personId) : firstKey(s, p.personId);
+    if (!target) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
+    const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, target);
     if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
+    const account = code === undefined && target === p.personId && !s.subscription(target) && nodeCan(hub, m, CAP_ACCOUNT_SLOTS)
+      ? newAccountId(p.personId) : target;
     if (account !== p.personId && !nodeCan(hub, m, CAP_ACCOUNT_SLOTS)) throw new ToolError("invalid", `Update fleetd on ${m} to connect another account.`);
     if (!ready(hub, m) || !nodeCan(hub, m, s.provider.spreadsWith)) {
       throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press ${s.provider.signIn} again while ${m} is online.`);
@@ -111,7 +113,7 @@ export function register(tools: Registry): void {
   tools.add("model_signin_remove", async (hub, caller, input) => {
     const s = store_(hub, input.provider);
     const p = me(hub, caller, s.provider);
-    const account = input.accountId ?? p.personId;
+    const account = input.accountId ?? firstKey(s, p.personId);
     if (account !== p.personId && !accountOf(p.personId, account)) throw new ToolError("invalid", "That isn't one of your accounts.");
     const before = s.subscription(account);
     await disconnect(hub, s, p.personId, account);
@@ -142,6 +144,11 @@ const me = (hub: Hub, caller: Caller, provider: Provider) =>
   );
 
 const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_ACCOUNTS);
+
+function firstKey(store: ModelAccountStore, person: string): string {
+  const first = store.setup().accountsOf(person)[0];
+  return first ? accountKey(first) : person;
+}
 
 /** The machine a sign-in starts on: one already holding the person's, else the first agent machine online that can. */
 function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {

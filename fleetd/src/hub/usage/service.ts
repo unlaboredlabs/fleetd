@@ -132,18 +132,26 @@ export class Usage {
       }
       this.cursor = cursor;
       const resets: string[] = [];
+      const parked = this.state.allParked();
+      const checkPool = this.deps.movesOn && parked.length > 0;
       for (const login of this.state.logins()) {
-        const b = this.state.machines.get(login)?.breaker;
+        const state = this.state.machines.get(login)!;
+        const b = state.breaker;
         if (b?.until !== undefined) resets.push(b.until);
         if (b?.checkAt !== undefined) resets.push(b.checkAt);
+        if (checkPool) for (const limit of state.exhausted.values()) {
+          const next = limit.checkAt ?? limit.until;
+          if (next !== undefined && next > this.nowMs()) resets.push(isoMs(next));
+        }
       }
-      for (const p of this.state.allParked()) {
+      if (checkPool) resets.push(isoMs(this.nowMs()));
+      for (const p of parked) {
         if (p.parked.resumeAt !== undefined) resets.push(p.parked.resumeAt);
         if (p.parked.checkAt !== undefined) resets.push(p.parked.checkAt);
       }
       // A proxy's reset or pool_exhausted kept from before they were checked: its first check now.
       resets.push(...this.state.recheckProxyResets(this.nowMs()));
-      for (const at of resets) this.schedule(at);
+      for (const at of new Set(resets)) this.schedule(at);
     });
     while (!signal.aborted) {
       try {
@@ -208,6 +216,9 @@ export class Usage {
       const by = d.check || d.threads.some((p) => onCheck(p, this.nowMs())) ? "check" : "reset";
       // A thread still limited parks again on its next turn, and onLive schedules its next check then.
       await this.resumeThreads(d.machineId, d.threads, d.breakerCleared, by);
+    }
+    if (this.deps.movesOn) {
+      for (const login of new Set(this.state.allParked().map((park) => park.login))) await this.moveParked(login);
     }
   }
 
@@ -280,6 +291,12 @@ export class Usage {
     if (checkAt !== undefined) this.schedule(checkAt);
     const breakerCheck = this.state.machines.get(login)?.breaker?.checkAt;
     if (breakerCheck !== undefined) this.schedule(breakerCheck);
+    await this.moveParked(login);
+  }
+
+  private async moveParked(login: string): Promise<void> {
+    const account = splitLogin(login)[1];
+    if (!account || !this.deps.movesOn) return;
     const moving = this.state.parkedOn(login).filter((p) => this.deps.accountOf(p.thread) === account && this.deps.movesOn?.(p.thread) === true);
     if (moving.length > 0) await this.resumeThreads(login, moving, false, "account");
   }
@@ -316,7 +333,7 @@ export class Usage {
     let until = 0;
     for (const [login, state] of this.state.machines) {
       if (splitLogin(login)[1] !== account) continue;
-      if (this.state.gate(login, now) !== undefined) {
+      if (state.breaker?.capacity && this.state.gate(login, now) !== undefined) {
         if (!state.breaker?.until) return {};
         until = Math.max(until, parseMs(state.breaker.until) ?? 0);
       }

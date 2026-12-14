@@ -1192,7 +1192,16 @@ export class SessionService {
           const row = this.store.session(c.sessionId);
           const provider = row ? providerOfModel(row.summary.model) : "claude";
           const account = provider === "claude" ? c.claudeAccount : c.modelAccount?.provider === provider ? c.modelAccount.account : undefined;
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
+          let text = c.text;
+          if (c.usageRetry && provider === "google" && row && account) {
+            const previous = planOf(row);
+            const last = row.summary.latestRun;
+            if (previous?.kind === "person" && (account.kind === "hub" || account.personId === previous.personId) && !sameAccount(account, previous) && last?.failure && last.ordinal > 1) {
+              const request = this.store.message(c.sessionId, last.id)?.text;
+              if (request) text = `${text}\n\n${request}`;
+            }
+          }
+          const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {

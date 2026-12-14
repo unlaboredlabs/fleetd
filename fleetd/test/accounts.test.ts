@@ -5,6 +5,7 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { spread } from "../src/hub/claude_accounts/spread.ts";
+import { setRoomReader } from "../src/hub/claude_accounts/room.ts";
 import { forLaunch, ModelAccountStore, threadKey } from "../src/hub/model_accounts/index.ts";
 import { providerFor } from "../src/hub/model_accounts/providers.ts";
 import { renewSignins } from "../src/hub/model_accounts/renew.ts";
@@ -209,6 +210,16 @@ for (const provider of ["claude", "google", "openai"]) {
     expect((await list()).accounts).toEqual([mine.accounts![1]!]);
     expect((await list()).runsOn).toEqual({ kind: "account", account: second });
     await call(bob, remove, { ...input, accountId });
+    expect((await list()).accounts).toEqual([]);
+    const old = claude ? personId : `${provider}:${personId}`;
+    setRoomReader(hub.db, (key) => key === old ? { limited: true, room: 0 } : undefined);
+    await call(bob, signin, input);
+    await call(bob, signin, { ...input, code: "replacement" });
+    const replacement = await list();
+    expect(replacement.runsOn).toEqual({ kind: "account", account: replacement.accounts![0]!.account });
+    expect(replacement.accounts![0]!.account).toMatchObject({ personId, accountId: expect.stringMatching(/^p_bbbbbbbb\.[0-9a-f]{32}$/) });
+    expect(replacement.accounts![0]!.limited).toBeUndefined();
+    await call(bob, remove, input);
     expect((await list()).accounts).toEqual([]);
   });
 }

@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
-import { sendBrief, sendRunId } from "../src/hub/executor/sessions.ts";
+import { sendBrief, sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { bindInput, chatInput, type LeadInput } from "../src/hub/leads/inputs.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { link } from "../src/hub/link/server.ts";
@@ -101,12 +101,14 @@ for (const provider of PROVIDERS) {
     for (const id of [ada.personId, bo.personId, accountId]) signins.putSubscription(id, signin);
     await turn(chatInput(said(bo)));
     expect(key()).toBe(`${provider.name}:${bo.personId}`);
-    queuePorts(hub).send = async () => {
-      await turn({ kind: "unknown" });
+    executors(hub).callPatient = executors(hub).call;
+    queuePorts(hub).send = async (target, message, id) => {
+      await sendWith(hub, target, message, id);
       return {} as never;
     };
     events(hub).append({ type: "thread.usage_limited", ...thread, at: AT, summary: "hit limit", data: { model, usageClass: "usage_limit", usageAccount: key(), resumeAt: "2026-11-08T11:00:00.000Z" } });
     await meter.drain();
+    if (provider.name === "google") expect(sends.at(-1)).toMatchObject({ usageRetry: true });
     expect(on(sends.at(-1))).toEqual({ provider: provider.name, account: { kind: "person", personId: bo.personId, accountId } });
     expect(key()).toBe(`${provider.name}:${accountId}`);
     expect(leadLogin(hub, bot, machine, model, { person: bo.personId }).account).toBe(key());
