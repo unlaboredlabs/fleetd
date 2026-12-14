@@ -110,6 +110,13 @@ for (const stream of [false, true]) {
   });
 }
 
+test("Codex preserves a provider's retry time on a 429", () => {
+  for (const message of ["HTTP 429 (retry after 2h)", "HTTP 429 Retry-After: 7200"]) {
+    expect(codexFailure({ message }, true, 0)).toMatchObject({ class: "rate_limit", resetAt: "1970-01-01T02:00:00.000Z" });
+  }
+  expect(codexFailure({ message: "HTTP 429" }, true, 0).resetAt).toBeUndefined();
+});
+
 test("a streamed content_filter code takes the same recovery path as a direct policy refusal", () => {
   const message = "stream disconnected before completion: content_filter: Please change the request.";
   expect(codexFailure({ message, codexErrorInfo: "other" }, true, 0)).toMatchObject({

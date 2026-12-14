@@ -305,6 +305,14 @@ export class Usage {
     return this.state.gate(loginKey(machineId, account), this.nowMs());
   }
 
+  outOfCapacity(machineId: string, account: string | undefined, model: string, knownResetOnly = false): boolean {
+    return this.state.outOfCapacity(loginKey(machineId, account), model, this.nowMs(), knownResetOnly);
+  }
+
+  retire(thread: ThreadKey): void {
+    this.state.take(thread);
+  }
+
   /** `gate` of the thread's own login, or why this thread is parked. Lead wakes wait while it is set. */
   hold(thread: ThreadKey): string | undefined {
     return this.state.hold(thread, this.deps.accountOf(thread), this.nowMs());

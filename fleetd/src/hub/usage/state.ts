@@ -5,7 +5,7 @@ import type { LoginLimit } from "../../shared/node_link.ts";
 import { accountFromKey, accountKey } from "../claude_accounts/setup.ts";
 import { MAX_DATA_BYTES, type NewEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
-import { limitOfEvent, parkedOf, type UsageClass, type UsageParked } from "./classify.ts";
+import { capacityLost, creditsGone, limitOfEvent, parkedOf, type UsageClass, type UsageParked } from "./classify.ts";
 
 export const BREAKER_WINDOW_MS = 10 * 60_000;
 /** After a limit that named no reset, fleetd tries the login again: 1, 2, 5, 10, then every 15 minutes. */
@@ -79,6 +79,7 @@ export type Breaker = {
 };
 
 export type MachineUsage = {
+  exhausted: Map<string, { since: number; until: number | undefined }>;
   /** Limit hits inside the breaker window, one per thread. */
   recent: Hit[];
   breaker?: Breaker;
@@ -92,6 +93,7 @@ export type MachineUsage = {
 };
 
 const newMachine = (): MachineUsage => ({
+  exhausted: new Map(),
   recent: [],
   lastEvents: [],
   streaks: new Map(),
@@ -260,6 +262,12 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export class UsageState {
+  outOfCapacity(login: string, model: string, now: number, knownResetOnly = false): boolean {
+    const limits = this.machines.get(login)?.exhausted;
+    if (!limits) return false;
+    return [limits.get(model), limits.get("")].some(limit => limit && (limit.until === undefined ? !knownResetOnly : limit.until > now));
+  }
+
   /** In first-parked order, which breaks priority ties. */
   private parkedList: [string, ParkedThread][] = [];
   /** Per login: a machine's own, or one Claude account on it. Read in key order, as Rust's BTreeMap. */
@@ -333,6 +341,11 @@ export class UsageState {
         ? loginKey(machineId, accountOfData(data) ?? legacyNoticeAccount(event.summary, machineId))
         : loginKey(machineId, account);
     const atMs = parseMs(event.at) ?? 0;
+    if (capacityLost(event)) {
+      const limit = limitOfEvent(event);
+      const model = creditsGone(event) ? "" : limit?.model ?? str(data.model) ?? "";
+      this.machine(login).exhausted.set(model, { since: atMs, until: limit?.resumeAt ? parseMs(limit.resumeAt) : undefined });
+    }
     switch (event.type) {
       case "thread.usage_limited": {
         const limit = limitOfEvent(event);
@@ -402,7 +415,11 @@ export class UsageState {
         const p = m.breaker?.probe;
         if (p && p.threadId === t && atMs >= p.atMs) p.completed = true;
         // The login served a whole turn: limits with no reset start their backoff over.
+        const started = m.started.get(t);
         if (m.started.delete(t)) m.streaks.clear();
+        if (started !== undefined) {
+          for (const [model, limit] of m.exhausted) if (started >= (limit.until ?? limit.since)) m.exhausted.delete(model);
+        }
         return;
       }
       case "usage.breaker": {
@@ -447,6 +464,7 @@ export class UsageState {
         if (data.breakerCleared === true) {
           delete m.breaker;
           m.recent = [];
+          if (by !== "unchecked" && by !== "check" && by !== "turn" && by !== "reset") m.exhausted.clear();
         } else if (m.breaker && data.check === true) {
           const b = m.breaker;
           const first = listed[0];

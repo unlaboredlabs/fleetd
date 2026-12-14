@@ -1,6 +1,7 @@
 // Usage limits from what the node reports about a failed run: its failure class, reset time and model.
 // The node's runner decides them; this only maps them. Pure.
 import type { HubEvent } from "../../shared/contracts.ts";
+import { LONG_COOLDOWN_MS } from "../../shared/limit_text.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 
 export type UsageClass = "usage_limit" | "rate_limit" | "pool_exhausted";
@@ -72,9 +73,26 @@ export function limitOfEvent(event: HubEvent): Limit | undefined {
     if (str(data.model) !== undefined) limit.model = str(data.model);
     return limit;
   }
-  // Events from before M4 carry no usageClass, and were all usage limits.
+  const error = data.error as { class?: string } | undefined;
   const resetAt = str(data.usageLimitResetAt);
-  return classifyLimit({ errorClass: "usage_limit", at: event.at, ...(resetAt !== undefined ? { resetAt } : {}) });
+  const errorClass = error?.class === "rate_limit" || error?.class === "pool_exhausted" ? error.class : "usage_limit";
+  return classifyLimit({ errorClass, at: event.at, ...(resetAt !== undefined ? { resetAt } : {}) });
+}
+
+export function creditsGone(event: HubEvent): boolean {
+  if (event.type !== "thread.failed" && event.type !== "thread.usage_limited") return false;
+  const error = (event.data as { error?: { message?: unknown; class?: string } } | undefined)?.error;
+  if (typeof error?.message !== "string") return false;
+  if (event.type === "thread.failed" && error.class !== "invalid_request" && error.class !== "other") return false;
+  return /credit balance is too low|out of (?:usage )?credits?\b|insufficient_quota|billing_hard_limit|exceeded your current quota|spend_limit|SpendLimitExceeded|reached its spending limit/i.test(error.message);
+}
+
+export function capacityLost(event: HubEvent): boolean {
+  if (creditsGone(event)) return true;
+  const limit = limitOfEvent(event);
+  if (!limit) return false;
+  if (limit.class !== "rate_limit") return true;
+  return limit.resumeAt !== undefined && Date.parse(limit.resumeAt) - Date.parse(event.at) >= LONG_COOLDOWN_MS;
 }
 
 /** What a task or lead record shows while parked. */

@@ -30,6 +30,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { trainDigest } from "../train/index.ts";
+import { capacityLost } from "../usage/classify.ts";
 import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
@@ -306,11 +307,13 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       area.wakes.trigger(lead.projectRef, trigger);
     }
   }
-  follow(hub, ["thread.failed", "thread.interrupted", "thread.completed"], (e) => {
+  follow(hub, ["thread.failed", "thread.interrupted", "thread.completed", "thread.usage_limited"], async (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     if (e.machineId !== undefined && e.threadId !== undefined) {
       const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
       if (matched && (matched.removed || area.records.handingOff(matched.projectRef))) return;
+      if (matched && capacityLost(e) && await area.switchOnLimit(matched, e)) return;
+      if (e.type === "thread.usage_limited") return;
       if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }

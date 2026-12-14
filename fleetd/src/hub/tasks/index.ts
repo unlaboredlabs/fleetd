@@ -26,9 +26,15 @@ import type {
   WorkScope,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { shortName } from "../../shared/ai_models.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
+import { chat } from "../chat/index.ts";
+import { profiles } from "../projects/profiles.ts";
+import { alternative, switchLine, usable } from "../usage/alternative.ts";
+import { capacityLost } from "../usage/classify.ts";
+import { usage } from "../usage/wire.ts";
 import { launchIds } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { checkFanOut } from "../lead_calls/policy.ts";
@@ -804,19 +810,46 @@ export class Tasks {
       this.usageFor(task, this.runsOn(task)).usagePaused !== undefined;
   }
 
+  private capacityStart(stored: StoredTask, machine: string): StoredTask {
+    const task = stored.task;
+    if (task.kind !== "write" || !task.profile) return stored;
+    const preferred = task.preferredProfile && profiles(this.hub).byName(task.preferredProfile);
+    const current = profiles(this.hub).byName(task.profile);
+    if (!current) return stored;
+    const { account, usagePaused } = this.usageFor(task, machine);
+    const switching = task.recovery?.signature === "Capacity" && task.recovery.nextAt !== undefined;
+    const restore = preferred && !preferred.refused && usable(this.hub, task.projectRef, machine, preferred.model, task, !switching);
+    if (!restore && !usage(this.hub).outOfCapacity(machine, account, current.model, !usagePaused)) return stored;
+    const next = restore ? preferred : alternative(this.hub, task.projectRef, machine, current, task);
+    if (!next) return stored;
+    const changed = { ...task, profile: next.name };
+    if (restore) delete changed.preferredProfile;
+    else changed.preferredProfile ??= task.profile;
+    if (task.threadRef) {
+      const why = restore ? `${task.title} switched back to ${shortName(next.model)} at ${next.effort} effort.` : switchLine(current.model, next, task.title);
+      changed.recovery = recovery.switched(task.recovery, this.now(), why);
+      this.handoffs.delete(task.taskId);
+      const queued = this.queue({ ...stored, task: changed }, "recover", why, true);
+      usage(this.hub).retire(task.threadRef);
+      return { ...stored, task: queued };
+    }
+    return { ...stored, task: changed };
+  }
+
   /** A start's first part, under the lock: every check, then the slot. */
   private reserve(stored: StoredTask, fromQueue: boolean): Reserved {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
-    const task = stored.task;
-    if (this.removing.has(task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
-    const r = task.projectRef;
-    const machine = this.runsOn(task);
+    if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    const machine = this.runsOn(stored.task);
     // Checked before the slot: taking and releasing one would run the queue again at once.
     if (!this.ports.isConnected(machine)) {
       this.retryWhenLive(machine);
       return { now: this.queue(stored, "offline", `machine ${machine} is offline`) };
     }
+    stored = this.capacityStart(stored, machine);
+    const task = stored.task;
+    const r = task.projectRef;
     const waiting = this.waitForNodeUpdate(stored, machine);
     if (waiting) return { now: waiting };
     // M4 usage: a paused login takes no new turns; usage.resumed runs the queue again.
@@ -1079,6 +1112,13 @@ export class Tasks {
       summary = `${task.taskId} started (${task.profile ?? "high"}): ${task.title}${based}`;
     }
     this.emit(next, "task.started", summary, base ? { base } : {});
+    if (fresh && task.recovery?.signature === "Capacity") {
+      chat(this.hub).activity(r, { kind: "agent", label: task.recovery.lastCauseText });
+    } else if (!task.threadRef && task.preferredProfile && task.profile) {
+      const original = profiles(this.hub).byName(task.preferredProfile);
+      const actual = profiles(this.hub).byName(task.profile);
+      if (original && actual) chat(this.hub).activity(r, { kind: "agent", label: switchLine(original.model, actual, task.title) });
+    }
     if (fetchFailed) this.fetchFailed(next, fetchFailed, now);
     // A compaction's lead line goes with the note that follows it.
     this.recoveringRun.delete(task.taskId);
@@ -1637,7 +1677,7 @@ export class Tasks {
     if (!thread) return 0;
     const row = this.db
       .query<{ seq: number }, [string, string]>(
-        `SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE type IN ('thread.failed', 'thread.interrupted')
+        `SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE type IN ('thread.failed', 'thread.interrupted', 'thread.usage_limited')
            AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2`,
       )
       .get(thread.machineId, thread.threadId);
@@ -1797,6 +1837,23 @@ export class Tasks {
     // An earlier run's end is not this run's: the task goes on.
     const live = (task.state === "running" || task.state === "idle") && !this.earlierRun(task, event);
     const machineId = event.machineId;
+    if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
+      await usage(this.hub).drain();
+      const current = profiles(this.hub).byName(task.profile);
+      const next = current && alternative(this.hub, task.projectRef, machineId, current, task);
+      if (current && next) {
+        const run = (event.data as { runId?: string } | undefined)?.runId;
+        const input = run && this.ports.runInput && run !== launchIds(machineId, requestId(task, [String(task.attempt)])).runId
+          ? await this.bounded(this.ports.runInput(threadRef, run)) : undefined;
+        const changed = { ...task, preferredProfile: task.preferredProfile ?? task.profile, profile: next.name };
+        delete changed.parked;
+        const pending = input ? { pendingMessage: withPending(input, stored.pendingMessage) } : {};
+        const reason = switchLine(current.model, next, task.title);
+        this.recover({ ...stored, task: changed, ...pending }, recovery.switched(task.recovery, this.now(), reason), run);
+        usage(this.hub).retire(threadRef);
+        return;
+      }
+    }
     if (event.type === "thread.started" && live && task.state === "running") {
       // The run fleetd resumed it in: its lead reads of it in its next wake.
       const resumed = this.resumed.get(task.taskId);

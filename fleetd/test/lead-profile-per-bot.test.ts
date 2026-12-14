@@ -239,6 +239,59 @@ async function meteredLead() {
   return { ...fixture, area: leads(hub), meter, pause, select, reason };
 }
 
+test("a lead out of credit hands its unanswered request to the other pick without changing settings", async () => {
+  const { hub, area, launched, interrupted, prompts, clock } = await meteredLead();
+  const preferred = { model: "claude-opus-5-5", reasoning: "high" as const };
+  picks(hub).set(PROJECT, "leads", preferred);
+  picks(hub).set(PROJECT, "agents", { model: astra, reasoning: "medium" });
+  await area.start(PROJECT);
+  const old = threadIs(hub, "failed");
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, old, "hub");
+  chat(hub).add(PROJECT, { author: "human", text: "continue my example" });
+  const handedOff = new Promise<void>(resolve => {
+    const off = events(hub).subscribe(event => {
+      if (event.type !== "lead.started" && !(event.type === "chat.activity" && (event.data as { endsWait?: boolean })?.endsWait)) return;
+      off();
+      resolve();
+    });
+  });
+  events(hub).append({ type: "thread.failed", ...PROJECT, threadId: old, at: isoMs(clock.now()), summary: "failed",
+    data: { runId: "limited", error: { class: "invalid_request", message: "Your credit balance is too low" } } });
+  await handedOff;
+  expect(interrupted).toEqual([old]);
+  expect(launched[1]).toBe(`${astra}-high`);
+  expect(prompts[1]?.match(/continue my example/g)).toHaveLength(1);
+  expect(picks(hub).resolved(PROJECT, "leads")).toEqual(preferred);
+  expect(events(hub).page(0).events.filter(event => event.type === "chat.activity" && event.summary.includes("switched to GPT-6.3 Astra"))).toHaveLength(1);
+});
+
+test("a lead on a usage handoff returns to its pick on the first fresh start after reset", async () => {
+  const { hub, area, launched, clock, meter } = await meteredLead();
+  const preferred = { model: astra, reasoning: "high" as const };
+  picks(hub).set(PROJECT, "leads", preferred);
+  picks(hub).set(PROJECT, "agents", { model: "claude-opus-5-5", reasoning: "high" });
+  await area.start(PROJECT);
+  const old = threadIs(hub, "failed");
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, old, "openai:hub");
+  const reset = clock.ms + 7_200_000;
+  const started = new Promise<void>(resolve => {
+    const off = events(hub).subscribe(event => {
+      if (event.type !== "lead.started") return;
+      off();
+      resolve();
+    });
+  });
+  events(hub).append({ type: "thread.usage_limited", ...PROJECT, threadId: old, at: isoMs(clock.now()), summary: "HTTP 429",
+    data: { runId: "limited", model: astra, usageClass: "rate_limit", resumeAt: isoMs(reset) } });
+  await started;
+  expect(profiles(hub).byName(launched[1]!)).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+  expect(meter.outOfCapacity(PROJECT.machineId, "openai:hub", astra)).toBeTrue();
+  clock.ms = reset;
+  await area.restart(PROJECT);
+  expect(launched[2]).toBe(`${astra}-high`);
+  expect(await meter.resume(PROJECT.machineId, "person")).toBe(0);
+});
+
 test("an exhausted Claude key cannot block a switch to Astra or a fresh Astra start", async () => {
   const fixture = await meteredLead();
   const { hub, area, pause, select, reason, meter } = fixture;
