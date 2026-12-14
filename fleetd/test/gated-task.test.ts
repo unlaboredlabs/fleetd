@@ -125,18 +125,29 @@ function setup() {
   return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, finish, complete, wakeRequest, wake: woke.promise };
 }
 
-test("the starter can approve the same folder after the writer finishes, and the result wakes it", async () => {
+test("the starter's admin device can approve after completion on the self-hosted hub, and the result wakes the writer", async () => {
   const k = setup();
   const { input } = await k.pending();
   expect(await k.complete()).toEqual([]);
   const told = Promise.withResolvers<string>();
   steerTasks(k.hub).message = async (_, id, text) => { if (id === k.task.taskId) told.resolve(text); };
   k.a.deps.hub.wakeRequest = k.wakeRequest;
-  expect(await k.refused(key("operate", { human: true, person: { personId: "p-bo", name: "Bo" } }), "approval_answer", input)).toBe("forbidden");
   await k.ok(key("admin", { human: true, person }), "approval_answer", input);
   expect(await told.promise).toContain("example");
   expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
   expect(k.ran).toHaveLength(1);
+});
+
+test("a completed writer still requires the order starter and both machine grants", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.finish();
+  const otherAdmin = key("admin", { human: true, person: { personId: "p-bo", name: "Bo" } });
+  const homeOnly = key("operate", { human: true, person, machines: [bot.machineId] });
+  expect(await k.refused(otherAdmin, "approval_answer", input)).toBe("forbidden");
+  expect(await k.refused(homeOnly, "approval_answer", input)).toBe("forbidden");
+  expect(k.a.get(input.requestId)?.state).toBe("open");
+  expect(k.ran).toHaveLength(0);
 });
 
 test("a denied command does not prevent idle release of the writer's pushed checkout", async () => {
