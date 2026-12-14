@@ -94,6 +94,28 @@ test("push, run, logs and pull: the agent's worktree on the Mac, its job's outpu
   await expect(client.call("t1", wt, { step: "pull", path: "app.txt", to: "../x" })).rejects.toThrow("outside your worktree");
 }, 30_000);
 
+test("a Mac job runs in a home of the agent's own, never the Mac's person's", async () => {
+  const { client, wt, macRoot } = setup();
+  await client.call("t1", wt, { step: "push" });
+  const run = (await client.call("t1", wt, {
+    step: "run",
+    args: ['echo "home=$HOME foundation=$CFFIXED_USER_HOME" && mkdir -p ~/.ledgerapp && echo "a dev run" > ~/.ledgerapp/ledger.db'],
+  })) as { job: number };
+  let out = "";
+  let offset = 0;
+  for (let i = 0; i < 20; i++) {
+    const logs = (await client.call("t1", wt, { step: "logs", job: run.job, offset })) as { dataB64: string; offset: number; done: boolean };
+    out += Buffer.from(logs.dataB64, "base64").toString();
+    offset = logs.offset;
+    if (logs.done) break;
+  }
+  const home = join(macRoot, "T7", "home");
+  expect(home).not.toBe(process.env.HOME);
+  expect(out).toBe(`home=${home} foundation=${home}\n`);
+  // What a program keeps under ~ lands in the agent's folder, which goes with it.
+  expect(readFileSync(join(home, ".ledgerapp", "ledger.db"), "utf8")).toBe("a dev run\n");
+}, 30_000);
+
 test("a Mac pull across volumes stages the file beside its destination and replaces it atomically", async () => {
   const home = tempHome();
   cleanups.push(home.done);

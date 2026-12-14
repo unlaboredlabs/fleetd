@@ -10,6 +10,7 @@ import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "no
 import net from "node:net";
 import { join } from "node:path";
 import { keptFile, keptText, readKept } from "../../shared/share_kept.ts";
+import { homeVars } from "../agent_home.ts";
 import { agentScoreLine } from "../oom.ts";
 import { boxOf } from "../place/index.ts";
 import { statOf } from "../runner/procs.ts";
@@ -29,6 +30,8 @@ export type ServeCall = {
   cwd?: string;
   /** When the link ends: the kept file's end for the port. */
   untilMs?: number;
+  /** The home the server runs with: the agent's own (node/agent_home.ts); absent, the node's. */
+  home?: string;
 };
 
 export type ServeAnswer = { answering: boolean; started?: boolean; log?: string; why?: string };
@@ -107,7 +110,7 @@ export async function serve(hosts: string, c: ServeCall, waitMs = ANSWER_WAIT_MS
     writeFileSync(fd, `${nowIso()} fleetd starts: ${c.command}\n`);
     const scope = scoped ? await current() : undefined;
     const { child } = await spawnScoped(scope && hostScope(scope), "/bin/bash", ["-lc", `${agentScoreLine()}${c.command}`], c.thread, (program, argv, s) =>
-      spawn(program, argv, { cwd: c.cwd, env: { ...baseEnv(), PORT: String(c.port), ...s?.env }, stdio: ["ignore", fd, fd], detached: true }),
+      spawn(program, argv, { cwd: c.cwd, env: { ...baseEnv(), ...(c.home ? homeVars(c.home) : {}), PORT: String(c.port), ...s?.env }, stdio: ["ignore", fd, fd], detached: true }),
     );
     child.once("exit", () => (exited = true));
     child.unref();

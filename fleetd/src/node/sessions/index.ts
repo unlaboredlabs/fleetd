@@ -85,6 +85,7 @@ import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
+import { agentHomeDir, agentHomeEnv, agentHomesHere, briefLine as homeBriefLine, homeVars, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
@@ -666,6 +667,13 @@ export class SessionService {
         swept++;
       } catch {}
     }
+    // An agent's own home (../agent_home.ts) is kept and removed as its scratch dir is.
+    const homes = existsSync(join(config.home, "homes")) ? readdirSync(join(config.home, "homes")) : [];
+    for (const name of scratchSwept(homes, service.store.sessions(), adopted, Date.now())) {
+      try {
+        await rm(agentHomeDir(config.home, name), { recursive: true, force: true });
+      } catch {}
+    }
     if (swept) console.log(`${nowIso()} INFO removed scratch dirs a previous node left {"swept":${swept}}`);
     const partials = removePartials(homeDir());
     if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
@@ -898,6 +906,29 @@ export class SessionService {
     return out;
   }
 
+  /** The person's home on this machine: the node's own HOME. */
+  #userHome(): string {
+    return this.config.baseEnv.HOME ?? homeDir();
+  }
+
+  /** The home of its own a session's commands run with on this machine (../agent_home.ts), made and linked here;
+   * undefined for one in a hosted box, whose home is the box's, and where agents get none (Windows). */
+  #agentHome(row: SessionRow): string | undefined {
+    if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined) return undefined;
+    return prepareAgentHome(agentHomeDir(this.home, scratchName(scratchOwner(row))), this.#userHome());
+  }
+
+  /** What a session's `env.sh` sets its commands' HOME with. A lead whose project kept a HOME of its own still runs
+   * its commands there, with what it installed there on the PATH (D234, kept by D310); every other session on this
+   * machine runs them in a home of its own, never the person's. */
+  #ownHome(row: SessionRow): string | undefined {
+    const role = row.local.role ?? "plain";
+    const kept = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
+    if (kept !== undefined) return kept;
+    const home = this.#agentHome(row);
+    return home === undefined ? undefined : agentHomeEnv(home);
+  }
+
   /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
    * starting leads and agents pick up added, edited or removed variables on their very next shell command. */
   #refreshProjectEnv(projectId: string): void {
@@ -909,11 +940,9 @@ export class SessionService {
       if (live) live.secrets = this.#secrets(row, secrets);
       const envFile = join(this.home, "sessions", id, "env.sh");
       if (!existsSync(envFile)) continue;
-      const role = row.local.role ?? "worker";
       const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
-      const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
       try {
-        writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
+        writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
       } catch {}
     }
   }
@@ -1325,7 +1354,10 @@ export class SessionService {
             : "Its server runs in the agent's hosted computer, which starts it itself.";
           return { kind: "preview_serve", answering, ...(c.start && !answering ? { why } : {}) };
         }
-        const cwd = c.cwd ?? this.store.session(c.thread)?.local.cwd;
+        const sharer = this.store.session(c.thread);
+        const cwd = c.cwd ?? sharer?.local.cwd;
+        // The agent's server runs as its commands do: in the agent's own home (../agent_home.ts).
+        const serveHome = c.start === true && sharer ? this.#agentHome(sharer) : undefined;
         const out = await servePort(join(this.home, "hosts"), {
           thread: c.thread,
           port: c.port,
@@ -1333,6 +1365,7 @@ export class SessionService {
           ...(c.command !== undefined ? { command: c.command } : {}),
           ...(cwd !== undefined ? { cwd } : {}),
           ...(c.untilMs !== undefined ? { untilMs: c.untilMs } : {}),
+          ...(serveHome !== undefined ? { home: serveHome } : {}),
         });
         return { kind: "preview_serve", ...out, ...(cwd !== undefined ? { cwd } : {}) };
       }
@@ -1659,7 +1692,8 @@ export class SessionService {
     const effort = launch.profile || launch.exactReview ? (launch.effort ?? own.effort) : own.effort;
     const title = launch.title ?? [...(launch.prompt.split("\n")[0] ?? "")].slice(0, 80).join("");
     // A task's share of the machine is a standing rule like its brief's: it joins the system prompt.
-    const machineNote = launch.role === "worker" ? this.#machineNote() : undefined;
+    const ownHomeNote = agentHomesHere() && hostedOf(launch.place) === undefined ? homeBriefLine(this.#userHome()) : "";
+    const machineNote = launch.role === "worker" ? this.#machineNote() + ownHomeNote : undefined;
     const systemPrompt = launch.systemPrompt && machineNote ? `${launch.systemPrompt.trimEnd()}\n\n${machineNote}` : (launch.systemPrompt ?? machineNote);
     const row: SessionRow = {
       summary: {
@@ -2442,6 +2476,7 @@ export class SessionService {
     }
     const home = join(dir, "codex");
     mkdirPrivate(home);
+    const shellHome = this.#agentHome(row);
     const stateFile = join(dir, "codex-thread");
     const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
     const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
@@ -2464,6 +2499,8 @@ export class SessionService {
       ...(signinDir ? { signinDir } : {}),
       ...(speed ? { speed } : {}),
       ...(history ? { history } : {}),
+      // Its commands' home: Codex sources no env.sh, so its shell policy sets it.
+      ...(shellHome ? { shellEnv: homeVars(shellHome) } : {}),
     });
     const config = join(dir, "codex.json");
     writeAtomic(config, JSON.stringify(launch));
@@ -2473,6 +2510,7 @@ export class SessionService {
     // The local host opens the credential itself on each request. No key even in the host's starting environment.
     delete env[codex.AUTH_ENV];
     delete env[claude.ORDER_ENV_FILE_ENV];
+    if (shellHome) env[SHELL_HOME_ENV] = shellHome;
     env[claude.SESSION_MARKER] = mark;
     env[codex.SPEC_ENV] = config;
     return { program, args: codex.args(), env };
@@ -2519,11 +2557,8 @@ export class SessionService {
     const { project, secretNames } = this.#projectEnv(row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
     const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
-    // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
-    // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
-    const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     const envFile = join(dir, "env.sh");
-    writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
+    writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
@@ -3495,6 +3530,9 @@ export class SessionService {
     const place = pick({ sessionId: id, dir: hostDir(this.home, id), role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(hostedOf(row.local.hosted) ? { hosted: hostedOf(row.local.hosted)! } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     // Installs on this machine copy packages out of bun's shared cache, as the agent's own do (bun_copies.ts).
     if (place.kind === "process") bunCopies.addToPath(this.home, env, row.local.cwd);
+    // Setup runs where the agent's commands will: in the agent's own home, not the person's (../agent_home.ts).
+    const setupHome = place.kind === "process" ? this.#agentHome(row) : undefined;
+    if (setupHome !== undefined) Object.assign(env, homeVars(setupHome));
     // A box starts from its bot's computer image where one is ready for this setup (place/image.ts): its setup ran there.
     const image = place.kind === "process" || !takesImage(row.local) ? undefined : images()?.use(row.summary.projectId, plan, row.local.cwd, id, hostedOf(row.local.hosted), row.local.baseRef);
     const outcome = await setup.run(
@@ -3969,7 +4007,12 @@ export class SessionService {
       return { kind: "done" };
     }
     // A session's scratch goes with its worktree, or with its process when it has none.
-    const dropScratch = () => rm(join(this.home, "tmp", scratchName(scratchOwner(row))), { recursive: true, force: true });
+    const dropScratch = async () => {
+      const name = scratchName(scratchOwner(row));
+      await rm(join(this.home, "tmp", name), { recursive: true, force: true });
+      // Its own home goes with it (../agent_home.ts).
+      await rm(agentHomeDir(this.home, name), { recursive: true, force: true });
+    };
     if (!row.local.baseRef) await dropScratch();
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;
