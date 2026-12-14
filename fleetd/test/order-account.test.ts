@@ -27,7 +27,7 @@ import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
-import { steerTasks, takeHeld } from "../src/hub/steer/index.ts";
+import { resolveSteer, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
@@ -233,6 +233,30 @@ test("a member's spawn into a shared order is checked on its own model's provide
   // ...while a Claude writer runs on the workspace's key, which Bo may use: the owner's ChatGPT sign-in doesn't hold it up.
   k.ports.spawnProfile = () => claude.name;
   expect(await k.spawn(k.shared)).toMatchObject({ result: { task: { workstreamId: k.shared } } });
+});
+
+test("a member's spawn is checked on the account its launch would really pick: an OpenAI key held on another machine doesn't let it onto the owner's sign-in", async () => {
+  const k = await sharedOrder();
+  store(k.hub).machineUpsert({ machineId: "other", name: "other", nodeVersion: "1", status: "online", lastSeenAt: AT });
+  new ModelAccountStore(k.hub.db, PROVIDERS.find((p) => p.name === "openai")!).putSubscription(ada.personId, { connectedAt: AT, sealedOn: held.sealedOn });
+  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1", sealedOn: [{ machineId: "other", fingerprint: "ab12cd34" }] });
+  k.accounts.setSettings({ membersUseHubApi: true });
+  k.ports.spawnProfile = () => profiles(k.hub).create({ name: "astra", model: "gpt-6.3-astra", effort: "high", default: false }, AT).name;
+  // On devbox the launch would pick Ada's own ChatGPT sign-in: the key is on "other" only.
+  expect(await k.spawn(k.shared)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("Ada's own account") } });
+});
+
+test("a member's steer into a shared order isn't refused for the owner's sign-ins on other providers: the lead's turn for it is the member's own", async () => {
+  const k = await sharedOrder();
+  // Claude and Codex run on the workspace's keys, which members may use; the owner, Ada, is signed in to ChatGPT and Google.
+  k.accounts.putHubApi(held);
+  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+  k.accounts.setSettings({ membersUseHubApi: true });
+  for (const name of ["openai", "google"]) {
+    new ModelAccountStore(k.hub.db, PROVIDERS.find((p) => p.name === name)!).putSubscription(ada.personId, { connectedAt: AT, sealedOn: held.sealedOn });
+  }
+  k.accounts.setThreadAccountKey(bot.machineId, thread.threadId, "openai:hub");
+  expect(resolveSteer(k.hub, { kind: "human", caller: device(bo) }, { workstreamId: k.shared })).toMatchObject({ workstreamId: k.shared });
 });
 
 test("an approved fix writer starts from a red-main CI wake, on a shared order and on a personal one", async () => {

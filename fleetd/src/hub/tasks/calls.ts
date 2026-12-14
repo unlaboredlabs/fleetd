@@ -4,8 +4,7 @@ import type { ProjectRef, Task, TaskState } from "../../shared/contracts.ts";
 import { internalError, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
-import { requireTurnAccount, type SpawnProvider } from "../leads/order_account.ts";
-import { providerOf } from "../model_accounts/index.ts";
+import { type LaunchAt, requireTurnAccount } from "../leads/order_account.ts";
 import { modelOf } from "./ports.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
@@ -106,7 +105,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
       if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
-      requireTurnAccount(hub, caller, spawn.workstreamId, undefined, spawnProvider(hub, t, r, spawn));
+      requireTurnAccount(hub, caller, spawn.workstreamId, undefined, spawnLaunch(hub, t, r, spawn));
       const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawned = await t.spawnNoted(lead, spawn);
       const task = spawned.task;
@@ -192,8 +191,9 @@ export function registerLeadCalls(hub: Hub): void {
   }
 }
 
-/** The provider a spawn's agent runs on, from the profile it would get; undefined when that can't be read yet. */
-function spawnProvider(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): SpawnProvider | undefined {
+/** Where a spawn's agent would launch: the model of the profile it would get, on its bot's machine; undefined when that
+ * can't be read yet (the spawn then refuses on its own). */
+function spawnLaunch(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): LaunchAt | undefined {
   try {
     const profile = t.ports.spawnProfile(r, {
       kind: spawn.kind,
@@ -204,7 +204,7 @@ function spawnProvider(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): Sp
       ...(spawn.routine === true ? { routine: true } : {}),
     });
     const model = modelOf(hub, r, profile);
-    return model === undefined ? undefined : (providerOf(model) ?? "claude");
+    return model === undefined ? undefined : { model, machine: r.machineId };
   } catch {
     return undefined;
   }
