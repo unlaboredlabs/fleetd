@@ -232,6 +232,36 @@ test("a lead's turn for another person runs on that person's Google sign-in, in 
   }
 });
 
+test("Bo's turn sent with leave to fall back, on his Google plan at its limit, finishes once on the team's key, never back on his plan", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  writeFileSync(signin, "");
+  const folder = (id: string) => join(home.dir, "node", "model-accounts", "google", id);
+  for (const id of ["p_aaaaaaaa", "p_bbbbbbbb"]) {
+    mkdirSync(join(folder(id), "antigravity-cli"), { recursive: true });
+    writeFileSync(join(folder(id), "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  }
+  const google = (id: string) => ({ provider: "google", account: { kind: "person", personId: id } });
+  const prompts = () =>
+    readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      .filter((m) => m.method === "session/prompt").map((m) => m.params?.prompt?.[0]?.text as string);
+  const done = (run: string) => () => (summary("gf1")?.latestRun?.id === run && summary("gf1")?.latestRun?.status === "completed" ? true : undefined);
+  try {
+    await ok("launch", { sessionId: "gf1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    await until("Ada's turn", done("r1"));
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "gf1", runId: "r2", text: "plan-limit: Bo asks", keyFallback: true, modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's turn, on the key", done("r2"));
+    expect(service.store.session("gf1")?.local.modelAccount).toEqual({ provider: "google", account: { kind: "hub" } });
+    // Once on his plan, which hit its limit, then once on the key: never his plan again.
+    expect(prompts()).toHaveLength(2);
+    expect(JSON.parse(readFileSync(started, "utf8")).argv).not.toContain(folder("p_bbbbbbbb"));
+    await ok("stop", { sessionId: "gf1" });
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
 /** Ada's and Bo's Google sign-ins on this machine, and what a session `id`'s agy was asked and started on. */
 function twoSignins(id: string) {
   writeFileSync(signin, "");

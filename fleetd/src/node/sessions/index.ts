@@ -3629,6 +3629,9 @@ export class SessionService {
       if (provider === "claude") c.row.local.claudeAccount = { kind: "hub" };
       else c.row.local.modelAccount = { provider, account: { kind: "hub" } };
       delete c.row.local.keyFallback;
+      // This run now goes on the key: its next start is on the account it is for (`#onItsAccount`), never back on the plan.
+      const runs = c.row.local.runAccounts;
+      if (runs) c.row.local.runAccounts = runs.map((entry) => (entry[0] === runId ? [runId, { kind: "hub" }] : entry));
       c.row.summary.keyFallback = { provider, personId: plan.personId, at: c.at };
     });
     live.link.send(shutdown(10_000));
