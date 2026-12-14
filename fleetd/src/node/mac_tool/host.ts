@@ -34,7 +34,8 @@ import { lstat, readdir, rm, stat } from "node:fs/promises";
 import { dirname, basename, isAbsolute, join } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
-import { inTurn } from "../util.ts";
+import { homeVars, prepareAgentHome } from "../agent_home.ts";
+import { homeDir, inTurn } from "../util.ts";
 import { shareCheckout } from "../worktree/clone.ts";
 import { type Activity, clipCommand, type JobActivity, type SimActivity } from "./activity.ts";
 import type { MacSims } from "../device/ios/sims.ts";
@@ -624,7 +625,10 @@ export function shellLine(args: string[]): string[] {
     : ["/bin/sh", "-c", line];
 }
 
-/** A job's environment: KEPT from the node's, the agent's folders, and the variables it named. */
+/** The home an agent's jobs run with: in its folder, and gone with it. */
+export const jobHome = (agent: Agent) => join(agent.dir, "home");
+
+/** A job's environment: KEPT from the node's, the agent's folders and home, and the variables it named. */
 export function jobEnv(
   agent: Agent,
   cache: string,
@@ -643,6 +647,8 @@ export function jobEnv(
   Object.assign(env, {
     PATH: `${join(agent.dir, "bin")}:${path}${brew}`,
     TMPDIR: join(agent.dir, "tmp"),
+    // A home of the agent's own, not the Mac's person's (../agent_home.ts): what a program keeps under ~ is the agent's.
+    ...homeVars(jobHome(agent), "darwin"),
     FLEETD_MAC_DIR: agent.dir,
     FLEETD_MAC_REPO: repoOf(agent),
     FLEETD_MAC_DERIVED_DATA: join(agent.dir, "DerivedData"),
@@ -916,6 +922,12 @@ export class Host {
       rmSync(end, { force: true });
     } catch (e) {
       throw failed("the job's log was not made on the Mac", e);
+    }
+    try {
+      // The job's home, with the person's developer tools' folders linked into it (../agent_home.ts).
+      prepareAgentHome(jobHome(agent), homeDir());
+    } catch (e) {
+      throw failed("the job's home was not made on the Mac", e);
     }
     const cwd = existsSync(repoOf(agent)) ? repoOf(agent) : agent.dir;
     const spec: JobSpec = { argv: shellLine(args), cwd, named, logMax: this.logMax };

@@ -10,6 +10,7 @@
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { NO_XDG } from "../agent_home.ts";
 import { mkdirPrivate } from "../config.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../identity.ts";
 import { ENV_TOTAL_MAX_BYTES, ENV_VALUE_MAX_BYTES, PROJECT_ENV_MAX, envNameReserved, fingerprintOf, shellQuote, writeAtomic } from "./files.ts";
@@ -255,7 +256,9 @@ export function sessionVarsScript(botVars: Vars, secretNames?: ReadonlySet<strin
  * Antigravity and host monitors): clears fleetd's own `BASH_ENV` so nested bash commands don't re-source it,
  * prepends a legacy own-home setup if any, unsets harness auth/gateway variables inherited from the harness process,
  * and sources the session's bot-variables file and order script by path so no variable value ever sits in
- * `CLAUDE_ENV_FILE` (which Claude Code inlines into `bash -c` argv).
+ * `CLAUDE_ENV_FILE` (which Claude Code inlines into `bash -c` argv). A session with a home of its own, an agent's or
+ * a project's kept one, ends with no XDG folder variable, with the same guard as `ownHome`: one a bot's or an order's
+ * variable or the machine's file names is not kept, so a data folder is the one in that home (../agent_home.ts).
  */
 export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScript?: string, ownHome?: string): string {
   let out = `[ "\${BASH_ENV:-}" != ${shellQuote(scriptPath)} ] || unset BASH_ENV\n`;
@@ -266,6 +269,7 @@ export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScr
     out += `if [ -r ${at} ]; then . ${at}; fi\n`;
   }
   if (orderScript) out += orderScript;
+  if (ownHome) out += `if [ -z "\${_FLEETD_SKIP_OWN_HOME:-}" ]; then\nunset ${NO_XDG.join(" ")}\nfi\n`;
   return out;
 }
 

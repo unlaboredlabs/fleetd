@@ -87,6 +87,7 @@ import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
+import { agentHomeDir, agentHomeEnv, agentHomesHere, briefLine as homeBriefLine, homeVars, intoHome, NO_XDG, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
@@ -647,7 +648,11 @@ export class SessionService {
         const place = placeAt(dir);
         try {
           const link = await place.adopt(dir);
-          if (link && link.pid === row.local.pid && existsSync(row.local.cwd)) {
+          // A Codex host from before agents had homes of their own is not run on: its shell policy, read once, gives
+          // its commands the person's home. It stops here as one the restart took, and its next start has the home.
+          const homeless = !!link && service.#codexWithoutHome(id, row);
+          if (homeless) console.log(`${nowIso()} INFO a session's Codex host from before agents had homes of their own is stopped, not re-adopted {"sessionId":"${id}"}`);
+          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !homeless) {
             service.#adopt(row, link);
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
@@ -690,6 +695,13 @@ export class SessionService {
       try {
         await rm(join(config.home, "tmp", name), { recursive: true, force: true });
         swept++;
+      } catch {}
+    }
+    // An agent's own home (../agent_home.ts) is kept and removed as its scratch dir is.
+    const homes = existsSync(join(config.home, "homes")) ? readdirSync(join(config.home, "homes")) : [];
+    for (const name of scratchSwept(homes, service.store.sessions(), adopted, Date.now())) {
+      try {
+        await rm(agentHomeDir(config.home, name), { recursive: true, force: true });
       } catch {}
     }
     if (swept) console.log(`${nowIso()} INFO removed scratch dirs a previous node left {"swept":${swept}}`);
@@ -748,6 +760,11 @@ export class SessionService {
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
+    // Its `env.sh` is as this node writes it from its next command on: one a node from before agents had homes of their
+    // own wrote names the person's (../agent_home.ts). A Codex host, which reads none, was not adopted (`start`).
+    try {
+      this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
+    } catch {}
     // A previous run may still be in backoff. It is active in the summary, but it does not own
     // the host's next text. Resume each delayed retry only if it hasn't been dispatched yet.
     for (const wait of row.local.retryWaits ?? []) {
@@ -925,6 +942,39 @@ export class SessionService {
     return out;
   }
 
+  /** The person's home on this machine: the node's own HOME. */
+  #userHome(): string {
+    return this.config.baseEnv.HOME ?? homeDir();
+  }
+
+  /** The home of its own a session's commands run with on this machine (../agent_home.ts), made and linked here;
+   * undefined for one in a hosted box, whose home is the box's, and where agents get none (Windows). */
+  #agentHome(row: SessionRow): string | undefined {
+    if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined) return undefined;
+    return prepareAgentHome(agentHomeDir(this.home, scratchName(scratchOwner(row))), this.#userHome());
+  }
+
+  /** What a session's `env.sh` sets its commands' HOME with, ahead of the bot's and the order's variables. A lead
+   * whose project kept a HOME of its own still runs its commands there, with what it installed there on the PATH
+   * (D234, kept by D310); every other session on this machine runs them in a home of its own, never the person's. */
+  #ownHome(row: SessionRow): string | undefined {
+    const role = row.local.role ?? "plain";
+    const kept = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
+    if (kept !== undefined) return kept;
+    const home = this.#agentHome(row);
+    return home === undefined ? undefined : agentHomeEnv(home);
+  }
+
+  /** Writes again the `env.sh` a session already has, with the bot's variables `env` as they are now. */
+  #refreshEnv(row: SessionRow, env: { project: [string, string][]; secretNames: ReadonlySet<string> }): void {
+    const envFile = join(this.home, "sessions", row.summary.sessionId, "env.sh");
+    if (!existsSync(envFile)) return;
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    try {
+      writeSessionEnv(envFile, env.project, orderScript, this.#ownHome(row), env.secretNames);
+    } catch {}
+  }
+
   /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
    * starting leads and agents pick up added, edited or removed variables on their very next shell command. */
   #refreshProjectEnv(projectId: string): void {
@@ -934,14 +984,7 @@ export class SessionService {
       const id = row.summary.sessionId;
       const live = this.#live.get(id);
       if (live) live.secrets = this.#secrets(row, secrets);
-      const envFile = join(this.home, "sessions", id, "env.sh");
-      if (!existsSync(envFile)) continue;
-      const role = row.local.role ?? "worker";
-      const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
-      const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
-      try {
-        writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
-      } catch {}
+      this.#refreshEnv(row, { project, secretNames });
     }
   }
 
@@ -1368,7 +1411,16 @@ export class SessionService {
             : "Its server runs in the agent's hosted computer, which starts it itself.";
           return { kind: "preview_serve", answering, ...(c.start && !answering ? { why } : {}) };
         }
-        const cwd = c.cwd ?? this.store.session(c.thread)?.local.cwd;
+        const sharer = this.store.session(c.thread);
+        // A session this machine no longer has (its bot erased, its folder kept) has no home to run its server in, and
+        // the person's is never an agent's command's: its server isn't started.
+        if (c.start === true && !sharer && agentHomesHere()) {
+          const answering = await answers(c.port);
+          return { kind: "preview_serve", answering, ...(answering ? {} : { why: "The agent that shared it is gone from this machine, and its server isn't started without it." }) };
+        }
+        const cwd = c.cwd ?? sharer?.local.cwd;
+        // The agent's server runs as its commands do: in the agent's own home (../agent_home.ts).
+        const serveHome = c.start === true && sharer ? this.#agentHome(sharer) : undefined;
         const out = await servePort(join(this.home, "hosts"), {
           thread: c.thread,
           port: c.port,
@@ -1376,6 +1428,7 @@ export class SessionService {
           ...(c.command !== undefined ? { command: c.command } : {}),
           ...(cwd !== undefined ? { cwd } : {}),
           ...(c.untilMs !== undefined ? { untilMs: c.untilMs } : {}),
+          ...(serveHome !== undefined ? { home: serveHome } : {}),
         });
         return { kind: "preview_serve", ...out, ...(cwd !== undefined ? { cwd } : {}) };
       }
@@ -1702,7 +1755,8 @@ export class SessionService {
     const effort = launch.profile || launch.exactReview ? (launch.effort ?? own.effort) : own.effort;
     const title = launch.title ?? [...(launch.prompt.split("\n")[0] ?? "")].slice(0, 80).join("");
     // A task's share of the machine is a standing rule like its brief's: it joins the system prompt.
-    const machineNote = launch.role === "worker" ? this.#machineNote() : undefined;
+    const ownHomeNote = agentHomesHere() && hostedOf(launch.place) === undefined ? homeBriefLine(this.#userHome()) : "";
+    const machineNote = launch.role === "worker" ? this.#machineNote() + ownHomeNote : undefined;
     const systemPrompt = launch.systemPrompt && machineNote ? `${launch.systemPrompt.trimEnd()}\n\n${machineNote}` : (launch.systemPrompt ?? machineNote);
     const row: SessionRow = {
       summary: {
@@ -2508,6 +2562,7 @@ export class SessionService {
     }
     const home = join(dir, "codex");
     mkdirPrivate(home);
+    const shellHome = this.#agentHome(row);
     const stateFile = join(dir, "codex-thread");
     const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
     const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
@@ -2530,6 +2585,8 @@ export class SessionService {
       ...(signinDir ? { signinDir } : {}),
       ...(speed ? { speed } : {}),
       ...(history ? { history } : {}),
+      // Its commands' home: Codex sources no env.sh, so its shell policy sets it.
+      ...(shellHome ? { shellEnv: homeVars(shellHome) } : {}),
     });
     const config = join(dir, "codex.json");
     writeAtomic(config, JSON.stringify(launch));
@@ -2539,6 +2596,9 @@ export class SessionService {
     // The local host opens the credential itself on each request. No key even in the host's starting environment.
     delete env[codex.AUTH_ENV];
     delete env[claude.ORDER_ENV_FILE_ENV];
+    // Codex's commands inherit its environment: no XDG folder a bot's variable or the machine's file names stays in it.
+    if (shellHome) for (const k of NO_XDG) delete env[k];
+    if (shellHome) env[SHELL_HOME_ENV] = shellHome;
     env[claude.SESSION_MARKER] = mark;
     env[codex.SPEC_ENV] = config;
     return { program, args: codex.args(), env };
@@ -2585,11 +2645,8 @@ export class SessionService {
     const { project, secretNames } = this.#projectEnv(row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
     const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
-    // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
-    // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
-    const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     const envFile = join(dir, "env.sh");
-    writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
+    writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
@@ -3369,6 +3426,18 @@ export class SessionService {
     live.link.send(shutdown(REAP_GRACE_MS));
   }
 
+  /** Whether the session's Codex host was started with no home of its own for its commands on a machine where it gets
+   * one (../agent_home.ts): by a node from before that. Its next start writes the policy with it. */
+  #codexWithoutHome(id: string, row: SessionRow): boolean {
+    if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined || codex.codexModel(row.summary.model) === undefined) return false;
+    try {
+      const spec = JSON.parse(readFileSync(join(this.home, "sessions", id, "codex.json"), "utf8")) as { config?: { shell_environment_policy?: { set?: Record<string, string> } } };
+      return spec.config?.shell_environment_policy?.set?.HOME === undefined;
+    } catch {
+      return false;
+    }
+  }
+
   /** Whether a start of the session's claude gets fleetd's tools as they are now. A resume (any: after an idle reap, a
    * crash, a node restart, or for updated tools) sends the tools its conversation saved, unless claude's saved request
    * comes out of it first (./saved_request.ts), once no claude of the session runs; said in the log either way. A
@@ -3567,6 +3636,9 @@ export class SessionService {
     const place = pick({ sessionId: id, dir: hostDir(this.home, id), role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(hostedOf(row.local.hosted) ? { hosted: hostedOf(row.local.hosted)! } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     // Installs on this machine copy packages out of bun's shared cache, as the agent's own do (bun_copies.ts).
     if (place.kind === "process") bunCopies.addToPath(this.home, env, row.local.cwd);
+    // Setup runs where the agent's commands will: in the agent's own home, not the person's (../agent_home.ts).
+    const setupHome = place.kind === "process" ? this.#agentHome(row) : undefined;
+    if (setupHome !== undefined) intoHome(env, setupHome);
     // A box starts from its bot's computer image where one is ready for this setup (place/image.ts): its setup ran there.
     const image = place.kind === "process" || !takesImage(row.local) ? undefined : images()?.use(row.summary.projectId, plan, row.local.cwd, id, hostedOf(row.local.hosted), row.local.baseRef);
     const outcome = await setup.run(
@@ -4059,7 +4131,12 @@ export class SessionService {
       return { kind: "done" };
     }
     // A session's scratch goes with its worktree, or with its process when it has none.
-    const dropScratch = () => rm(join(this.home, "tmp", scratchName(scratchOwner(row))), { recursive: true, force: true });
+    const dropScratch = async () => {
+      const name = scratchName(scratchOwner(row));
+      await rm(join(this.home, "tmp", name), { recursive: true, force: true });
+      // Its own home goes with it (../agent_home.ts).
+      await rm(agentHomeDir(this.home, name), { recursive: true, force: true });
+    };
     if (!row.local.baseRef) await dropScratch();
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;

@@ -113,8 +113,9 @@ function servers(config: string) {
 }
 
 export const thinking = (effort: Effort) => effort;
-export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & { effort: Effort; mcpConfig: string; speed?: Speed }): CodexSpec {
-  const { mcpConfig, speed, ...rest } = o;
+/** `shellEnv`: what the agent's shell commands get in place of the app server's own, their home (node/agent_home.ts). */
+export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & { effort: Effort; mcpConfig: string; speed?: Speed; shellEnv?: Record<string, string> }): CodexSpec {
+  const { mcpConfig, speed, shellEnv, ...rest } = o;
   return {
     ...rest,
     model: codexModel(o.model) ?? o.model,
@@ -124,7 +125,7 @@ export function spec(o: Omit<CodexSpec, "config" | "effort" | "serviceTier"> & {
       web_search: "disabled",
       allow_login_shell: false,
       project_doc_max_bytes: 0,
-      shell_environment_policy: { inherit: "all", ignore_default_excludes: true },
+      shell_environment_policy: { inherit: "all", ignore_default_excludes: true, ...(shellEnv ? { set: shellEnv } : {}) },
       features: Object.fromEntries(disabled.map((name) => [name, false])),
       mcp_servers: servers(mcpConfig),
     },

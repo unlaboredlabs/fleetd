@@ -383,7 +383,9 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    runs it in your folder there with the Mac's shell, as ssh would; prints its output
                                    and exits with its exit code. --bg runs it on and prints its job number.
                                    A job runs on through a restart of the workspace or a node (an update), and
-                                   mac run follows it again once the Mac is back
+                                   mac run follows it again once the Mac is back. Its HOME is a home of your own in
+                                   your folder, not the Mac's person's: their developer tools' folders (Xcode, the
+                                   keychain, toolchains) are linked into it, and what a program keeps under ~ is yours
   mac logs <job> [-f]              a job's output so far (-f: follow it to its end)
   mac ps                           your jobs
   mac kill <job>                   ends a job

@@ -8,6 +8,7 @@ import { rmSync } from "node:fs";
 import { createConnection, createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { intoHome, SHELL_HOME_ENV } from "../../agent_home.ts";
 import { AUTH_ENV as CODEX_AUTH_ENV } from "../codex_spec.ts";
 import { HARNESS_AUTH_VARS } from "../../secrets/env.ts";
 import { SESSION_MARKER } from "./reaper.ts";
@@ -149,6 +150,9 @@ export class HostMonitors {
     // dedicated workspace-key channel (FLEETD_CODEX_API_KEY) is removed so bot vars in process env stay intact.
     delete env[CODEX_AUTH_ENV];
     if (env.BASH_ENV) for (const k of HARNESS_AUTH_VARS) delete env[k];
+    // The agent's own home (../../agent_home.ts): `env.sh` sets it; a Codex session's host has it by name, whatever
+    // its BASH_ENV is (a bot's variable there, not fleetd's `env.sh`).
+    if (env[SHELL_HOME_ENV]) intoHome(env, env[SHELL_HOME_ENV]);
     const child = this.#spawn("bash", ["-c", req.command], {
       cwd,
       env,
