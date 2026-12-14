@@ -89,17 +89,42 @@ test("an ended writer releases its pushed checkout but resumes at its tip with s
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     const draft = join(kit.scratch("writer"), "draft");
     writeFileSync(draft, "keep");
-    expect(git(path, "commit", "-qm", "pushed", "--allow-empty").status).toBe(0);
+    writeFileSync(join(path, "feature"), "pushed");
+    expect(git(path, "add", "feature").status).toBe(0);
+    expect(git(path, "commit", "-qm", "pushed").status).toBe(0);
     expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
     const head = git(path, "rev-parse", "HEAD").stdout;
     expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     await kit.reopen();
+    writeFileSync(join(kit.repo, "unrelated"), "not the writer's change");
+    expect((await kit.call("changes", { sessionId: "writer" })).result).toMatchObject({ ok: { paths: ["feature"] } });
     expect(readFileSync(draft, "utf8")).toBe("keep");
     expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
     await until("the resumed writer", kit.done("writer", "next"));
     expect(git(path, "rev-parse", "HEAD").stdout).toBe(head);
     expect(readFileSync(draft, "utf8")).toBe("keep");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["send", "takeover"])("a %s arriving during idle release continues the writer", async (wake) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    const stop = kit.call("stop", { sessionId: "writer", idle: true });
+    const next = wake === "send"
+      ? kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })
+      : kit.launch("successor", "next", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "writer" });
+    expect((await stop).result).toEqual({ ok: { kind: "done" } });
+    expect((await next).result).toMatchObject({ ok: { kind: wake === "send" ? "sent" : "launched" } });
+    await until("the continuation", kit.done(wake === "send" ? "writer" : "successor", "next"));
+    expect(existsSync(path)).toBe(true);
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -144,6 +169,12 @@ test("the final sweep remembers a pushed tip after pruning but never accepts a l
     const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
     expect((await remove()).result).toMatchObject({ err: { code: "git" } });
     expect(git(path, "reset", "--soft", tip).status).toBe(0);
+    expect(git(path, "update-index", "--skip-worktree", "Cargo.lock").status).toBe(0);
+    writeFileSync(join(path, "Cargo.lock"), "hidden");
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(readFileSync(join(path, "Cargo.lock"), "utf8")).toBe("hidden");
+    expect(git(path, "update-index", "--no-skip-worktree", "Cargo.lock").status).toBe(0);
+    expect(git(path, "restore", "Cargo.lock").status).toBe(0);
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     expect(git(kit.repo, "rev-parse", "refs/heads/fleetd/T1-feature").stdout.trim()).toBe(tip);

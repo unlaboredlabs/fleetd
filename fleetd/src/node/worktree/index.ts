@@ -287,6 +287,13 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
+async function safeIndex(path: string): Promise<boolean> {
+  const entries = await git(path, ["ls-files", "-vz", "--stage"]);
+  if (entries.split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
+  const admin = (await git(path, ["rev-parse", "--absolute-git-dir"])).trim();
+  return !["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"].some((file) => entry(join(admin, file)));
+}
+
 export const releasePushed = (root: string, path: string, branch: string): Promise<string | undefined> =>
   serial(root, async () => {
     if (!(await removable(root, path, branch))) return;
@@ -294,10 +301,7 @@ export const releasePushed = (root: string, path: string, branch: string): Promi
     const head = await refSha(path, "HEAD");
     if (!name || !head || head !== await refSha(path, `refs/remotes/${name}/${branch}`)) return;
     if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"])) return head;
-    const entries = await git(path, ["ls-files", "-vz", "--stage"]);
-    if (entries.split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return head;
-    const admin = (await git(path, ["rev-parse", "--absolute-git-dir"])).trim();
-    if (["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"].some((file) => entry(join(admin, file)))) return head;
+    if (!(await safeIndex(path))) return head;
     if (await refSha(path, "HEAD") !== head) return;
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
@@ -312,7 +316,8 @@ export const remove = (root: string, path: string, branch: string, baseRef: stri
     if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
-    if (unpushed !== "0" && (!pushedHead || pushedHead !== await refSha(path, "HEAD"))) throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
+    if (unpushed !== "0" && (!pushedHead || !(await safeIndex(path)) || pushedHead !== await refSha(path, "HEAD")))
+      throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;
@@ -339,13 +344,14 @@ export const removeAll = (root: string, dir: string): Promise<number> =>
     return removed;
   });
 
+export async function committedChanges(cwd: string, baseRef: string, head: string): Promise<string[]> {
+  const base = (await git(cwd, ["merge-base", baseRef, head])).trim();
+  return (await git(cwd, ["diff", "--name-only", base, head])).split("\n").filter(Boolean).sort();
+}
+
 /** Repo-relative paths the work at `cwd` touched: committed since its merge base with `baseRef`, plus `git status`. */
 export async function changes(cwd: string, baseRef?: string): Promise<string[]> {
-  const paths = new Set<string>();
-  if (baseRef) {
-    const base = (await git(cwd, ["merge-base", baseRef, "HEAD"])).trim();
-    for (const l of (await git(cwd, ["diff", "--name-only", base, "HEAD"])).split("\n")) if (l) paths.add(l);
-  }
+  const paths = new Set<string>(baseRef ? await committedChanges(cwd, baseRef, "HEAD") : []);
   const status = await git(cwd, ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"]);
   const entries = status.split("\0").filter(Boolean);
   for (let i = 0; i < entries.length; i++) {

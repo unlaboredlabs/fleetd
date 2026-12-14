@@ -536,6 +536,7 @@ export class SessionService {
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
   #removing = new Set<string>();
+  #releasing = new Map<string, Promise<SessionOutput>>();
   #takeovers = new Map<string, string[]>();
   /** What a start's `#spec` left out of its MCP servers, for the note its `#spawn` sends ahead (../mcp_reach.ts). */
   #mcpSkipped = new Map<string, string>();
@@ -1093,6 +1094,8 @@ export class SessionService {
 
   async #call(call: SessionCallFrame["call"]): Promise<SessionOutput> {
     const c = call as Record<string, any>;
+    const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
+    while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
     switch (call.op) {
       case "project_upsert":
         return this.#projectUpsert(c.projectId, c.title, c.workspaceRoot);
@@ -1257,6 +1260,9 @@ export class SessionService {
         if (existsSync(row.local.cwd)) {
           const base = row.local.baseRef ? await worktree.changesBase(row.local.workspaceRoot, row.local.baseRef) : undefined;
           paths = await worktree.changes(row.local.cwd, base);
+        } else if (row.summary.worktreePath && row.local.baseRef && row.local.pushedHead) {
+          const base = await worktree.changesBase(row.local.workspaceRoot, row.local.baseRef);
+          paths = await worktree.committedChanges(row.local.workspaceRoot, base, row.local.pushedHead);
         }
         return {
           kind: "changes",
@@ -3790,7 +3796,12 @@ export class SessionService {
     if ((this.#session(id).local.monitors ?? []).some((m) => m.untilMs > this.#now())) return { kind: "done" };
     if (this.screens?.holdsScreen(id)) return { kind: "done" };
     const release = row.local.role === "worker" && row.local.branch && row.local.baseRef && !row.local.hosted && row.summary.worktreePath === row.local.cwd;
-    return this.#stop(id, release ? "release" : false, "its task ended");
+    if (!release) return this.#stop(id, false, "its task ended");
+    const pending = this.#releasing.get(id);
+    if (pending) return pending;
+    const stop = this.#stop(id, "release", "its task ended").finally(() => this.#releasing.delete(id));
+    this.#releasing.set(id, stop);
+    return stop;
   }
 
   async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
