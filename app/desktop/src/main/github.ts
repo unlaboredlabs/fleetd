@@ -97,8 +97,10 @@ export const createGithubApp = async (
     const { createServer } = await import("node:http");
     const route: { trip?: Trip } = {};
     const listener = createServer((req: IncomingMessage, res: ServerResponse) => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (route.trip === undefined) {
+      // Under the name the request came by (its Host), which the trip checks; one that is no address at all is refused.
+      const from = `http://${req.headers.host ?? ""}`;
+      const url = URL.canParse(req.url ?? "/", from) ? new URL(req.url ?? "/", from) : undefined;
+      if (route.trip === undefined || url === undefined) {
         send(res, { status: 404, html: "" });
         return;
       }
