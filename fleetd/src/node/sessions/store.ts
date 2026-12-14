@@ -84,7 +84,7 @@ export type SessionLocal = {
   /** Tagged inputs still waiting for a receipt, including riders. */
   steerTracks?: Track[];
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
-  retryAliases?: [string, string][];
+  retryAliases?: [uuid: string, runId: string, attempt?: number][];
   stoppedRetryIds?: string[];
   /** The run writing host text, independent of other runs waiting out retry delays. */
   pumpRunId?: string;
@@ -242,6 +242,10 @@ export class NodeStore {
   #get<T>(table: string, sessionId: string, id: string): T | undefined {
     const row = this.db.query<{ json: string }, [string, string]>(`SELECT json FROM ${table} WHERE session_id = ? AND id = ?`).get(sessionId, id);
     return row ? (JSON.parse(row.json) as T) : undefined;
+  }
+
+  run(sessionId: string, id: string): RunInfo | undefined {
+    return this.#get("runs", sessionId, id);
   }
 
   message(sessionId: string, id: string): ThreadMessage | undefined {

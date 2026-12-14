@@ -704,6 +704,7 @@ export type RunInfo = {
   usage?: RunUsage;
   /** Earlier queued messages prepended to this run on recovery. Null when their identity was lost. */
   carriedRunIds?: string[] | null;
+  joinedTo?: string;
   supersededBy?: string;
   /** The successor stopped this turn rather than steering within it. */
   supersededByStop?: true;
