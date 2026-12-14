@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { springCurve, type Spring } from "../../ui/lib/spring";
 import { isMineRow, type Row } from "./model";
+import s from "./view.module.css";
 
 /** The springs, all critically damped. The phone runs the same (app/mobile/src/ui/motion.ts GLIDE). */
 export const GLIDE = {
@@ -79,6 +80,12 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
     const sheet = inner?.firstElementChild;
     if (!v || !el || !inner || !(sheet instanceof HTMLElement)) return;
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    const finishEntrance = () => {
+      for (const animation of sheet.getAnimations()) animation.finish();
+      for (const bubble of sheet.querySelectorAll(`.${s.enter}`)) {
+        for (const animation of bubble.getAnimations()) animation.finish();
+      }
+    };
     const lookCached = (): Place => {
       const rect = v.scrollRect;
       const view = rect !== null && rect.height > 0 ? rect.height : el.clientHeight;
@@ -126,6 +133,8 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
       }
       const before = was;
       was = look();
+      const visible = was.view - v.options.paddingEnd;
+      if (was.top - before.top >= visible) return finishEntrance();
       if (reduce.matches) return;
       const anchor = anchorOf(before, rowsNow.current, (key) => v.measurementsCache.find((m) => m.key === key)?.start);
       const spring = glideOf(before, was, anchor, v.options.scrollEndThreshold);
@@ -134,6 +143,7 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
       was = look();
       const by = was.top - before.top;
       if (by <= 0) return;
+      if (by >= visible || sheet.getBoundingClientRect().top + by >= el.getBoundingClientRect().top + visible) return finishEntrance();
       const { ms, ease } = springCurve(spring);
       sheet.animate([{ transform: `translateY(${String(by)}px)` }, { transform: "translateY(0px)" }], { duration: ms, easing: ease, composite: "add" });
     });
