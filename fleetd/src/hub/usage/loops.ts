@@ -32,7 +32,8 @@ export function wireUsage(hub: Hub): void {
   leads(hub).parkedOf = (thread) => u.parkedOf(thread);
   leadWiring(hub).hooks.usageGate = (r, runMachine, model, payer) => {
     const m = runMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
-    const lead = model === undefined && !leads(hub).records.handingOff(r) && leads(hub).records.leadGet(r);
+    // A turn with its own payer goes on their login (leads/payer.ts), whatever the running thread is on.
+    const lead = model === undefined && payer === undefined && !leads(hub).records.handingOff(r) && leads(hub).records.leadGet(r);
     if (lead && !lead.removed && threadOf(lead).machineId === m) return u.gateFor(m, runningLogin(hub, threadOf(lead)).account);
     return u.gateFor(m, leadLogin(hub, r, m, model, payer).account);
   };

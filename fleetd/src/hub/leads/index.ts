@@ -1150,7 +1150,7 @@ export class Leads {
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
     // Held by the usage pause of the login its first turn runs on (its asker's, `turnPayer`), before the computer is
     // prepared; checked again below on the first turn as it goes, once the pending orders it carries are known.
-    const asker = ahead ? undefined : turnPayer(this.hub, r, opts.input);
+    const asker = ahead ? undefined : turnPayer(this.hub, r, opts.unanswered?.length ? { kind: "unknown", unanswered: opts.unanswered } : opts.input);
     const preflight = this.refusal(r, "started", runMachine, asker ? { payer: asker } : {}) ?? this.runtimeRefusal(r, runMachine);
     if (preflight) throw preflight;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;

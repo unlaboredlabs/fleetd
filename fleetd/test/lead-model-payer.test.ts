@@ -26,6 +26,9 @@ import { byAsker, turnPayer } from "../src/hub/leads/payer.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { picks } from "../src/hub/projects/picks.ts";
 import type { Whose } from "../src/hub/claude_accounts/index.ts";
+import { events } from "../src/hub/store/events.ts";
+import { wireUsage } from "../src/hub/usage/loops.ts";
+import { usage } from "../src/hub/usage/wire.ts";
 
 type Wakes = { flush: (r: typeof bot, triggers: unknown[]) => Promise<void> };
 /** A wake of the lead as its batch flushes. */
@@ -253,4 +256,47 @@ test("a Codex lead on a member's sign-in isn't started again only because the hu
   store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
   const moved = () => (leads(hub) as unknown as { accountMoved(r: typeof bot): boolean }).accountMoved(bot);
   expect(moved()).toBe(false);
+});
+
+/** Ola the owner rate-limited on her ChatGPT sign-in, Bo's own clear; launches record their payer. */
+async function olaPaused(o: { oldNode?: boolean } = {}) {
+  // The lead's thread so far ran Ola's work, on her own sign-in.
+  const k = hubOf(o);
+  const { hub } = k;
+  new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
+  new ClaudeAccountStore(hub.db).setThreadAccountKey(machine, thread.threadId, `openai:${ola.personId}`);
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+  wireUsage(hub);
+  const meter = usage(hub);
+  await meter.drain();
+  switches(hub).set(MODEL, true);
+  picks(hub).set(bot, "leads", { model: MODEL, reasoning: "high" });
+  for (const threadId of ["first", "second"]) {
+    new ClaudeAccountStore(hub.db).setThreadAccountKey(machine, threadId, `openai:${ola.personId}`);
+    events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId, at: AT, summary: "rate limited", data: { usageClass: "rate_limit", proxy: true, model: MODEL } });
+  }
+  await meter.drain();
+  expect(meter.gateFor(machine, `openai:${ola.personId}`)).toBeDefined();
+  expect(meter.gateFor(machine, `openai:${bo.personId}`)).toBeUndefined();
+  const payers: unknown[] = [];
+  leadWiring(hub).ports.launch = async (_, req) => {
+    payers.push((req as { payer?: unknown }).payer);
+    return "new-lead";
+  };
+  return { ...k, payers };
+}
+
+test("Bo's turn is held by his own sign-in's usage pause, never by the owner's the lead's thread last ran on", async () => {
+  const { hub } = await olaPaused();
+  const gate = leadWiring(hub).hooks.usageGate!;
+  // No payer: the turn goes on as the thread is, on Ola's paused sign-in. Bo's own turn: his, which is clear.
+  expect(gate(bot, machine, undefined, undefined)).toContain("p_olaolaol's ChatGPT sign-in");
+  expect(gate(bot, machine, undefined, { person: bo.personId })).toBeUndefined();
+});
+
+test("a restart with Bo's message waiting is held by his own sign-in's usage pause, never by the owner's", async () => {
+  const { hub, said, payers } = await olaPaused();
+  said(bo);
+  await leads(hub).restart(bot);
+  expect(payers).toEqual([{ person: bo.personId }]);
 });
