@@ -56,7 +56,7 @@ export function toolsList(tools: Registry): { tools: JsonObject[] } {
 /**
  * The sessions one key keeps at once. There is no DELETE and a session never ends by itself, so a key that keeps
  * opening them would grow the workspace's memory for its whole life: past this, the key's least recently used session
- * closes instead. Its next request gets 404, at which a client starts a new session (as `fleetd mcp` does).
+ * closes instead. Its next request gets 404, at which a client starts a new session (as `fleetd mcp` and the CLI's own client do).
  */
 export const MAX_SESSIONS_PER_KEY = 32;
 

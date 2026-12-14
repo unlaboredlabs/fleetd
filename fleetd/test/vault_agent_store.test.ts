@@ -112,7 +112,8 @@ test("refused: a name the bot has, a bad or reserved name, a value not sealed to
     expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
   }
   // A compiler's or its wrapper's name is a command too: the next build runs it.
-  for (const risky of ["RUSTC", "CC", "CXX", "CARGO_BUILD_RUSTC_WRAPPER", "cc"]) {
+  const cargos = ["RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"];
+  for (const risky of ["RUSTC", "CC", "CXX", "CARGO_BUILD_RUSTC_WRAPPER", ...cargos, "cc"]) {
     expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
   }
   expect((await refused(store({ name: "PATH" }))).message).toContain("reserved for fleetd itself");

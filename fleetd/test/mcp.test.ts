@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { McpClient } from "../src/cli/mcp_client.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { INSTRUCTIONS, MAX_SESSIONS_PER_KEY, type McpEndpoint, sortedJson } from "../src/hub/mcp/endpoint.ts";
 import { build } from "../src/hub/serve/index.ts";
@@ -140,6 +141,17 @@ test("a key keeps a bounded number of sessions: opening one more closes its leas
   // However many it opens, it holds no more than that.
   for (let i = 0; i < MAX_SESSIONS_PER_KEY * 3; i++) await connect(mine);
   expect(endpoint.sessionCount()).toBe(before + MAX_SESSIONS_PER_KEY);
+});
+
+// A command that stays open (`fleetd init --step` at a prompt, `steer --wait`) shares its key with every one-shot
+// `fleetd status` run meanwhile, each a session of its own.
+test("the CLI's client carries on in a new session when the workspace has closed its own", async () => {
+  const key = insertKey(hub.db, [{ role: "read", machines: "*" }], "the CLI's");
+  const waiting = await McpClient.connect(`http://127.0.0.1:${server.port}`, key, "fleetd-test", 5_000);
+  expect((await waiting.callTool("hub_info", {}, 5_000)).body).toEqual({ version: "9.9.9" });
+  for (let i = 0; i < MAX_SESSIONS_PER_KEY; i++) await connect(key);
+  expect(await waiting.callTool("hub_info", {}, 5_000)).toEqual({ isError: false, body: { version: "9.9.9" } });
+  expect(await waiting.callTool("hub_info", {}, 5_000)).toEqual({ isError: false, body: { version: "9.9.9" } });
 });
 
 test("tools/call: output, a tool's refusal, the role check and a tool not ported yet, as text and structured", async () => {

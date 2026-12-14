@@ -157,9 +157,10 @@ const RUNS_CODE = new Set([
   // shell's prompt, rsync's remote shell, go's -toolexec, cargo's compiler wrapper.
   "TAR_OPTIONS", "MAKEFLAGS", "PS4", "RSYNC_RSH", "GOFLAGS", "RUSTC_WRAPPER",
   // The compiler a build runs: cargo's, make's and every configure script's.
-  "RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CC", "CXX",
+  "RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CC", "CXX",
 ]);
-const RUNS_CODE_PREFIXES = ["LD_", "DYLD_", "GIT_", "BASH_FUNC_", "NPM_CONFIG_"];
+// CARGO_TARGET_<triple>_RUNNER and _LINKER name the program cargo runs a build's output with, or links it with.
+const RUNS_CODE_PREFIXES = ["LD_", "DYLD_", "GIT_", "BASH_FUNC_", "NPM_CONFIG_", "CARGO_TARGET_"];
 
 /** Variables that change where later sessions' commands connect or which settings they read: a proxy, the
  * certificates trusted, a package index, the Docker daemon, the folder tools read their config from. An agent's

@@ -55,6 +55,7 @@ export class McpClient {
     private readonly key: string | undefined,
     private readonly headers: [string, string][],
     private readonly userAgent: string,
+    private readonly name: string,
   ) {}
 
   static connect(hub: string, key: string, name: string, timeoutMs: number): Promise<McpClient> {
@@ -69,16 +70,23 @@ export class McpClient {
     name: string,
     timeoutMs: number,
   ): Promise<McpClient> {
-    const client = new McpClient(url, key, headers, `${name}/${VERSION}`);
-    const init = await client.request(
+    const client = new McpClient(url, key, headers, `${name}/${VERSION}`, name);
+    await client.start(timeoutMs);
+    return client;
+  }
+
+  /** A new session: at connect, and again when the server no longer knows this one (`post`). */
+  private async start(timeoutMs: number): Promise<void> {
+    this.session = undefined;
+    this.protocol = MCP_PROTOCOL_VERSION;
+    const init = await this.request(
       "initialize",
-      { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name, version: VERSION } },
+      { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: this.name, version: VERSION } },
       timeoutMs,
     );
-    if (typeof init?.protocolVersion === "string") client.protocol = init.protocolVersion;
-    client.server = serverInfo(init);
-    await client.post({ jsonrpc: "2.0", method: "notifications/initialized" }, timeoutMs);
-    return client;
+    if (typeof init?.protocolVersion === "string") this.protocol = init.protocolVersion;
+    this.server = serverInfo(init);
+    await this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, timeoutMs);
   }
 
   async callTool(name: string, args: unknown, timeoutMs: number): Promise<ToolResult> {
@@ -118,8 +126,12 @@ export class McpClient {
     return resultOf(reply);
   }
 
-  /** The raw body of the answer, or undefined for 202 Accepted. */
-  private async post(message: unknown, timeoutMs: number): Promise<string | undefined> {
+  /**
+   * The raw body of the answer, or undefined for 202 Accepted. A 404 to a request in a session means the server no
+   * longer knows the session and did nothing with the request (the workspace closes a key's least recently used past
+   * its limit, and forgets all of them when it restarts): a new session starts and the request goes once more.
+   */
+  private async post(message: unknown, timeoutMs: number, again = true): Promise<string | undefined> {
     const headers: Record<string, string> = { "user-agent": this.userAgent };
     if (this.key !== undefined) headers.authorization = `Bearer ${this.key}`;
     for (const [name, value] of this.headers) headers[name] = value;
@@ -139,6 +151,11 @@ export class McpClient {
       throw new McpError(describe(error));
     }
     if (response.status === 401) throw McpError.unauthorized();
+    if (response.status === 404 && headers["mcp-session-id"] !== undefined && again) {
+      await response.body?.cancel();
+      await this.start(timeoutMs);
+      return this.post(message, timeoutMs, false);
+    }
     const session = response.headers.get("mcp-session-id");
     if (session !== null) this.session = session;
     if (response.status === 202) return undefined;
