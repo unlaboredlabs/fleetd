@@ -212,10 +212,10 @@
   align-self: start;
 }
 [data-company="claude"] {
-  --provider-mark: url("../../../../../../site/brand/models/claude.svg");
+  --provider-mark: url("./claude.svg");
 }
 [data-company="google"] {
-  --provider-mark: url("../../../../../../site/brand/models/antigravity.svg");
+  --provider-mark: url("./antigravity.svg");
 }
 [data-company="openai"] {
   --provider-mark: url("./openai.svg");
