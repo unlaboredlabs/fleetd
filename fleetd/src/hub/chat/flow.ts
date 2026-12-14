@@ -66,7 +66,7 @@ import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
 import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
-import { addressedIds, answerQuote } from "./answers.ts";
+import { addressedIds, answerQuote, markAnswers } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { recoveryExpired, withRecovery } from "../leads/stalled.ts";
 import { againLine, isResend } from "./resend.ts";
@@ -1119,6 +1119,15 @@ function runOver(hub: Hub, thread: ThreadRef): boolean {
   return t !== undefined && t.thread.status !== "running" && t.thread.status !== "waiting";
 }
 
+function repeatsReply(final: ChatMessage, posted: ChatMessage): boolean {
+  if (final.text !== posted.text) return false;
+  return final.parts?.every((part) => {
+    if (!part.reply) return true;
+    const original = posted.parts?.find((other) => other.start === part.start && other.end === part.end);
+    return (part.reply === "ask") === (original?.reply === "ask");
+  }) ?? true;
+}
+
 /**
  * Lands each ended lead turn's message (history's `leadMessages`: its last text, after its last tool call) as a chat
  * message, once; what a turn wrote before that never posts, and a turn still going posts nothing yet. Messages from
@@ -1175,12 +1184,20 @@ export async function mirror(
       const cutoff = Math.max(m.createdMs ?? 0, own ?? 0, ...took);
       const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), cutoff, (p) => reach(p) === "waiting");
       // Every bubble's opening ids, as the chat records them, so one named past the first paragraph counts too.
-      const words = leadText(m.text ?? "");
-      const ids = addressedIds({ text: words, parts: partsOf(words) } as ChatMessage) ?? [];
-      const repeats = (source: string) =>
-        source.endsWith(`:${replyHash(m.text ?? "")}`) && ids.every((id) => replyIds(source, thread.threadId).includes(id));
-      const echo = isReplyOf(before, thread.threadId) && repeats(before!);
-      if (echo && sameTurn(runs, replyTurn(before!, thread.threadId), runId)) continue;
+      const text = m.text ?? "";
+      const final = { text, parts: partsOf(text) } as ChatMessage;
+      const ids = addressedIds(final) ?? [];
+      markAnswers(final, () => undefined);
+      const repeats = (source: string) => {
+        const answered = replyIds(source, thread.threadId);
+        const positions = ids.map((id) => answered.indexOf(id));
+        if (positions.includes(-1)) return false;
+        const reordered = positions.some((position, index) => index > 0 && position < positions[index - 1]!);
+        if (reordered && !source.endsWith(`:${replyHash(text)}`)) return false;
+        const posted = c.bySource(r, source);
+        return posted !== undefined && repeatsReply(final, posted);
+      };
+      if (before && isReplyOf(before, thread.threadId) && sameTurn(runs, replyTurn(before, thread.threadId), runId) && repeats(before)) continue;
       // A final naming only messages one of its turn's replies answered, in that reply's words, is the reply again even
       // after a person wrote or the turn replied since: it doesn't answer the newer message, which waits for its own answer.
       if (ids.length > 0 && c.sourcesWith(r, prefixes).some(repeats)) continue;
