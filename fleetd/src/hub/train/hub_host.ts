@@ -27,7 +27,7 @@ import { Repeats, warnHourly } from "./repeats.ts";
 import { TRAIN_BY, writersBranch } from "./service.ts";
 
 /** The caller a task operation is made as: the project, and `by` on whatever it writes. */
-export type TaskCaller = { projectRef: ProjectRef; by: string; funding?: ReviewSpawn["funding"] };
+export type TaskCaller = { projectRef: ProjectRef; by: string };
 
 /** `hub.peek("tasks")`, the tasks area's service (T2343). */
 export type TasksPort = {
@@ -229,7 +229,7 @@ export class HubHost implements TrainHost {
       reviewProfile = this.profileFor(on);
     }
     const task = await this.tasks().spawn(
-      { projectRef: spawn.projectRef, by: spawn.by, funding: spawn.funding },
+      { projectRef: spawn.projectRef, by: spawn.by },
       {
         workstreamId: spawn.workstreamId,
         title: spawn.title,
@@ -307,16 +307,9 @@ export class HubHost implements TrainHost {
     ).get(Number(change.taskId.slice(1)), change.projectRef.machineId, change.projectRef.projectId, change.workstreamId);
     // When the branch lookup is unavailable the PR URL may be only a link in the writer's result.
     if (!row?.branch || !writersBranch(change.taskId, row.branch, change.branch)) return undefined;
-    const saved: Reviewer[] | { reviewers: Reviewer[]; funding: ReviewSpawn["funding"] | null } = JSON.parse(row.reviewers);
-    if (Array.isArray(saved)) {
-      const picks = roster(saved);
-      if (workstreamGet(this.hub.db.conn, change.workstreamId)?.startedBy) return picks;
-      return picks.map(pick => ({ ...pick, funding: [null] }));
-    }
-    const picks = roster(saved.reviewers);
-    if (saved.funding === null) return picks;
-    const funding = saved.funding?.length ? saved.funding : [null];
-    return picks.map(pick => ({ ...pick, funding }));
+    // Rows saved while reviewers carried their requesters keep them beside the list: only the list counts.
+    const saved: Reviewer[] | { reviewers: Reviewer[] } = JSON.parse(row.reviewers);
+    return roster(Array.isArray(saved) ? saved : saved.reviewers);
   }
 
   profileFor(on: RunsOn): string {
@@ -430,7 +423,7 @@ export class HubHost implements TrainHost {
     const reviewLimit = typeof notice === "object" ? notice : undefined;
     // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
     if (startIfAbsent === "review") {
-      const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId], funding: [] } : undefined);
+      const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId] } : undefined);
       if (lead.kind === "started") return reviewLimit?.accepted();
       if (lead.kind === "held") throw lead.error;
     }

@@ -17,7 +17,6 @@ import { getOn } from "../people/store.ts";
 import { render } from "../prompts/render.ts";
 import { prompts } from "../prompts/store.ts";
 import * as steers from "../steer/store.ts";
-import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
@@ -714,12 +713,6 @@ export class WriteQueue {
         if (!this.stillQueued(row.write_id)) continue;
         if (row.sent_ms === null) {
           if (!this.steerCurrent(row) || !this.currentWake(row)) {
-            this.expired(row, "refused");
-            continue;
-          }
-          try {
-            requireDeferredFunding(this.hub, { machineId, threadId: row.thread_id }, row.wake_id ?? undefined, row.steer_id ?? undefined);
-          } catch {
             this.expired(row, "refused");
             continue;
           }

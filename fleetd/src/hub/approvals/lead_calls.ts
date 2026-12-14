@@ -33,7 +33,7 @@ function checkWorkstream(hub: Hub, caller: LeadCaller, workstreamId: string | un
       "Use a workstream id from the digest at the top of your last wake.",
     );
   }
-  requireOrderAccount(hub, caller.projectRef, workstreamId, caller.agent);
+  requireOrderAccount(hub, caller.projectRef, workstreamId);
 }
 
 /** The `gated_run` lead call: opens the approval holding exactly the lead's command. */

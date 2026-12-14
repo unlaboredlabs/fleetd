@@ -88,7 +88,7 @@ export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonl
 }
 
 /** `waiting`: its assigned task resumes automatically. `failure`: it can no longer report. */
-export type Slot = Reviewer & { taskId?: string; reportId?: number; failure?: string; waiting?: string; funding?: (string | null)[] };
+export type Slot = Reviewer & { taskId?: string; reportId?: number; failure?: string; waiting?: string };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
   generation?: string;

@@ -103,10 +103,10 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
-      const funding = requireOrderAccount(hub, r, spawn.workstreamId, agent, undefined, "spawn");
+      requireOrderAccount(hub, r, spawn.workstreamId);
       if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
       const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
-      const spawned = await t.spawnNoted({ ...lead, funding }, spawn);
+      const spawned = await t.spawnNoted(lead, spawn);
       const task = spawned.task;
       const based = task.base ? `Its worktree is ${baseLine(task.base, t.nowIso())}.` : undefined;
       const also = await t.alsoWriting(task, spawned.observed);
@@ -164,10 +164,10 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_message": {
       const target = t.get(String(c.taskId));
       if (!target || !sameProject(r, target.projectRef)) throw new ToolError("not_found", `No task ${String(c.taskId)} in this bot.`, "Call `agents`.");
-      const funding = requireOrderAccount(hub, r, target.workstreamId, agent, undefined, target);
+      requireOrderAccount(hub, r, target.workstreamId);
       // This fallback has no steer receipt and cannot settle an ask.
       if (c.answerTo !== undefined) throw new ToolError("failed", "Answer delivery is unavailable until steering starts.");
-      const task = await t.message({ ...lead, funding }, String(c.taskId), String(c.message));
+      const task = await t.message(lead, String(c.taskId), String(c.message));
       return frame(task);
     }
     case "task_cancel": {

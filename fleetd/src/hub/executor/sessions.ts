@@ -26,7 +26,6 @@ import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
 import { store } from "../store/hub_store.ts";
-import { requireSharedLaunch } from "../tasks/funding.ts";
 import { sendRunId } from "./ids.ts";
 import { ExecutorError, executors, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS } from "./index.ts";
 import { fromThread } from "./shell_mapper.ts";
@@ -231,7 +230,6 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
   }
-  if (options.funding) requireSharedLaunch(hub, options.funding, model, plan);
   // Again on the link the call goes out on: the node may have relinked older while the launch was prepared.
   requireCodex(hub, m, "launch", model);
   const onHanded = input.beforeDispatch?.();

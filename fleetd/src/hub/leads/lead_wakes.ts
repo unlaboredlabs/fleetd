@@ -375,11 +375,7 @@ export class LeadWakes {
       // typed reference on an actionable trigger can carry its own order through a batch.
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
         (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident", OWED_LINE].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
-      if (continuations.length) {
-        const funding = triggers.flatMap(trigger => trigger.kind === "line" && trigger.line === "human" && trigger.workstreamId
-          ? trigger.funding ?? [null] : []);
-        input = { kind: "background", continuations, funding: [...new Set(funding)] };
-      }
+      if (continuations.length) input = { kind: "background", continuations };
     }
     const intents = triggers.flatMap(trigger => trigger.kind === "intent" ? [trigger.workstreamId] : []);
     if (intents.length) input.intents = intents;

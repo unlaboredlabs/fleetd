@@ -1,5 +1,4 @@
 // wake_set, wake_list and wake_cancel.
-import type { Wake } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { readable, requireRole } from "../api/grants.ts";
@@ -23,11 +22,10 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate", input.target.machineId);
     requireKnownThread(hub, input.target);
     const task = TaskRecords.byThread(hub.db.conn, input.target)?.task;
-    const funding = task && requireOrderAccount(hub, task.projectRef, task.workstreamId, { kind: "human", caller }, undefined, { ...task, threadRef: input.target });
+    if (task) requireOrderAccount(hub, task.projectRef, task.workstreamId);
     let set: { wakeId: string; nextRunAt: string };
     try {
       set = wakes(hub).set({
-        funding,
         target: input.target,
         schedule: input.schedule,
         message: input.message,

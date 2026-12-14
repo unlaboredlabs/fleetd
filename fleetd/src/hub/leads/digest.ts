@@ -80,12 +80,7 @@ export function idleLine(
   if (paused || agents.queued > 0 || free === 0 || minutes < IDLE_SLOTS_MINUTES || approved === 0) return undefined;
   const slots = free === 1 ? "slot has" : "slots have";
   const orders = approved === 1 ? "1 approved order is" : `${approved} approved orders are`;
-  const line = `Idle: ${free} ${slots} sat free for ${minutes} min while ${orders} open. Split the work into parts that touch different files and spawn them now; sequence only parts that share code.`;
-  // A personal order's agents start only in a turn its starter or its own update brought: this line is in every wake.
-  const personal = idle.filter((w) => w.startedBy !== undefined).length;
-  if (personal === 0) return line;
-  const which = personal === approved ? (approved === 1 ? "It runs" : "They run") : `${personal} of them ${personal === 1 ? "runs" : "run"}`;
-  return `${line} ${which} on a person's own account: spawn for such an order only in a turn its starter's own message or its own update brought, and otherwise leave it waiting.`;
+  return `Idle: ${free} ${slots} sat free for ${minutes} min while ${orders} open. Split the work into parts that touch different files and spawn them now; sequence only parts that share code.`;
 }
 
 function scopeLabel(d: Decision): string {
