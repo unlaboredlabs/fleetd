@@ -11279,6 +11279,7 @@ export type Task = {
    * thread could not resume), on the same branch and worktree.
    */
   previousThreads?: ThreadRef[];
+  preferredProfile?: ProfileName;
   /**
    * The profile's name, resolved at spawn: the spawn's, else the hub's default. It keeps the name it ran on through
    * a rename. Rows stored with a model and effort read as `high` (the hub migrates its own).

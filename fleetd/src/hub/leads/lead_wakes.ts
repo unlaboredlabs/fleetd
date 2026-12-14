@@ -264,7 +264,7 @@ export class LeadWakes {
     const decisions = decisionsInProject(this.hub, r, 500);
     const tasks = hooks.tasks?.digestLines(r, since, 50);
     const agents = hooks.tasks?.agents(r);
-    const usage = hooks.usageGate?.(r);
+    const usage = clean ? undefined : hooks.usageGate?.(r);
     let idle: string | undefined;
     let idleSince: number | undefined;
     if (agents && suggestStarts) {
