@@ -15,6 +15,7 @@ import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { recordDecision } from "../src/hub/ledger/repo.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, replacementModel, replanError, type ReviewDecision, unchangedFindings } from "../src/hub/reviews/plan.ts";
@@ -441,6 +442,51 @@ for (const reviewers of [1, 2]) {
     expect(l.reviews.gateReady(l.change())).toBe(false);
   });
 }
+
+test("an open must-fix without a pending decision can be rechecked, never waived, on the same head", async () => {
+  const { k, start, report, run, reviews, change } = lab();
+  k.host.picked = k.host.picked.slice(0, 1);
+  const { headSha } = await start();
+  await report("T50", [bug("Preview only")]);
+  expect(run().pending).toBeUndefined();
+  const request = { repo: REPO, number: 32, headSha, request: "M1", action: "recheck" as const, reason: "The person approved publishing." };
+  for (const invalid of [{ headSha: "old" }, { request: "M2" }, { action: "fix" as const }, { reason: "" }]) {
+    await expect(reviews.decide(PROJECT, { ...request, ...invalid })).rejects.toThrow();
+  }
+  await reviews.decide(PROJECT, request);
+  expect(k.host.spawns).toHaveLength(2);
+  expect(k.host.spawns[1]?.prompt).toContain("M1:");
+  expect(reviews.gateReady(change())).toBe(false);
+  await report("T51", [], [{ id: "M1", status: "open" }]);
+  expect(openFindings(run())).toMatchObject([{ id: "M1" }]);
+  expect(reviews.gateReady(change())).toBe(false);
+  await reviews.decide(PROJECT, request);
+  await report("T52", [], [{ id: "M1", status: "fixed" }]);
+  expect(reviews.gateReady(change())).toBe(true);
+  await expect(reviews.decide(PROJECT, request)).rejects.toThrow();
+});
+
+test("a recheck reads the edited brief and uncited active decisions for just this order", async () => {
+  const { k, start, report, decide, reviews } = lab();
+  let goal = "Preview only";
+  Object.assign(k.host, { workstreamGoal: () => goal });
+  const { workstreamId } = await start();
+  expect(k.host.spawns[0]?.prompt).toContain(goal);
+  await report("T50", [bug(goal)]);
+  await report("T51");
+  goal = "Publish the portfolio";
+  for (const [id, value] of [[workstreamId, "Wait for approval"], [workstreamId, "Ship it"], ["W999", "Other order"]] as const) {
+    recordDecision(k.db.conn, { projectRef: PROJECT, scope: { kind: "workstream", workstreamId: id }, key: "release.scope", value },
+      { source: "lead", by: "lead" }, 1000);
+  }
+  await reviews.decide(PROJECT, decide("recheck", { request: "M1", reason: "Check scope again." }));
+  const prompt = k.host.spawns[2]!.prompt;
+  expect(prompt).toContain(goal);
+  expect(prompt).toContain("release.scope = Ship it");
+  expect(prompt).toContain("override earlier brief constraints");
+  expect(prompt).not.toContain("Wait for approval");
+  expect(prompt).not.toContain("Other order");
+});
 
 test("dissent allows grouping without losing evidence; a split answer still escalates when both reviewers see blockers", async () => {
   const l = lab();

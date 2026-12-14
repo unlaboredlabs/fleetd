@@ -123,6 +123,12 @@ export type Run = {
 export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, mandate }) => ({ model, effort, ...(mandate ? { mandate } : {}) }));
 export const openFindings = (run: Run) => (run.settled ?? run.earlier).filter(f => f.bucket === "must");
 
+export function reviewRequestKind(run: Run, input: ReviewDecision, pending = run.pending): Pending["kind"] | undefined {
+  if (pending && pending.request === input.request) return pending.kind;
+  if (input.action === "recheck" && run.settled && (!pending || pending.kind === "dispute") &&
+      openFindings(run).some(finding => finding.id === input.request)) return "dispute";
+}
+
 export function replacementModel(slot: Slot, slots: readonly Slot[], picks: readonly string[], offered: readonly AiModel[], unavailable: ReadonlySet<string>) {
   if (slot.mandate || slots.some(other => other.mandate === "exact")) return;
   const eligible = offered.filter(model => !model.fast && !model.off && model.refused === undefined && model.efforts.includes(slot.effort) &&
