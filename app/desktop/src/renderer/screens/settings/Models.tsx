@@ -19,6 +19,8 @@ import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 
 const noInput = {};
 
+const LEAD_NOTE = "The lead works best on Opus 5.5 right now. Big models like Fable or Astra are great as agents, but as lead they can miss requests and run slower.";
+
 const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   leads: {
     workspace: "What every bot's lead thinks with. Auto runs them on the strongest model switched on below. A running lead switches at once and keeps its chat.",
@@ -91,7 +93,7 @@ export function WorkspaceModels() {
   };
   return (
     // Marked by the old Profiles page's name: its links (#/settings/hub/profiles) land here.
-    <SettingsSection title="Models" reveal="hub.profiles">
+    <SettingsSection title="Models" reveal="hub.profiles" intro={LEAD_NOTE}>
       {read.error ? <GroupNote tone="danger">{`Couldn't read the models: ${errorText(read.error)}`}</GroupNote> : null}
       {view === undefined ? null : (
         <>
@@ -146,7 +148,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     };
   };
   return (
-    <SettingsSection title={title} reveal="agents.models">
+    <SettingsSection title={title} reveal="agents.models" intro={LEAD_NOTE}>
       {read.error ? <GroupNote tone="danger">{`Couldn't read the models: ${errorText(read.error)}`}</GroupNote> : null}
       {view === undefined ? null : (
         <>

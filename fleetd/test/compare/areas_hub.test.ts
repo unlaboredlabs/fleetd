@@ -110,4 +110,5 @@ test("the whole --areas contract passes on the open hub: each listed tool called
   for (const tool of ["github_app_test", "github_app_remove", "doctor_fix", "machine_add_plan", "machine_add", "pair_code_create", "project_image_rebuild", "lead_start"]) {
     expect(checks.find((c) => c.name.startsWith(`MCP ${tool} `))?.skipped).toBeUndefined();
   }
-});
+  // Every listed tool in one test: about 2.4 s alone, past the 5 s default beside three other workers on two cores.
+}, 30_000);
