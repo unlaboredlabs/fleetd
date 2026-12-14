@@ -28,7 +28,7 @@ const page = projectPage({
 });
 async function render(as: HubRole | null, merges: "people" | "fleetd" = "people") {
   role = as;
-  await page.render(projectSnapshot({ merges }, 1, AT));
+  await page.render(projectSnapshot({ merges }, 1, AT), "rules");
 }
 
 const section = (name: string) => document.querySelector(`section[aria-label="${name}"]`);
@@ -46,6 +46,11 @@ it("a member sees the bot's rules off, with one line saying only admins change t
   expect(buttons("Ask me before it acts").every((b) => b.disabled)).toBe(true);
   expect(section("Payments")?.textContent).toContain("No card: the lead can't pay at a checkout. Only admins can change this.");
   expect(find("Pick a card…")).toBeUndefined();
+});
+
+it("lets a member archive but not delete the bot from General", async () => {
+  role = "member";
+  await page.render(projectSnapshot({}, 1, AT));
   expect(find("Delete bot…")).toBeUndefined();
   // The rest of the bot stays theirs: archiving it, for one.
   expect(find("Archive bot")?.disabled).toBe(false);
@@ -55,6 +60,11 @@ it("shows them off until the workspace says who this person is, so a member neve
   await render(null);
   expect(section("Rules")?.textContent).toContain("Only admins can change this.");
   expect(buttons("Who merges").every((b) => b.disabled)).toBe(true);
+});
+
+it("keeps Delete hidden in General until the workspace has answered", async () => {
+  role = null;
+  await page.render(projectSnapshot({}, 1, AT));
   expect(find("Delete bot…")).toBeUndefined();
 });
 

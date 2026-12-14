@@ -1,23 +1,14 @@
-// Settings (⌘, or the app menu), one window in three groups (D211), its sidebar one flat list of pages. You: General
-// (appearance, time in the app, notifications, the app's version), Account (your name, your fleetd account, the GitHub
-// and 1Password your work uses, the workspaces this app is on and the devices signed in as you, with Pair a phone), AI
-// (what agents think with: your plan, the workspace's keys), Memory (and Import memory) and Vault (the team's logins,
-// cards and addresses, which every bot's agents use). Bots: the list of bots, each opening
-// its Bot, Instructions & memory and Automations pages under tabs (Frames.tsx), its vault from its Environment
-// variables, and its built-in prompts from the foot of its Instructions. Hub, for the hub's owners and admins only
-// (admin/HubPages.tsx): what reaches every teammate's work. The route picks the page (#/settings/<tab>,
-// #/settings/hub/<page>), and a tab that was a page once opens the page that holds it now, at its part (route.ts,
-// which also has the links into one prompt). It shows in the sheet over the app (SettingsSheet.tsx), beside its index.
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { YOU_PAGES } from "../../../shared/settingsPages";
 import { preloadable } from "../../ui";
+import type { DirectoryState } from "./ProjectList";
 import { General } from "./General";
 import { DetailHost } from "./ListDetail";
-import { Part, ProjectFrame } from "./Frames";
-import { PageHead, SettingsSection, useProjects } from "./parts";
+import { Part, SectionFrame } from "./Frames";
+import { PageFrame, PageHead, SettingsSection, useProjects } from "./parts";
 import { revealNext } from "./reveal";
-import { parseHash, toHash } from "../shell/routes";
-import { isEveryBot, isHubTab, isProjectTab, pageOf, projectFor, replaceHash, useSettingsRoute } from "./route";
+import { navigate } from "../shell/navigation";
+import { isEveryBot, isHubTab, isProjectTab, pageOf, projectFor, useSettingsRoute } from "./route";
 import s from "./settings.module.css";
 
 // General stays eager (it is what ⌘, opens on); every other page loads on demand and preloads on sidebar hover/focus.
@@ -49,7 +40,6 @@ export const preloadBotPage = (): Promise<unknown> => ProjectSettings.preload();
 /** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
 export const preloadSettingsTab = (key: string): Promise<void> => {
   const ignore = () => undefined;
-  // Every bot's old tabs are All bots' foot now.
   if (key === "hub.agents" || key === "hub.tools" || key === "hub.instructions") return preloadSettingsTab("projects");
   if (key.startsWith("hub.")) {
     return HubPage.preload()
@@ -79,6 +69,8 @@ export const preloadSettingsTab = (key: string): Promise<void> => {
         .then(() => import("./ProjectList"))
         .then((m) => m.preloadEveryBot())
         .then(ignore, ignore);
+    case "rules":
+      return ProjectSettings.preload().then(ignore, ignore);
     case "instructions":
       return Instructions.preload().then(ignore, ignore);
     case "automations":
@@ -116,24 +108,16 @@ const PageFallback = <div className={s.scroll} aria-busy="true" />;
 
 export function SettingsScreen() {
   const route = useSettingsRoute();
+  const [directory, remember] = useState<DirectoryState>({ query: "", top: 0 });
   const projects = useProjects();
-  // Projects without a project is the list; a project's pages are of the project opened from it (else the one shown
-  // last, or the first). Each starts afresh on another, except its built-in prompts, a page of their own with the way
-  // back to Instructions, which stays mounted so it can ask before a switch drops a draft.
   const tab = pageOf(route.tab);
   // A link to what was a page once (Your devices, Hub › Machines › Updates, Every project › Agents) lands on its part.
   useEffect(() => {
     if (route.tab !== tab) revealNext(route.tab);
   }, [route.tab, tab]);
-  // Every bot's old addresses (a Workspace page once) are All bots' now: its own address takes their place, and the
-  // reveal above lands on What every bot gets, or the part of it they name.
-  useEffect(() => {
-    if (!isEveryBot(route.tab)) return;
-    const here = parseHash(window.location.hash);
-    if (here.id === "settings") replaceHash(toHash({ id: "settings", tab: "projects", ...(here.at === undefined ? {} : { at: here.at }) }));
-  }, [route.tab]);
   // Only Bots itself is the list: a link to a part of a bot's page (its Agents tab once) with no bot opens the last one.
-  const list = (route.tab === "projects" && route.for === null) || isEveryBot(route.tab);
+  const defaults = isEveryBot(route.tab);
+  const list = (route.tab === "projects" && route.for === null) || defaults;
   const project = isProjectTab(tab) && !list ? projectFor(route, projects) : route.for;
   const r = { ...route, for: project };
   const page = (
@@ -150,7 +134,7 @@ export function SettingsScreen() {
         <TeamVault />
       ) : tab === "your-memory" ? (
         <YourMemoryPage />
-      ) : tab === "projects" ? (
+      ) : tab === "projects" || tab === "rules" ? (
         <ProjectSettings key={project} route={r} />
       ) : tab === "instructions" ? (
         <Instructions key={project} route={r} />
@@ -169,13 +153,17 @@ export function SettingsScreen() {
     <div className={s.frame}>
       <Suspense fallback={PageFallback}>
         {list ? (
-          <ProjectList />
-        ) : tab !== "prompts" && isProjectTab(tab) && project !== null ? (
-          <ProjectFrame project={project} tab={tab}>
+          <DetailHost key={defaults ? "defaults" : "bots"}>
+            <ProjectList state={directory} remember={remember} defaults={defaults} />
+          </DetailHost>
+        ) : tab === "project-vault" && project !== null ? (
+          <PageFrame.Provider value={{ title: "Environment variables", back: {
+            to: "General", onClick: () => navigate({ id: "settings", tab: "projects", for: project }),
+          } }}>
             {hosted}
-          </ProjectFrame>
+          </PageFrame.Provider>
         ) : (
-          hosted
+          <SectionFrame tab={tab}>{hosted}</SectionFrame>
         )}
       </Suspense>
     </div>

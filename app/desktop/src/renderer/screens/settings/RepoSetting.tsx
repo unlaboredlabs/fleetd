@@ -17,6 +17,7 @@ import { useSectionShown } from "../../src/data/react";
 import { tilde } from "../projects/source";
 import { addInput, checkoutPath, copyThere, isOwn, mayRemove, sourceProblem } from "./repoModel";
 import s from "./settings.module.css";
+import { ListDetail } from "./ListDetail";
 
 type Echo = { ok: boolean; text: string };
 const NO_CALLS = [] as const;
@@ -41,40 +42,32 @@ export function RepoSection({ project, settings, children }: { project: Project;
   const others = repos.filter((r) => !isOwn(r, project));
   return (
     <>
-      <SettingsSection title="Code">
-        <SettingsRow
-          reveal="projects.repos"
-          title="Repos"
-          // Where the bot's own files are: a plain folder's whole story, or the folder its repos are worked in.
-          line={
-            project.workspaceRoot === undefined ? (
-              repos.length === 0 ? (
-                "No repo, a plain folder."
-              ) : null
-            ) : (
-              <Truncate size="sm" tone="quiet">
-                {repos.length === 0 ? `No repo, a plain folder: ${tilde(project.workspaceRoot)}` : `In ${tilde(project.workspaceRoot)}`}
-              </Truncate>
-            )
-          }
-          control={adding ? undefined : <AddButton label="Add a repo" onClick={() => setAdding(true)} />}
-        >
-          {repos.length === 0 ? null : (
-            <SettingsList label="Repos">
-              {repos.map((repo) => (
-                <RepoRow key={repo.repoId} repo={repo} projects={projects} onRemove={mayRemove(repo, project) ? () => setRemoving(repo) : null} />
-              ))}
-            </SettingsList>
-          )}
-          {adding ? <AddRepo project={project} onCancel={() => setAdding(false)} onDone={setEcho} /> : null}
-          {echo ? (
-            <div role={echo.ok ? "status" : "alert"}>
-              <Text size="sm" tone={echo.ok ? "quiet" : "danger"}>
-                {echo.text}
-              </Text>
-            </div>
-          ) : null}
-        </SettingsRow>
+      <SettingsSection
+        title="Code"
+        reveal="projects.repos"
+        hint={project.workspaceRoot === undefined ? undefined : `In ${tilde(project.workspaceRoot)}`}
+        aside={adding ? undefined : <AddButton label="Add a repo" onClick={() => setAdding(true)} />}
+      >
+        {repos.length === 0 ? (
+          <SettingsRow
+            title="Repos"
+            line={project.workspaceRoot === undefined ? "No repo, a plain folder." : <Truncate size="sm" tone="quiet">{`No repo, a plain folder: ${tilde(project.workspaceRoot)}`}</Truncate>}
+          />
+        ) : (
+          <SettingsList label="Repos">
+            {repos.map((repo) => (
+              <RepoRow key={repo.repoId} repo={repo} projects={projects} onRemove={mayRemove(repo, project) ? () => setRemoving(repo) : null} />
+            ))}
+          </SettingsList>
+        )}
+        {adding ? <AddRepo project={project} onCancel={() => setAdding(false)} onDone={setEcho} /> : null}
+        {echo ? (
+          <div role={echo.ok ? "status" : "alert"}>
+            <Text size="sm" tone={echo.ok ? "quiet" : "danger"}>
+              {echo.text}
+            </Text>
+          </div>
+        ) : null}
         {children}
       </SettingsSection>
       {own !== undefined || others.length === 0 ? (
@@ -242,29 +235,30 @@ function removeText(repo: ProjectRepo, project: Project, projects: ReadonlyArray
 }
 
 function RepoRow({ repo, projects, onRemove }: { repo: ProjectRepo; projects: ReadonlyArray<ProjectSummary>; onRemove: (() => void) | null }) {
+  const [open, setOpen] = useState(false);
+  const facts = (
+    <dl className={s.repoFacts}>
+      <Fact label="Pushes to">{repo.repoKey ? <Text size="sm" mono>{repoName(repo.repoKey)}</Text> : <Quiet>None</Quiet>}</Fact>
+      <Fact label="Base branch">{repo.base ? <Text size="sm" mono>{repo.base}</Text> : <Quiet>Not known yet</Quiet>}</Fact>
+      <Fact label="Folder">
+        <Text size="sm">
+          <code>{checkoutPath(repo, projects)}</code>
+        </Text>
+      </Fact>
+    </dl>
+  );
   return (
-    <SettingsListRow
-      label={repo.name}
-      icon={<GitBranch />}
-      name={repo.name}
-      controls={
-        onRemove ? (
-          <Button variant="ghost" onClick={onRemove}>
-            Remove…
-          </Button>
-        ) : undefined
-      }
-    >
-      <dl className={s.repoFacts}>
-        <Fact label="Pushes to">{repo.repoKey ? <Text size="sm" mono>{repoName(repo.repoKey)}</Text> : <Quiet>None</Quiet>}</Fact>
-        <Fact label="Base branch">{repo.base ? <Text size="sm" mono>{repo.base}</Text> : <Quiet>Not known yet</Quiet>}</Fact>
-        <Fact label="Folder">
-          <Text size="sm">
-            <code>{checkoutPath(repo, projects)}</code>
-          </Text>
-        </Fact>
-      </dl>
-    </SettingsListRow>
+    <>
+      <SettingsListRow
+        label={repo.name}
+        icon={<GitBranch />}
+        name={repo.repoKey ? repoName(repo.repoKey) : repo.name}
+        meta={repo.base}
+        open={{ onClick: () => setOpen(true) }}
+        controls={onRemove ? <Button variant="ghost" onClick={onRemove}>Remove…</Button> : undefined}
+      />
+      <ListDetail back="General" onBack={() => setOpen(false)} detail={open ? { title: repo.name, children: facts } : null} />
+    </>
   );
 }
 

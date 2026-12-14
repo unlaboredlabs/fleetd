@@ -1,9 +1,4 @@
 // @vitest-environment happy-dom
-// Settings in one window (D211), its sidebar one flat list: You (General, Your accounts, Your memory, Hubs & devices) and Projects (the list
-// of projects, each opening its Project, Agents, Instructions & memory and Automations under tabs, all of that one
-// project, and its built-in prompts from the foot of its Instructions) for everyone; the Hub group for owners and admins only (admin/Admin.dom.test.tsx). Old links land on the
-// page that has their option now: a page that became a part of another (route.ts) opens that page at the part. General's Version & updates says which fleetd this app,
-// the hub and each machine run, with Check for updates for everyone and Hub › Machines › Updates for an owner or admin only.
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { HubFrame } from "../../../shared/hub";
@@ -112,8 +107,8 @@ const render = async (hash: string, admin: boolean, live = true, features: Reado
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <AppFrame topBar={<TopBar />}>
-    {cloud ? <OnCloud /> : <SettingsSheet onClose={() => undefined} />}
-  </AppFrame>
+            {cloud ? <OnCloud /> : <SettingsSheet onClose={() => undefined} />}
+          </AppFrame>
         </DataProvider>
       </UiProvider>,
     );
@@ -157,7 +152,7 @@ it("puts a fleetd cloud team's Delete workspace at the foot of Usage & billing, 
   (window.fleetd as unknown as { cloud: unknown }).cloud = { deleteTeam, billing: () => new Promise(() => undefined) };
   await render("#/settings/hub/usage", true, true, [], true);
   // The sidebar ends with the Workspace group's pages: no row that deletes.
-  expect(rows().slice(-2)).toEqual(["Usage", "Audit log"]);
+  expect(rows().at(-1)).toBe("Usage & logs");
   expect(rows()).not.toContain("Delete workspace");
   await click(button("Delete…", dom.host.querySelector("[data-delete-workspace]") as HTMLElement));
   // The confirm opens over the sheet, itself a dialog.
@@ -202,43 +197,43 @@ it("has no Delete workspace for an admin who isn't the owner, nor on a self-host
 // Every link Settings ever had (the palette's, a chat's, a notification's, a bookmark): the page it opens, the part of
 // that page it lands on when its own page is gone, and the sidebar row shown as current.
 const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: string | null, row: string]> = [
-  ["#/settings", "settings.general", null, "General"],
-  ["#/settings/general", "settings.general", null, "General"],
-  ["#/settings/accounts", "settings.accounts", null, "Account"],
-  ["#/settings/ai", "settings.ai", null, "AI"],
-  ["#/settings/vault", "settings.vault", null, "Vault"],
-  ["#/settings/your-memory", "settings.your-memory", null, "Memory"],
-  ["#/settings/devices", "settings.accounts", "settings.devices", "Account"],
-  ["#/settings/hubs", "settings.accounts", "settings.hubs", "Account"],
-  ["#/settings/projects", "settings.projects.list", null, "All bots"],
-  ["#/settings/agents?for=devbox/docs", "settings.projects", "settings.agents", "docs"],
-  ["#/settings/agents", "settings.projects", "settings.agents", "docs"],
-  ["#/settings/instructions?for=devbox/docs", "settings.instructions", null, "docs"],
-  ["#/settings/automations?for=devbox/docs", "settings.automations", null, "docs"],
-  ["#/settings/project-vault?for=devbox/docs", "settings.project-vault", null, "docs"],
-  ["#/settings/prompts?for=devbox/docs", "settings.prompts", null, "docs"],
-  ["#/settings/hub/people", "settings.hub.people", null, "People"],
-  ["#/settings/hub/usage", "settings.hub.usage", null, "Usage"],
-  ["#/settings/hub/machines", "settings.hub.machines", null, "Machines"],
-  ["#/settings/hub/providers", "settings.ai", null, "AI"],
-  ["#/settings/hub/audit", "settings.hub.audit", null, "Audit log"],
-  ["#/settings/hub/share", "settings.hub.machines", "settings.hub.share", "Machines"],
-  ["#/settings/hub/updates", "settings.hub.machines", "settings.hub.updates", "Machines"],
-  ["#/settings/hub/profiles", "settings.ai", null, "AI"],
-  // Every bot, a Workspace page once, is All bots' foot.
-  ["#/settings/hub/agents", "settings.projects.list", "settings.hub.agents", "All bots"],
-  ["#/settings/hub/tools", "settings.projects.list", "settings.hub.tools", "All bots"],
-  ["#/settings/hub/instructions", "settings.projects.list", "settings.hub.instructions", "All bots"],
-  ["#/settings/hub/vault", "settings.vault", null, "Vault"],
-  ["#/settings/hub/prompts", "settings.hub.prompts", null, "All bots"],
-  ["#/settings/hub/github", "settings.hub.github", null, "Connections"],
-  ["#/settings/hub/accounts", "settings.hub.github", null, "Connections"],
+  ["#/settings", "settings.general", null, "Preferences"],
+  ["#/settings/general", "settings.general", null, "Preferences"],
+  ["#/settings/accounts", "settings.accounts", null, "Preferences"],
+  ["#/settings/ai", "settings.ai", null, "AI & models"],
+  ["#/settings/vault", "settings.vault", null, "Workspace"],
+  ["#/settings/your-memory", "settings.your-memory", null, "Preferences"],
+  ["#/settings/devices", "settings.accounts", "settings.devices", "Preferences"],
+  ["#/settings/hubs", "settings.accounts", "settings.hubs", "Preferences"],
+  ["#/settings/projects", "settings.projects.list", null, "Bots"],
+  ["#/settings/agents?for=devbox/docs", "settings.projects", "settings.agents", "General"],
+  ["#/settings/agents", "settings.projects", "settings.agents", "General"],
+  ["#/settings/instructions?for=devbox/docs", "settings.instructions", null, "Instructions & memory"],
+  ["#/settings/rules?for=devbox/docs", "settings.projects", null, "Rules & access"],
+  ["#/settings/automations?for=devbox/docs", "settings.automations", null, "Automations"],
+  ["#/settings/project-vault?for=devbox/docs", "settings.project-vault", null, "General"],
+  ["#/settings/prompts?for=devbox/docs", "settings.prompts", null, "Instructions & memory"],
+  ["#/settings/hub/people", "settings.hub.people", null, "Workspace"],
+  ["#/settings/hub/usage", "settings.hub.usage", null, "Usage & logs"],
+  ["#/settings/hub/machines", "settings.hub.machines", null, "Workspace"],
+  ["#/settings/hub/providers", "settings.ai", null, "AI & models"],
+  ["#/settings/hub/audit", "settings.hub.audit", null, "Usage & logs"],
+  ["#/settings/hub/share", "settings.hub.machines", "settings.hub.share", "Workspace"],
+  ["#/settings/hub/updates", "settings.hub.machines", "settings.hub.updates", "Workspace"],
+  ["#/settings/hub/profiles", "settings.ai", null, "AI & models"],
+  ["#/settings/hub/agents", "settings.projects.list", "settings.hub.agents", "Bots"],
+  ["#/settings/hub/tools", "settings.projects.list", "settings.hub.tools", "Bots"],
+  ["#/settings/hub/instructions", "settings.projects.list", "settings.hub.instructions", "Bots"],
+  ["#/settings/hub/vault", "settings.vault", null, "Workspace"],
+  ["#/settings/hub/prompts", "settings.hub.prompts", null, "Bots"],
+  ["#/settings/hub/github", "settings.hub.github", null, "Workspace"],
+  ["#/settings/hub/accounts", "settings.hub.github", null, "Workspace"],
 ];
 
 /** Links to what is a fleetd cloud workspace's alone, opened there. */
 const CLOUD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: string | null, row: string]> = [
-  ["#/settings/hub/billing", "settings.hub.usage", null, "Usage"],
-  ["#/settings/hub/signin", "settings.hub.people", "settings.hub.signin", "People"],
+  ["#/settings/hub/billing", "settings.hub.usage", null, "Usage & logs"],
+  ["#/settings/hub/signin", "settings.hub.people", "settings.hub.signin", "Workspace"],
 ];
 
 it("opens every old link on the page that holds it now, at its part, with that page's row current", async () => {
@@ -262,18 +257,19 @@ it("covers every tab the routes know with a link that still opens", () => {
   expect(SETTINGS_TABS.map(path).filter((h) => !covered.has(h))).toEqual([]);
 });
 
-it("moves Every bot's old addresses to All bots', whose foot shows what every bot gets to an owner or admin alone", async () => {
+it("opens shared defaults from the old links only for admins, separately from the directory", async () => {
   for (const admin of [true, false]) {
     calls = [];
     for (const hash of ["#/settings/hub/agents", "#/settings/hub/tools", "#/settings/hub/instructions", "#/settings/projects"]) {
       await render(hash, admin);
-      expect(window.location.hash, hash).toBe("#/settings/projects");
+      const defaults = admin && hash !== "#/settings/projects";
+      expect(window.location.hash, hash).toBe(hash);
       expect(screen(), hash).toBe("settings.projects.list");
-      expect(current(), hash).toEqual(["All bots"]);
+      expect(current(), hash).toEqual(["Bots"]);
       expect(rows(), hash).not.toContain("Every bot");
-      expect(dom.host.textContent.includes("What every bot gets"), `${hash}, admin ${admin}`).toBe(admin);
-      expect(dom.host.querySelector("[data-screen='settings.hub.instructions']") !== null, `${hash}, admin ${admin}`).toBe(admin);
-      expect(dom.host.querySelector("[data-screen='settings.hub.tools']") !== null, `${hash}, admin ${admin}`).toBe(admin);
+      expect(dom.host.querySelector("h1")?.textContent).toBe(defaults ? "Bot defaults" : "Bots");
+      expect(dom.host.querySelector("[data-screen='settings.hub.instructions']") !== null, `${hash}, admin ${admin}`).toBe(defaults);
+      expect(dom.host.querySelector("[data-screen='settings.hub.tools']") !== null, `${hash}, admin ${admin}`).toBe(defaults);
       dom.remount();
     }
     // The workspace-wide texts and skills (no bot named): an admin's page reads them, a member's never.
@@ -291,4 +287,58 @@ it("keeps a member out of every Hub link, whichever page holds it now", async ()
     expect(current(), hash).toEqual([]);
     dom.remount();
   }
+});
+
+it("keeps Vault reachable for members without offering admin tabs or defaults", async () => {
+  await render("#/settings/projects", false, true, ["vault"]);
+  expect(rows()).toEqual(["Preferences", "Bots", "AI & models", "Vault"]);
+  expect(dom.host.textContent).not.toContain("Bot defaults");
+  await click(button("Vault"));
+  expect(screen()).toBe("settings.vault");
+  expect(current()).toEqual(["Vault"]);
+  expect(dom.host.querySelector('[role="tablist"]')).toBeNull();
+});
+
+it("keeps bots out of the index and restores the directory after visiting a bot's pages", async () => {
+  await render("#/settings/projects", true, true, ["vault"]);
+  expect(rows()).toEqual(["Preferences", "Bots", "AI & models", "Workspace", "Usage & logs"]);
+  const search = () => dom.host.querySelector<HTMLInputElement>('input[aria-label="Search bots"]');
+  const list = () => dom.host.querySelector<HTMLElement>('[data-screen="settings.projects.list"]');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search(), "doc");
+    search()?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(list()?.textContent).not.toContain("storefront");
+  const directory = list();
+  if (!directory) throw new Error("Missing directory");
+  directory.scrollTop = 73;
+  directory.dispatchEvent(new Event("scroll"));
+  await click(button("docs"));
+  expect(rows()).toEqual(["All bots", "General", "Instructions & memory", "Automations", "Rules & access"]);
+  expect(screen()).toBe("settings.projects");
+  expect(list()).toBeNull();
+  await click(button("Rules & access"));
+  expect(current()).toEqual(["Rules & access"]);
+  expect(dom.host.querySelector('section[aria-label="Rules"]')).not.toBeNull();
+  expect(dom.host.querySelector('section[aria-label="Name"]')).toBeNull();
+  await click(button("All bots"));
+  expect(search()?.value).toBe("doc");
+  expect(list()?.scrollTop).toBe(73);
+  expect(document.activeElement).toBe(button("docs"));
+  await click(button("Bot defaults"));
+  expect(search()).toBeNull();
+  const back = dom.host.querySelector<HTMLButtonElement>('[aria-label="Back to Bots"]');
+  if (!back) throw new Error("Missing way back to Bots");
+  await click(back);
+  expect(search()?.value).toBe("doc");
+  expect(list()?.scrollTop).toBe(73);
+  await click(button("Workspace"));
+  expect(screen()).toBe("settings.hub.people");
+  expect([...dom.host.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(["People", "Connections", "Machines", "Vault"]);
+  act(() => {
+    button("Machines").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  });
+  await settle();
+  await settle();
+  expect(screen()).toBe("settings.hub.machines");
 });

@@ -102,7 +102,12 @@ function Address({ current, disabled, save }: { current: string | undefined; dis
       control={
         <span style={{ display: "flex", gap: "var(--space-2)" }}>
           <Input aria-label="Preview address" mono placeholder="https://preview.example.com" value={value} style={{ width: "34ch" }} disabled={disabled} onChange={(e) => setDraft(e.target.value)} />
-          <Button variant="secondary" disabled={disabled || draft === undefined || draft === (current ?? "")} onClick={() => void save(value).then(() => setDraft(undefined))}>
+          <Button
+            variant="secondary"
+            disabled={disabled || value === (current ?? "")}
+            title={disabled ? "Connect to the workspace first." : value === (current ?? "") ? "Change the preview address to save it." : undefined}
+            onClick={() => void save(value).then(() => setDraft(undefined))}
+          >
             Save
           </Button>
         </span>

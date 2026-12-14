@@ -41,7 +41,7 @@ const pages: Command[] = [
     detail: "A bot's name, repos, environment variables, computer and MCP servers, or delete it",
     group: "settings",
     keywords: ["env", "secrets", "computer", "image", "mcp", "integrations", "delete bot", "rename"],
-    run: () => go(tabHref("projects")),
+    run: () => go(toHash({ id: "settings", tab: "projects" })),
   },
   {
     id: "go:settings.instructions",
@@ -160,7 +160,7 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
     hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),
     hubPage("go:hub.share", "Share links", "Machines: dev servers shared as links, and stopping them", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
     hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates, share links", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade", "move to the cloud"]),
-    hubPage("go:hub.agents", "What every bot gets", "All bots: the instructions, skills and built-in prompts every bot gets", "hub.agents", ["skills", "every bot", "all bots", "bot defaults", "instructions"]),
+    hubPage("go:hub.agents", "Bot defaults", "The instructions, skills and built-in prompts every bot gets", "hub.agents", ["skills", "every bot", "all bots", "bot defaults", "instructions"]),
     hubPage("go:hub.profiles", "Models", "AI: what leads and agents think with, and how hard they reason", "hub.profiles", ["models", "model", "reasoning", "lead model", "profiles"]),
     hubPage("go:hub.tools", "Workspace-wide skills", "All bots: the skills every bot gets", "hub.tools", ["skills", "tools & skills", "global", "every bot"]),
     hubPage("go:hub.instructions", "Instructions for every bot", "All bots: what every agent of every bot is told", "hub.instructions", ["instructions", "global", "every bot"]),

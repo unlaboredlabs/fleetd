@@ -1,29 +1,16 @@
-// Settings (⌘, or the app menu) is one sheet over the app (D211): the chat and its sidebar stay where they were under
-// it, and closing it (its ×, Esc) returns to them. In the sheet, an index of pages on a quiet surface of its own, and
-// the page beside it: its head in the sheet's header zone, on the index title's line, the page scrolling under it.
-// The index is three groups, each under its label. You: General, Account, AI, Memory, Vault.
-// Bots: All bots (and below the list, for owners and admins, what every bot gets), then each bot by its picture and
-// name, opening its pages under tabs (Frames.tsx). Workspace, for its
-// owners and admins only: Setup guide first while required steps are left (no page but the first run's guide opened
-// again, setup/reopen.ts); then People (sign-in among them on a fleetd cloud workspace), Connections (GitHub and the
-// apps bots reach), Machines (updates, share links, browser address and Move to the cloud among them), Usage & billing
-// (Billing a tab of it on a fleetd cloud team that has it, Delete workspace at its foot) and Audit log. Vault
-// shows only on a workspace that serves it. A search at the index's head narrows to an option by name. A page that
-// became a part of another (route.ts) has no entry: its links open the page that holds it.
 import {
-  Brain,
+  ArrowLeft,
+  BookOpen,
+  Building2,
+  CalendarClock,
   ChartColumn,
-  Sparkle,
   LayoutGrid,
   ListChecks,
   LockKeyhole,
-  Plug,
   Search,
-  ScrollText,
-  Server,
+  ShieldCheck,
   SlidersHorizontal,
-  UserRound,
-  Users,
+  Sparkle,
   X,
 } from "lucide-react";
 import {
@@ -36,59 +23,38 @@ import {
 } from "react";
 import { Button, cx, tabPlace, underModal } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
-import { HubScope, useData, useHub, useToolQuery } from "../../src/data/react";
-import { useBillingShown } from "../admin/billingQuery";
-import { ALL_BOTS, HUB_PAGES as HUB_PAGES_SHOWN, YOU_PAGES } from "../../../shared/settingsPages";
+import { HubScope, useHub, useToolQuery } from "../../src/data/react";
+import { ALL_BOTS, HUB_PAGES } from "../../../shared/settingsPages";
+import { sectionTab, useSections } from "./Frames";
 import { useMoveShown } from "../admin/MoveToCloud";
 import { guideBadge, guideScreen } from "../setup/reopen";
 import { hasStart } from "../start/kept";
 import { StartLeft } from "../start/startLeft";
-import { useServes, useSettledAdministers } from "../admin/role";
+import { useServes } from "../admin/role";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
-import { isArchived } from "../projects/model";
 import { navigate } from "../shell/navigation";
-import type { HubTab } from "../shell/routes";
 import { HeadSlot, useProjects } from "./parts";
-import {
-  formatRoute,
-  isEveryBot,
-  isProjectTab,
-  pageOf,
-  projectFor,
-  tabHref,
-  useSettingsRoute,
-  type Tab,
-} from "./route";
+import { isProjectTab, pageOf, projectFor, PROJECT_TABS, useSettingsRoute, type Tab } from "./route";
 import { openItem } from "./reveal";
-import { openOption, optionsFor, searchSettings, whereOf } from "./search";
+import { PAGE_LABEL, openOption, optionsFor, searchSettings, whereOf } from "./search";
 import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
-import { vaultServed } from "./vaultModel";
 import n from "./sheet.module.css";
 
-/** You's pages, by their short names in the index. */
-const YOU: ReadonlyArray<{ tab: Tab; label: string; icon: ReactNode }> = [
-  { tab: "general", label: YOU_PAGES.general, icon: <SlidersHorizontal /> },
-  { tab: "accounts", label: YOU_PAGES.accounts, icon: <UserRound /> },
-  { tab: "ai", label: YOU_PAGES.ai, icon: <Sparkle /> },
-  { tab: "your-memory", label: YOU_PAGES.memory, icon: <Brain /> },
-  { tab: "vault", label: YOU_PAGES.vault, icon: <LockKeyhole /> },
-];
+const icons: Partial<Record<Tab, ReactNode>> = {
+  general: <SlidersHorizontal />,
+  projects: <LayoutGrid />,
+  ai: <Sparkle />,
+  "hub.people": <Building2 />,
+  vault: <LockKeyhole />,
+  "hub.usage": <ChartColumn />,
+};
 
-/** The Workspace group's pages. */
-const HUB_PAGES: ReadonlyArray<{
-  tab: HubTab;
-  label: string;
-  icon: ReactNode;
-}> = [
-  { tab: "hub.people", label: HUB_PAGES_SHOWN.people, icon: <Users /> },
-  { tab: "hub.github", label: HUB_PAGES_SHOWN.connections, icon: <Plug /> },
-  { tab: "hub.machines", label: HUB_PAGES_SHOWN.machines, icon: <Server /> },
-  { tab: "hub.usage", label: HUB_PAGES_SHOWN.usage, icon: <ChartColumn /> },
-  { tab: "hub.audit", label: HUB_PAGES_SHOWN.audit, icon: <ScrollText /> },
-];
-
-/** The bots the index lists by name; past them, All bots has the rest. */
-const BOTS_SHOWN = 8;
+const botIcons = {
+  projects: <SlidersHorizontal />,
+  instructions: <BookOpen />,
+  automations: <CalendarClock />,
+  rules: <ShieldCheck />,
+};
 
 const noInput = {};
 
@@ -198,7 +164,7 @@ type Entry = {
 };
 
 /**
- * The Setup guide row, first in the Workspace group while required steps are left: the first run's guide, opened again.
+ * The Setup guide row while required steps are left: the first run's guide, opened again.
  * On a self-hosted workspace its required steps (setup_list); on a fleetd cloud team with Get started (hasStart), Get
  * started's steps (`startLeft`). It says how many are left (guideBadge). Done, the row goes; Settings search still
  * opens the guide.
@@ -213,7 +179,7 @@ function useGuideEntry(administers: boolean, startLeft: number | null): Entry | 
   if (left === null || left <= 0) return null;
   return {
     key: "hub.setup",
-    label: HUB_PAGES_SHOWN.setup,
+    label: HUB_PAGES.setup,
     icon: <ListChecks />,
     current: false,
     badge: guideBadge(left),
@@ -221,67 +187,35 @@ function useGuideEntry(administers: boolean, startLeft: number | null): Entry | 
   };
 }
 
-/** Where each entry goes, and whether it is the page on show. */
-function useEntries(startLeft: number | null) {
-  const route = useSettingsRoute();
-  const administers = useSettledAdministers();
-  const vault = useData((st) => vaultServed(st.features));
-  const { id, cloud } = useHub();
-  // Billing is a fleetd cloud team's alone, once fleetd's computers are on for it: a self-hosted hub, or a team with
-  // nothing to buy yet, has no such page, not even a row that says so.
-  const billing = useBillingShown(administers);
-  // Sign-in is a fleetd cloud workspace's alone: its sign-in is the cloud's.
-  const signin = cloud === true;
-  // Usage & billing, or Usage alone where there is no billing.
-  const usageLabel = billing ? HUB_PAGES_SHOWN.usage : "Usage";
-  const guide = useGuideEntry(administers, startLeft);
+function BotIndex({ project }: { project: string }) {
   const projects = useProjects();
-  const on = pageOf(route.tab);
-  const you: Entry[] = YOU.filter((p) => vault || p.tab !== "vault").map(
-    (p) => ({
-      key: p.tab,
-      label: p.label,
-      icon: p.icon,
-      current: on === p.tab,
-      go: () => (window.location.hash = tabHref(p.tab)),
-    }),
+  const summary = projects?.find((item) => `${item.machineId}/${item.projectId}` === project);
+  const { tab } = useSettingsRoute();
+  const current = tab === "prompts" ? "instructions" : tab === "project-vault" ? "projects" : pageOf(tab);
+  const title = summary?.title ?? "Bot";
+  return (
+    <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
+      <button className={n.returnLink} onClick={() => navigate({ id: "settings", tab: "projects" })}>
+        <ArrowLeft size={15} aria-hidden />
+        {ALL_BOTS}
+      </button>
+      <div className={n.botTitle}>
+        {summary && <ProjectAvatar project={summary} size={36} />}
+        <span className={n.itemLabel} title={title}>{title}</span>
+      </div>
+      <div className={n.group} role="group" aria-label={title}>
+        {PROJECT_TABS.map((key) => (
+          <Item key={key} entry={{
+            key,
+            label: key === "projects" ? "General" : PAGE_LABEL[key],
+            icon: botIcons[key],
+            current: current === key,
+            go: () => navigate({ id: "settings", tab: key, for: project }),
+          }} />
+        ))}
+      </div>
+    </nav>
   );
-  // A bot's pages light its own row; the list of them lights All bots, and so do what every bot gets and, for an owner
-  // or admin (a member is told it isn't theirs), the workspace-wide built-in prompts, which open from its foot.
-  const list = route.tab === "projects" && route.for === null;
-  const allBots = list || isEveryBot(route.tab) || (administers && route.tab === "hub.prompts");
-  const open =
-    isProjectTab(route.tab) && !list ? projectFor(route, projects) : null;
-  const active = (projects ?? []).filter((p) => !isArchived(p));
-  const bots: Entry[] = [
-    {
-      key: "projects",
-      label: ALL_BOTS,
-      icon: <LayoutGrid />,
-      current: allBots,
-      go: () => (window.location.hash = formatRoute({ tab: "projects" })),
-    },
-    ...active.slice(0, BOTS_SHOWN).map((p) => {
-      const key = `${p.machineId}/${p.projectId}`;
-      return {
-        key,
-        label: p.title,
-        icon: <ProjectAvatar project={p} size={18} />,
-        current: open === key,
-        go: () =>
-          (window.location.hash = formatRoute({ tab: "projects", for: key })),
-      };
-    }),
-  ];
-  const pages: Entry[] = HUB_PAGES.map((p) => ({
-    key: p.tab,
-    label: p.tab === "hub.usage" ? usageLabel : p.label,
-    icon: p.icon,
-    current: p.tab === "hub.usage" ? on === "hub.usage" || on === "hub.billing" : on === p.tab,
-    go: () => navigate({ id: "settings", tab: p.tab, at: id }),
-  }));
-  const hub: Entry[] | null = administers ? (guide === null ? pages : [guide, ...pages]) : null;
-  return { you, bots, hub, administers, vault, billing, signin };
 }
 
 function Item({ entry }: { entry: Entry }) {
@@ -312,36 +246,17 @@ function Item({ entry }: { entry: Entry }) {
   );
 }
 
-function Group({
-  id,
-  label,
-  entries,
-  children,
-}: {
-  id: string;
-  label: string;
-  entries: ReadonlyArray<Entry>;
-  children?: ReactNode;
-}) {
-  return (
-    <div className={n.group} role="group" aria-labelledby={id}>
-      <span id={id} className={n.groupLabel}>
-        {label}
-      </span>
-      {entries.map((e) => (
-        <Item key={e.key} entry={e} />
-      ))}
-      {children}
-    </div>
-  );
-}
-
 /**
  * The sheet's index. On a fleetd cloud team, with Get started's steps left (its own chunk, as the You menu reads it):
  * until it comes, none.
  */
 function Index() {
+  const route = useSettingsRoute();
+  const projects = useProjects();
   const cloud = useHub().cloud === true;
+  const list = route.tab === "projects" && route.for === null;
+  const project = isProjectTab(route.tab) && !list ? projectFor(route, projects) : null;
+  if (project !== null) return <BotIndex project={project} />;
   if (!cloud) return <IndexOf startLeft={null} />;
   return (
     <Suspense fallback={<IndexOf startLeft={null} />}>
@@ -350,13 +265,16 @@ function Index() {
   );
 }
 
-/** The sheet's index: its title on the page title's line, a search, then the three groups. */
 function IndexOf({ startLeft }: { startLeft: number | null }) {
-  const { you, bots, hub, administers, vault, billing, signin } = useEntries(startLeft);
+  const { sections, administers, vault, billing } = useSections();
+  const { id, cloud } = useHub();
+  const { tab } = useSettingsRoute();
+  const active = sectionTab(tab, billing);
+  const guide = useGuideEntry(administers, startLeft);
   const moves = useMoveShown(administers) !== undefined;
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, signin, moves));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>
@@ -386,13 +304,18 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
           )}
         </div>
       ) : (
-        <>
-          <Group id="settings-you" label="You" entries={you} />
-          <Group id="settings-bots" label="Bots" entries={bots} />
-          {hub === null ? null : (
-            <Group id="settings-hub" label="Workspace" entries={hub} />
-          )}
-        </>
+        <div className={n.group}>
+          {sections.map(({ first, title, tabs }) => (
+            <Item key={first} entry={{
+              key: first,
+              label: title,
+              icon: icons[first],
+              current: tabs.includes(active) && (tab !== "hub.prompts" || administers),
+              go: () => navigate({ id: "settings", tab: first, at: id }),
+            }} />
+          ))}
+          {guide && <Item entry={guide} />}
+        </div>
       )}
     </nav>
   );
@@ -443,7 +366,7 @@ function SearchField({
       <input
         type="search"
         aria-label="Search settings"
-        placeholder="Search"
+        placeholder="Search settings"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={onKey}
