@@ -84,10 +84,10 @@ const render = async (machineId: string) => {
   await settle();
 };
 
-const removeButton = () => document.querySelector<HTMLElement>('section[aria-label="Repos"] [role="listitem"][aria-label="hello-world"] button');
+const removeButton = () => [...document.querySelectorAll('section[aria-label="Code"] [role="listitem"][aria-label="hello-world"] button')].find((item) => item.textContent === "Remove…") ?? null;
 
 it("keeps a bot's own directory on the team's own machine: no Remove on it", async () => {
   await render("devbox");
-  expect(document.querySelector('section[aria-label="Repos"] [role="listitem"][aria-label="hello-world"]')).not.toBeNull();
+  expect(document.querySelector('section[aria-label="Code"] [role="listitem"][aria-label="hello-world"]')).not.toBeNull();
   expect(removeButton()).toBeNull();
 });

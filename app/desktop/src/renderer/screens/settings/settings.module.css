@@ -349,7 +349,7 @@
 [data-theme="dark"] {
   --search-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239a9fa8' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }
-/* A set's pages (a bot's, Every bot's) as tabs under the page's title: words in a row, the open one in a rounded box
+/* A set's pages as tabs under the page's title: words in a row, the open one in a rounded box
    whose edge is the title's, no line under them. */
 .pageTabs {
   flex: none;
@@ -380,9 +380,64 @@
   color: var(--text);
 }
 .pageTabList .pageTab[data-state="active"] {
-  background: var(--settings-current);
-  box-shadow: var(--settings-chip);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  font-weight: var(--weight-medium);
   color: var(--text);
+}
+.directory {
+  gap: 14px;
+  padding-top: 0;
+}
+.directoryBar {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.directoryBar input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--text);
+}
+.botRows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr));
+  column-gap: 28px;
+  margin-inline: -10px;
+}
+.botRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 59px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+}
+.botRow:hover {
+  background: var(--hover);
+}
+.botName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.botRow > svg {
+  flex: none;
+  margin-left: auto;
+  color: var(--quiet);
+  opacity: 0;
+}
+.botRow:is(:hover, :focus-visible) > svg {
+  opacity: 0.7;
 }
 
 .sidebarNote {
@@ -740,15 +795,4 @@
   flex-direction: column;
   gap: var(--space-3);
   padding-top: var(--space-2);
-}
-/* A heading over a group of sections that belong together (All bots' What every bot gets): between the page's title
-   and a section's in size, 72 px under what is above it (more than the 56 between its sections) and 16 px over its
-   first section, so it reads as the start of what follows. */
-.partTitle {
-  margin: var(--space-8) 0 calc(var(--space-4) - var(--space-10));
-  color: var(--text);
-  font-size: var(--text-lg);
-  line-height: var(--leading-lg);
-  font-weight: var(--weight-strong);
-  letter-spacing: -0.015em;
 }

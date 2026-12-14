@@ -228,7 +228,7 @@ export function LimitsSection({ state }: { state: BillingState }) {
       ) : (
         <SettingsList label="Spend limits">
           {members.map((m) => row(`person:${m.personId}`, m.name, m, () => navigate({ id: "settings", tab: "hub.people", at: hub })))}
-          {bots.map((bot) => row(`bot:${bot.projectId}`, bot.name, bot, () => (window.location.hash = formatRoute({ tab: "projects", for: botKey(bot.projectId) }))))}
+          {bots.map((bot) => row(`bot:${bot.projectId}`, bot.name, bot, () => (window.location.hash = formatRoute({ tab: "rules", for: botKey(bot.projectId) }))))}
         </SettingsList>
       )}
     </SettingsSection>

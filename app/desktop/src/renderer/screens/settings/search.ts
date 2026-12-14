@@ -1,11 +1,11 @@
 // Settings search: every page and option by its own name, plus the words people use for it ("dark", "theme"), so
 // typing in the sidebar's field narrows to the option and opening one lands on it. Matching is pure and tested; the
 // reveal is a one-shot "focus this option" that the page showing it takes up when it renders.
-import { ALL_BOTS, EVERY_BOT_HEADING, HUB_PAGES, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
+import { BOT_DEFAULTS, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
 import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
 import { openItem, revealNext } from "./reveal";
-import { isEveryBot, isHubTab, pageOf, tabHref, type Tab } from "./route";
+import { formatRoute, isEveryBot, isHubTab, pageOf, tabHref, type Tab } from "./route";
 import { ASK_TITLE } from "./approvalsModel";
 
 export { revealNext, useReveal } from "./reveal";
@@ -26,12 +26,13 @@ export interface SettingsOption {
 export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   general: "General",
   accounts: "Account",
-  ai: "AI",
+  ai: "AI & models",
   vault: "Vault",
   "your-memory": "Memory",
   devices: "Your devices",
   hubs: "Workspaces",
-  projects: "Bot",
+  projects: "Bots",
+  rules: "Rules & access",
   agents: "Agents",
   instructions: "Instructions & memory",
   automations: "Automations",
@@ -48,7 +49,7 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.audit": "Audit log",
   "hub.share": "Share links",
   "hub.updates": "Updates",
-  "hub.agents": EVERY_BOT_HEADING,
+  "hub.agents": BOT_DEFAULTS,
   "hub.profiles": "Models",
   "hub.tools": "Workspace-wide skills",
   "hub.instructions": "Instructions for every bot",
@@ -58,19 +59,13 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.setup": "Setup guide",
 };
 
-/**
- * Where a search result is, beside its name: the page that holds it (route.ts's pageOf, for what was a page once),
- * and for a Workspace page its group, as the sidebar nests them; Billing and the built-in prompts under the page they
- * open from. What every bot gets, and the workspace-wide built-in prompts from its foot, are All bots'.
- */
 export const pagePath = (tab: Tab): string => {
   const on = pageOf(tab);
-  if (on === "project-vault") return "Bot › Vault";
-  if (isEveryBot(tab)) return ALL_BOTS;
-  if (on === "hub.prompts") return `${ALL_BOTS} › ${PAGE_LABEL[on]}`;
-  if (!isHubTab(on)) return PAGE_LABEL[on];
-  if (on === "hub.billing") return `Workspace › ${HUB_PAGES.usage} › ${PAGE_LABEL[on]}`;
-  return `Workspace › ${PAGE_LABEL[on]}`;
+  if (tab === "hub.agents") return "Bots";
+  if (isEveryBot(tab) || on === "hub.prompts") return PAGE_LABEL["hub.agents"];
+  if (on === "projects" || on === "project-vault") return "Bot › General";
+  if (on === "hub.people" || on === "hub.github" || on === "hub.machines") return `Workspace › ${PAGE_LABEL[on]}`;
+  return PAGE_LABEL[on];
 };
 
 const page = (tab: Tab, keywords: ReadonlyArray<string>): SettingsOption => ({ key: tab, label: PAGE_LABEL[tab], tab, keywords });
@@ -129,7 +124,8 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hubs.add", label: "Add a workspace", tab: "accounts", keywords: ["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"] },
   { key: "devices", label: PAGE_LABEL.devices, tab: "accounts", keywords: ["devices", "phone", "signed in", "keys"] },
   { key: "devices.pair", label: "Pair a phone", tab: "accounts", keywords: ["phone", "iphone", "android", "mobile", "pair", "qr", "scan", "code"] },
-  page("projects", ["bot settings", "repo", "repository"]),
+  page("projects", ["bot settings", "all bots", "repo", "repository"]),
+  page("rules", ["bot rules", "access", "permissions"]),
   { key: "projects.picture", label: "Bot icon", tab: "projects", keywords: ["avatar", "photo", "image", "picture", "face"] },
   { key: "projects.look", label: "Bot shape and color", tab: "projects", keywords: ["avatar", "color", "colour", "shape", "bot", "pebble", "ghost", "kitty", "bunny", "toast", "palette"] },
   { key: "projects.name", label: "Bot name", tab: "projects", keywords: ["rename", "title"] },
@@ -141,15 +137,15 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
     tab: "projects",
     keywords: ["runs on", "computer image", "prebuilt", "snapshot", "rebuild", "sandbox"],
   },
-  { key: "projects.merges", label: "Who merges", tab: "projects", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
-  { key: "projects.merge_mode", label: "How it merges", tab: "projects", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
-  { key: "projects.proof", label: "Check changes on screens before merge", tab: "projects", keywords: ["proof", "qa", "test", "user steps", "screens", "clip", "try"] },
-  { key: "projects.approvals", label: ASK_TITLE, tab: "projects", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
-  { key: "projects.mcp", label: "Bot connections", tab: "projects", keywords: ["what this bot uses", "this bot's connections"] },
-  { key: "projects.payments", label: "Payments", tab: "projects", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
-  { key: "projects.signins", label: "Sign-ins", tab: "projects", keywords: ["browser", "sign in", "login", "logged in", "cookies", "forget", "sign out"] },
+  { key: "projects.merges", label: "Who merges", tab: "rules", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
+  { key: "projects.merge_mode", label: "How it merges", tab: "rules", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
+  { key: "projects.proof", label: "Check changes on screens before merge", tab: "rules", keywords: ["proof", "qa", "test", "user steps", "screens", "clip", "try"] },
+  { key: "projects.approvals", label: ASK_TITLE, tab: "rules", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
+  { key: "projects.mcp", label: "Bot connections", tab: "rules", keywords: ["what this bot uses", "this bot's connections"] },
+  { key: "projects.payments", label: "Payments", tab: "rules", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
+  { key: "projects.signins", label: "Sign-ins", tab: "rules", keywords: ["browser", "sign in", "login", "logged in", "cookies", "forget", "sign out"] },
   { key: "projects.archive", label: "Archive bot", tab: "projects", keywords: ["archive", "bring back", "unarchive", "hide", "restore"] },
-  { key: "projects.limit", label: "Spend limit", tab: "projects", keywords: ["spend limit", "limit", "budget", "cost", "fleetd's computers"] },
+  { key: "projects.limit", label: "Spend limit", tab: "rules", keywords: ["spend limit", "limit", "budget", "cost", "fleetd's computers"] },
   { key: "projects.delete", label: "Delete bot", tab: "projects", keywords: ["remove", "delete", "forget", "project"] },
   // A bot's Agents tab once, now its Bot page's AI: its old links and name still land there.
   { key: "agents", label: "Bot's AI", tab: "agents", keywords: ["agents", "limit", "at once", "parallel"] },
@@ -208,7 +204,6 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.recordings", label: "Screen recordings", tab: "hub.machines", keywords: ["recordings", "retention", "keep", "days", "screens"] },
   { key: "hub.update_speed", label: "Update speed", tab: "hub.machines", keywords: ["update speed", "fast", "steady", "stable", "edge", "channel", "rollout"] },
   { key: "hub.updates", label: PAGE_LABEL["hub.updates"], tab: "hub.machines", keywords: ["update", "upgrade", "update automatically", "automatic updates", "auto update", "update now", "fleetd update", "release", "version", "build"] },
-  // Every bot, a Workspace page once, is the foot of All bots (route.ts): its old names land there.
   page("hub.agents", ["every bot", "all bots", "bot defaults", "defaults", "workspace-wide", "hub-wide"]),
   page("hub.tools", ["skill", "skills", "SKILL.md", "skills.sh", "tools & skills", "global", "every bot", "workspace-wide", "hub-wide"]),
   page("hub.instructions", ["custom instructions", "rules", "global", "every bot", "workspace-wide", "hub-wide"]),
@@ -284,5 +279,5 @@ export function openOption(o: SettingsOption) {
   // The page itself, while an item is open on it: back to its list (a part of it closes the item as it reveals).
   if (o.key === o.tab) openItem.close?.();
   revealNext(o.key !== o.tab ? o.key : null);
-  window.location.hash = tabHref(o.tab);
+  window.location.hash = o.key === "projects" ? formatRoute({ tab: "projects" }) : tabHref(o.tab);
 }

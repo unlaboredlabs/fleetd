@@ -78,7 +78,12 @@ function FleetCapRow({ slots }: { slots: SlotState }) {
               if (e.key === "Enter") save();
             }}
           />
-          <Button variant="secondary" disabled={busy || next === null || next === current} onClick={save}>
+          <Button
+            variant="secondary"
+            disabled={busy || next === null || next === current}
+            title={busy ? "Saving…" : next === null ? HINT : next === current ? "Change the limit to save it." : undefined}
+            onClick={save}
+          >
             Save
           </Button>
         </span>

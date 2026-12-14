@@ -64,17 +64,7 @@
   flex-direction: column;
   min-width: 0;
 }
-/* A card holds what belongs together (DESIGN.md, Settings): a list of items (repos, machines, entries, automations, and
-   its loading or empty state), or two rows or more under one heading, even held in one part's own wrapper (a machine's
-   Screens, its iPhone). A lone row, an editor, a note stay on the page.
-   `card` puts one thing that stands on its own (the GitHub App, a plan) on one too. A quiet fill and a hairline edge;
-   its edge reaches past the column, so its words keep the column's line, and the title sits a little over it. */
-.card,
-.group:has(> .row ~ .row),
-.group:has(> div > .row ~ .row),
-.group:has(> :is(ul, ol, [role="list"])),
-.group:has(> .loading),
-.group:has(> .noteAction) {
+.card {
   margin: var(--space-1) calc(-1 * var(--space-4)) 0;
   padding: 6px calc(var(--space-4) - 1px);
   border: 1px solid var(--settings-card-edge);

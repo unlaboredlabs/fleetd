@@ -85,10 +85,11 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
   const scope: Scope | null = route.for ? parseScope(route.for) : null;
   const ref = scope ? projectRefOf(scope) : undefined;
   const key = scope ? scopeKey(scope) : null;
+  const tab = route.tab === "rules" ? "rules" : "projects";
 
   useEffect(() => {
-    replaceRoute({ tab: "projects", for: key });
-  }, [key]);
+    replaceRoute({ tab, for: key });
+  }, [key, tab]);
 
   // Every section shows from the workspace's quick answer; its machine's (Delete's working copies) fills in after.
   const read = useBotSettings(ref, { enabled: live });
@@ -104,8 +105,8 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
   );
   const holderKey = holder ? `${holder.machineId}/${holder.projectId}` : null;
   useEffect(() => {
-    if (holderKey !== null) replaceRoute({ tab: "projects", for: holderKey });
-  }, [holderKey]);
+    if (holderKey !== null) replaceRoute({ tab, for: holderKey });
+  }, [holderKey, tab]);
 
   if (!live) {
     return (
@@ -124,7 +125,7 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
   return (
     <div className={s.scroll} data-screen="settings.projects">
       <div className={s.column}>
-        <PageHead title="Bot" />
+        <PageHead title={tab === "rules" ? "Rules & access" : "General"} />
         {ref === undefined ? <NoProject /> : null}
         {/* One plain line: the workspace's own words (a call and its arguments) stay behind Copy details. */}
         {read.failed ? (
@@ -142,7 +143,9 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
             </GroupNote>
           </SettingsSection>
         ) : null}
-        {project && ref && !read.failed ? (
+        {project && ref && !read.failed ? tab === "rules" ? (
+          <BotRules projectRef={ref} settings={settings} />
+        ) : (
           <ProjectPage
             key={key}
             project={project}
@@ -156,6 +159,30 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+function BotRules({ projectRef: ref, settings }: { projectRef: Ref; settings: Settings | undefined }) {
+  const summary = useData((state) => state.projects[projectKey(ref)]);
+  const locked = useBotLocked();
+  return (
+    <>
+      <SettingsSection title="Rules" intro={locked ? BOT_ADMIN_ONLY : undefined}>
+        <WhoMergesSetting projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
+        {/* How it merges is fleetd's choice to make only while fleetd merges. */}
+        {mergesOf(summary) === "fleetd" ? (
+          <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
+        ) : null}
+        {summary?.proofByUse !== undefined ? <ProofSetting projectRef={ref} on={summary.proofByUse} /> : null}
+        <ApprovalsSetting projectRef={ref} locked={locked} />
+        <PaymentsSetting projectRef={ref} locked={locked} />
+        <BotLimitSetting projectId={ref.projectId} administers={!locked} />
+      </SettingsSection>
+      <SettingsSection title="It can use">
+        <BotConnections projectRef={ref} />
+        <SigninsSetting projectRef={ref} kept={settings?.signinsKept} />
+      </SettingsSection>
+    </>
   );
 }
 
@@ -247,25 +274,10 @@ function ProjectPage(props: {
       </RepoSection>
       {/* Its Agents tab once: a link to it lands here (route.ts). */}
       <Part reveal="agents" screen="settings.agents">
-        <BotModels projectRef={ref} title="AI">
+        <BotModels projectRef={ref} title="Models & limits">
           <AgentsAtOnce projectRef={ref} />
         </BotModels>
       </Part>
-      <SettingsSection title="Rules" intro={locked ? BOT_ADMIN_ONLY : undefined}>
-        <WhoMergesSetting projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
-        {/* How it merges is fleetd's choice to make only while fleetd merges. */}
-        {mergesOf(summary) === "fleetd" ? (
-          <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
-        ) : null}
-        {summary?.proofByUse !== undefined ? <ProofSetting projectRef={ref} on={summary.proofByUse} /> : null}
-        <ApprovalsSetting projectRef={ref} locked={locked} />
-        <PaymentsSetting projectRef={ref} locked={locked} />
-        <BotLimitSetting projectId={ref.projectId} administers={!locked} />
-      </SettingsSection>
-      <SettingsSection title="It can use">
-        <BotConnections projectRef={ref} />
-        <SigninsSetting projectRef={ref} kept={settings?.signinsKept} />
-      </SettingsSection>
       {/* The foot: Archive, and Delete for an admin, which says why while it can't open yet. */}
       <SettingsSection part="foot" bare>
         <div className={s.foot}>
