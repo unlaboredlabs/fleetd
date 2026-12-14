@@ -392,15 +392,17 @@ export class LeadWakes {
     for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NULL").run(OWED, workstreamNumber(id));
   }
 
-  /** A queued send dropped undelivered (`write.expired`, by its time or refused): the orders it carried are owed again. */
+  /** A queued send dropped undelivered (`write.expired`, by its time or refused): every order it carried is owed again,
+   * whatever another write did to its marker meanwhile. */
   givenBack(thread: ThreadRef, request: string): void {
-    const row = this.hub.db.all<{ machine_id: string; project_id: string; input: string }>(
-      "SELECT machine_id, project_id, input FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
+    const row = this.hub.db.all<{ machine_id: string; project_id: string; owes: string | null }>(
+      "SELECT machine_id, project_id, owes FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
       [thread.machineId, thread.threadId, sendRunId(thread, request)],
     )[0];
     if (!row) return;
-    const input = JSON.parse(row.input) as LeadInput;
-    this.owe("intents" in input ? input.intents ?? [] : []);
+    for (const id of JSON.parse(row.owes ?? "[]") as string[]) {
+      this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND state = 'open'").run(OWED, workstreamNumber(id));
+    }
     this.wakeOwed({ machineId: row.machine_id, projectId: row.project_id } as ProjectRef);
   }
 
@@ -704,14 +706,15 @@ export class LeadWakes {
     follow?.accepted(request);
     // The orders whose own text it carried reached their payer's turn, or, queued, will once it's delivered (`delivered`);
     // any other order still owed one wakes the lead next.
-    // Queued, an agent's result or question for an order is kept owed too: dropped undelivered, the order wakes the lead again.
+    // Queued, the write keeps the orders it carries, an agent's result or question for one too: dropped undelivered, each
+    // is owed again (`givenBack`).
     const carried = triggers.flatMap((t) => (carries(t) ? [t.workstreamId!] : []));
     if (queued && request !== undefined) {
-      const marker = `${QUEUED}${request}`;
-      for (const id of carried) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2").run(marker, workstreamNumber(id));
-      for (const t of triggers) if (t.kind === "line" && t.workstreamId !== undefined && (t.line === "task_waiting" || t.line === "task_result")) {
-        this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND state = 'open' AND payer_turn IS NULL").run(marker, workstreamNumber(t.workstreamId));
-      }
+      for (const id of carried) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2").run(`${QUEUED}${request}`, workstreamNumber(id));
+      const owes = new Set([...carried, ...triggers.flatMap((t) =>
+        t.kind === "line" && t.workstreamId !== undefined && (t.line === "task_waiting" || t.line === "task_result") ? [t.workstreamId] : [])]);
+      this.hub.db.conn.query("UPDATE lead_run_inputs SET owes = ?1 WHERE machine_id = ?2 AND project_id = ?3 AND thread_machine = ?4 AND thread_id = ?5 AND run_id = ?6")
+        .run(JSON.stringify([...owes]), r.machineId, r.projectId, thread.machineId, thread.threadId, sendRunId(thread, request));
     } else this.taken(carried);
     this.wakeOwed(r);
     for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();
