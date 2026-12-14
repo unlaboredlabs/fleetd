@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hubCall } from "../src/node/browser/node.ts";
-import { MacClient } from "../src/node/mac_tool/client.ts";
+import { MacClient, place } from "../src/node/mac_tool/client.ts";
 import { Host } from "../src/node/mac_tool/host.ts";
 import { sealStep } from "../src/node/mac_tool/protocol.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
@@ -92,6 +93,32 @@ test("push, run, logs and pull: the agent's worktree on the Mac, its job's outpu
   await expect(client.call("t1", wt, { step: "pull", path: join(wt, "app.txt") })).rejects.toThrow("outside your folder on the Mac");
   await expect(client.call("t1", wt, { step: "pull", path: "app.txt", to: "../x" })).rejects.toThrow("outside your worktree");
 }, 30_000);
+
+test("a Mac pull across volumes stages the file beside its destination and replaces it atomically", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const part = join(home.dir, "pull.part");
+  const checkout = join(home.dir, "checkout");
+  const dest = join(checkout, "screen.png");
+  mkdirSync(checkout);
+  writeFileSync(part, "new");
+  writeFileSync(dest, "old");
+  const rename = fs.renameSync;
+  const move = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (from === part) throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+    expect(String(from).startsWith(`${checkout}/`)).toBe(true);
+    expect(readFileSync(dest, "utf8")).toBe("old");
+    rename(from, to);
+  });
+  try {
+    await place(part, dest, false);
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(readFileSync(dest, "utf8")).toBe("new");
+    expect(fs.readdirSync(checkout)).toEqual(["screen.png"]);
+  } finally {
+    move.mockRestore();
+  }
+});
 
 test("the Mac takes a step once, only for the session the hub names, sealed to its own key", async () => {
   const { host, secret, caller } = setup();

@@ -7,6 +7,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync 
 import { dirname, join, resolve } from "node:path";
 import { inTurn } from "../util.ts";
 import { withGithubTokens } from "../repos/github.ts";
+import { shareCheckout } from "./clone.ts";
 
 export class GitError extends Error {}
 
@@ -214,6 +215,7 @@ export const ensure = (root: string, path: string, branch: string, start: string
     if (await branchExists(root, branch)) await git(root, ["worktree", "add", path, branch]);
     else await git(root, ["worktree", "add", "--no-track", "-b", branch, path, start]);
     await lock(root, path);
+    await shareCheckout(path, join(dirname(path), ".template"), git);
   });
 
 /** A detached worktree at `start`, for a read or review task. */
@@ -227,6 +229,7 @@ export const ensureDetached = (root: string, path: string, start: string): Promi
     mkdirSync(dirname(path), { recursive: true });
     await git(root, ["worktree", "add", "--detach", path, start]);
     await lock(root, path);
+    await shareCheckout(path, join(dirname(path), ".template"), git);
   });
 
 function entry(path: string) {

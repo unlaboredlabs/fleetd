@@ -3,10 +3,10 @@
 // agent editing an installed file in place (a fix tried in a dependency) changed the cache's copy and every other
 // worktree's with it: on the devbox one such edit broke every other agent's tests at import until it was put back by
 // hand. Bun takes its backend only as a flag (no variable, no bunfig key), so a `bun` wrapper first on the agent's PATH
-// (and its setup commands') adds `--backend=copyfile` to the commands that install. A worktree's own copies cost disk
-// and a little install time; the cache itself is unchanged and still saves the downloads.
-import { join } from "node:path";
+// (and its setup commands') selects private copies. On a clone volume bun can share blocks with its install cache.
+import { dirname, join } from "node:path";
 import { writeWrapper } from "./build_slots.ts";
+import { onVolume, supportsClones } from "./worktree/clone.ts";
 import type { Env } from "./util.ts";
 
 /** The wrapper's folder: its own, so putting it on a PATH brings no other wrapper (build_slots.ts's cargo). */
@@ -21,8 +21,9 @@ export const INSTALLS = ["install", "i", "ci", "add", "a", "update", "remove", "
 const quoted = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 
 /** The wrapper for a node whose home is `home`: the first `bun` on PATH outside its folder that isn't a fleetd wrapper,
- * run with `--backend=copyfile` after an installing command; any other command as it is. */
+ * run with a private-copy backend after an installing command; any other command as it is. */
 export function script(home: string): string {
+  const backend = process.platform === "darwin" && supportsClones(home) ? "clonefile" : "copyfile";
   return `#!/bin/sh
 ${MARK}
 skip=${quoted(binDir(home))}
@@ -46,7 +47,7 @@ case "$1" in
   ${INSTALLS.join("|")})
     command=$1
     shift
-    exec "$real" "$command" --backend=copyfile "$@"
+    exec "$real" "$command" --backend=${backend} "$@"
     ;;
 esac
 exec "$real" "$@"
@@ -55,7 +56,8 @@ exec "$real" "$@"
 
 /** Writes the wrapper (unless it already says the same) and puts its folder first on `env`'s PATH. Left as it is when
  * the wrapper can't be written: installs then hard-link, as bun does by default. */
-export function addToPath(home: string, env: Env): void {
+export function addToPath(home: string, env: Env, cwd?: string): void {
+  if (cwd && onVolume(home, cwd)) env.BUN_INSTALL_CACHE_DIR ??= join(dirname(cwd), ".bun-cache");
   try {
     writeWrapper(home, "bun", script(home), binDir(home));
   } catch (error) {

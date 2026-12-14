@@ -81,6 +81,29 @@ async function nodeKit() {
   return k;
 }
 
+test("an offline checkout volume cannot be treated as a lost or already removed worktree", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    await kit.call("stop", { sessionId: "writer" });
+    const row = kit.service.store.session("writer")!;
+    const missing = join(kit.node, "worktrees", ".cow", "p1", "writer");
+    row.local.cwd = missing;
+    row.summary.worktreePath = missing;
+    kit.service.store.commit(row, [], false);
+    const listing = await kit.call("project_worktrees", { projectId: "p1" });
+    const takeover = await kit.launch("next", "second", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "writer" });
+    const removal = await kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    for (const reply of [listing, takeover, removal]) expect(reply.result).toMatchObject({ err: { message: expect.stringContaining("volume missing") } });
+    expect(existsSync(missing)).toBe(false);
+    expect(existsSync(kit.scratch("writer"))).toBe(true);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test("an ended writer releases its pushed checkout but resumes at its tip with scratch intact", async () => {
   const kit = await nodeKit();
   try {

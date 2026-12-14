@@ -35,6 +35,7 @@ import { dirname, basename, isAbsolute, join } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
 import { inTurn } from "../util.ts";
+import { shareCheckout } from "../worktree/clone.ts";
 import { type Activity, clipCommand, type JobActivity, type SimActivity } from "./activity.ts";
 import type { MacSims } from "../device/ios/sims.ts";
 import type { MacPhone } from "../device/ios/phone.ts";
@@ -1665,6 +1666,7 @@ async function checkoutNow(mirror: string, repo: string, name: string, snapshot:
       // Nothing to prune.
     }
     await git(mirror, ["worktree", "add", "--force", "--detach", repo, snapshot]);
+    await shareCheckout(repo, join(mirror, "fleetd-template"), git);
   } else {
     await git(repo, ["checkout", "--quiet", "--force", "--detach", snapshot]);
     await git(repo, ["clean", "-fdq"]);
