@@ -211,6 +211,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     );
   switchLeads();
   follow(hub, ["usage.resumed"], (event) => {
+    // A limit reset, like a sign-in, may make an owed order's payer usable: it looks again (lead_wakes.ts `wakeOwed`).
+    for (const lead of area.records.leadsList()) area.wakes.wakeOwed(lead.projectRef);
     const data = event.data as Record<string, unknown> | undefined;
     if (!event.machineId || data?.breakerCleared !== true) return;
     for (const project of area.records.leadsSwitchDue()) {

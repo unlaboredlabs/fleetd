@@ -30,6 +30,7 @@ import { picks } from "../src/hub/projects/picks.ts";
 import type { Whose } from "../src/hub/claude_accounts/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { wireUsage } from "../src/hub/usage/loops.ts";
+import { start as startLeads } from "../src/hub/leads/loops.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import { signedInAgain } from "../src/hub/leads/signed_in.ts";
 import { Hub } from "../src/hub/api/hub.ts";
@@ -681,6 +682,30 @@ test("Bo's order waiting for his sign-in across a hub restart wakes the lead onc
     expect(leads(next).wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
   } finally {
     next.shutdown.abort();
+    stop();
+  }
+});
+
+test("Bo's order waiting for his ChatGPT limit to reset wakes the lead once it resets", async () => {
+  const { hub, area, orders, stop } = twoOrders();
+  try {
+    live(hub);
+    wireUsage(hub);
+    startLeads(hub);
+    // Bo hit his limit on another thread: his only sign-in is limited until 11:00.
+    events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId: "bo-elsewhere", at: AT, summary: "hit limit", data: { model: MODEL, usageClass: "usage_limit", usageAccount: `openai:${bo.personId}`, resumeAt: "2026-11-08T11:00:00.000Z" } });
+    await usage(hub).drain();
+    const his = orders.get(bo.personId)!;
+    leftOut(area, [his]);
+    await flush(area, [{ kind: "intent", workstreamId: his, text: "Work on Bo's report" }]);
+    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT sign-ins: all are at their usage limit. “Bo report” waits for them."]);
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(false);
+    // The limit resets: the usage service says so, and the lead is woken for his order on his sign-in.
+    (hub.clock as unknown as { ms: number }).ms = Date.parse("2026-11-08T11:00:01.000Z");
+    events(hub).append({ type: "usage.resumed", machineId: machine, at: "2026-11-08T11:00:01.000Z", summary: "Usage limit reset", data: { breakerCleared: true, by: "reset", threads: [], account: `openai:${bo.personId}` } });
+    for (let i = 0; i < 50 && !area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his); i++) await Bun.sleep(1);
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+  } finally {
     stop();
   }
 });
