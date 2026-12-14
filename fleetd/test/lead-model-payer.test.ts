@@ -13,7 +13,8 @@ import { link } from "../src/hub/link/server.ts";
 import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
-import { CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { writeQueue } from "../src/hub/queue/index.ts";
 import { leadLogin } from "../src/hub/leads/usage.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns } from "./lead-input.ts";
@@ -353,4 +354,94 @@ test("a restart with Bo's message waiting is held by his own sign-in's usage pau
   said(bo);
   await leads(hub).restart(bot);
   expect(payers).toEqual([{ person: bo.personId }]);
+});
+
+test("Restart lead with Bo's message waiting is held by his own sign-in's usage pause, never by the owner's", async () => {
+  const { hub, said, payers } = await olaPaused();
+  said(bo);
+  expect(await leads(hub).switchSoon(bot)).toBe(true);
+  expect(payers).toEqual([{ person: bo.personId }]);
+});
+
+/** Ada's and Bo's pending orders, the lead's old session gone: Bo's message starts a fresh one. */
+function twoOrders(o: { boSignedIn?: boolean } = {}) {
+  const k = hubOf(o);
+  const { hub } = k;
+  new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
+  const area = leads(hub);
+  const orders = new Map<string, string>();
+  for (const p of [ada, bo]) {
+    const order = workstream(hub, bot, `${p.name} report`);
+    area.records.workstreamPut({ ...order, startedBy: p, source: { ...order.source, text: `Work on ${p.name}'s report`, at: order.createdAt } });
+    orders.set(p.personId, order.workstreamId);
+  }
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: true, asOf: AT } });
+  switches(hub).set(MODEL, true);
+  picks(hub).set(bot, "leads", { model: MODEL, reasoning: "high" });
+  const prompts: string[] = [];
+  const queue = writeQueue(hub);
+  return { ...k, area, orders, prompts, queue, stop: () => queue.stop() };
+}
+
+test("Ada's order left out of Bo's fresh launch is a draft the queue tracks: a move carries it once, never in Bo's turn", async () => {
+  const { hub, said, area, orders, prompts, queue, stop } = twoOrders();
+  try {
+    leadWiring(hub).ports.launch = async (_m, req) => (prompts.push(req.prompt), "new-lead");
+    await area.freshIfDue(bot, "yes", chatInput(said(bo)));
+    const hers = orders.get(ada.personId)!;
+    expect(queue.queuedDrafts(bot, { machineId: machine, threadId: "new-lead" })).toEqual(new Set([hers]));
+    // The lead moves before her turn reaches the node: its first message leaves her order to her own turn, moved along.
+    const other = "other";
+    store(hub).machineUpsert({ machineId: other, name: other, nodeVersion: "1", status: "online", lastSeenAt: AT });
+    const signins = new ModelAccountStore(hub.db, openai);
+    for (const who of [ada, bo, ola]) signins.putSubscription(who.personId, { ...signin, sealedOn: [...signin.sealedOn, { machineId: other, fingerprint: "ab12cd34" }] });
+    const can = link(hub).can;
+    link(hub).can = (m, c) => c === CAP_LAUNCH_AHEAD || can(m, c);
+    leadWiring(hub).ports.launch = async (_m, req) => (prompts.push(req.prompt), "moved");
+    expect(await area.moveLead(bot, other, "offline")).toBe(true);
+    expect(prompts.at(-1)).not.toContain("Work on Ada's report");
+    const moved = hub.db.all<{ id: string; message: string }>("SELECT client_request_id AS id, message FROM queued_writes WHERE thread_id = 'moved'");
+    const theirs = moved.filter((row) => row.message.includes("Work on Ada's report"));
+    expect(theirs).toHaveLength(1);
+    const input = hub.db.all<{ input: string }>("SELECT input FROM lead_run_inputs WHERE run_id = ?", [sendRunId({ machineId: other, threadId: "moved" }, theirs[0]!.id)])[0];
+    expect(turnPayer(hub, bot, JSON.parse(input!.input) as LeadInput)).toEqual({ person: ada.personId });
+  } finally {
+    stop();
+  }
+});
+
+test("Ada's order left out of Bo's fresh launch and closed before her turn goes is never sent", async () => {
+  const { hub, said, sends, area, orders, queue, stop } = twoOrders();
+  try {
+    queue.writer.isConnected = () => true;
+    executors(hub).callPatient = executors(hub).call;
+    leadWiring(hub).ports.launch = async () => {
+      const hers = area.records.workstreamGet(orders.get(ada.personId)!)!;
+      area.records.workstreamPut({ ...hers, state: "stopped" });
+      return "new-lead";
+    };
+    await area.freshIfDue(bot, "yes", chatInput(said(bo)));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sends.length).toBeGreaterThan(0);
+    expect(sends.some((s) => JSON.stringify(s).includes("Work on Ada's report"))).toBe(false);
+    expect(hub.db.all("SELECT 1 FROM queued_writes")).toEqual([]);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's order left out of Ada's fresh launch, with no sign-in of his, waits open with one line naming his", async () => {
+  const { hub, said, area, orders, queue, stop } = twoOrders({ boSignedIn: false });
+  try {
+    leadWiring(hub).ports.launch = async () => "new-lead";
+    await area.freshIfDue(bot, "yes", chatInput(said(ada)));
+    // Never queued to be refused and dropped: it stays open, unqueued, for a turn of his once he can pay for it.
+    expect(hub.db.all<{ message: string }>("SELECT message FROM queued_writes").some((row) => row.message.includes("Work on Bo's report"))).toBe(false);
+    expect(area.records.workstreamGet(orders.get(bo.personId)!)!.state).toBe("open");
+    const lines = events(hub).page(0).events.flatMap((e) => (e.type === "chat.activity" ? [(e.data as { label: string }).label] : []))
+      .filter((label) => label.includes("Bo report"));
+    expect(lines).toEqual(["Waiting for Bo's ChatGPT sign-ins: none is connected. “Bo report” waits for them."]);
+  } finally {
+    stop();
+  }
 });

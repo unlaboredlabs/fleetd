@@ -14,9 +14,9 @@ import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
 import type { FollowUp } from "../checklist/follow_up.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
-import { leadMoved, type Whose } from "../claude_accounts/index.ts";
+import { leadMoved, orderRefusal, type Whose } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
-import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
+import { leadMoved as modelLeadMoved, orderRefusal as modelOrderRefusal, providerOf } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
 import { latestRun, missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
@@ -696,7 +696,7 @@ export class Leads {
       await this.switchIfDue(r);
       return true;
     }
-    const refused = this.refusal(r, "restarted");
+    const refused = this.refusal(r, "restarted", undefined, this.restartPayer(r));
     if (refused) throw refused;
     if (o.waitForMessage === true) this.waitsForMessage.add(projectKey(r));
     this.records.leadSwitchSet(r, "asked");
@@ -763,7 +763,7 @@ export class Leads {
     const lead = this.records.leadGet(r)!;
     if (this.records.leadRestartAsked(r)) {
       // A launch refused since the ask (archived, moved, out of usage) stops nothing: the ask is dropped.
-      const refused = this.refusal(r, "restarted");
+      const refused = this.refusal(r, "restarted", undefined, this.restartPayer(r));
       if (refused) {
         this.records.leadSwitchSet(r, false);
         throw refused;
@@ -1081,6 +1081,13 @@ export class Leads {
     return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true }), open), ids: [...open] };
   }
 
+  /** Whose a restart's first turn is: the asker of the messages it takes (`startedAgain`), held by their usage pause. */
+  private restartPayer(r: ProjectRef): { payer?: Whose } {
+    const ids = [...this.oneAsker(r, unanswered(this.chatRows(r)))];
+    const payer = ids.length ? turnPayer(this.hub, r, { kind: "unknown", unanswered: ids }) : undefined;
+    return payer ? { payer } : {};
+  }
+
   /** Of a restart's open messages, the first asker's (`byAsker`): the others' stay open, and the end of its turn asks
    * for them, each in a turn of their own, on their own accounts. */
   private oneAsker(r: ProjectRef, open: ReadonlySet<string>): Set<string> {
@@ -1341,6 +1348,14 @@ export class Leads {
       console.warn("lead prompts not pinned:", error);
     }
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
+    // Each other payer's pending orders go in a turn of their own, as drafts the queue tracks (a move leaves them out of
+    // its first message, a closed one is dropped). One whose payer has no account to run on isn't queued: it waits, open,
+    // with one plain line naming whose accounts it needs.
+    const laterOrders = draftGroups.slice(1).map((group) => {
+      const first = group[0]!.workstreamId;
+      const refused = providerOf(choice.model) ? modelOrderRefusal(this.hub.db, choice.model, first, runMachine) : orderRefusal(this.hub.db, r, first, runMachine);
+      return { group, refused };
+    });
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
       opts.follow?.accepted();
@@ -1352,11 +1367,12 @@ export class Leads {
         bindInput(this.hub, r, target, sendRunId(target, request), input);
         claimRecovery(this.hub, request, recovery);
         writeQueue(this.hub).firstTurn(target, deferred, request);
-        for (const [i, group] of draftGroups.slice(1).entries()) {
+        for (const [i, { group, refused }] of laterOrders.entries()) {
           const theirs = this.waitingOrders([...group]);
-          if (theirs === undefined) continue;
+          if (theirs === undefined || refused) continue;
           const orders = `${clientRequestId}:orders:${i + 1}`;
-          bindInput(this.hub, r, target, sendRunId(target, orders), { kind: "background", continuations: group.map((draft) => draft.workstreamId) });
+          const ids = group.map((draft) => draft.workstreamId);
+          bindInput(this.hub, r, target, sendRunId(target, orders), { kind: "background", continuations: ids, intents: ids });
           writeQueue(this.hub).firstTurn(target, theirs, orders);
         }
       } else if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
@@ -1372,6 +1388,12 @@ export class Leads {
         queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
       }
     });
+    for (const { group, refused } of laterOrders) {
+      if (!refused) continue;
+      const titles = group.map((draft) => `“${draft.title}”`).join(", ");
+      chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${refused.message} ${titles} waits for them.`, detail: refused.fix,
+        source: `orders_wait:${clientRequestId}:${group[0]!.workstreamId}` });
+    }
     this.failures.delete(projectKey(r));
     if (leadProfile.model !== preferred.model) {
       const from = (previous && profiles(this.hub).byName(previous)?.model) || preferred.model;
