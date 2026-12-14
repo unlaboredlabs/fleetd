@@ -101,6 +101,7 @@ export function checkedTaskRun(hub: Hub, r: HumanRequest, saved: TaskRoute, pers
   const spec = r.taskGated;
   if (!spec || !spec.cwd || r.gated || !r.workstreamId || !saved.binding) throw unavailable();
   const { binding, ...scope } = saved;
+  if ("attempt" in scope) delete scope.attempt;
   const current = taskTarget(hub, r.projectRef, r.workstreamId, spec.taskId, true);
   if (!personId || current.starter !== personId) throw new ToolError("forbidden", "Only the person who started the order can approve this command.");
   if (spec.machineId !== current.machineId || spec.machineName !== current.machineName ||
