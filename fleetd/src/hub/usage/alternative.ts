@@ -2,7 +2,7 @@ import { capacityAlternatives, shortName, type RunsOn } from "../../shared/ai_mo
 import type { Profile, ProjectRef, Task } from "../../shared/contracts.ts";
 import { CAP_CLAUDE_ACCOUNTS, CAP_MODEL_ACCOUNTS } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
-import { accountKey, forTask, isRefusal } from "../claude_accounts/index.ts";
+import { accountKey, forLead, forTask, isRefusal } from "../claude_accounts/index.ts";
 import { executors } from "../executor/index.ts";
 import { missingRuntime, runnerRefusal } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
@@ -22,7 +22,8 @@ export function usable(hub: Hub, project: ProjectRef, machine: string, model: st
     if (on && "message" in on) return false;
     account = on ? threadKey(on) : localUsageKey(model);
   } else {
-    const on = forTask(hub.db, () => node(CAP_CLAUDE_ACCOUNTS), project, task?.workstreamId, machine);
+    const claude = () => node(CAP_CLAUDE_ACCOUNTS);
+    const on = task ? forTask(hub.db, claude, project, task.workstreamId, machine) : forLead(hub.db, claude, project, machine);
     if (isRefusal(on)) return false;
     const runner = executors(hub).cachedRunner(machine);
     if (runnerRefusal(hub, machine, "launch") && !(on && runner?.login === "logged_out" && runner.conformanceOk)) return false;

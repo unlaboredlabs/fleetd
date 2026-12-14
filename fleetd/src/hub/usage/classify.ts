@@ -1,7 +1,7 @@
 // Usage limits from what the node reports about a failed run: its failure class, reset time and model.
 // The node's runner decides them; this only maps them. Pure.
 import type { HubEvent } from "../../shared/contracts.ts";
-import { LONG_COOLDOWN_MS } from "../../shared/limit_text.ts";
+import { LONG_COOLDOWN_MS, resetMs } from "../../shared/limit_text.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 
 export type UsageClass = "usage_limit" | "rate_limit" | "pool_exhausted";
@@ -67,14 +67,19 @@ export function limitOfEvent(event: HubEvent): Limit | undefined {
   if (event.type !== "thread.usage_limited") return undefined;
   const data = (event.data ?? {}) as Record<string, unknown>;
   const cls = data.usageClass;
+  const error = data.error as { class?: string; message?: string } | undefined;
+  let resetAt = cls === undefined ? str(data.usageLimitResetAt) : str(data.resumeAt);
+  if (!resetAt && (cls ?? error?.class) === "rate_limit" && typeof error?.message === "string") {
+    const at = parseMs(event.at);
+    const reset = at !== undefined ? resetMs(error.message, undefined, at) : undefined;
+    if (reset !== undefined) resetAt = isoMs(reset);
+  }
   if (cls === "usage_limit" || cls === "rate_limit" || cls === "pool_exhausted") {
     const limit: Limit = { class: cls, proxy: data.proxy === true };
-    if (str(data.resumeAt) !== undefined) limit.resumeAt = str(data.resumeAt);
+    if (resetAt !== undefined) limit.resumeAt = resetAt;
     if (str(data.model) !== undefined) limit.model = str(data.model);
     return limit;
   }
-  const error = data.error as { class?: string } | undefined;
-  const resetAt = str(data.usageLimitResetAt);
   const errorClass = error?.class === "rate_limit" || error?.class === "pool_exhausted" ? error.class : "usage_limit";
   return classifyLimit({ errorClass, at: event.at, ...(resetAt !== undefined ? { resetAt } : {}) });
 }

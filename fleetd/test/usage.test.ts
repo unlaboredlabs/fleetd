@@ -55,6 +55,8 @@ test("capacity loss needs a provider limit, a long cooldown or a credit refusal"
   expect(capacityLost(rate())).toBeFalse();
   expect(capacityLost(rate(HOUR - 1))).toBeFalse();
   expect(capacityLost(rate(HOUR))).toBeTrue();
+  expect(capacityLost(limited(1, 0, "thread", ["rate_limit", "HTTP 429 Retry-After: 3600"]))).toBeTrue();
+  expect(capacityLost(limited(1, 0, "thread", ["rate_limit", "HTTP 429 Retry-After: 60"]))).toBeFalse();
   expect(capacityLost(limited(1, 0, "thread", USAGE))).toBeTrue();
   expect(capacityLost(limited(1, 0, "thread", ["pool_exhausted", "no available account"]))).toBeTrue();
   const failed = (message: string) => appended(2, { at: isoMs(0), type: "thread.failed", summary: message, data: { error: { class: "invalid_request", message } } });
