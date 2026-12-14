@@ -137,7 +137,7 @@ const busy = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], must: (
     await must("chat_send", { projectRef, text: `Where are we? (${String(n)})\nlab-run: sleep 2\nlab-stream: 60`, clientRequestId: randomUUID() }).catch((e: unknown) => console.error(`busy: ${String(e)}`));
     if (n % BUSY_WRITER_EVERY === 0) {
       // Each is new work, though its words are the last one's.
-      const spawned = f.lead("spawn_agent", { workstreamId, title: `Busy writer ${String(n / BUSY_WRITER_EVERY)}`, kind: "write", profile: "medium", prompt: "lab-run: sleep 90", ...(writers.length === 0 ? {} : { notDuplicateOf: writers.slice(-10), notDuplicateWhy: "the phone lab's load: each writer is a new one" }) });
+      const spawned = await f.lead("spawn_agent", { workstreamId, title: `Busy writer ${String(n / BUSY_WRITER_EVERY)}`, kind: "write", profile: "medium", prompt: "lab-run: sleep 90", ...(writers.length === 0 ? {} : { notDuplicateOf: writers.slice(-10), notDuplicateWhy: "the phone lab's load: each writer is a new one" }) });
       const taskId = spawned.result?.task?.taskId;
       if (typeof taskId === "string") writers.push(taskId);
       else console.error(`busy: spawn_agent: ${spawned.text}`);
@@ -153,19 +153,19 @@ const busy = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], must: (
  * for the free slot. Not in a busy lab, whose writers need the machine's slots.
  */
 const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], must: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>) => {
-  const w = f.workstream("Show what each agent waits for.");
+  const w = await f.workstream("Show what each agent waits for.");
   const id = (t: Record<string, unknown>) => t.taskId as string;
   for (const [title, watch] of [
     ["Receipts show the order date", "pre-push check"],
     ["Coupons apply before tax", "PR #18 merges"],
   ] as const) {
-    await f.waitTask(id(f.spawnWriter(w, title, `lab-monitor: ${watch}\n`)), ["done"], 60_000);
+    await f.waitTask(id(await f.spawnWriter(w, title, `lab-monitor: ${watch}\n`)), ["done"], 60_000);
   }
   if (BUSY_MS > 0) return;
   await must("cap_set", { machine: { machineId: MACHINE, maxAgents: 1 } });
   // A script of its own, so its row reads as work ("running export.sh"), where a bare sleep reads "waiting".
-  await f.waitTask(id(f.spawnWriter(w, "Export resumes where it stopped", "lab-run: printf 'sleep 86400\\n' > export.sh\nlab-run: sh export.sh\n")), ["running"]);
-  await f.waitTask(id(f.spawnWriter(w, "Locale tests cover every currency", "lab-run: sleep 60\n")), ["queued"]);
+  await f.waitTask(id(await f.spawnWriter(w, "Export resumes where it stopped", "lab-run: printf 'sleep 86400\\n' > export.sh\nlab-run: sh export.sh\n")), ["running"]);
+  await f.waitTask(id(await f.spawnWriter(w, "Locale tests cover every currency", "lab-run: sleep 60\n")), ["queued"]);
   ok("inventory's agents wait: two on a Monitor of their own, one queued for a free slot");
 };
 
@@ -316,7 +316,7 @@ await withFactory(
       }
       // Inventory's lead hands storefront's some work, and storefront's answers: a lead-to-lead text in each chat.
       let cursor = await f.cursor();
-      const handoff = f.lead("project_message", { project: "storefront", text: HANDOFF });
+      const handoff = await f.lead("project_message", { project: "storefront", text: HANDOFF });
       check(handoff.code === 0, `project_message: ${handoff.text}`);
       await turnEnds("storefront's lead reads the hand-off", threads.get("storefront") ?? "", cursor);
       cursor = await f.cursor();
@@ -362,8 +362,8 @@ await withFactory(
         check(messages.some((m: { author: string; mentionFrom?: Ref }) => m.author === "agent" && m.mentionFrom?.projectId === payments.projectId), "storefront has a direct reply from payments");
       }
       // An order of inventory's waiting on the person: the lead's gated command, Approve or Deny in its chat.
-      const workstreamId = f.workstream("Ship the low-stock alert fix.");
-      const gated = f.lead("gated_run", {
+      const workstreamId = await f.workstream("Ship the low-stock alert fix.");
+      const gated = await f.lead("gated_run", {
         workstreamId,
         argv: ["fly", "deploy", "--app", "inventory-prod"],
         class: "irreversible",

@@ -323,6 +323,10 @@ export function climbed(d: Death, prior: TaskRecovery | undefined, nowMs: number
   return recovery({ ...d, text: `${d.text}; moved up to ${to}` }, prior, 1, prior?.count ?? 0, prior?.max ?? RECOVERY_MAX, nowMs, "fresh");
 }
 
+export function switched(prior: TaskRecovery | undefined, nowMs: number, text: string): TaskRecovery {
+  return recovery({ kind: "Fatal", cause: "limited", signature: "Capacity", text }, prior, 1, prior?.count ?? 0, prior?.max ?? RECOVERY_MAX, nowMs, "fresh");
+}
+
 function recovery(d: Death, prior: TaskRecovery | undefined, streak: number, count: number, max: number, atMs: number, mode: RecoveryMode): TaskRecovery {
   return {
     count,

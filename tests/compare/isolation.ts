@@ -48,8 +48,8 @@ const session = async (team: Team): Promise<Session> => openSession(team.url, aw
 /** An order with a writer under it, a decision, an automation and an invite, `times` over, each text carrying `mark`. */
 async function seed(f: Factory, admin: Session, mark: string, times: number) {
   for (let n = 1; n <= times; n++) {
-    const w = f.workstream(`${mark} order ${n}.`);
-    const task = f.spawnWriter(w, `${mark} writer ${n}`, `${mark}\nlab-run: true\n`);
+    const w = await f.workstream(`${mark} order ${n}.`);
+    const task = await f.spawnWriter(w, `${mark} writer ${n}`, `${mark}\nlab-run: true\n`);
     await f.waitTask(task.taskId as string, ["done"], 60_000);
     const writes: Array<[string, Record<string, unknown>]> = [
       ["decisions_record", { key: `isolation.seed-${n}`, value: `${mark} decision ${n}`, why: mark, scope: { kind: "project", projectRef: f.ref } }],

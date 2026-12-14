@@ -351,7 +351,6 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
-            ...(request.funding ? { funding: request.funding } : {}),
             ...(request.steer ? { steer: request.steer } : {}),
             ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",

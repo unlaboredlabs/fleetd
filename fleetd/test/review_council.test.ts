@@ -14,6 +14,7 @@ import { PrsGitHub } from "../src/hub/prs/github.ts";
 import type { Change } from "../src/shared/contracts.ts";
 import { caller, PROJECT } from "./hub-helpers.ts";
 import { Kit, REPO } from "./train_kit.ts";
+import { workstream } from "./work-kit.ts";
 
 setDefaultTimeout(30_000);
 
@@ -94,7 +95,7 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
     changeId: "",
     repo: REPO,
     projectRef: PROJECT,
-    workstreamId: "W1",
+    workstreamId: workstream(hub, PROJECT, "Tax fix").workstreamId,
     taskId: "T4",
     prUrl: `https://github.com/${REPO}/pull/7`,
     prNumber: 7,

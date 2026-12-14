@@ -18,7 +18,7 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, catalogOf, closestModel, companyOf, defaultEnabled, enabledOf, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, testRefusal, testRefusalOf, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
+import { autoModel, capacityAlternatives, catalogOf, closestModel, companyOf, defaultEnabled, enabledOf, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, testRefusal, testRefusalOf, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
 import { CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
@@ -105,6 +105,16 @@ test("the model list is every model of the connected companies, each with its ow
   for (const m of models) expect(m.efforts).toEqual(effortsOf(m.id));
   expect(models.find((m) => m.id === "claude-haiku-5-5")?.refused).toBe("not on this plan");
   expect([shortName("claude-opus-5-5", true), shortName("openai/gpt-7"), shortName("claude-opus-5")]).toEqual(["Opus 5.5 Fast", "GPT-7", "Opus 5"]);
+});
+
+test("capacity alternatives prefer the other pick, then another provider's strongest enabled model at the same effort", () => {
+  const current = { model: "gpt-6.3-astra", effort: "high" as const };
+  const other = { model: "claude-sonnet-5-5", effort: "medium" as const, fast: false };
+  const models = listModels(["claude", "openai"]);
+  expect(capacityAlternatives(current, other, models)[0]).toEqual({ ...other, effort: "high" });
+  const left = models.map(model => model.id === other.model ? { ...model, refused: "unavailable" } : model);
+  expect(capacityAlternatives(current, other, left)[0]?.model).toBe("claude-opus-5-5");
+  expect(capacityAlternatives(current, other, left.map(model => model.company === "claude" ? { ...model, efforts: ["medium" as const] } : model))).toEqual([]);
 });
 
 test("spawn_agent's model and reasoning: the pick when absent or for a review, else what the lead named, if offered", () => {

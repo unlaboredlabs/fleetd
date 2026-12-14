@@ -35,10 +35,7 @@ export type LaunchInput = {
   restore?: boolean;
 };
 
-export type Funding = (PersonId | null)[];
-
 export type LaunchOptions = {
-  funding?: Funding;
   /** A lead launch takes its model and speed from the same snapshot as its prompt, even across a profile edit. */
   leadChoice?: Chosen;
   /** The receipt tag for held messages in a fresh worker's prompt. */

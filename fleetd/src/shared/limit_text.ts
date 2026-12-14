@@ -12,6 +12,7 @@ export const COOLDOWN = /model_cooldown|are cooling down/i;
 // "All credentials for model claude-opus-5-5 are cooling down", in its JSON body or as claude shows it.
 export const COOLDOWN_MODEL = /credentials for model\s+["']?([^\s"'\\,}]+)["']?\s+are cooling down/i;
 const RESET_SECONDS = /"reset_seconds"\s*:\s*(\d+)/;
+const RETRY_SECONDS = /\bretry-after:\s*(\d+)\b/i;
 const RATE = /rate[ _-]?limit|too many requests|\[429\]|\b(?:api error|status|error|http)\W{0,3}429\b/i;
 // claude 2.1.312 calls the 5-hour window the "5-hour limit" where it said "session limit".
 const USAGE = /usage limit|(?:hit|reached) your (?:(?:usage|5-hour|weekly|session|opus) )?limit|(?:5-hour|weekly|session|opus) limit reached|out of (?:extra )?usage/i;
@@ -88,7 +89,7 @@ export function resetMs(text: string, structuredMs: number | undefined, atMs: nu
   const num = (m: RegExpExecArray, i: number) => (m[i] === undefined ? 0 : Number(m[i]));
   const pipe = PIPE_EPOCH.exec(text);
   const epoch = pipe ? num(pipe, 1) * 1000 : undefined;
-  const sec = RESET_SECONDS.exec(text);
+  const sec = RESET_SECONDS.exec(text) ?? RETRY_SECONDS.exec(text);
   const seconds = sec ? num(sec, 1) : undefined;
   const span = RESET_AFTER.exec(text);
   const spanMs = span ? (num(span, 1) * 3600 + num(span, 2) * 60 + num(span, 3)) * 1000 : 0;

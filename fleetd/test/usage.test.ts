@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { HubEvent } from "../src/shared/contracts.ts";
 import type { LoginLimit } from "../src/shared/node_link.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
-import { classifyLimit, limitData } from "../src/hub/usage/classify.ts";
+import { capacityLost, classifyLimit, limitData } from "../src/hub/usage/classify.ts";
 import { Usage, type UsageLog } from "../src/hub/usage/service.ts";
 import { LEAD_RESUME_EVERY_MS, registerLeadCalls } from "../src/hub/usage/calls.ts";
 import { register } from "../src/hub/usage/tools.ts";
@@ -49,6 +49,37 @@ function limited(seq: number, atMs: number, thread: string, [cls, message]: read
 }
 
 const appended = (seq: number, e: NewEvent): HubEvent => ({ ...e, seq }) as HubEvent;
+
+test("capacity loss needs a provider limit, a long cooldown or a credit refusal", () => {
+  const rate = (reset?: number) => limited(1, 0, "thread", ["rate_limit", "HTTP 429"], reset);
+  expect(capacityLost(rate())).toBeFalse();
+  expect(capacityLost(rate(HOUR - 1))).toBeFalse();
+  expect(capacityLost(rate(HOUR))).toBeTrue();
+  expect(capacityLost(limited(1, 0, "thread", ["rate_limit", "HTTP 429 Retry-After: 3600"]))).toBeTrue();
+  expect(capacityLost(limited(1, 0, "thread", ["rate_limit", "HTTP 429 Retry-After: 60"]))).toBeFalse();
+  expect(capacityLost(limited(1, 0, "thread", USAGE))).toBeTrue();
+  expect(capacityLost(limited(1, 0, "thread", ["pool_exhausted", "no available account"]))).toBeTrue();
+  const failed = (message: string) => appended(2, { at: isoMs(0), type: "thread.failed", summary: message, data: { error: { class: "invalid_request", message } } });
+  expect(capacityLost(failed("Your credit balance is too low"))).toBeTrue();
+  expect(capacityLost(failed("Account on hold"))).toBeFalse();
+  expect(capacityLost(failed("Invalid model"))).toBeFalse();
+});
+
+test("capacity follows the model and login, not short rate limits or other accounts", () => {
+  const state = new UsageState();
+  const opus = "claude-opus-5-5";
+  state.apply(limited(1, 0, "first", ["rate_limit", "HTTP 429"], 10_000), undefined, undefined);
+  expect(state.outOfCapacity("lab-a", opus, 0)).toBeFalse();
+  state.apply(limited(2, 1, "first", USAGE, HOUR), undefined, undefined);
+  expect(state.outOfCapacity("lab-a", opus, 2)).toBeTrue();
+  expect(state.outOfCapacity("lab-a", "claude-sonnet-5-5", 2)).toBeFalse();
+  expect(state.outOfCapacity("lab-a", opus, HOUR)).toBeFalse();
+  state.apply(limited(3, 2, "second", ["usage_limit", "You're out of usage credits"]), undefined, "hub");
+  expect(state.outOfCapacity("lab-a@hub", "claude-sonnet-5-5", 3)).toBeTrue();
+  expect(state.outOfCapacity("lab-a@hub", opus, 3, true)).toBeFalse();
+  expect(state.outOfCapacity("lab-a@someone", opus, 3)).toBeFalse();
+});
+
 const owner = (kind: ParkedKind, taskId?: string): Owner => ({ kind, ...(taskId ? { taskId } : {}) });
 
 describe("state", () => {
@@ -173,6 +204,10 @@ describe("a proxy's reset", () => {
     const done = { seq: 5, at: isoMs(140_000), type: "thread.completed", machineId: "lab-a", threadId: "t2" } as HubEvent;
     const lifted = s.liftedBy(done, "hub")!;
     expect([lifted.breakerCleared, lifted.threads.map((p) => p.thread.threadId)]).toEqual([true, ["t1"]]);
+    expect(s.outOfCapacity("lab-a@hub", "claude-sonnet-5-5", 140_000)).toBeTrue();
+    s.apply(done, undefined, "hub");
+    s.apply(appended(6, resumedEvent(lifted.machineId, isoMs(141_000), [], lifted.breakerCleared, "turn")!), undefined, undefined);
+    expect(s.outOfCapacity("lab-a@hub", "claude-opus-5-5", 142_000)).toBeFalse();
   });
 
   test("a login's own reset still waits for itself", () => {

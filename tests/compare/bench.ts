@@ -134,7 +134,7 @@ const benches: Record<string, () => Promise<unknown>> = {
     await withFleet(path.join(scratch(`ses-${name}`), "f"), bin, async (fleet) => {
       const { f } = fleet;
       await raiseCaps(fleet, n + 5);
-      const ws = f.workstream("The 20-session bench.");
+      const ws = await f.workstream("The 20-session bench.");
       const watchers = Array.from({ length: 5 }, () => connectApp(f.hubUrl, fleet.humanKey, { deflate: true }));
       await Promise.all(watchers.map((w) => w.next((x) => x.t === "snapshot")));
       for (const w of watchers) w.send({ t: "live", board: true, focus: ws });
@@ -143,7 +143,7 @@ const benches: Record<string, () => Promise<unknown>> = {
       const prompt = ["One long turn.", `lab-run: while [ ! -e '${go}' ]; do sleep 0.05; done`, ...Array.from({ length: calls }, (_, i) => `lab-run: echo ${i}`)].join("\n");
       const cursor = await f.cursor();
       const s0 = performance.now();
-      const tasks = Array.from({ length: n }, (_, i) => f.spawnWriter(ws, uniqueTitle(i), prompt));
+      const tasks = await Array.fromAsync({ length: n }, (_, i) => f.spawnWriter(ws, uniqueTitle(i), prompt));
       const spawnedMs = performance.now() - s0;
       await f.until(`${n} writers running`, 120_000, async () => ((await f.running()) >= n ? true : (await sleep(250), undefined)));
       const s = sampler({ hub: () => [fleet.hubPid], node: () => [fleet.nodePid() ?? -1], hosts: fleet.hostPids }, 250);
@@ -154,7 +154,7 @@ const benches: Record<string, () => Promise<unknown>> = {
       const usage = s.stop();
       const frames = watchers.map((w) => w.frames.length);
       for (const w of watchers) w.close();
-      for (const t of tasks) f.lead("stop_agent", { taskId: t.taskId });
+      for (const t of tasks) await f.lead("stop_agent", { taskId: t.taskId });
       out = { sessions: n, callsPerSession: calls, followed: watchers.length, turnsFailed: failed, wallMs: round(wallMs, 0), spawnMs: round(spawnedMs, 0), ...usage, framesPerWatcher: summary(frames) };
     });
     return out;
@@ -212,11 +212,11 @@ const benches: Record<string, () => Promise<unknown>> = {
       const { f } = fleet;
       ref = f.ref;
       await f.leadDigest();
-      workstream = f.workstream("SQL bench order.");
+      workstream = await f.workstream("SQL bench order.");
       const cursor = await f.cursor();
-      const tasks = Array.from({ length: 3 }, (_, i) => f.spawnWriter(workstream, uniqueTitle(i), ["Seed.", ...Array.from({ length: 10 }, (_, j) => `lab-run: echo ${j}`)].join("\n")));
+      const tasks = await Array.fromAsync({ length: 3 }, (_, i) => f.spawnWriter(workstream, uniqueTitle(i), ["Seed.", ...Array.from({ length: 10 }, (_, j) => `lab-run: echo ${j}`)].join("\n")));
       await fleet.turnsEnded(tasks.map((t) => t.taskId as string), cursor, 300_000);
-      for (const t of tasks) f.lead("stop_agent", { taskId: t.taskId });
+      for (const t of tasks) await f.lead("stop_agent", { taskId: t.taskId });
       await sleep(5000);
     });
     const dbFile = findDb(path.join(dir, "hub"));

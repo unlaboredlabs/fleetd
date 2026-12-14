@@ -4,7 +4,8 @@ import { startDoctor } from "../doctor/loops.ts";
 import { leads } from "../leads/index.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { queuePorts } from "../leads/seams.ts";
-import { leadLogin } from "../leads/usage.ts";
+import { threadOf } from "../leads/records.ts";
+import { leadLogin, runningLogin } from "../leads/usage.ts";
 import { statusInputs } from "../status/rows.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { usage } from "./wire.ts";
@@ -31,6 +32,8 @@ export function wireUsage(hub: Hub): void {
   leads(hub).parkedOf = (thread) => u.parkedOf(thread);
   leadWiring(hub).hooks.usageGate = (r, runMachine, model) => {
     const m = runMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
+    const lead = model === undefined && !leads(hub).records.handingOff(r) && leads(hub).records.leadGet(r);
+    if (lead && !lead.removed && threadOf(lead).machineId === m) return u.gateFor(m, runningLogin(hub, threadOf(lead)).account);
     return u.gateFor(m, leadLogin(hub, r, m, model).account);
   };
   statusInputs(hub).usageGate = (machineId, account) => u.gateFor(machineId, account);

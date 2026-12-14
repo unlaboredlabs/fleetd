@@ -5,7 +5,6 @@ import { ToolError } from "../../shared/errors.ts";
 import type { SessionWorkspace, SteerTag } from "../../shared/sessions.ts";
 import { ExecutorError } from "../executor/error.ts";
 import { parseMs } from "../store/time.ts";
-import type { Funding } from "../executor/launch_call.ts";
 
 /** How an executor call failed: the machine is not connected, or anything else (ports.rs `PortError`). */
 export class PortError extends Error {
@@ -45,7 +44,6 @@ export function portError(error: unknown): PortError {
 
 /** A task's thread launch (runtime mode full-access). */
 export type LaunchRequest = {
-  funding?: Funding;
   steer?: SteerTag;
   /** Train reviewers are checked against their exact assignment again after queuing. */
   reviewTask?: string;

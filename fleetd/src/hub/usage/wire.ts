@@ -64,7 +64,12 @@ function isLeadThread(hub: Hub, machineId: string, threadId: string): boolean {
 function ownerOf(hub: Hub, thread: ThreadKey): Owner | undefined {
   try {
     const stored = TaskRecords.byThread(hub.db.conn, thread);
-    if (stored) return { kind: stored.task.kind, taskId: stored.task.taskId };
+    if (stored) {
+      const task = stored.task;
+      if (task.threadRef?.machineId !== thread.machineId || task.threadRef.threadId !== thread.threadId) return undefined;
+      if (task.recovery?.mode === "fresh" && task.recovery.nextAt !== undefined) return undefined;
+      return { kind: task.kind, taskId: task.taskId };
+    }
   } catch (error) {
     console.warn("usage: reading a thread's task failed:", error);
   }
@@ -116,8 +121,9 @@ export const usage = (hub: Hub): Usage =>
             const stored = TaskRecords.get(h.db.conn, p.taskId as TaskId);
             if (!stored || ENDED_STATES.includes(stored.task.state)) return false;
             const task = stored.task;
-            return task.kind !== "review" || (task.threadRef?.threadId === p.thread.threadId &&
-              task.threadRef.machineId === p.thread.machineId && reviewCanResume(h.db, task.taskId));
+            if (task.threadRef?.threadId !== p.thread.threadId || task.threadRef.machineId !== p.thread.machineId) return false;
+            if (task.recovery?.mode === "fresh" && task.recovery.nextAt !== undefined) return false;
+            return task.kind !== "review" || reviewCanResume(h.db, task.taskId);
           } catch (error) {
             console.warn("usage: reading a task failed:", error);
             return false;

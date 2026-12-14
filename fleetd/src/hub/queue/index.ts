@@ -11,13 +11,13 @@ import { executors } from "../executor/index.ts";
 import { draftLines } from "../leads/digest.ts";
 import { bindInput, moveInput, runInput } from "../leads/inputs.ts";
 import { triggerLines } from "../leads/lead_wakes.ts";
+import { currentTaskThread } from "../leads/order_account.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
 import { getOn } from "../people/store.ts";
 import { render } from "../prompts/render.ts";
 import { prompts } from "../prompts/store.ts";
 import * as steers from "../steer/store.ts";
-import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
@@ -712,20 +712,13 @@ export class WriteQueue {
         }
         // Withdrawn between the read and now: nothing to send.
         if (!this.stillQueued(row.write_id)) continue;
-        if (row.sent_ms === null) {
-          if (!this.steerCurrent(row) || !this.currentWake(row)) {
-            this.expired(row, "refused");
-            continue;
-          }
-          try {
-            requireDeferredFunding(this.hub, { machineId, threadId: row.thread_id }, row.wake_id ?? undefined, row.steer_id ?? undefined);
-          } catch {
-            this.expired(row, "refused");
-            continue;
-          }
+        const target = { machineId: row.machine_id, threadId: row.thread_id };
+        if (((row.wake_id || row.steer_id) && !currentTaskThread(this.hub, target)) ||
+            (row.sent_ms === null && (!this.steerCurrent(row) || !this.currentWake(row)))) {
+          this.expired(row, "refused");
+          continue;
         }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
-        const target = { machineId: row.machine_id, threadId: row.thread_id };
         const { message, accepted, keptOriginal } = queuedRecovery(this.hub, target, row.client_request_id, row.message, row.sent_ms !== null);
         this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ? WHERE write_id = ?").run(this.now(), row.write_id);
         this.inFlight.add(row.write_id);

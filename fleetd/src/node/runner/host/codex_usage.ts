@@ -1,6 +1,7 @@
 // An app-server reports a running *thread* total, the last model request and quota windows.
 // A resume also replays the previous turn's usage. Never bill that history to the new run.
 import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
+import { resetMs } from "../../../shared/limit_text.ts";
 import { headUtf16 } from "../../util.ts";
 import { classify as openaiFailure, KEY_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 import type { RateLimit } from "./events.ts";
@@ -81,10 +82,15 @@ export function codexFailure(error: Wire, apiKey: boolean, nowMs: number, limit?
   if (kind === "usageLimitExceeded" || /usage_limit_reached|usage limit (?:has been )?reached/i.test(detail) || (!apiKey && status === 429 && limit)) {
     return { ...fail("usage_limit", message), ...(limit?.resets_at ? { resetAt: new Date(limit.resets_at * 1000).toISOString() } : {}) };
   }
-  if (kind === "rateLimitExceeded" || status === 429) return fail("rate_limit", message);
+  const rateLimited = (words: string) => {
+    const reset = resetMs(message, undefined, nowMs);
+    return { ...fail("rate_limit", words), ...(reset !== undefined ? { resetAt: new Date(reset).toISOString() } : {}) };
+  };
+  if (kind === "rateLimitExceeded" || status === 429) return rateLimited(message);
   if (["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation"].includes(kind)) return fail("content_safety", message);
   if (kind === "inferenceHookDenied") return fail("refused", message);
   const known = openaiFailure(message);
+  if (known?.class === "rate_limit") return rateLimited(known.message);
   if (known) return fail(known.class, known.message);
   if (["contextWindowExceeded", "modelNotFound", "badRequest"].includes(kind)) return fail("invalid_request", message);
   if (["serverOverloaded", "internalServerError", "policyCapacityUnavailable"].includes(kind)) return fail("overloaded", message);

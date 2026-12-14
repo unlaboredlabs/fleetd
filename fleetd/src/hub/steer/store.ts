@@ -4,12 +4,10 @@ import type { Database } from "bun:sqlite";
 import { ToolError } from "../../shared/errors.ts";
 import type { Steer } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
-import type { Funding } from "../executor/launch_call.ts";
 
 /** A new steer's row; `id` is filled from the row's number. */
 export type NewSteer = {
   steer: Steer;
-  funding?: Funding;
   taskId?: string;
   answerTo?: string;
   /** `key:<id>` for a person, `lead` for a lead, `agent:T<n>` for another agent. */
@@ -74,7 +72,7 @@ export function insert(db: HubDb, n: NewSteer): { steer: Steer; created: boolean
       )
       .run(s.workstreamId, n.taskId ?? null, s.thread.machineId, s.thread.threadId, s.runId, n.by, s.mode, s.stage, n.queuedMs, n.request, n.answerTo ?? null);
     const steer: Steer = { ...s, id: `S${Number(row.lastInsertRowid)}` };
-    c.query("UPDATE steers SET data = ?, funding_requesters = ? WHERE n = ?").run(encode(steer), n.funding ? JSON.stringify(n.funding) : null, Number(row.lastInsertRowid));
+    c.query("UPDATE steers SET data = ? WHERE n = ?").run(encode(steer), Number(row.lastInsertRowid));
     return { steer, created: true };
   });
 }

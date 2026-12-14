@@ -1,12 +1,11 @@
 // The lead's `change_enqueue`, and the review calls `review_verdict` and
 // `review_read` (serve/wire.rs `CheckCalls`), registered in the lead-call registry.
-import type { Change } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
 import type { ReviewDecision } from "../reviews/plan.ts";
-import { requireOrderAccount, reviewAccountGuard } from "../leads/order_account.ts";
+import { requireChangeOrders, requireOrderAccount } from "../leads/order_account.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
@@ -52,9 +51,9 @@ export async function changeEnqueue(hub: Hub, caller: LeadCaller, call: LeadCall
     // A lead can nominate an order for new reviewers and a writer for follow-ups. The train's own
     // continuation of an already authorized task goes straight to enqueueFrom, not through this call.
     const writer = input.taskId && TaskRecords.get(hub.db.conn, input.taskId)?.task;
-    if (writer) requireOrderAccount(hub, caller.projectRef, writer.workstreamId, caller.agent);
-    if (input.workstreamId) requireOrderAccount(hub, caller.projectRef, input.workstreamId, caller.agent);
-    input.authorizeExisting = reviewAccountGuard(hub, caller);
+    if (writer) requireOrderAccount(hub, caller.projectRef, writer.workstreamId);
+    if (input.workstreamId) requireOrderAccount(hub, caller.projectRef, input.workstreamId);
+    input.authorizeExisting = change => requireChangeOrders(hub, caller.projectRef, change);
     const change = await train.enqueue(caller.projectRef, input);
     return { change, next: changeNext(change, train.peopleMerge(change)) };
   } catch (error) {
@@ -73,7 +72,7 @@ export function registerLeadCalls(hub: Hub): void {
   calls.register("review_read", (caller, call) => reviewRead(hub, caller, call));
   calls.register("review_plan", (caller, call) => {
     if (caller.agent.kind !== "lead") throw new ToolError("forbidden", "Only the bot's lead can answer a review request.");
-    return trainArea(hub).reviews.decide(caller.projectRef, call as unknown as ReviewDecision, reviewAccountGuard(hub, caller));
+    return trainArea(hub).reviews.decide(caller.projectRef, call as unknown as ReviewDecision, change => requireChangeOrders(hub, caller.projectRef, change));
   });
   calls.register("review_choose", (caller, call) => leadReviewChoose(hub, caller, call));
 }
