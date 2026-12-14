@@ -162,6 +162,14 @@ Bun.listen({
             emit({ RunEnded: { run_id, outcome: { Failed: { class: "refused", message: "API Error: the model declined to answer this request.", apiStatus: 400, retries: 0 } }, usage: null } });
             continue;
           }
+          // `cooled-model:` fails as CLIProxyAPI turns a model away while all its credentials cool down (2026-12-13),
+          // classed as the runner classes those words, on any model but the profile's own.
+          if (text.includes("cooled-model:") && model !== "claude-opus-5-5") {
+            const message = `API Error: Request rejected (429) · All credentials for model ${model} are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 96h49m25s)`;
+            const resetAt = new Date(Date.now() + (96 * 3600 + 49 * 60 + 25) * 1000).toISOString();
+            emit({ RunEnded: { run_id, outcome: { Failed: { class: "usage_limit", message, apiStatus: 429, resetAt, retries: 0, model } }, usage: null } });
+            continue;
+          }
           if (text.includes("refuse-model:") && model !== "claude-opus-5-5") {
             emit({ RunEnded: { run_id, outcome: { Failed: { class: "invalid_request", message: `model ${model} not found`, apiStatus: 404, retries: 0, model } }, usage: null } });
             continue;

@@ -17,8 +17,10 @@ const RATE = /rate[ _-]?limit|too many requests|\[429\]|\b(?:api error|status|er
 const USAGE = /usage limit|(?:hit|reached) your (?:(?:usage|5-hour|weekly|session|opus) )?limit|(?:5-hour|weekly|session|opus) limit reached|out of (?:extra )?usage/i;
 // The CLI's "Claude AI usage limit reached|<epoch seconds>".
 const PIPE_EPOCH = /limit reached\|(\d{10})\b/i;
-// A proxy's "(reset after 1h2m3s)".
-const RESET_AFTER = /reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?/i;
+// A proxy's "(reset after 1h2m3s)", or "(retry after 96h49m25s)" as CLIProxyAPI words it since 2026-12.
+const RESET_AFTER = /(?:reset|retry) after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?/i;
+/** A proxy cooldown named this far out or further is no short rest after a 429: the model is out until then. */
+export const LONG_COOLDOWN_MS = 60 * 60_000;
 // The CLI's plan-limit suffix, "· resets 4pm (UTC)" or "resets 4:30am (Europe/Berlin)"; only read with a zone.
 const RESETS_CLOCK = /\bresets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i;
 
@@ -48,9 +50,11 @@ export function gatewayLimit(text: string, atMs: number): TextLimit | undefined 
   // A cooldown with its reset_seconds is the account's quota; one without (claude shows only "All credentials for
   // model X are cooling down (last error: rate_limit_error …)", now and then with "(reset after 4m15s)") is the proxy
   // resting its credentials after a 429, usually for a few minutes: a rate limit, until the reset when it names one.
+  // One that names a reset LONG_COOLDOWN_MS or more out ("(retry after 96h49m25s)") is the model's quota all the same:
+  // on 2026-12-13 a Sonnet cooldown of 96 h was read as a short rate limit and tried again for a day.
   if (COOLDOWN.test(text)) {
     const reset = resetMs(text, undefined, atMs);
-    const quota = RESET_SECONDS.test(text) && reset !== undefined;
+    const quota = reset !== undefined && (RESET_SECONDS.test(text) || reset - atMs >= LONG_COOLDOWN_MS);
     return some<TextLimit>({
       class: quota ? "usage_limit" : "rate_limit",
       resetMs: reset,

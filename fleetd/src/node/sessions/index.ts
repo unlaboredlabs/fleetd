@@ -3479,21 +3479,24 @@ export class SessionService {
     return true;
   }
 
-  /** claude refused the model a profile's setting chose: the session goes on on its profile's own model, once, in a
-   * new process, and says so (`modelRefused`). */
+  /** claude refused the model a profile's setting chose, or the gateway has that model cooling down: the session goes
+   * on on its profile's own model, once, in a new process. A refusal says so (`modelRefused`), which flags the
+   * profiles; a cooldown flags nothing, as the model comes back at its reset. */
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
     if (!row || row.local.role === "lead" || row.local.role === "assistant") return false;
     if (codex.codexModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
-    if (!refused || !row.local.profile || row.local.exactReview) return false;
+    const cooling = !refused && state.isModelCooling(failure, row.summary.model);
+    if ((!refused && !cooling) || !row.local.profile || row.local.exactReview) return false;
     const own = claude.profileModel(row.local.profile);
     if (row.summary.model === own.model || this.#retries.has(runId)) return false;
     this.#retries.set(runId, 0);
     live.closing = true;
-    console.warn(`${nowIso()} WARN claude refused the model; the session runs on ${own.model} instead {"sessionId":"${id}","model":"${row.summary.model}"}`);
+    const why = refused ? "claude refused the model" : "the gateway has the model cooling down";
+    console.warn(`${nowIso()} WARN ${why}; the session runs on ${own.model} instead {"sessionId":"${id}","model":"${row.summary.model}"}`);
     this.update(id, (c) => {
-      c.row.summary.modelRefused = c.row.summary.model;
+      if (refused) c.row.summary.modelRefused = c.row.summary.model;
       c.row.summary.model = own.model;
     });
     live.link.send(shutdown(10_000));
