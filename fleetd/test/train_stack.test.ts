@@ -199,7 +199,23 @@ test("a PR retargeted during CI never merges into the other branch and moves bac
   expect(git(k.origin, ["ls-tree", "--name-only", "fleetd/T81-core"]).split("\n")).not.toContain("api.md");
 });
 
-test.each(["member", "batch"])("a batch cannot land when its %s PR is retargeted in CI", async (which) => {
+test("a solo retarget during the tested-base check still stops the merge", async () => {
+  const k = kit();
+  git(k.origin, ["branch", "release", "main"]);
+  const tip = k.gh.headOf("release");
+  k.pr(7, "fleetd/T7-price", { "price.md": "price\n" });
+  await k.enqueue(7);
+  const read = k.train.github.branchSha.bind(k.train.github);
+  k.train.github.branchSha = async (...args) => {
+    if (k.change(7).state === "merging") k.gh.pulls.get(7)!.base = "release";
+    return read(...args);
+  };
+  await k.settle();
+  expect(k.gh.headOf("release")).toBe(tip);
+  expect(k.change(7)).toMatchObject({ state: "ready", lastError: "held: its base is release; waiting for the PR to target main" });
+});
+
+test.each(["member in CI", "batch in CI", "member at status"])("a retarget stops the batch: %s", async (which) => {
   const k = kit();
   git(k.origin, ["branch", "release", "main"]);
   const tip = k.gh.headOf("release");
@@ -207,16 +223,49 @@ test.each(["member", "batch"])("a batch cannot land when its %s PR is retargeted
   k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
   await k.enqueue(11);
   await k.enqueue(12);
-  k.gh.runs = () => {
-    const batch = [...k.gh.pulls.values()].find((pull) => pull.branch === "fleetd/train/batch");
-    if (batch && k.change(12).state === "ci") (which === "member" ? k.gh.pulls.get(12)! : batch).base = "release";
-    return [{ id: 1, name: "ci", status: "completed", conclusion: "success" }];
-  };
+  if (which === "member at status") {
+    const post = k.train.github.postTrainStatus.bind(k.train.github);
+    k.train.github.postTrainStatus = async (...args) => {
+      k.gh.pulls.get(12)!.base = "release";
+      return post(...args);
+    };
+  } else {
+    k.gh.runs = () => {
+      const batch = [...k.gh.pulls.values()].find((pull) => pull.branch === "fleetd/train/batch");
+      if (batch && k.change(12).state === "ci") (which === "member in CI" ? k.gh.pulls.get(12)! : batch).base = "release";
+      return [{ id: 1, name: "ci", status: "completed", conclusion: "success" }];
+    };
+  }
   await k.train.step(REPO);
   expect([...k.gh.pulls.values()].some((pull) => pull.base === "release")).toBe(true);
   expect(merges(k)).toEqual([]);
   expect(k.gh.headOf("release")).toBe(tip);
   expect(k.change(12).state).toBe("ready");
+});
+
+test("a retargeted child needs review of the new diff before it can join a batch at the same head", async () => {
+  const k = kit();
+  const parent = "fleetd/T10-parent";
+  stacked(k, 10, parent, "main", "main", { "discarded.md": "unfinished\n" });
+  stacked(k, 11, "fleetd/T11-child", parent, parent, { "child.md": "child\n" });
+  git(k.clone, ["checkout", "-q", parent]);
+  git(k.clone, ["mv", "discarded.md", "approved.md"]);
+  git(k.clone, ["commit", "-q", "-m", "replace"]);
+  git(k.clone, ["push", "-q", "origin", parent]);
+  await k.enqueue(10);
+  const child = await k.enqueue(11);
+  await k.train.step(REPO);
+  expect(k.change(10).state).toBe("merged");
+  const patch = await k.train.github.patchId(REPO, "main", child.headSha);
+  expect(patch).not.toBe(child.patchId);
+  k.gate.blocking.add(child.changeId);
+  k.gh.pulls.get(11)!.base = "main";
+  k.pr(12, "fleetd/T12-other", { "other.md": "other\n" });
+  await k.enqueue(12);
+  await k.settle();
+  expect(k.change(11)).toMatchObject({ state: "reviewing", patchId: patch, headSha: child.headSha });
+  expect(k.change(12).state).toBe("merged");
+  expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).not.toContain("discarded.md");
 });
 
 test("a stack of three, each PR based on the branch before, enqueued top first, lands bottom up, each into main", async () => {

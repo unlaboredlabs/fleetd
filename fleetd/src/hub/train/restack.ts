@@ -71,6 +71,13 @@ export async function restack(t: Train, change: Change, pull: Pull, phase: "refr
     moved = await landedBase(t, change, pull, main);
     if (!moved) {
       if (pull.base.ref !== main) return phase === "merge" ? hold(t, change, waitingForBase(pull.base.ref, main)) : false;
+      const seen = t.patchBases.get(change.changeId);
+      if (phase === "merge" && (seen?.base !== main || seen.headSha !== change.headSha || seen.patchId !== change.patchId)) {
+        t.pullFiles.delete(change.changeId);
+        t.decisions.delete(change.changeId);
+        await t.admit(change, pull);
+        return true;
+      }
       if (change.lastError?.startsWith(BASE_HELD)) {
         t.update(change.changeId, STATES, (c) => {
           const { lastError: _, ...rest } = c;

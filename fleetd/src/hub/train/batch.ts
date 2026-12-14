@@ -862,9 +862,11 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   const message = withTrailers(memberLines(merging), merging.map((m) => m.change), t.fixesOf(merging.map((m) => m.change)));
   const [heading, commitBody] = (await t.unlinkOpen(repo, [`${title} (#${pr})`, message], [pr, ...numbers])) as [string, string];
   try {
-    const pull = await t.github.pull(repo, pr);
+    const [pull, ...members] = await Promise.all([t.github.pull(repo, pr), ...numbers.map((number) => t.github.pull(repo, number))]);
     const main = await next.defaultBase(t, repo, pull);
     if (base !== main || pull.base.ref !== main) return back({ kind: "moved", why: `batch #${pr} must be built and merged into ${main}` });
+    const retargeted = members.find((member) => member.base.ref !== main);
+    if (retargeted) return back({ kind: "moved", why: `#${retargeted.number} now targets ${retargeted.base.ref} instead of ${main}` });
   } catch (error) {
     return back({ kind: "failed", why: githubWhy(error) });
   }

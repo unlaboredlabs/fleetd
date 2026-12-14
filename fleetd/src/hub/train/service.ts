@@ -302,6 +302,7 @@ export class Train {
   readonly heldUpdates = new Map<string, number>();
   /** Per Change on a bot whose people merge its PRs, its files as last read, and the head they were read at. */
   readonly pullFiles = new Map<string, [string, MergeFile[] | undefined]>();
+  readonly patchBases = new Map<string, { base: string; headSha: string; patchId: string }>();
   readonly nextLabels = new next.NextLabels();
   readonly sync = new GithubSync();
   readonly mainRed = new MainRed(this);
@@ -694,7 +695,9 @@ export class Train {
   /** The PR's head and its patch id, from GitHub. */
   private async seen(change: Change, pull: Pull): Promise<[string, string]> {
     const head = pull.head.sha.toLowerCase();
-    return [head, await this.github.patchId(change.repo, pull.base.ref, head)];
+    const patchId = await this.github.patchId(change.repo, pull.base.ref, head);
+    this.patchBases.set(change.changeId, { base: pull.base.ref, headSha: head, patchId });
+    return [head, patchId];
   }
 
   /** Reads the PR branch's head and patch id: a new Change goes to the gate, a parked one with the same patch back. */
@@ -1737,10 +1740,10 @@ export class Train {
     let status: number;
     let message: string;
     for (;;) {
-      // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
-      if (await this.leftBeforeMerge(merging, base)) return;
       const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
       if (checked === MOVED) return;
+      // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
+      if (await this.leftBeforeMerge(merging, base)) return;
       // Re-check immediately before github.merge (after all awaits) so a late blocking verdict during baseSinceCi stops the merge.
       const latest = this.records.get(merging.changeId);
       if (!latest || latest.state !== "merging" || !this.reviewReady(latest)) {
