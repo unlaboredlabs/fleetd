@@ -205,7 +205,19 @@ function PersonLine({
       icon={<Avatar name={p.name} size={28} />}
       name={p.name}
       hint={row.invited ? undefined : [devices, accounts.line].filter((x) => x !== null && x !== "").join(". ") || undefined}
-      meta={row.you ? "you" : undefined}
+      meta={
+        <>
+          {row.you ? "You · " : null}
+          {invite !== undefined
+            ? `Invited ${invitedBy(invite, me)} · ${expiresLine(invite.expiresAt, now).toLowerCase()}`
+            : row.invited
+              ? "Invited, not joined yet"
+              : devicesLine(row.devices.length)}
+          {limit === undefined || spend === undefined ? null : (
+            <span data-spend={limit.limitCents === null ? "none" : String(limit.limitCents)}>{` · spent ${limitLine(limit, spend.currency)}`}</span>
+          )}
+        </>
+      }
       notices={
         limit?.stopped === true || accounts.pauses.length > 0 || error !== undefined ? (
           <>
@@ -251,16 +263,6 @@ function PersonLine({
         </>
       }
     >
-      <Text size="sm" tone="quiet">
-        {invite !== undefined
-          ? `Invited ${invitedBy(invite, me)} · ${expiresLine(invite.expiresAt, now).toLowerCase()}`
-          : row.invited
-            ? "Invited, not joined yet"
-            : devicesLine(row.devices.length)}
-        {limit === undefined || spend === undefined ? null : (
-          <span data-spend={limit.limitCents === null ? "none" : String(limit.limitCents)}>{` · spent ${limitLine(limit, spend.currency)}`}</span>
-        )}
-      </Text>
       <Dialog
         open={owning}
         onOpenChange={(open) => !open && setOwning(false)}

@@ -6,10 +6,12 @@
 // and updates it (skill_update). Repo skills change in the repo.
 import { useState, type ReactNode } from "react";
 import type { ProjectRef, SkillScope, SkillSummary } from "../../../shared/contracts";
+import { BOT_DEFAULTS } from "../../../shared/settingsPages";
 import { Button, Dialog, Field, IdChip, Input, Text, Textarea } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { HUB, projectRefOf, scopeKey, type Draft, type Scope } from "./editor";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { ListDetail } from "./ListDetail";
 import { AddMenu, DangerButton, GroupNote, Notice, scopeName, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { useAdministers, useHubRole } from "../admin/role";
 import { metaLine } from "../skills/skillsModel";
@@ -58,7 +60,7 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
             control={
               administers ? (
                 <Button size="sm" variant="quiet" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.tools" }))}>
-                  Workspace-wide skills in All bots
+                  Open bot defaults
                 </Button>
               ) : undefined
             }
@@ -99,7 +101,7 @@ function SkillActions({ onOpen }: { onOpen: (dialog: Dialogs) => void }) {
 }
 
 /**
- * One scope's skills, each opening its editor under them, and the New and Install dialogs: a project's (its repo's and
+ * One scope's skills, each opening its own page, and the New and Install dialogs: a project's (its repo's and
  * its own; the hub-wide ones only named, through `hubWide`) or the hub-wide ones alone. Rows of its section's group.
  */
 function SkillList(props: { scope: Scope; where: string; dialog: Dialogs; onDialog: (dialog: Dialogs) => void; hubWide?: (names: ReadonlyArray<string>) => ReactNode }) {
@@ -115,6 +117,7 @@ function SkillList(props: { scope: Scope; where: string; dialog: Dialogs; onDial
   const skills = ref ? all.filter((x) => x.origin !== "global") : all;
   const global = ref ? all.filter((x) => x.origin === "global").map((x) => x.name) : [];
   const current = skills.find((x) => rowKey(x) === selected);
+  const close = () => setSelected(null);
   const writable = skills.filter((x) => x.origin === target(scope).scope).map((x) => x.name);
   const rows = groups(skills).flatMap((g) => g.rows);
   return (
@@ -142,7 +145,7 @@ function SkillList(props: { scope: Scope; where: string; dialog: Dialogs; onDial
               name={row.name}
               label={row.name}
               meta={ref ? ORIGIN_LABEL[row.origin] : undefined}
-              open={{ onClick: () => setSelected(rowKey(row) === selected ? null : rowKey(row)) }}
+              open={{ onClick: () => setSelected(rowKey(row)) }}
               hint={[row.description || "No description.", installLine(row), ref ? metaLine(row, now, me) : null].filter((x) => x !== null && x !== "").join(" · ")}
             >
               {/* At rest a skill is its name and where it comes from; what it does and its use are its hover. A clash stays. */}
@@ -152,7 +155,14 @@ function SkillList(props: { scope: Scope; where: string; dialog: Dialogs; onDial
         </SettingsList>
       )}
       {list.data && hubWide ? hubWide(global) : null}
-      {current ? <SkillEditor key={rowKey(current)} skill={current} scope={scope} onGone={() => setSelected(null)} /> : null}
+      <ListDetail
+        back={ref ? "Instructions & memory" : BOT_DEFAULTS}
+        onBack={close}
+        detail={current ? {
+          title: current.name,
+          children: <SkillEditor key={rowKey(current)} skill={current} scope={scope} onGone={close} />,
+        } : null}
+      />
       <NewSkill open={props.dialog === "new"} scope={scope} where={where} taken={writable} onClose={() => props.onDialog(null)} onMade={(name) => setSelected(`${target(scope).scope}/${name}`)} />
       <InstallSkills open={props.dialog === "install"} scope={scope} where={where} onClose={() => props.onDialog(null)} />
     </>
@@ -201,9 +211,9 @@ function SkillEditor({ skill, scope, onGone }: { skill: SkillSummary; scope: Sco
 
   return (
     <SettingsRow
-      title={skill.name}
+      title={ORIGIN_LABEL[skill.origin]}
       label={`Skill ${skill.name}`}
-      line={`${ORIGIN_LABEL[skill.origin]}${files.length > 0 ? ` · ${files.length} more file${files.length === 1 ? "" : "s"}: ${files.join(", ")}` : ""}`}
+      line={files.length > 0 ? `${files.length} more file${files.length === 1 ? "" : "s"}: ${files.join(", ")}` : undefined}
       control={
         // The project's own: every version, who and why, Restore and turning it off, in the panel beside its chat.
         skill.origin === "project" && ref ? (

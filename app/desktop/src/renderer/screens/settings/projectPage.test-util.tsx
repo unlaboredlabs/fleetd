@@ -70,12 +70,12 @@ export function projectPage({ answer, settings = () => SETTINGS, before, after }
   });
 
   /** Renders the page, then sends `first` once the link is up; returns how to send a later frame. */
-  const render = async (first: HubFrame) => {
+  const render = async (first: HubFrame, tab: "projects" | "rules" = "projects") => {
     const { hub, push } = fakeHub((tool, input) => answer?.(tool, input) ?? Promise.resolve(sectionRead(tool) ?? { ok: true, output: { settings: settings() } }), calls);
     await dom.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          <ProjectSettings route={{ tab: "projects", prompt: null, for: "devbox/p1" }} />
+          <ProjectSettings route={{ tab, prompt: null, for: "devbox/p1" }} />
         </DataProvider>
       </UiProvider>,
     );

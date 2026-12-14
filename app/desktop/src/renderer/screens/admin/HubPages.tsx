@@ -18,7 +18,7 @@ import type { HubView } from "../../src/data/hubs";
 import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react";
 import { HUB_COLOR } from "../shell/hubColor";
 import type { View } from "../addMachine";
-import { Part, UsageFrame } from "../settings/Frames";
+import { Part } from "../settings/Frames";
 import { PageHead } from "../settings/parts";
 import { revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
@@ -314,11 +314,7 @@ function Machines() {
 function UsageAndBilling({ tab }: { tab: "hub.usage" | "hub.billing" }) {
   const billing = useBillingShown();
   const on = billing && tab === "hub.billing" ? "hub.billing" : "hub.usage";
-  return (
-    <UsageFrame tab={on} billing={billing}>
-      {on === "hub.billing" ? <Billing foot={<DeleteWorkspace />} /> : <Usage foot={billing ? null : <DeleteWorkspace />} />}
-    </UsageFrame>
-  );
+  return on === "hub.billing" ? <Billing foot={<DeleteWorkspace />} /> : <Usage foot={billing ? null : <DeleteWorkspace />} />;
 }
 
 /**

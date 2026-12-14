@@ -6,7 +6,7 @@
 // block a save. A running session keeps the text it started with.
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Button, cx, Dialog, Dot, Text, Textarea, Tooltip } from "../../ui";
-import { ALL_BOTS, allBotsPath } from "../../../shared/settingsPages";
+import { BOT_DEFAULTS, allBotsPath } from "../../../shared/settingsPages";
 import { useToolQuery } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
 import { describe, listed, type CatalogRow } from "./catalog";
@@ -207,8 +207,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   };
 
   const screen = where === "hub" ? "settings.hub.prompts" : "settings.prompts";
-  // The workspace-wide ones open from the foot of All bots' What every bot gets, and go back there.
-  const back = where === "hub" ? ALL_BOTS : "Instructions";
+  const back = where === "hub" ? BOT_DEFAULTS : "Instructions";
   const toInstructions = () => {
     if (where === "hub") navigate({ id: "settings", tab: "hub.agents" });
     else window.location.hash = formatRoute({ tab: "instructions", for: forKey });

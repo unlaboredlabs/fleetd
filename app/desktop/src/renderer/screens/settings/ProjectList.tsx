@@ -1,13 +1,8 @@
-// Settings › Bots › All bots (#/settings/projects): the hub's bots you can see, each a row that opens its pages
-// (#/settings/projects?for=<machine>/<project>). The archived ones are in their own group under
-// them, each with Bring back: an archived bot is out of the app's sidebar, and this is where it is found again. Below
-// the list, for the workspace's owners and admins only, what every bot gets: the instructions, skills and built-in
-// prompts every bot's agents get before a bot's own (Workspace › Every bot, a page of its own once, whose addresses
-// land here). A member never sees it, and the page reads none of it for one.
-import { Suspense, useState } from "react";
-import { Avatar, Button, preloadable, Text } from "../../ui";
+import { ChevronRight, SlidersHorizontal } from "lucide-react";
+import { Suspense, useLayoutEffect, useRef, useState } from "react";
+import { Avatar, Button, preloadable } from "../../ui";
 import { useDataLayer } from "../../src/data/react";
-import { EVERY_BOT_HEADING } from "../../../shared/settingsPages";
+import { BOT_DEFAULTS } from "../../../shared/settingsPages";
 import { useSettledAdministers } from "../admin/role";
 import { archiveProject } from "../projects/actions";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
@@ -25,7 +20,6 @@ import {
   useProjects,
 } from "./parts";
 import { Part } from "./Frames";
-import { formatRoute } from "./route";
 import s from "./settings.module.css";
 
 const HubInstructions = preloadable(() => import("./Instructions").then((m) => m.HubInstructions));
@@ -35,15 +29,32 @@ const HubSkills = preloadable(() => import("./Skills").then((m) => m.HubSkills))
 /** What every bot gets' chunks, so a sidebar hover has them before the page asks. */
 export const preloadEveryBot = (): Promise<unknown> => Promise.all([HubInstructions.preload(), BuiltInPrompts.preload(), HubSkills.preload()]);
 
-/** A bot's repos, separated by middots (no home machine). */
-const whereLine = (p: ProjectSummary): string =>
-  (p.repos ?? []).map((r) => r.name).join(" · ");
+const keyOf = (project: ProjectSummary) => `${project.machineId}/${project.projectId}`;
+const repoNames = (project: ProjectSummary) => project.repos?.map((repo) => repo.name).join(" · ");
 
-const keyOf = (p: ProjectSummary) => `${p.machineId}/${p.projectId}`;
+export type DirectoryState = { query: string; top: number; opener?: string };
 
-export function ProjectList() {
+export function ProjectList({ defaults, state, remember }: {
+  defaults: boolean;
+  state: DirectoryState;
+  remember: (state: DirectoryState) => void;
+}) {
   const live = useLive();
   const projects = useProjects();
+  const admin = useSettledAdministers();
+  const { query } = state;
+  const setQuery = (text: string) => remember({ query: text, top: 0 });
+  const scroll = useRef<HTMLDivElement>(null);
+  const ready = live && projects !== undefined && !defaults;
+  useLayoutEffect(() => {
+    const list = scroll.current;
+    if (!ready || !list) return;
+    list.scrollTop = state.top;
+    if (state.opener) {
+      const row = [...list.querySelectorAll<HTMLElement>("[data-bot-key]")].find((item) => item.dataset.botKey === state.opener);
+      row?.querySelector("button")?.focus({ preventScroll: true });
+    }
+  }, [ready, state]);
   if (!live) {
     // The list waits on a live hub: without one it would say Loading… for good.
     return (
@@ -59,108 +70,100 @@ export function ProjectList() {
       </div>
     );
   }
-  const active = (projects ?? []).filter((p) => !isArchived(p));
-  const archived = (projects ?? []).filter(isArchived);
+  if (defaults && admin) {
+    return (
+      <div className={s.scroll} data-screen="settings.projects.list">
+        <div className={s.column}>
+          <PageHead title={BOT_DEFAULTS} back={{ to: "Bots", onClick: () => navigate({ id: "settings", tab: "projects" }) }} />
+          <Suspense fallback={<GroupNote>Loading…</GroupNote>}>
+            <Part reveal="hub.agents" screen="settings.hub.agents">
+              <Part reveal="hub.instructions" screen="settings.hub.instructions">
+                <SettingsSection title="Instructions" hint="What every agent of every bot is told, the lead too, before a bot's own." bare>
+                  <HubInstructions />
+                </SettingsSection>
+              </Part>
+              <Part reveal="hub.tools" screen="settings.hub.tools">
+                <HubSkills />
+              </Part>
+              <BuiltInPrompts project={null} />
+            </Part>
+          </Suspense>
+        </div>
+      </div>
+    );
+  }
+  const term = query.trim().toLowerCase();
+  const matches = (projects ?? []).filter((project) =>
+    project.title.toLowerCase().includes(term) || project.repos?.some((repo) => repo.name.toLowerCase().includes(term)),
+  );
+  const active = matches.filter((project) => !isArchived(project));
+  const archived = matches.filter(isArchived);
+  const open = (project?: ProjectSummary) => {
+    const top = scroll.current?.scrollTop ?? 0;
+    if (project) {
+      remember({ query, top, opener: keyOf(project) });
+      navigate({ id: "settings", tab: "projects", for: keyOf(project) });
+    } else {
+      remember({ query, top });
+      navigate({ id: "settings", tab: "hub.agents" });
+    }
+  };
   return (
-    <div className={s.scroll} data-screen="settings.projects.list">
-      <div className={s.column}>
-        <PageHead title="Bots" />
-        {projects !== undefined && active.length === 0 ? (
-          <EmptyState
-            icon={<Avatar name="Bot" bot="idle" size={48} />}
-            title={
-              archived.length === 0 ? "No bots yet" : "Every bot is archived"
-            }
-            action={
-              <Button
-                variant="primary"
-                onClick={() => navigate({ id: "projects.add" })}
-              >
-                New bot
-              </Button>
-            }
-          />
-        ) : null}
-        {projects !== undefined && active.length === 0 ? null : (
-          <SettingsSection>
-            {projects === undefined ? (
-              <GroupNote>Loading…</GroupNote>
-            ) : (
-              <SettingsList label="Bots">
-                {active.map((p) => (
-                  <BotRow key={keyOf(p)} p={p} />
+    <div ref={scroll} className={s.scroll} data-screen="settings.projects.list">
+      <div className={`${s.column} ${s.directory}`}>
+        <PageHead title="Bots" aside={admin && (
+          <Button icon={<SlidersHorizontal aria-hidden />} onClick={() => open()}>{BOT_DEFAULTS}</Button>
+        )} />
+        {projects === undefined ? <GroupNote>Loading…</GroupNote> : projects.length === 0 ? (
+          <EmptyState icon={<Avatar name="Bot" bot="idle" size={48} />} title="No bots yet"
+            action={<Button variant="primary" onClick={() => navigate({ id: "projects.add" })}>New bot</Button>} />
+        ) : (
+          <>
+            <div className={s.directoryBar}>
+              <input type="search" value={query} aria-label="Search bots" placeholder="Search bots"
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && query) {
+                    event.preventDefault();
+                    setQuery("");
+                  }
+                  const first = active[0] ?? archived[0];
+                  if (event.key === "Enter" && first) open(first);
+                }} />
+              <span>{matches.length} {matches.length === 1 ? "bot" : "bots"}</span>
+            </div>
+            {matches.length === 0 ? <GroupNote>No bots found.</GroupNote> : null}
+            {active.length > 0 ? (
+              <div className={s.botRows} role="list" aria-label="Bots">
+                {active.map((project) => (
+                  <div key={keyOf(project)} role="listitem" data-bot-key={keyOf(project)}>
+                    <button type="button" className={s.botRow} onClick={() => open(project)} title={[project.title, repoNames(project)].filter(Boolean).join(" · ")}>
+                      <ProjectAvatar project={project} size={32} />
+                      <span className={s.botName}>{project.title}</span>
+                      <ChevronRight size={14} aria-hidden />
+                    </button>
+                  </div>
                 ))}
-              </SettingsList>
+              </div>
+            ) : term === "" ? (
+              <EmptyState icon={<Avatar name="Bot" bot="idle" size={48} />} title="Every bot is archived"
+                action={<Button variant="primary" onClick={() => navigate({ id: "projects.add" })}>New bot</Button>} />
+            ) : null}
+            {archived.length > 0 && (
+              <SettingsSection title="Archived">
+                <SettingsList label="Archived">
+                  {archived.map((project) => (
+                    <SettingsListRow key={keyOf(project)} name={project.title} label={project.title} hint={repoNames(project)}
+                      data={{ "data-bot-key": keyOf(project) }} icon={<ProjectAvatar project={project} size={24} />}
+                      controls={<BringBack p={project} />} open={{ onClick: () => open(project) }} />
+                  ))}
+                </SettingsList>
+              </SettingsSection>
             )}
-          </SettingsSection>
+          </>
         )}
-        {archived.length === 0 ? null : (
-          <SettingsSection title="Archived">
-            <SettingsList label="Archived">
-              {archived.map((p) => (
-                <BotRow key={keyOf(p)} p={p} archived />
-              ))}
-            </SettingsList>
-          </SettingsSection>
-        )}
-        <EveryBot />
       </div>
     </div>
-  );
-}
-
-/**
- * What every bot gets, under the list, for an owner or admin: the instructions every agent of every bot is told, then
- * the workspace-wide skills, then the way to the workspace-wide built-in prompts. A link to Every bot or one of its
- * parts (route.ts) lands here.
- */
-function EveryBot() {
-  if (!useSettledAdministers()) return null;
-  // Its chunks load on their own: the list above stays as it is meanwhile.
-  return (
-    <Suspense fallback={null}>
-      <Part reveal="hub.agents" screen="settings.hub.agents">
-        <h2 className={s.partTitle}>{EVERY_BOT_HEADING}</h2>
-        <Part reveal="hub.instructions" screen="settings.hub.instructions">
-          <SettingsSection title="Instructions" hint="What every agent of every bot is told, the lead too, before a bot's own." bare>
-            <HubInstructions />
-          </SettingsSection>
-        </Part>
-        <Part reveal="hub.tools" screen="settings.hub.tools">
-          <HubSkills />
-        </Part>
-        <BuiltInPrompts project={null} />
-      </Part>
-    </Suspense>
-  );
-}
-
-function BotRow({
-  p,
-  archived = false,
-}: {
-  p: ProjectSummary;
-  archived?: boolean;
-}) {
-  const key = keyOf(p);
-  const where = whereLine(p);
-  return (
-    <SettingsListRow
-      name={p.title}
-      label={p.title}
-      icon={<ProjectAvatar project={p} size={20} />}
-      controls={archived ? <BringBack p={p} /> : undefined}
-      open={{
-        onClick: () =>
-          (window.location.hash = formatRoute({ tab: "projects", for: key })),
-      }}
-    >
-      {where === "" ? null : (
-        <Text size="sm" tone="quiet">
-          {where}
-        </Text>
-      )}
-    </SettingsListRow>
   );
 }
 

@@ -4,10 +4,7 @@
 // or when the lead is idle after a turn that ended since your message (a quiet turn; the hub's chat state says when,
 // leadIdleAt), and comes back as soon as the lead works again. While
 // the lead can't take your message it says why in one plain line instead (its machine offline, its usage paused, not
-// sent yet); after START_SLOW_MS with no start and no reason, that it has no word from the lead yet, with the time so
-// far: all the app knows then is that nothing was reported, not that the lead hasn't started (a start the hub hasn't
-// published reads the same);
-// past START_STALE_MS, that there's still no word and what to do if it's stuck, never a wait that goes on or goes without a word.
+// sent yet); past START_STALE_MS with no reported start, what to do if it's stuck.
 // A cloud bot whose computer is asleep wakes there: asleep before you write (ProjectChatState.leadAsleep), it stirs
 // and keeps heavy lids while its computer starts, opens its eyes for its files, then takes the lead's looks. One quiet
 // word beside it while it wakes; past SLOW_MS the time so far, never an estimate; a failed try slumps, with one plain
@@ -33,8 +30,8 @@ export type Wake =
   | { readonly phase: "working"; readonly retry?: { readonly reason: string; readonly since: number; readonly at?: number } }
   /** Its first words stream: the bot stays in the reply's place until the reply is whole. */
   | { readonly phase: "writing"; readonly words?: number }
-  /** Your message is in and the lead hasn't started on it yet: since when you sent it (hub epoch ms; undefined: just now). */
-  | { readonly phase: "received"; readonly since: number | undefined }
+  /** Your message is in and the hub hasn't reported a start yet. */
+  | { readonly phase: "received" }
   /** The lead can't take your message now, or (`start`) its start waits on something no try fixes, the team's billing:
    * why, in plain words. */
   | { readonly phase: "held"; readonly reason: string; readonly start?: true }
@@ -112,8 +109,6 @@ export const SLOW_MS = 30_000;
 export const STIR_MS = 900;
 /** Past this of Claude's retries, the bot says in a plain line that Claude isn't answering and the lead retries. */
 export const RETRY_SAID_MS = 20_000;
-/** Past this with no start and no reason, the bot says it has no word from the lead yet, with the time so far. */
-export const START_SLOW_MS = 10_000;
 /** Past this, a lead idle since before your message never started on it: the bot says so, and what to do. */
 export const START_STALE_MS = 10 * 60_000;
 
@@ -165,7 +160,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
     // A quiet turn on it ended and the hub asks the lead again: the bot thinks on through the gap.
     if (i.followUp === true && quietEnd(i)) return { phase: "thinking" };
     // Its computer starts on your message: it stirs at once, before the hub's first step says so.
-    if (i.stale !== true) return i.asleep ? { phase: "waking", step: undefined, since: i.asked } : { phase: "received", since: i.asked };
+    if (i.stale !== true) return i.asleep ? { phase: "waking", step: undefined, since: i.asked } : { phase: "received" };
     // An older hub doesn't say when turns end: one that ended while this app was away can't be told from none.
     if (i.idleKnown === true) return { phase: "unstarted" };
   }
@@ -274,8 +269,8 @@ export const retryWords = (reason: string, at?: number, timeZone?: string): stri
 };
 
 /** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting up" past
- * SLOW_MS (with `count`, the time so far), the reason after a failed try or while something holds the lead, that it
- * has no word from the lead yet past START_SLOW_MS, that there's still no word past START_STALE_MS, that Claude isn't serving
+ * SLOW_MS (with `count`, the time so far), the reason after a failed try or while something holds the lead,
+ * that there's still no word past START_STALE_MS, that Claude isn't serving
  * it past RETRY_SAID_MS of retries; nothing once it thinks. */
 export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly words: string; readonly count?: string } | undefined => {
   switch (w.phase) {
@@ -294,8 +289,6 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
     case "unstarted":
       // Only time has passed: a start the hub didn't publish looks the same, so the words don't say it never started.
       return { words: "No word from the lead on this. If it’s stuck, restart it and send your message again." };
-    case "received":
-      return w.since !== undefined && nowMs - w.since >= START_SLOW_MS ? { words: "No word from the lead yet", count: waited(nowMs - w.since) } : undefined;
     case "working":
       if (w.retry === undefined || nowMs - w.retry.since < RETRY_SAID_MS) return undefined;
       // A try time already past: the try is on its way, and the words don't name a time behind the clock.

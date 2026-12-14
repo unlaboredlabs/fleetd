@@ -318,7 +318,7 @@ export class WriteQueue {
 
   private draftIds(r: ProjectRef, thread: ThreadRef, row: Pick<Row, "client_request_id" | "sent_ms">): string[] {
     const input = runInput(this.hub, r, thread, sendRunId(thread, row.client_request_id));
-    if (!input || input.kind === "chat" || input.kind === "steer") return [];
+    if (!input || input.kind === "chat" || input.kind === "steer" || input.kind === "wake") return [];
     if (input.intents) return input.intents;
     if (row.sent_ms === null && !row.client_request_id.startsWith("fleetd-wake:")) return [];
     if (input.kind === "order") return [input.workstreamId];
@@ -537,7 +537,7 @@ export class WriteQueue {
     if (!project) return true;
     const run = sendRunId(thread, row.client_request_id);
     const input = runInput(this.hub, project, thread, run);
-    if (!input || input.kind === "chat" || input.kind === "steer" || !input.intents) return true;
+    if (!input || input.kind === "chat" || input.kind === "steer" || input.kind === "wake" || !input.intents) return true;
     const orders = new Map(input.intents.map(id => [id, readWorkstream(db.conn, id)]));
     const closed = new Set(input.intents.filter(id => orders.get(id)?.state !== "open"));
     if (!closed.size) return true;

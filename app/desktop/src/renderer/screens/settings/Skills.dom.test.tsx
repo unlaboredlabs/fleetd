@@ -9,6 +9,7 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { DetailHost } from "./ListDetail";
 import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import { ProjectSkills } from "./Skills";
 import { chooseFromAdd } from "./rowMenu.testing";
@@ -90,7 +91,9 @@ const render = async (page: "settings" | "admin", admin: boolean) => {
   await act(async () => {
     dom.root.render(
       <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>{page === "admin" ? <SettingsScreen /> : <ProjectSkills scope={{ kind: "project", ref: storefront }} />}</DataProvider>
+        <DataProvider layer={createDataLayer(hub)}>
+          {page === "admin" ? <SettingsScreen /> : <DetailHost><ProjectSkills scope={{ kind: "project", ref: storefront }} /></DetailHost>}
+        </DataProvider>
       </UiProvider>,
     );
     await Promise.resolve();
@@ -103,6 +106,26 @@ const render = async (page: "settings" | "admin", admin: boolean) => {
   for (let i = 0; i < 3; i++) await settle();
 };
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
+
+it.each([
+  ["admin", "pr-review", "Bot defaults"],
+  ["settings", "checkout-qa", "Instructions & memory"],
+] as const)("opens a skill on its own page from %s and returns to the same row", async (page, name, backTo) => {
+  await render(page, page === "admin");
+  const row = document.querySelector<HTMLButtonElement>(`[role="listitem"][aria-label="${name}"] button`);
+  if (!row) throw new Error(`Missing skill ${name}`);
+  act(() => row.focus());
+  await click(row);
+  expect(row.closest("[hidden]")).not.toBeNull();
+  const editor = document.querySelector(`[aria-label="Skill ${name}"] textarea`);
+  expect(editor?.closest("[hidden]")).toBeNull();
+  const back = document.querySelector<HTMLButtonElement>(`button[aria-label="Back to ${backTo}"]`);
+  if (!back) throw new Error(`Missing Back to ${backTo}`);
+  await click(back);
+  expect(editor?.isConnected).toBe(false);
+  expect(row.closest("[hidden]")).toBeNull();
+  expect(document.activeElement).toBe(row);
+});
 
 it("writes a member's install into the bot, never hub-wide", async () => {
   await render("settings", false);

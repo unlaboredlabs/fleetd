@@ -67,13 +67,13 @@ export function AuditLog() {
             )}
             {before.length > 0 || page.data?.more === true ? (
               <div className={a.pager}>
-                <Button size="sm" variant="ghost" disabled={before.length === 0} onClick={() => setBefore((b) => b.slice(0, -1))}>
+                <Button size="sm" variant="ghost" disabled={before.length === 0} title={before.length === 0 ? "Already on the newest page." : undefined} onClick={() => setBefore((b) => b.slice(0, -1))}>
                   Newer
                 </Button>
                 <Text size="sm" tone="quiet">
                   Page {before.length + 1}
                 </Text>
-                <Button size="sm" variant="ghost" disabled={page.data?.more !== true || last === undefined} onClick={() => last && setBefore((b) => [...b, last.n])}>
+                <Button size="sm" variant="ghost" disabled={page.data?.more !== true || last === undefined} title={page.data?.more === false ? "No older records." : undefined} onClick={() => last && setBefore((b) => [...b, last.n])}>
                   Older
                 </Button>
               </div>

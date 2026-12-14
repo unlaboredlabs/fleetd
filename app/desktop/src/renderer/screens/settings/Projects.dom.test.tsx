@@ -444,7 +444,7 @@ describe("Settings → Bots → Repos", () => {
     await settle();
   };
   const section = () => {
-    const el = document.querySelector<HTMLElement>('section[aria-label="Repos"]');
+    const el = document.querySelector<HTMLElement>('section[aria-label="Code"]');
     if (el === null) throw new Error("no repos section");
     return el;
   };
@@ -462,7 +462,7 @@ describe("Settings → Bots → Repos", () => {
   it("removes a repo once asked, never the bot's own directory", async () => {
     repos = [web, api];
     await renderRepos();
-    const removeIn = (n: string) => section().querySelector(`[role="listitem"][aria-label="${n}"] button`);
+    const removeIn = (name: string) => [...section().querySelectorAll(`[role="listitem"][aria-label="${name}"] button`)].find((item) => item.textContent === "Remove…") ?? null;
     expect(removeIn("web")).toBeNull();
     await click(removeIn("api") as HTMLElement);
     expect(dialog().textContent).toContain("Remove api from storefront?");
