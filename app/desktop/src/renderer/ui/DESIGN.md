@@ -135,7 +135,8 @@ breaks a rule changes this page in the same PR and says why.
     - a chat bubble glides in (`screens/chat/glide.ts`): the conversation moves as one sheet, the new bubble rising
       from behind the composer's island with the rows above it on a critically damped spring (a reply: stiffness 500,
       damping 44.7, mass 1; your send: 650, 51; the last message growing, as a streamed reply's text takes its dots'
-      place: 700, 53). One additive transform on the rows, so a burst sums. The bubble fades in over its first
+      place: 700, 53). One glide at a time, no farther than the rows kept above the viewport. Even during the
+      stagger each bubble is readable: it fades from 60% to full opacity over its first
       `--dur-enter` 100 ms (`--ease-out`), a reply's bubbles 50 ms apart; it never moves or scales on its own. A
       streamed reply enters once, as the lead starts writing. The list runs on behind the glass island to the
       window's edge. The island growing with your words doesn't glide: the last message moves up with the pill in

@@ -264,13 +264,10 @@ a.head:hover .fromName {
  * up where it was. With reduced motion nothing glides, and this fade is all there is, a little longer (tokens.css).
  */
 .enter {
-  animation: enter var(--dur-enter) var(--ease-enter) backwards;
+  animation: enter-message var(--dur-enter) var(--ease-enter) backwards;
   animation-delay: calc(var(--enter-stagger) * var(--enter-step, 0) - var(--enter-since, 0ms));
 }
-/* Your own send starts most of the way in: its words leave the composer on the same frame, so they never vanish for a
-   beat between the two. */
 .mine .enter {
-  animation-name: enter-mine;
   animation-duration: var(--dur-enter-mine);
 }
 @keyframes enter {
@@ -278,7 +275,7 @@ a.head:hover .fromName {
     opacity: 0;
   }
 }
-@keyframes enter-mine {
+@keyframes enter-message {
   from {
     opacity: 0.6;
   }
