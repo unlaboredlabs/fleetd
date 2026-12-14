@@ -341,6 +341,40 @@ for (const gone of ["order", "folder"]) test.each(["during", "after"])(`the ${go
   expect(line?.text).not.toContain("Nothing ran");
 });
 
+test.each([true, false])("removing and rebuilding a checkout during recovery never reopens the old card (unknown: %s)", async (unknown) => {
+  const sample = setup();
+  const { input, request } = await sample.pending();
+  const message = chat(sample.hub).item(bot, chatItem(request));
+  const reply = Promise.withResolvers<void>();
+  const resume = sample.a.deps.nodes.resumeGated;
+  sample.a.deps.nodes.resumeGated = async (...args) => { await reply.promise; return resume(...args); };
+  sample.link.drop = true;
+  sample.link.unknown = unknown;
+  await sample.ok(human, "approval_answer", input);
+  sample.finish();
+  const ports = new FakePorts();
+  ports.link(writer.machineId);
+  ports.link(bot.machineId);
+  const service = new Tasks(sample.hub, ports);
+  const { taskId } = sample.task;
+  expect(await service.removeEndedWorktree(service.get(taskId)!)).toBe(true);
+  renameSync(sample.cwd, `${sample.cwd}-old`);
+  mkdirSync(sample.cwd);
+  await service.message({ projectRef: bot, by: "lead:home/shop" }, taskId, "check the merge");
+  await until(() => service.get(taskId)?.state === "running");
+  expect(TaskRecords.worktreeRemoved(sample.hub.db.conn, taskId)).toBe(false);
+  expect(sample.a.get(input.requestId)?.state).toBe("approved");
+  reply.resolve();
+  expect((await sample.wake).state).toBe(unknown ? "denied" : "ran");
+  await showRequest(sample.hub, input.requestId);
+  const line = chat(sample.hub).byId(message.messageId);
+  if (unknown) {
+    expect(line?.item).toBeUndefined();
+    expect(line?.text).toContain("folder was removed. The command may have run");
+  } else expect(line?.item).toMatchObject({ state: "ran" });
+  expect(sample.ran).toHaveLength(1);
+});
+
 test("lost reply only asks the same computer for its result; reopening invalidates the first confirmation", async () => {
   const k = setup();
   const { input } = await k.pending();

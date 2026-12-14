@@ -230,9 +230,9 @@ export class Approvals {
   /** An approved request back to open, with why. */
   reopen(id: string, why: string): HumanRequest {
     const evidence = clip(why, EVIDENCE_MAX);
-    return this.changeFrom(id, "approved", (r) => {
+    return this.changeFrom(id, "approved", (r, route) => {
       if (r.taskGated && r.workstreamId) {
-        const closed = this.deps.hub.taskClosure?.(r.workstreamId, r.taskGated.taskId);
+        const closed = route?.folderRemoved ? FOLDER_REMOVED : this.deps.hub.taskClosure?.(r.workstreamId, r.taskGated.taskId);
         if (closed) {
           r.state = "denied";
           r.evidence = closedTaskEvidence(closed, evidence, r.taskGated.machineId);
@@ -738,6 +738,14 @@ export class Approvals {
   }
 
   closeTaskCommands(project: ProjectRef, order: string, taskId?: string): Promise<void> {
+    if (taskId) {
+      for (const request of this.listQuiet({ projectRef: project, kind: "approval", states: ["approved"] })) {
+        if (request.workstreamId !== order || request.taskGated?.taskId !== taskId) continue;
+        this.deps.requests.updateFrom(request.requestId, "approved", (_, route) => {
+          if (route) route.folderRemoved = true;
+        });
+      }
+    }
     return this.closeOpen(project, order, taskId ? FOLDER_REMOVED : ORDER_CLOSED,
       request => !!request.taskGated && (!taskId || request.taskGated.taskId === taskId));
   }

@@ -65,7 +65,7 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string, 
   };
 }
 
-export type TaskRoute = ReturnType<typeof taskTarget> & { binding: string };
+export type TaskRoute = ReturnType<typeof taskTarget> & { binding: string; folderRemoved?: true };
 
 /** Only an attributed lead turn may ask. Recheck after the read-only probe, before storing the card. */
 export async function resolveTask(hub: Hub, caller: LeadCaller, order: string, taskId: string) {
