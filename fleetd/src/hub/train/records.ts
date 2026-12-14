@@ -338,11 +338,16 @@ export class ChangeRecords {
     return row ? { sha: row.sha, order: row.workstream_id } : undefined;
   }
 
+  hasFixCommit(repo: string, sha: string, order: WorkstreamId): boolean {
+    return this.db.conn.query("SELECT 1 FROM train_fix_orders WHERE repo = ?1 AND sha = ?2 AND workstream_id = ?3 LIMIT 1")
+      .get(repo.toLowerCase(), sha, order) !== null;
+  }
+
   /** Records that `check` failing at `sha` is `order`'s to fix. */
-  putFixOrder(repo: string, check: string, sha: string, order: WorkstreamId, atMs: number): void {
-    this.db.conn
+  putFixOrder(repo: string, check: string, sha: string, order: WorkstreamId, atMs: number): boolean {
+    return this.db.conn
       .query("INSERT OR IGNORE INTO train_fix_orders (repo, check_name, sha, workstream_id, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)")
-      .run(repo.toLowerCase(), check, sha, order, atMs);
+      .run(repo.toLowerCase(), check, sha, order, atMs).changes > 0;
   }
 
   /** The revert PR the train opened for culprit commit `sha` (verify.ts), when it opened one. */

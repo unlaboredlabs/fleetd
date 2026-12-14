@@ -7,6 +7,7 @@ import type { WorkflowRun } from "./github.ts";
 import { short } from "./rules.ts";
 import { parseMs } from "./seams.ts";
 import type { Train } from "./service.ts";
+import { attachFailure } from "./watch.ts";
 
 const SCHEDULED_EVERY_MS = 10 * 60_000;
 const SCHEDULED_RECENT_MS = 24 * 60 * 60_000;
@@ -105,9 +106,10 @@ async function scheduledFixOrder(
   const sha = run.head_sha.toLowerCase();
   const known = jobs.map((j) => t.records.fixOrder(repo, j)).filter((k): k is NonNullable<typeof k> => k !== undefined);
   if (known.length === jobs.length && known.every((k) => k.sha === sha)) return true;
-  const open = known.find((k) => t.host.workstream(k.order)?.open);
-  if (open) {
-    for (const job of jobs) t.records.putFixOrder(repo, job, sha, open.order, now);
+  for (const { order } of known) {
+    const open = t.host.workstream(order);
+    if (!open?.open) continue;
+    await attachFailure(t, repo, sha, jobs, open);
     return true;
   }
   let commits;

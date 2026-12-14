@@ -100,6 +100,7 @@ export interface TrainHost {
   /** Tasks.spawn of a write task; throws its message. Absent: a PR whose writer can't go on is its lead's. */
   spawnWriter?(spawn: WriterSpawn): Promise<TaskView>;
   workstream(workstreamId: string): WorkstreamView | undefined;
+  orderBusy(projectRef: ProjectRef, workstreamId: string): boolean;
   /** EventLog.append at now, on the project. */
   appendEvent(projectRef: ProjectRef, eventType: string, summary: string, data: unknown): void;
   eventsHead(): number;

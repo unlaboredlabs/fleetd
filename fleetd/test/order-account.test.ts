@@ -18,6 +18,8 @@ import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, chatInput, type LeadInput, leadOrigin, requester } from "../src/hub/leads/inputs.ts";
 import { idleLine } from "../src/hub/leads/digest.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { trainArea } from "../src/hub/train/index.ts";
+import { scheduledPass } from "../src/hub/train/scheduled.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { standing } from "../src/hub/project_lead/checker_turn.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
@@ -35,7 +37,6 @@ import { Tasks } from "../src/hub/tasks/index.ts";
 import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { registerLeadCalls as trainCalls } from "../src/hub/train/calls.ts";
-import { trainArea } from "../src/hub/train/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { settle } from "../src/node/sessions/state.ts";
 import type { MachineEvent, SessionSummary } from "../src/shared/sessions.ts";
@@ -454,7 +455,7 @@ function dispatch(k: Awaited<ReturnType<typeof setup>>) {
     expect(() => requireLeadForAdmin(k.hub, bot, "automations")).toThrow("admins");
     expect(standing(k.hub, bot)).toEqual([]);
   };
-  return { wakes, flush };
+  return { wakes, flush, queued };
 }
 
 async function linkedWriter() {
@@ -671,6 +672,32 @@ test("batched results continue only their own orders, not orders named in the te
   expect(await k.spawn(other)).toMatchObject(refused);
   await flush({ kind: "line", line: "train", text: `Update on ${k.order}` });
   expect(await k.callLead(k.message)).toMatchObject(refused);
+});
+
+test("a later failing commit wakes an idle fix once and the lead can start its writer", async () => {
+  const work = await setup();
+  const order = work.open();
+  const { queued, flush } = dispatch(work);
+  const { train } = trainArea(work.hub);
+  const repo = "devbox/shop";
+  train.sync.base = () => "main";
+  train.records.putFixOrder(repo, "mobile", "a".repeat(40), order, work.clock.ms);
+  const fail = async (id: number, sha: string, ...jobs: string[]) => {
+    train.scheduledReads.clear();
+    train.github.scheduledRuns = async () => [{ id, workflow_id: 1, head_sha: sha, conclusion: "failure", html_url: `https://github.com/${repo}/actions/runs/${id}`, updated_at: new Date(work.clock.ms).toISOString() }];
+    train.github.runJobs = async () => jobs.map(name => ({ name, conclusion: "failure" }));
+    await scheduledPass(train, repo, bot);
+    for (const job of jobs) expect(train.records.fixOrderAt(repo, job, sha)).toBe(order);
+  };
+  await fail(1, "b".repeat(40), "mobile", "unit");
+  await fail(2, "b".repeat(40), "unit", "lint");
+  expect(queued).toHaveLength(1);
+  expect(queued).toMatchObject([{ kind: "line", line: "train", workstreamId: order }]);
+  await flush({ kind: "line", line: "task_result", workstreamId: work.order, text: "Report ready" });
+  expect(await work.callLead({ op: "task_spawn", kind: "write", workstreamId: order, title: "Fix mobile", prompt: "Fix the mobile failure" }))
+    .toMatchObject({ result: { task: { workstreamId: order, state: "running" } } });
+  await fail(3, "c".repeat(40), "mobile");
+  expect(queued).toEqual([]);
 });
 
 test("a held quiet lookup does not prevent answering the waiting agent", async () => {

@@ -9,6 +9,7 @@ import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "../leads/index.ts";
+import { busy } from "../leads/stalled.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
@@ -259,6 +260,10 @@ export class HubHost implements TrainHost {
       console.warn(`train: workstream ${id} not read: ${error}`);
       return undefined;
     }
+  }
+
+  orderBusy(projectRef: ProjectRef, workstreamId: string): boolean {
+    return busy(this.hub.db, projectRef, workstreamId, isoMs(this.hub.clock.now()));
   }
 
   appendEvent(r: ProjectRef, eventType: string, summary: string, data: unknown): void {
