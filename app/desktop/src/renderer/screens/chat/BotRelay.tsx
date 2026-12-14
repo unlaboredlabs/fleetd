@@ -17,7 +17,6 @@ import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import s from "./view.module.css";
 
-/** The bot avatar beside the name in the label: matches FromLabel's 16 px. */
 export const RELAY_AVATAR = 16;
 
 const opened = new Set<string>();
