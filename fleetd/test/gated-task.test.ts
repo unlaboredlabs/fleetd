@@ -8,6 +8,7 @@ import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
 import { chatItem } from "../src/hub/approvals/outcome.ts";
 import { canonical, kindRule } from "../src/hub/approvals/store.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { showRequest } from "../src/hub/chat/flow.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -19,7 +20,7 @@ import { slots } from "../src/hub/slots/index.ts";
 import { steerTasks } from "../src/hub/steer/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { Tasks } from "../src/hub/tasks/index.ts";
+import { Tasks, tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { taskCommand, type TaskFrame } from "../src/node/gated/target.ts";
 import type { SessionRow } from "../src/node/sessions/store.ts";
@@ -205,6 +206,28 @@ test("the person sees the exact command and linked folder; a legacy app or downg
   expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
   expect(k.ran).toEqual([{ argv: cmd.argv, cwd: k.cwd, timeoutSec: 1800, requestId, id: "pending" }]);
   expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+});
+
+test.each(["order", "folder"])("a linked card closes when its %s is gone", async (gone) => {
+  const k = setup();
+  const { input, request } = await k.pending();
+  const message = chat(k.hub).item(bot, chatItem(request));
+  k.finish();
+  if (gone === "order") await workstreams(k.hub).close(bot, k.task.workstreamId, "finished", "lead");
+  else {
+    const service = tasks(k.hub);
+    service.ports.removeWorktree = async () => {};
+    expect(await service.removeEndedWorktree(service.get(k.task.taskId)!)).toBe(true);
+  }
+  const closed = k.a.get(input.requestId)!;
+  expect(closed).toMatchObject({ state: "denied", answeredBy: "hub" });
+  await showRequest(k.hub, input.requestId);
+  const line = chat(k.hub).byId(message.messageId);
+  expect(line?.item).toBeUndefined();
+  expect(line?.text).toContain(gone);
+  expect(line?.text).toContain("Nothing ran.");
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  expect(k.ran).toHaveLength(0);
 });
 
 test("denial is final, even when the writer is offline", async () => {

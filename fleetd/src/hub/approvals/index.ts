@@ -30,6 +30,7 @@ import { base64Bytes, envNameReserved, isFingerprint, parseSecretSink, SEAL_OVER
 import { type NewRequest, type RequestFilter, RequestStoreError, Requests, settled } from "./store.ts";
 import {
   EVIDENCE_MAX,
+  FOLDER_REMOVED,
   gatedRefusal,
   type GatedRunInput,
   HUMAN_ONLY_SECRET_FIX,
@@ -37,6 +38,7 @@ import {
   NO_ASK,
   NOT_RUN_AFTER_RESTART,
   OFFLINE_WAIT_MS,
+  ORDER_CLOSED,
   RELINK_POLL_MS,
   RELINK_WAIT_MS,
   type RequestSecretCall,
@@ -705,14 +707,15 @@ export class Approvals {
   }
 
   /** Closes every open request of a project (or of one of its orders) nobody needs any more. `why` is the evidence. */
-  async closeOpen(project: ProjectRef, workstream: string | undefined, why: string): Promise<void> {
+  async closeOpen(project: ProjectRef, workstream: string | undefined, why: string, matches?: (request: HumanRequest) => boolean): Promise<void> {
     for (const r of this.listQuiet({ projectRef: project, states: ["open"] })) {
       if (workstream !== undefined && r.workstreamId !== workstream) continue;
+      if (matches && !matches(r)) continue;
       const at = this.now();
       const closed = this.quietly(() =>
         this.changeFrom(r.requestId, "open", (r) => {
           r.state = r.kind === "secret" ? "withdrawn" : "denied";
-          r.evidence = why;
+          r.evidence = r.taskGated && workstream && !matches ? ORDER_CLOSED : why;
           r.answeredAt = at;
           r.answeredBy = "hub";
         }),
@@ -720,6 +723,11 @@ export class Approvals {
       // A waiting tool prompt hears it was refused.
       if (closed) await answerPrompt(this, closed, undefined);
     }
+  }
+
+  closeTaskCommands(project: ProjectRef, order: string, taskId?: string): Promise<void> {
+    return this.closeOpen(project, order, taskId ? FOLDER_REMOVED : ORDER_CLOSED,
+      request => !!request.taskGated && (!taskId || request.taskGated.taskId === taskId));
   }
 
   /**

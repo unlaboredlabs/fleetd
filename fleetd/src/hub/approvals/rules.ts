@@ -7,6 +7,8 @@ export const EVIDENCE_MAX = 2000;
 export const NO_ASK = "fleetd:no-ask";
 /** Evidence while an approved command runs; replaced by its result. */
 export const RUNNING = "running on";
+export const ORDER_CLOSED = "The order closed. Nothing ran.";
+export const FOLDER_REMOVED = "The agent's working folder was removed. Nothing ran.";
 export const NOT_RUN_AFTER_RESTART = "not run: the workspace restarted before it ran; approve it again to run it";
 export const HUMAN_ONLY_SECRET_FIX =
   "Enter it from the fleetd desktop app or another client with a --human key; agent keys never handle secret values.";
