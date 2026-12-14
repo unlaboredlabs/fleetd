@@ -1,4 +1,4 @@
-// fleetd.sh/docs. Built into site/docs/ (ignored) by the Vercel build of site/, which then generates the search index,
+// fleetd.sh/docs. Built into site/docs/ (ignored) by the Cloudflare site workflow, which then generates the search index,
 // site/docs/pagefind. Source format and commands: site/README.md ("Docs").
 import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
@@ -21,7 +21,7 @@ export default defineConfig({
   site: "https://fleetd.sh",
   base: "/docs",
   outDir: "../../site/docs",
-  // Vercel's cleanUrls serves docs/<page>.html at /docs/<page>, the URLs the docs have always had.
+  // The Worker serves docs/<page>.html at /docs/<page>, the URLs the docs have always had.
   build: { format: "file" },
   trailingSlash: "never",
   // `## Remove a machine {#remove}`: anchors that other pages and fleetd's own output link to stay put when a
@@ -35,7 +35,7 @@ export default defineConfig({
       logo: { src: "./src/assets/icon.svg", alt: "" },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/unlaboredlabs/fleetd" }],
       editLink: { baseUrl: "https://github.com/unlaboredlabs/fleetd/edit/main/docs/site/" },
-      // Vercel serves site/404 for the whole site; a /docs/404 page would never be reached.
+      // The Worker serves site/404 for the whole site; a /docs/404 page would never be reached.
       disable404Route: true,
       customCss: ["./src/styles/theme.css"],
       // The header links back to the site, and a first visit opens Dark as the site does (src/components/).

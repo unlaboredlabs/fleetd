@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DMG, RELEASES } from "../api/download-mac.mjs";
+import { DMG, RELEASES } from "./download-mac.mjs";
 import { rewrite } from "../media.mjs";
-import vercel from "../vercel.json" with { type: "json" };
 import { serve } from "./worker.mjs";
 
 const media = "https://media.unlabored.net";
@@ -10,8 +9,23 @@ const env = { ASSETS: { fetch: (request) => new Response(new URL(request.url).pa
 const get = (path, headers = {}, fetcher = (url) => new Response(url), method = "GET") =>
   serve(new Request(`https://fleetd.sh${path}`, { headers, method }), env, {}, fetcher);
 
-function checkHeaders(response, index) {
-  for (const { key, value } of vercel.headers[index].headers) assert.equal(response.headers.get(key), value, key);
+const security = {
+  "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://media.unlabored.net; media-src 'self' https://media.unlabored.net; font-src 'self' data:; connect-src 'self' https://accounts.fleetd.dev; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests",
+  "x-content-type-options": "nosniff",
+  "strict-transport-security": "max-age=63072000; includeSubDomains",
+};
+const installer = { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" };
+const feedCache = { "cache-control": "private, max-age=0" };
+const protocol = {
+  ...feedCache,
+  "content-type": "multipart/mixed; boundary=fleetd-update",
+  "expo-protocol-version": "1",
+  "expo-sfv-version": "0",
+  vary: "expo-channel-name, expo-runtime-version, expo-platform, eas-client-id",
+};
+
+function checkHeaders(response, expected) {
+  for (const [key, value] of Object.entries(expected)) assert.equal(response.headers.get(key), value, key);
 }
 
 test("HTTP upgrades in place and www redirects to the apex without losing path or query", async () => {
@@ -30,16 +44,16 @@ test("only curl, Wget and fetch at / get the installer, with separate browser ca
   for (const agent of ["curl/8.1", "Wget/1.2", "fetch/", "curl/1 extra", "Curl/8", "wget/1"]) {
     const response = await get("/?download", { "user-agent": agent });
     assert.equal(await response.text(), "/install.sh");
-    for (const index of [0, 4, 5]) checkHeaders(response, index);
+    checkHeaders(response, { ...security, ...installer, vary: "User-Agent" });
   }
   for (const agent of ["Mozilla/5.0", "curl", "bot curl/8", ""]) {
     const response = await get("/", { "user-agent": agent });
     assert.equal(await response.text(), "/home.html");
-    checkHeaders(response, 0);
-    checkHeaders(response, 5);
+    checkHeaders(response, security);
+    checkHeaders(response, { vary: "User-Agent" });
     assert.equal(response.headers.get("cache-control"), "public, max-age=0, must-revalidate");
   }
-  checkHeaders(await get("/install.sh"), 3);
+  checkHeaders(await get("/install.sh"), installer);
   assert.equal(await (await get("/pricing", { "user-agent": "curl/8" })).text(), "/pricing.html");
 });
 
@@ -53,13 +67,16 @@ test("clean URLs, every legacy docs redirect and query strings", async () => {
   for (const path of ["/docs", "/docs/", "/docs/reference/cli", "/docs/reference/cli/"]) {
     assert.equal(await (await get(path)).text(), path.includes("cli") ? "/docs/reference/cli.html" : "/docs/index.html");
   }
-  const redirects = vercel.redirects.filter(({ source }) => source.startsWith("/docs/"))
-    .map(({ source, destination }) => [source.replace("{/}?", ""), destination]);
+  const redirects = [
+    ["cli", "reference/cli"], ["concepts", "how-fleetd-works"], ["projects-and-orders", "bots"], ["navi", "bots"],
+    ["projects", "bots"], ["time-inspector", "agent-time"], ["integrations", "connections"],
+    ["moving-a-hub", "moving-a-workspace"], ["several-hubs", "several-workspaces"],
+  ];
   for (const [from, to] of redirects) {
     for (const suffix of ["", "/"]) {
-      const response = await get(`${from}${suffix}?q=1`);
+      const response = await get(`/docs/${from}${suffix}?q=1`);
       assert.equal(response.status, 308);
-      assert.equal(response.headers.get("location"), `${to}?q=1`);
+      assert.equal(response.headers.get("location"), `/docs/${to}?q=1`);
       assert.equal(await response.text(), "Redirecting...\n");
     }
   }
@@ -73,7 +90,7 @@ test("the Mac function filename redirects to its clean URL", async () => {
     const response = await get(`/api/download-mac.mjs${suffix}?via=site`);
     assert.equal(response.status, 308);
     assert.equal(response.headers.get("location"), "/api/download-mac?via=site");
-    checkHeaders(response, 0);
+    checkHeaders(response, security);
   }
 });
 
@@ -119,7 +136,7 @@ test("Mac links use the real HEAD check and fall back to the release", async () 
         if (!status) throw new Error("offline");
         return new Response(null, { status });
       }, status === 302 ? "HEAD" : "GET");
-      checkHeaders(response, 0);
+      checkHeaders(response, security);
       assert.equal(response.status, 302);
       assert.equal(response.headers.get("location"), status && status < 400 ? DMG : RELEASES);
       assert.equal(response.headers.get("cache-control"), "public, max-age=0");
@@ -137,10 +154,10 @@ test("304s omit Content-Type, keep caching headers, and retain security headers 
     assert.equal(response.headers.has("content-type"), false);
     assert.equal(response.headers.get("etag"), '"v1"');
     if (path.startsWith("/updates")) {
-      checkHeaders(response, 0);
+      checkHeaders(response, security);
       assert.equal(response.headers.get("cache-control"), "private, max-age=0");
     } else {
-      for (const { key } of vercel.headers[0].headers) assert.equal(response.headers.has(key), false);
+      for (const key of Object.keys(security)) assert.equal(response.headers.has(key), false);
       assert.equal(response.headers.get("cache-control"), path === "/install.sh" ? "public, max-age=300" : "public, max-age=0, must-revalidate");
     }
   }
@@ -156,8 +173,8 @@ test("stage10 wins over stage50, stable ignores rollout and each platform keeps 
         if (prefix) headers["eas-client-id"] = prefix + "000000-0000-0000-0000-000000000000";
         const response = await get("/updates?test=1", headers);
         assert.equal(await response.text(), `${media}/updates/${channel}/${channel === "edge" ? stage : ""}1.0_test-X/${platform}?test=1`);
-        checkHeaders(response, 0);
-        checkHeaders(response, 1);
+        checkHeaders(response, security);
+        checkHeaders(response, protocol);
       }
     }
   }
@@ -166,12 +183,12 @@ test("stage10 wins over stage50, stable ignores rollout and each platform keeps 
 test("bad or missing Expo headers never proxy; unknown runtime preserves the R2 miss", async () => {
   for (const bad of [{ "expo-channel-name": "test" }, { "expo-platform": "web" }, ...["", "-x", "../runtime", "x/y", "x".repeat(129)].map((runtime) => ({ "expo-runtime-version": runtime }))]) {
     const response = await get("/updates", { ...expo, ...bad }, () => assert.fail("unexpected proxy"));
-    checkHeaders(response, 1);
+    checkHeaders(response, protocol);
   }
   const miss = await get("/updates", { ...expo, "expo-runtime-version": "x".repeat(128) }, () => new Response("absent", { status: 404 }));
   assert.equal(miss.status, 404);
   assert.equal(await miss.text(), "absent");
-  checkHeaders(miss, 1);
+  checkHeaders(miss, protocol);
   assert.equal((await get("/updates/")).headers.has("expo-protocol-version"), false);
 });
 
@@ -189,8 +206,8 @@ test("both feed channels redirect only single assets and proxy other files, not 
         return new Response("feed", { status: 206, headers: { "cache-control": "no-store" } });
       });
       assert.equal(feed.status, 206);
-      checkHeaders(feed, 0);
-      if (file.endsWith(".txt")) checkHeaders(feed, 2);
+      checkHeaders(feed, security);
+      if (file.endsWith(".txt")) checkHeaders(feed, feedCache);
       else assert.equal(feed.headers.get("cache-control"), "no-store");
     }
   }

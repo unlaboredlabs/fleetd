@@ -1,4 +1,4 @@
-// Unit tests for site/build.mjs (dedicated small Vercel output directory) and site/mobile-updates.mjs (R2 OTA upload
+// Unit tests for site/build.mjs (Worker static assets) and site/mobile-updates.mjs (R2 OTA upload
 // planner). Run by .github/site-check.mjs via `node --test site/site.test.mjs`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -23,7 +23,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-test("site/build.mjs omits R2-served showcase media, scripts, api/ and updates/, keeps fallback media and does not mutate source home.html", () => {
+test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and updates/, keeps fallback media and does not mutate source home.html", () => {
   const siteDir = tempDir("site-src-");
   const outDir = path.join(siteDir, "dist");
   const sourceHome = '<img src="/showcase-a-dark.jpg"><img src="/showcase-b-dark.jpg"><script>var fleetdMedia={};</script>';
@@ -31,7 +31,6 @@ test("site/build.mjs omits R2-served showcase media, scripts, api/ and updates/,
   fs.writeFileSync(path.join(siteDir, "404.html"), "404");
   fs.writeFileSync(path.join(siteDir, "install.sh"), "#!/bin/sh\n");
   fs.writeFileSync(path.join(siteDir, "README.md"), "docs");
-  fs.writeFileSync(path.join(siteDir, "vercel.json"), "{}");
   fs.writeFileSync(path.join(siteDir, ".stale-terms"), "old");
   fs.writeFileSync(path.join(siteDir, "media.mjs"), "// script");
   fs.writeFileSync(path.join(siteDir, "build.mjs"), "// script");
@@ -41,8 +40,8 @@ test("site/build.mjs omits R2-served showcase media, scripts, api/ and updates/,
   fs.writeFileSync(path.join(siteDir, "showcase-b-dark.jpg"), "b-jpg");
   fs.mkdirSync(path.join(siteDir, ".well-known"));
   fs.writeFileSync(path.join(siteDir, ".well-known", "security.txt"), "Contact: security@fleetd.sh\n");
-  fs.mkdirSync(path.join(siteDir, "api"));
-  fs.writeFileSync(path.join(siteDir, "api", "download-mac.mjs"), "export function GET() {}");
+  fs.mkdirSync(path.join(siteDir, "cloudflare"));
+  fs.writeFileSync(path.join(siteDir, "cloudflare", "worker.mjs"), "export function GET() {}");
   fs.mkdirSync(path.join(siteDir, "updates", "edge"), { recursive: true });
   fs.writeFileSync(path.join(siteDir, "updates", "edge", "served.txt"), "edge");
   fs.mkdirSync(path.join(siteDir, "docs"));
@@ -72,7 +71,7 @@ test("site/build.mjs omits R2-served showcase media, scripts, api/ and updates/,
   assert.equal(fs.existsSync(path.join(outDir, ".well-known", "security.txt")), true);
   assert.equal(fs.existsSync(path.join(outDir, "docs", "index.html")), true);
   // Repo/build/server/OTA entries stay out of dist/.
-  for (const excluded of ["README.md", "vercel.json", ".stale-terms", "media.mjs", "build.mjs", "site.test.mjs", "api", "updates", "dist"]) {
+  for (const excluded of ["README.md", ".stale-terms", "media.mjs", "build.mjs", "site.test.mjs", "cloudflare", "updates", "dist"]) {
     assert.equal(fs.existsSync(path.join(outDir, excluded)), false);
     assert.equal(includeEntry(excluded, new Set()), false);
   }
