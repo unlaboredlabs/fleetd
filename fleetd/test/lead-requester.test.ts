@@ -966,15 +966,19 @@ test("unknown or removed senders cannot open personal orders or write another pe
   expect(Memory.of(hub).read(userTarget(member.personId))).toContain("short lines");
 });
 
-test("a person's order follow-up uses the sender, not the order's starter", async () => {
+test("a personal order takes a follow-up only from its starter, and a shared one's uses the sender", async () => {
   const { hub, say, open, guard } = setup();
   nodeTurn(hub, thread, [await say(admin)]);
-  const order = open();
-  for (const person of [member, admin]) {
-    const follow = await steer(hub, { kind: "human", caller: caller("operate", true, person) }, {
-      target: { workstreamId: order }, text: "Update the report", mode: "now", refs: [], attached: [], clientRequestId: crypto.randomUUID(),
-    });
-    nodeTurn(hub, thread, [follow.runId!]);
+  const personal = open();
+  const shared = workstreams(hub).open({ projectRef: bot, text: "Shared", clientRequestId: "shared", channel: "api", by: "test" }).workstreamId;
+  expect(readWorkstream(hub.db.conn, shared)?.startedBy).toBeUndefined();
+  const follow = (person: typeof admin, order: string) => steer(hub, { kind: "human", caller: caller("operate", true, person) }, {
+    target: { workstreamId: order }, text: "Update the report", mode: "now", refs: [], attached: [], clientRequestId: crypto.randomUUID(),
+  });
+  // Ada's order runs on Ada's account: Bo's word doesn't enter it.
+  await expect(follow(member, personal)).rejects.toThrow("only Ada can give its agents work");
+  for (const [person, order] of [[member, shared], [admin, personal]] as const) {
+    nodeTurn(hub, thread, [(await follow(person, order)).runId!]);
     if (person === admin) expect(guard).not.toThrow();
     else expect(guard).toThrow("admins");
     expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(person);

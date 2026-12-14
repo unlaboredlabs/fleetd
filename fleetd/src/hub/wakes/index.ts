@@ -3,6 +3,8 @@
 // wake is due. A firing is a turn, so one whose thread the usage layer holds stays due until the hold clears.
 import type { MachineId, ThreadId, Wake, WakeCatchUp, WakeSchedule, WakeState, WakeTarget } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { sendRunId } from "../executor/sessions.ts";
+import { bindInput } from "../leads/inputs.ts";
 import { currentTaskThread } from "../leads/order_account.ts";
 import { queuePorts } from "../leads/seams.ts";
 import { events, type NewEvent } from "../store/events.ts";
@@ -222,6 +224,7 @@ export class Wakes {
         ? `(late by ${lateMin} min) ${wake.message}`
         : wake.message;
     // The id is stable per firing, so a firing retried after a crash reaches the thread once.
+    this.bindPerson(wake, `wake:${wake.wakeId}:${n}`);
     let result: { ok: true; sent: Awaited<ReturnType<typeof ports.send>> } | { ok: false; error: unknown };
     try {
       result = { ok: true, sent: await ports.send(thread(wake.target), message, `wake:${wake.wakeId}:${n}`, wake.wakeId) };
@@ -251,6 +254,18 @@ export class Wakes {
     events(this.hub).append(
       event("wake.fired", `Wake ${wake.wakeId} fired${how} for thread ${wake.target.threadId}: ${outcome}${nextNote}`, data),
     );
+  }
+
+  /** A wake a person scheduled on a bot's lead thread enters the lead's turn as that person's own word, so what the
+   * lead then gives an order's agents is checked against them (leads/order_account.ts `requireTurnAccount`). */
+  private bindPerson(wake: Wake, clientRequestId: string): void {
+    const target = thread(wake.target);
+    const row = this.hub.db.all<{ machineId: string; projectId: string; personId: string }>(
+      `SELECT l.machine_id AS machineId, l.project_id AS projectId, k.person_id AS personId FROM wakes w
+       JOIN agent_keys k ON k.key_id = w.created_by AND k.kind = 'human' AND k.person_id IS NOT NULL
+       JOIN leads l ON coalesce(l.thread_machine, l.machine_id) = w.machine_id AND l.thread_id = w.thread_id
+       WHERE w.wake_id = ?`, [wake.wakeId])[0];
+    if (row) bindInput(this.hub, { machineId: row.machineId, projectId: row.projectId }, target, sendRunId(target, clientRequestId), { kind: "wake", personId: row.personId });
   }
 
   /** Takes the wake out of the schedule until its thread's usage hold clears, then fires it as it stands then. */
