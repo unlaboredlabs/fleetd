@@ -2,13 +2,15 @@
 // person's: a program's default data folder under `~` is the agent's alone, while the person's git, GitHub and
 // toolchain folders still resolve through it. The devbox case this guards: a test run of an app the person also uses
 // opened `~/.<app>` under the person's HOME and migrated their real data.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentHomeDir, agentHomeEnv, agentHomesHere, homeVars, prepareAgentHome, SHELL_HOME_ENV } from "../../src/node/agent_home.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
+import * as installation from "../../src/node/runner/codex_install.ts";
 import * as codex from "../../src/node/runner/codex_spec.ts";
+import { writeSessionEnv } from "../../src/node/secrets/env.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -53,6 +55,8 @@ beforeAll(async () => {
   mkdirSync(join(person.dir, ".cargo", "bin"), { recursive: true });
   service = await SessionService.start(sessionConfig(person.dir));
   await ok("project_upsert", { projectId: "p1", title: "p1", workspaceRoot: repo });
+  // A bot's variable that names the person's data folder: an agent's command doesn't keep it.
+  await ok("project_env", { projectId: "p1", set: [{ name: "XDG_DATA_HOME", value: join(person.dir, ".local/share") }, { name: "API_URL", value: "https://api.devbox.test" }], remove: [] });
   await ok("launch", { sessionId: "s-agent", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: "hello", runId: "r1" });
   await until("the agent's run", () => summary("s-agent")?.latestRun?.status === "completed");
 });
@@ -66,8 +70,10 @@ test.skipIf(!here)("an agent's commands on a person's own machine resolve ~ and 
   const [home, data, config] = inShell("s-agent", 'echo "$HOME"; echo "${XDG_DATA_HOME:-$HOME/.local/share}"; echo "${XDG_CONFIG_HOME:-$HOME/.config}"').split("\n");
   expect(home).not.toBe(person.dir);
   expect(home!.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
+  // Not the person's either where a bot's variable names theirs: its other variables are kept.
   expect(data).toBe(join(home!, ".local/share"));
   expect(config).toBe(join(home!, ".config"));
+  expect(inShell("s-agent", 'echo "${XDG_DATA_HOME-none} $API_URL"')).toBe("none https://api.devbox.test");
   // An app that opens its default data folder, as a test or a dev run does, makes one of the agent's own.
   inShell("s-agent", 'mkdir -p ~/.ledgerapp ~/.local/share/ledgerapp && echo "a dev run\'s migration" > ~/.ledgerapp/ledger.db && echo x > ~/.local/share/ledgerapp/state');
   expect(readFileSync(join(person.dir, ".ledgerapp", "ledger.db"), "utf8")).toBe("the person's real ledger");
@@ -185,4 +191,128 @@ test("a Codex session's monitors run in the agent's home, which its host has by 
   } finally {
     monitors.stop();
   }
+});
+
+test("a Codex session's monitors run in the agent's home whatever BASH_ENV and XDG folders its bot's variables name", async () => {
+  const wakes: string[] = [];
+  let ended!: () => void;
+  const allEnded = new Promise<void>((r) => (ended = r));
+  // As the node starts a Codex host (codex.spawnEnv): the bot's variables are in its environment.
+  const env = codex.spawnEnv({ HOME: person.dir, PATH: process.env.PATH ?? "" }, { kind: "signin" } as never, join(person.dir, "codex-home"), [["BASH_ENV", "/dev/null"], ["XDG_DATA_HOME", join(person.dir, ".local/share")]]);
+  env[SHELL_HOME_ENV] = "/node/homes/abc";
+  const monitors = new HostMonitors({ env, marker: "agent-home-monitor-2", cwd: person.dir, dir: person.dir, onWake: (text) => wakes.push(text), onAllEnded: () => ended() });
+  try {
+    expect(monitors.arm({ command: 'echo "home=$HOME data=${XDG_DATA_HOME-none}"', description: "home" }).ok).toBe(true);
+    await allEnded;
+    expect(wakes.some((w) => w.includes("home=/node/homes/abc data=none"))).toBe(true);
+  } finally {
+    monitors.stop();
+  }
+});
+
+test("a login shell in the agent's home reads the person's shell setup as in their home, and ends in the agent's", () => {
+  // As on the devbox: the person's setup files source another by $HOME, which puts a toolchain on the PATH.
+  const dev = join(person.dir, "dev-person");
+  mkdirSync(join(dev, ".config/shell"), { recursive: true });
+  mkdirSync(join(dev, "tools/bin"), { recursive: true });
+  writeFileSync(join(dev, "tools/bin/persons-tool"), "#!/bin/sh\necho tool\n", { mode: 0o755 });
+  writeFileSync(join(dev, ".config/shell/dev-path.sh"), 'export PATH="$HOME/tools/bin:$PATH"\n');
+  const setup = '. "$HOME/.config/shell/dev-path.sh"\nexport XDG_DATA_HOME="$HOME/.local/share"\n';
+  for (const rel of [".profile", ".bashrc", ".zshenv"]) writeFileSync(join(dev, rel), setup);
+  const dir = prepareAgentHome(join(person.dir, "dev-agent"), dev);
+  const probe = 'command -v persons-tool; echo "$HOME ${XDG_DATA_HOME-none}"';
+  const shells = [["bash", "-lc"], ["bash", "-ic"], ...(Bun.which("zsh") ? [["zsh", "-lc"], ["zsh", "-c"]] : [])];
+  for (const [shell, flag] of shells) {
+    const out = spawnSync(shell!, [flag!, probe], { env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: dir }, encoding: "utf8" });
+    expect([shell, flag, out.stdout.trim().split("\n")]).toEqual([shell, flag, [join(dev, "tools/bin/persons-tool"), `${dir} none`]]);
+    expect(out.stderr).not.toContain("No such file");
+    expect(out.stderr).not.toContain("no such file");
+  }
+  // What the agent's own installer adds to its setup file stays, after the person's.
+  writeFileSync(join(dir, ".profile"), readFileSync(join(dir, ".profile"), "utf8") + "export AGENTS_OWN=1\n");
+  prepareAgentHome(dir, dev);
+  expect(spawnSync("bash", ["-lc", 'echo "$AGENTS_OWN"'], { env: { PATH: "/usr/bin:/bin", HOME: dir }, encoding: "utf8" }).stdout.trim()).toBe("1");
+});
+
+test("only developer tools' caches and sign-ins are linked: another app's files under .cache, configstore and Library/Caches are the agent's", () => {
+  const p = join(person.dir, "cache-person");
+  const apps = [".cache/my-app", ".config/configstore", "Library/Caches/my-app", ".local/share/my-app", ".config/my-app"];
+  for (const rel of [...apps, ".cache/pip", "Library/Caches/Homebrew"]) mkdirSync(join(p, rel), { recursive: true });
+  writeFileSync(join(p, ".config/configstore/my-app.json"), "{}");
+  writeFileSync(join(p, ".config/configstore/firebase-tools.json"), '{"signed":"in"}');
+  const dir = prepareAgentHome(join(person.dir, "cache-agent"), p);
+  for (const rel of apps) {
+    mkdirSync(join(dir, rel), { recursive: true });
+    writeFileSync(join(dir, rel, "marker"), "an agent's dev run");
+    expect([rel, existsSync(join(p, rel, "marker"))]).toEqual([rel, false]);
+  }
+  expect(existsSync(join(dir, ".config/configstore/my-app.json"))).toBe(false);
+  // The tools' own are the person's: a package downloaded once is there for every agent.
+  expect(readlinkSync(join(dir, ".cache/pip"))).toBe(join(p, ".cache/pip"));
+  expect(readlinkSync(join(dir, "Library/Caches/Homebrew"))).toBe(join(p, "Library/Caches/Homebrew"));
+  expect(readFileSync(join(dir, ".config/configstore/firebase-tools.json"), "utf8")).toBe('{"signed":"in"}');
+});
+
+test.skipIf(!here)("a Codex session's host is started with the agent's home and no XDG folder of a bot's variable; one started before that starts again at its next turn", async () => {
+  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true");
+  const found = spyOn(installation, "foundCodex").mockReturnValue("/bin/true");
+  try {
+    writeFileSync(join(nodeHome, "openai-key.json"), JSON.stringify({ value: "dummy-workspace-key", endpoint: "http://127.0.0.1:9/v1" }), { mode: 0o600 });
+    await ok("launch", { sessionId: "s-codex", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: "hello", runId: "c1", profile: "gpt", model: "gpt-6.3-astra", effort: "high", modelAccount: { provider: "openai", account: { kind: "hub" } } });
+    await until("the Codex agent's run", () => summary("s-codex")?.latestRun?.status === "completed");
+    const specFile = join(nodeHome, "sessions", "s-codex", "codex.json");
+    const policy = () => (JSON.parse(readFileSync(specFile, "utf8")) as { config: { shell_environment_policy: { set?: Record<string, string> } } }).config.shell_environment_policy;
+    const home = envOf("s-codex")[SHELL_HOME_ENV]!;
+    expect(home.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
+    expect(policy().set).toEqual(homeVars(home));
+    // The bot's variables are in its environment, which its commands inherit: all but the XDG folder.
+    expect([envOf("s-codex").API_URL, envOf("s-codex").XDG_DATA_HOME]).toEqual(["https://api.devbox.test", undefined]);
+    // A host an older node started, which this one adopted: its policy names no home.
+    const before = service.store.session("s-codex")!.local.pid;
+    const old = JSON.parse(readFileSync(specFile, "utf8"));
+    delete old.config.shell_environment_policy.set;
+    writeFileSync(specFile, JSON.stringify(old));
+    await ok("send", { sessionId: "s-codex", runId: "c2", text: "next" });
+    await until("the Codex agent's next run", () => summary("s-codex")?.latestRun?.id === "c2" && summary("s-codex")?.latestRun?.status === "completed");
+    expect(service.store.session("s-codex")!.local.pid).not.toBe(before);
+    expect(policy().set).toEqual(homeVars(home));
+  } finally {
+    ensure.mockRestore();
+    found.mockRestore();
+  }
+});
+
+test.skipIf(!here)("a preview of a session this machine no longer has is not started: it has no home, and the person's is never used", async () => {
+  await ok("project_upsert", { projectId: "p2", title: "p2", workspaceRoot: repo });
+  await ok("launch", { sessionId: "s-gone", projectId: "p2", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: "hello", runId: "g1" });
+  await until("the agent's run", () => summary("s-gone")?.latestRun?.status === "completed");
+  // The bot erased, its folder kept: a link's Restart still names the session, its folder and its command.
+  await ok("project_remove", { projectId: "p2", erase: true, removeFolder: false, removeWorktrees: false });
+  expect(service.store.session("s-gone")).toBeUndefined();
+  const marker = join(person.dir, "gone-preview-home");
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const port = s.port!;
+  s.stop(true);
+  const out = await ok("preview_serve", { thread: "s-gone", port, start: true, command: `echo "$HOME" > ${marker}`, cwd: repo });
+  expect(out).toMatchObject({ answering: false, why: expect.stringContaining("gone from this machine") });
+  expect(out.started).toBeUndefined();
+  await Bun.sleep(300);
+  expect(existsSync(marker)).toBe(false);
+});
+
+// Last: it restarts the node.
+test.skipIf(!here)("a session that ran on through a node update runs its next command in the agent's home", async () => {
+  const envFile = envOf("s-agent").CLAUDE_ENV_FILE!;
+  const pid = service.store.session("s-agent")!.local.pid;
+  await service.shutdown();
+  // As a node from before agents had homes of their own wrote it: nothing names a home.
+  writeSessionEnv(envFile, []);
+  expect(inShell("s-agent", 'echo "$HOME"')).toBe(person.dir);
+  service = await SessionService.start(sessionConfig(person.dir));
+  expect(service.store.session("s-agent")!.local.pid).toBe(pid);
+  const home = inShell("s-agent", 'echo "$HOME"');
+  expect(home.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
+  await ok("send", { sessionId: "s-agent", runId: "r2", text: "next turn" });
+  await until("the adopted agent's next run", () => summary("s-agent")?.latestRun?.id === "r2" && summary("s-agent")?.latestRun?.status === "completed");
+  expect(inShell("s-agent", 'echo "$HOME"')).toBe(home);
 });

@@ -255,9 +255,10 @@ export function sessionVarsScript(botVars: Vars, secretNames?: ReadonlySet<strin
  * Antigravity and host monitors): clears fleetd's own `BASH_ENV` so nested bash commands don't re-source it,
  * prepends a legacy own-home setup if any, unsets harness auth/gateway variables inherited from the harness process,
  * and sources the session's bot-variables file and order script by path so no variable value ever sits in
- * `CLAUDE_ENV_FILE` (which Claude Code inlines into `bash -c` argv).
+ * `CLAUDE_ENV_FILE` (which Claude Code inlines into `bash -c` argv). `ownHomeLast` runs after those, with the same
+ * guard as `ownHome`: what of the session's own home a bot's or an order's variable must not undo.
  */
-export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScript?: string, ownHome?: string): string {
+export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScript?: string, ownHome?: string, ownHomeLast?: string): string {
   let out = `[ "\${BASH_ENV:-}" != ${shellQuote(scriptPath)} ] || unset BASH_ENV\n`;
   if (ownHome) out += `if [ -z "\${_FLEETD_SKIP_OWN_HOME:-}" ]; then\n${ownHome}fi\n`;
   out += `unset ${HARNESS_AUTH_VARS.join(" ")}\n`;
@@ -266,14 +267,15 @@ export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScr
     out += `if [ -r ${at} ]; then . ${at}; fi\n`;
   }
   if (orderScript) out += orderScript;
+  if (ownHomeLast) out += `if [ -z "\${_FLEETD_SKIP_OWN_HOME:-}" ]; then\n${ownHomeLast}fi\n`;
   return out;
 }
 
 /** Writes a session's `env.sh` (`CLAUDE_ENV_FILE` / `BASH_ENV`) and its sourced 0600 `env-vars.sh` atomically. */
-export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string, secretNames?: ReadonlySet<string>): void {
+export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string, secretNames?: ReadonlySet<string>, ownHomeLast?: string): void {
   const varsPath = sessionVarsPath(scriptPath);
   writeAtomic(varsPath, sessionVarsScript(botVars, secretNames));
-  writeAtomic(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
+  writeAtomic(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome, ownHomeLast));
 }
 
 function writeOrder(path: string, order: OrderFile, shown: string): void {
