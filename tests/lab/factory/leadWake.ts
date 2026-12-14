@@ -24,12 +24,22 @@ export async function leadWake(f: Factory) {
   // The writer asks from its own session: agent-mcp names it by the session its shell runs in.
   const question = "Which shelf holds the pears? (lab-question)";
   const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_lead", arguments: { question } } };
-  const w = f.workstream("Shelf check.");
-  const spawned = f.spawnWriter(w, "shelf check", `Check the shelves; ask your lead where the pears go.\nlab-run: printf '%s\\n' '${JSON.stringify(call)}' | fleetd agent-mcp --role worker`);
-  const taskId = spawned.taskId as string;
-  const asked = await f.waitTask(taskId, ["idle", "done"]);
-  const writer = asked.threadRef.threadId as string;
-  check(f.messages(writer).length === 1, `${taskId} ran one turn, its brief: ${JSON.stringify(f.messages(writer))}`);
+  const w = await f.workstream("Shelf check.");
+  const pipe = join(f.dir, "ask");
+  execFileSync("mkfifo", [pipe]);
+  const fd = openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK);
+  const answer = "Top shelf, left of the apples. (lab-answer)";
+  let taskId: string;
+  let writer: string;
+  try {
+    const spawned = await f.spawnWriter(w, "shelf check", `Check the shelves; ask your lead where the pears go.\nlab-run: read -r ready < "$FLEETD_LAB_DIR/ask" && printf '%s\\n' '${JSON.stringify(call)}' | fleetd agent-mcp --role worker`);
+    taskId = spawned.taskId as string;
+    writer = (await f.waitTask(taskId, ["running"])).threadRef.threadId as string;
+    const sent = await f.lead("message_agent", { taskId, message: answer }, question, () => writeSync(fd, "ready\n"));
+    check(sent.code === 0, `message_agent ${taskId}: ${sent.text}`);
+  } finally {
+    closeSync(fd);
+  }
 
   // The lead's next turn is given the question.
   const woke = await f.until(`the lead is woken with ${taskId}'s question`, 60_000, async () => {
@@ -40,9 +50,6 @@ export async function leadWake(f: Factory) {
   ok(`${taskId}'s ask_lead woke the lead; its next turn began: "${woke.split("\n")[0]!.slice(0, 90)}…"`);
 
   // The lead answers, and the writer's next turn is given the answer.
-  const answer = "Top shelf, left of the apples. (lab-answer)";
-  const sent = f.lead("message_agent", { taskId, message: answer });
-  check(sent.code === 0, `message_agent ${taskId}: ${sent.text}`);
   const heard = await f.until(`${taskId} is given the lead's answer`, 60_000, async () => {
     const turn = f.messages(writer).slice(1).find((m) => m.includes(answer));
     return turn ?? (await sleep(250), undefined);
@@ -63,7 +70,7 @@ export async function instructions(f: Factory) {
   await completed(cursor);
 
   // Keep the worker's original thread open as well. A lead message resumes the same agent.
-  const taskId = f.spawnWriter(f.workstream("Stock count"), "Count crates", "lab-monitor: Stock tally\n").taskId as string;
+  const taskId = (await f.spawnWriter(await f.workstream("Stock count"), "Count crates", "lab-monitor: Stock tally\n")).taskId as string;
   const worker = (await f.waitTask(taskId, ["done"])).threadRef.threadId as string;
   check(f.messages(worker).length === 1, "the worker started before any instructions were saved");
   const save = async (scope: "global" | "project", text: string) => {
@@ -74,13 +81,9 @@ export async function instructions(f: Factory) {
   const global = `Use metric units: ${randomUUID()}.`;
   const both = async (expected: string | undefined, question = `Stock count ${randomUUID()}`) => {
     const before = f.messages(lead).length;
-    const from = await f.cursor();
-    const sent = await f.person("chat_send", { projectRef: f.ref, text: question, clientRequestId: randomUUID() });
-    check(!sent.isError, `chat_send: ${JSON.stringify(sent.body)}`);
-    await completed(from);
     const n = f.messages(worker).length;
     const since = await f.cursor();
-    const answer = f.lead("message_agent", { taskId, message: question });
+    const answer = await f.lead("message_agent", { taskId, message: question }, question);
     check(answer.code === 0, `message_agent: ${answer.text}`);
     await f.waitEvent("the same worker answers", 60_000, { cursor: since, types: ["thread.completed"], match: (e) => e.threadId === worker });
     for (const [who, turn] of [["lead", f.messages(lead)[before]], ["worker", f.messages(worker)[n]]] as const) {

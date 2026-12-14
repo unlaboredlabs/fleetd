@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { leadIn } from "../harness.ts";
 
 type Msg = Record<string, any>;
 
@@ -211,6 +212,16 @@ const turn = async (msg: Msg) => {
     await new Promise((r) => setTimeout(r, 5000));
   }
   const commands = [...text.matchAll(/^lab-run: (.+)$/gmu)].map((m) => m[1]!);
+  const script = process.env.FLEETD_LAB_DIR && path.join(process.env.FLEETD_LAB_DIR, "lead-call.json");
+  if (script && fs.existsSync(script)) {
+    const call = JSON.parse(fs.readFileSync(script, "utf8"));
+    const result = path.join(path.dirname(script), `${call.id}.out`);
+    if (cwd === call.root && text.includes(call.text) && !fs.existsSync(result)) {
+      const answer = leadIn(cwd, process.env)(call.name, call.args);
+      fs.writeFileSync(`${result}.tmp`, JSON.stringify({ threadId: process.env.FLEETD_THREAD_ID, answer }));
+      fs.renameSync(`${result}.tmp`, result);
+    }
+  }
   const slowMs = Number(/^lab-slow: (\d+)$/mu.exec(text)?.[1] ?? 0);
   const streamMs = Number(/^lab-stream: (\d+)$/mu.exec(text)?.[1] ?? 0);
   for (const [i, command] of commands.entries()) {

@@ -27,13 +27,13 @@ export const agentMessageLine = (to: ReadonlyArray<string>, text: string) => age
  * at once. Returns the agents' ids.
  */
 export async function seedAgentMessages(f: Factory): Promise<{ readonly taskIds: ReadonlyArray<string> }> {
-  const w = f.workstream("Retry failed uploads.");
+  const w = await f.workstream("Retry failed uploads.");
   const id = (t: Body) => t.taskId as string;
   // The limiter's writer stays busy for a while, so the others reach it running.
-  const limiter = id(f.spawnWriter(w, "Rate-limit the upload API", "lab-run: sleep 25\nlab-run: sleep 5\n"));
+  const limiter = id(await f.spawnWriter(w, "Rate-limit the upload API", "lab-run: sleep 25\nlab-run: sleep 5\n"));
   await f.waitTask(limiter, ["running"]);
   const errors = id(
-    f.spawnWriter(
+    await f.spawnWriter(
       w,
       "Show upload errors in the app",
       [
@@ -46,7 +46,7 @@ export async function seedAgentMessages(f: Factory): Promise<{ readonly taskIds:
   await f.waitTask(errors, ["done"], 60_000);
   await f.waitTask(limiter, ["done"], 60_000);
   const retry = id(
-    f.spawnWriter(
+    await f.spawnWriter(
       w,
       "Retry failed uploads",
       [

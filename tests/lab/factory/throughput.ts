@@ -41,10 +41,10 @@ export async function throughput(f: Factory) {
 
   // Two writers at once, no policy file.
   check(!fs.existsSync(path.join(project.root, ".fleetd")), "the project has no .fleetd/");
-  const w = f.workstream("Restock report.");
+  const w = await f.workstream("Restock report.");
   const prompt = `Run the project's tests.\nlab-run: ${TEST_COMMAND} 2>&1 | tail -n 3`;
   const spawnedAt = await f.cursor();
-  const spawned = [f.spawnWriter(w, "restock tests one", prompt), f.spawnWriter(w, "restock tests two", prompt)];
+  const spawned = [await f.spawnWriter(w, "restock tests one", prompt), await f.spawnWriter(w, "restock tests two", prompt)];
   ok(`spawn_agent with no policy file: ${spawned.map((t) => `${t.taskId} ${t.state}`).join(", ")}`);
   // The slot board, sampled until both are done: both must count against the cap at the same moment.
   let mostRunning = 0;

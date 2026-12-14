@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { type Body, callToolWith, check, descendants, fleetdCommand, type Lead, leadIn, log, ok, openWorkstream, type ProcInfo, sharedCaches, sleep, stillRuns, until, waitEventWith } from "../harness.ts";
+import { type Body, callToolWith, check, descendants, fleetdCommand, type Lead, leadIn, type LeadOut, log, ok, type ProcInfo, sharedCaches, sleep, stillRuns, until, waitEventWith } from "../harness.ts";
 import { createProject, type Project, stateDiff, treeBytes } from "./project.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -32,13 +32,13 @@ export interface Factory {
   readonly cursor: () => Promise<number>;
   readonly until: typeof until;
   /** fleetd's lead tools as the project's lead calls them, through the node's socket in the project's root. */
-  readonly lead: Lead;
+  readonly lead: (name: string, args: Body, text?: string, trigger?: () => void) => Promise<LeadOut>;
   /** The same as another of the machine's projects' lead calls them, from its root. */
   readonly leadAt: (root: string) => Lead;
   /** Opens a workstream (an order) the harness drives itself; returns its id. */
-  readonly workstream: (title: string) => string;
+  readonly workstream: (title: string) => Promise<string>;
   /** Spawns a writer under `workstreamId` with spawn_agent; returns the task as spawned. */
-  readonly spawnWriter: (workstreamId: string, title: string, prompt: string) => Body;
+  readonly spawnWriter: (workstreamId: string, title: string, prompt: string) => Promise<Body>;
   readonly task: (taskId: string) => Promise<Body>;
   /** Every event after `cursor` (of `types`, if given), in hub order. */
   readonly eventsSince: (cursor: number, types?: ReadonlyArray<string>) => Promise<Array<Body>>;
@@ -110,7 +110,7 @@ function labEnv(dir: string): { readonly PATH: string; readonly env: (home: stri
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
   // FLEETD_LAB_DIR: where the stand-in finds replies.json, the lab's canned replies (fakeClaude.ts).
-  fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nFLEETD_LAB_DIR='${dir}' exec '${process.execPath}' '${path.join(HERE, "fakeClaude.ts")}' "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nFLEETD_LAB_DIR='${dir}' FLEETD_CLI_BIN=fleetd exec '${process.execPath}' '${path.join(HERE, "fakeClaude.ts")}' "$@"\n`, { mode: 0o755 });
   const [fleetdBin, fleetdPrefix] = fleetdCommand([]);
   fs.writeFileSync(path.join(bin, "fleetd"), `#!/bin/sh\nexec ${[fleetdBin, ...fleetdPrefix].map((a) => `'${a}'`).join(" ")} "$@"\n`, { mode: 0o755 });
   const PATH = `${bin}:${process.env.PATH ?? ""}`;
@@ -251,7 +251,6 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
     ok(`project ${ref.projectId}: ${project.root}, origin ${execFileSync("git", ["remote", "get-url", "origin"], { cwd: project.root, encoding: "utf8" }).trim()}`);
 
     const nodeSock = path.join(nodeHome, "node.sock");
-    const lead = leadIn(project.root, { HOME: machineHome, PATH, FLEETD_NODE_SOCK: nodeSock });
     const nodePid = () => live(`node-${machine}`)?.child.pid;
     const stopNode = async (signal: "SIGTERM" | "SIGKILL") => {
       const node = live(`node-${machine}`);
@@ -281,11 +280,31 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
       waitEvent,
       cursor,
       until,
-      lead,
+      lead: async (name, args, text = name, trigger) => {
+        const id = crypto.randomUUID();
+        const result = path.join(dir, `${id}.out`);
+        const from = await cursor();
+        const script = path.join(dir, "lead-call.json");
+        fs.writeFileSync(`${script}.tmp`, JSON.stringify({ root: fs.realpathSync(project.root), text, name, args, id }));
+        fs.renameSync(`${script}.tmp`, script);
+        if (trigger) trigger();
+        else {
+          const sent = await factory.person("chat_send", { projectRef: ref, text, clientRequestId: id });
+          check(!sent.isError, `chat_send: ${JSON.stringify(sent.body)}`);
+        }
+        await waitEvent(`lead calls ${name}`, 60_000, { cursor: from, types: ["thread.completed"],
+          match: event => fs.existsSync(result) && JSON.parse(fs.readFileSync(result, "utf8")).threadId === event.threadId });
+        return JSON.parse(fs.readFileSync(result, "utf8")).answer as LeadOut;
+      },
       leadAt: (root) => leadIn(root, { HOME: machineHome, PATH, FLEETD_NODE_SOCK: nodeSock }),
-      workstream: (title) => openWorkstream(check, lead, title, { why: "the factory lab", doneWhen: ["the harness closes it"] }),
-      spawnWriter: (workstreamId, title, prompt) => {
-        const out = lead("spawn_agent", { workstreamId, title, kind: "write", profile: "medium", prompt });
+      workstream: async (title) => {
+        const brief = { goal: title, why: "the factory lab", pointers: [], constraints: [], doneWhen: ["the harness closes it"] };
+        const out = await factory.lead("brief", { text: title, brief }, title);
+        check(out.code === 0 && typeof out.result?.workstreamId === "string", `brief with text: ${out.text}`);
+        return out.result!.workstreamId as string;
+      },
+      spawnWriter: async (workstreamId, title, prompt) => {
+        const out = await factory.lead("spawn_agent", { workstreamId, title, kind: "write", profile: "medium", prompt }, title);
         check(out.code === 0 && typeof out.result?.task?.taskId === "string", `spawn_agent ${title}: ${out.text}`);
         return out.result!.task as Body;
       },
