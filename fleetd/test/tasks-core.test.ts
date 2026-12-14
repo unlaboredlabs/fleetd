@@ -95,6 +95,9 @@ test("a node stop resumes the task in its thread with the recover note; a second
   expect(sent?.thread).toEqual({ machineId: "lab-a", threadId: "s1" });
   expect(sent?.message.endsWith("and also this")).toBe(true);
   expect(sent?.message).toContain("the node on lab-a stopped");
+  // A cut-off step may have landed (a push, a comment): the agent checks its outcome before repeating it.
+  expect(sent?.message).toContain("check whether it finished before running it again");
+  expect(sent?.message).not.toContain("rerun the step");
   expect(k.t.get("T1")?.recovery?.resumedAt).toBeDefined();
   // claude exits twice the same way: the second is not resumed.
   // The continued run is the one the send's request id names.
