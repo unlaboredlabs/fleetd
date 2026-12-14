@@ -20,6 +20,7 @@ import { trainArea } from "../src/hub/train/index.ts";
 import { scheduledPass } from "../src/hub/train/scheduled.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { standing } from "../src/hub/project_lead/checker_turn.ts";
+import { projectMessage } from "../src/hub/project_lead/bridge.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
@@ -36,7 +37,7 @@ import { HubHost } from "../src/hub/train/hub_host.ts";
 import { wakes } from "../src/hub/wakes/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { answering, nodeTurn, turnFor } from "./lead-input.ts";
-import { FakePorts, GIB } from "./tasks-kit.ts";
+import { FakePorts, GIB, launchNode } from "./tasks-kit.ts";
 import { AT, key, kit, project, workstream } from "./work-kit.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
@@ -234,21 +235,30 @@ test("an approved fix writer starts from a red-main CI wake, on a shared order a
 });
 
 test("another bot's project_message opens a shared order and starts its writer in that same turn", async () => {
-  const { hub, callLead, ports } = await setup("write");
+  const { hub, callLead, ports, queue } = await setup("write");
   const accounts = new ClaudeAccountStore(hub.db);
   accounts.putHubApi(held);
+  accounts.setThreadAccount(bot.machineId, thread.threadId, { kind: "hub" });
   accounts.setSettings({ membersUseHubApi: false });
-  ports.claudeRefusal = hubTaskPorts(hub).claudeRefusal;
+  const from = { machineId: bot.machineId, projectId: "storefront" };
+  project(hub, from);
+  queue.writer.sendWith = async (target, _message, id) => {
+    nodeTurn(hub, target, [sendRunId(target, id)]);
+    return {};
+  };
   const text = "Add an export";
-  const ask = chat(hub).add(bot, { author: "agent", by: "Storefront", lead: { handle: "N1" }, text, delivery: "turn" }).message;
-  answering(hub, bot, ask);
-  const opened = await callLead({ op: "brief_create", asked: ask.lead!.handle, text, brief: { goal: text, why: "Report", constraints: [], pointers: [], doneWhen: ["Ready"] } });
+  const { handle } = await projectMessage(hub, from, { project: bot.projectId, text });
+  expect(leadOrigin(hub, bot)).toEqual({ kind: "background" });
+  const launches = launchNode(hub, bot.machineId);
+  const actual = hubTaskPorts(hub);
+  ports.claudeRefusal = actual.claudeRefusal;
+  ports.launch = actual.launch;
+  const opened = await callLead({ op: "brief_create", asked: handle, text, brief: { goal: text, why: "Report", constraints: [], pointers: [], doneWhen: ["Ready"] } });
   if ("error" in opened) throw new Error(opened.error.message);
   const workstreamId = String(opened.result.workstreamId);
   expect(readWorkstream(hub.db.conn, workstreamId)?.startedBy).toBeUndefined();
   expect(await callLead({ op: "task_spawn", workstreamId, kind: "write", title: text, prompt: text })).toMatchObject({ result: { task: { workstreamId, state: "running" } } });
-  expect(ports.launches.at(-1)?.request.orderId).toBe(workstreamId);
-  expect(forTask(hub.db, () => "runs", bot, workstreamId, bot.machineId)).toEqual({ kind: "hub" });
+  expect(launches).toMatchObject([{ claudeAccount: { kind: "hub" }, orderId: workstreamId }]);
 });
 
 test("the lead answers its own agent's question in a turn another person's message started", async () => {

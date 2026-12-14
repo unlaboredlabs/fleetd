@@ -3,6 +3,9 @@
 import type { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { link } from "../src/hub/link/index.ts";
+import { CAP_CLAUDE_ACCOUNTS, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -11,11 +14,26 @@ import { type CmdOutput, type LaunchRequest, PortError, type TaskPorts, type Thr
 import type { BranchPrError } from "../src/hub/tasks/pr.ts";
 import type { SpawnAsk } from "../src/hub/tasks/resolve.ts";
 import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../src/shared/contracts.ts";
-import type { WorktreeBase } from "../src/shared/sessions.ts";
+import type { SessionLaunch, WorktreeBase } from "../src/shared/sessions.ts";
 import { kit, project, workstream } from "./work-kit.ts";
 
 export const P: ProjectRef = { machineId: "lab-a", projectId: "p1" };
 export const GIB = 2 ** 30;
+
+export function launchNode(hub: Hub, machineId: string) {
+  const calls: SessionLaunch[] = [];
+  const executor = executors(hub);
+  link(hub).can = (_, cap) => cap === CAP_EXACT_REVIEW || cap === CAP_CLAUDE_ACCOUNTS;
+  executor.rememberRunner(machineId, { runner: "claude", supported: ">=2", versionOk: true, login: "logged_in" });
+  executor.callPatient = async (_, operation, call) => {
+    if (call.op !== "launch") throw new Error(`Unexpected ${operation}`);
+    calls.push(call);
+    const at = new Date(hub.clock.now()).toISOString();
+    return { kind: "launched", summary: { sessionId: call.sessionId, projectId: call.projectId, title: "Review", status: "running",
+      runtimeMode: call.runtimeMode, model: call.model!, effort: call.effort!, createdAt: at, updatedAt: at } };
+  };
+  return calls;
+}
 
 type Sent = { thread: ThreadRef; message: string; id: string };
 

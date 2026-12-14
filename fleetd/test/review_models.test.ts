@@ -5,8 +5,6 @@ import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
-import { executors } from "../src/hub/executor/index.ts";
-import { link } from "../src/hub/link/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { bindInput, inputOrigin } from "../src/hub/leads/inputs.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -28,11 +26,9 @@ import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { NEEDS_YOU_PREFIX } from "../src/hub/train/notes.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
-import { CAP_CLAUDE_ACCOUNTS, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
-import type { SessionLaunch } from "../src/shared/sessions.ts";
 import { assignedReviewer, hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
-import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
+import { FakePorts, launchNode, tasksKit, until } from "./tasks-kit.ts";
 import { project, workstream } from "./work-kit.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
@@ -325,20 +321,6 @@ async function sharedReview() {
   return { ...setup, change };
 }
 
-function reviewNode(hub: Hub) {
-  const calls: SessionLaunch[] = [];
-  const executor = executors(hub);
-  link(hub).can = (_, cap) => cap === CAP_EXACT_REVIEW || cap === CAP_CLAUDE_ACCOUNTS;
-  executor.rememberRunner(PROJECT.machineId, { runner: "claude", supported: ">=2", versionOk: true, login: "logged_in" });
-  executor.callPatient = async (_, operation, call) => {
-    if (call.op !== "launch") throw new Error(`Unexpected ${operation}`);
-    calls.push(call);
-    const at = new Date(hub.clock.now()).toISOString();
-    return { kind: "launched", summary: { sessionId: call.sessionId, projectId: call.projectId, title: "Review", status: "running",
-      runtimeMode: call.runtimeMode, model: call.model!, effort: call.effort!, createdAt: at, updatedAt: at } };
-  };
-  return calls;
-}
 
 test("train reviewers start on a shared order's own account after the writer's completion wake", async () => {
   const { l, hub, ports, host, tasks, lead, order } = sharedSetup();
@@ -355,7 +337,7 @@ test("train reviewers start on a shared order's own account after the writer's c
   expect(ports.launches).toHaveLength(1);
   expect(host.assignedReviewers({ projectRef: PROJECT, taskId: task.taskId, workstreamId: order.workstreamId, branch: task.branch } as Change))
     .toEqual([pick]);
-  const calls = reviewNode(hub);
+  const calls = launchNode(hub, PROJECT.machineId);
   ports.launch = hubTaskPorts(hub).launch;
   k.host.task = id => host.task(id) ?? k.host.tasks.get(id);
   Object.assign(k.host, { assignedReviewers: host.assignedReviewers.bind(host) });
