@@ -356,6 +356,10 @@ export class Link {
     return this.loads.get(machineId);
   }
 
+  accountLimits() {
+    return [...this.loads.values()].flatMap((load) => load.limits ?? []);
+  }
+
   /** What keeps the machine busy, as its node's latest heartbeat said. */
   busy(machineId: string): NodeBusy | undefined {
     return this.busyBy.get(machineId);
@@ -836,7 +840,9 @@ export class Link {
     const hostsChanged =
       load?.hosts !== undefined && JSON.stringify(this.loads.get(machineId)?.hosts) !== JSON.stringify(load.hosts);
     const why = load ? guardWhy(load, was?.guard ?? false) : undefined;
-    const braked = load ? brake(load.limits ?? [], was?.brake ?? false, now, nodeNow) : undefined;
+    // The machine's own login's windows and the workspace key's: a person's account's are its room, which their next
+    // launch picks by (claude_accounts/room.ts).
+    const braked = load ? brake((load.limits ?? []).filter((l) => l.account === undefined || l.account === "hub"), was?.brake ?? false, now, nodeNow) : undefined;
     const network = this.networkProblem(machineId);
     if (load) this.loads.set(machineId, load);
     else this.loads.delete(machineId);

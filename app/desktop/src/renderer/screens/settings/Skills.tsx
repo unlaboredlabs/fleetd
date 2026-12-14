@@ -38,13 +38,12 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
   const where = scopeName(scope, projects);
   const [dialog, setDialog] = useState<Dialogs>(null);
   return (
-    <>
-      <SettingsRow
-        reveal="agents.skills"
-        title="Skills"
-        hint={`Step-by-step workflows ${where}'s agents can follow: those in its repo, its own, and the workspace-wide ones. If two have the same name, the first one listed is used. Type $ in the chat to name one.`}
-        control={<SkillActions onOpen={setDialog} />}
-      />
+    <SettingsSection
+      reveal="agents.skills"
+      title="Skills"
+      hint={`Step-by-step workflows ${where}'s agents can follow: those in its repo, its own, and the workspace-wide ones. If two have the same name, the first one listed is used. Type $ in the chat to name one.`}
+      aside={<SkillActions onOpen={setDialog} />}
+    >
       <SkillList
         key={scopeKey(scope)}
         scope={scope}
@@ -67,7 +66,7 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
           />
         )}
       />
-    </>
+    </SettingsSection>
   );
 }
 
@@ -160,7 +159,7 @@ function SkillList(props: { scope: Scope; where: string; dialog: Dialogs; onDial
         onBack={close}
         detail={current ? {
           title: current.name,
-          children: <SkillEditor key={rowKey(current)} skill={current} scope={scope} onGone={close} />,
+          children: <SettingsSection title="Skill"><SkillEditor key={rowKey(current)} skill={current} scope={scope} onGone={close} /></SettingsSection>,
         } : null}
       />
       <NewSkill open={props.dialog === "new"} scope={scope} where={where} taken={writable} onClose={() => props.onDialog(null)} onMade={(name) => setSelected(`${target(scope).scope}/${name}`)} />

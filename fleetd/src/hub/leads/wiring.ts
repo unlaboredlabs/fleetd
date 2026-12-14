@@ -55,6 +55,7 @@ export function wire(hub: Hub): void {
           mcpRole: "lead",
           projectRef: bot,
           ...(account === undefined ? {} : { claudeAccount: account }),
+          ...(input.payer !== undefined ? { payer: input.payer } : {}),
         });
         return out.threadId;
       } catch (error) {

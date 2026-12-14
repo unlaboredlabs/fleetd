@@ -66,6 +66,10 @@ const claudeOf = (membersUseHubApi: boolean): Record<string, JsonObject> => ({
     person: ref(sam),
     mayUseHubApi: true,
     subscription: { sealedOn, connectedAt: "2026-10-12T09:30:00.000Z", lastTest: tested("2026-10-19T08:12:00.000Z") },
+    accounts: [
+      { account: { kind: "person", personId: sam["personId"] as string }, sealedOn, connectedAt: "2026-10-12T09:30:00.000Z", limited: true, limitedUntil: "2026-10-19T14:00:00.000Z" },
+      { account: { kind: "person", personId: sam["personId"] as string, accountId: `${sam["personId"] as string}.${"b".repeat(32)}` }, sealedOn, connectedAt: "2026-10-18T09:00:00.000Z", room: 62 },
+    ],
     runsOn: ownAccount(sam),
   },
   [alice["personId"] as string]: { person: ref(alice), choice: "hub_api", mayUseHubApi: true, runsOn: hubAccount },
@@ -98,6 +102,8 @@ const googleAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject =
   const id = me["personId"] as string;
   const mine = id === sam["personId"];
   const mayUseHubApi = mine || membersUseHubApi || me["role"] !== "member";
+  const subscription = { connectedAt: "2026-10-18T09:00:00.000Z", plan: "Google AI Pro", sealedOn };
+  const account = { kind: "person", personId: id };
   return {
     provider: "google",
     hubApi: { sealedOn, updatedAt: "2026-10-12T09:20:00.000Z", updatedBy: ref(sam) },
@@ -107,7 +113,7 @@ const googleAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject =
       person: ref(me),
       mayUseHubApi,
       ...(mine
-        ? { choice: "subscription", subscription: { connectedAt: "2026-10-18T09:00:00.000Z", plan: "Google AI Pro", sealedOn }, runsOn: { kind: "account", account: { kind: "person", personId: id } } }
+        ? { choice: "subscription", subscription, accounts: [{ account, ...subscription }], runsOn: { kind: "account", account } }
         : { runsOn: mayUseHubApi ? hubAccount : { kind: "refused", message: "Connect your Google Antigravity to start this order.", fix: "Open Settings › AI › Google Antigravity." } }),
     },
   };
@@ -118,11 +124,12 @@ const openaiAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject =
   const google = googleAccounts(me, membersUseHubApi);
   const mine = (google["me"] as JsonObject)["subscription"] !== undefined;
   const person = google["me"] as JsonObject;
+  const subscription = { connectedAt: "2026-10-18T09:00:00.000Z", plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: "5d0c2e91" }] };
   return {
     ...google,
     provider: "openai",
     me: mine
-      ? { ...person, subscription: { connectedAt: "2026-10-18T09:00:00.000Z", plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: "5d0c2e91" }] } }
+      ? { ...person, subscription, accounts: [{ account: { kind: "person", personId: me["personId"] as string }, ...subscription, room: 84 }] }
       : person["runsOn"] && (person["runsOn"] as JsonObject)["kind"] === "refused"
         ? { ...person, runsOn: { kind: "refused", message: "Connect your OpenAI to start this order.", fix: "Open Settings › AI › OpenAI." } }
         : person,

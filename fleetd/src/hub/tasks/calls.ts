@@ -4,7 +4,8 @@ import type { ProjectRef, Task, TaskState } from "../../shared/contracts.ts";
 import { internalError, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
-import { requireTurnAccount } from "../leads/order_account.ts";
+import { type LaunchAt, requireTurnAccount } from "../leads/order_account.ts";
+import { modelOf } from "./ports.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
 import { notes as botNotes } from "../steer/dm.ts";
@@ -103,8 +104,8 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
-      requireTurnAccount(hub, caller, spawn.workstreamId);
       if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
+      requireTurnAccount(hub, caller, spawn.workstreamId, undefined, await spawnLaunch(hub, t, r, spawn));
       const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawned = await t.spawnNoted(lead, spawn);
       const task = spawned.task;
@@ -187,5 +188,24 @@ export function registerLeadCalls(hub: Hub): void {
     // The steer area's `task_message` goes through its steers, as the Rust hub's steer::wire replaces this one.
     if (op === "task_message" && calls.handler(op)) continue;
     calls.register(op, (caller, call) => leadCall(hub, tasksOf(hub), caller, call));
+  }
+}
+
+/** Where a spawn's agent would launch: the model of the profile it would get, on the machine its checkout is on (the
+ * lead's, once the bot moved); undefined when that can't be read yet (the spawn then refuses on its own). */
+async function spawnLaunch(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): Promise<LaunchAt | undefined> {
+  try {
+    const profile = t.ports.spawnProfile(r, {
+      kind: spawn.kind,
+      ...(spawn.model !== undefined ? { model: spawn.model } : {}),
+      ...(spawn.reasoning !== undefined ? { reasoning: spawn.reasoning } : {}),
+      ...(spawn.profile !== undefined ? { profile: spawn.profile } : {}),
+      ...(spawn.reviewProfile !== undefined ? { reviewProfile: spawn.reviewProfile } : {}),
+      ...(spawn.routine === true ? { routine: true } : {}),
+    });
+    const model = modelOf(hub, r, profile);
+    return model === undefined ? undefined : { model, machine: await t.spawnMachine(r, spawn) };
+  } catch {
+    return undefined;
   }
 }

@@ -402,7 +402,7 @@ export const ChatList = memo(function ChatList(props: {
   const { rows, openAt, openSeq, openPart, openTop, visitSeq = 0, sent, entering, active = true } = props;
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const mineLatest = useMemo(() => rows.findLast(isMineRow)?.key, [rows]);
-  useGlide(virtualizer, rows);
+  useGlide(virtualizer, rows, active);
 
   // Open at the newest row and keep the end in view as rows measure and stream, until the reader scrolls. A link
   // (a notification's, or Show) opens the chat at a message instead, and keeps that message in view the same way:

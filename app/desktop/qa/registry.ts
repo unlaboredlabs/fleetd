@@ -619,6 +619,7 @@ export const screens: readonly Screen[] = [
   { id: "phone", route: `${CHAT}/phone`, fixtures: ["sessions-phone"] },
   { id: "sessions", route: `${CHAT}/phone/${SESSION.lend}`, fixtures: ["sessions-phone"], variant: "phone" },
   { id: "settings.hub.machine", route: "#/settings/hub/machines/mac", fixtures: ["sessions-phone"] },
+  { id: "settings.accounts", route: "#/settings/accounts", fixtures: ["connections-tailnet"] },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
   // A Markdown report drawn with every report block: charts, tiles, a heatmap, a diagram, checks, a bad block's table.
   { id: "artifact", route: `${CHAT}/artifacts/checkout-week-49`, fixtures: ["artifacts-report"] },

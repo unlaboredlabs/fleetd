@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
-import { SIGNED_OUT_NOTE } from "../../src/shared/key_fallback.ts";
+import { ACCOUNT_MOVED_NOTE, SIGNED_OUT_NOTE } from "../../src/shared/key_fallback.ts";
 import { KEY_GONE_MARK, signedOutRefusal } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
@@ -191,6 +191,142 @@ test("an agent whose person removed their Google sign-in goes on on the team's k
     expect(said).toContain("carry on");
   } finally {
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("a lead's turn for another person runs on that person's Google sign-in, in a new conversation told why with its brief", async () => {
+  writeFileSync(signin, "");
+  const folder = (id: string) => join(home.dir, "node", "model-accounts", "google", id);
+  const accountId = `p_bbbbbbbb.${"a".repeat(32)}`;
+  for (const id of ["p_aaaaaaaa", "p_bbbbbbbb", accountId]) {
+    mkdirSync(join(folder(id), "antigravity-cli"), { recursive: true });
+    writeFileSync(join(folder(id), "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  }
+  const google = (id: string) => ({ provider: "google", account: { kind: "person", personId: id } });
+  const prompts = () =>
+    readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      .filter((m) => m.method === "session/prompt").map((m) => m.params?.prompt?.[0]?.text as string);
+  const done = (run: string) => () => (summary("gm1")?.latestRun?.id === run && summary("gm1")?.latestRun?.status === "completed" ? true : undefined);
+  try {
+    await ok("launch", { sessionId: "gm1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    await until("Ada's turn", done("r1"));
+    expect(JSON.parse(readFileSync(started, "utf8")).argv).toEqual(["acp", "--gemini-dir", folder("p_aaaaaaaa")]);
+    // Bo's turn: the process on Ada's sign-in ends between turns, and his runs on his, in a new conversation.
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "gm1", runId: "r2", text: "Bo asks", modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's turn", done("r2"));
+    expect(JSON.parse(readFileSync(started, "utf8")).argv).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    expect(service.store.session("gm1")?.local.modelAccount).toEqual(google("p_bbbbbbbb"));
+    const [said] = prompts();
+    expect(said).toContain(ACCOUNT_MOVED_NOTE);
+    expect(said).toContain("lead the bot");
+    expect(said).toContain("Bo asks");
+    // His next turn goes on in the same conversation, with no note.
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "gm1", runId: "r3", text: "Bo again", modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's next turn", done("r3"));
+    expect(prompts()).toEqual(["Bo again"]);
+    await ok("send", { sessionId: "gm1", runId: "limited", text: "limit-once: change the invoice date", modelAccount: google("p_bbbbbbbb") });
+    await until("the follow-up to hit a limit", () => summary("gm1")?.latestRun?.failure?.class === "usage_limit" ? true : undefined);
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "gm1", runId: "r4", text: "continue", usageRetry: true, modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb", accountId } } });
+    await until("Bo's turn on his second sign-in", done("r4"));
+    expect(prompts()[0]).toContain("lead the bot");
+    expect(prompts()[0]).toContain("change the invoice date");
+    expect(JSON.parse(readFileSync(started, "utf8")).argv).toEqual(["acp", "--gemini-dir", folder(accountId)]);
+    expect(summary("gm1")?.usageAccount).toBe(`google:${accountId}`);
+    await ok("stop", { sessionId: "gm1" });
+  } finally {
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("Bo's turn sent with leave to fall back, on his Google plan at its limit, finishes once on the team's key, never back on his plan", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  writeFileSync(signin, "");
+  const folder = (id: string) => join(home.dir, "node", "model-accounts", "google", id);
+  for (const id of ["p_aaaaaaaa", "p_bbbbbbbb"]) {
+    mkdirSync(join(folder(id), "antigravity-cli"), { recursive: true });
+    writeFileSync(join(folder(id), "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  }
+  const google = (id: string) => ({ provider: "google", account: { kind: "person", personId: id } });
+  const prompts = () =>
+    readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      .filter((m) => m.method === "session/prompt").map((m) => m.params?.prompt?.[0]?.text as string);
+  const done = (run: string) => () => (summary("gf1")?.latestRun?.id === run && summary("gf1")?.latestRun?.status === "completed" ? true : undefined);
+  try {
+    await ok("launch", { sessionId: "gf1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    await until("Ada's turn", done("r1"));
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "gf1", runId: "r2", text: "plan-limit: Bo asks", keyFallback: true, modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's turn, on the key", done("r2"));
+    expect(service.store.session("gf1")?.local.modelAccount).toEqual({ provider: "google", account: { kind: "hub" } });
+    // Once on his plan, which hit its limit, then once on the key: never his plan again.
+    expect(prompts()).toHaveLength(2);
+    expect(JSON.parse(readFileSync(started, "utf8")).argv).not.toContain(folder("p_bbbbbbbb"));
+    await ok("stop", { sessionId: "gf1" });
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+/** Ada's and Bo's Google sign-ins on this machine, and what a session `id`'s agy was asked and started on. */
+function twoSignins(id: string) {
+  writeFileSync(signin, "");
+  const folder = (p: string) => join(home.dir, "node", "model-accounts", "google", p);
+  for (const p of ["p_aaaaaaaa", "p_bbbbbbbb"]) {
+    mkdirSync(join(folder(p), "antigravity-cli"), { recursive: true });
+    writeFileSync(join(folder(p), "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  }
+  const google = (p: string) => ({ provider: "google", account: { kind: "person", personId: p } });
+  const prompts = () =>
+    readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      .filter((m) => m.method === "session/prompt").map((m) => m.params?.prompt?.[0]?.text as string);
+  const done = (run: string) => () => (summary(id)?.latestRun?.id === run && summary(id)?.latestRun?.status === "completed" ? true : undefined);
+  const on = () => JSON.parse(readFileSync(started, "utf8")).argv;
+  return { folder, google, prompts, done, on };
+}
+
+test("a turn for Bo queued behind Ada's waits for her turn's end, then runs on his sign-in with his own key leave, never on her process", async () => {
+  const { folder, google, prompts, done, on } = twoSignins("gq1");
+  try {
+    await ok("launch", { sessionId: "gq1", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa"), keyFallback: true });
+    const pending = await until("Ada's turn waits on a permission", () => summary("gq1")?.pendingPermission);
+    expect(service.store.session("gq1")?.local.keyFallback).toBe(true);
+    writeFileSync(agyLog, "");
+    expect(await ok("send", { sessionId: "gq1", runId: "r2", text: "Bo order wake", modelAccount: google("p_bbbbbbbb") })).toMatchObject({ queued: true });
+    await ok("answer", { sessionId: "gq1", requestId: pending.requestId, decision: { behavior: "allow" } });
+    await until("Bo's turn", done("r2"));
+    expect(on()).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    const [said, ...rest] = prompts();
+    expect(rest).toEqual([]);
+    expect(said).toContain(ACCOUNT_MOVED_NOTE);
+    expect(said).toContain("Bo order wake");
+    // Ada's leave to go on on the workspace's key stayed with her sign-in: Bo's send carried none.
+    expect(service.store.session("gq1")?.local.keyFallback).toBeUndefined();
+    await ok("stop", { sessionId: "gq1" });
+  } finally {
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("Bo's send while the lead still starts ahead on Ada's sign-in moves it to his first, and his later turns stay there", async () => {
+  const { folder, google, prompts, done, on } = twoSignins("ga1");
+  try {
+    await ok("launch", { sessionId: "ga1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", ahead: true, role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "ga1", runId: "r2", text: "Bo asks", modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's turn", done("r2"));
+    expect(on()).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "ga1", runId: "r3", text: "Bo asks again", modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's next turn", done("r3"));
+    expect(on()).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    expect(prompts()).toEqual(["Bo asks again"]);
+    await ok("stop", { sessionId: "ga1" });
+  } finally {
     rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
   }
 });

@@ -1,26 +1,5 @@
-import {
-  ArrowLeft,
-  BookOpen,
-  Building2,
-  CalendarClock,
-  ChartColumn,
-  LayoutGrid,
-  ListChecks,
-  LockKeyhole,
-  Search,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkle,
-  X,
-} from "lucide-react";
-import {
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { ArrowLeft, Menu, Search, X } from "lucide-react";
+import { Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button, cx, tabPlace, underModal } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { HubScope, useHub, useToolQuery } from "../../src/data/react";
@@ -34,27 +13,11 @@ import { useServes } from "../admin/role";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { navigate } from "../shell/navigation";
 import { HeadSlot, useProjects } from "./parts";
-import { isProjectTab, pageOf, projectFor, PROJECT_TABS, useSettingsRoute, type Tab } from "./route";
+import { isProjectTab, pageOf, projectFor, PROJECT_TABS, useSettingsRoute } from "./route";
 import { openItem } from "./reveal";
 import { PAGE_LABEL, openOption, optionsFor, searchSettings, whereOf } from "./search";
 import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import n from "./sheet.module.css";
-
-const icons: Partial<Record<Tab, ReactNode>> = {
-  general: <SlidersHorizontal />,
-  projects: <LayoutGrid />,
-  ai: <Sparkle />,
-  "hub.people": <Building2 />,
-  vault: <LockKeyhole />,
-  "hub.usage": <ChartColumn />,
-};
-
-const botIcons = {
-  projects: <SlidersHorizontal />,
-  instructions: <BookOpen />,
-  automations: <CalendarClock />,
-  rules: <ShieldCheck />,
-};
 
 const noInput = {};
 
@@ -67,6 +30,7 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
   const here = useHub();
   const hub = on ?? here;
   const sheet = useRef<HTMLDivElement>(null);
+  const [showIndex, setShowIndex] = useState(false);
   const [head, setHead] = useState<HTMLDivElement | null>(null);
   // Esc closes the sheet, unless something in it took the key first (a menu, a dialog, a search with words in it).
   useEffect(() => {
@@ -78,11 +42,12 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
         )
       )
         return;
-      onClose();
+      if (showIndex) setShowIndex(false);
+      else onClose();
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
-  }, [onClose]);
+  }, [onClose, showIndex]);
   // A page's bar shows while it scrolls, and fades a moment after.
   useEffect(() => {
     const el = sheet.current;
@@ -121,14 +86,22 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
       <div
         ref={sheet}
         className={n.sheet}
+        data-index-open={showIndex || undefined}
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         tabIndex={-1}
       >
-        <HubScope key={hub.id} hub={hub}>
-          <Index />
-        </HubScope>
+        <Button className={n.menu} variant="ghost" iconOnly aria-label="Settings pages" title="Settings pages" aria-expanded={showIndex} onClick={() => setShowIndex(!showIndex)}>
+          <Menu aria-hidden />
+        </Button>
+        <div className={n.navigation} onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest("button")) setShowIndex(false);
+        }}>
+          <HubScope key={hub.id} hub={hub}>
+            <Index />
+          </HubScope>
+        </div>
         <div className={n.page}>
           <div className={n.head}>
             <div ref={setHead} className={n.headSlot} />
@@ -157,7 +130,6 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
 type Entry = {
   key: string;
   label: string;
-  icon: ReactNode;
   current: boolean;
   badge?: string | undefined;
   go: () => void;
@@ -180,7 +152,6 @@ function useGuideEntry(administers: boolean, startLeft: number | null): Entry | 
   return {
     key: "hub.setup",
     label: HUB_PAGES.setup,
-    icon: <ListChecks />,
     current: false,
     badge: guideBadge(left),
     go: () => navigate(guideScreen(hub)),
@@ -208,7 +179,6 @@ function BotIndex({ project }: { project: string }) {
           <Item key={key} entry={{
             key,
             label: key === "projects" ? "General" : PAGE_LABEL[key],
-            icon: botIcons[key],
             current: current === key,
             go: () => navigate({ id: "settings", tab: key, for: project }),
           }} />
@@ -219,12 +189,18 @@ function BotIndex({ project }: { project: string }) {
 }
 
 function Item({ entry }: { entry: Entry }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const active = entry.current;
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
   const warm = () => {
     void preloadSettingsTab(entry.key);
   };
   return (
     <button
       type="button"
+      ref={ref}
       className={n.item}
       aria-current={entry.current ? "page" : undefined}
       onClick={() => {
@@ -235,9 +211,6 @@ function Item({ entry }: { entry: Entry }) {
       onPointerEnter={warm}
       onFocus={warm}
     >
-      <span className={n.itemIcon} aria-hidden>
-        {entry.icon}
-      </span>
       <span className={n.itemLabel}>{entry.label}</span>
       {entry.badge === undefined ? null : (
         <span className={n.badge}>{entry.badge}</span>
@@ -280,7 +253,7 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
       <div className={n.indexHead}>
         <span className={n.indexTitle}>Settings</span>
       </div>
-      <SearchField query={query} setQuery={setQuery} first={results[0]} />
+      <SearchField query={query} setQuery={setQuery} />
       {searching ? (
         <div className={n.group} role="list" aria-label="Results">
           {results.length === 0 ? (
@@ -304,18 +277,22 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
           )}
         </div>
       ) : (
-        <div className={n.group}>
-          {sections.map(({ first, title, tabs }) => (
-            <Item key={first} entry={{
-              key: first,
-              label: title,
-              icon: icons[first],
-              current: tabs.includes(active) && (tab !== "hub.prompts" || administers),
-              go: () => navigate({ id: "settings", tab: first, at: id }),
-            }} />
+        <>
+          {sections.map(({ title, pages }) => (
+            <div className={n.group} key={title} role="group" aria-label={title}>
+              <span className={n.groupTitle}>{title}</span>
+              {pages.map((key) => (
+                <Item key={key} entry={{
+                  key,
+                  label: PAGE_LABEL[key],
+                  current: active === key || (key === "projects" && tab === "hub.prompts" && administers),
+                  go: () => navigate({ id: "settings", tab: key, at: id }),
+                }} />
+              ))}
+            </div>
           ))}
           {guide && <Item entry={guide} />}
-        </div>
+        </>
       )}
     </nav>
   );
@@ -340,16 +317,13 @@ function walkIndex(e: KeyboardEvent<HTMLElement>) {
 function SearchField({
   query,
   setQuery,
-  first,
 }: {
   query: string;
   setQuery: (q: string) => void;
-  first: ReturnType<typeof searchSettings>[number] | undefined;
 }) {
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && first) {
-      openOption(first);
-      setQuery("");
+    if (e.key === "Enter") {
+      e.currentTarget.closest("nav")?.querySelector<HTMLButtonElement>("[data-result]")?.click();
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       // To the first result, or with nothing typed, the index's first row.

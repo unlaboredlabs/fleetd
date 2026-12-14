@@ -119,36 +119,38 @@ export function ProjectList({ defaults, state, remember }: {
             action={<Button variant="primary" onClick={() => navigate({ id: "projects.add" })}>New bot</Button>} />
         ) : (
           <>
-            <div className={s.directoryBar}>
-              <input type="search" value={query} aria-label="Search bots" placeholder="Search bots"
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && query) {
-                    event.preventDefault();
-                    setQuery("");
-                  }
-                  const first = active[0] ?? archived[0];
-                  if (event.key === "Enter" && first) open(first);
-                }} />
-              <span>{matches.length} {matches.length === 1 ? "bot" : "bots"}</span>
-            </div>
-            {matches.length === 0 ? <GroupNote>No bots found.</GroupNote> : null}
-            {active.length > 0 ? (
-              <div className={s.botRows} role="list" aria-label="Bots">
-                {active.map((project) => (
-                  <div key={keyOf(project)} role="listitem" data-bot-key={keyOf(project)}>
-                    <button type="button" className={s.botRow} onClick={() => open(project)} title={[project.title, repoNames(project)].filter(Boolean).join(" · ")}>
-                      <ProjectAvatar project={project} size={32} />
-                      <span className={s.botName}>{project.title}</span>
-                      <ChevronRight size={14} aria-hidden />
-                    </button>
-                  </div>
-                ))}
+            <SettingsSection title="All bots" bare>
+              <div className={s.directoryBar}>
+                <input type="search" value={query} aria-label="Search bots" placeholder="Search bots"
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && query) {
+                      event.preventDefault();
+                      setQuery("");
+                    }
+                    const first = active[0] ?? archived[0];
+                    if (event.key === "Enter" && first) open(first);
+                  }} />
+                <span>{matches.length} {matches.length === 1 ? "bot" : "bots"}</span>
               </div>
-            ) : term === "" ? (
-              <EmptyState icon={<Avatar name="Bot" bot="idle" size={48} />} title="Every bot is archived"
-                action={<Button variant="primary" onClick={() => navigate({ id: "projects.add" })}>New bot</Button>} />
-            ) : null}
+              {matches.length === 0 ? <GroupNote>No bots found.</GroupNote> : null}
+              {active.length > 0 ? (
+                <div className={s.botRows} role="list" aria-label="Bots">
+                  {active.map((project) => (
+                    <div key={keyOf(project)} role="listitem" data-bot-key={keyOf(project)}>
+                      <button type="button" className={s.botRow} onClick={() => open(project)} title={[project.title, repoNames(project)].filter(Boolean).join(" · ")}>
+                        <ProjectAvatar project={project} size={32} />
+                        <span className={s.botName}>{project.title}</span>
+                        <ChevronRight size={14} aria-hidden />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : term === "" ? (
+                <EmptyState icon={<Avatar name="Bot" bot="idle" size={48} />} title="Every bot is archived"
+                  action={<Button variant="primary" onClick={() => navigate({ id: "projects.add" })}>New bot</Button>} />
+              ) : null}
+            </SettingsSection>
             {archived.length > 0 && (
               <SettingsSection title="Archived">
                 <SettingsList label="Archived">

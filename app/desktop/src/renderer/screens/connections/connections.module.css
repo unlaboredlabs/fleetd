@@ -495,27 +495,33 @@
   padding: 0;
   overflow: visible;
 }
-/* Spaced as Settings' sections are: room over each label, its rows close under it. */
+.inline .label,
+.inline .group {
+  border: 1px solid var(--settings-card-edge);
+  background: var(--settings-card);
+  padding-inline: var(--settings-inset);
+}
 .inline .label {
-  min-height: 0;
-  margin: var(--space-10) 0 var(--space-1);
+  margin: var(--settings-gap) 0 0;
+  padding-top: 19px;
+  border-radius: var(--settings-radius) var(--settings-radius) 0 0;
+  border-bottom: none;
 }
 .inline .body > .label:first-child {
   margin-top: 0;
 }
 .inline .labelText {
   color: var(--text);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-strong);
+  font-size: var(--settings-heading);
+  letter-spacing: -0.018em;
+  line-height: 22px;
 }
-/* Each list on a quiet card, as a Settings section's list is (settings/groups.module.css): past the column by its
-   padding, so the words keep the column's line. */
 .inline .group {
-  margin: var(--space-1) calc(-1 * var(--space-4)) 0;
-  padding: 6px calc(var(--space-4) - 1px);
-  border: 1px solid var(--settings-card-edge);
-  border-radius: var(--radius-group);
-  background: var(--settings-card);
+  margin: 0;
+  padding-block: 10px 12px;
+  border-radius: 0 0 var(--settings-radius) var(--settings-radius);
+  box-shadow: var(--settings-shadow);
+  border-top: none;
 }
 .inline .row {
   min-height: 44px;

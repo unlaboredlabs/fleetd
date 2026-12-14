@@ -3,7 +3,7 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--settings-gap);
   min-width: 0;
 }
 .refetching {
@@ -40,7 +40,7 @@
 /* ---- tiles: three a row, or four once the cloud's spend is one of them; figures on the page, apart by room alone -- */
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr));
   gap: var(--space-3);
 }
 .tile {

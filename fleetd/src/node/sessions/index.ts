@@ -16,6 +16,8 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
+import { modelAccountKey } from "../../shared/account_key.ts";
+import type { LoginLimit } from "../../shared/node_link.ts";
 import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
@@ -59,7 +61,7 @@ import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountKey, accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
 import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
-import { keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
+import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
@@ -492,6 +494,9 @@ type Live = {
   watching: Map<string, number>;
   /** Queued runs explicitly withdrawn via `withdraw` (`by_stop: false`), so their end doesn't re-queue their message. */
   withdrawn: Set<string>;
+  /** The account the process was started for (`planOf` its row then, before any fallback to the workspace's key): a run
+   * for another never goes to it (`#onItsAccount`). */
+  account?: ClaudeAccount;
 };
 
 /** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
@@ -511,6 +516,27 @@ type Change = {
 /** The same Claude account: none is the machine's own login. */
 const sameAccount = (a: ClaudeAccount | undefined, b: ClaudeAccount | undefined) =>
   (a === undefined ? undefined : accountKey(a)) === (b === undefined ? undefined : accountKey(b));
+
+/** The account a session's turns run on, on its own provider (none: the machine's own sign-in). */
+const planOf = (row: SessionRow): ClaudeAccount | undefined =>
+  providerOfModel(row.summary.model) === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+
+/** The session goes on on run `runId`'s account (`runAccounts`) from its next start, with that turn's leave to go on on
+ * the workspace's key, never the account it leaves's: Claude resumes its conversation there; Antigravity and Codex open
+ * a new one (`newConversation`), as theirs stays with the account it ran on. */
+function takeAccount({ row }: Change, runId: string): void {
+  const [, account, fallback] = row.local.runAccounts?.find(([run]) => run === runId) ?? [];
+  if (account === undefined) return;
+  delete row.summary.keyFallback;
+  if (fallback) row.local.keyFallback = true;
+  else delete row.local.keyFallback;
+  const provider = providerOfModel(row.summary.model);
+  if (provider === "claude") row.local.claudeAccount = account;
+  else {
+    row.local.modelAccount = { provider, account } satisfies ModelAccount;
+    row.local.newConversation = true;
+  }
+}
 
 function pausedLegacy({ row, runs }: Change): RunInfo[] {
   const held = row.local.legacyWaiting;
@@ -560,7 +586,7 @@ export class SessionService {
   /** Sessions whose Monitors were lost in the restart before this node, woken at the hub's subscription. */
   #held: string[] = [];
   #heldTimer: ReturnType<typeof setTimeout> | undefined;
-  #limits = new Map<string, { limitType: string; utilization?: number; resetsAt?: string; status: string; observedAt: string }>();
+  #limits = new Map<string, LoginLimit>();
   #spans = { enabled: false, sent: 0 };
   #onRunning: ((n: number) => void)[] = [];
   #reaper: ReturnType<typeof setInterval> | undefined;
@@ -723,6 +749,7 @@ export class SessionService {
   #adopt(row: SessionRow, link: HostLink): void {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
+    live.account = planOf(row);
     for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
       live.aliases.set(uuid, runId);
       if (attempt) {
@@ -1048,6 +1075,9 @@ export class SessionService {
       if (Number.isFinite(background)) c.row.summary.backgroundUntil = new Date(background).toISOString();
       else delete c.row.summary.backgroundUntil;
       state.settle(c.row.summary, c.runs, c.at);
+      const plan = planOf(c.row);
+      if (plan) c.row.summary.usageAccount = modelAccountKey(providerOfModel(c.row.summary.model), plan);
+      else delete c.row.summary.usageAccount;
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
       const paused = pausedLegacy(c);
@@ -1215,7 +1245,20 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, c.claudeAccount);
+          // The turn's account on the session's own provider; one for another provider is no move.
+          const row = this.store.session(c.sessionId);
+          const provider = row ? providerOfModel(row.summary.model) : "claude";
+          const account = provider === "claude" ? c.claudeAccount : c.modelAccount?.provider === provider ? c.modelAccount.account : undefined;
+          let text = c.text;
+          if (c.usageRetry && provider === "google" && row && account) {
+            const previous = planOf(row);
+            const last = row.summary.latestRun;
+            if (previous?.kind === "person" && (account.kind === "hub" || account.personId === previous.personId) && !sameAccount(account, previous) && last?.failure && last.ordinal > 1) {
+              const request = this.store.message(c.sessionId, last.id)?.text;
+              if (request) text = `${text}\n\n${request}`;
+            }
+          }
+          const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1834,7 +1877,7 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true, account?: ClaudeAccount): Promise<{ queued: boolean; differentText?: true }> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true, account?: ClaudeAccount, keyFallback?: true): Promise<{ queued: boolean; differentText?: true }> {
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
@@ -1844,7 +1887,7 @@ export class SessionService {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
       // A turn for another account than the session's process runs on: started on it, between turns.
-      const other = account !== undefined && !sameAccount(account, c.row.local.claudeAccount as ClaudeAccount | undefined);
+      const other = account !== undefined && !sameAccount(account, planOf(c.row));
       for (const run of pausedLegacy(c)) {
         run.status = "queued";
         delete run.failure;
@@ -1854,9 +1897,9 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
-      if (account !== undefined) (c.row.local.runAccounts ??= []).push([runId, account]);
+      if (account !== undefined) (c.row.local.runAccounts ??= []).push(keyFallback ? [runId, account, true] : [runId, account]);
       if (other && !queued) {
-        c.row.local.claudeAccount = account;
+        takeAccount(c, runId);
         moved = true;
       }
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
@@ -2106,13 +2149,7 @@ export class SessionService {
     const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || instructionChange(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
     // Held for another account: its process ends first, and the next one, on that account, takes it.
-    const account = row.local.runAccounts?.find(([run]) => run === runId)?.[1];
-    if (account !== undefined && !sameAccount(account, row.local.claudeAccount as ClaudeAccount | undefined)) {
-      this.update(id, change => void (change.row.local.claudeAccount = account));
-      this.#closeForAccount(id);
-      void live.exited.then(() => this.#restartLegacy(id));
-      return;
-    }
+    if (!this.#onItsAccount(id, live, runId)) return;
     this.update(id, change => {
       const held = change.row.local.legacyWaiting!;
       held.ids.splice(first, 1);
@@ -2145,7 +2182,32 @@ export class SessionService {
       if (!active) return;
       live.aliases.set(alias[0], alias[1]);
     }
+    if (!this.#onItsAccount(id, live, runId, note)) return;
     this.#handoff(id, live, runId, command, note);
+  }
+
+  /**
+   * Whether run `runId` may go to process `live`: one for another account than the process was started on
+   * (`send.claudeAccount`, `send.modelAccount`) never does, whether it is fresh, was queued, or came while the session
+   * was starting. The process closes first (so a release re-entered by the update below hands it nothing), the session
+   * takes the run's account, and the run waits for the next start, on that account (`#releaseLegacy`). `note`: what
+   * this start had to tell the run, kept for the next.
+   */
+  #onItsAccount(id: string, live: Live, runId: string, note?: string): boolean {
+    const account = this.store.session(id)?.local.runAccounts?.find(([run]) => run === runId)?.[1];
+    if (account === undefined || sameAccount(account, live.account)) return true;
+    this.#closeForAccount(id);
+    this.update(id, (c) => {
+      if (!sameAccount(account, planOf(c.row))) takeAccount(c, runId);
+      const waiting = (c.row.local.legacyWaiting ??= { ids: [], passes: 0 });
+      if (!waiting.ids.includes(runId)) waiting.ids.unshift(runId);
+      if (note) {
+        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
+        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
+      }
+    });
+    void live.exited.then(() => this.#restartLegacy(id));
+    return false;
   }
 
   #handoff(id: string, live: Live, runId: string, command: Extract<SessionCommand, { Send: unknown }>, note?: string): void {
@@ -2215,7 +2277,10 @@ export class SessionService {
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
+    // The account this start is for: a fallback to the workspace's key below still runs that account's turns.
+    const startedFor = planOf(this.#session(id));
     const signedOut = this.#signedOut(this.#session(id));
+    const moved = this.#newConversation(id, signedOut === undefined);
     const row = this.#session(id);
     const env = runnerEnv(this.config);
     // A profile on an Antigravity model runs `agy acp`, one on an OpenAI model `codex app-server`; its conversation resumes from
@@ -2250,7 +2315,7 @@ export class SessionService {
     // without the system prompt file, its rules; then which MCP servers this start left out (`#spec`).
     const skipped = this.#mcpSkipped.get(id);
     this.#mcpSkipped.delete(id);
-    let note = [signedOut, rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
+    let note = [signedOut, moved, rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
     // Antigravity and Codex take the system prompt at startup, never in a note.
     if (this.#noPromptFile && row.local.systemPrompt && !offClaude) {
       delete spec.systemPrompt;
@@ -2337,6 +2402,7 @@ export class SessionService {
     }
     this.store.commit(latest, [], false);
     const live = this.#newLive(link, this.#secrets(latest));
+    live.account = startedFor;
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
@@ -2385,7 +2451,7 @@ export class SessionService {
     let signinDir: string | undefined;
     if (chosen?.account.kind === "person") {
       try {
-        signinDir = signinDirFor(this.home, chosen.provider, chosen.account.personId);
+        signinDir = signinDirFor(this.home, chosen.provider, accountKey(chosen.account));
       } catch (error) {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
@@ -2475,7 +2541,7 @@ export class SessionService {
     let auth: codex.Auth;
     if (chosen?.account.kind === "person") {
       try {
-        signinDir = signinDirFor(this.home, "openai", chosen.account.personId);
+        signinDir = signinDirFor(this.home, "openai", accountKey(chosen.account));
       } catch {
         throw new Refusal("runner_unavailable", codex.SIGNIN_MISSING_TEXT, undefined, "auth");
       }
@@ -2905,14 +2971,20 @@ export class SessionService {
             if (this.#followed.has(id)) this.#thread(id, { type: "usage", runId: this.#resolve(live, body.run_id), usage: body.usage });
             break;
           case "RateLimit":
-            if (body.limit_type)
-              this.#limits.set(body.limit_type, {
+            if (body.limit_type) {
+              const account = live.account && modelAccountKey(providerOfModel(this.#session(id).summary.model), live.account);
+              const key = `${account ?? ""}/${body.limit_type}`;
+              this.#limits.delete(key);
+              this.#limits.set(key, {
+                ...(account ? { account } : {}),
                 limitType: body.limit_type,
                 status: body.status,
                 observedAt: nowIso(),
                 ...(body.utilization === null || body.utilization === undefined ? {} : { utilization: body.utilization }),
                 ...(body.resets_at ? { resetsAt: new Date(body.resets_at * 1000).toISOString() } : {}),
               });
+              if (this.#limits.size > 256) this.#limits.delete(this.#limits.keys().next().value!);
+            }
             break;
           case "Spans":
             this.store.putSpans(
@@ -3218,7 +3290,7 @@ export class SessionService {
       const agyRoots = [join(dir, "agy")];
       if (chosen?.account.kind === "person" && chosen.provider === "gemini") {
         try {
-          agyRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
+          agyRoots.push(signinDirFor(this.home, chosen.provider, accountKey(chosen.account)));
         } catch {}
       }
       if (agyConv) agyRoots.push(join(homeDir(), ".gemini"));
@@ -3662,7 +3734,9 @@ export class SessionService {
    */
   #keyFallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
-    if (!row || failure.class !== "usage_limit" || row.local.keyFallback !== true) return false;
+    if (!row || failure.class !== "usage_limit") return false;
+    const turn = row.local.runAccounts?.find(([run]) => run === runId);
+    if ((turn ? turn[2] : row.local.keyFallback) !== true) return false;
     const provider = providerOfModel(row.summary.model);
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return false;
@@ -3675,6 +3749,9 @@ export class SessionService {
       if (provider === "claude") c.row.local.claudeAccount = { kind: "hub" };
       else c.row.local.modelAccount = { provider, account: { kind: "hub" } };
       delete c.row.local.keyFallback;
+      // This run now goes on the key: its next start is on the account it is for (`#onItsAccount`), never back on the plan.
+      const runs = c.row.local.runAccounts;
+      if (runs) c.row.local.runAccounts = runs.map((entry) => (entry[0] === runId ? [runId, { kind: "hub" }] : entry));
       c.row.summary.keyFallback = { provider, personId: plan.personId, at: c.at };
     });
     live.link.send(shutdown(10_000));
@@ -3695,7 +3772,7 @@ export class SessionService {
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return undefined;
     try {
-      const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, plan.personId);
+      const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, accountKey(plan));
       return holds ? undefined : { provider, plan };
     } catch {
       // Unreadable is not removed: the start says what failed, as before.
@@ -3703,12 +3780,13 @@ export class SessionService {
     }
   }
 
-  /** The session's process runs on another Claude account than its next turn's (`send.claudeAccount`): it ends between
-   * turns, and the turn resumes the same conversation on the turn's account. */
+  /** The session's process runs on another account than its next turn's (`send.claudeAccount`, `send.modelAccount`): it
+   * ends between turns, and the turn resumes the same conversation on the turn's account (Claude), or opens a new one
+   * there (Antigravity, Codex: `#newConversation`). */
   #closeForAccount(id: string): void {
     const live = this.#live.get(id);
     if (!live || live.closing) return;
-    console.log(`${nowIso()} INFO a session's next turn runs on another Claude account; its process starts again on it {"sessionId":"${id}"}`);
+    console.log(`${nowIso()} INFO a session's next turn runs on another account; its process starts again on it {"sessionId":"${id}"}`);
     live.closing = true;
     live.between = true;
     live.link.send(shutdown(REAP_GRACE_MS));
@@ -3725,6 +3803,18 @@ export class SessionService {
     live.closing = true;
     live.between = true;
     live.link.send(shutdown(REAP_GRACE_MS));
+  }
+
+  /**
+   * A session on Antigravity or Codex moved to another account (`takeAccount`): its conversation stayed with the one it
+   * ran on, so this start opens a new one, which hears why with its brief (`note`: unless the start already says so).
+   */
+  #newConversation(id: string, note: boolean): string | undefined {
+    if (this.#session(id).local.newConversation !== true) return undefined;
+    const dir = join(this.home, "sessions", id);
+    for (const f of ["agy-session", "codex-thread"]) rmSync(join(dir, f), { force: true });
+    this.update(id, (c) => void delete c.row.local.newConversation);
+    return note ? accountMovedNote(this.#firstMessage(id)) : undefined;
   }
 
   /** Whether this machine holds the workspace's key for `provider`. */

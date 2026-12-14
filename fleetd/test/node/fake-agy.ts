@@ -132,7 +132,7 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n⚠ ${text.slice(7)}\n` } });
     return void reply(id, { stopReason: "end_turn" });
   }
-  if (text.includes("plan-limit:") && process.env.GEMINI_API_KEY !== "team-key") return void refuse(id, -32000, "You've hit your usage limit for Gemini 4 Argon.");
+  if (text.startsWith("limit-once:") || (text.includes("plan-limit:") && process.env.GEMINI_API_KEY !== "team-key")) return void refuse(id, -32000, "You've hit your usage limit for Gemini 4 Argon.");
   update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking it over" } });
   update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hel" } });
   update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "lo" } });

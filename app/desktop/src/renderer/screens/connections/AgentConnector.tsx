@@ -30,7 +30,7 @@ import {
   type ConnectorRequest,
 } from "../../../shared/connector";
 import { useHub } from "../../src/data/react";
-import { Button, copyText, Dialog, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, Textarea } from "../../ui";
+import { Button, copyText, Dialog, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, Textarea, Tooltip } from "../../ui";
 import { Ellipsis } from "lucide-react";
 import { useNow } from "../live/clock";
 import { Monogram } from "./marks";
@@ -85,11 +85,12 @@ export function useConnector(enabled: boolean) {
 }
 
 /** The group in the sheet's list: the entry, then each app or key connected. */
-export function ConnectorGroup({ read, bots, onOpen }: { read: ReturnType<typeof useConnector>; bots: ReadonlyArray<Bot>; onOpen: () => void }) {
+export function ConnectorGroup({ read, bots, onOpen, inline }: { inline: boolean; read: ReturnType<typeof useConnector>; bots: ReadonlyArray<Bot>; onOpen: () => void }) {
   const [dialog, setDialog] = useState<{ kind: "webhook" | "disconnect"; connection: Connection } | null>(null);
   const list = read.data;
   const manage = list?.canManage === true;
   const connections = list?.connections ?? [];
+  const hint = inline && connections.length === 0 && read.error === null ? CONNECTOR_LINE : null;
   return (
     <>
       <div className={c.label}>
@@ -102,10 +103,12 @@ export function ConnectorGroup({ read, bots, onOpen }: { read: ReturnType<typeof
           </span>
           <div className={c.main}>
             <div className={c.top}>
-              <span className={c.name}>{CONNECTOR_NAME}</span>
+              <Tooltip content={hint} prose>
+                <span className={c.name} tabIndex={hint ? 0 : undefined}>{CONNECTOR_NAME}</span>
+              </Tooltip>
             </div>
             {read.error === null ? (
-              connections.length === 0 ? <span className={c.line}>{CONNECTOR_LINE}</span> : null
+              !inline && connections.length === 0 ? <span className={c.line}>{CONNECTOR_LINE}</span> : null
             ) : (
               <span className={c.line} data-tone="danger" role="alert">
                 {read.error.message}

@@ -25,7 +25,7 @@ import { useEffect, useState } from "react";
 import type { MachineAddRun, MachineHost, MachineJoinOutput, SetupStep } from "../../../shared/contracts";
 import type { JoinHere, ThisComputer } from "../../../shared/joinHere";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { Button, copyText, Field, InlineCode, Input, StateGlyph, Text } from "../../ui";
+import { Button, copyText, Field, InlineCode, Input, StateGlyph, Text, Tooltip } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { useReveal } from "../settings/search";
 import { useServes } from "../admin/role";
@@ -273,6 +273,20 @@ function Choose(props: {
   onClose: (() => void) | undefined;
 }) {
   const { here } = props;
+  const choice = (title: string, hint: string) => (
+    <div className={s.rowText}>
+      {props.onClose ? (
+        <Tooltip content={hint} prose>
+          <span tabIndex={0}><Text>{title}</Text></span>
+        </Tooltip>
+      ) : (
+        <>
+          <Text>{title}</Text>
+          <Text size="sm" tone="quiet">{hint}</Text>
+        </>
+      )}
+    </div>
+  );
   return (
     <>
       <Head
@@ -305,35 +319,23 @@ function Choose(props: {
         )}
         {props.ssh ? (
           <li className={s.row}>
-            <div className={s.rowText}>
-              <Text>A machine the workspace can reach</Text>
-              <Text size="sm" tone="quiet">
-                One the workspace can reach over SSH.
-              </Text>
-            </div>
+            {choice("A machine the workspace can reach", "One the workspace can reach over SSH.")}
             <Button className={s.rowAction} onClick={props.onHosts}>
               Choose…
             </Button>
           </li>
         ) : null}
         <li className={s.row}>
-          <div className={s.rowText}>
-            <Text>{props.ssh ? "Any other machine" : "Another machine"}</Text>
-            <Text size="sm" tone="quiet">
-              {props.ssh ? "Any computer that reaches the workspace, with one command in its terminal." : "One command to paste in its terminal. On fleetd cloud, machines join this way, not over SSH."}
-            </Text>
-          </div>
+          {choice(
+            props.ssh ? "Any other machine" : "Another machine",
+            props.ssh ? "Any computer that reaches the workspace, with one command in its terminal." : "One command to paste in its terminal. On fleetd cloud, machines join this way, not over SSH.",
+          )}
           <Button className={s.rowAction} onClick={props.onLine}>
             Get the command…
           </Button>
         </li>
         <li className={s.row}>
-          <div className={s.rowText}>
-            <Text>A Mac for agents</Text>
-            <Text size="sm" tone="quiet">
-              {MAC_LINE}
-            </Text>
-          </div>
+          {choice("A Mac for agents", MAC_LINE)}
           <Button className={s.rowAction} onClick={props.onMac}>
             Set up…
           </Button>

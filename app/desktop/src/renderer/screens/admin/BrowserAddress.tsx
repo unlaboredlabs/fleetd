@@ -109,7 +109,7 @@ function Body({ state }: { state: BrowserEgressState }) {
   // now while it goes anywhere but fleetd's own computers, or can't.
   const routed = picked !== "off" || kept !== "off" || state.problem !== undefined;
   return (
-    <SettingsSection>
+    <SettingsSection title="Network">
       <SettingsRow
         title="Route browser traffic"
         hint="Websites see the address your agents' browsers connect from, and fleetd's computers change address, so sites may ask you to sign in again or show captchas. Route it through one of your computers or your own proxy and sites always see the same address. Only agents on fleetd's computers: agents on your own computers always use their own address."

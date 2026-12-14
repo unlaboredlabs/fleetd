@@ -6,7 +6,7 @@
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
@@ -18,7 +18,7 @@ import { sweep } from "../sweep/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
 import { CAP_ONEPASSWORD, putToken, token } from "../onepassword/index.ts";
 import { store } from "../store/hub_store.ts";
-import { ClaudeAccountStore } from "./index.ts";
+import { accountFromKey, ClaudeAccountStore } from "./index.ts";
 import { CAP_CLAUDE_ACCOUNTS } from "./setup.ts";
 
 const ready = (hub: Hub, m: string, cap: string) => linked(hub, m) && nodeCan(hub, m, cap);
@@ -35,6 +35,7 @@ type Held = {
   on: ClaudeSealedOn[];
   /** What a machine must say it can do to take it, and to seal it on. */
   takes: string;
+  slot?: boolean;
   seals: string;
   reseal: (to: string) => { op: string } & Record<string, unknown>;
   /** The save that puts a box on a machine, with the key's endpoint. */
@@ -53,7 +54,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
     out.push({
       what: account.kind === "hub" ? "the workspace's Claude API key" : "a Claude subscription",
       on,
-      takes: CAP_CLAUDE_ACCOUNTS,
+      takes: account.kind === "person" && account.accountId !== undefined ? CAP_ACCOUNT_SLOTS : CAP_CLAUDE_ACCOUNTS,
       seals: CAP_CLAUDE_RESEAL,
       reseal: (to) => ({ op: "claude_account_reseal", account, to }),
       put: (sealed) => ({ op: "claude_account_secret", account, set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
@@ -67,11 +68,13 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       if (now && on) s.putHubApi({ ...now, sealedOn: on });
     });
   }
-  for (const [personId, sub] of s.subscriptions()) {
-    claude({ kind: "person", personId }, sub.sealedOn, undefined, (m, fp) => {
-      const now = s.subscription(personId);
+  for (const [key, sub] of s.subscriptions()) {
+    const account = accountFromKey(key);
+    if (account?.kind !== "person") continue;
+    claude(account, sub.sealedOn, undefined, (m, fp) => {
+      const now = s.subscription(key);
       const on = now && holding(now.sealedOn, m, fp);
-      if (now && on) s.putSubscription(personId, { ...now, sealedOn: on });
+      if (now && on) s.putSubscription(key, { ...now, sealedOn: on });
     });
   }
   const gemini = s.geminiKey();
@@ -103,6 +106,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
         what: `a ${provider.title} sign-in`,
         on: sub.sealedOn,
         takes: provider.spreadsWith,
+        slot: personId.includes("."),
         seals: provider.spreadsWith,
         reseal: (to) => ({ op: "model_signin_reseal", ...call, to }),
         put: (sealed) => ({ op: "model_signin_secret", ...call, set: { sealed } }),
@@ -184,6 +188,7 @@ async function bringAll(hub: Hub): Promise<void> {
     if (m.agentsMac === true || !m.boxPubKey || !linked(hub, m.machineId)) continue;
     for (const secret of held(hub, s)) {
       if (secret.on.length === 0 || secret.on.some((x) => x.machineId === m.machineId) || !nodeCan(hub, m.machineId, secret.takes)) continue;
+      if (secret.slot && !nodeCan(hub, m.machineId, CAP_ACCOUNT_SLOTS)) continue;
       try {
         await bring(hub, secret, m.machineId, m.boxPubKey);
         brought = true;

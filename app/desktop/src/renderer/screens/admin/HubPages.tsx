@@ -7,7 +7,7 @@
 // what is wrong with it, its role, its screens, its max agents and Remove; then updates, Updates.tsx: where the
 // workspace and each machine stand, Update now and Update automatically; Share links; on a fleetd cloud workspace that
 // can, Route browser traffic; on a self-hosted one an owner can move, Move to the cloud at its foot). Usage & billing: Usage,
-// and on a fleetd cloud workspace with fleetd's computers Billing beside it under tabs, Delete workspace at the foot of
+// and on a fleetd cloud workspace with fleetd's computers a separate Billing page, Delete workspace at the foot of
 // the last. Audit log. The workspace-wide built-in prompts, which open from the foot of Bots › All bots (where Every
 // bot, a page of this group once, is now). Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
 // own controls. With several workspaces the group manages one at a time, named above every page, and switches between
@@ -19,7 +19,7 @@ import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react"
 import { HUB_COLOR } from "../shell/hubColor";
 import type { View } from "../addMachine";
 import { Part } from "../settings/Frames";
-import { PageHead } from "../settings/parts";
+import { PageHead, SettingsSection } from "../settings/parts";
 import { revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
 import { HUB_PAGES } from "../../../shared/settingsPages";
@@ -290,9 +290,11 @@ function Machines() {
           }
         />
         <AddMachine open={open} closed={open === undefined} onClose={() => setOpen(undefined)} />
-        <MachineList onAdd={add} />
-        <FleetCap />
-        <ListenRow />
+        <SettingsSection title="Computers">
+          <MachineList onAdd={add} />
+          <FleetCap />
+          <ListenRow />
+        </SettingsSection>
         <ProvidersGroup />
         <WhatRunsWhere />
         <Updates />
@@ -307,7 +309,7 @@ function Machines() {
 }
 
 /**
- * Usage & billing: Usage, and on a fleetd cloud workspace that has it Billing beside it under tabs (Frames.tsx), each at
+ * Usage & billing: Usage, and on a fleetd cloud workspace that has it a separate Billing page (Frames.tsx), each at
  * its own address (#/settings/hub/usage, #/settings/hub/billing). Delete workspace, an owner's, is at the foot of the
  * last: Billing's, else Usage's.
  */

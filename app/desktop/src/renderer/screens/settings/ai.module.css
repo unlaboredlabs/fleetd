@@ -14,6 +14,7 @@
 /* Add a model ID (AiModels.tsx): the ID's field and its button, at the row's end. */
 .addForm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -76,4 +77,31 @@
 .tick:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
+}
+
+.accounts ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+.account:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.room {
+  color: var(--quiet);
+}
+.limited {
+  color: var(--warning);
 }

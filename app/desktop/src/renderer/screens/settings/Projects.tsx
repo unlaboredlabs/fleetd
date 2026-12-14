@@ -239,12 +239,11 @@ function ProjectPage(props: {
   const shell = summary ?? { ...ref, title: project.title };
   return (
     <>
-      {/* The page's first section: the tab above names it. Its avatar opens its picture and look. */}
-      <SettingsSection>
+      <SettingsSection title="Bot profile">
         <NameSetting
           project={project}
           look={
-            <button type="button" className={s.lookButton} aria-label="Change its picture and look" aria-expanded={looking} onClick={() => setLooking(!looking)}>
+            <button type="button" className={s.lookButton} aria-label="Change its picture and look" title="Change its picture and look" aria-expanded={looking} onClick={() => setLooking(!looking)}>
               <ProjectAvatar project={shell} size={28} />
             </button>
           }

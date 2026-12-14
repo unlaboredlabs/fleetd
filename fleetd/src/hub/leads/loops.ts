@@ -211,6 +211,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     );
   switchLeads();
   follow(hub, ["usage.resumed"], (event) => {
+    // A limit reset, like a sign-in, may make an owed order's payer usable: it looks again (lead_wakes.ts `wakeOwed`).
+    for (const lead of area.records.leadsList()) area.wakes.wakeOwed(lead.projectRef);
     const data = event.data as Record<string, unknown> | undefined;
     if (!event.machineId || data?.breakerCleared !== true) return;
     for (const project of area.records.leadsSwitchDue()) {
@@ -230,6 +232,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     switchLeads(e.machineId);
     await area.checkFailover().catch((error) => console.warn("leads: failover catch-up failed:", error));
     await area.startWaiting(e.machineId).catch((error) => console.warn("waiting orders: leads not started:", error));
+    // An order waiting while its lead's machine was away looks again (lead_wakes.ts `wakeOwed`).
+    for (const lead of area.records.leadsList()) area.wakes.wakeOwed(lead.projectRef);
     // A new bot's intro held until a machine could run Claude (projects/intro.ts).
     await resumeIntros(hub, e.machineId).catch((error) => console.warn("intros: not started:", error));
   });
@@ -306,6 +310,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       carriedOn.add(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`);
       area.wakes.trigger(lead.projectRef, trigger);
     }
+    // An order no turn of its payer's took up before the restart wakes it now, or waits for their account.
+    area.wakes.wakeOwed(lead.projectRef);
   }
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed", "thread.usage_limited"], async (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.

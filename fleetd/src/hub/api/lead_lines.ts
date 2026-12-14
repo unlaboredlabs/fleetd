@@ -45,7 +45,9 @@ export type Trigger =
   | { kind: "intent"; workstreamId: WorkstreamId; text: string }
   /** `fold`: lines with the same fold say one thing's newest state (a task's turn end or result), so a later one
    * replaces any still held or pending for the lead. */
-  | { kind: "line"; line: LineKind; text: string; fold?: string; mainRed?: string; reviewLimit?: ReviewLimitNotice; workstreamId?: WorkstreamId; verifiedRequest?: true; ask?: { taskId: string; questionId: string }; cutOff?: InterruptedRun; startRetry?: true };
+  | { kind: "line"; line: LineKind; text: string; fold?: string; mainRed?: string; reviewLimit?: ReviewLimitNotice; workstreamId?: WorkstreamId; verifiedRequest?: true; ask?: { taskId: string; questionId: string }; cutOff?: InterruptedRun; startRetry?: true;
+    /** The line `wakeOwed` says for an order a turn of its payer's owed: only its sending clears the order's `payer_turn`. */
+    owedTurn?: true };
 
 export type LeadWakes = {
   /** Wakes the project's lead with `trigger` (a quiet one rides along with the next wake). */

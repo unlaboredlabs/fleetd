@@ -12,9 +12,10 @@ import { ToolError } from "../../shared/errors.ts";
 import { isHuman } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
-import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { ClaudeAccountStore, forTask } from "../claude_accounts/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
-import { ModelAccountStore, PROVIDERS } from "../model_accounts/index.ts";
+import { forLaunch, ModelAccountStore, PROVIDERS, providerOf } from "../model_accounts/index.ts";
+import { profiles } from "../projects/profiles.ts";
 import { administers } from "../people/roles.ts";
 import { getOn } from "../people/store.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -26,17 +27,36 @@ export function starterPresent(hub: Hub, personId: string): boolean {
   return !!starter && !starter.removedAt;
 }
 
-/** The person whose own plan shared work runs on: `task`'s own thread's account when it has one, else the hub's Claude
- * way (the owner's plan where there is no key). Undefined on a workspace key or the machine's own login. */
-function sharedPlan(hub: Hub, task?: Task): string | undefined {
-  const accounts = new ClaudeAccountStore(hub.db);
+/** Where new work in an order would launch: an agent's model, on the machine it runs on. */
+export type LaunchAt = { model: string | undefined; machine: string };
+
+/** The person whose own plan order `w`'s shared work runs on, as its launch picks it: `task`'s own thread's account when
+ * it has one; else what the launch selector gives the new agent (`at`, or `task`'s own model). Undefined on a workspace
+ * key or the machine's own login, and for a steer into the order itself: the lead's turn for it runs on the steerer's
+ * own accounts, and what it passes on to agents is checked here again. */
+function sharedPlan(hub: Hub, w: Workstream, task?: Task, at?: LaunchAt): string | undefined {
   if (task?.threadRef) {
-    const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
-    const payer = key?.slice(key.indexOf(":") + 1);
+    const key = new ClaudeAccountStore(hub.db).threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
+    const payer = key?.slice(key.indexOf(":") + 1).split(".")[0];
     return payer === undefined || payer === "hub" ? undefined : payer;
   }
-  const on = accounts.setup().runsOn({ hub: true });
-  return on.kind === "account" && on.account.kind === "person" ? on.account.personId : undefined;
+  const launch = at ?? (task ? { model: profileModel(hub, task.profile), machine: task.projectRef.machineId } : undefined);
+  if (launch === undefined) return undefined;
+  const node = () => "runs" as const;
+  const on = providerOf(launch.model) === undefined
+    ? forTask(hub.db, node, w.projectRef, w.workstreamId, launch.machine)
+    : forLaunch(hub.db, launch.model, w.workstreamId, launch.machine, node);
+  const account = on === undefined || "message" in on ? undefined : "provider" in on ? on.account : on;
+  return account?.kind === "person" ? account.personId : undefined;
+}
+
+/** The model of `profile`; undefined when the profiles can't be read. */
+function profileModel(hub: Hub, profile: string | undefined): string | undefined {
+  try {
+    return profile === undefined ? undefined : profiles(hub).chosen(profile).model;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Shared work runs on a workspace key: `task`'s own thread when it has one (the account it was launched on; none
@@ -59,14 +79,14 @@ function onWorkspaceKey(hub: Hub, task?: Task): boolean {
  * workspace's key takes it from whoever may use that key: anyone while members may, else an owner or admin. With `task`, the agent the word is for, its own thread's account says
  * whether that is the workspace's key.
  */
-export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefined, task?: Task): string | undefined {
+export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefined, task?: Task, at?: LaunchAt): string | undefined {
   if (w.startedBy) {
     if (personId === w.startedBy.personId) return undefined;
     const starter = getOn(hub.db.conn, w.startedBy.personId)?.name ?? w.startedBy.name;
     return `${w.workstreamId} runs on ${starter}'s account, so only ${starter} can give its agents work.`;
   }
   // Shared work on a person's own plan (the owner's, with no key) takes new work only from them: never a teammate's.
-  const plan = sharedPlan(hub, task);
+  const plan = sharedPlan(hub, w, task, at);
   if (plan !== undefined && plan !== personId) {
     const name = getOn(hub.db.conn, plan)?.name ?? "another person";
     return `${w.workstreamId} runs on ${name}'s own account, so only ${name} can give its agents work.`;
@@ -99,11 +119,11 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, dire
  * started (chat messages, an order steer, a wake one of them scheduled), one of those people must be able to use the
  * order's account. Any other turn passes: an order's own wakes are never refused, whoever's message joined them.
  */
-export function requireTurnAccount(hub: Hub, caller: Pick<LeadCaller, "projectRef" | "agent" | "threadId">, order: string, task?: Task): Workstream {
+export function requireTurnAccount(hub: Hub, caller: Pick<LeadCaller, "projectRef" | "agent" | "threadId">, order: string, task?: Task, at?: LaunchAt): Workstream {
   const w = requireOrderAccount(hub, caller.projectRef, order);
   const people = caller.agent.kind === "lead" ? turnPeople(hub, caller.projectRef, caller.threadId) : undefined;
   if (!people?.length) return w;
-  const refusals = people.map((personId) => entryRefusal(hub, w, personId, task));
+  const refusals = people.map((personId) => entryRefusal(hub, w, personId, task, at));
   if (refusals.some((refused) => refused === undefined)) return w;
   const names = people.map((personId) => getOn(hub.db.conn, personId)?.name ?? "someone").join(" and ");
   throw new ToolError("forbidden", `This turn is ${names}'s request alone. ${refusals[0]}`,
@@ -116,7 +136,7 @@ export function requireTaskAccount(hub: Hub, task: Task, direct?: Caller): Works
   const accounts = new ClaudeAccountStore(hub.db);
   const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
   if (key === undefined) return order;
-  const payer = key.slice(key.indexOf(":") + 1);
+  const payer = key.slice(key.indexOf(":") + 1).split(".")[0];
   const person = isHuman(direct) && direct.person && getOn(hub.db.conn, direct.person.personId);
   if (!person || person.removedAt || (payer === "hub" ? !administers(person.role) && !accounts.settings().membersUseHubApi : payer !== person.personId)) {
     throw new ToolError("forbidden", "You can't give work directly to an agent on this account.", "Send a separate request in chat for your own order.");

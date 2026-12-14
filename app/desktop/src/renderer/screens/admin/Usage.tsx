@@ -98,49 +98,51 @@ function Page({ usage, days }: { usage: WorkspaceUsageOutput; days: Period }) {
   const weekly = columns.length < usage.days.length;
   return (
     <>
-      <NowLine usage={usage} />
-      <Tiles usage={usage} days={days} cloud={cloud} />
-      <section className={u.charts} aria-label="Over time">
-        <Bars
-          id="usage-work"
-          title={weekly ? "Orders and merges per week" : "Orders and merges per day"}
-          columns={columns}
-          series={[
-            { key: "orders", label: "Orders started", slot: f.s1 ?? "", value: (c) => c.orders },
-            { key: "merged", label: "PRs merged", slot: f.s3 ?? "", value: (c) => c.merged },
-          ]}
-          tickLabel={count}
-          card={(c) => ({
-            title: c.label,
-            lines: [
-              { text: `${count(c.orders)} orders started`, key: f.s1 },
-              { text: `${count(c.merged)} PRs merged`, key: f.s3 },
-              ...(c.failed > 0 ? [{ text: `${count(c.failed)} failed or stopped`, tone: "warning" as const }] : []),
-            ],
-          })}
-          onHover={setHover}
-        />
-        <Bars
-          id="usage-hours"
-          title={cloud ? (weekly ? "Spend per week" : "Spend per day") : weekly ? "Agent hours per week" : "Agent hours per day"}
-          columns={columns}
-          series={[
-            cloud
-              ? { key: "spend", label: "Spend", slot: f.s4 ?? "", value: (c) => c.spendCents ?? 0 }
-              : { key: "hours", label: "Agent hours", slot: f.s4 ?? "", value: (c) => c.agentMs },
-          ]}
-          unit={cloud ? 100 : 3_600_000}
-          tickLabel={cloud ? (v) => money(v, usage.currency ?? "USD") : hours}
-          card={(c) => ({
-            title: c.label,
-            lines: [
-              ...(cloud ? [{ text: `${money(c.spendCents ?? 0, usage.currency ?? "USD")} spent`, key: f.s4 }] : []),
-              { text: `${hours(c.agentMs)} of agents working`, ...(cloud ? {} : { key: f.s4 }) },
-            ],
-          })}
-          onHover={setHover}
-        />
-      </section>
+      <SettingsSection title="Overview" bare>
+        <NowLine usage={usage} />
+        <Tiles usage={usage} days={days} cloud={cloud} />
+        <section className={u.charts} aria-label="Over time">
+          <Bars
+            id="usage-work"
+            title={weekly ? "Orders and merges per week" : "Orders and merges per day"}
+            columns={columns}
+            series={[
+              { key: "orders", label: "Orders started", slot: f.s1 ?? "", value: (c) => c.orders },
+              { key: "merged", label: "PRs merged", slot: f.s3 ?? "", value: (c) => c.merged },
+            ]}
+            tickLabel={count}
+            card={(c) => ({
+              title: c.label,
+              lines: [
+                { text: `${count(c.orders)} orders started`, key: f.s1 },
+                { text: `${count(c.merged)} PRs merged`, key: f.s3 },
+                ...(c.failed > 0 ? [{ text: `${count(c.failed)} failed or stopped`, tone: "warning" as const }] : []),
+              ],
+            })}
+            onHover={setHover}
+          />
+          <Bars
+            id="usage-hours"
+            title={cloud ? (weekly ? "Spend per week" : "Spend per day") : weekly ? "Agent hours per week" : "Agent hours per day"}
+            columns={columns}
+            series={[
+              cloud
+                ? { key: "spend", label: "Spend", slot: f.s4 ?? "", value: (c) => c.spendCents ?? 0 }
+                : { key: "hours", label: "Agent hours", slot: f.s4 ?? "", value: (c) => c.agentMs },
+            ]}
+            unit={cloud ? 100 : 3_600_000}
+            tickLabel={cloud ? (v) => money(v, usage.currency ?? "USD") : hours}
+            card={(c) => ({
+              title: c.label,
+              lines: [
+                ...(cloud ? [{ text: `${money(c.spendCents ?? 0, usage.currency ?? "USD")} spent`, key: f.s4 }] : []),
+                { text: `${hours(c.agentMs)} of agents working`, ...(cloud ? {} : { key: f.s4 }) },
+              ],
+            })}
+            onHover={setHover}
+          />
+        </section>
+      </SettingsSection>
       <People usage={usage} cloud={cloud} />
       <Bots usage={usage} cloud={cloud} />
       <Review usage={usage} />

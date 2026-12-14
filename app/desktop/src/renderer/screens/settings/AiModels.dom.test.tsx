@@ -103,7 +103,7 @@ it("lists the connected companies with how many models are on, and opens one as 
   const calls: Call[] = [];
   await render(calls);
   expect([...document.querySelectorAll("[role='listitem']")].map((r) => r.getAttribute("aria-label"))).toEqual(["Claude models", "OpenAI models"]);
-  expect(document.querySelector("[aria-label='Claude models']")?.textContent).toContain("2 of 3 on");
+  expect(document.querySelector("[aria-label='Claude models']")?.textContent).toContain("2 of 3 enabled");
   await openCompany("Claude");
   expect(document.querySelector("[data-screen='settings.ai.models']")).not.toBeNull();
   expect(words("claude-opus-5")).toBe("Opus 5Off · a pick still runs on it");

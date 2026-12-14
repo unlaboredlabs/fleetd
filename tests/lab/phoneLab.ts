@@ -7,7 +7,7 @@
 // it started by PID. No real claude runs: every lead is the stand-in, which answers new messages `lab-ok`. With
 // PHONE_LAB_BUSY set it keeps the workspace busy too (busy, below).
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,6 +25,30 @@ const [runDir, host] = process.argv.slice(2);
 if (runDir === undefined || host === undefined) throw new Error("usage: node phoneLab.ts <run dir> <host>");
 
 type Rgb = readonly [number, number, number];
+
+function screenAccounts(dir: string, machineHome: string, personId: string) {
+  const folder = path.join(machineHome, ".fleetd/node/claude-accounts");
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const connectedAt = new Date().toISOString();
+  const plans = [personId, `${personId}.${"b".repeat(32)}`].map((account, index) => {
+    const value = `lab-offline-${index}`;
+    fs.writeFileSync(path.join(folder, `${account}.json`), JSON.stringify({ value }), { mode: 0o600 });
+    const fingerprint = createHash("sha256").update(value).digest("hex").slice(0, 8);
+    return { account, fingerprint };
+  });
+  return (project: number) => {
+    const db = new DatabaseSync(path.join(dir, "hub/hub.sqlite"));
+    try {
+      const save = db.prepare("INSERT INTO claude_accounts (account, data) VALUES (?, ?) ON CONFLICT(account) DO UPDATE SET data = excluded.data");
+      plans.forEach(({ account, fingerprint }, index) => {
+        const held = project >= plans.length || project === index;
+        save.run(account, JSON.stringify({ connectedAt, sealedOn: held ? [{ machineId: MACHINE, fingerprint }] : [] }));
+      });
+    } finally {
+      db.close();
+    }
+  };
+}
 
 /** Each project's chat: the person's messages, each with the lead's reply; `picture`, the two colours of its avatar;
  * `status`, the line its lead wrote on where things stand (checklist's `status`), which the chats list shows. */
@@ -279,9 +303,11 @@ await withFactory(
 
     try {
       const machineHome = path.dirname(f.project.root);
+      const accounts = process.argv.includes("--screen-check") ? screenAccounts(f.dir, machineHome, (await must("hub_info", {})).me.personId) : undefined;
       const seeded: Array<{ machineId: string; projectId: string }> = [];
       const threads = new Map<string, string>();
       for (const p of PROJECTS) {
+        if (seeded.length <= 2) accounts?.(seeded.length);
         let projectId = f.ref.projectId;
         if (p.title !== "inventory") {
           const root = path.join(machineHome, p.title);

@@ -2,13 +2,19 @@
 // it runs on, the write queue's "continue", and the machine's login from its runner. `usage(hub)` is the seam.
 import type { LoginKind, TaskId } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { ClaudeAccountStore, whoseForTask } from "../claude_accounts/index.ts";
+import { accountFromKey, modelAccountKey } from "../../shared/account_key.ts";
+import { CAP_ACCOUNT_SLOTS } from "../../shared/node_link.ts";
+import { current } from "../leads/payer.ts";
+import { setRoomReader, windowsRoom } from "../claude_accounts/room.ts";
+import type { Room } from "../claude_accounts/setup.ts";
+import { link } from "../link/server.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
 import { threadMachineOf } from "../leads/stored.ts";
 import { queuePorts } from "../leads/seams.ts";
 import { runningLogin } from "../leads/usage.ts";
-import { localUsageKey } from "../model_accounts/index.ts";
+import { localUsageKey, ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 import { prompts } from "../prompts/store.ts";
 import { reviewCanResume } from "../reviews/run.ts";
 import { events } from "../store/events.ts";
@@ -86,12 +92,46 @@ function accountOf(hub: Hub, thread: ThreadKey): string | undefined {
   }
 }
 
+function roomOn(hub: Hub, u: Usage, key: string, connectedAt?: string): Room | undefined {
+  const reading = windowsRoom(link(hub).accountLimits(), key, hub.clock.now(), connectedAt);
+  const paused = u.limited(key);
+  if (!paused) return reading;
+  const until = [reading?.until, paused.until].filter(Boolean).sort().at(-1);
+  return { ...reading, limited: true, ...(until ? { until } : {}) };
+}
+
+/**
+ * Whether the thread's next turn would go on another account of whoever pays for it, one not at a limit on
+ * its machine: a task's, its order's starter's; a lead's, whoever its turns have been. Only where the node takes each
+ * turn's account (CAP_ACCOUNT_SLOTS); a thread on the machine's own login stays as it is.
+ */
+function movesOn(hub: Hub, thread: ThreadKey): boolean {
+  try {
+    if (!link(hub).can(thread.machineId, CAP_ACCOUNT_SLOTS)) return false;
+    const store = new ClaudeAccountStore(hub.db);
+    const was = store.threadAccountKey(thread.machineId, thread.threadId);
+    if (was === undefined) return false;
+    const account = accountFromKey(was.slice(was.indexOf(":") + 1));
+    if (account?.kind !== "person") return false;
+    const provider = was.includes(":") ? providerFor(was.split(":")[0]) : undefined;
+    const setup = provider ? new ModelAccountStore(hub.db, provider).setup() : store.setup();
+    if (!setup.room(account, thread.machineId)?.limited) return false;
+    const task = TaskRecords.byThread(hub.db.conn, thread)?.task;
+    const payer = task ? whoseForTask(hub.db, setup, task.workstreamId) : current(hub, thread);
+    const on = setup.runsOn(payer, thread.machineId, was);
+    return on.kind === "account" && modelAccountKey(setup.provider, on.account) !== was && !setup.room(on.account, thread.machineId)?.limited;
+  } catch (error) {
+    console.warn("usage: reading a thread's next account failed:", error);
+    return false;
+  }
+}
+
 /** The hub's usage layer: `usage(hub).gate(machineId)`. Its loops (loops.ts) replay and follow the log. */
 export const usage = (hub: Hub): Usage =>
   hub.area(
     "usage",
-    (h) =>
-      new Usage({
+    (h) => {
+      const meter = new Usage({
         events: events(h),
         clock: h.clock,
         sleep: (ms) => hubSleep(h, ms),
@@ -129,11 +169,20 @@ export const usage = (hub: Hub): Usage =>
             return false;
           }
         },
+        movesOn: (thread) => movesOn(h, thread),
+        // An order waiting for its payer's limit to reset looks again (lead_wakes.ts `wakeOwed`).
+        lifted: () => {
+          const area = leads(h);
+          for (const lead of area.records.leadsList()) area.wakes.wakeOwed(lead.projectRef);
+        },
         sendContinue: async (thread, id) => {
           const message = prompts(h.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
           await queuePorts(h).send(thread, message, id);
         },
-      }),
+      });
+      setRoomReader(h.db, (key, _machine, connectedAt) => roomOn(h, meter, key, connectedAt));
+      return meter;
+    },
   );
 
 /** The machine's login, from its runner; an error (with the executor's message) when the machine is offline. */

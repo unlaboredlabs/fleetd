@@ -5,7 +5,7 @@
 // was made shows both changes there, to save together. Warnings come from the hub's dry run as you type and never
 // block a save. A running session keeps the text it started with.
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Button, cx, Dialog, Dot, Text, Textarea, Tooltip } from "../../ui";
+import { Button, Dialog, Dot, Text, Textarea, Tooltip } from "../../ui";
 import { BOT_DEFAULTS, allBotsPath } from "../../../shared/settingsPages";
 import { useToolQuery } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
@@ -280,7 +280,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
           )}
         </div>
       ) : gone ? (
-        <div className={cx(s.column, s.wide)}>
+        <div className={s.column}>
           <PageHead title={name} back={toList}>
             {orphanAdvice(gone)}
           </PageHead>
@@ -294,7 +294,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
           />
         </div>
       ) : !d || !onScreen ? (
-        <div className={cx(s.column, s.wide)}>
+        <div className={s.column}>
           <PageHead title={name} back={toList} />
           <SettingsSection>
             {detail.isLoadingError && list.data !== undefined ? <GroupNote tone="danger">{errorText(detail.error)}</GroupNote> : <GroupNote>Loading…</GroupNote>}
@@ -302,18 +302,18 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         </div>
       ) : where === "project" && editScope(d, scope) === "global" ? (
         // A prompt with one text for the whole hub can't be edited for a project: its page shows it, read only.
-        <div className={cx(s.column, s.wide)}>
+        <div className={s.column}>
           <PageHead title={name} back={toList}>
             One text for every bot: the workspace&apos;s owners and admins change it in {allBotsPath()}.
           </PageHead>
-          <SettingsSection bare>
+          <SettingsSection title="Prompt text" bare>
             <div data-text="code">
               <Textarea aria-label={`${name}: text`} value={d.effective.text} readOnly minRows={10} maxRows={28} />
             </div>
           </SettingsSection>
         </div>
       ) : (
-        <div className={cx(s.column, s.wide)}>
+        <div className={s.column}>
           <PageHead title={name} back={toList}>
             {effectLine(d, scope, scope.kind === "project" ? here : null)}
           </PageHead>
@@ -417,7 +417,7 @@ function PromptList(props: {
         </SettingsSection>
       ) : null}
       {rest.length > 0 ? (
-        <SettingsSection title={any ? "Not edited" : undefined}>
+        <SettingsSection title={any ? "Not edited" : "Prompts"}>
           <SettingsList label={any ? "Not edited" : "Built-in prompts"}>
             {rest.map(({ group, rows }) => {
               const open = props.unfolded.has(group.key);
@@ -454,7 +454,7 @@ function Retired(props: { o: RetiredPromptOverride; onOpen: (id: string) => void
     );
   };
   return (
-    <SettingsSection bare>
+    <SettingsSection title="Prompt text" bare>
       <div data-text="code">
         <Textarea aria-label={`${orphanTitle(o)}: your text`} value={o.text} readOnly minRows={4} maxRows={28} />
       </div>
@@ -520,7 +520,7 @@ function Editor(props: {
   const dirty = editor !== props.filledText;
 
   return (
-    <SettingsSection bare>
+    <SettingsSection title="Prompt text" bare>
       {stale ? (
         <>
           <Text tone="warning">fleetd changed its built-in text since this edit was made. Your text stays in effect until you choose.</Text>

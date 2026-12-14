@@ -115,7 +115,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // Status's per-project rows read the same facts as the status doc.
   if (shapesOrders || STATUS_TYPES.has(type) || startsWithAny(type, STATUS_PREFIXES)) out.push({ tool: "status_get" });
   // A usage pause where Settings shows it (AI's Claude row, People, a machine's page): gone once Resume lifts it.
-  if (type.startsWith("usage.") || type === "thread.usage_limited") out.push({ tool: "usage_status" });
+  if (type.startsWith("usage.") || type === "thread.usage_limited") out.push({ tool: "usage_status" }, { tool: "claude_accounts_get" }, { tool: "model_accounts_get" });
   // Only the open order's time reads: they are scoped `{ kind: "order", workstreamId }`, matched inside `scope`.
   // time_spans is paged; its view fetches new pages itself, so it is not refetched whole here.
   if (startsWithAny(type, TIME_PREFIXES) || TIME_TYPES.has(type)) {

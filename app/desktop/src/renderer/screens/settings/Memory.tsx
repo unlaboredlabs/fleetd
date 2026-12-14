@@ -119,8 +119,8 @@ export function Memory({ project }: { project: Scope | null }) {
             </Text>
           </div>
         ) : null}
+        {ref && core ? group(core, projectTarget(ref, core), cap, false) : null}
       </SettingsSection>
-      {ref && core ? group(core, projectTarget(ref, core), cap, false) : null}
       {ref && topics.length > 0 ? (
         <SettingsSection title="Topics" hint="Each is read only when its work comes up.">
           <SettingsList label="Topics">
@@ -416,7 +416,7 @@ function MemoryGroup(props: {
 
   return (
     <SettingsSection
-      title={props.bare === true ? undefined : props.label}
+      title={props.label}
       part={props.part}
       intro={file && !asText ? <CapMeter state={capState(text, file.cap)} label={`How full ${name} is`} changed={file.updatedAt} compact /> : undefined}
       hint={

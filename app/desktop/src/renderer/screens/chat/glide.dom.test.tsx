@@ -16,7 +16,7 @@ const root = domRoot({
   },
 });
 
-function Conversation({ count }: { count: number }) {
+function Conversation({ count, overscan = 5 }: { count: number; overscan?: number }) {
   const list = useRef<Virtualizer<HTMLDivElement, Element>>(null);
   const rows = Array.from({ length: count }, (_, index): Row => ({ kind: "time", key: String(index), label: `Update ${String(index)}` }));
   useGlide(list, rows);
@@ -28,13 +28,13 @@ function Conversation({ count }: { count: number }) {
       virtualizerRef={list}
       startAtEnd
       followOutput
-      overscan={5}
+      overscan={overscan}
       estimateSize={100}
     />
   );
 }
 
-it("keeps messages in view when following a burst replaces the entire mounted range", async () => {
+async function openConversation(overscan = 5) {
   const observers = new Map<Element, () => void>();
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: (entries: ResizeObserverEntry[]) => void) {}
@@ -49,13 +49,13 @@ it("keeps messages in view when following a burst replaces the entire mounted ra
   vi.spyOn(proto, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
     return parseFloat((this.firstElementChild as HTMLElement).style.height);
   });
-  await root.render(<Conversation count={50} />);
+  await root.render(<Conversation count={50} overscan={overscan} />);
   const scroller = root.host.querySelector<HTMLDivElement>("[role=list]");
   const inner = scroller?.firstElementChild;
   const sheet = inner?.firstElementChild;
   const resize = inner && observers.get(inner);
   if (!scroller || !sheet || !resize) throw new Error("Missing observed list");
-  const animate = vi.spyOn(sheet, "animate").mockReturnValue(new Animation());
+  const animate = vi.spyOn(sheet, "animate").mockImplementation(() => new Animation());
   let top = scroller.scrollTop;
   Object.defineProperty(scroller, "scrollTop", {
     get: () => top,
@@ -63,7 +63,11 @@ it("keeps messages in view when following a burst replaces the entire mounted ra
   });
   act(() => resize());
   expect(scroller.scrollTop).toBe(4400);
+  return { scroller, sheet, animate, resize };
+}
 
+it("keeps messages in view when following a burst replaces the entire mounted range", async () => {
+  const { scroller, sheet, animate, resize } = await openConversation();
   await root.render(<Conversation count={80} />);
   expect(scroller.scrollTop).toBe(7400);
   expect.soft(sheet.querySelector('[data-index="79"]')).not.toBeNull();
@@ -80,4 +84,22 @@ it("keeps messages in view when following a burst replaces the entire mounted ra
   await root.render(<Conversation count={81} />);
   act(() => resize());
   expect(animate).toHaveBeenCalledOnce();
+});
+
+it("keeps the viewport covered when two smaller bursts arrive before the first glide advances", async () => {
+  const { scroller, sheet, animate, resize } = await openConversation(2);
+  const append = async (count: number) => {
+    await root.render(<Conversation count={count} overscan={2} />);
+    act(() => { scroller.dispatchEvent(new Event("scroll")); });
+    act(() => resize());
+  };
+  const first = new Animation();
+  animate.mockReturnValueOnce(first);
+  const cancel = vi.spyOn(first, "cancel");
+  await append(55);
+  await append(60);
+  expect(scroller.scrollTop).toBe(5400);
+  expect(sheet.firstElementChild?.getAttribute("data-index")).toBe("52");
+  expect.soft(cancel).toHaveBeenCalledOnce();
+  expect(animate.mock.calls[1]?.[0]).toEqual([{ translate: "0 200px" }, { translate: "0 0" }]);
 });

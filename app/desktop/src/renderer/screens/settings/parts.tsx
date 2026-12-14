@@ -41,11 +41,7 @@ export function ConfirmDiscard(props: { open: boolean; what: string; why: string
   );
 }
 
-/**
- * The pages a set of tabs gathers (a project's, Every project's): the set's name and way back stand in the window's top
- * row for each page's own title, which its tab already says.
- */
-export const PageFrame = createContext<{ title: string; back?: Back; tabs?: ReactNode; icon?: ReactNode } | null>(null);
+export const PageFrame = createContext<{ title: string; back?: Back; icon?: ReactNode } | null>(null);
 
 /** A page's way back to what opened it: the arrow before its title, named for the page it returns to. */
 export interface Back {
@@ -69,7 +65,7 @@ export function PageHead(props: { title: string; back?: Back | undefined; childr
   const slot = useContext(HeadSlot);
   const back = frame?.back ?? props.back;
   // The page's head: the way back to what opened it before its title, the set's picture beside the title (a bot's),
-  // the control for the whole page at the title's line's end, and a set's pages as tabs under it. In the sheet it
+  // the control for the whole page at the title's line's end, with a way back when needed. In the sheet it
   // stands in the header zone, over the page that scrolls.
   const head = (
     <header className={s.pageHead}>
@@ -87,7 +83,6 @@ export function PageHead(props: { title: string; back?: Back | undefined; childr
         </div>
         {props.aside}
       </div>
-      {frame?.tabs}
     </header>
   );
   return (
@@ -118,8 +113,8 @@ export function NoProject() {
 
 // ---- Settings as a document (DESIGN.md, Settings): every Settings page is built from these, and has no rows, lines or
 // cards of its own. A section is a short title over its rows, apart from the next by room; a row is a title and one
-// control at its right end; nothing draws a line between rows. What belongs together sits on a quiet card, by one rule
-// groups.module.css applies to every section: a list of items, or two rows or more. What explains a row or a section
+// control at its right end; nothing draws a line between rows. A titled section sits on one quiet card in Settings.
+// What explains a row or a section
 // is its `hint`; the quiet line under a title (`line`, `intro`) is only for state the person needs now.
 
 const said = (hint: ReactNode): boolean => hint !== undefined && hint !== null && hint !== false && hint !== "";
@@ -171,7 +166,7 @@ function HintWords(props: { id: string; hint: ReactNode }) {
 }
 
 /**
- * One section of a page: its title, then its rows, on a quiet card when they are a list or two rows or more. What the
+ * One section of a page: its title, then its rows, together on a card. What the
  * section is for is its `hint`, on the label (which then takes keyboard focus); `intro` is a line under the label for
  * state only (a warning, why the section can't be changed). A search or a link for `reveal` lands on it; a section
  * that search finds by an option inside it names itself with `part` instead, so one place is one search result. No
@@ -189,7 +184,7 @@ export function SettingsSection(props: {
   bare?: boolean | undefined;
   /**
    * The section holds one thing that stands on its own (the workspace's GitHub App, a plan): on a card even as one
-   * row. A list or two rows or more are on one without it (DESIGN.md, Settings).
+   * row outside Settings.
    */
   card?: boolean | undefined;
   /**

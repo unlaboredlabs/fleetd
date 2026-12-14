@@ -931,6 +931,12 @@ export class Tasks {
     }
   }
 
+  /** The machine a spawn of `input` in bot `r` would run on, as its launch picks it (`runsOn`). */
+  async spawnMachine(r: ProjectRef, input: SpawnInput): Promise<MachineId> {
+    const repo = await this.spawnRepo(r, input).catch(() => undefined);
+    return this.runsOn({ projectRef: r, ...(repo ? { repoId: repo.repoId } : {}) } as Task);
+  }
+
   /** The machine the task runs on: its repo checkout's. */
   private runsOn(task: Task): MachineId {
     try {
@@ -1759,8 +1765,12 @@ export class Tasks {
     let host: string | undefined | Error;
     let retry = false;
     let skipped: string | undefined;
+    // The branch's own answer, once read: it stands if the writer's other branches aren't read in time.
+    let confirmed: { pr: string | undefined } | undefined;
     try {
-      const found = await within(PR_LOOKUP_TIMEOUT_MS, this.ports.branchPr(remote, task.branch).then((pr) => ({ pr })));
+      const found =
+        (await within(PR_LOOKUP_TIMEOUT_MS, this.ports.branchPr(remote, task.branch, task.taskId, (pr) => (confirmed = { pr })).then((pr) => ({ pr })))) ??
+        confirmed;
       if (found === undefined) throw { kind: "unread", why: "the host did not answer" } satisfies BranchPrError;
       host = found.pr;
     } catch (error) {

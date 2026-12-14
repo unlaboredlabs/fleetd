@@ -4,7 +4,7 @@ import { preloadable } from "../../ui";
 import type { DirectoryState } from "./ProjectList";
 import { General } from "./General";
 import { DetailHost } from "./ListDetail";
-import { Part, SectionFrame } from "./Frames";
+import { Part } from "./Frames";
 import { PageFrame, PageHead, SettingsSection, useProjects } from "./parts";
 import { revealNext } from "./reveal";
 import { navigate } from "../shell/navigation";
@@ -14,6 +14,7 @@ import s from "./settings.module.css";
 // General stays eager (it is what ⌘, opens on); every other page loads on demand and preloads on sidebar hover/focus.
 const HubPage = preloadable(() => import("../admin/HubPages").then((m) => m.HubPage));
 const AiPage = preloadable(() => import("./Ai").then((m) => m.AiPage));
+const PersonalPlans = preloadable(() => import("./Ai").then((m) => m.PersonalPlans));
 const YourName = preloadable(() => import("./Name").then((m) => m.YourName));
 const GithubSettings = preloadable(() => import("./Github").then((m) => m.GithubSettings));
 const OnePasswordSettings = preloadable(() => import("./OnePassword").then((m) => m.OnePasswordSettings));
@@ -52,6 +53,7 @@ export const preloadSettingsTab = (key: string): Promise<void> => {
     case "hubs":
       return Promise.all([
         YourName.preload(),
+        PersonalPlans.preload(),
         CloudAccountSettings.preload(),
         GithubSettings.preload(),
         OnePasswordSettings.preload(),
@@ -163,7 +165,7 @@ export function SettingsScreen() {
             {hosted}
           </PageFrame.Provider>
         ) : (
-          <SectionFrame tab={tab}>{hosted}</SectionFrame>
+          hosted
         )}
       </Suspense>
     </div>
@@ -171,8 +173,8 @@ export function SettingsScreen() {
 }
 
 /**
- * You, as fleetd knows you: your name, your fleetd account, the GitHub and 1Password your own work uses (your AI plans
- * are on AI), the workspaces this app is on and the devices signed in as you. Workspaces & devices and Your devices
+ * You, as fleetd knows you: your name, your fleetd account, your AI plans, the GitHub and 1Password your own work uses,
+ * the workspaces this app is on and the devices signed in as you. Workspaces & devices and Your devices
  * were pages of their own: a link to either lands on its part.
  */
 function Account() {
@@ -180,10 +182,11 @@ function Account() {
     <div className={s.scroll} data-screen="settings.accounts">
       <div className={s.column}>
         <PageHead title={YOU_PAGES.accounts} />
-        <SettingsSection>
+        <SettingsSection title="Profile" part="profile">
           <YourName />
+          <CloudAccountSettings />
         </SettingsSection>
-        <CloudAccountSettings />
+        <PersonalPlans />
         <SettingsSection title="Connected">
           <GithubSettings />
           <OnePasswordSettings />
