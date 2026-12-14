@@ -34,8 +34,8 @@ function authorsOf(hub: Hub, r: ProjectRef, ids: readonly string[]): string[] {
 /**
  * Messages `ids` of bot `r`'s chat split by who asked, so each turn answers one person: `now`, the first asker's (with
  * what no person wrote, another bot's, riding along), and `later`, everyone else's, each asked for in a turn of their
- * own, on their own accounts. Every reminder and recovery goes through it. A person's message whose sender fleetd
- * can't name is an asker of its own, and its turn waits (`turnPayer`).
+ * own, on their own accounts. Every reminder and recovery goes through it. A person's message with no person on it, one
+ * the hub's own token wrote (its owner's desktop or CLI), is an asker of its own: its turn is the hub's, as a live one's.
  */
 export function byAsker(hub: Hub, r: ProjectRef, ids: readonly string[]): { now: string[]; later: string[]; unnamed: boolean } {
   const c = chat(hub);
@@ -85,19 +85,18 @@ export function turnPayer(hub: Hub, r: ProjectRef, input: LeadInput | undefined)
     }
     case "unknown": {
       // A recovery hands the model the person's messages a restart left open: theirs, one person's a turn (`byAsker`).
-      // Never the hub's or another person's: one whose sender can't be named, or several people's, waits.
+      // Never another person's: several people's waits. The hub's own token's (no person on it) is the hub's, as in chat.
       const open = [...(input.unanswered ?? []), ...(input.cutOff ?? []), ...(input.asked ?? [])];
       if (open.length === 0) return undefined;
       const { now, later, unnamed } = byAsker(hub, r, open);
       if (later.length > 0) return { removed: true, why: SEVERAL };
-      if (unnamed) return { removed: true, why: UNNAMED_SENDER };
+      if (unnamed) return { hub: true };
       return askerOf(hub, r, now);
     }
   }
 }
 
 const SEVERAL = { message: "Waiting: this turn holds several people's messages, and each runs on its own asker's accounts.", fix: "It goes again one person's at a time." };
-const UNNAMED_SENDER = { message: "Waiting: fleetd can't tell who sent the message this turn answers, so it runs on no one's accounts.", fix: "Ask the person to send it again from their own fleetd." };
 
 /** Whose the turns on `thread` have been so far: the person whose account it runs on, else the hub's. */
 export function current(hub: Hub, thread: ThreadRef): Whose {
