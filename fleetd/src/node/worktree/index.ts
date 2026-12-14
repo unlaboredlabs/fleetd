@@ -287,15 +287,32 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
+export const releasePushed = (root: string, path: string, branch: string): Promise<string | undefined> =>
+  serial(root, async () => {
+    if (!(await removable(root, path, branch))) return;
+    const name = await remote(path);
+    const head = await refSha(path, "HEAD");
+    if (!name || !head || head !== await refSha(path, `refs/remotes/${name}/${branch}`)) return;
+    if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"])) return head;
+    const entries = await git(path, ["ls-files", "-vz", "--stage"]);
+    if (entries.split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return head;
+    const admin = (await git(path, ["rev-parse", "--absolute-git-dir"])).trim();
+    if (["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"].some((file) => entry(join(admin, file)))) return head;
+    if (await refSha(path, "HEAD") !== head) return;
+    await git(root, [...REMOVE, path]);
+    requireAbsent(path);
+    return head;
+  });
+
 /** Removes the worktree, and its branch only when `baseRef` contains it; refuses while it holds work found nowhere
  * else. Whether the branch was deleted. */
-export const remove = (root: string, path: string, branch: string, baseRef: string): Promise<boolean> =>
+export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string): Promise<boolean> =>
   serial(root, async () => {
     if (!(await removable(root, path, branch))) return false;
     if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
-    if (unpushed !== "0") throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
+    if (unpushed !== "0" && (!pushedHead || pushedHead !== await refSha(path, "HEAD"))) throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;

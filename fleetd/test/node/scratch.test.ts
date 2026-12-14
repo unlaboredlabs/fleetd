@@ -81,6 +81,78 @@ async function nodeKit() {
   return k;
 }
 
+test("an ended writer releases its pushed checkout but resumes at its tip with scratch intact", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    const draft = join(kit.scratch("writer"), "draft");
+    writeFileSync(draft, "keep");
+    expect(git(path, "commit", "-qm", "pushed", "--allow-empty").status).toBe(0);
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    const head = git(path, "rev-parse", "HEAD").stdout;
+    expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    await kit.reopen();
+    expect(readFileSync(draft, "utf8")).toBe("keep");
+    expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
+    await until("the resumed writer", kit.done("writer", "next"));
+    expect(git(path, "rev-parse", "HEAD").stdout).toBe(head);
+    expect(readFileSync(draft, "utf8")).toBe("keep");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work and scratch", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    if (kind === "unpushed") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
+    if (kind === "ignored") mkdirSync(join(path, "target"));
+    if (kind !== "unpushed") writeFileSync(join(path, kind === "ignored" ? "target/draft" : "draft"), "uncommitted");
+    expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(true);
+    expect(existsSync(kit.scratch("writer"))).toBe(true);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("the final sweep remembers a pushed tip after pruning but never accepts a later commit", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    const tip = git(path, "rev-parse", "HEAD").stdout.trim();
+    mkdirSync(join(path, "target"));
+    writeFileSync(join(path, "target/output"), "build");
+    await kit.call("stop", { sessionId: "writer", idle: true });
+    await kit.reopen();
+    expect(git(path, "update-ref", "-d", "refs/remotes/origin/fleetd/T1-feature").status).toBe(0);
+    expect(git(path, "commit", "-qm", "never pushed", "--allow-empty").status).toBe(0);
+    const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(git(path, "reset", "--soft", tip).status).toBe(0);
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(git(kit.repo, "rev-parse", "refs/heads/fleetd/T1-feature").stdout.trim()).toBe(tip);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 // The nightly sweep's removal past the bound: a worktree kept for its unsaved work stays for the person, but the task
 // can't come back, so its scratch dir goes (they reach 0.7-6.3 GB each).
 test.each(["uncommitted changes", "1 commit(s) not pushed"])("a removal refused for %s keeps the worktree and takes the scratch dir", async (reason) => {

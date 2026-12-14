@@ -3783,15 +3783,17 @@ export class SessionService {
    * on for the idle reap's 10 minutes. */
   async #stopIdle(id: string): Promise<SessionOutput> {
     const live = this.#live.get(id);
-    if (!this.store.session(id)) return { kind: "done" };
+    const row = this.store.session(id);
+    if (!row) return { kind: "done" };
     if (this.store.runs(id).some((r) => isActive(r.status))) return { kind: "done" };
     if (live && [...live.watching.values()].some((until) => until > this.#now())) return { kind: "done" };
     if ((this.#session(id).local.monitors ?? []).some((m) => m.untilMs > this.#now())) return { kind: "done" };
     if (this.screens?.holdsScreen(id)) return { kind: "done" };
-    return this.#stop(id, false, "its task ended");
+    const release = row.local.role === "worker" && row.local.branch && row.local.baseRef && !row.local.hosted && row.summary.worktreePath === row.local.cwd;
+    return this.#stop(id, release ? "release" : false, "its task ended");
   }
 
-  async #stop(id: string, removeWorktree: boolean, why = "stopped", superseded = false): Promise<SessionOutput> {
+  async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
     if (!removeWorktree) return this.#stopSession(id, false, why, superseded);
     const row = this.store.session(id);
     if (!row) throw invalid(`session ${id} not removed: cannot verify its working folder`);
@@ -3799,13 +3801,13 @@ export class SessionService {
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
     this.#removing.add(owner);
     try {
-      return await this.#stopSession(id, true, why, superseded);
+      return await this.#stopSession(id, removeWorktree, why, superseded);
     } finally {
       this.#removing.delete(owner);
     }
   }
 
-  async #stopSession(id: string, removeWorktree: boolean, why: string, superseded: boolean): Promise<SessionOutput> {
+  async #stopSession(id: string, removeWorktree: boolean | "release", why: string, superseded: boolean): Promise<SessionOutput> {
     // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
     // or a pending recovery wake, and check again after waiting for the agent to exit.
     const checkRemoval = () => {
@@ -3888,10 +3890,18 @@ export class SessionService {
     // the hub's removal is tried again by the nightly sweep, days after any link's end (runner/kept.ts).
     const shared = removeWorktree && row.local.scratchOf ? this.#takeovers.get(row.local.scratchOf) : undefined;
     if ((shared ?? [id]).some((session) => keepsOpen(hostDir(this.home, session), this.#now()))) {
-      if (removeWorktree && row.local.baseRef) throw invalid(`${row.local.cwd} not removed: a share link keeps its session's dev server running from it`);
+      if (removeWorktree === true && row.local.baseRef) throw invalid(`${row.local.cwd} not removed: a share link keeps its session's dev server running from it`);
       return { kind: "done" };
     }
     checkRemoval();
+    if (removeWorktree === "release") {
+      const { workspaceRoot, cwd, branch } = row.local;
+      if (branch && !this.#live.has(id)) {
+        const pushed = await worktree.releasePushed(workspaceRoot, cwd, branch);
+        if (pushed) this.update(id, (change) => void (change.row.local.pushedHead = pushed));
+      }
+      return { kind: "done" };
+    }
     // A session's scratch goes with its worktree, or with its process when it has none.
     const dropScratch = () => rm(join(this.home, "tmp", scratchName(scratchOwner(row))), { recursive: true, force: true });
     if (!row.local.baseRef) await dropScratch();
@@ -3900,7 +3910,7 @@ export class SessionService {
       let deleted = false;
       if (branch) {
         try {
-          deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef);
+          deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead);
         } catch (error) {
           if (error instanceof worktree.KeptWork) await dropScratch();
           throw error;
