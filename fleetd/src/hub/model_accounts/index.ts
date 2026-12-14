@@ -9,7 +9,7 @@
 // sends the account in the launch (`modelAccount`) and records it per thread under the provider's name.
 import type { ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts";
 import type { ModelAccount } from "../../shared/sessions.ts";
-import { ClaudeAccountStore, launchAccount, type NodeAccounts, type Refusal, Setup, whoseForTask } from "../claude_accounts/index.ts";
+import { ClaudeAccountStore, launchAccount, type NodeAccounts, type Refusal, Setup, type Whose, whoseForTask } from "../claude_accounts/index.ts";
 import { activePeople } from "../claude_accounts/people.ts";
 import { modelAccountKey } from "../claude_accounts/setup.ts";
 import type { HubDb } from "../store/db.ts";
@@ -110,12 +110,14 @@ export class ModelAccountStore {
  * is): undefined when no provider beside Claude runs the model, or when nothing is set up for it (the node's own way:
  * the machine's sign-in); a Refusal when it can't run there.
  */
-export function forLaunch(db: HubDb, model: string | undefined, order: string | undefined, machine: string, node: () => NodeAccounts): ModelAccount | Refusal | undefined {
+export function forLaunch(db: HubDb, model: string | undefined, order: string | undefined, machine: string, node: () => NodeAccounts, payer?: Whose): ModelAccount | Refusal | undefined {
   const provider = providerOf(model);
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
-    const on = launchAccount(setup, whoseForTask(db, setup, order), machine, node);
+    // An order's work is its starter's; a lead's first turn whoever asked for it (leads/payer.ts), else the hub's.
+    const whose = order === undefined && payer !== undefined ? payer : whoseForTask(db, setup, order);
+    const on = launchAccount(setup, whose, machine, node);
     if (on === undefined || "message" in on) return on;
     return { provider: provider.name, account: on };
   } catch (e) {
@@ -178,13 +180,14 @@ export function localUsageKey(model: string | undefined): string | undefined {
   return provider && `${provider.name}:local`;
 }
 
-/** The key of the account a task of `order` on `model` would run on, on `machine` (its usage pause holds it). */
-export function taskKey(db: HubDb, model: string | undefined, order: string | undefined, machine: string): string | undefined {
+/** The key of the account a task of `order` on `model` would run on, on `machine` (its usage pause holds it); a lead's
+ * first turn, `payer`'s (as `forLaunch`). */
+export function taskKey(db: HubDb, model: string | undefined, order: string | undefined, machine: string, payer?: Whose): string | undefined {
   const provider = providerOf(model);
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
+    const on = setup.runsOn(order === undefined && payer !== undefined ? payer : whoseForTask(db, setup, order), machine);
     if (on.kind === "machine_login") return localUsageKey(model);
     return on.kind === "account" ? modelAccountKey(provider.name, on.account) : undefined;
   } catch {

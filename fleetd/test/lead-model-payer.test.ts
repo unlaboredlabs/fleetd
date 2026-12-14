@@ -1,0 +1,124 @@
+// Whoever asks pays on a lead beside Claude: each turn of a Codex lead carries its payer's own ChatGPT sign-in
+// (`send.modelAccount`), and the node moves the session to it between turns, as a Claude lead's. Two members with fake
+// sign-ins on a throwaway hub: one member's turn never runs on the other's sign-in, work no person asked for never on a
+// member's, and a payer with none waits with one plain line.
+import { afterEach, expect, test } from "bun:test";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { sendBrief, sendRunId } from "../src/hub/executor/sessions.ts";
+import { bindInput, chatInput, type LeadInput } from "../src/hub/leads/inputs.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
+import { link } from "../src/hub/link/server.ts";
+import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import type { SessionCall } from "../src/shared/sessions.ts";
+import { CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { leadLogin } from "../src/hub/leads/usage.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
+import { nodeRuns } from "./lead-input.ts";
+
+const bot = PROJECT;
+const machine = bot.machineId;
+const thread = { machineId: machine, threadId: "lead" };
+const MODEL = "gpt-6.3-astra";
+const ola = { personId: "p_olaolaol", name: "Ola" };
+const ada = { personId: "p_adaadaad", name: "Ada" };
+const bo = { personId: "p_bobobobo", name: "Bo" };
+const AT = "2026-11-08T10:00:00.000Z";
+const signin = { connectedAt: AT, sealedOn: [{ machineId: machine, fingerprint: "ab12cd34" }] };
+const openai = PROVIDERS.find((p) => p.name === "openai")!;
+
+let done: (() => void) | undefined;
+afterEach(() => {
+  done?.();
+  done = undefined;
+});
+
+/** Ola the owner, Ada and Bo members; Ada's Codex lead on her ChatGPT sign-in; members may not use a workspace key. */
+function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: boolean } = {}) {
+  const t = testHub(Date.parse(AT));
+  done = t.done;
+  const { hub } = t;
+  store(hub).machineUpsert({ machineId: machine, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT });
+  for (const [p, role] of [[ola, "owner"], [ada, "member"], [bo, "member"]] as const) {
+    hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, ?, ?, 0)").run(p.personId, p.name, role);
+  }
+  new ClaudeAccountStore(hub.db).setSettings({ membersUseHubApi: false });
+  const signins = new ModelAccountStore(hub.db, openai);
+  signins.putSubscription(ada.personId, signin);
+  if (o.boSignedIn !== false) signins.putSubscription(bo.personId, signin);
+  const caps = [CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_MODEL_ACCOUNTS, ...(o.oldNode ? [] : [CAP_MODEL_TURN_ACCOUNT])];
+  link(hub).can = (_, cap) => caps.includes(cap);
+  link(hub).lacks = (_, cap) => !caps.includes(cap);
+  new LeadRecords(hub.db).leadPut({ projectRef: bot, threadId: thread.threadId, sessionGeneration: 1, startedAt: AT });
+  nodeRuns(hub, thread, MODEL, [{ id: "r0", ordinal: 1, status: "completed" }]);
+  if (!o.machineLogin) new ClaudeAccountStore(hub.db).setThreadAccountKey(machine, thread.threadId, `openai:${ada.personId}`);
+  const sends: SessionCall[] = [];
+  executors(hub).call = async (_m, _operation, call) => {
+    sends.push(call);
+    return { kind: "sent" } as never;
+  };
+  const said = (p: typeof ada) => chat(hub).add(bot, { author: "human", person: p, text: "Run the report", delivery: "turn" }).message;
+  const turn = async (input: LeadInput) => {
+    const id = crypto.randomUUID();
+    bindInput(hub, bot, thread, sendRunId(thread, id), input);
+    await sendBrief(hub, thread, "Go on", id);
+  };
+  const key = () => new ClaudeAccountStore(hub.db).threadAccountKey(machine, thread.threadId);
+  const on = (call: SessionCall | undefined) => (call as { modelAccount?: unknown } | undefined)?.modelAccount;
+  return { hub, sends, said, turn, key, on };
+}
+
+const person = (p: typeof ada) => ({ provider: "openai", account: { kind: "person", personId: p.personId } });
+
+test("each turn of a Codex lead carries its payer's own sign-in, and the session moves to it", async () => {
+  const { sends, said, turn, key, on } = hubOf();
+  // Ada's turn goes on in her session; Bo's carries his sign-in, recorded as the thread's before it goes.
+  await turn(chatInput(said(ada)));
+  expect(on(sends.at(-1))).toEqual(person(ada));
+  await turn(chatInput(said(bo)));
+  expect(on(sends.at(-1))).toEqual(person(bo));
+  expect(key()).toBe(`openai:${bo.personId}`);
+  // A turn that says nothing of who asked goes on as whose the session is; a reminder of Ada's ask is hers.
+  await turn({ kind: "unknown" });
+  expect(on(sends.at(-1))).toBeUndefined();
+  await turn({ kind: "unknown", asked: [said(ada).messageId] });
+  expect(on(sends.at(-1))).toEqual(person(ada));
+  // Work no person asked for, with no key and no owner's sign-in: it waits, never on Ada's session.
+  const before = sends.length;
+  await expect(turn({ kind: "background" })).rejects.toThrow("Waiting for the workspace's OpenAI key or the owner's sign-in");
+  expect(sends.length).toBe(before);
+  expect(key()).toBe(`openai:${ada.personId}`);
+});
+
+test("a Codex lead on the machine's own sign-in moves to the payer's at their turn", async () => {
+  const { sends, said, turn, key, on } = hubOf({ machineLogin: true });
+  await turn(chatInput(said(bo)));
+  expect(on(sends.at(-1))).toEqual(person(bo));
+  expect(key()).toBe(`openai:${bo.personId}`);
+});
+
+test("a Codex lead's payer with no sign-in of their own waits with one plain line, never on a teammate's", async () => {
+  const { hub, sends, said, turn } = hubOf({ boSignedIn: false });
+  await expect(turn(chatInput(said(bo)))).rejects.toThrow("Waiting for Bo's ChatGPT sign-ins: none is connected.");
+  expect(sends.length).toBe(0);
+  expect(forLaunch(hub.db, MODEL, undefined, machine, () => "runs", { person: bo.personId })).toMatchObject({ message: "Waiting for Bo's ChatGPT sign-ins: none is connected." });
+});
+
+test("a node that can't take each turn's account never runs another person's turn on the session's sign-in", async () => {
+  const { sends, said, turn, key, on } = hubOf({ oldNode: true });
+  await turn(chatInput(said(ada)));
+  expect(sends.length).toBe(1);
+  expect(on(sends[0])).toEqual(person(ada));
+  await expect(turn(chatInput(said(bo)))).rejects.toThrow("too old to run this turn on the account of who asked for it");
+  expect(sends.length).toBe(1);
+  expect(key()).toBe(`openai:${ada.personId}`);
+});
+
+test("a lead's launch is held by the usage pause of the login its first turn runs on: its payer's, else the hub's", () => {
+  const { hub } = hubOf();
+  new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
+  expect(leadLogin(hub, bot, machine, MODEL, { person: bo.personId }).account).toBe(`openai:${bo.personId}`);
+  expect(leadLogin(hub, bot, machine, MODEL).account).toBe(`openai:${ola.personId}`);
+});

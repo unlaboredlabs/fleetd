@@ -2,13 +2,14 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import type {
   McpSessionConfig,
+  ModelAccount,
   PermissionDecision,
   RunnerInfo,
   SendMode,
@@ -23,7 +24,8 @@ import { accounts } from "../claude_accounts/tools.ts";
 import { launchRules } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
-import { forLaunch, keyFallback, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
+import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
+import { getOn } from "../people/store.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
@@ -182,7 +184,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if (providerOf(model) !== undefined) {
     const { claudeAccount: _, ...rest } = options;
     options = rest;
-    const on = forLaunch(hub.db, model, options.orderId, m, () => (link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline"));
+    const on = forLaunch(hub.db, model, options.orderId, m, () => (link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline"), options.payer);
     if (on !== undefined && "message" in on) throw ExecutorError.failed(m, "launch", on.message, on.fix);
     if (on !== undefined) options = { ...options, modelAccount: on };
   }
@@ -373,6 +375,54 @@ function turnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefined, in
   return on;
 }
 
+/** claude_accounts `node_accounts` for a provider beside Claude: whether the machine's node runs their accounts. */
+const nodeModelAccounts = (hub: Hub, m: string): NodeAccounts =>
+  link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline";
+
+/**
+ * The account a lead's turn on a provider beside Claude runs on (Codex's, Antigravity's): whoever asked for it
+ * (leads/payer.ts), as a Claude lead's turn (`turnAccount`), recorded as the thread's before it goes. The node starts a
+ * new conversation on it between turns (CAP_MODEL_TURN_ACCOUNT); an older one refuses a turn for another account than
+ * the session runs on. Undefined: the account the thread runs on, or the machine's own sign-in. A payer with no account
+ * to run on refuses the turn in plain words; work no person asked for never runs on a member's session.
+ */
+function modelTurnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefined, input: LeadInput | undefined): ModelAccount | undefined {
+  if (project === undefined || !threadOffClaude(hub, r)) return undefined;
+  const model = threadModel(hub, r);
+  const provider = providerOf(model);
+  const payer = turnPayer(hub, project, input);
+  if (provider === undefined || payer === undefined) return undefined;
+  const on = forLaunch(hub.db, model, undefined, r.machineId, () => nodeModelAccounts(hub, r.machineId), payer);
+  if (on !== undefined && "message" in on) throw ExecutorError.failed(r.machineId, "send", on.message, on.fix);
+  const key = accounts(hub).threadAccountKey(r.machineId, r.threadId);
+  if (on === undefined) {
+    // Only members' sign-ins are set up: work no person asked for keeps the machine's own sign-in, never a member's.
+    const was = key === undefined ? undefined : fromThreadKey(key)?.account;
+    if (was?.kind !== "person" || ("person" in payer && payer.person === was.personId)) return undefined;
+    const words = provider.words;
+    if ("person" in payer) {
+      const name = getOn(hub.db.conn, payer.person)?.name ?? "the person who asked";
+      throw ExecutorError.failed(r.machineId, "send", words.refusal(name), `Open ${words.place} and ${words.subscribe}.`);
+    }
+    throw ExecutorError.failed(
+      r.machineId,
+      "send",
+      `Waiting for ${words.account({ kind: "hub" }).replace(/^The/, "the")} or the owner's sign-in: no person asked for this turn, so it never runs on a member's.`,
+      `${words.connect({ kind: "hub" })}, or the owner can ${words.subscribe}.`,
+    );
+  }
+  if (modelThreadKey(on) === key) return on;
+  if (!nodeCan(hub, r.machineId, CAP_MODEL_TURN_ACCOUNT)) {
+    throw ExecutorError.failed(r.machineId, "send", "fleetd on this computer is too old to run this turn on the account of who asked for it", "Update fleetd on it: the turn goes in once it runs the new one.");
+  }
+  try {
+    accounts(hub).setThreadAccountKey(r.machineId, r.threadId, modelThreadKey(on));
+  } catch (error) {
+    throw ExecutorError.failed(r.machineId, "send", `the thread's account was not recorded: ${(error as Error).message}`);
+  }
+  return on;
+}
+
 /** A send, `patient`: again and again while a busy node doesn't answer (`callPatient`); else once, as `call`. */
 async function sendWithin(
   hub: Hub,
@@ -412,6 +462,7 @@ async function sendWithin(
   }
   if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   const claudeAccount = turnAccount(hub, r, project, input);
+  const modelAccount = modelTurnAccount(hub, r, project, input);
   // Context recovery sends this literal command. A chat template can start with a path instead.
   const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
   const sending = (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
@@ -426,6 +477,7 @@ async function sendWithin(
       ...(group ? { leadGroup: group } : {}),
       ...(!update && input?.kind === "unknown" && input.startRetry ? { startRetry: true } : {}),
       ...(claudeAccount !== undefined ? { claudeAccount } : {}),
+      ...(modelAccount !== undefined ? { modelAccount } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),
       ...(skills ? { skills } : {}),

@@ -58,7 +58,7 @@ import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountKey, accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
 import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
-import { keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
+import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
@@ -509,6 +509,21 @@ type Change = {
 /** The same Claude account: none is the machine's own login. */
 const sameAccount = (a: ClaudeAccount | undefined, b: ClaudeAccount | undefined) =>
   (a === undefined ? undefined : accountKey(a)) === (b === undefined ? undefined : accountKey(b));
+
+/** The account a session's turns run on, on its own provider (none: the machine's own sign-in). */
+const planOf = (row: SessionRow): ClaudeAccount | undefined =>
+  providerOfModel(row.summary.model) === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+
+/** The session goes on on `account` from its next start: Claude resumes its conversation there; Antigravity and Codex
+ * open a new one (`newConversation`), as theirs stays with the account it ran on. */
+function takeAccount({ row }: Change, account: ClaudeAccount): void {
+  const provider = providerOfModel(row.summary.model);
+  if (provider === "claude") row.local.claudeAccount = account;
+  else {
+    row.local.modelAccount = { provider, account } satisfies ModelAccount;
+    row.local.newConversation = true;
+  }
+}
 
 function pausedLegacy({ row, runs }: Change): RunInfo[] {
   const held = row.local.legacyWaiting;
@@ -1158,7 +1173,11 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, c.claudeAccount);
+          // The turn's account on the session's own provider; one for another provider is no move.
+          const row = this.store.session(c.sessionId);
+          const provider = row ? providerOfModel(row.summary.model) : "claude";
+          const account = provider === "claude" ? c.claudeAccount : c.modelAccount?.provider === provider ? c.modelAccount.account : undefined;
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, account);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1765,7 +1784,7 @@ export class SessionService {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
       // A turn for another account than the session's process runs on: started on it, between turns.
-      const other = account !== undefined && !sameAccount(account, c.row.local.claudeAccount as ClaudeAccount | undefined);
+      const other = account !== undefined && !sameAccount(account, planOf(c.row));
       for (const run of pausedLegacy(c)) {
         run.status = "queued";
         delete run.failure;
@@ -1777,7 +1796,7 @@ export class SessionService {
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
       if (account !== undefined) (c.row.local.runAccounts ??= []).push([runId, account]);
       if (other && !queued) {
-        c.row.local.claudeAccount = account;
+        takeAccount(c, account);
         moved = true;
       }
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
@@ -2028,8 +2047,8 @@ export class SessionService {
     const runId = waiting.ids[first]!;
     // Held for another account: its process ends first, and the next one, on that account, takes it.
     const account = row.local.runAccounts?.find(([run]) => run === runId)?.[1];
-    if (account !== undefined && !sameAccount(account, row.local.claudeAccount as ClaudeAccount | undefined)) {
-      this.update(id, change => void (change.row.local.claudeAccount = account));
+    if (account !== undefined && !sameAccount(account, planOf(row))) {
+      this.update(id, change => takeAccount(change, account));
       this.#closeForAccount(id);
       void live.exited.then(() => this.#restartLegacy(id));
       return;
@@ -2137,6 +2156,7 @@ export class SessionService {
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
     const signedOut = this.#signedOut(this.#session(id));
+    const moved = this.#newConversation(id, signedOut === undefined);
     const row = this.#session(id);
     const env = runnerEnv(this.config);
     // A profile on an Antigravity model runs `agy acp`, one on an OpenAI model `codex app-server`; its conversation resumes from
@@ -2171,7 +2191,7 @@ export class SessionService {
     // without the system prompt file, its rules; then which MCP servers this start left out (`#spec`).
     const skipped = this.#mcpSkipped.get(id);
     this.#mcpSkipped.delete(id);
-    let note = [signedOut, rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
+    let note = [signedOut, moved, rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
     // Antigravity and Codex take the system prompt at startup, never in a note.
     if (this.#noPromptFile && row.local.systemPrompt && !offClaude) {
       delete spec.systemPrompt;
@@ -3606,12 +3626,13 @@ export class SessionService {
     }
   }
 
-  /** The session's process runs on another Claude account than its next turn's (`send.claudeAccount`): it ends between
-   * turns, and the turn resumes the same conversation on the turn's account. */
+  /** The session's process runs on another account than its next turn's (`send.claudeAccount`, `send.modelAccount`): it
+   * ends between turns, and the turn resumes the same conversation on the turn's account (Claude), or opens a new one
+   * there (Antigravity, Codex: `#newConversation`). */
   #closeForAccount(id: string): void {
     const live = this.#live.get(id);
     if (!live || live.closing) return;
-    console.log(`${nowIso()} INFO a session's next turn runs on another Claude account; its process starts again on it {"sessionId":"${id}"}`);
+    console.log(`${nowIso()} INFO a session's next turn runs on another account; its process starts again on it {"sessionId":"${id}"}`);
     live.closing = true;
     live.between = true;
     live.link.send(shutdown(REAP_GRACE_MS));
@@ -3628,6 +3649,18 @@ export class SessionService {
     live.closing = true;
     live.between = true;
     live.link.send(shutdown(REAP_GRACE_MS));
+  }
+
+  /**
+   * A session on Antigravity or Codex moved to another account (`takeAccount`): its conversation stayed with the one it
+   * ran on, so this start opens a new one, which hears why with its brief (`note`: unless the start already says so).
+   */
+  #newConversation(id: string, note: boolean): string | undefined {
+    if (this.#session(id).local.newConversation !== true) return undefined;
+    const dir = join(this.home, "sessions", id);
+    for (const f of ["agy-session", "codex-thread"]) rmSync(join(dir, f), { force: true });
+    this.update(id, (c) => void delete c.row.local.newConversation);
+    return note ? accountMovedNote(this.#firstMessage(id)) : undefined;
   }
 
   /** Whether this machine holds the workspace's key for `provider`. */

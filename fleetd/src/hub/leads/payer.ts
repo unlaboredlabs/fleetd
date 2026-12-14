@@ -57,7 +57,7 @@ export function turnPayer(hub: Hub, r: ProjectRef, input: LeadInput | undefined)
     }
     case "unknown": {
       // A recovery hands the model the person's messages a restart left open: theirs.
-      const open = [...(input.unanswered ?? []), ...(input.cutOff ?? [])];
+      const open = [...(input.unanswered ?? []), ...(input.cutOff ?? []), ...(input.asked ?? [])];
       return open.length > 0 ? askerOf(hub, r, open) : undefined;
     }
   }

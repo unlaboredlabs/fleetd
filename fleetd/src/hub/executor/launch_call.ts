@@ -1,5 +1,6 @@
 // A session's launch as the node gets it, without the hub (sessions.ts reads what goes in it and sends it): the
 // launch's input and options, a project's tool rules, a profile as an older node reads it, and the call itself.
+import type { Whose } from "../claude_accounts/setup.ts";
 import { companyOf } from "../../shared/ai_models.ts";
 import type { ClaudeAccount, Effort, MachineId, PersonId, ProjectRef, WorktreeSetup } from "../../shared/contracts.ts";
 import type {
@@ -53,6 +54,8 @@ export type LaunchOptions = {
   claudeAccount?: ClaudeAccount;
   /** The account a session on a provider beside Claude runs on (model_accounts): Google's, for Antigravity. */
   modelAccount?: ModelAccount;
+  /** Whose a lead's first turn is (leads/payer.ts): on a provider beside Claude, its account is theirs. */
+  payer?: Whose;
   /** SessionLaunch.keyFallback. */
   keyFallback?: boolean;
   onepassword?: PersonId;

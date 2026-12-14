@@ -182,6 +182,9 @@ export const CAP_CLAUDE_SIGNIN = "claude_signin";
 /** Takes `send.claudeAccount`: the turn runs on that Claude account (whoever asked for it), the session's process
  * started again on it between turns when it ran on another. */
 export const CAP_TURN_ACCOUNT = "claude_turn_account";
+/** The node takes each send's account on a provider beside Claude (`send.modelAccount`): a session on another one
+ * starts a new conversation on it between turns, opened with a note and the brief. */
+export const CAP_MODEL_TURN_ACCOUNT = "model_turn_account";
 /** The node runs the Rust build of its `nodeVersion`, or the Bun one, and takes `NodeUpdate.flavour`. A node listing
  * neither is older and says nothing of its flavour. */
 export const CAP_BUILD_RUST = "build_rust";

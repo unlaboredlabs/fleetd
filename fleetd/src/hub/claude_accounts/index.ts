@@ -246,10 +246,10 @@ export function taskAccountKey(db: HubDb, r: ProjectRef, order: string | undefin
 }
 
 /** The key of the account the lead of project `r` runs on (`runMachine` defaults to `r.machineId`). */
-export function leadAccountKey(db: HubDb, r: ProjectRef, runMachine = r.machineId): string | undefined {
+export function leadAccountKey(db: HubDb, r: ProjectRef, runMachine = r.machineId, payer?: Whose): string | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForLead(), runMachine);
+    const on = setup.runsOn(payer ?? whoseForLead(), runMachine);
     return on.kind === "account" ? accountKey(on.account) : undefined;
   } catch {
     return undefined;

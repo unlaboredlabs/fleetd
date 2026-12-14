@@ -14,7 +14,7 @@ import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
 import type { FollowUp } from "../checklist/follow_up.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
-import { leadMoved } from "../claude_accounts/index.ts";
+import { leadMoved, type Whose } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
 import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
@@ -1109,7 +1109,7 @@ export class Leads {
    * Why a launch of the project's lead is refused now: its bot is archived, its bots moved to fleetd cloud, or its login
    * is out of usage. A restart asks first, so a refused one never stops the turn under way.
    */
-  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, options: { skipUsage?: boolean; model?: string | undefined } = {}): ToolError | undefined {
+  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, options: { skipUsage?: boolean; model?: string | undefined; payer?: Whose } = {}): ToolError | undefined {
     const note = archivedNote(this.hub, r);
     if (note) return new ToolError("invalid", note.message, note.fix);
     const held = this.archived(r);
@@ -1119,7 +1119,7 @@ export class Leads {
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
     if (options.skipUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
-    const paused = wiring.hooks.usageGate?.(r, runMachine, options.model ?? this.launchProfile(r, runMachine ?? this.runMachineOf(r) ?? r.machineId).model);
+    const paused = wiring.hooks.usageGate?.(r, runMachine, options.model ?? this.launchProfile(r, runMachine ?? this.runMachineOf(r) ?? r.machineId).model, options.payer);
     return paused === undefined ? undefined : new UsageRefusal(runMachine ?? this.runMachineOf(r) ?? r.machineId, what, paused);
   }
 
@@ -1246,7 +1246,9 @@ export class Leads {
     } catch (error) {
       console.warn("the lead's MCP servers were not read:", error);
     }
-    const refused = this.refusal(r, "started", runMachine, { model: choice.model });
+    // The launch's first turn runs on whoever asked for it: its login's usage pause is the one that holds it.
+    const payer = !ahead && deferred === undefined ? turnPayer(this.hub, r, input) : undefined;
+    const refused = this.refusal(r, "started", runMachine, { model: choice.model, ...(payer ? { payer } : {}) });
     if (refused) throw refused;
     const follow = opts.follow;
     const checkFollow = () => {
@@ -1261,7 +1263,6 @@ export class Leads {
     };
     checkFollow();
     const group = !ahead && deferred === undefined && leadGroup(this.hub, r, input);
-    const payer = !ahead && deferred === undefined ? turnPayer(this.hub, r, input) : undefined;
     const threadId = await wiring.ports.launch(
       runMachine,
       {

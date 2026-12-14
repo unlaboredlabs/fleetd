@@ -79,8 +79,12 @@ export type SessionLocal = {
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   leadGroups?: [runId: string, group: string][];
-  /** The Claude account each run still under way was sent for (`send.claudeAccount`): a held one waits for its process. */
+  /** The account each run still under way was sent for (`send.claudeAccount`, `send.modelAccount`): a held one waits
+   * for its process. */
   runAccounts?: [runId: string, account: ClaudeAccount][];
+  /** A session on Antigravity or Codex moved to another account (`send.modelAccount`): its next start opens a new
+   * conversation, with a note and the brief, as its conversation stayed with the account it ran on. */
+  newConversation?: true;
   legacyWaiting?: { ids: string[]; passes: number; startRetries?: string[] };
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
   stoppedFor?: { run: string; next: string };

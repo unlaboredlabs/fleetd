@@ -312,6 +312,9 @@ export type SessionCall =
       /** The Claude account this turn runs on, whoever asked for it (CAP_TURN_ACCOUNT): the session's process starts
        * again on it between turns when it runs on another. Absent: the one it runs on. */
       claudeAccount?: ClaudeAccount;
+      /** The same on a provider beside Claude (CAP_MODEL_TURN_ACCOUNT): a session on another account starts a new
+       * conversation on this one between turns. Absent: the one it runs on. */
+      modelAccount?: ModelAccount;
       steer?: SteerTag;
       mcp?: McpSessionConfig;
       skills?: SkillBundle[];

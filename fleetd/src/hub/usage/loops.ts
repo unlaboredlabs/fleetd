@@ -30,11 +30,11 @@ export function wireUsage(hub: Hub): void {
   ports.usageHold = (thread) => u.hold(thread);
   ports.whenClear = (thread) => u.whenClear(thread, hub.shutdown.signal);
   leads(hub).parkedOf = (thread) => u.parkedOf(thread);
-  leadWiring(hub).hooks.usageGate = (r, runMachine, model) => {
+  leadWiring(hub).hooks.usageGate = (r, runMachine, model, payer) => {
     const m = runMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
     const lead = model === undefined && !leads(hub).records.handingOff(r) && leads(hub).records.leadGet(r);
     if (lead && !lead.removed && threadOf(lead).machineId === m) return u.gateFor(m, runningLogin(hub, threadOf(lead)).account);
-    return u.gateFor(m, leadLogin(hub, r, m, model).account);
+    return u.gateFor(m, leadLogin(hub, r, m, model, payer).account);
   };
   statusInputs(hub).usageGate = (machineId, account) => u.gateFor(machineId, account);
 }

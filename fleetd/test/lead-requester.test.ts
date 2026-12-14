@@ -24,7 +24,8 @@ import { LeadWakes, triggerLines } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/server.ts";
 import { register as registerMachines } from "../src/hub/machine_setup/tools.ts";
-import { CAP_LAUNCH_AHEAD, CAP_LEAD_GROUP } from "../src/shared/node_link.ts";
+import { CAP_LAUNCH_AHEAD, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { answer as memoryCall } from "../src/hub/memory/calls.ts";
@@ -789,8 +790,17 @@ test("only a pure start retry is control, not a batched update or identical pros
   expect(sent[2]?.text).toContain(RETRY_LINE);
 });
 
+/** Ada and Bo signed in to ChatGPT on the machine, which runs each Codex turn on the sign-in of who asked. */
+function signedInToChatGpt(hub: ReturnType<typeof setup>["hub"]) {
+  store(hub).machineUpsert({ machineId: bot.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: new Date(0).toISOString() });
+  const openai = new ModelAccountStore(hub.db, PROVIDERS.find((p) => p.name === "openai")!);
+  for (const p of [admin, member]) openai.putSubscription(p.personId, { connectedAt: new Date(0).toISOString(), sealedOn: [{ machineId: bot.machineId, fingerprint: "ab12cd34" }] });
+  link(hub).can = (_, cap) => cap === CAP_MODEL_ACCOUNTS || cap === CAP_MODEL_TURN_ACCOUNT;
+}
+
 for (const busy of [false, true]) test(`a direct request and concurrent routine wakes reach separate Codex turns (busy: ${busy})`, async () => {
   const { hub, say, said, runs, clock, guard } = setup(true);
+  signedInToChatGpt(hub);
   registerLeadCalls(hub);
   await say(member, "Start");
   const model = "gpt-6.3-astra";
@@ -870,6 +880,7 @@ for (const busy of [false, true]) test(`a direct request and concurrent routine 
 
 test("an older node gets a plain send for a known incompatible turn but can still steer the same person", async () => {
   const { hub, say } = setup(true);
+  signedInToChatGpt(hub);
   const first = await say(admin);
   const model = "gpt-6.3-astra";
   store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "running", model, lastProgressAt: new Date(hub.clock.now()).toISOString() } as never });
