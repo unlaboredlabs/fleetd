@@ -10,6 +10,7 @@ import { agentHomeDir, agentHomeEnv, agentHomesHere, homeVars, prepareAgentHome,
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import * as codex from "../../src/node/runner/codex_spec.ts";
+import { ownHomeDir } from "../../src/node/own_homes.ts";
 import { writeSessionEnv } from "../../src/node/secrets/env.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -53,6 +54,8 @@ beforeAll(async () => {
   writeFileSync(join(person.dir, ".codex", "auth.json"), '{"codex":"login"}');
   spawnSync("git", ["init", "-q", "--bare", join(person.dir, "remote.git")]);
   mkdirSync(join(person.dir, ".cargo", "bin"), { recursive: true });
+  // The machine's own file names the person's settings folder to every session's process.
+  writeFileSync(join(person.dir, "claude.env"), `XDG_CONFIG_HOME=${join(person.dir, ".config")}\n`);
   service = await SessionService.start(sessionConfig(person.dir));
   await ok("project_upsert", { projectId: "p1", title: "p1", workspaceRoot: repo });
   // A bot's variable that names the person's data folder: an agent's command doesn't keep it.
@@ -70,7 +73,8 @@ test.skipIf(!here)("an agent's commands on a person's own machine resolve ~ and 
   const [home, data, config] = inShell("s-agent", 'echo "$HOME"; echo "${XDG_DATA_HOME:-$HOME/.local/share}"; echo "${XDG_CONFIG_HOME:-$HOME/.config}"').split("\n");
   expect(home).not.toBe(person.dir);
   expect(home!.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
-  // Not the person's either where a bot's variable names theirs: its other variables are kept.
+  // Not the person's either where a bot's variable or the machine's file names theirs: its other variables are kept.
+  expect(envOf("s-agent").XDG_CONFIG_HOME).toBe(join(person.dir, ".config"));
   expect(data).toBe(join(home!, ".local/share"));
   expect(config).toBe(join(home!, ".config"));
   expect(inShell("s-agent", 'echo "${XDG_DATA_HOME-none} $API_URL"')).toBe("none https://api.devbox.test");
@@ -253,7 +257,7 @@ test("only developer tools' caches and sign-ins are linked: another app's files 
   expect(readFileSync(join(dir, ".config/configstore/firebase-tools.json"), "utf8")).toBe('{"signed":"in"}');
 });
 
-test.skipIf(!here)("a Codex session's host is started with the agent's home and no XDG folder of a bot's variable; one started before that starts again at its next turn", async () => {
+test.skipIf(!here)("a Codex session's host is started with the agent's home and no XDG folder of a bot's variable or the machine's file", async () => {
   const ensure = spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true");
   const found = spyOn(installation, "foundCodex").mockReturnValue("/bin/true");
   try {
@@ -266,20 +270,22 @@ test.skipIf(!here)("a Codex session's host is started with the agent's home and 
     expect(home.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
     expect(policy().set).toEqual(homeVars(home));
     // The bot's variables are in its environment, which its commands inherit: all but the XDG folder.
-    expect([envOf("s-codex").API_URL, envOf("s-codex").XDG_DATA_HOME]).toEqual(["https://api.devbox.test", undefined]);
-    // A host an older node started, which this one adopted: its policy names no home.
-    const before = service.store.session("s-codex")!.local.pid;
-    const old = JSON.parse(readFileSync(specFile, "utf8"));
-    delete old.config.shell_environment_policy.set;
-    writeFileSync(specFile, JSON.stringify(old));
-    await ok("send", { sessionId: "s-codex", runId: "c2", text: "next" });
-    await until("the Codex agent's next run", () => summary("s-codex")?.latestRun?.id === "c2" && summary("s-codex")?.latestRun?.status === "completed");
-    expect(service.store.session("s-codex")!.local.pid).not.toBe(before);
-    expect(policy().set).toEqual(homeVars(home));
+    expect([envOf("s-codex").API_URL, envOf("s-codex").XDG_DATA_HOME, envOf("s-codex").XDG_CONFIG_HOME]).toEqual(["https://api.devbox.test", undefined, undefined]);
   } finally {
     ensure.mockRestore();
     found.mockRestore();
   }
+});
+
+test.skipIf(!here)("a lead whose project kept a home of its own gets no XDG folder of a bot's variable or the machine's file either", async () => {
+  const kept = join(ownHomeDir(nodeHome, "p3"), "home");
+  mkdirSync(kept, { recursive: true });
+  await ok("project_upsert", { projectId: "p3", title: "p3", workspaceRoot: repo });
+  await ok("project_env", { projectId: "p3", set: [{ name: "XDG_DATA_HOME", value: join(person.dir, ".local/share") }, { name: "API_URL", value: "https://api.devbox.test" }], remove: [] });
+  await ok("launch", { sessionId: "s-lead", projectId: "p3", runtimeMode: "full-access", workspace: { type: "root" }, role: "lead", prompt: "hello", runId: "l1" });
+  await until("the lead's run", () => summary("s-lead")?.latestRun?.status === "completed");
+  expect(inShell("s-lead", 'echo "$HOME ${XDG_DATA_HOME-none} ${XDG_CONFIG_HOME-none} $API_URL"')).toBe(`${kept} none none https://api.devbox.test`);
+  expect(inShell("s-lead", 'echo "${XDG_DATA_HOME:-$HOME/.local/share}"')).toBe(join(kept, ".local/share"));
 });
 
 test.skipIf(!here)("a preview of a session this machine no longer has is not started: it has no home, and the person's is never used", async () => {
@@ -301,18 +307,53 @@ test.skipIf(!here)("a preview of a session this machine no longer has is not sta
 });
 
 // Last: it restarts the node.
-test.skipIf(!here)("a session that ran on through a node update runs its next command in the agent's home", async () => {
-  const envFile = envOf("s-agent").CLAUDE_ENV_FILE!;
-  const pid = service.store.session("s-agent")!.local.pid;
-  await service.shutdown();
-  // As a node from before agents had homes of their own wrote it: nothing names a home.
-  writeSessionEnv(envFile, []);
-  expect(inShell("s-agent", 'echo "$HOME"')).toBe(person.dir);
-  service = await SessionService.start(sessionConfig(person.dir));
-  expect(service.store.session("s-agent")!.local.pid).toBe(pid);
-  const home = inShell("s-agent", 'echo "$HOME"');
-  expect(home.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
-  await ok("send", { sessionId: "s-agent", runId: "r2", text: "next turn" });
-  await until("the adopted agent's next run", () => summary("s-agent")?.latestRun?.id === "r2" && summary("s-agent")?.latestRun?.status === "completed");
-  expect(inShell("s-agent", 'echo "$HOME"')).toBe(home);
+test.skipIf(!here)("through a node update, a session that ran on runs its next command in the agent's home; a Codex host from before, a Monitor armed or not, is stopped and starts again with it", async () => {
+  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true");
+  const found = spyOn(installation, "foundCodex").mockReturnValue("/bin/true");
+  try {
+    // A second Codex agent, waiting on a Monitor.
+    await ok("launch", { sessionId: "s-codex-waits", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: "monitor: check", runId: "w1", profile: "gpt", model: "gpt-6.3-astra", effort: "high", modelAccount: { provider: "openai", account: { kind: "hub" } } });
+    await until("the waiting Codex agent's run", () => summary("s-codex-waits")?.latestRun?.status === "completed");
+    expect(service.store.session("s-codex-waits")!.local.monitors?.length).toBe(1);
+    const envFile = envOf("s-agent").CLAUDE_ENV_FILE!;
+    const local = (id: string) => service.store.session(id)!.local;
+    const pids = { agent: local("s-agent").pid!, codex: local("s-codex").pid!, waits: local("s-codex-waits").pid! };
+    const specFile = (id: string) => join(nodeHome, "sessions", id, "codex.json");
+    const policy = (id: string) => (JSON.parse(readFileSync(specFile(id), "utf8")) as { config: { shell_environment_policy: { set?: Record<string, string> } } }).config.shell_environment_policy;
+    const runs = (pid: number) => spawnSync("kill", ["-0", String(pid)]).status === 0;
+    await service.shutdown();
+    expect([runs(pids.agent), runs(pids.codex), runs(pids.waits)]).toEqual([true, true, true]);
+    // As a node from before agents had homes of their own left them: no env.sh and no Codex policy names a home.
+    writeSessionEnv(envFile, []);
+    expect(inShell("s-agent", 'echo "$HOME"')).toBe(person.dir);
+    for (const id of ["s-codex", "s-codex-waits"]) {
+      const old = JSON.parse(readFileSync(specFile(id), "utf8"));
+      delete old.config.shell_environment_policy.set;
+      writeFileSync(specFile(id), JSON.stringify(old));
+    }
+    service = await SessionService.start(sessionConfig(person.dir));
+    // claude's host ran on, and its next command sources the env.sh this node wrote.
+    expect(local("s-agent").pid).toBe(pids.agent);
+    const home = inShell("s-agent", 'echo "$HOME"');
+    expect(home.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
+    await ok("send", { sessionId: "s-agent", runId: "r2", text: "next turn" });
+    await until("the adopted agent's next run", () => summary("s-agent")?.latestRun?.id === "r2" && summary("s-agent")?.latestRun?.status === "completed");
+    expect(inShell("s-agent", 'echo "$HOME"')).toBe(home);
+    // Codex read its policy once: neither host runs on, the one a Monitor would have kept neither.
+    expect([local("s-codex").pid, local("s-codex-waits").pid]).toEqual([undefined, undefined]);
+    // The Monitor went with its host: it is kept as ended, which wakes the agent to say so, as after any restart.
+    expect(local("s-codex-waits").monitors).toEqual([expect.objectContaining({ ended: true })]);
+    await until("the old Codex hosts' end", () => !runs(pids.codex) && !runs(pids.waits));
+    // Each one's next turn starts a host whose policy names the agent's home.
+    for (const id of ["s-codex", "s-codex-waits"]) {
+      await ok("send", { sessionId: id, runId: `${id}-next`, text: "next turn" });
+      await until(`${id}'s next run`, () => summary(id)?.latestRun?.id === `${id}-next` && summary(id)?.latestRun?.status === "completed");
+      expect(local(id).pid).not.toBe(id === "s-codex" ? pids.codex : pids.waits);
+      expect(policy(id).set).toEqual(homeVars(envOf(id)[SHELL_HOME_ENV]!));
+      expect(envOf(id)[SHELL_HOME_ENV]!.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
+    }
+  } finally {
+    ensure.mockRestore();
+    found.mockRestore();
+  }
 });

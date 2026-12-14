@@ -85,7 +85,7 @@ import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
-import { agentHomeDir, agentHomeEnv, agentHomeEnvLast, agentHomesHere, briefLine as homeBriefLine, homeVars, intoHome, NO_XDG, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
+import { agentHomeDir, agentHomeEnv, agentHomesHere, briefLine as homeBriefLine, homeVars, intoHome, NO_XDG, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
@@ -622,7 +622,11 @@ export class SessionService {
         const place = placeAt(dir);
         try {
           const link = await place.adopt(dir);
-          if (link && link.pid === row.local.pid && existsSync(row.local.cwd)) {
+          // A Codex host from before agents had homes of their own is not run on: its shell policy, read once, gives
+          // its commands the person's home. It stops here as one the restart took, and its next start has the home.
+          const homeless = !!link && service.#codexWithoutHome(id, row);
+          if (homeless) console.log(`${nowIso()} INFO a session's Codex host from before agents had homes of their own is stopped, not re-adopted {"sessionId":"${id}"}`);
+          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !homeless) {
             service.#adopt(row, link);
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
@@ -730,7 +734,7 @@ export class SessionService {
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
     // Its `env.sh` is as this node writes it from its next command on: one a node from before agents had homes of their
-    // own wrote names the person's (../agent_home.ts). A Codex host, which reads none, starts again (`#takeNewTools`).
+    // own wrote names the person's (../agent_home.ts). A Codex host, which reads none, was not adopted (`start`).
     try {
       this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
     } catch {}
@@ -923,16 +927,15 @@ export class SessionService {
     return prepareAgentHome(agentHomeDir(this.home, scratchName(scratchOwner(row))), this.#userHome());
   }
 
-  /** What a session's `env.sh` sets its commands' HOME with, ahead of the bot's and the order's variables and after
-   * them. A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on
-   * the PATH (D234, kept by D310); every other session on this machine runs them in a home of its own, never the
-   * person's. */
-  #ownHome(row: SessionRow): [first: string | undefined, last: string | undefined] {
+  /** What a session's `env.sh` sets its commands' HOME with, ahead of the bot's and the order's variables. A lead
+   * whose project kept a HOME of its own still runs its commands there, with what it installed there on the PATH
+   * (D234, kept by D310); every other session on this machine runs them in a home of its own, never the person's. */
+  #ownHome(row: SessionRow): string | undefined {
     const role = row.local.role ?? "plain";
     const kept = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
-    if (kept !== undefined) return [kept, undefined];
+    if (kept !== undefined) return kept;
     const home = this.#agentHome(row);
-    return home === undefined ? [undefined, undefined] : [agentHomeEnv(home), agentHomeEnvLast];
+    return home === undefined ? undefined : agentHomeEnv(home);
   }
 
   /** Writes again the `env.sh` a session already has, with the bot's variables `env` as they are now. */
@@ -941,8 +944,7 @@ export class SessionService {
     if (!existsSync(envFile)) return;
     const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
     try {
-      const [ownHome, ownHomeLast] = this.#ownHome(row);
-      writeSessionEnv(envFile, env.project, orderScript, ownHome, env.secretNames, ownHomeLast);
+      writeSessionEnv(envFile, env.project, orderScript, this.#ownHome(row), env.secretNames);
     } catch {}
   }
 
@@ -2578,8 +2580,7 @@ export class SessionService {
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
     const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
     const envFile = join(dir, "env.sh");
-    const [ownHome, ownHomeLast] = this.#ownHome(row);
-    writeSessionEnv(envFile, project, orderScript, ownHome, secretNames, ownHomeLast);
+    writeSessionEnv(envFile, project, orderScript, this.#ownHome(row), secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
@@ -3314,8 +3315,7 @@ export class SessionService {
     const openai = codex.codexModel(row.summary.model) !== undefined;
     // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
     // before delivering the next message. Its runner's conversation ID is never a Codex thread ID.
-    // So does a Codex host from before agents had homes of their own: its shell policy, read once, names none.
-    const upgrade = openai && (!existsSync(join(this.home, "sessions", id, "codex.json")) || this.#codexWithoutHome(id, row));
+    const upgrade = openai && !existsSync(join(this.home, "sessions", id, "codex.json"));
     if (!tools && !upgrade) return;
     // None: started by a node from before the marks, with tools unknown, so it starts again once.
     let started: Record<string, string> | undefined;
@@ -3357,7 +3357,7 @@ export class SessionService {
   /** Whether the session's Codex host was started with no home of its own for its commands on a machine where it gets
    * one (../agent_home.ts): by a node from before that. Its next start writes the policy with it. */
   #codexWithoutHome(id: string, row: SessionRow): boolean {
-    if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined) return false;
+    if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined || codex.codexModel(row.summary.model) === undefined) return false;
     try {
       const spec = JSON.parse(readFileSync(join(this.home, "sessions", id, "codex.json"), "utf8")) as { config?: { shell_environment_policy?: { set?: Record<string, string> } } };
       return spec.config?.shell_environment_policy?.set?.HOME === undefined;

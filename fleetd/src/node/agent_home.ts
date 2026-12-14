@@ -200,10 +200,6 @@ export const agentHomeEnv = (home: string, platform: NodeJS.Platform = process.p
   `unset ${NO_XDG.join(" ")}\n` +
   `export PATH="$PATH:$HOME/.local/bin"\n`;
 
-/** What runs after the bot's and the order's variables in that `env.sh`: an XDG folder one of them names is not kept
- * either, so a data folder is the one in the agent's home whatever a variable said. */
-export const agentHomeEnvLast = `unset ${NO_XDG.join(" ")}\n`;
-
 /** Names the agent's home to a session host whose commands source no `env.sh` (Codex's): its monitors run in it. */
 export const SHELL_HOME_ENV = "FLEETD_SHELL_HOME";
 
