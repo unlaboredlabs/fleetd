@@ -20,6 +20,7 @@ const EXCLUDED = new Set([
   "README.md",
   "vercel.json",
   "api",
+  "cloudflare",
   "dist",
   "updates",
 ]);
@@ -92,7 +93,7 @@ function check() {
   for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "sitemap.xml", ".well-known", "brand", "fonts", "hero"]) {
     if (!included.includes(required)) errors.push(`site/build.mjs would omit required ${required}`);
   }
-  for (const forbidden of ["README.md", "vercel.json", "api", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {
+  for (const forbidden of ["README.md", "vercel.json", "api", "cloudflare", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {
     if (included.includes(forbidden)) errors.push(`site/build.mjs would include forbidden ${forbidden}`);
   }
   const leaked = included.filter((name) => MEDIA.test(name));

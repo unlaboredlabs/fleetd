@@ -285,6 +285,47 @@ $ fleetd doctor
   ` ```text ` block instead.
 - Never invent or edit output by hand inside a capture block.
 
+## Cloudflare staging
+
+`site/cloudflare/worker.mjs` serves the same static build and feeds on `fleetd-site.2092756604628.workers.dev`.
+It has no production routes in Wrangler. The `Cloudflare site` workflow builds on changes in `site/` or `docs/site/`.
+It needs the Actions secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit). Until both
+are set the workflow only builds. Main deploys the staging Worker; a same-repo PR uploads an undeployed version
+with an alias linked in the job summary. Forks build without publishing. Configure Cloudflare Access on this Worker
+for **Previews only**, with the team's existing allow policy. The job checks for the login redirect on the current
+version before uploading, then again on the alias. Only the publishing runner receives credentials; it uses the
+base branch's Wrangler configuration, not the PR's, and uploads an already bundled Worker and assets.
+
+From the repo root, with Node 24:
+
+```sh
+npm ci --prefix docs/site --no-audit --no-fund
+npm run build --prefix docs/site
+node docs/site/search.mjs
+node site/build.mjs
+node --test site/site.test.mjs site/cloudflare/worker.test.mjs
+npx --yes wrangler@4.173.1 dev --local --config site/cloudflare/wrangler.json
+```
+
+The search builder indexes in page-name order, not filesystem order. The clip map sorts keys instead of recording
+the order R2 requests completed in. Both make byte comparisons reproducible. In another terminal, compare the built
+pages, docs, search index, installer, redirects and live feeds with Vercel (no redirects followed):
+
+```sh
+node site/cloudflare/parity.mjs http://127.0.0.1:8787
+node site/cloudflare/parity.mjs https://fleetd-site.2092756604628.workers.dev --save /tmp/fleetd-before.json
+```
+
+Only a completely matching run writes the baseline. After cutover compare against the saved **pre-cutover**
+fingerprints, not against the site's new origin twice:
+
+```sh
+node site/cloudflare/parity.mjs https://fleetd.sh --baseline /tmp/fleetd-before.json
+```
+
+Recheck any moving rollout against the release's `served.txt` and validate the phone manifest IDs before proceeding.
+The desktop updater itself reads GitHub Releases (`app/desktop/src/main/update-feed.ts`), not `/updates`.
+
 ## Vercel project settings
 
 - **Import** the GitHub repo `unlaboredlabs/fleetd`.

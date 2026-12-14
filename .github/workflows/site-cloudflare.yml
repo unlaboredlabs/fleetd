@@ -1,0 +1,97 @@
+name: Cloudflare site
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, docs/site/**, .github/workflows/site-cloudflare.yml]
+  pull_request:
+    paths: [site/**, docs/site/**, .github/workflows/site-cloudflare.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-cloudflare-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WRANGLER_VERSION: 4.173.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test site/site.test.mjs site/cloudflare/worker.test.mjs
+      - run: |
+          npm ci --prefix docs/site --no-audit --no-fund
+          npm run build --prefix docs/site
+          node docs/site/search.mjs
+          node site/build.mjs
+          npx --yes wrangler@"$WRANGLER_VERSION" deploy --dry-run --config site/cloudflare/wrangler.json --outdir "$RUNNER_TEMP/worker"
+          cp "$RUNNER_TEMP/worker/worker.js" site/cloudflare/worker.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          include-hidden-files: true
+          path: |
+            site/dist/
+            site/cloudflare/worker.mjs
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'site-preview' || 'site-staging' }}
+      url: ${{ steps.preview.outputs.url || steps.staging.outputs.url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: site/cloudflare
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --global wrangler@"$WRANGLER_VERSION" --no-audit --no-fund
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
+      - id: credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -f site/cloudflare/wrangler.json ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::Cloudflare publishing not configured yet on the base branch; build only.'
+          fi
+      - id: preview
+        if: steps.credentials.outputs.ready && github.event_name == 'pull_request'
+        working-directory: site/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node preview.mjs "$PR_NUMBER"
+      - id: staging
+        if: steps.credentials.outputs.ready && github.event_name != 'pull_request'
+        working-directory: site/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          wrangler deploy --no-bundle
+          echo 'url=https://fleetd-site.2092756604628.workers.dev' >> "$GITHUB_OUTPUT"
