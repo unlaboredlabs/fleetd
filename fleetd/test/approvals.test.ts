@@ -54,7 +54,6 @@ class Fake {
         this.now += 1000;
       },
       nodes: {
-        checkSecretSink: async () => undefined,
         deliverSecret: async (m, input) => {
           this.delivered.push([m, input]);
           return this.secretReply();

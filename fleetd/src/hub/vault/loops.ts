@@ -17,7 +17,6 @@ import { deliveries, orderSet, projectSet } from "./deliver.ts";
 import { registerLeadCalls as registerImports } from "./import.ts";
 import { start as startSignIn } from "./sign_in.ts";
 import { vault } from "./index.ts";
-import { moveSecret } from "./items.ts";
 import { adopt, copyTeamVars, migrateCards, migratePlain, SYSTEM_ORDER_VARS } from "./migrate.ts";
 
 /** How long a machine that came online waits for its link to go live before the sweep takes its move-in over. */
@@ -162,7 +161,6 @@ export function start(hub: Hub): void {
   registerImports(hub);
   const hooks = approvals(hub).deps.hooks;
   hooks.vaultSealTo = () => (vault(hub).keys.locked ? undefined : hubSealTo(hub));
-  hooks.moveSecret = (answer, order, name) => moveSecret(hub, answer, order, name);
   hooks.vaultSecret = (r, sealed, by) => takeSecret(hub, r, sealed, by);
   hooks.undeliveredSecret = (m, secretKey) => undeliveredSecret(hub, m, secretKey);
   hooks.vaultTakeIn = (m) => takeIn(hub, m);

@@ -93,7 +93,6 @@ export function registerLeadCalls(hub: Hub): void {
       if (elsewhere.length > 0) return { elsewhere, next: holdersHint(name, elsewhere.map((b) => b.title)) };
     }
     const r = await approvals(hub).requestSecret(caller.projectRef, secret);
-    if (r.state === "stored") return resultOf(r, `Moved the kept answer to ${secret.sink}. Delivery is queued; no new entry is needed.`);
     return resultOf(r, "carry on: the person enters it in chat, and only its fingerprint arrives in a wake.");
   });
   calls.register("request_withdraw", async (caller, call) => {

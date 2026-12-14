@@ -73,7 +73,6 @@ export const CAP_GIT_IDENTITY = "git_identity";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";
-export const CAP_SECRET_SINK_CHECK = "secret_sink_check";
 export const CAP_WORKTREE_SETUP = "worktree_setup";
 /** The node builds its bots' computer images, and answers `project_image`. */
 export const CAP_COMPUTER_IMAGE = "computer_image";
@@ -406,7 +405,6 @@ export type GatedResult = {
 
 export type NodeActionKind =
   | "probe"
-  | "secret_sink_check"
   | "update"
   | "fetch"
   | "claude"
@@ -435,7 +433,6 @@ export type NodeUpdate = { version: string; channel: HubChannel | "nightly"; fla
 export type NodeAction = {
   id: string;
   action: NodeActionKind;
-  sink?: string;
   update?: NodeUpdate;
   claude?: string;
   code?: string;

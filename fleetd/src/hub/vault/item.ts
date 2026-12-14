@@ -1,10 +1,10 @@
 // A vault item as the hub and another repository read it without the database: its row and draft, the AAD's scope
 // part, the refusals the store gives, who asks and for what work, what a save says, and its quiet line.
 import { randomBytes } from "node:crypto";
-import type { AgentKeyInfo, HumanRequest, ProjectRef } from "../../shared/contracts.ts";
+import type { AgentKeyInfo, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Binding } from "./crypto.ts";
-import { BRAND_NAMES, checkStoreName, type Meta, type SinkMeta, type Source, type VaultKind, type VaultScope } from "./fields.ts";
+import { BRAND_NAMES, type Meta, type SinkMeta, type Source, type VaultKind, type VaultScope } from "./fields.ts";
 
 /** The app feature the hub announces once it has a vault: apps show their Vault screens only then. */
 export const FEATURE_VAULT = "vault";
@@ -145,16 +145,6 @@ export type SaveSpec = {
  * key, kind and path), since many requests write the same .env file.
  */
 export const sinkEnvName = (sink: SinkMeta) => `sink:${sink.kind}:${sink.secretKey ?? ""}:${sink.path}`;
-
-export function orderFromSink(answer: HumanRequest, row: ItemRow, order: string, name: string): ItemDraft | undefined {
-  const { machineId, projectId } = answer.projectRef;
-  const { sink, usedBy, ...meta } = row.meta;
-  if (!sink || usedBy || row.kind !== "env" || row.scope !== "project" || row.machineId !== machineId || row.projectId !== projectId) return undefined;
-  if (!meta.secret || !meta.fingerprint || meta.fingerprint !== answer.secret?.fingerprint || meta.source.kind !== "typed") return undefined;
-  if (answer.secret.sink !== `${sink.kind}:${sink.machineId}:${sink.path}` || answer.secret.key !== sink.secretKey) return undefined;
-  checkStoreName(name);
-  return { kind: "env", scope: "order", machineId, projectId, workstreamId: order, envName: name, label: name, meta };
-}
 
 /** One quiet line about an item, for lists and chat: "Visa ••4242", "amazon.com", "Berlin, DE". Never a value. */
 export function quietLine(kind: VaultKind, meta: Meta, envName?: string): string {

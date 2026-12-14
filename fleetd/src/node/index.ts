@@ -33,7 +33,7 @@ import { read as readLoad } from "./load/index.ts";
 import { runPower, Wakes } from "./power/index.ts";
 import { keepIn } from "./runner/kept.ts";
 import { pinSelf } from "./self_exe.ts";
-import { checkSecretSink, deliverSecret, type SecretsContext } from "./secrets/index.ts";
+import { deliverSecret, type SecretsContext } from "./secrets/index.ts";
 import { configFor, runnerEnv, SessionService } from "./sessions/index.ts";
 import { RealClaude, turnAutoupdaterOff } from "./runner/install.ts";
 import { AGY_LOGINS, LOGINS } from "./runner/login.ts";
@@ -79,7 +79,6 @@ const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, 
 
 /** Every capability the Bun node lists in its hello: what its modules take. */
 export const CAPABILITIES = [
-  CAP.SECRET_SINK_CHECK,
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
@@ -705,10 +704,6 @@ export async function startNode(
         void gated.resume(frame as unknown as GatedResume, ctx.hubId).then((r) => ctx.send({ t: "gated_result", ...r }), logFailed("gated_resume"));
         return;
       case "node_action":
-        if (frame.action === "secret_sink_check") {
-          const why = config.runner || mac ? "Use an order sink for this machine." : checkSecretSink(String(frame.sink ?? ""), secretsCtx);
-          return ctx.send({ t: "node_action_result", id: String(frame.id ?? ""), ok: why === undefined, message: why ?? "" });
-        }
         if (frame.action === "update" || frame.action === "fetch") return void nodeUpdate(frame as unknown as NodeAction, ctx).catch(logFailed("node_action"));
         if (frame.action === "rejoin" && !config.runner) return void nodeRejoin(frame as unknown as NodeAction, ctx).catch(logFailed("node_action"));
         // The hub's runner: the hub's GitHub tokens for its own clones and fetches.

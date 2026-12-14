@@ -48,7 +48,6 @@ export type PendingPermission = { requestId: string; toolName: string; summary: 
 
 /** The node link's request/reply commands approvals sends. Every failure is a `NodeCommandError`. */
 export interface ApprovalNodes {
-  checkSecretSink(machineId: string, sink: string): Promise<string | undefined>;
   /** `secret_deliver`: `{ sink, sealed, secretKey, envName?, projectId?, requestId? }`. */
   deliverSecret(machineId: string, input: Record<string, unknown>): Promise<SecretOutcome>;
   /** `gated_run`: `{ argv, cwd, timeoutSec, secretEnv?, requestId }`. */
@@ -151,7 +150,6 @@ export type ApprovalHooks = {
   alwaysAsks(action: Action): boolean;
   /** The key a new secret request's value is sealed to (the vault's: the hub's own); undefined: the sink machine's. */
   vaultSealTo(): string | undefined;
-  moveSecret(answer: HumanRequest, order: string, name: string): boolean;
   /**
    * A secret sealed to the hub's key, kept in the vault and delivered from there: the node's fingerprint and the size.
    * Undefined for one sealed to the sink machine's key, which goes the old way. `undelivered`: an env: or file: sink's
@@ -212,7 +210,6 @@ export const defaultHooks = (): ApprovalHooks => ({
   shellRefused: () => undefined,
   alwaysAsks: () => false,
   vaultSealTo: () => undefined,
-  moveSecret: () => false,
   vaultSecret: async () => undefined,
   undeliveredSecret: async () => undefined,
   vaultTakeIn: async () => {},

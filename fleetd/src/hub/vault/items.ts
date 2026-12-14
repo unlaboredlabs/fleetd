@@ -1,11 +1,10 @@
 // Writing items (vault_save, vault_delete, vault_restore, vault_move) and reading them as the apps list them.
 // The tools and the old APIs' aliases (env vars, secret sinks, imports) all write through here, so every write checks
 // the same scope rules and limits, keeps the Rust mirror, delivers variables and leaves its audit row.
-import type { HumanRequest, ProjectRef } from "../../shared/contracts.ts";
+import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
-import { parseContractSink } from "../approvals/sink.ts";
 import { unknownProject } from "../api/refusals.ts";
 import { allows } from "../auth/index.ts";
 import { boxKey } from "../auth/box_key.ts";
@@ -15,8 +14,7 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { deliveries, mirrorProjectRow } from "./deliver.ts";
 import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, metaOf, type Secret, type VaultKind } from "./fields.ts";
 import { type ItemRow, type Viewer, vault } from "./index.ts";
-import { orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
-import { sinkHeld } from "./sink_delivery.ts";
+import { type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
 import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
 
@@ -46,26 +44,10 @@ const by = (v: Viewer) => v.person ?? `key:${v.caller.keyId}`;
 
 
 /** The vault item a `request_secret` env:/file: sink keeps its value in: the same file and the same secret key. */
-export function sinkItem(hub: Hub, sink: { kind: "env" | "file"; machineId: string; path: string; secretKey: string }, project?: ProjectRef): ItemRow | undefined {
+export function sinkItem(hub: Hub, sink: { kind: "env" | "file"; machineId: string; path: string; secretKey: string }): ItemRow | undefined {
   return vault(hub)
     .store.select("kind = 'env' AND json_extract(meta, '$.sink.machineId') = ? AND json_extract(meta, '$.sink.path') = ?", [sink.machineId, sink.path])
-    .filter((row) => !project || (row.machineId === project.machineId && row.projectId === project.projectId))
     .find((x) => x.meta.sink?.kind === sink.kind && x.meta.sink.secretKey === sink.secretKey);
-}
-
-export function moveSecret(hub: Hub, answer: HumanRequest, order: string, name: string): boolean {
-  const sink = parseContractSink(answer.secret?.sink ?? "");
-  if (!answer.secret || !sink || (sink.kind !== "file" && sink.kind !== "env")) return false;
-  const row = sinkItem(hub, { ...sink, kind: sink.kind, secretKey: answer.secret.key }, answer.projectRef);
-  if (!row || "fingerprint" in sinkHeld(hub, row)) return false;
-  const draft = orderFromSink(answer, row, order, name);
-  if (!draft) return false;
-  checkEnvLimits(hub, draft, draft.meta.bytes ?? 0, row.itemId);
-  const vt = vault(hub);
-  const secret = vt.store.open(row);
-  const moved = vt.store.update(row, draft, secret, "lead", hub.clock.now());
-  after(hub, "request_secret", moved, secret, "move");
-  return true;
 }
 
 function checkLabel(label: string | undefined): string {
@@ -225,7 +207,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
 /** What every write does after it: the audit row, the event, the Rust mirror and the variables' delivery. */
 function after(
   hub: Hub,
-  actor: Viewer | "request_secret",
+  v: Viewer,
   row: ItemRow,
   secret: Secret | undefined,
   action: "create" | "update" | "import" | "adopt" | "delete" | "restore" | "move",
@@ -233,15 +215,14 @@ function after(
   agent?: SaveSpec["agent"],
 ): void {
   const vt = vault(hub);
-  const v = actor === "request_secret" ? undefined : actor;
   const order = row.workstreamId ?? agent?.workstreamId;
   vt.used({
     atMs: hub.clock.now(),
     itemId: row.itemId,
     action,
     outcome: "ok",
-    ...(v?.person !== undefined ? { personId: v.person } : {}),
-    ...(v?.human ? { deviceId: v.caller.keyId } : {}),
+    ...(v.person !== undefined ? { personId: v.person } : {}),
+    ...(v.human ? { deviceId: v.caller.keyId } : {}),
     ...(row.machineId !== undefined ? { machineId: row.machineId } : {}),
     ...(row.projectId !== undefined ? { projectId: row.projectId } : {}),
     ...(agent?.taskId !== undefined ? { taskId: agent.taskId } : {}),
@@ -249,7 +230,6 @@ function after(
     data: {
       label: row.label,
       kind: row.kind,
-      ...(actor === "request_secret" ? { via: actor } : {}),
       ...(row.envName !== undefined ? { names: [row.envName] } : {}),
       ...(agent ? { via: "vault_store", ...(agent.note !== undefined ? { message: agent.note } : {}) } : {}),
     },
