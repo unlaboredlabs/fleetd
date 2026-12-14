@@ -30,7 +30,8 @@ for (const id of ["boat"] as const) {
       const release = new AbortController();
       let dials = 0;
       const client = provider(id, { key: KEY }, {
-        fetch: (async () => {
+        fetch: (async (_url, init) => {
+          expect(init?.method).toBe("POST");
           release.abort();
           return Response.json({ url: "https://guest.invalid" });
         }) as typeof fetch,
