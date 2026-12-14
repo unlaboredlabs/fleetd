@@ -153,6 +153,13 @@ test("a payer with no usable account waits with one plain line, never on a teamm
   };
   expect(runs(setup, whoseForTask(hub.db, setup, order(ada)))).toBe(ada.personId);
   expect(runs(setup, whoseForTask(hub.db, setup, order(bo)))).toBe("Waiting for Bo's Claude accounts: none is connected.");
+  // An order whose starter left waits: its follow-ups never move to the key or the owner's account.
+  const adas = order(ada);
+  hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(ada.personId);
+  expect(turnPayer(hub, bot, { kind: "order", workstreamId: adas })).toEqual({ removed: true });
+  const sent = sends.length;
+  await expect(turn({ kind: "order", workstreamId: adas })).rejects.toThrow("no longer on this workspace");
+  expect(sends.length).toBe(sent);
 });
 
 test("a payer at their usage limit waits it out, never going on on a teammate's account", async () => {
@@ -267,6 +274,13 @@ test("a person's scheduled wake, or a recovery of their unanswered message, open
   nodeTurn(hub, thread, [bind({ kind: "unknown", unanswered: [ask.messageId] })]);
   expect(await brief()).toMatchObject({ result: { workstreamId: "W2" } });
   expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(ada);
+  // One that hands back two people's asks opens nothing until the lead names whose ask it is.
+  const bos = said(bo, "Export mine too");
+  nodeTurn(hub, thread, [bind({ kind: "unknown", unanswered: [said(ada, "And the totals").messageId, bos.messageId] })]);
+  expect(JSON.stringify(await brief())).toContain("say whose ask this order is");
+  expect(readWorkstream(hub.db.conn, "W3")).toBeUndefined();
+  expect(await brief(bos.messageId)).toMatchObject({ result: { workstreamId: "W3" } });
+  expect(readWorkstream(hub.db.conn, "W3")?.startedBy).toEqual(bo);
 });
 
 test("an automation's orders are its maker's: they run on that person's accounts", () => {
