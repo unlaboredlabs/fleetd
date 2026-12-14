@@ -3746,8 +3746,9 @@ export class SessionService {
     if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
     live.link.send("Interrupt");
     setTimeout(() => {
+      if (this.#live.get(id) !== live) return;
       const still = this.store.runs(id).some((r) => r.id === active.id && isActive(r.status));
-      if (still && this.#live.get(id) === live) {
+      if (still) {
         live.closing = true;
         live.link.send(shutdown(0));
       }

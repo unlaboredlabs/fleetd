@@ -221,15 +221,22 @@ test("Stop withdraws a legacy host's held input before retiring the retry can re
   }
 });
 
-test("Stop still interrupts a steer already running alongside a pending retry", async () => {
+test("Stop retires a joined retry and interrupts a separate running steer across restart", async () => {
   const session = await lead();
   try {
+    await session.send("joined");
+    await session.emit({ Joined: { run_id: "joined" } });
+    session.commands.length = 0;
     await session.send("next", "boundary");
     await session.fail();
     await session.begin("next");
     await session.stop();
-    expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "running" }]);
+    expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "interrupted" }, { status: "running" }]);
     expect(session.commands).toMatchObject([{ Send: { run_id: "next" } }, "Interrupt"]);
+    await session.emit({ RunEnded: { run_id: "next", outcome: "Interrupted", usage: null } });
+    await session.restart();
+    jest.advanceTimersByTime(5_000);
+    expect(session.runs().map(run => run.status)).toEqual(["interrupted", "interrupted", "interrupted"]);
   } finally {
     await session.close();
   }
