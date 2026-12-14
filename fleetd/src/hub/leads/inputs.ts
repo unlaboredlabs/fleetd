@@ -6,6 +6,7 @@ import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
 import { uuidFrom } from "../executor/ids.ts";
 import { getOn, refOf } from "../people/store.ts";
+import { turnPayer } from "./payer.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
@@ -145,20 +146,23 @@ export function turnPeople(hub: Hub, r: ProjectRef, threadId?: string): string[]
 
 /**
  * The people who asked for something in the lead's current turn: the authors of its people's chat messages and steers,
- * whatever else entered it too (an agent's result, another bot's message). A wake a person scheduled is no ask.
- * Undefined when the turn can't be read.
+ * whoever scheduled a wake, and the person a recovery answers (the payer leads/payer.ts finds), whatever else entered it
+ * too (an agent's result, another bot's message). Undefined when the turn can't be read.
  */
 export function turnAskers(hub: Hub, r: ProjectRef): string[] | undefined {
   const inputs = turnInputs(hub, r);
   if (!inputs) return undefined;
   const people = new Set<string>();
   for (const input of inputs) {
-    if (input.kind === "steer") people.add(input.personId);
+    if (input.kind === "steer" || input.kind === "wake") people.add(input.personId);
     else if (input.kind === "chat") {
       for (const id of input.messageIds) {
         const m = chat(hub).byId(id);
         if (m && same(m.projectRef, r) && m.author === "human" && m.person && !m.history) people.add(m.person.personId);
       }
+    } else if (input.kind === "unknown") {
+      const payer = turnPayer(hub, r, input);
+      if (payer !== undefined && "person" in payer) people.add(payer.person);
     }
   }
   return [...people];

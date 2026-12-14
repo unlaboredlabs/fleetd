@@ -256,6 +256,19 @@ test("with no message named, the one person who asked in the turn is who asked, 
   expect(readWorkstream(hub.db.conn, "W3")).toBeUndefined();
 });
 
+test("a person's scheduled wake, or a recovery of their unanswered message, opens the order as theirs with no message named", async () => {
+  const { hub, said, bind, brief } = leadHub();
+  // Bo's wake fires on the lead's thread: there is no chat message to cite, and the order is still Bo's.
+  nodeTurn(hub, thread, [bind({ kind: "wake", personId: bo.personId })]);
+  expect(await brief()).toMatchObject({ result: { workstreamId: "W1" } });
+  expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(bo);
+  // After a restart, the recovery hands the lead Ada's unanswered ask: hers, never shared on the owner's plan.
+  const ask = said(ada, "Export the list");
+  nodeTurn(hub, thread, [bind({ kind: "unknown", unanswered: [ask.messageId] })]);
+  expect(await brief()).toMatchObject({ result: { workstreamId: "W2" } });
+  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(ada);
+});
+
 test("an automation's orders are its maker's: they run on that person's accounts", () => {
   const { hub } = hubOf();
   const [made] = automations(hub).create({ projectRef: bot, name: "Report", prompt: "Report", by: "human", person: ada, webhook: false, confirmed: true });
