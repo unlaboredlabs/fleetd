@@ -7,6 +7,7 @@ import { leadWakes } from "../api/leads.ts";
 import { requestOrder } from "../chat/about.ts";
 import { readWorkstream } from "../leads/records.ts";
 import { getOn } from "../people/store.ts";
+import { steerTasks } from "../steer/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { nodePort } from "../link/node_port.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
@@ -146,11 +147,22 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
     },
     async wakeRequest(request: HumanRequest) {
       const workstreamId = requestOrder(hub, request);
+      const text = wakeLine(request);
+      const verified = !!workstreamId && verifiedRequest(hub, request, workstreamId);
       leadWakes(hub).trigger(request.projectRef, {
-        kind: "line", line: "request", text: wakeLine(request),
+        kind: "line", line: "request", text,
         ...(workstreamId ? { workstreamId } : {}),
-        ...(workstreamId && verifiedRequest(hub, request, workstreamId) ? { verifiedRequest: true } : {}),
+        ...(verified ? { verifiedRequest: true } : {}),
       });
+      if (verified && request.taskGated && request.state === "ran") {
+        const { taskId } = request.taskGated;
+        const task = TaskRecords.get(hub.db.conn, taskId)?.task;
+        const route = new Requests(hub.db).record(request.requestId)?.route;
+        if (task?.state === "done" && task.workstreamId === workstreamId && route && task.threadRef?.threadId === route.threadId &&
+            task.threadRef.machineId === route.machineId && !TaskRecords.worktreeRemoved(hub.db.conn, taskId) && !steerTasks(hub).closedOrder(taskId)) {
+          await steerTasks(hub).message({ projectRef: request.projectRef, by: request.answeredBy ?? "fleetd" }, taskId, text);
+        }
+      }
     },
     mcpServers,
     runTarget,

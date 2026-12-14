@@ -2757,6 +2757,9 @@ export class Tasks {
   private stopIdle(task: Task): void {
     const thread = task.threadRef;
     if (!thread) return;
+    if (task.kind === "write" && task.state === "done" && this.db.query(
+      "SELECT 1 FROM requests WHERE state IN ('open', 'approved') AND json_extract(data, '$.taskGated.taskId') = ? LIMIT 1",
+    ).get(task.taskId)) return;
     spawnInBackground(
       "closing an ended task's agent",
       this.ports.stopIdle(thread).catch((error) => console.warn(`ended task's agent not closed (${task.taskId}):`, portError(error).message)),

@@ -16,14 +16,18 @@ import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { approvalNotice } from "../src/hub/push/payload.ts";
 import { slots } from "../src/hub/slots/index.ts";
+import { steerTasks } from "../src/hub/steer/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { taskCommand, type TaskFrame } from "../src/node/gated/target.ts";
 import type { SessionRow } from "../src/node/sessions/store.ts";
 import type { GatedRun } from "../src/node/wire.ts";
 import type { HumanRequest } from "../src/shared/contracts.ts";
 import { tempHome } from "./helpers.ts";
-import { answering, nodeTurn, turnFor } from "./lead-input.ts";
+import { answering, nodeRuns, nodeTurn, turnFor } from "./lead-input.ts";
+import { FakePorts, until } from "./tasks-kit.ts";
 import { AT, key, kit, project } from "./work-kit.ts";
 
 const bot = { machineId: "home", projectId: "shop" };
@@ -31,14 +35,15 @@ const writer = { machineId: "devbox", threadId: "writer" };
 const person = { personId: "p-ada", name: "Ada" };
 const human = key("operate", { human: true, person });
 const cmd = { argv: ["echo", "example"], class: "credential", reason: "Check the example" };
-let cleanup: () => void;
+let cleanup: () => Promise<void>;
 afterEach(() => cleanup());
 
 function setup() {
   const k = kit();
   const { hub } = k;
   const home = tempHome();
-  cleanup = () => { hub.shutdown.abort(); hub.db.close(); home.done(); };
+  let follower: Promise<void> | undefined;
+  cleanup = async () => { hub.shutdown.abort(); await follower; hub.db.close(); home.done(); };
   const root = realpathSync(home.dir);
   const cwd = join(root, "writer");
   mkdirSync(cwd);
@@ -85,6 +90,7 @@ function setup() {
   }));
   registerLeadCalls(hub);
   const a = approvals(hub);
+  const wakeRequest = a.deps.hub.wakeRequest;
   const woke = Promise.withResolvers<HumanRequest>();
   a.deps.hub.wakeRequest = async (r) => { woke.resolve(r); };
   const ask = (extra = {}) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, threadId: "th-lead",
@@ -96,8 +102,83 @@ function setup() {
     const request = a.get(requestId)!;
     return { request, input: { requestId, decision: "approve", confirmationId: request.taskGated?.confirmationId } };
   };
-  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, wake: woke.promise };
+  const endSession = () => {
+    const completed = { id: "run", ordinal: 1, status: "completed" } as const;
+    nodeRuns(hub, writer, "test", [completed]);
+    session.summary.status = "idle";
+    session.summary.latestRun = completed;
+  };
+  const finish = (attempt = task.attempt) => {
+    endSession();
+    TaskRecords.put(hub.db.conn, { task: { ...task, attempt, state: "done", endedAt: AT } });
+    slots(hub).release(task.taskId);
+  };
+  const complete = async () => {
+    const ports = new FakePorts();
+    const tasks = new Tasks(hub, ports);
+    follower = tasks.run();
+    endSession();
+    events(hub).append({ ...writer, at: AT, type: "thread.completed", summary: "Done", data: { runId: "run", endCause: "completed" } });
+    await until(() => tasks.get(task.taskId)?.state === "done");
+    return ports.idleStops;
+  };
+  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, finish, complete, wakeRequest, wake: woke.promise };
 }
+
+test("the starter's admin device can approve after completion on the self-hosted hub, and the result wakes the writer", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  expect(await k.complete()).toEqual([]);
+  const told = Promise.withResolvers<string>();
+  steerTasks(k.hub).message = async (_, id, text) => { if (id === k.task.taskId) told.resolve(text); };
+  k.a.deps.hub.wakeRequest = k.wakeRequest;
+  await k.ok(key("admin", { human: true, person }), "approval_answer", input);
+  expect(await told.promise).toContain("example");
+  expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
+  expect(k.ran).toHaveLength(1);
+});
+
+test("a completed writer still requires the order starter and both machine grants", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.finish();
+  const otherAdmin = key("admin", { human: true, person: { personId: "p-bo", name: "Bo" } });
+  const homeOnly = key("operate", { human: true, person, machines: [bot.machineId] });
+  expect(await k.refused(otherAdmin, "approval_answer", input)).toBe("forbidden");
+  expect(await k.refused(homeOnly, "approval_answer", input)).toBe("forbidden");
+  expect(k.a.get(input.requestId)?.state).toBe("open");
+  expect(k.ran).toHaveLength(0);
+});
+
+test("a denied command does not prevent idle release of the writer's pushed checkout", async () => {
+  const k = setup();
+  const { request } = await k.pending();
+  await k.ok(human, "approval_answer", { requestId: request.requestId, decision: "deny" });
+  expect(await k.complete()).toEqual([writer]);
+});
+
+test("a pending card saved before the hub upgrade still matches its writer", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.hub.db.conn.run("UPDATE requests SET data = json_set(data, '$.taskRoute.attempt', ?)", [k.task.attempt]);
+  await k.ok(key("admin", { human: true, person }), "approval_answer", input);
+  expect((await k.wake).state).toBe("ran");
+  expect(k.ran).toHaveLength(1);
+});
+
+test("another turn in the same writer session keeps the card, but a different thread does not", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  const changed = await k.pending();
+  k.finish(k.task.attempt + 1);
+  await k.ok(human, "approval_answer", input);
+  expect((await k.wake).state).toBe("ran");
+  const replacement = { ...writer, threadId: "replacement" };
+  nodeRuns(k.hub, replacement, "test", [{ id: "next", ordinal: 1, status: "completed" }]);
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done", threadRef: replacement } });
+  expect(await k.refused(human, "approval_answer", changed.input)).toBe("invalid");
+  expect(k.ran).toHaveLength(1);
+});
 
 test("the person sees the exact command and linked folder; a legacy app or downgraded hub cannot approve it", async () => {
   const k = setup();
