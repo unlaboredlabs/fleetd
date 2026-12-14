@@ -10,8 +10,9 @@
 //
 // Nodes before the TypeScript session host pinned the Rust build that hosted their sessions as `fleetd-agent-<pid>`;
 // those pins go the same way once nothing runs from them.
-import { constants, copyFileSync, existsSync, linkSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dlopen, FFIType } from "bun:ffi";
+import { closeSync, constants, copyFileSync, existsSync, linkSync, mkdtempSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { mkdirPrivate } from "./config.ts";
 
 const DIR = "bin";
@@ -19,32 +20,96 @@ const DIR = "bin";
 const RUST_PREFIX = "fleetd-agent-";
 /** The node's own. */
 const PREFIX = "fleetd-bun-";
+const system = { alive, runningExes, copyFileSync, linkSync, openSync };
+
+const O_TMPFILE = 0o20000000 | constants.O_DIRECTORY;
+const AT_FDCWD = -100;
+const AT_SYMLINK_FOLLOW = 0x400;
+const loadLinkat = () => dlopen("libc.so.6", {
+  linkat: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+}).symbols.linkat;
+let linkat: ReturnType<typeof loadLinkat> | undefined;
 
 /** Links (on macOS, or across filesystems, copies) `exe` to `<home>/bin/<prefix><pid>`, and removes the pins of
  * processes that are gone. */
-export function pinFrom(exe: string, home: string, pid: number, platform: NodeJS.Platform = process.platform, prefix = PREFIX): string {
+export function pinFrom(exe: string, home: string, pid: number, platform: NodeJS.Platform = process.platform, prefix = PREFIX, ops = system): string {
   const dir = join(home, DIR);
   mkdirPrivate(dir);
-  sweep(dir, pid, prefix);
+  const isRunning = runningPins(dir, ops.runningExes());
+  sweep(dir, pid, prefix, isRunning, ops.alive);
   // The file itself, not a symlink to it (an installed `fleetd` is often one), which the update would retarget.
   let source = exe;
   try {
     source = realpathSync(exe);
   } catch {}
-  const target = join(dir, `${prefix}${pid}`);
-  const tmp = join(dir, `.${prefix}${pid}.tmp`);
-  rmSync(tmp, { force: true });
-  let linked = false;
+  const name = `${prefix}${pid}`;
+  const target = join(dir, name);
+  if (isRunning(name)) {
+    const pinned = statSync(target, { bigint: true });
+    const installed = statSync(source, { bigint: true });
+    if (pinned.dev === installed.dev && pinned.ino === installed.ino) return target;
+    throw new Error("another running executable is using the pin");
+  }
   if (platform !== "darwin") {
+    const linked = staged(target, (tmp) => {
+      try {
+        ops.linkSync(source, tmp);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (linked) return target;
+  }
+  if (platform === "linux" && process.platform === "linux" && copyUnnamed(source, target, ops)) return target;
+  staged(target, (tmp) => {
+    // A clone where the filesystem makes one (APFS), as cheap as a link; else a copy.
+    ops.copyFileSync(source, tmp, constants.COPYFILE_FICLONE);
+    return true;
+  });
+  return target;
+}
+
+function copyUnnamed(source: string, target: string, ops: typeof system): boolean {
+  try {
+    linkat ??= loadLinkat();
+  } catch {
+    return false;
+  }
+  let fd: number;
+  try {
+    fd = ops.openSync(dirname(target), O_TMPFILE | constants.O_RDWR, 0o700);
+  } catch (error) {
+    if (["EOPNOTSUPP", "ENOTSUP", "EINVAL", "EISDIR", "ENOENT", "ENOSYS"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+  try {
+    const file = `/proc/self/fd/${fd}`;
+    if (!existsSync(file)) return false;
+    ops.copyFileSync(source, file, constants.COPYFILE_FICLONE);
+    const from = Buffer.from(`${file}\0`);
+    const link = (to: string) => linkat!(AT_FDCWD, from, AT_FDCWD, Buffer.from(`${to}\0`), AT_SYMLINK_FOLLOW) === 0;
+    if (link(target)) return true;
+    if (!existsSync(target) || !staged(target, link)) throw new Error("cannot link the copied binary into place");
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function staged(target: string, write: (tmp: string) => boolean): boolean {
+  const stage = mkdtempSync(join(dirname(target), ".fleetd-pin-"));
+  const tmp = join(stage, "binary");
+  try {
+    if (!write(tmp)) return false;
+    renameSync(tmp, target);
+    return true;
+  } finally {
     try {
-      linkSync(source, tmp);
-      linked = true;
+      rmSync(tmp, { force: true });
+      rmdirSync(stage);
     } catch {}
   }
-  // A clone where the filesystem makes one (APFS), as cheap as a link; else a copy.
-  if (!linked) copyFileSync(source, tmp, constants.COPYFILE_FICLONE);
-  renameSync(tmp, target);
-  return target;
 }
 
 /** This node's own command line for its sessions' hosts and agents' commands: its pinned binary when it is a compiled
@@ -64,22 +129,25 @@ export function pinSelf(home: string, main: string = Bun.main, exe: string = pro
   }
 }
 
+function runningPins(dir: string, running: Set<string>) {
+  const resolved = realpathSync(dir);
+  return (name: string) => running.has(join(dir, name)) || (resolved !== dir && running.has(join(resolved, name)));
+}
+
 /** Removes the pins of processes that no longer run, unless a running process was started from one; never `pid`'s. */
-function sweep(dir: string, pid: number, prefix: string): void {
+function sweep(dir: string, pid: number, prefix: string, isRunning = runningPins(dir, runningExes()), isAlive = alive): void {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
     return;
   }
-  const running = runningExes();
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
     const other = Number(name.slice(prefix.length));
     if (!Number.isInteger(other) || other <= 0) continue;
-    const path = join(dir, name);
-    if (other === pid || alive(other) || running.has(path)) continue;
-    rmSync(path, { force: true });
+    if (other === pid || isAlive(other) || isRunning(name)) continue;
+    rmSync(join(dir, name), { force: true });
   }
 }
 
