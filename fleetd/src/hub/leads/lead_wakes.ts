@@ -405,6 +405,7 @@ export class LeadWakes {
         }
         return [{ ...t, cutOff: { ...t.cutOff, messageIds: open.map((message) => message.messageId) } }];
       }
+      if (t.reviewLimit && !t.reviewLimit.current()) return [];
       if (t.mainRed !== undefined) {
         if (!online) return [];
         const notice = redPending(this.hub, r, t.mainRed);
@@ -544,6 +545,7 @@ export class LeadWakes {
       }
     }
     follow?.accepted(request);
+    for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();
     redTaken(this.hub, alerts, request);
     // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.
     const asks = triggers.flatMap((t) => (t.kind === "line" && t.line === OWED_LINE && t.workstreamId !== undefined ? [t.workstreamId] : []));

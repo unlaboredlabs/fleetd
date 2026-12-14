@@ -38,12 +38,14 @@ export type LineKind =
 
 export type InterruptedRun = { thread: ThreadRef; runId: string; carries: boolean; messageIds?: string[] };
 
+export type ReviewLimitNotice = { fold: string; current(): boolean; accepted(): void };
+
 /** Why a lead wakes: a person's order, or a line the area that raises it renders itself. */
 export type Trigger =
   | { kind: "intent"; workstreamId: WorkstreamId; text: string }
   /** `fold`: lines with the same fold say one thing's newest state (a task's turn end or result), so a later one
    * replaces any still held or pending for the lead. */
-  | { kind: "line"; line: LineKind; text: string; fold?: string; mainRed?: string; workstreamId?: WorkstreamId; funding?: (string | null)[]; verifiedRequest?: true; ask?: { taskId: string; questionId: string }; cutOff?: InterruptedRun; startRetry?: true };
+  | { kind: "line"; line: LineKind; text: string; fold?: string; mainRed?: string; reviewLimit?: ReviewLimitNotice; workstreamId?: WorkstreamId; funding?: (string | null)[]; verifiedRequest?: true; ask?: { taskId: string; questionId: string }; cutOff?: InterruptedRun; startRetry?: true };
 
 export type LeadWakes = {
   /** Wakes the project's lead with `trigger` (a quiet one rides along with the next wake). */
