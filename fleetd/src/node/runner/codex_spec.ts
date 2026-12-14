@@ -90,7 +90,6 @@ export type CodexSpec = {
   stateFile: string;
   apiKey: boolean;
   endpoint?: string;
-  hostedRelay?: boolean;
   signinDir?: string;
   /** Prior fleetd messages, only when crossing from an older runner. Never a set of commands to replay. */
   history?: string;

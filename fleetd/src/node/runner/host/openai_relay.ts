@@ -98,10 +98,7 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       const post = () => fetch(`${base}/responses`, { method: "POST", headers, body: text, redirect: "manual", signal: request.signal });
       let answer: Response;
       try {
-        answer = await post().catch((error: NodeJS.ErrnoException) => {
-          if (!spec?.hostedRelay || request.signal.aborted || (error.code !== "ECONNRESET" && error.code !== "EPIPE")) throw error;
-          return post();
-        });
+        answer = await post();
         // A scheduled renewal may have landed during the call. Only retry a rejected token when a
         // different one for the same account has already arrived. Never rotate it from this process.
         if (answer.status === 401 && credentials.account && typeof auth !== "string") {

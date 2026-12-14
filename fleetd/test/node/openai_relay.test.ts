@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createServer, type Socket } from "node:net";
 import { AUTH_ENV, HOME_ENV, spec, speedOn, spawnEnv } from "../../src/node/runner/codex_spec.ts";
 import { openaiRelay, startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
 import { codexFailure } from "../../src/node/runner/host/codex_usage.ts";
@@ -148,57 +147,6 @@ test("hosted subscription uses its own relay capability, no on-box credentials o
   } finally {
     relay.stop();
     box.stop(true);
-  }
-});
-
-test("only a hosted relay retries a lost guest link once, never an HTTP answer or a started stream", async () => {
-  const requests: string[] = [];
-  let mode = "move";
-  let streaming: Socket | undefined;
-  const box = createServer((socket) => {
-    let text = "";
-    socket.on("data", (chunk) => {
-      text += chunk;
-      const end = text.indexOf("\r\n\r\n");
-      if (end < 0 || text.length < end + 4 + Number(/content-length: (\d+)/i.exec(text)?.[1])) return;
-      requests.push(text);
-      if (mode === "move" && requests.length === 2) socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-      else if (mode === "answered") socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-      else if (mode === "stream") {
-        streaming = socket;
-        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\ndata: first\n\n");
-      } else socket.destroy();
-    });
-  });
-  await new Promise<void>((ready) => box.listen(0, "127.0.0.1", ready));
-  const selected = launch(`http://127.0.0.1:${(box.address() as { port: number }).port}/v1`);
-  const hosted = openaiRelay({ ...selected, hostedRelay: true }, { [AUTH_ENV]: "fixture-capability" });
-  const linked = openaiRelay(selected, { [AUTH_ENV]: "fixture-key" });
-  const call = (relay = hosted) => fetch(`${relay.url}/responses`, { ...turn(), headers: { "x-client-request-id": "same-turn" } });
-  try {
-    expect(await (await call()).text()).toBe("ok");
-    expect(requests).toHaveLength(2);
-    expect(requests[0]).toMatch(/x-client-request-id: same-turn/i);
-    expect(requests[1]).toBe(requests[0]!);
-    mode = "down";
-    expect((await call()).status).toBe(502);
-    expect(requests).toHaveLength(4);
-    expect((await call(linked)).status).toBe(502);
-    expect(requests).toHaveLength(5);
-    mode = "answered";
-    expect((await call()).status).toBe(502);
-    expect(requests).toHaveLength(6);
-    mode = "stream";
-    const body = (await call()).body!.getReader();
-    expect(new TextDecoder().decode((await body.read()).value)).toContain("data: first");
-    streaming!.destroy();
-    await body.read().catch(() => {});
-    expect(requests).toHaveLength(7);
-  } finally {
-    streaming?.destroy();
-    hosted.stop();
-    linked.stop();
-    box.close();
   }
 });
 
