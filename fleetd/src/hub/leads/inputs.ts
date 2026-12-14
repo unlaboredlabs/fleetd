@@ -12,7 +12,9 @@ import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 // carrying a confirmed automation's standing instructions.
 type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[] } | { kind: "unknown"; unanswered?: string[]; asked?: string[]; askOnly?: true; cutOff?: string[]; startRetry?: true };
 export type LeadInput = (Unattended & { intents?: string[]; wakeTemplate?: string; wakeEvents?: { fromEnd: number; length: number; intent?: string }[] })
-  | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
+  | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string }
+  // A wake a person scheduled on the lead's thread: their word (`turnPeople`), but no go-ahead and no requester.
+  | { kind: "wake"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
 export const chatInput = (...messages: ChatMessage[]): LeadInput => ({ kind: "chat", messageIds: messages.map((m) => m.messageId) });
@@ -93,24 +95,52 @@ export function runInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: stri
   return row ? JSON.parse(row.input) as LeadInput : undefined;
 }
 
-/** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
-export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
-  const unknown = { kind: "unknown" } as const;
+/** What entered the lead's current turn on this bot's current session, as dispatch bound it; undefined when the turn
+ * can't be read whole. */
+function turnInputs(hub: Hub, r: ProjectRef, threadId?: string): LeadInput[] | undefined {
   const records = new LeadRecords(hub.db);
-  if (records.handingOff(r)) return unknown;
+  if (records.handingOff(r)) return undefined;
   const lead = records.leadGet(r);
-  if (!lead || lead.removed || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
+  if (!lead || lead.removed || (threadId !== undefined && threadId !== lead.threadId)) return undefined;
   const thread = threadOf(lead);
   const active = executors(hub).synchronizedThread(thread);
   const runs = active?.turnRunIds;
-  if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return unknown;
+  if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return undefined;
   const inputs: LeadInput[] = [];
   for (const id of runs) {
     const input = runInput(hub, r, thread, id);
-    if (!input) return unknown;
+    if (!input) return undefined;
     inputs.push(input);
   }
-  return inputOrigin(hub, r, inputs);
+  return inputs;
+}
+
+/** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
+export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
+  const inputs = turnInputs(hub, r, threadId);
+  return inputs ? inputOrigin(hub, r, inputs) : { kind: "unknown" };
+}
+
+/**
+ * The people whose own words alone started the lead's current turn: their chat messages, an order steer, a wake one of
+ * them scheduled on its thread. Undefined when anything else entered it too (an order's wake, a reminder, a recovery,
+ * another bot's or an agent key's message) or it can't be read: such a turn is nobody's alone.
+ */
+export function turnPeople(hub: Hub, r: ProjectRef, threadId?: string): string[] | undefined {
+  const inputs = turnInputs(hub, r, threadId);
+  if (!inputs?.length) return undefined;
+  const people = new Set<string>();
+  for (const input of inputs) {
+    if (input.kind === "steer" || input.kind === "wake") people.add(input.personId);
+    else if (input.kind === "chat" && input.messageIds.length) {
+      for (const id of input.messageIds) {
+        const m = chat(hub).byId(id);
+        if (!m || !same(m.projectRef, r) || m.author !== "human" || !m.person) return undefined;
+        people.add(m.person.personId);
+      }
+    } else return undefined;
+  }
+  return [...people];
 }
 
 export function inputOrigin(hub: Hub, r: ProjectRef, inputs: LeadInput[]): LeadOrigin {

@@ -3,15 +3,22 @@
 // shared accounts. Inside that order nothing checks what woke the lead: messaging, answering or resuming its agents,
 // spawning its writers, the train's reviewers and their retries all run on the bound account (whoseForTask picks it at
 // each launch). Stop/cancel/close still end it. Still refused: opening a new order on another person's personal account.
+//
+// What is checked is a person's own word where it enters an order: their direct steer, review round or scheduled wake
+// (`direct`), and the lead's spawn or message in a turn only people's own words started (`requireTurnAccount`). A
+// personal order takes these only from its starter; a shared one on the workspace's key, from whoever may use that key.
 import type { Change, ProjectRef, Task, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isHuman } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import type { LeadCaller } from "../lead_calls/types.ts";
+import { ModelAccountStore, PROVIDERS } from "../model_accounts/index.ts";
 import { administers } from "../people/roles.ts";
 import { getOn } from "../people/store.ts";
 import { TaskRecords } from "../tasks/records.ts";
+import { turnPeople } from "./inputs.ts";
 import { readWorkstream } from "./records.ts";
 
 export function starterPresent(hub: Hub, personId: string): boolean {
@@ -19,16 +26,48 @@ export function starterPresent(hub: Hub, personId: string): boolean {
   return !!starter && !starter.removedAt;
 }
 
-/** Work inside order `order` of bot `r` may go on: it is this bot's, and a personal one's starter is still here. */
-export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, direct?: Caller): Workstream {
+/** Shared work runs on a workspace key: `task`'s own thread when it has one (the account it was launched on; none
+ * recorded is the machine's own login), else any provider's key on some machine. */
+function onWorkspaceKey(hub: Hub, task?: Task): boolean {
+  if (task?.threadRef) {
+    const key = new ClaudeAccountStore(hub.db).threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
+    return key !== undefined && key.slice(key.indexOf(":") + 1) === "hub";
+  }
+  const setups = [new ClaudeAccountStore(hub.db).setup(), ...PROVIDERS.map((p) => new ModelAccountStore(hub.db, p).setup())];
+  return setups.some((setup) => {
+    const on = setup.runsOn({ hub: true });
+    return on.kind === "account" && on.account.kind === "hub";
+  });
+}
+
+/**
+ * Why `personId`'s own word can't give order `w`'s agents work, naming who can; undefined when it can. A personal order
+ * takes it only from its starter. A shared order on the workspace's key takes it from whoever may use that key: anyone
+ * while members may, else an owner or admin. With `task`, the agent the word is for, its own thread's account says
+ * whether that is the workspace's key.
+ */
+export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefined, task?: Task): string | undefined {
+  if (w.startedBy) {
+    if (personId === w.startedBy.personId) return undefined;
+    const starter = getOn(hub.db.conn, w.startedBy.personId)?.name ?? w.startedBy.name;
+    return `${w.workstreamId} runs on ${starter}'s account, so only ${starter} can give its agents work.`;
+  }
+  if (new ClaudeAccountStore(hub.db).settings().membersUseHubApi || !onWorkspaceKey(hub, task)) return undefined;
+  const person = personId === undefined ? undefined : getOn(hub.db.conn, personId);
+  if (person && !person.removedAt && administers(person.role)) return undefined;
+  return `${w.workstreamId} runs on the workspace's API key, which members may not use on this workspace, so only an owner or admin can give its agents work.`;
+}
+
+/** Work inside order `order` of bot `r` may go on: it is this bot's, and a personal one's starter is still here. With
+ * `direct`, a person's own request on their device (a steer, a review round, a wake), it is theirs to give too. */
+export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, direct?: Caller, task?: Task): Workstream {
   const w = readWorkstream(hub.db.conn, order);
   if (!w || w.workstreamId !== order || w.projectRef.machineId !== r.machineId || w.projectRef.projectId !== r.projectId) {
     throw new ToolError("not_found", `No workstream ${order} in this bot.`, "Use a workstream id from your digest.");
   }
+  const refused = direct && entryRefusal(hub, w, isHuman(direct) ? direct.person?.personId : undefined, task);
+  if (refused) throw new ToolError("forbidden", refused, "Send your own request in the bot's chat: it opens an order on your own account.");
   if (!w.startedBy) return w;
-  if (direct && (!isHuman(direct) || direct.person?.personId !== w.startedBy.personId)) {
-    throw new ToolError("forbidden", "Only the starter can give this order's agents work directly.", "Send a separate request in chat for your own order.");
-  }
   if (!starterPresent(hub, w.startedBy.personId)) {
     throw new ToolError("forbidden", "This order's starter is no longer on this workspace, so nothing runs on their account.",
       "Tell an admin it waits; never move it to another account.");
@@ -36,8 +75,24 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, dire
   return w;
 }
 
+/**
+ * A lead's call that gives order `order`'s agents work (a spawn, a message). In a turn that only people's own words
+ * started (chat messages, an order steer, a wake one of them scheduled), one of those people must be able to use the
+ * order's account. Any other turn passes: an order's own wakes are never refused, whoever's message joined them.
+ */
+export function requireTurnAccount(hub: Hub, caller: Pick<LeadCaller, "projectRef" | "agent" | "threadId">, order: string, task?: Task): Workstream {
+  const w = requireOrderAccount(hub, caller.projectRef, order);
+  const people = caller.agent.kind === "lead" ? turnPeople(hub, caller.projectRef, caller.threadId) : undefined;
+  if (!people?.length) return w;
+  const refusals = people.map((personId) => entryRefusal(hub, w, personId, task));
+  if (refusals.some((refused) => refused === undefined)) return w;
+  const names = people.map((personId) => getOn(hub.db.conn, personId)?.name ?? "someone").join(" and ");
+  throw new ToolError("forbidden", `This turn is ${names}'s request alone. ${refusals[0]}`,
+    `Leave ${order} as it is: it goes on at its own updates. Put this request in an order of its own (brief_create) and say why in your own words. Never ask anyone to resend it.`);
+}
+
 export function requireTaskAccount(hub: Hub, task: Task, direct?: Caller): Workstream {
-  const order = requireOrderAccount(hub, task.projectRef, task.workstreamId, direct);
+  const order = requireOrderAccount(hub, task.projectRef, task.workstreamId, direct, task);
   if (!direct || order.startedBy || !task.threadRef) return order;
   const accounts = new ClaudeAccountStore(hub.db);
   const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
