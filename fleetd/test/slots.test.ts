@@ -1,6 +1,7 @@
 // The slot board (crates/fleetd/src/hub/slots/{board,sizing,mod}.rs tests) and cap_set (hub/tasks/cap.rs).
 import { describe, expect, test } from "bun:test";
 import { Hub } from "../src/hub/api/hub.ts";
+import { why } from "../src/hub/link/guard.ts";
 import { Board, GRANTED, LOCAL, type Machine, type SlotPriority, SETTLE_MS, slotState, WHY_MAX } from "../src/hub/slots/board.ts";
 import { capSet } from "../src/hub/slots/cap.ts";
 import { Slots } from "../src/hub/slots/index.ts";
@@ -8,12 +9,29 @@ import { diskRoom, HARD_TOP } from "../src/hub/slots/sizing.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { minFreeBytes } from "../src/node/load/index.ts";
 import type { MachineId, ProjectRef } from "../src/shared/contracts.ts";
 import { RUNNER_ID } from "../src/shared/sandbox.ts";
 import { key, kit, project } from "./work-kit.ts";
 
 
 describe("sizing", () => {
+  test("a large disk with 195 GB free admits new agents even after a pause", () => {
+    const totalBytes = 1_965_172_678_656;
+    const load = (freeBytes: number) => ({ cpus: 64, load1: 0, disk: { totalBytes, freeBytes, minFreeBytes: minFreeBytes(totalBytes) } });
+    const sample = load(195_183_529_984);
+    expect(why(sample, true)).toBeUndefined();
+    expect(diskRoom(sample)).toBe(19);
+    expect(why(load(99e9), false)).toBe("99 GB free");
+    expect(why(load(109e9), true)).toBe("109 GB free");
+  });
+
+  test("the disk ceiling changes neither smaller volumes nor explicit reserves", () => {
+    expect(minFreeBytes(100e9)).toBe(20e9);
+    expect(minFreeBytes(500e9)).toBe(50e9);
+    expect(minFreeBytes(2e12, 150)).toBe(150e9);
+    expect(minFreeBytes(2e12, 0)).toBe(0);
+  });
 });
 
 const project_ = (p: string, m = "lab-a"): ProjectRef => ({ machineId: m, projectId: p });

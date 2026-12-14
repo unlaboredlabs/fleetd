@@ -7,6 +7,8 @@ export const EVIDENCE_MAX = 2000;
 export const NO_ASK = "fleetd:no-ask";
 /** Evidence while an approved command runs; replaced by its result. */
 export const RUNNING = "running on";
+export const ORDER_CLOSED = "The order closed.";
+export const FOLDER_REMOVED = "The agent's working folder was removed.";
 export const NOT_RUN_AFTER_RESTART = "not run: the workspace restarted before it ran; approve it again to run it";
 export const HUMAN_ONLY_SECRET_FIX =
   "Enter it from the fleetd desktop app or another client with a --human key; agent keys never handle secret values.";
@@ -20,8 +22,12 @@ export const OFFLINE_WAIT_MS = 30_000;
 export const GATED_DEFAULT_TIMEOUT_SEC = 1800;
 
 /** Why an approved command whose result neither the hub nor its node has goes back to the person. */
+const UNKNOWN_RESULT = "interrupted, may have run:";
 export const mayHaveRun = (why: string, machineId: string) =>
-  `interrupted, may have run: ${why}; check on ${machineId} whether it ran before you approve it again`;
+  `${UNKNOWN_RESULT} ${why}; check on ${machineId} whether it ran before you approve it again`;
+
+export const closedTaskEvidence = (reason: string, evidence: string | undefined, machine: string) =>
+  evidence?.startsWith(UNKNOWN_RESULT) ? `${reason} The command may have run. Check on ${machine} before trying again.` : `${reason} Nothing ran.`;
 
 /** `gated_run`'s call (lead-calls `GatedRunCall` without `op`). */
 export type GatedRunInput = {

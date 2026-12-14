@@ -2,17 +2,9 @@
 // Each file is the object <name>.<first 16 hex of its sha256>.<ext> in the fleetd-media bucket, served at BASE: a
 // new recording gets new names, so the immutable cache never serves a stale clip.
 //
-//   node site/media.mjs upload     CI on main (.github/workflows/site-media.yml): puts each file the bucket doesn't hold
-//                                  yet, with a year's immutable Cache-Control, then, while production's page still
-//                                  serves any of them from Vercel, calls the SITE_DEPLOY_HOOK so it switches. Skips,
-//                                  and passes, while the R2 secrets aren't set.
-//   node media.mjs build           the Vercel build (vercel.json, from site/): points home.html at each file BASE already
-//                                  serves; the rest stay on the repo's own files. So the page never names an object the
-//                                  upload hasn't finished. Never fails the build.
-//   node media.mjs unchanged       with mobile-updates.sh's, the Ignored Build Step: exits 1 (build) when production's
-//                                  page still serves a file from Vercel that BASE now has.
+//   node site/media.mjs upload     CI on main (.github/workflows/site-cloudflare.yml): uploads missing files before building.
 //   node site/media.mjs check      CI's `site` job (.github/site-check.mjs): every media file home.html names is in the
-//                                  upload set, and a build with all of them uploaded leaves none on Vercel.
+//                                  upload set, and a build with all of them uploaded leaves none in the static assets.
 //
 // Without a build (a local preview, docs-serve.mjs, CI's layout check) home.html loads the repo's files.
 import { createHash } from "node:crypto";
@@ -84,7 +76,7 @@ async function upload() {
     .filter(([, value]) => !value)
     .map(([what]) => what);
   if (missing.length > 0) {
-    console.log(`::notice::Media upload skipped: no ${missing.join(", ")}. fleetd.sh serves its clips from Vercel until they're set (site/README.md, Media).`);
+    console.log(`::notice::Media upload skipped: no ${missing.join(", ")}. fleetd.sh serves its clips from the Worker until they're set (site/README.md, Media).`);
     return;
   }
   // R2 takes no region, and wants checksums only where the S3 API requires them. The keys reach aws through its
@@ -111,42 +103,6 @@ async function upload() {
     console.log(`uploaded ${name} as ${BASE}/${key}`);
   }
   console.log(`media: ${fresh.length} uploaded, ${all.length - fresh.length} already in ${BUCKET}`);
-  // The deploy that came with this push may have run before the upload finished, and kept these on Vercel; so may an
-  // earlier run's, when the hook wasn't set then.
-  if (await live(all.map(({ key }) => `${BASE}/${key}`))) {
-    console.log("media: production already serves all of them from R2");
-  } else if (process.env.SITE_DEPLOY_HOOK) {
-    const res = await fetch(process.env.SITE_DEPLOY_HOOK, { method: "POST" });
-    if (!res.ok) throw new Error(`the deploy hook answered ${res.status}`);
-    console.log("media: asked Vercel for a fresh deploy of main");
-  } else {
-    console.log("::notice::No SITE_DEPLOY_HOOK secret: fleetd.sh switches to the new media with its next deploy.");
-  }
-}
-
-async function build() {
-  const urls = await served();
-  if (urls.size > 0) fs.writeFileSync(PAGE, rewrite(fs.readFileSync(PAGE, "utf8"), urls));
-  console.log(`media: ${urls.size} of ${files().length} from ${BASE}, the rest from site/`);
-}
-
-async function unchanged() {
-  if (process.env.VERCEL_ENV !== "production") return 0;
-  const urls = await served();
-  if (urls.size === 0 || (await live([...urls.values()]))) return 0;
-  console.log(`media: production still serves some of ${BASE}'s media from Vercel`);
-  return 1;
-}
-
-/** Whether production's landing page names each of `urls`; false when it can't be read. */
-async function live(urls) {
-  try {
-    const res = await fetch(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL || "fleetd.sh"}/home`, { signal: AbortSignal.timeout(10_000) });
-    const page = await res.text();
-    return res.ok && urls.every((url) => page.includes(url));
-  } catch {
-    return false;
-  }
 }
 
 function check() {
@@ -154,9 +110,9 @@ function check() {
   const all = files();
   const set = new Set(all.map(({ name }) => name));
   const errors = [...referenced(html)].filter((name) => !set.has(name)).map((name) => `${name} isn't in site/, so it isn't uploaded`);
-  if (!html.includes(MAP)) errors.push(`no \`${MAP}\` for the build to fill: the clips would stay on Vercel`);
+  if (!html.includes(MAP)) errors.push(`no \`${MAP}\` for the build to fill: the clips would stay in the static assets`);
   const built = rewrite(html, new Map(all.map(({ name, key }) => [name, `${BASE}/${key}`])));
-  for (const [, name] of built.matchAll(LITERAL)) errors.push(`/${name} stays on Vercel after a build`);
+  for (const [, name] of built.matchAll(LITERAL)) errors.push(`/${name} stays in the static assets after a build`);
   if (errors.length > 0) {
     console.error(`site/home.html's media:\n${errors.map((e) => `  ${e}`).join("\n")}`);
     process.exit(1);
@@ -167,11 +123,9 @@ function check() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2];
   if (command === "upload") await upload();
-  else if (command === "build") await build();
-  else if (command === "unchanged") process.exit(await unchanged());
   else if (command === "check") check();
   else {
-    console.error("usage: node media.mjs upload|build|unchanged|check");
+    console.error("usage: node media.mjs upload|check");
     process.exit(2);
   }
 }

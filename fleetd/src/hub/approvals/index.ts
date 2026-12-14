@@ -29,7 +29,9 @@ import {
 import { base64Bytes, envNameReserved, isFingerprint, parseSecretSink, SEAL_OVERHEAD, secretEnvName } from "./sink.ts";
 import { type NewRequest, type RequestFilter, RequestStoreError, Requests, settled } from "./store.ts";
 import {
+  closedTaskEvidence,
   EVIDENCE_MAX,
+  FOLDER_REMOVED,
   gatedRefusal,
   type GatedRunInput,
   HUMAN_ONLY_SECRET_FIX,
@@ -37,6 +39,7 @@ import {
   NO_ASK,
   NOT_RUN_AFTER_RESTART,
   OFFLINE_WAIT_MS,
+  ORDER_CLOSED,
   RELINK_POLL_MS,
   RELINK_WAIT_MS,
   type RequestSecretCall,
@@ -227,7 +230,18 @@ export class Approvals {
   /** An approved request back to open, with why. */
   reopen(id: string, why: string): HumanRequest {
     const evidence = clip(why, EVIDENCE_MAX);
-    return this.changeFrom(id, "approved", (r) => {
+    return this.changeFrom(id, "approved", (r, route) => {
+      if (r.taskGated && r.workstreamId) {
+        const closed = route?.folderRemoved ? FOLDER_REMOVED : this.deps.hub.taskClosure?.(r.workstreamId, r.taskGated.taskId);
+        if (closed) {
+          r.state = "denied";
+          r.evidence = closedTaskEvidence(closed, evidence, r.taskGated.machineId);
+          r.answeredAt = this.now();
+          r.answeredBy = "hub";
+          delete r.answeredByPerson;
+          return;
+        }
+      }
       r.state = "open";
       if (r.taskGated) r.taskGated.confirmationId = crypto.randomUUID();
       r.evidence = evidence;
@@ -705,14 +719,15 @@ export class Approvals {
   }
 
   /** Closes every open request of a project (or of one of its orders) nobody needs any more. `why` is the evidence. */
-  async closeOpen(project: ProjectRef, workstream: string | undefined, why: string): Promise<void> {
+  async closeOpen(project: ProjectRef, workstream: string | undefined, why: string, matches?: (request: HumanRequest) => boolean): Promise<void> {
     for (const r of this.listQuiet({ projectRef: project, states: ["open"] })) {
       if (workstream !== undefined && r.workstreamId !== workstream) continue;
+      if (matches && !matches(r)) continue;
       const at = this.now();
       const closed = this.quietly(() =>
         this.changeFrom(r.requestId, "open", (r) => {
           r.state = r.kind === "secret" ? "withdrawn" : "denied";
-          r.evidence = why;
+          r.evidence = r.taskGated && workstream ? closedTaskEvidence(matches ? why : ORDER_CLOSED, r.evidence, r.taskGated.machineId) : why;
           r.answeredAt = at;
           r.answeredBy = "hub";
         }),
@@ -720,6 +735,19 @@ export class Approvals {
       // A waiting tool prompt hears it was refused.
       if (closed) await answerPrompt(this, closed, undefined);
     }
+  }
+
+  closeTaskCommands(project: ProjectRef, order: string, taskId?: string): Promise<void> {
+    if (taskId) {
+      for (const request of this.listQuiet({ projectRef: project, kind: "approval", states: ["approved"] })) {
+        if (request.workstreamId !== order || request.taskGated?.taskId !== taskId) continue;
+        this.deps.requests.updateFrom(request.requestId, "approved", (_, route) => {
+          if (route) route.folderRemoved = true;
+        });
+      }
+    }
+    return this.closeOpen(project, order, taskId ? FOLDER_REMOVED : ORDER_CLOSED,
+      request => !!request.taskGated && (!taskId || request.taskGated.taskId === taskId));
   }
 
   /**

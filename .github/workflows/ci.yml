@@ -203,9 +203,7 @@ jobs:
           [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   site:
-    # fleetd.sh may only mention what fleetd has: no index.* at the root of site/ (Vercel would serve it at / instead
-    # of the installer), nothing from site/.stale-terms, and only `fleetd` commands that `fleetd help` lists, on the
-    # landing page and in the docs' sources; every vercel.json rewrite lands on a file (under cleanUrls) and `/` is the
+    # fleetd.sh may only mention what fleetd has. Check for stale terms and unknown commands; `/` is the
     # landing page for a browser and install.sh for curl; every link on the site and its built docs resolves; no tracked
     # file names a maintainer's own machine, login or home directory; nothing a person reads names the supplier of
     # fleetd's computers (.github/supplier-check.mjs); and the landing page fits every width.
@@ -219,8 +217,6 @@ jobs:
           cache: npm
           cache-dependency-path: docs/site/package-lock.json
       - name: Build the docs
-        # site/docs/ isn't committed: the Vercel build of site/ builds it (site/vercel.json's buildCommand). The link
-        # check below reads this build.
         run: |
           npm ci --prefix docs/site --no-audit --no-fund
           npm run build --prefix docs/site
@@ -586,7 +582,7 @@ jobs:
     #
     # Whether the app's checks and the Android build have work: each needs this job and is skipped (which passes,
     # required or not) when the paths didn't change: app/mobile, the desktop modules the app imports
-    # (app/mobile/src/desktop.ts), and site/vercel.json, whose update route the checks test. A manual run builds
+    # (app/mobile/src/desktop.ts), and site/cloudflare/worker.mjs, whose update route the checks test. A manual run builds
     # everything. The iOS build (`ios`, main's only) has a narrower scope of its own, kept on main.
     name: mobile scope
     runs-on: ubuntu-latest
@@ -645,7 +641,7 @@ jobs:
             app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
             app/desktop/src/renderer/screens/projects/flow.ts app/desktop/src/renderer/screens/projects/contracts.ts \
             app/desktop/src/renderer/screens/settings/profilesModel.ts app/desktop/src/renderer/screens/settings/projectModel.ts \
-            site/vercel.json
+            site/cloudflare/worker.mjs site/cloudflare/download-mac.mjs
 
   mobile:
     # Types (with the desktop modules the app imports) and the client's unit tests. Its name is a fast check in

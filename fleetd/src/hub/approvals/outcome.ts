@@ -8,6 +8,9 @@ import { clip, shownArgv } from "./text.ts";
 /** A purchase's and a secure input's fill window (fleetd-contracts purchase.rs `FILL_WINDOW_MINUTES`). */
 export const FILL_WINDOW_MINUTES = 15;
 
+export const closedCommand = (item: ChatItem): string | undefined =>
+  item.kind === "command_approval" && item.taskGated && item.state === "denied" && item.by === "hub" ? item.note : undefined;
+
 /** How a stored secret's evidence says its sink's node hasn't taken it yet (its vault fingerprint, then why). */
 const UNDELIVERED = "; not delivered: ";
 
@@ -39,7 +42,8 @@ export function chatItem(r: HumanRequest): ChatItem {
   };
   const by = r.answeredBy ? clip(r.answeredBy, 120) || undefined : undefined;
   // Why it is open again, or why it ended without running.
-  const note = (r.state === "open" || r.state === "failed") && r.evidence ? line(r.evidence, 300) : undefined;
+  const closed = r.taskGated && r.state === "denied" && by === "hub";
+  const note = (r.state === "open" || r.state === "failed" || closed) && r.evidence ? line(r.evidence, 300) : undefined;
   if (r.secret) {
     const undelivered = undeliveredWhy(r);
     const sinkMachine = parseSecretSink(r.secret.sink)?.machineId ?? r.projectRef.machineId;

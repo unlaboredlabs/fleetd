@@ -8,7 +8,7 @@
 // <dir> becomes the channel's directory on R2 (site/mobile-updates.mjs uploads it under updates/<channel>/):
 // - <runtime version>/<platform>: the signed manifest, a whole multipart/mixed response body. Static hosting can't
 //   set a signature header per file, so the signature travels in the manifest part's own headers, which expo-updates
-//   reads there; site/vercel.json routes the request's expo-channel-name, expo-runtime-version and expo-platform to
+//   reads there; site/cloudflare/worker.mjs routes the request's expo-channel-name, expo-runtime-version and expo-platform to
 //   it and sets the response headers (BOUNDARY below is the one it names).
 // - assets/<md5><ext>: the bundle and its assets, which the client checks against the manifest's hashes.
 // - updates.txt: "<platform> <runtime version> <update id>" per manifest, which the release compares with what it
@@ -184,7 +184,7 @@ export function publish(opts: {
 }): { platform: Platform; manifest: Manifest }[] {
   const written: { platform: Platform; manifest: Manifest }[] = [];
   for (const [platform, runtimeVersion] of Object.entries(opts.runtimes) as [Platform, string][]) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(runtimeVersion)) throw new Error(`runtime version ${runtimeVersion} isn't one site/vercel.json routes`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(runtimeVersion)) throw new Error(`runtime version ${runtimeVersion} isn't one site/cloudflare/worker.mjs routes`);
     const { manifest: m, files } = manifest({ ...opts, platform, runtimeVersion });
     for (const [from, to] of files) {
       mkdirSync(dirname(join(opts.out, to)), { recursive: true });

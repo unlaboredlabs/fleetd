@@ -30,6 +30,7 @@ import { shortName } from "../../shared/ai_models.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
+import { approvals } from "../approvals/index.ts";
 import { chat } from "../chat/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { alternative, switchLine, usable } from "../usage/alternative.ts";
@@ -2786,6 +2787,7 @@ export class Tasks {
       await this.ports.removeWorktree(current.threadRef);
       try {
         TaskRecords.setWorktree(this.db, taskId, "removed");
+        if (current.kind === "write") await approvals(this.hub).closeTaskCommands(current.projectRef, current.workstreamId, taskId);
       } catch (error) {
         console.warn(`worktree removal not recorded (${taskId}):`, error);
       }
