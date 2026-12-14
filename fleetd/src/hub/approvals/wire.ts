@@ -1,7 +1,7 @@
 // Approvals' ports over the real hub: the node link's secret and
 // gated-run commands, the hub's store, the lead's wake with a request's outcome, and the hooks other areas fill.
 import type { HumanRequest, McpServer, ProjectRef } from "../../shared/contracts.ts";
-import { CAP_GATED_TASK_RUN } from "../../shared/node_link.ts";
+import { CAP_GATED_TASK_RUN, CAP_SECRET_SINK_CHECK } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { requestOrder } from "../chat/about.ts";
@@ -59,6 +59,11 @@ export function linkNodes(hub: Hub): ApprovalNodes {
     }
   };
   return {
+    async checkSecretSink(m, sink) {
+      if (!nodePort(hub).can(m, CAP_SECRET_SINK_CHECK)) return undefined;
+      const result = await ask(m, { t: "node_action", action: "secret_sink_check", sink });
+      return result.ok === true ? undefined : String(result.message || `Could not check the sink on ${m}.`);
+    },
     async deliverSecret(m, input) {
       const result = await ask(m, { t: "secret_deliver", ...input });
       return {

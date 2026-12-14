@@ -59,7 +59,7 @@ export function confineSink(file: string, roots: string[], create = false): stri
 /** Makes `dir`'s missing folders (0700), one at a time below its nearest existing ancestor, once that ancestor is
  * confined to `roots`; why not, else undefined. A sink path has no `.` or `..` part (parseSecretSink), so each folder
  * made is inside that ancestor, and `confine` checks the whole path again after. */
-function makeSinkDirs(dir: string, roots: string[]): string | undefined {
+function makeSinkDirs(dir: string, roots: string[], checkOnly = false): string | undefined {
   const missing: string[] = [];
   let at = dir;
   while (!existsSync(at)) {
@@ -71,6 +71,7 @@ function makeSinkDirs(dir: string, roots: string[]): string | undefined {
   if (missing.length === 0) return undefined;
   const base = confine(at, roots);
   if (typeof base !== "string") return base.refused;
+  if (checkOnly) return undefined;
   let made = base;
   for (const part of missing) {
     made = join(made, part);
@@ -81,6 +82,15 @@ function makeSinkDirs(dir: string, roots: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+export function checkSecretSink(text: string, ctx: Pick<SecretsContext, "machineId" | "roots">): string | undefined {
+  const sink = parseSecretSink(text);
+  if (!sink || sink.machineId !== ctx.machineId || (sink.kind !== "env" && sink.kind !== "file")) return "Not a file or env sink on this machine.";
+  const parent = dirname(sink.path);
+  if (!existsSync(parent)) return makeSinkDirs(parent, ctx.roots, true)?.replace(" runs commands in ", " writes secrets in ");
+  const target = confineSink(sink.path, ctx.roots);
+  return typeof target === "string" ? undefined : target.refused;
 }
 
 const linePrefix = (line: string, name: string) =>

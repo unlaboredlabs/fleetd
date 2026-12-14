@@ -8,7 +8,7 @@ import { GatedRuns } from "../../src/node/gated/index.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { LeadRelay, answerLine, attribute, serveLeadSocket } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
-import { deliverSecret, runGated, type SecretsContext } from "../../src/node/secrets/index.ts";
+import { checkSecretSink, deliverSecret, runGated, type SecretsContext } from "../../src/node/secrets/index.ts";
 import { applyProjectEnv } from "../../src/node/secrets/env.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
@@ -16,6 +16,24 @@ import { tempHome } from "../helpers.ts";
 // Each command is a process of its own, given up to its timeoutSec: a loaded machine (CI, or a busy devbox) takes
 // longer than bun's 5 s default.
 setDefaultTimeout(30_000);
+
+test("checking a secret sink confines its nearest existing directory without creating anything", () => {
+  const home = tempHome();
+  try {
+    const root = join(home.dir, "allowed");
+    mkdirSync(root);
+    symlinkSync(home.dir, join(root, "outside"));
+    const ctx = { machineId: "devbox", roots: [root] };
+    for (const kind of ["env", "file"]) {
+      expect(checkSecretSink(`${kind}:devbox:${root}/nested/token`, ctx)).toBeUndefined();
+      expect(existsSync(join(root, "nested"))).toBe(false);
+      expect(checkSecretSink(`${kind}:devbox:${root}-other/nested/token`, ctx)).toContain(`(${root})`);
+      expect(checkSecretSink(`${kind}:devbox:${root}/outside/nested/token`, ctx)).toContain(`(${root})`);
+    }
+  } finally {
+    home.done();
+  }
+});
 
 test("a sealed secret lands in its env sink (0600) and an approved command reads it back, scrubbed", async () => {
   const home = tempHome();
