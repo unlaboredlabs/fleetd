@@ -5,7 +5,8 @@
 import { ToolError } from "../../shared/errors.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
-import type { Registry } from "../api/registry.ts";
+import type { Caller, Registry } from "../api/registry.ts";
+import { allowsEverywhere } from "../people/tools.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { checkScope, mayChange, notFound, projectOf, teamOr } from "../mcp_servers/tools.ts";
 import { hubBoxKey, hubBoxPublic, start, teamable, teamScope, urlOf } from "./index.ts";
@@ -15,10 +16,16 @@ import { addHttps, type Return, returnFor, returnPageOn, setSignIns, signIns } f
 /** mcp_oauth_start's refusal when the service takes only an https callback: the app offers the https button. */
 export const NEEDS_HTTPS = "needs_https";
 
+/** Where sign-ins come back to is the whole workspace's: admin on every machine, not on some. */
+function requireAdmin(caller: Caller): void {
+  if (allowsEverywhere(caller, "admin")) return;
+  throw new ToolError("forbidden", "Where sign-ins come back to is workspace-wide: it needs Admin on every machine.", "Ask an owner or admin of the workspace.");
+}
+
 export function register(tools: Registry): void {
   tools.add("sign_ins_get", (hub) => signIns(hub));
-  tools.add("sign_ins_set", (hub, _caller, input) => setSignIns(hub, input));
-  tools.add("https_address_add", (hub) => addHttps(hub));
+  tools.add("sign_ins_set", (hub, caller, input) => (requireAdmin(caller), setSignIns(hub, input)));
+  tools.add("https_address_add", (hub, caller) => (requireAdmin(caller), addHttps(hub)));
   tools.add("mcp_oauth_start", async (hub, caller, input) => {
     const scope = checkScope(input.scope);
     const found = teamOr(hub, scope, input.name);

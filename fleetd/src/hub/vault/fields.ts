@@ -153,6 +153,9 @@ const RUNS_CODE = new Set([
   "MANPAGER", "BROWSER", "LESSOPEN", "LESSCLOSE", "SSH_ASKPASS", "SUDO_ASKPASS", "NODE_OPTIONS", "NODE_PATH",
   "BUN_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB",
   "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+  // An everyday tool's own options that name a command to run: tar's checkpoint action, make's --eval, a traced
+  // shell's prompt, rsync's remote shell, go's -toolexec, cargo's compiler wrapper.
+  "TAR_OPTIONS", "MAKEFLAGS", "PS4", "RSYNC_RSH", "GOFLAGS", "RUSTC_WRAPPER",
 ]);
 const RUNS_CODE_PREFIXES = ["LD_", "DYLD_", "GIT_", "BASH_FUNC_", "NPM_CONFIG_"];
 

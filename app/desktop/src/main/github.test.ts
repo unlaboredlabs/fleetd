@@ -204,6 +204,31 @@ describe("Connect GitHub, self-hosted, in one trip", () => {
     expect(sent.map((x) => x.tool)).toEqual(["github_app_get", "github_app_manifest"]);
   });
 
+  it("answers only at its own address: a site whose name was pointed at 127.0.0.1 can't read the trip's state", async () => {
+    const { get } = await import("node:http");
+    /** GET / on the trip's port, as a browser that reached it under the name `host`. */
+    const read = (url: string, host: string) =>
+      new Promise<{ status: number; page: string }>((resolve, reject) => {
+        const { port } = new URL(url);
+        get({ host: "127.0.0.1", port, path: "/", headers: { host: `${host}:${port}` } }, (res) => {
+          let page = "";
+          res.on("data", (chunk: Buffer) => (page += chunk.toString("utf8")));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, page }));
+        }).on("error", reject);
+      });
+    const seen: Record<string, { status: number; page: string }> = {};
+    const waiting = createGithubApp({ name: "fleetd on devbox" }, hub([]), async (url) => {
+      for (const host of ["rebound.example", "127.0.0.1", "localhost"]) seen[host] = await read(url, host);
+      cancelGithubApp();
+    });
+    expect(await waiting).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    // The first page holds the state GitHub's answer must carry (/created): only this computer's own names get it.
+    expect(seen["127.0.0.1"]).toMatchObject({ status: 200, page: expect.stringContaining("?state=") as string });
+    expect(seen["localhost"]?.status).toBe(200);
+    expect(seen["rebound.example"]?.status).toBe(404);
+    expect(seen["rebound.example"]?.page).not.toContain("state=");
+  });
+
   it("escapes the manifest into the form", () => {
     const page = postPage("https://github.com/settings/apps/new", "s", `{"name":"<b>&"}`);
     expect(page).not.toContain("<b>");
