@@ -1,5 +1,5 @@
 // Settings › Projects › Project › Code: the git repos a project holds (ProjectSummary.repos), each with its remote, base
-// branch and checkout; then each repo's Computer in a section of its own (SetupSetting.tsx). Add a repo (the plus) takes a
+// branch and checkout; then each repo's Computer in a section of its own (Computer.tsx). Add a repo (the plus) takes a
 // checkout on the project's machine or a GitHub repo to clone there (project_repo_add); a clone whose folder already
 // holds the repo, no bot using it, offers to use that copy or make a separate one. Remove takes one out
 // (project_repo_remove), ending its agents and leaving its files; on fleetd's computers the bot's own repo too, which
@@ -11,7 +11,7 @@ import type { ProjectRepo, ProjectSettings as Settings, ProjectSummary } from ".
 import { repoName } from "../factory/model";
 import { errorText, useHubCall, useLive } from "./hub";
 import { AddButton, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
-import { Computer, RepoComputer } from "./SetupSetting";
+import { Computer, RepoComputer } from "./Computer";
 import { CallError } from "../../src/data/queries";
 import { useSectionShown } from "../../src/data/react";
 import { tilde } from "../projects/source";

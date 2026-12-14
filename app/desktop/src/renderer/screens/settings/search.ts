@@ -139,7 +139,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
     key: "projects.computer",
     label: "Computer",
     tab: "projects",
-    keywords: ["setup", "setup commands", "install", "dependencies", "codegen", "worktree", "lockfile", "pnpm", "computer image", "prebuilt", "snapshot", "rebuild", "sandbox"],
+    keywords: ["runs on", "computer image", "prebuilt", "snapshot", "rebuild", "sandbox"],
   },
   { key: "projects.merges", label: "Who merges", tab: "projects", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
   { key: "projects.merge_mode", label: "How it merges", tab: "projects", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },

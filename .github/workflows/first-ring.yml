@@ -54,7 +54,7 @@ jobs:
       DRY: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
       - name: Plan
@@ -77,7 +77,10 @@ jobs:
         run: .github/release/first-ring.sh
       - name: Update them to ${{ steps.plan.outputs.build }} and check
         if: steps.plan.outputs.check == 'true'
-        run: bun .github/release/first-ring.ts check http://127.0.0.1:4790 "$RUNNER_TEMP/admin.key" "${{ steps.plan.outputs.version }}"
+        env:
+          # From the release's rollout.json: through the environment, never written into the script.
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bun .github/release/first-ring.ts check http://127.0.0.1:4790 "$RUNNER_TEMP/admin.key" "$VERSION"
       - name: Pass ${{ steps.plan.outputs.build }}
         if: steps.plan.outputs.check == 'true' && env.DRY != '1'
         env:

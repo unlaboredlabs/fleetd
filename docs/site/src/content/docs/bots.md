@@ -38,13 +38,15 @@ A bot can hold several repos, so one lead works across them. The lead picks the 
 
 When work in a bot with no repo grows into real software, the lead offers once to make a GitHub repo for it. Say no and it won't ask again for that work.
 
+When the lead adds a repo or an agent reports a missing step on a fresh computer, the lead checks the repo and tells you which setup commands it set. Ask in chat to change them. New agents run those commands in their copy of the repo or start from a computer image built with them.
+
 ## Settings {#settings}
 
 Open **Settings › Bots** and pick the bot, or right-click it in the sidebar and choose **Open settings**. Its pages:
 
 | Page | Has |
 |---|---|
-| Bot | Name, picture and look, repos and setup, variables, its AI (models and agents at once), its rules, what it can use, and Archive and Delete at the foot |
+| Bot | Name, picture and look, repos and computers, variables, its AI (models and agents at once), its rules, what it can use, and Archive and Delete at the foot |
 | Instructions & memory | What every agent is told, its skills, what the lead remembers |
 | Automations | Daily check-in, scheduled and triggered work, watchers |
 
@@ -53,7 +55,7 @@ On a workspace with a vault, the bot's environment variables and secrets open in
 The main settings on **Bot**:
 
 - **Picture and look:** click the bot's picture beside its name, then upload an image or pick a shape and color for the bot's character.
-- **Repos and setup:** each repo's setup commands run in every new agent's copy of it, such as `pnpm install`. A copy already set up isn't set up again while the repo's lockfiles are unchanged.
+- **Repos and computers:** add or remove a repo, choose where agents run and rebuild a repo's computer image when available.
 - **AI:** the models its lead and agents run on, and how many agents run at once. See [Models and agent limits](/docs/models).
 - **Environment variables:** given to every agent. Paste a `.env` file or add one at a time. See [Vault](/docs/vault).
 - **Who merges:** **You** (the default) or **fleetd**. See [Merge train](/docs/merge-train#who-merges).
