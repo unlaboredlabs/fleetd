@@ -259,11 +259,11 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Open an order from text (human's words) and brief, or edit workstreamId. For another bot's ask include asked so it hears when it lands. When requested, include user steps the sample bots can try. hidden: true keeps a step from agents.",
+   "description": "Open an order from text (human's words) and brief, or edit workstreamId. Another bot's ask: include asked so it hears when it lands. If requested, add user steps the sample bots can try. hidden: true keeps a step from agents.",
    "inputSchema": {
     "properties": {
      "asked": {
-      "description": "With workstreamId: a later ask folded into that order, whose asker hears it went there.",
+      "description": "With workstreamId: a later ask folded in.",
       "pattern": "^N[1-9][0-9]*$",
       "type": "string"
      },
@@ -347,7 +347,6 @@
       "type": "boolean"
      },
      "requestedBy": {
-      "description": "Opening an order: the id of the person's own chat message that asked for it (their request, or their yes to your proposal), whenever they sent it. Its author is who asked: the order runs on their accounts. Leave it out only for work no person asked for (another bot's ask, your own housekeeping).",
       "pattern": "^m[1-9][0-9]*$",
       "type": "string"
      },
