@@ -1,6 +1,6 @@
 // Settings › Bots › a bot's Bot tab (#/settings/projects?for=<machine>/<project>), in the order a person sets one up:
 // its name, with its avatar opening its picture (Picture.tsx) and look (BotLook.tsx); its code, repos with their
-// computer (RepoSetting.tsx, SetupSetting.tsx), and its agents' environment variables (on a workspace with a vault, a
+// computer (RepoSetting.tsx, Computer.tsx), and its agents' environment variables (on a workspace with a vault, a
 // line to them in its vault); its AI, the models it runs (Models.tsx) and how many agents at once (Agents.tsx, its
 // Agents tab once); its rules, who merges its PRs (WhoMerges.tsx) and, while fleetd does, how (MergeMode.tsx), Ask me
 // before it acts (Approvals.tsx), its card and purchases (Payments.tsx) and on fleetd's computers its spend limit (an
@@ -164,7 +164,7 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
  * changes: while its machine is offline, too old, or can't list them, Delete is off and says why. A project whose
  * machine was removed has no worktrees anywhere: its Delete only forgets it in fleetd (RemoveProjectDialog's `gone`).
  * Until project_settings_get answers (`settings` undefined) the page shows from `project`, the app's summary, and each
- * row that needs the answer keeps its place: its count, its computer's setup and Delete fill in when it comes. The
+ * row that needs the answer keeps its place: its count, its computer and Delete fill in when it comes. The
  * workspace's quick answer fills all but Delete, which waits for its machine's (`machineAnswered`).
  */
 function ProjectPage(props: {
