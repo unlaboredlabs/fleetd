@@ -93,7 +93,7 @@ export function WorkspaceModels() {
   };
   return (
     // Marked by the old Profiles page's name: its links (#/settings/hub/profiles) land here.
-    <SettingsSection title="Models" reveal="hub.profiles" intro={LEAD_NOTE}>
+    <SettingsSection title="Default models" reveal="hub.profiles" hint={LEAD_NOTE}>
       {read.error ? <GroupNote tone="danger">{`Couldn't read the models: ${errorText(read.error)}`}</GroupNote> : null}
       {view === undefined ? null : (
         <>
@@ -148,7 +148,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     };
   };
   return (
-    <SettingsSection title={title} reveal="agents.models" intro={LEAD_NOTE}>
+    <SettingsSection title={title} reveal="agents.models" hint={LEAD_NOTE}>
       {read.error ? <GroupNote tone="danger">{`Couldn't read the models: ${errorText(read.error)}`}</GroupNote> : null}
       {view === undefined ? null : (
         <>

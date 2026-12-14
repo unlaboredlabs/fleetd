@@ -153,8 +153,8 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
   });
   const offAdmin = registerCommands([
     hubPage("go:hub.people", "People", "Who is in the workspace, their roles, invites and spend limits", "hub.people", ["people", "members", "team", "invite", "roles", "remove", "spend limit"]),
-    hubPage("go:hub.usage", "Usage", "Usage & billing: time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
-    hubPage("go:hub.billing", "Billing", "Usage & billing: the plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
+    hubPage("go:hub.usage", "Usage", "Time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
+    hubPage("go:hub.billing", "Billing", "The plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
     hubPage("go:hub.signin", "Sign-in", "People: how people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),
     hubPage("go:hub.browser", "Route browser traffic", "Machines: route your agents' browser traffic through one of your computers or your own proxy", "hub.browser", ["route browser traffic", "browser address", "ip", "home ip", "proxy", "my computer", "through my computer", "browser traffic"], true),
     hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),

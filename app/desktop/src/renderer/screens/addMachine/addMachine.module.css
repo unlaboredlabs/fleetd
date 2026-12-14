@@ -13,6 +13,31 @@
   margin-top: calc(-1 * var(--space-1));
 }
 
+[data-sheet="settings"] .panel {
+  border: 1px solid var(--settings-card-edge);
+  border-radius: var(--settings-radius);
+  background: var(--settings-card);
+  padding: 19px var(--settings-inset) 12px;
+  box-shadow: var(--settings-shadow);
+}
+[data-sheet="settings"] .panel > *,
+[data-sheet="settings"] .panel > .top {
+  padding-inline: 0;
+}
+[data-sheet="settings"] .panel .label {
+  color: var(--text);
+  font-size: var(--settings-heading);
+  line-height: 22px;
+}
+[data-sheet="settings"] .panel .rows {
+  border: none;
+  background: none;
+}
+[data-sheet="settings"] .panel .row {
+  padding: 6px 0;
+  min-height: 44px;
+}
+
 /* A view's label and line, and the ways in's Close at their right end, where the page's Add machine was. */
 .top {
   display: flex;

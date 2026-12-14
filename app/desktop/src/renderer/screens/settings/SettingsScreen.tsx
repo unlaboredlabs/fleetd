@@ -4,7 +4,7 @@ import { preloadable } from "../../ui";
 import type { DirectoryState } from "./ProjectList";
 import { General } from "./General";
 import { DetailHost } from "./ListDetail";
-import { Part, SectionFrame } from "./Frames";
+import { Part } from "./Frames";
 import { PageFrame, PageHead, SettingsSection, useProjects } from "./parts";
 import { revealNext } from "./reveal";
 import { navigate } from "../shell/navigation";
@@ -165,7 +165,7 @@ export function SettingsScreen() {
             {hosted}
           </PageFrame.Provider>
         ) : (
-          <SectionFrame tab={tab}>{hosted}</SectionFrame>
+          hosted
         )}
       </Suspense>
     </div>
@@ -182,10 +182,10 @@ function Account() {
     <div className={s.scroll} data-screen="settings.accounts">
       <div className={s.column}>
         <PageHead title={YOU_PAGES.accounts} />
-        <SettingsSection>
+        <SettingsSection title="Profile" part="profile">
           <YourName />
+          <CloudAccountSettings />
         </SettingsSection>
-        <CloudAccountSettings />
         <PersonalPlans />
         <SettingsSection title="Connected">
           <GithubSettings />

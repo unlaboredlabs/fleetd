@@ -1,8 +1,7 @@
 /* Settings › Hub › Billing (Billing.tsx): only what the soft groups don't already give. */
 
-/* The one line at the top sits close over the first group: 16 px, where the column puts 40 px between sections. */
 .top {
-  margin-bottom: calc(var(--space-4) - var(--space-10));
+  margin-bottom: calc(var(--space-4) - var(--settings-gap));
 }
 
 /* Hours and dollars line up down the column. */
@@ -27,11 +26,11 @@
 
 /* fleetd's terms, privacy policy and refunds under the page: Stripe's own pages link Stripe's. */
 .legal {
-  margin-top: calc(var(--space-4) - var(--space-10));
+  margin-top: calc(var(--space-4) - var(--settings-gap));
   padding-inline: var(--space-4);
 }
 .legal a {
-  color: inherit;
+  color: var(--link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

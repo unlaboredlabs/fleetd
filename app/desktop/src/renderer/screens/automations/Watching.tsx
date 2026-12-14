@@ -144,7 +144,7 @@ const Row = memo(function Row(props: { watcher: Automation; locked: boolean; onE
         <ListDetail
           back="Automations"
           onBack={() => setHistory(false)}
-          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> }}
+          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <SettingsSection title="Run history"><Runs automationId={a.automationId} projectRef={a.projectRef} /></SettingsSection> }}
         />
       ) : null}
       {deleting ? (
@@ -215,7 +215,7 @@ function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: Kn
 
   return (
     // The page it opens on names it (New watcher, Edit …).
-    <SettingsRow title="What it watches">
+    <SettingsSection bare title="What it watches">
       {/* A pick of one (Something else alone, as on a bot with no repo) isn't a choice: no switch. */}
       {w || props.kinds.length < 2 ? null : (
         <Segmented<KnownWatchKind> label="Watch" options={props.kinds.map((k) => ({ value: k, label: kindLabel(k) }))} value={kind} onChange={setKind} />
@@ -241,6 +241,6 @@ function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: Kn
         </Button>
       </div>
       <div role="status">{error ? <Text tone="danger">{error}</Text> : null}</div>
-    </SettingsRow>
+    </SettingsSection>
   );
 }

@@ -127,7 +127,7 @@ function PeopleList({ list, me }: { list: PeopleListOutput; me: Person | undefin
   const others = open.filter((i) => !rows.some((r) => r.invited && r.person.personId === i.person.personId));
   return (
     <>
-      <SettingsSection reveal="hub.invites">
+      <SettingsSection title="Members" reveal="hub.invites">
         <SettingsList label="People">
           {rows.map((row) => (
             <PersonLine

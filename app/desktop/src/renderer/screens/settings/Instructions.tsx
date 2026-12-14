@@ -212,9 +212,7 @@ export function Instructions({ route }: { route: SettingsRoute }) {
           </SettingsSection>
         )}
         {project === null || !t.live ? null : (
-          <SettingsSection>
-            <ProjectSkills scope={project} />
-          </SettingsSection>
+          <ProjectSkills scope={project} />
         )}
         <Memory project={project} />
         {project === null ? null : <Refresh projectRef={project.ref} />}

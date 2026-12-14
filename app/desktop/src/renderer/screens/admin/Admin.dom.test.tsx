@@ -177,7 +177,7 @@ const row = (name: string) => {
 };
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
-const hubGroup = () => [...host.querySelectorAll("nav[aria-label='Settings'] button")].find((item) => item.textContent === "Workspace") ?? null;
+const hubGroup = () => [...host.querySelectorAll("nav[aria-label='Settings'] button")].find((item) => item.textContent === "People") ?? null;
 
 it("shows Settings' Hub group to an owner or admin, and to nobody else; the main sidebar has no Administration row", async () => {
   for (const [info, shown] of [
@@ -191,7 +191,7 @@ it("shows Settings' Hub group to an owner or admin, and to nobody else; the main
     await render(info, "settings");
     expect(hubGroup() !== null, JSON.stringify(info)).toBe(shown);
     // You and Projects are everyone's.
-    expect(host.querySelector("nav[aria-label='Settings']")?.textContent).toContain("Preferences");
+    expect(host.querySelector("nav[aria-label='Settings']")?.textContent).toContain("General");
     act(() => root.unmount());
     root = createRoot(host);
     await render(info, "sidebar");

@@ -197,7 +197,8 @@ it("shows the three companies as equals, each with Sign in and a quiet Use an AP
   await render();
   expect(["claude", "google", "openai"].map(shown)).toEqual(["ClaudeUse an API keySign in", "Google AntigravityUse an API keySign in", "OpenAIUse an API keySign in"]);
   expect(dom.host.querySelector("[aria-haspopup='menu']")).toBeNull();
-  expect(dom.host.querySelector("[data-screen='settings.ai'] h1, [data-screen='settings.ai'] [data-page-title]")?.textContent ?? "AI").toBe("AI");
+  expect(dom.host.querySelector("[data-screen='settings.ai'] h1, [data-screen='settings.ai'] [data-page-title]")?.textContent).toBe("AI & models");
+  expect(dom.host.querySelector('section[aria-label="Providers"] [data-company="claude"]')).not.toBeNull();
 });
 
 it("adds Google's API key in place, sealed by main, then reads it as connected and removes it from the menu", async () => {

@@ -53,31 +53,33 @@ export function AuditLog() {
           <Text tone="quiet">This workspace doesn't keep an audit log yet. Update fleetd on the workspace to start one.</Text>
         ) : (
           <>
-            <FilterBar filters={filters} set={set} cloud={hub.cloud === true || hub.codePaired === true} />
-            {page.isLoadingError ? (
-              <Text tone="danger">{errorText(page.error)}</Text>
-            ) : page.data === undefined ? (
-              <Text tone="quiet">Loading…</Text>
-            ) : rows.length === 0 ? (
-              <Text tone="quiet" data-audit-empty>
-                {filtered ? "Nothing matches these filters." : "Nothing yet."}
-              </Text>
-            ) : (
-              <AuditTable rows={rows} now={now} />
-            )}
-            {before.length > 0 || page.data?.more === true ? (
-              <div className={a.pager}>
-                <Button size="sm" variant="ghost" disabled={before.length === 0} title={before.length === 0 ? "Already on the newest page." : undefined} onClick={() => setBefore((b) => b.slice(0, -1))}>
-                  Newer
-                </Button>
-                <Text size="sm" tone="quiet">
-                  Page {before.length + 1}
+            <SettingsSection title="Activity" bare>
+              <FilterBar filters={filters} set={set} cloud={hub.cloud === true || hub.codePaired === true} />
+              {page.isLoadingError ? (
+                <Text tone="danger">{errorText(page.error)}</Text>
+              ) : page.data === undefined ? (
+                <Text tone="quiet">Loading…</Text>
+              ) : rows.length === 0 ? (
+                <Text tone="quiet" data-audit-empty>
+                  {filtered ? "Nothing matches these filters." : "Nothing yet."}
                 </Text>
-                <Button size="sm" variant="ghost" disabled={page.data?.more !== true || last === undefined} title={page.data?.more === false ? "No older records." : undefined} onClick={() => last && setBefore((b) => [...b, last.n])}>
-                  Older
-                </Button>
-              </div>
-            ) : null}
+              ) : (
+                <AuditTable rows={rows} now={now} />
+              )}
+              {before.length > 0 || page.data?.more === true ? (
+                <div className={a.pager}>
+                  <Button size="sm" variant="ghost" disabled={before.length === 0} title={before.length === 0 ? "Already on the newest page." : undefined} onClick={() => setBefore((b) => b.slice(0, -1))}>
+                    Newer
+                  </Button>
+                  <Text size="sm" tone="quiet">
+                    Page {before.length + 1}
+                  </Text>
+                  <Button size="sm" variant="ghost" disabled={page.data?.more !== true || last === undefined} title={page.data?.more === false ? "No older records." : undefined} onClick={() => last && setBefore((b) => [...b, last.n])}>
+                    Older
+                  </Button>
+                </div>
+              ) : null}
+            </SettingsSection>
             <RanWithout bot={filters.bot} />
           </>
         )}
