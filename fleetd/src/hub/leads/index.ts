@@ -1214,7 +1214,7 @@ export class Leads {
       if (drafts.length && !ahead && first?.trim() && !opts.unanswered?.length && leadGroup(this.hub, r, input)) {
         separateDrafts = true;
       } else if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
-        input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId], funding: [] } : { kind: "unknown" };
+        input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
       if (separateDigest) {

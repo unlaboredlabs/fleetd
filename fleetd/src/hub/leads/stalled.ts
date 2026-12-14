@@ -3,9 +3,7 @@
 import type { Change, HumanRequest, ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
-import { launchRunId } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
-import type { LeadCall } from "../lead_calls/types.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { ChangeRecords } from "../train/records.ts";
@@ -25,7 +23,7 @@ export function recoveryLines(hub: Hub, project: ProjectRef): string[] {
 
 function eligibleFor(hub: Hub, origin: LeadOrigin, change: Change): boolean {
   if (origin.kind === "order") return origin.workstreamId === change.workstreamId;
-  if (origin.kind === "background") return origin.continuations?.length === 1 && origin.continuations[0] === change.workstreamId && (origin.funding?.length ?? 0) <= 1;
+  if (origin.kind === "background") return origin.continuations?.length === 1 && origin.continuations[0] === change.workstreamId;
   if (origin.kind === "unknown") return false;
   return readWorkstream(hub.db.conn, change.workstreamId)?.startedBy?.personId === origin.person.personId;
 }
@@ -142,33 +140,6 @@ export function recoveryExpired(hub: Hub, request?: string): void {
   hub.db.conn.query(`UPDATE train_waits SET state = json_remove(state, '$.request', '$.omitted') WHERE kind = ? AND json_extract(state, '$.request') ${expired}`)
     .run(STRANDED, ...(request === undefined ? [] : [request]));
   hub.db.conn.query(`DELETE FROM lead_follow_up WHERE request ${expired}`).run(...(request === undefined ? [] : [request]));
-}
-
-export function recoveryForCall(hub: Hub, project: ProjectRef, thread: ThreadRef, call: LeadCall): ((order: string) => void) | undefined {
-  if (!["task_message", "task_spawn", "change_enqueue", "review_plan", "review_choose"].includes(call.op)) return;
-  if (call.op === "task_spawn" && (call.kind !== "write" || !call.pr)) return;
-  const active = executors(hub).synchronizedThread(thread);
-  const runs = active?.turnRunIds?.slice();
-  if (!active?.activeRunId || !runs?.includes(active.activeRunId)) return;
-  return order => {
-    const records = new ChangeRecords(hub.db);
-    const matches = records.forReview(project).filter(change => {
-      switch (call.op) {
-        case "task_message": return change.taskId === call.taskId;
-        case "task_spawn": return change.prUrl === call.pr;
-        case "change_enqueue": return change.prUrl === call.prUrl;
-        default: return change.repo === call.repo && change.prNumber === call.number && (call.headSha === undefined || call.headSha === change.headSha);
-      }
-    }).flatMap(change => {
-      if (change.workstreamId !== order) return [];
-      const request = stranded(records, change, hub.clock.now())?.state.request;
-      if (!request || !(runs.includes(sendRunId(thread, request)) || runs.includes(launchRunId(thread.machineId, request)))) return [];
-      return [{ change, request }];
-    });
-    if (matches.length !== 1) return;
-    const { change, request } = matches[0]!;
-    releaseRecovery(hub, change.changeId, request);
-  };
 }
 
 /** Whether anything of the order runs, is queued or waits: a live task, a done one's wait_ci or Monitor, a PR on the train. */

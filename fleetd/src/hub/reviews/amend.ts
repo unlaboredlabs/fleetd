@@ -4,9 +4,8 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
-import { requireOrderAccount } from "../leads/order_account.ts";
+import { requireChangeOrders } from "../leads/order_account.ts";
 import { administrator } from "../people/tools.ts";
-import { TaskRecords } from "../tasks/records.ts";
 import { trainArea } from "../train/index.ts";
 
 function owner(hub: Hub, caller: Caller) {
@@ -19,11 +18,8 @@ function owner(hub: Hub, caller: Caller) {
 }
 
 function authorize(hub: Hub, caller: Caller, change: Change) {
-  const source = { kind: "human" as const, caller: owner(hub, caller) };
-  const funding = requireOrderAccount(hub, change.projectRef, change.workstreamId, source, undefined, "spawn");
-  const writer = change.taskId && TaskRecords.get(hub.db.conn, change.taskId)?.task;
-  if (writer && writer.workstreamId !== change.workstreamId) requireOrderAccount(hub, change.projectRef, writer.workstreamId, source);
-  return funding;
+  owner(hub, caller);
+  requireChangeOrders(hub, change.projectRef, change, caller);
 }
 
 export function ownerAssignment(hub: Hub, caller: Caller, change: Change) {

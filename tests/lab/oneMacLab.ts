@@ -159,8 +159,8 @@ async function main() {
       check(!set.isError, `machine_roles_set maxSims: ${JSON.stringify(set.body)}`);
       const roles = await f.callTool("machine_roles");
       log(`the Mac's screens settings: ${JSON.stringify((roles.body.machines as Array<Record<string, unknown>>).find((m) => m.machineId === MACHINE)?.sims)}`);
-      const ws = f.workstream("one Mac");
-      const task = f.spawnWriter(ws, "build and drive the app on this Mac", lines.join("\n"));
+      const ws = await f.workstream("one Mac");
+      const task = await f.spawnWriter(ws, "build and drive the app on this Mac", lines.join("\n"));
       await f.waitTask(task.taskId as string, ["idle", "done"], 45 * 60_000);
       const said = fs.readFileSync(out, "utf8");
       log(said);

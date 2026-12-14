@@ -3,10 +3,8 @@ import type { Change, Task } from "../src/shared/contracts.ts";
 import { CAP_LAUNCH_AHEAD } from "../src/shared/node_link.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
@@ -18,7 +16,6 @@ import { row, rowCtx } from "../src/hub/prs/join.ts";
 import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { tellWriter } from "../src/hub/train/back.ts";
@@ -27,7 +24,6 @@ import { BACK_IDLE_MS } from "../src/hub/train/notes.ts";
 import { WAIT_BACK } from "../src/hub/train/records.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
-import { nodeTurn } from "./lead-input.ts";
 import { workstream } from "./work-kit.ts";
 
 const repo = "acme/web";
@@ -494,59 +490,4 @@ test("only the starter's own message carries a personal follow-up", async () => 
   expect(await send(own, other)).toBe("Update?");
   expect(await send(own)).toContain("Recovery needed:");
   expect(await send(own)).toBe("Update?");
-});
-
-test("only an account refusal for the notice's own operation and turn reopens it", async () => {
-  const kit = delivery();
-  const { hub, order, wake } = kit;
-  const writer = kit.writer("failed");
-  const sibling = kit.writer("failed");
-  const change = kit.park(7, writer);
-  kit.park(8, sibling);
-  kit.park(10, sibling);
-  await kit.scan();
-  kit.park(9, writer, { state: "ready", lastError: undefined });
-  const receipt = await wake(order.workstreamId);
-  registerLeadCalls(hub);
-  const refuse = (taskId: string) => leadCalls(hub).answer(PROJECT.machineId, {
-    id: "send", cwd: "/srv/shop", threadId: thread.threadId, call: { op: "task_message", taskId, message: "Please reconcile." },
-  });
-  bindInput(hub, PROJECT, thread, "mixed", { kind: "unknown" });
-  nodeTurn(hub, thread, ["mixed"]);
-  expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
-  expect(kit.preview()).not.toContain("Recovery needed:");
-  nodeTurn(hub, thread, [sendRunId(thread, receipt.id), "mixed"]);
-  expect(await refuse(sibling.taskId)).toMatchObject({ error: { code: "forbidden" } });
-  expect(kit.preview()).not.toContain("Recovery needed:");
-  expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
-  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
-  expect(kit.preview()).not.toContain("Recovery needed: acme/web#8");
-  expect(kit.sent).toHaveLength(1);
-  expect((await wake(order.workstreamId)).text.match(/Recovery needed:/g)).toHaveLength(1);
-  kit.train.records.put({ ...change, headSha: "b".repeat(40) });
-  expect(await refuse(writer.taskId)).toMatchObject({ error: { code: "forbidden" } });
-  expect(kit.preview()).not.toContain("Recovery needed:");
-});
-
-test("a shared-account refusal on the receiving turn preserves the notice for the next eligible wake", async () => {
-  const kit = delivery();
-  const { hub, order, wake } = kit;
-  leads(hub).records.workstreamPut(order);
-  const accounts = new ClaudeAccountStore(hub.db);
-  accounts.setSettings({ membersUseHubApi: false });
-  accounts.putSubscription("bo", { sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }], connectedAt: order.createdAt });
-  const task = kit.writer("failed");
-  TaskRecords.put(hub.db.conn, { task: { ...task, threadRef: { ...thread, threadId: "writer" } } });
-  kit.park(7, task);
-  await kit.scan();
-  const receipt = await wake(order.workstreamId);
-  registerLeadCalls(hub);
-  bindInput(hub, PROJECT, thread, "mixed", { kind: "unknown" });
-  nodeTurn(hub, thread, [sendRunId(thread, receipt.id), "mixed"]);
-  const result = await leadCalls(hub).answer(PROJECT.machineId, {
-    id: "send", cwd: "/srv/shop", threadId: thread.threadId, call: { op: "task_message", taskId: task.taskId, message: "Please reconcile." },
-  });
-  expect(result).toMatchObject({ error: { code: "forbidden" } });
-  expect(kit.sent).toHaveLength(1);
-  expect((await wake(order.workstreamId)).text).toContain("Recovery needed: acme/web#7");
 });

@@ -78,14 +78,13 @@ export class Workstreams {
   }
 
   /** A `brief` without a workstream opens one: the same draft, with no intent wake. `asked` is a project message's handle. */
-  open(input: IntakeInput, asked?: string, caller: "lead" | "person" = "lead"): { workstreamId: string } {
-    return this.create(input, false, asked, caller);
+  open(input: IntakeInput, asked?: string): { workstreamId: string } {
+    return this.create(input, false, asked);
   }
 
-  private create(input: IntakeInput, wake: boolean, asked?: string, caller?: "lead" | "person"): { workstreamId: string } {
+  private create(input: IntakeInput, wake: boolean, asked?: string): { workstreamId: string } {
     if (!store(this.hub).projectGet(input.projectRef)) throw noProject(input.projectRef);
-    // The node identifies a local shell outside any session. It acts independently of the lead's chat.
-    const origin = input.channel === "lead" && caller !== "person" ? leadOrigin(this.hub, input.projectRef) : undefined;
+    const origin = input.channel === "lead" ? leadOrigin(this.hub, input.projectRef) : undefined;
     // Never turn a lost or mixed requester into a hub-funded order. A project-message handle is routing only.
     if (origin?.kind === "unknown") {
       throw new ToolError("forbidden", "This turn has no clear requester for a new order.", "Ask the person to send their request separately.");

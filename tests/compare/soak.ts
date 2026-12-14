@@ -32,7 +32,7 @@ await withFleet(path.join(scratch(`soak-${name}`), "f"), bin, async (fleet) => {
   const { f } = fleet;
   const r = await fleet.admin("cap_set", { cap: 10, machine: { machineId: f.ref.machineId, maxAgents: 10 }, project: { projectRef: f.ref, maxAgents: 10 } });
   if (r.isError) throw new Error(`cap_set: ${JSON.stringify(r.body)}`);
-  const ws = f.workstream("The soak.");
+  const ws = await f.workstream("The soak.");
   const watchers = Array.from({ length: 5 }, () => connectApp(f.hubUrl, fleet.humanKey, { deflate: true }));
   await Promise.all(watchers.map((w) => w.next((x) => x.t === "snapshot")));
   for (const w of watchers) w.send({ t: "live", board: true, focus: ws });
@@ -87,9 +87,9 @@ await withFleet(path.join(scratch(`soak-${name}`), "f"), bin, async (fleet) => {
     while (performance.now() < end - 60_000) {
       const started = performance.now();
       const cursor = await f.cursor();
-      const task = f.spawnWriter(ws, uniqueTitle(writers++), prompt);
+      const task = await f.spawnWriter(ws, uniqueTitle(writers++), prompt);
       await fleet.turnsEnded([task.taskId as string], cursor, 300_000).then((r) => (failures += r.failed), () => failures++);
-      f.lead("stop_agent", { taskId: task.taskId });
+      await f.lead("stop_agent", { taskId: task.taskId });
       await sleep(Math.max(0, 60_000 - (performance.now() - started)));
     }
   })();

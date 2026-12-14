@@ -121,9 +121,9 @@ await withFleet(path.join(run, "f"), bin, async (fleet) => {
       await page.getByText("lab-ok").first().waitFor({ state: "visible", timeout: 120_000 });
     });
     await step("agents: a spawned writer shows in the panel", async () => {
-      const ws = f.workstream("Desktop QA order.");
+      const ws = await f.workstream("Desktop QA order.");
       // Slow between its two calls, so it is still at work while the panel is read.
-      f.spawnWriter(ws, "compare QA writer", "Say hi.\nlab-slow: 90000\nlab-run: echo hi\nlab-run: echo again");
+      await f.spawnWriter(ws, "compare QA writer", "Say hi.\nlab-slow: 90000\nlab-run: echo hi\nlab-run: echo again");
       await page.evaluate((r) => {
         window.location.hash = r;
       }, `${CHAT}/agents`);

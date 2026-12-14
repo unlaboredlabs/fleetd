@@ -13,12 +13,12 @@ import { git } from "./project.ts";
 export async function selfHealing(f: Factory) {
   const { project } = f;
   const human = f.humanCheckout();
-  const w = f.workstream("Stock report.");
+  const w = await f.workstream("Stock report.");
   // The stand-in runs each `lab-run:` line as a Bash call: commit and push the report, then keep working, in one call,
   // so the run is inside it from the push on. Split in two, the worktree went between the calls on a slow runner and
   // the next one's shell couldn't start in it (`spawn sh ENOENT`): the run ended before its node died (#1151's CI).
   // `lab-slow` keeps that gap wide open here, so a split comes back failing every time.
-  const spawned = f.spawnWriter(
+  const spawned = await f.spawnWriter(
     w,
     "stock report",
     [

@@ -39,7 +39,7 @@ function setup(nowMs = at("10:55:44")) {
   leadWakes(k.hub).trigger = (_r, t) => void wakes.push(t);
   const ws = workstreams(k.hub);
   const open = (brief: Brief) => {
-    const { workstreamId } = ws.open({ projectRef: P, text: brief.incident?.report ?? "work", clientRequestId: crypto.randomUUID(), channel: "app", by: "human" }, undefined, "person");
+    const { workstreamId } = ws.open({ projectRef: P, text: brief.incident?.report ?? "work", clientRequestId: crypto.randomUUID(), channel: "app", by: "human" });
     ws.briefCreate(P, workstreamId, brief);
     return workstreamId;
   };

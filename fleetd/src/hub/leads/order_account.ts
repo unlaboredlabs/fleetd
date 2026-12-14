@@ -1,109 +1,78 @@
-// An order's agents keep the starter's accounts and memory, even when the caller can operate the bot.
-// Check the source of a new instruction before handing off to the scheduler or writing a pending steer.
-import type { Change, PersonRef, ProjectRef, Task } from "../../shared/contracts.ts";
+// An order's account is bound once, when it is approved: a personal order to its starter's account (bound from the
+// starter's own message, the only way a personal order opens: workstreams.ts), a shared order to the workspace's
+// shared accounts. Inside that order nothing checks what woke the lead: messaging, answering or resuming its agents,
+// spawning its writers, the train's reviewers and their retries all run on the bound account (whoseForTask picks it at
+// each launch). Stop/cancel/close still end it. Still refused: opening a new order on another person's personal account.
+import type { Change, ProjectRef, Task, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isHuman } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
-import type { CallerAgent, LeadCaller } from "../lead_calls/types.ts";
+import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { administers } from "../people/roles.ts";
 import { getOn } from "../people/store.ts";
-import * as repos from "../repos/store.ts";
-import { type Funding, requireSharedModel, requireSharedThread, SharedFundingRefusal } from "../tasks/funding.ts";
-import { holdsPr } from "../tasks/pr.ts";
 import { TaskRecords } from "../tasks/records.ts";
-import { leadOrigin, type LeadOrigin } from "./inputs.ts";
 import { readWorkstream } from "./records.ts";
 
-type Source = CallerAgent | { kind: "human"; caller: Caller } | { kind: "agent"; from: Task };
-
-export class OrderScopeRefusal extends ToolError {
-  constructor(readonly order: string, message: string, fix: string) {
-    super("forbidden", message, fix);
-  }
+export function starterPresent(hub: Hub, personId: string): boolean {
+  const starter = getOn(hub.db.conn, personId);
+  return !!starter && !starter.removedAt;
 }
 
-/** The train and reviewer locks may outlast the calling turn. Capture its origin now; check the
- * actual stored order and writer selected under the lock, not a PR URL or the next turn's requester. */
-export function reviewAccountGuard(hub: Hub, caller: LeadCaller) {
-  const r = caller.projectRef;
-  const origin = caller.agent.kind === "lead" ? leadOrigin(hub, r, caller.threadId) : undefined;
-  return (change: Change) => {
-    const funding = requireOrderAccount(hub, r, change.workstreamId, caller.agent, origin, "spawn");
-    const writer = change.taskId && TaskRecords.get(hub.db.conn, change.taskId)?.task;
-    if (writer && writer.workstreamId !== change.workstreamId) requireOrderAccount(hub, r, writer.workstreamId, caller.agent, origin);
-    const retry = (model: string, previous: Funding | undefined) => {
-      if (readWorkstream(hub.db.conn, change.workstreamId)?.startedBy) return previous;
-      const requesters = origin?.kind === "person" ? funding : [...new Set([...(previous ?? [null]), ...(funding ?? [])])];
-      const fix = "The review request is still open. Keep its assigned reviewers. Only retry on a direct request from someone authorized for this account. Don't ask anyone to repeat an instruction.";
-      if (!requesters?.length || requesters.includes(null)) {
-        throw new SharedFundingRefusal("forbidden", "This review retry has no verified requester for the shared account.", fix);
-      }
-      const repo = repos.of(hub.db.conn, r).find(repo => holdsPr(repo, change.prUrl));
-      try {
-        requireSharedModel(hub, requesters, model, repo?.checkout.machineId ?? r.machineId);
-      } catch (error) {
-        if (error instanceof SharedFundingRefusal) throw new SharedFundingRefusal(error.code, error.message, fix);
-        throw error;
-      }
-      return requesters;
-    };
-    return { funding, retry };
-  };
-}
-
-export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, source: Source, bound?: LeadOrigin, target?: Task | "spawn"): Funding | undefined {
+/** Work inside order `order` of bot `r` may go on: it is this bot's, and a personal one's starter is still here. */
+export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, direct?: Caller): Workstream {
   const w = readWorkstream(hub.db.conn, order);
   if (!w || w.workstreamId !== order || w.projectRef.machineId !== r.machineId || w.projectRef.projectId !== r.projectId) {
     throw new ToolError("not_found", `No workstream ${order} in this bot.`, "Use a workstream id from your digest.");
   }
-  if (!w.startedBy && !target) return;
-  const origin = source.kind === "lead" ? bound ?? leadOrigin(hub, r) : undefined;
-  if (origin?.kind === "order" && origin.workstreamId === order) return;
-  const continuation = origin?.kind === "background" && origin.continuations?.includes(order);
-  const carried = continuation ? origin.funding ?? [null] : undefined;
-  if (continuation && (w.startedBy || !carried?.length)) return;
-  if (!w.startedBy) {
-    if (source.kind !== "lead" && source.kind !== "human" && source.kind !== "person") return;
-    const person = source.kind === "human" && isHuman(source.caller) ? source.caller.person : origin && "person" in origin ? origin.person : undefined;
-    const funding = carried ?? [person?.personId ?? null];
-    if (target && target !== "spawn") requireSharedThread(hub, funding, target);
-    return funding;
+  if (!w.startedBy) return w;
+  if (direct && (!isHuman(direct) || direct.person?.personId !== w.startedBy.personId)) {
+    throw new ToolError("forbidden", "Only the starter can give this order's agents work directly.", "Send a separate request in chat for your own order.");
   }
-  const starter = w.startedBy.personId;
-  let other: PersonRef | undefined;
-  if (origin) {
-    // The starter's own message, typed or relayed from their Share sheet or Shortcuts, runs on their account.
-    if ("person" in origin && origin.person.personId === starter && active(hub, starter)) return;
-    if ("person" in origin && origin.person.personId !== starter) other = origin.person;
-    // A turn without the starter's own message (a notice, a reminder, a digest line) only lacks this order's
-    // scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
-    else throw new OrderScopeRefusal(order,
-      "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
-    continues(hub, starter, "Never ask anyone to resend it, type a set phrase or start a new order. If its starter has a real choice to make, say what is waiting and ask that in your own words."));
-  } else if (source.kind === "human" && isHuman(source.caller) && source.caller.person?.personId === starter) {
-    if (active(hub, starter)) return;
-  } else if (source.kind === "agent") {
-    const from = readWorkstream(hub.db.conn, source.from.workstreamId);
-    if (from?.projectRef.machineId === r.machineId && from.projectRef.projectId === r.projectId && from.startedBy?.personId === starter) return;
+  if (!starterPresent(hub, w.startedBy.personId)) {
+    throw new ToolError("forbidden", "This order's starter is no longer on this workspace, so nothing runs on their account.",
+      "Tell an admin it waits; never move it to another account.");
   }
-  if (other) {
-    throw new OrderScopeRefusal(order, "This turn is another person's, not the order's starter's, so it can't use the starter's personal account.",
-      continues(hub, starter, "Never ask anyone to resend it or type a set phrase. Work this person wants on their own account goes in an order they start themselves; never duplicate or reassign this one."));
-  }
-  throw new ToolError(
-    "forbidden",
-    "This order's agents run on the account of the person who started it.",
-    "Ask the starter to continue it, or send a separate request in chat for a new order under your own account.",
-  );
+  return w;
 }
 
-function active(hub: Hub, personId: string): boolean {
-  const person = getOn(hub.db.conn, personId);
-  return !!person && !person.removedAt;
+export function requireTaskAccount(hub: Hub, task: Task, direct?: Caller): Workstream {
+  const order = requireOrderAccount(hub, task.projectRef, task.workstreamId, direct);
+  if (!direct || order.startedBy || !task.threadRef) return order;
+  const accounts = new ClaudeAccountStore(hub.db);
+  const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
+  if (key === undefined) return order;
+  const payer = key.slice(key.indexOf(":") + 1);
+  const person = isHuman(direct) && direct.person && getOn(hub.db.conn, direct.person.personId);
+  if (!person || person.removedAt || (payer === "hub" ? !administers(person.role) && !accounts.settings().membersUseHubApi : payer !== person.personId)) {
+    throw new ToolError("forbidden", "You can't give work directly to an agent on this account.", "Send a separate request in chat for your own order.");
+  }
+  return order;
 }
 
-/** What a lead's refused turn tells it: where the order really continues, never a resend or a duplicate order. */
-function continues(hub: Hub, starter: string, then: string): string {
-  if (!active(hub, starter)) return "Its starter is no longer on this workspace, so nothing continues it on their account: tell an admin it waits.";
-  return `The order and its approved work stay as they are. It continues in a turn its starter's own message or the order's own update starts. ${then}`;
+export function requireTaskThread(hub: Hub, target: ThreadRef, direct?: Caller): void {
+  const task = TaskRecords.byThread(hub.db.conn, target)?.task;
+  if (!task) return;
+  const order = requireTaskAccount(hub, task, direct);
+  if (task.state === "cancelled" || order.state !== "open" || task.threadRef?.threadId !== target.threadId || task.threadRef.machineId !== target.machineId) {
+    throw new ToolError("invalid", "This agent's thread is no longer active.");
+  }
+}
+
+export function currentTaskThread(hub: Hub, target: ThreadRef): boolean {
+  try {
+    requireTaskThread(hub, target);
+    return true;
+  } catch (error) {
+    if (error instanceof ToolError) return false;
+    throw error;
+  }
+}
+
+/** The train's work on `change` of bot `r` (its reviewers, their retries, a writer's follow-ups) is inside its order
+ * and its writer's: checked under the train's lock, on the stored Change, never on the turn that asked. */
+export function requireChangeOrders(hub: Hub, r: ProjectRef, change: Change, direct?: Caller): void {
+  requireOrderAccount(hub, r, change.workstreamId, direct);
+  const writer = change.taskId && TaskRecords.get(hub.db.conn, change.taskId)?.task;
+  if (writer && writer.workstreamId !== change.workstreamId) requireOrderAccount(hub, r, writer.workstreamId, direct);
 }

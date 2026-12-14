@@ -68,6 +68,7 @@ import {
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
 import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
 import { withParts } from "./report.ts";
+import { starterPresent } from "../leads/order_account.ts";
 import { agentBrief, proofSteps } from "../leads/steps.ts";
 import { stepsPart } from "../reviews/screens_rules.ts";
 import { KeptSteps } from "./steps_kept.ts";
@@ -99,14 +100,12 @@ import {
 import { type Reviewer, reviewerError, roster } from "../reviews/plan.ts";
 import { offered } from "../projects/picks.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
-import type { SpawnAsk } from "./resolve.ts";
 import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
 import { requestId, StartError, withPending } from "./launch.ts";
 import { helperAnswer } from "./cheap_rules.ts";
-import { bindFunding, type Funding, pendingFunding, requireSharedProfile, requireSharedThread } from "./funding.ts";
 
 /** Who asks: the project's lead, as the lead-call handler attributes it. */
-export type TaskCaller = { projectRef: ProjectRef; by: string; funding?: Funding };
+export type TaskCaller = { projectRef: ProjectRef; by: string };
 
 /** `TaskSpawnCall` without its `op`. */
 export type SpawnInput = {
@@ -544,10 +543,7 @@ export class Tasks {
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
-    const funding = pendingFunding(this.hub, task.taskId, handoff === undefined ? undefined : launchIds(checkout.machineId, requestId(task, [String(task.attempt)])).runId);
-    if (funding) requireSharedProfile(this.hub, funding, task.profile ?? "high", checkout.machineId);
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
-      ...(funding ? { funding } : {}),
       projectId: checkout.projectId,
       projectRef: r,
       ...(steer ? { steer } : {}),
@@ -840,6 +836,10 @@ export class Tasks {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
     if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    const starter = this.workstream(stored.task.workstreamId)?.startedBy;
+    if (starter && !starterPresent(this.hub, starter.personId)) {
+      return { now: this.queue(stored, "signin", "This order's starter is no longer on this workspace.") };
+    }
     const machine = this.runsOn(stored.task);
     // Checked before the slot: taking and releasing one would run the queue again at once.
     if (!this.ports.isConnected(machine)) {
@@ -1016,8 +1016,6 @@ export class Tasks {
           ? COMPACT
           : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
         if (!start.compact) steer = this.ports.takeHeld(task.taskId, thread, id);
-        const funding = pendingFunding(this.hub, task.taskId, stored.pendingMessage !== undefined ? sendRunId(thread, id) : undefined);
-        if (funding) requireSharedThread(this.hub, funding, task);
         if (steer) await this.ports.sendSteer(thread, message, id, steer);
         else await this.ports.send(thread, message, id);
         // The node runs a send under the run id its request id gives.
@@ -2188,7 +2186,6 @@ export class Tasks {
       if (checked) [note, overridden] = this.checkDuplicates(r, checked[0], checked[1], input);
       // A broken policy file refuses the spawn now, not at its launch. An offline machine's file can't be read.
       const checkout = other?.checkout ?? r;
-      if (caller.funding) requireSharedProfile(this.hub, caller.funding, profile, checkout.machineId);
       try {
         await this.ports.policy(checkout);
       } catch (error) {
@@ -2218,10 +2215,8 @@ export class Tasks {
       try {
         task = this.db.transaction(() => {
           const created = TaskRecords.create(this.db, draft);
-          if (caller.funding) bindFunding(this.hub, created.taskId, caller.funding);
           if (input.reviewers) {
-            const assignment = { reviewers: roster(input.reviewers), funding: caller.funding ?? null };
-            this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(assignment), Number(created.taskId.slice(1)));
+            this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(roster(input.reviewers)), Number(created.taskId.slice(1)));
           }
           input.onReviewCreated?.(created.taskId);
           return created;
@@ -2426,7 +2421,6 @@ export class Tasks {
     try {
       const stored = this.owned(caller, taskId);
       const task = stored.task;
-      if (caller.funding) requireSharedThread(this.hub, caller.funding, task);
       hold?.();
       switch (task.state) {
         case "cancelled":
@@ -2448,7 +2442,6 @@ export class Tasks {
           const held = this.held_(task);
           this.breakers.release(taskId);
           try {
-            if (caller.funding && !hold) bindFunding(this.hub, taskId, caller.funding);
             this.put({ task: next, pendingMessage: pending });
           } catch (error) {
             throw storeError(error);
@@ -2483,7 +2476,6 @@ export class Tasks {
         default: {
           const closed = this.closedOrder(task);
           if (closed) throw leadError("invalid", closed[0], closed[1]);
-          if (caller.funding && !hold) bindFunding(this.hub, taskId, caller.funding);
           this.asking.delete(taskId);
           const next: Task = { ...task, attempt: task.attempt + 1 };
           // The lead continued it: a death like the last one is resumed again, within the same cap.
