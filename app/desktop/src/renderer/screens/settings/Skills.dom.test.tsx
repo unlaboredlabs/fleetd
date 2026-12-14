@@ -114,7 +114,7 @@ it.each([
   await render(page, page === "admin");
   const row = document.querySelector<HTMLButtonElement>(`[role="listitem"][aria-label="${name}"] button`);
   if (!row) throw new Error(`Missing skill ${name}`);
-  await act(async () => row.focus());
+  act(() => row.focus());
   await click(row);
   expect(row.closest("[hidden]")).not.toBeNull();
   const editor = document.querySelector(`[aria-label="Skill ${name}"] textarea`);
