@@ -57,7 +57,7 @@ import * as worktree from "../worktree/index.ts";
 import * as clone from "../worktree/clone.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
-import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
+import { accountKey, accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
 import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
 import { keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
@@ -507,6 +507,10 @@ type Change = {
   announce: boolean;
 };
 
+/** The same Claude account: none is the machine's own login. */
+const sameAccount = (a: ClaudeAccount | undefined, b: ClaudeAccount | undefined) =>
+  (a === undefined ? undefined : accountKey(a)) === (b === undefined ? undefined : accountKey(b));
+
 function pausedLegacy({ row, runs }: Change): RunInfo[] {
   const held = row.local.legacyWaiting;
   return held ? runs.filter(run => run.status === "failed" && run.failure?.class === "sandbox" && !run.startedAt && held.ids.includes(run.id)) : [];
@@ -952,6 +956,11 @@ export class SessionService {
     return this.store.session(id)?.local.cwd;
   }
 
+  gatedSession(id: string): SessionRow | undefined {
+    const row = this.store.session(id);
+    return row && !this.#removing.has(scratchOwner(row)) ? row : undefined;
+  }
+
   /** What the session runs on the Linux desktop its agent opens (SessionLaunch.desktopStart). */
   desktopStart(id: string): string | undefined {
     return this.store.session(id)?.local.desktopStart;
@@ -1006,7 +1015,7 @@ export class SessionService {
         row.local.carriedInputs = row.local.carriedInputs.filter((input) => !changed.some((r) => r.id === input.runId && r.status !== "queued" && r.status !== "starting"));
         if (!row.local.carriedInputs.length) delete row.local.carriedInputs;
       }
-      if (changed.length && (row.local.leadGroups || row.local.legacyWaiting || row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
+      if (changed.length && (row.local.leadGroups || row.local.runAccounts || row.local.legacyWaiting || row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
         for (const run of paused) active.add(run.id);
         const waiting = row.local.legacyWaiting;
@@ -1016,6 +1025,8 @@ export class SessionService {
         }
         if (row.local.leadGroups) row.local.leadGroups = row.local.leadGroups.filter(([id]) => active.has(id));
         if (!row.local.leadGroups?.length) delete row.local.leadGroups;
+        if (row.local.runAccounts) row.local.runAccounts = row.local.runAccounts.filter(([id]) => active.has(id));
+        if (!row.local.runAccounts?.length) delete row.local.runAccounts;
         if (row.local.pumpRunId && !active.has(row.local.pumpRunId)) delete row.local.pumpRunId;
         if (row.local.retryWaits) row.local.retryWaits = row.local.retryWaits.filter((w) => active.has(w.runId));
         if (!row.local.retryWaits?.length) delete row.local.retryWaits;
@@ -1161,7 +1172,7 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry);
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, c.claudeAccount);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1769,14 +1780,17 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true): Promise<{ queued: boolean; differentText?: true }> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true, account?: ClaudeAccount): Promise<{ queued: boolean; differentText?: true }> {
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
     const live = this.#live.get(id);
+    let moved = false;
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean; held?: true } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
+      // A turn for another account than the session's process runs on: started on it, between turns.
+      const other = account !== undefined && !sameAccount(account, c.row.local.claudeAccount as ClaudeAccount | undefined);
       for (const run of pausedLegacy(c)) {
         run.status = "queued";
         delete run.failure;
@@ -1786,6 +1800,11 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
+      if (account !== undefined) (c.row.local.runAccounts ??= []).push([runId, account]);
+      if (other && !queued) {
+        c.row.local.claudeAccount = account;
+        moved = true;
+      }
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       const retry = startRetry && track && !steer && !leadGroup && mode === "plain";
@@ -1795,10 +1814,11 @@ export class SessionService {
       }
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
-      if (queued && track && (c.row.local.legacyWaiting || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
+      // A lead's turn for another account waits for the turn under way, then for a process on its account.
+      if (queued && track && (c.row.local.legacyWaiting || other || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
         const local = c.row.local;
         const groups = new Map(local.leadGroups);
-        if (local.legacyWaiting || !leadGroup || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
+        if (local.legacyWaiting || other || !leadGroup || c.runs.some(run => isActive(run.status) && groups.get(run.id) !== leadGroup)) {
           const waiting = local.legacyWaiting ??= { ids: [], passes: 0 };
           if (retry) (waiting.startRetries ??= []).push(runId);
           if (mode === "now") {
@@ -1815,6 +1835,7 @@ export class SessionService {
       return { queued: recorded.again, ...(same ? {} : { differentText: true }) };
     }
     if (!recorded.queued) {
+      if (moved) this.#closeForAccount(id);
       this.#takeNewTools(id, runId);
       this.#closeSignedOut(id);
     }
@@ -2030,6 +2051,14 @@ export class SessionService {
     const groups = new Map(row.local.leadGroups);
     const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || instructionChange(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
+    // Held for another account: its process ends first, and the next one, on that account, takes it.
+    const account = row.local.runAccounts?.find(([run]) => run === runId)?.[1];
+    if (account !== undefined && !sameAccount(account, row.local.claudeAccount as ClaudeAccount | undefined)) {
+      this.update(id, change => void (change.row.local.claudeAccount = account));
+      this.#closeForAccount(id);
+      void live.exited.then(() => this.#restartLegacy(id));
+      return;
+    }
     this.update(id, change => {
       const held = change.row.local.legacyWaiting!;
       held.ids.splice(first, 1);
@@ -3600,6 +3629,17 @@ export class SessionService {
       // Unreadable is not removed: the start says what failed, as before.
       return undefined;
     }
+  }
+
+  /** The session's process runs on another Claude account than its next turn's (`send.claudeAccount`): it ends between
+   * turns, and the turn resumes the same conversation on the turn's account. */
+  #closeForAccount(id: string): void {
+    const live = this.#live.get(id);
+    if (!live || live.closing) return;
+    console.log(`${nowIso()} INFO a session's next turn runs on another Claude account; its process starts again on it {"sessionId":"${id}"}`);
+    live.closing = true;
+    live.between = true;
+    live.link.send(shutdown(REAP_GRACE_MS));
   }
 
   /** A turn for a session whose process still runs on a person's sign-in removed since: that process ends between

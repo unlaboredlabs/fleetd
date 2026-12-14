@@ -408,7 +408,7 @@ const starter = { personId: "ada", name: "Ada" };
 function delivery() {
   const kit = rig();
   const { hub, order, clock } = kit;
-  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('ada', 'Ada', 'admin', 1), ('bo', 'Bo', 'member', 2)");
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('ada', 'Ada', 'owner', 1), ('bo', 'Bo', 'member', 2)");
   leads(hub).records.workstreamPut({ ...order, startedBy: starter });
   leads(hub).records.leadPut({ projectRef: PROJECT, threadId: thread.threadId, startedAt: order.createdAt, sessionGeneration: 1 });
   const sent: { text: string; id: string }[] = [];
@@ -433,7 +433,9 @@ test("each blocker goes once, only on an independent eligible wake, even across 
   const second = kit.park(8, kit.writer("cancelled"));
   await kit.scan();
   expect(kit.sent).toHaveLength(0);
+  // Ada's too: a wake splits per payer, and this one stays a mixed wake of two orders.
   const other = workstream(hub, PROJECT, "Other order");
+  leads(hub).records.workstreamPut({ ...other, startedBy: starter });
   expect((await wake(order.workstreamId, other.workstreamId)).text).not.toContain("Recovery needed:");
   expect((await wake(other.workstreamId)).text).not.toContain("Recovery needed:");
   kit.wiring.hooks.leadWorking = () => true;

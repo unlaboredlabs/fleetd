@@ -105,6 +105,31 @@ test("cloud #1737: fresh demands on untouched lines cannot keep restarting revie
   expect(await unchangedFindings([bug("late demand")], missing, change().headSha, file)).toEqual([0]);
 });
 
+test("a same-head retarget keeps a blocker on a file newly included in the reviewed diff", async () => {
+  const { k, change, report, run, reviews } = lab();
+  k.host.picked = k.host.picked.slice(0, 1);
+  k.pr(32, "fleetd/T32-child", { "a.ts": "unfinished\n" }, { base: "release" });
+  git(k.origin, ["branch", "release", "fleetd/T32-child"]);
+  await Bun.write(`${k.clone}/child.md`, "child\n");
+  git(k.clone, ["add", "child.md"]);
+  git(k.clone, ["commit", "-q", "-m", "child"]);
+  git(k.clone, ["push", "-q", "origin", "fleetd/T32-child"]);
+  const initial = await k.enqueue(32);
+  await report("T50");
+  await k.settle();
+  expect(change().state).toBe("ready");
+  k.gh.pulls.get(32)!.base = "main";
+  await k.settle();
+  expect(change()).toMatchObject({ state: "reviewing", headSha: initial.headSha });
+  expect(change().patchId).not.toBe(initial.patchId);
+  await report("T51", [bug("unfinished code from release")]);
+  await k.settle();
+  expect(openFindings(run()).map(f => f.claim)).toEqual(["unfinished code from release"]);
+  expect(reviews.gateReady(change())).toBe(false);
+  expect(change().state).toBe("reviewing");
+  expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).not.toContain("a.ts");
+});
+
 test("only a falling must-fix count extends the cap, one round at a time", async () => {
   const { k, start, report, run } = lab();
   k.host.picked = k.host.picked.slice(0, 1);

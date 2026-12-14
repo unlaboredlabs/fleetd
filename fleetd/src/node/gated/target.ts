@@ -12,9 +12,9 @@ const instance = randomUUID();
 
 type NodeLocation = { machineId: string; roots: string[]; hubId: string; fingerprint?: string | undefined };
 
-function taskLocation(row: SessionRow, node: NodeLocation, dispatch: boolean) {
+function taskLocation(row: SessionRow, node: NodeLocation) {
   const { local, summary } = row;
-  const finished = dispatch && summary.status === "idle" && summary.latestRun?.status === "completed";
+  const finished = summary.status === "idle" && summary.latestRun?.status === "completed";
   if ((!finished && summary.status !== "running") || local.role !== "worker" || local.superseded || local.hosted || local.allowedOnly || !local.started) return;
   if (!local.baseRef || !local.branch || summary.worktreePath !== local.cwd) return;
   if (!lstatSync(local.cwd).isDirectory()) return;
@@ -47,7 +47,7 @@ export async function taskCommand(
     const row = store.session(threadId);
     if (!row || row.summary.sessionId !== threadId || row.summary.projectId !== projectId || row.local.orderId !== orderId ||
         store.project(projectId)?.workspaceRoot !== row.local.workspaceRoot) return refused;
-    target = taskLocation(row, node, frame.t === "gated_task_run");
+    target = taskLocation(row, node);
   } catch {
     return refused;
   }

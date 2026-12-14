@@ -401,6 +401,7 @@ export class Reviews implements ReviewGate {
     const retained = prior?.amended ? [...(prior.retained ?? [])] : undefined;
     const earlier = this.prior(source, prior, retained);
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
+    const retargeted = last?.headSha === change.headSha && last.patchId !== change.patchId;
     // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
     const assigned = replacement ? undefined : this.host.assignedReviewers?.(change);
@@ -412,7 +413,7 @@ export class Reviews implements ReviewGate {
       writer: sameHead && prior.writer !== undefined ? prior.writer : change.taskId ?? null,
       delivered: sameHead ? prior.delivered : undefined, deliveryError: sameHead ? prior.deliveryError : undefined,
       amended: prior?.amended, retained, retiring: prior?.retiring,
-      earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
+      earlier, previous: retargeted ? undefined : last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
     const retired = reopened ? [change.changeId, reopened] : [change.changeId];
     const old = retired.flatMap(id => this.db.query<{task_id:string},[string]>(

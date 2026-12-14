@@ -94,7 +94,7 @@ export type NewAutomation = {
   webhook: boolean;
   /** A keyId, "human" or "lead:<machineId>/<projectId>". */
   by: string;
-  /** The person, for "human": the log names them. */
+  /** The person who made it, or asked the lead for it: the log names them, and its orders are theirs (`askedBy`). */
   person?: PersonRef;
   /** The person wrote it or said yes to it (`Automation.confirmed`). */
   confirmed: boolean;
@@ -484,6 +484,7 @@ export class Automations {
       ...(next === undefined ? {} : { nextRunAt: isoMs(next) }),
       ...(watch === undefined ? {} : { watch }),
       createdBy: input.by,
+      ...(input.person ? { askedBy: input.person } : {}),
       confirmed: input.confirmed,
       createdAt: at,
       updatedAt: at,
@@ -780,6 +781,7 @@ export class Automations {
       channel: "automation",
       automationRevision: revision(a),
       by: `automation:${a.automationId}`,
+      ...(a.askedBy ? { startedBy: a.askedBy } : {}),
     });
     const out: AutomationRun =
       "workstreamId" in opened
@@ -963,6 +965,7 @@ export class Automations {
       channel: "automation",
       automationRevision: revision(a),
       by: `automation:${a.automationId}`,
+      ...(a.askedBy ? { startedBy: a.askedBy } : {}),
     });
     const n = runs.length;
     const delivered = runs.map(([run]) => {

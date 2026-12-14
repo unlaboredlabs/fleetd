@@ -29,7 +29,7 @@ export function enrolledIdentity(hub: Hub, machineId: string) {
 }
 
 /** Re-read at approval, synchronously with dispatch. A previously valid task id isn't authority. */
-function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string, confirming = false) {
+function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string) {
   const db = hub.db.conn;
   const project = store(hub).projectGet(bot);
   const lead = new LeadRecords(hub.db).leadGet(bot);
@@ -37,7 +37,7 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string, 
   const task = TaskRecords.get(db, taskId)?.task;
   if (!lead || !project || archived(db, bot) || repos.holders(db, bot).length) throw unavailable();
   if (!order || order.state !== "open" || order.workstreamId !== orderId || !same(order.projectRef, bot)) throw unavailable();
-  const finished = confirming && task?.state === "done" && !TaskRecords.worktreeRemoved(db, taskId);
+  const finished = task?.state === "done" && !TaskRecords.worktreeRemoved(db, taskId);
   if (!task || task.taskId !== taskId || task.workstreamId !== orderId || !same(task.projectRef, bot) || !task.threadRef ||
       task.screens || task.helperOf || task.kind !== "write" || (!finished && task.state !== "running")) throw unavailable();
   const starter = order.startedBy?.personId;
@@ -65,7 +65,7 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string, 
   };
 }
 
-export type TaskRoute = ReturnType<typeof taskTarget> & { binding: string };
+export type TaskRoute = ReturnType<typeof taskTarget> & { binding: string; folderRemoved?: true };
 
 /** Only an attributed lead turn may ask. Recheck after the read-only probe, before storing the card. */
 export async function resolveTask(hub: Hub, caller: LeadCaller, order: string, taskId: string) {
@@ -102,7 +102,7 @@ export function checkedTaskRun(hub: Hub, r: HumanRequest, saved: TaskRoute, pers
   if (!spec || !spec.cwd || r.gated || !r.workstreamId || !saved.binding) throw unavailable();
   const { binding, ...scope } = saved;
   if ("attempt" in scope) delete scope.attempt;
-  const current = taskTarget(hub, r.projectRef, r.workstreamId, spec.taskId, true);
+  const current = taskTarget(hub, r.projectRef, r.workstreamId, spec.taskId);
   if (!personId || current.starter !== personId) throw new ToolError("forbidden", "Only the person who started the order can approve this command.");
   if (spec.machineId !== current.machineId || spec.machineName !== current.machineName ||
       JSON.stringify(scope) !== JSON.stringify(current)) throw unavailable();

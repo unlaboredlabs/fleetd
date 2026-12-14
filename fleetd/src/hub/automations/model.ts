@@ -230,6 +230,7 @@ export function stored(a: Automation): Automation {
     ...(a.watch === undefined ? {} : { watch: a.watch }),
     ...(a.lastDay === undefined ? {} : { lastDay: a.lastDay }),
     createdBy: a.createdBy,
+    ...(a.askedBy === undefined ? {} : { askedBy: a.askedBy }),
     confirmed: a.confirmed === true,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
