@@ -141,7 +141,8 @@ export class Usage {
         const b = state.breaker;
         if (b?.until !== undefined) resets.push(b.until);
         if (b?.checkAt !== undefined) resets.push(b.checkAt);
-        if (checkPool) for (const limit of state.exhausted.values()) {
+        // A limit's reset may let an order waiting on its account run (`lifted`), parked thread or not.
+        if (checkPool || this.deps.lifted) for (const limit of state.exhausted.values()) {
           const next = limit.checkAt ?? limit.until;
           if (next !== undefined && next > this.nowMs()) resets.push(isoMs(next));
         }

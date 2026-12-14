@@ -13,7 +13,7 @@ import { link } from "../src/hub/link/server.ts";
 import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT, CAP_SESSION_RESTORE } from "../src/shared/node_link.ts";
 import { writeQueue } from "../src/hub/queue/index.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { leadLogin } from "../src/hub/leads/usage.ts";
@@ -33,6 +33,7 @@ import { wireUsage } from "../src/hub/usage/loops.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import { signedInAgain } from "../src/hub/leads/signed_in.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { wire } from "../src/hub/leads/wiring.ts";
 
 type Wakes = { flush: (r: typeof bot, triggers: unknown[]) => Promise<void> };
 /** A wake of the lead as its batch flushes. */
@@ -786,6 +787,148 @@ test("Bo's waiting order is woken on his sign-in even behind 100 newer open orde
     new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
     signedInAgain(hub);
     expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's order waiting for a limit replayed at hub start, with no thread parked, wakes the lead at the reset's timer", async () => {
+  const { hub, area, orders, stop } = twoOrders();
+  try {
+    live(hub);
+    wireUsage(hub);
+    const meter = usage(hub);
+    const his = orders.get(bo.personId)!;
+    const resumeAt = "2026-11-08T11:00:00.000Z";
+    // Before the restart, Bo hit his limit on a thread no lead or agent owns now.
+    events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId: "bo-elsewhere", at: AT, summary: "hit limit", data: { model: MODEL, usageClass: "usage_limit", usageAccount: `openai:${bo.personId}`, resumeAt } });
+    const timers: { ms: number; fire: () => void }[] = [];
+    (meter as unknown as { deps: { sleep: (ms: number) => Promise<void> } }).deps.sleep = (ms) => new Promise<void>((fire) => timers.push({ ms, fire }));
+    await meter.serve(AbortSignal.abort());
+    leftOut(area, [his]);
+    area.wakes.wakeOwed(bot);
+    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT sign-ins: all are at their usage limit. “Bo report” waits for them."]);
+    const reset = timers.filter((t) => t.ms === Date.parse(resumeAt) - Date.parse(AT));
+    expect(reset).toHaveLength(1);
+    (hub.clock as unknown as { ms: number }).ms = Date.parse(resumeAt) + 1;
+    reset[0]!.fire();
+    await new Promise((resolve) => setImmediate(resolve));
+    await meter.drain();
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("a restart for Bo whose first message leaves out his waiting short order, past the digest's cap, still owes it a turn", async () => {
+  const { hub, said, area, orders, stop } = twoOrders({ boSignedIn: false });
+  try {
+    live(hub);
+    const his = orders.get(bo.personId)!;
+    const old = area.records.workstreamGet(his)!;
+    area.records.workstreamPut({ ...old, source: { ...old.source, text: old.title } });
+    leftOut(area, [his]);
+    area.wakes.wakeOwed(bot);
+    expect(linesAbout(hub, "Bo report")).toHaveLength(1);
+    for (let i = 0; i < 20; i++) {
+      const newer = workstream(hub, bot, `later ${i}`);
+      area.records.workstreamPut({ ...newer, brief: { goal: "Other", doneWhen: [] } as never });
+    }
+    const claude = "claude-opus-5-5";
+    for (const p of [ola, ada, bo]) new ClaudeAccountStore(hub.db).putSubscription(p.personId, signin);
+    switches(hub).set(claude, true);
+    picks(hub).set(bot, "leads", { model: claude, reasoning: "high" });
+    said(bo);
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    const prompts: string[] = [];
+    leadWiring(hub).ports.launch = async (_m, req) => {
+      prompts.push(req.prompt);
+      new ClaudeAccountStore(hub.db).setThreadAccount(machine, "restarted", { kind: "person", personId: bo.personId });
+      return "restarted";
+    };
+    expect(await area.switchSoon(bot)).toBe(true);
+    expect(prompts.some((p) => p.includes(`{workstreamId: "${his}"}`))).toBe(false);
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("a move that restores the transcript for Bo's unanswered message still owes his separately waiting order a turn", async () => {
+  const { hub, area, orders, said, stop } = twoOrders({ boSignedIn: false });
+  try {
+    live(hub);
+    const his = orders.get(bo.personId)!;
+    leftOut(area, [his]);
+    area.wakes.wakeOwed(bot);
+    expect(linesAbout(hub, "Bo report")).toHaveLength(1);
+    const other = "other";
+    store(hub).machineUpsert({ machineId: other, name: other, nodeVersion: "1", status: "online", lastSeenAt: AT } as never);
+    for (const who of [ada, bo, ola]) new ModelAccountStore(hub.db, openai).putSubscription(who.personId, { ...signin, sealedOn: [{ machineId: other, fingerprint: "ab12cd34" }] });
+    const can = link(hub).can;
+    link(hub).can = (m, c) => c === CAP_SESSION_RESTORE || can(m, c);
+    link(hub).lacks = (m, c) => !link(hub).can(m, c);
+    (hub.config as { home: string }).home = "";
+    hub.area("lead_sync_store", () => ({ transcripts: new Map([[`${machine}/${bot.projectId}`, new TextEncoder().encode("old conversation")]]) }));
+    executors(hub).isConnected = () => true;
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    const msg = said(bo);
+    const launches: { restore?: true; prompt: string }[] = [];
+    leadWiring(hub).ports.launch = async (_m, req) => {
+      launches.push(req);
+      return "moved";
+    };
+    await (area as unknown as { launch: (...a: unknown[]) => Promise<unknown> }).launch(bot, store(hub).projectGet(bot), 2, msg.text, false,
+      { move: true, targetMachine: other, unanswered: [msg.messageId], transfer: { ids: new Set(), replacements: new Map() } });
+    expect(launches.map((l) => l.restore)).toEqual([true]);
+    expect(launches[0]!.prompt).not.toContain("Work on Bo's report");
+    expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo signing in while another agent's result for his order is on its way still tells the lead to check his order's agents", async () => {
+  const { hub, area, orders, sends, stop } = twoOrders({ boSignedIn: false });
+  try {
+    live(hub);
+    sendsOnWake(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    expect(linesAbout(hub, "Bo report")).toHaveLength(1);
+    area.wakes.trigger(bot, { kind: "line", line: "task_result", text: "Another agent finished", workstreamId: his });
+    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    await flush(area, takeWake(area));
+    expect(sends.some((s) => JSON.stringify(s).includes("Check its agents"))).toBe(true);
+    expect(hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = 2")).toEqual([{ t: null }]);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's reminder queued for the lead's offline machine and expired undelivered wakes the lead again", async () => {
+  const { hub, area, orders, queue, stop } = twoOrders({ boSignedIn: false });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    link(hub).can = link(hub).lacks = () => false;
+    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    await flush(area, takeWake(area));
+    const row = hub.db.all<{ message: string; expires_ms: number; client_request_id: string }>("SELECT * FROM queued_writes")[0]!;
+    expect(row.message).toContain("Check its agents");
+    (hub.clock as unknown as { ms: number }).ms = row.expires_ms + 1;
+    (queue as unknown as { expired: (row: unknown, reason: string) => void }).expired(row, "ttl");
+    area.wakes.givenBack(thread, row.client_request_id);
+    const wake = takeWake(area) as { workstreamId?: string; line?: string }[];
+    expect(wake.some((t) => t.workstreamId === his && t.line === "task_waiting")).toBe(true);
   } finally {
     stop();
   }

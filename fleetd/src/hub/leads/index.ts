@@ -1231,6 +1231,7 @@ export class Leads {
     let deferredIntents: string[] | undefined;
     let separateRecap = !!(opts.transfer && opts.switching && opts.unanswered?.length);
     let prompt: string;
+    let carried: Workstream[] = [];
     if (restored) {
       prompt = leadMovedPrompt({ noRepo });
     } else {
@@ -1245,6 +1246,7 @@ export class Leads {
         input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
       }
       const waiting = this.waitingOrders(drafts);
+      carried = drafts.filter((work) => work.source.text.trim() !== work.title.trim() || digest.includes(`{workstreamId: "${work.workstreamId}"}`));
       if (separateDigest) {
         deferredIntents = drafts.map(draft => draft.workstreamId);
         if (drafts.length === 1 && first === undefined) pendingDraft = drafts[0]!.workstreamId;
@@ -1343,8 +1345,9 @@ export class Leads {
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
       this.wakes.owe(othersOrders.map((work) => work.workstreamId));
-      // Its own payer's orders are in its first message: none is owed a turn any more.
-      this.wakes.taken(drafts.map((work) => work.workstreamId));
+      // Its own payer's orders its first message names are owed no turn any more; one it left out (a restored transcript,
+      // or past the digest's cap) still is, and wakes it next (`wakeOwed` below).
+      this.wakes.taken(carried.map((work) => work.workstreamId));
       opts.follow?.accepted();
       const combined = deferred !== undefined && pendingDraft && existing && writeQueue(this.hub).prependDraft(r, threadOf(existing), pendingDraft, deferred);
       if (deferred !== undefined && !combined) {
