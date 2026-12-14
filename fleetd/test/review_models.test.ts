@@ -9,7 +9,7 @@ import { executors } from "../src/hub/executor/index.ts";
 import { found } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { bindInput } from "../src/hub/leads/inputs.ts";
+import { bindInput, inputOrigin } from "../src/hub/leads/inputs.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -1416,10 +1416,11 @@ test("a hold added while the last-round notice is pending defers it until releas
   hub.shutdown.abort();
 });
 
-for (const fallback of [false, true]) {
-  test(`a last-round notice stays out of ${fallback ? "a fallback write with other work" : "an offline lead's queue"}`, async () => {
+for (const otherTrigger of ["offline", "task_result", "intent"] as const) {
+  test(`a last-round notice stays out of the lead's queue: ${otherTrigger}`, async () => {
     const { fixture, k, first, head, sent, restart } = await parkedLastRound();
     const { hub, train, flush } = await restart();
+    const fallback = otherTrigger !== "offline";
     let online = false;
     const queue = new WriteQueue(hub, {
       isConnected: () => online,
@@ -1429,17 +1430,28 @@ for (const fallback of [false, true]) {
     const { ports } = leadWiring(hub);
     ports.isOnline = () => fallback || online;
     ports.send = async (target, text, id) => (await queue.send(target, text, id)).queued;
-    if (fallback) leadWakes(hub).trigger(PROJECT, { kind: "line", line: "task_result", text: "Other work" });
+    const review = workstream(hub, PROJECT, "Review");
+    expect(review.workstreamId).toBe(first.workstreamId);
+    const other = workstream(hub, PROJECT, "Other");
+    other.createdAt = new Date(k.clock.ms).toISOString();
+    leads(hub).records.workstreamPut(other);
+    if (fallback) leadWakes(hub).trigger(PROJECT, otherTrigger === "intent"
+      ? { kind: "intent", workstreamId: other.workstreamId, text: "Start Other work" }
+      : { kind: "line", line: "task_result", workstreamId: other.workstreamId, text: "Other work" });
     await flush();
     expect(k.db.all("SELECT 1 FROM train_waits WHERE kind LIKE 'review-limit:%'")).toHaveLength(0);
     if (fallback) {
+      expect(k.db.all("SELECT 1 FROM queued_writes")).toHaveLength(1);
+      if (otherTrigger === "intent") leads(hub).records.workstreamPut({ ...other, state: "stopped" });
       k.pr(32, first.branch, { "a.ts": "fourth revision\n" });
       await train.step(REPO);
       expect(fixture.change().headSha).not.toBe(head);
       online = true;
       await queue["flush"](PROJECT.machineId);
-      expect(sent).toEqual([expect.stringContaining("Other work")]);
-      expect(sent[0]).not.toContain("balance doubled");
+      expect(sent).toEqual(otherTrigger === "intent" ? [] : [expect.stringContaining("Other work")]);
+      expect(sent.join("")).not.toContain("balance doubled");
+      const inputs = k.db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map(row => JSON.parse(row.input));
+      expect(inputOrigin(hub, PROJECT, inputs)).toMatchObject({ kind: "order", workstreamId: other.workstreamId });
     } else {
       expect(k.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
       k.clock.ms += 25 * 60 * 60 * 1000;
