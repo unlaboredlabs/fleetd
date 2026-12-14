@@ -456,8 +456,13 @@ export class LeadWakes {
     if (triggers.length === 0) return;
     // A turn is one payer's (payer.ts): another person's messages a restart cut off (`byAsker`) or orders wake the lead
     // again, in a turn of their own.
+    // A reminder's asker comes first (its ids are one person's, `dueAskOf`), so a cut-off of another person's never rides
+    // along with it: it waits for no one, only for its own turn.
     const cut = triggers.flatMap((t) => (t.kind === "line" && t.cutOff?.messageIds ? t.cutOff.messageIds : []));
-    const { later: notNow } = byAsker(this.hub, r, cut);
+    // (`ask` is set inside the closure above, so TypeScript can't see it.)
+    const reminder = ask as { ids: string[] } | undefined | null;
+    const reminded = reminder && triggers.some((t) => t.kind === "line" && t.line === "unanswered") ? reminder.ids : [];
+    const { later: notNow } = byAsker(this.hub, r, [...reminded, ...cut]);
     if (notNow.length) {
       triggers = triggers.flatMap((t) => {
         if (t.kind !== "line" || !t.cutOff?.messageIds) return [t];
