@@ -9,12 +9,13 @@ import { P, tasksKit, until } from "./tasks-kit.ts";
 type Pull = { number: number; state: string; merged_at?: string | null; draft?: boolean; head: { ref: string; repo: { full_name: string } } };
 
 /** A GitHub that lists `pulls` of acme/shop as `pulls?head=` and `pulls?state=open` do; `paths` keeps what was asked. */
-function github(pulls: () => Pull[]) {
+function github(pulls: () => Pull[], openDown = false) {
   const paths: string[] = [];
   const get = async (path: string) => {
     paths.push(path);
     const head = /[?&]head=acme:([^&]+)/.exec(path)?.[1];
     if (head !== undefined) return { ok: true as const, value: pulls().filter((p) => p.head.ref === head) };
+    if (path.includes("state=open") && openDown) return { ok: false as const, status: 503, message: "Service Unavailable" };
     if (path.includes("state=open")) return { ok: true as const, value: pulls().filter((p) => p.state === "open").sort((a, b) => b.number - a.number) };
     return { ok: false as const, status: 404, message: "Not Found" };
   };
@@ -30,17 +31,17 @@ const pull = (number: number, ref: string, state: "open" | "merged" | "closed", 
 });
 
 /** A writer ends with GitHub holding `pulls`; its task once the lookup set its PR, and the kit. */
-async function writerEnds(pulls: (branch: string) => Pull[]) {
+async function writerEnds(pulls: (branch: string) => Pull[], { openDown = false, report = "Opened the follow-up PR." } = {}) {
   const k = tasksKit();
   let branch = "";
-  const gh = github(() => pulls(branch));
+  const gh = github(() => pulls(branch), openDown);
   taskHooks(k.hub).train = { onTaskPr: () => {}, github: gh.github };
   const real = hubTaskPorts(k.hub);
   k.ports.branchPr = (remote, b, taskId) => real.branchPr(remote, b, taskId);
   void k.t.run();
   const task = await k.spawn("Bank sync");
   branch = task.branch!;
-  k.threadRow("s1", "completed", "Opened the follow-up PR.");
+  k.threadRow("s1", "completed", report);
   k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
   await until(() => k.ports.prsFound.length === 1);
   return { k, task: k.t.get(task.taskId) as Task, paths: gh.paths };
@@ -70,6 +71,12 @@ test("a writer whose only PR merged keeps it: another task's, a person's, a fork
     pull(72, `${b}-3`, "open", { head: { ref: `${b}-3`, repo: { full_name: "someone/shop" } } }),
     pull(73, `${b}-4`, "open", { draft: true }),
   ]);
+  expect(task.result?.prUrl).toBe("https://github.com/acme/shop/pull/60");
+  k.hub.shutdown.abort();
+});
+
+test("a merged PR its branch's read confirmed stays its result when the repo's open PRs can't be read, whatever the report links", async () => {
+  const { k, task } = await writerEnds((b) => [pull(60, b, "merged")], { openDown: true, report: "Verified. Related work by someone else: https://github.com/acme/shop/pull/90" });
   expect(task.result?.prUrl).toBe("https://github.com/acme/shop/pull/60");
   k.hub.shutdown.abort();
 });

@@ -451,7 +451,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       const own = (await list(`repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=10`)) as BranchPull[];
       if (own.some((p) => p.state === "open")) return openElseMerged(repo, own);
       // None open on its branch: a resumed writer's newer PR from another of its branches, before the merged one.
-      const open = (await list(`repos/${repo}/pulls?state=open&sort=created&direction=desc&per_page=100`)) as OpenHeadPull[];
+      // That read failing leaves the branch's own answer, as before: never a link in the report instead.
+      const open = (await list(`repos/${repo}/pulls?state=open&sort=created&direction=desc&per_page=100`).catch(() => [])) as OpenHeadPull[];
       return writersOpenPr(repo, taskId, branch, open) ?? openElseMerged(repo, own);
     },
     prFound: (taskId) => {
