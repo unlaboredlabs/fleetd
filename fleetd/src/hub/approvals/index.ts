@@ -29,6 +29,7 @@ import {
 import { base64Bytes, envNameReserved, isFingerprint, parseSecretSink, SEAL_OVERHEAD, secretEnvName } from "./sink.ts";
 import { type NewRequest, type RequestFilter, RequestStoreError, Requests, settled } from "./store.ts";
 import {
+  closedTaskEvidence,
   EVIDENCE_MAX,
   FOLDER_REMOVED,
   gatedRefusal,
@@ -230,6 +231,17 @@ export class Approvals {
   reopen(id: string, why: string): HumanRequest {
     const evidence = clip(why, EVIDENCE_MAX);
     return this.changeFrom(id, "approved", (r) => {
+      if (r.taskGated && r.workstreamId) {
+        const closed = this.deps.hub.taskClosure?.(r.workstreamId, r.taskGated.taskId);
+        if (closed) {
+          r.state = "denied";
+          r.evidence = closedTaskEvidence(closed, evidence, r.taskGated.machineId);
+          r.answeredAt = this.now();
+          r.answeredBy = "hub";
+          delete r.answeredByPerson;
+          return;
+        }
+      }
       r.state = "open";
       if (r.taskGated) r.taskGated.confirmationId = crypto.randomUUID();
       r.evidence = evidence;
@@ -715,7 +727,7 @@ export class Approvals {
       const closed = this.quietly(() =>
         this.changeFrom(r.requestId, "open", (r) => {
           r.state = r.kind === "secret" ? "withdrawn" : "denied";
-          r.evidence = r.taskGated && workstream && !matches ? ORDER_CLOSED : why;
+          r.evidence = r.taskGated && workstream ? closedTaskEvidence(matches ? why : ORDER_CLOSED, r.evidence, r.taskGated.machineId) : why;
           r.answeredAt = at;
           r.answeredBy = "hub";
         }),

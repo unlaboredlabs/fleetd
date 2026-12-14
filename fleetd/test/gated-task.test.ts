@@ -306,6 +306,41 @@ test("moving the folder after approval was requested fails closed on the node", 
   expect(k.ran).toHaveLength(0);
 });
 
+for (const gone of ["order", "folder"]) test.each(["during", "after"])(`the ${gone} ends %s recovery of an unknown result`, async (timing) => {
+  const sample = setup();
+  const { input, request } = await sample.pending();
+  const message = chat(sample.hub).item(bot, chatItem(request));
+  const reply = Promise.withResolvers<void>();
+  const resume = sample.a.deps.nodes.resumeGated;
+  sample.a.deps.nodes.resumeGated = async (...args) => { await reply.promise; return resume(...args); };
+  sample.link.drop = sample.link.unknown = true;
+  await sample.ok(human, "approval_answer", input);
+  sample.finish();
+  if (timing === "after") {
+    reply.resolve();
+    expect((await sample.wake).state).toBe("open");
+  }
+  if (gone === "order") await workstreams(sample.hub).close(bot, sample.task.workstreamId, "finished", "lead");
+  else {
+    const service = tasks(sample.hub);
+    service.ports.removeWorktree = async () => {};
+    expect(await service.removeEndedWorktree(service.get(sample.task.taskId)!)).toBe(true);
+  }
+  if (timing === "during") {
+    expect(sample.a.get(input.requestId)?.state).toBe("approved");
+    reply.resolve();
+    await sample.wake;
+  }
+  expect(sample.ran).toHaveLength(1);
+  expect(sample.a.get(input.requestId)?.state).toBe("denied");
+  await showRequest(sample.hub, input.requestId);
+  const line = chat(sample.hub).byId(message.messageId);
+  expect(line?.item).toBeUndefined();
+  expect(line?.text).toContain(gone);
+  expect(line?.text).toContain("may have run");
+  expect(line?.text).not.toContain("Nothing ran");
+});
+
 test("lost reply only asks the same computer for its result; reopening invalidates the first confirmation", async () => {
   const k = setup();
   const { input } = await k.pending();
