@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { OPTIONS } from "./search";
+import { OPTIONS, optionsFor, searchSettings } from "./search";
 
 describe("settings search", () => {
 
@@ -23,6 +23,16 @@ describe("settings search", () => {
     expect([...marked].filter((k) => !keys.has(k)), "marked on a page, missing from search").toEqual([]);
     const found = OPTIONS.filter((o) => o.key !== o.tab && o.opens === undefined).map((o) => o.key);
     expect(found.filter((k) => !marked.has(k)), "in search, marked on no page").toEqual([]);
+  });
+
+  it("finds the AI cards by their titles and the previous model list name", () => {
+    for (const admin of [false, true]) {
+      const options = optionsFor(admin);
+      expect(searchSettings("your AI accounts", options)[0]?.key).toBe("accounts.plans");
+      expect(searchSettings("default models", options)[0]?.key).toBe("hub.profiles");
+      expect(searchSettings("available models", options)[0]?.key).toBe("ai.models");
+      expect(searchSettings("models to pick from", options)[0]?.key).toBe("ai.models");
+    }
   });
 
   it("gives every option a unique key", () => {

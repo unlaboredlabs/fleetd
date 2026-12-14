@@ -7,7 +7,7 @@
 import { useCallback, useState, type SyntheticEvent } from "react";
 import type { AiCompany, AiModelsCompany, AiModelsEntry, AiModelsGetOutput } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
-import { Button, Dialog, Input } from "../../ui";
+import { Button, Dialog, Input, Text } from "../../ui";
 import { Problem } from "./claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ListDetail } from "./ListDetail";
@@ -50,7 +50,7 @@ export function AiModels() {
   const opened = view?.companies.find((c) => c.company === open);
   return (
     <SettingsSection
-      title="Models to pick from"
+      title="Available models"
       reveal="ai.models"
       hint="The models switched on here are the ones the Leads and Agents menus offer, the lead's Models list names and Auto picks from. A pick on a model switched off later keeps running on it."
     >
@@ -64,7 +64,7 @@ export function AiModels() {
               key={c.company}
               name={companyName(c.company)}
               label={`${companyName(c.company)} models`}
-              meta={`${c.models.filter((x) => x.enabled).length} of ${c.models.length} on`}
+              controls={<Text size="sm" tone="quiet">{`${c.models.filter((x) => x.enabled).length} of ${c.models.length} enabled`}</Text>}
               hint={sourceWords(c)}
               open={{ onClick: () => setOpen(c.company) }}
               data={{ "data-models": c.company }}
@@ -181,7 +181,7 @@ function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean
       .finally(() => setBusy(false));
   };
   return (
-    <SettingsSection>
+    <SettingsSection title="Custom models">
       <SettingsRow
         title="Add a model ID"
         hint={`Type ${name}'s own ID for a model this list doesn't have. fleetd checks it against the key's models list, else makes one tiny call on it, and saves it only if that works.`}

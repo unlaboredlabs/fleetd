@@ -14,7 +14,7 @@ import { useHubRows } from "../shell/hubRows";
 import { refreshCloud, useCloud } from "../onboarding/cloud";
 import { invitedLine, invitedTitle, missedTeams, useSignIn } from "../onboarding/SignIn";
 import { DeleteAccountDialog } from "./DeleteAccountDialog";
-import { DangerButton, SettingsRow, SettingsSection } from "./parts";
+import { DangerButton, SettingsRow } from "./parts";
 import { onWeb } from "../../src/web";
 
 /** A link the hub refuses now, its workspace not deleted: what a new sign-in mends. */
@@ -53,7 +53,7 @@ export function CloudAccountSettings() {
   // is Sign in asked again, saying which.
   const ended = state.email === null ? [] : teams.filter((t) => t.codePaired !== true && endedHere(t.id === self.id ? here : rows.get(t.id)?.state));
   return (
-    <SettingsSection title="fleetd account" part="hubs.account">
+    <div data-part="hubs.account">
       <SettingsRow
         title={state.email ?? "fleetd cloud"}
         hint={state.email === null ? "fleetd runs your workspace for you, and its agents run on fleetd's computers or your own. Signing in adds your fleetd cloud workspaces to this app." : undefined}
@@ -170,6 +170,6 @@ export function CloudAccountSettings() {
           </>
         }
       />
-    </SettingsSection>
+    </div>
   );
 }

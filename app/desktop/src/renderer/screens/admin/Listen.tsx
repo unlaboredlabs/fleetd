@@ -28,6 +28,7 @@ export function ListenRow() {
     <SettingsSection reveal="hub.listen">
       <SettingsRow
         title={step.title}
+        hint={address.note}
         line={look ? step.said : address.value}
         lineTone={look ? (step.failing === true ? "danger" : "warning") : undefined}
         data={{ "data-row": "listen", "data-status": step.status }}
@@ -37,11 +38,6 @@ export function ListenRow() {
             {address.value}
           </Text>
         ) : null}
-        {address.note === undefined ? null : (
-          <Text as="p" size="sm" tone="quiet">
-            {address.note}
-          </Text>
-        )}
       </SettingsRow>
     </SettingsSection>
   );

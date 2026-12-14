@@ -1,14 +1,48 @@
-/*
- * Settings are a document (DESIGN.md, Settings; parts.tsx): each section a short title in the text's colour with its
- * rows close under it, sections apart by room. No line between rows or under a title, no box around a section; a card
- * only where a section holds one thing that stands on its own (`.card`). Every row sizes to its content.
- */
-
 .section {
   display: flex;
   flex-direction: column;
   min-width: 0;
   scroll-margin-top: var(--space-4);
+}
+[data-sheet="settings"] .section[aria-label] {
+  padding: 19px var(--settings-inset) 12px;
+  border: 1px solid var(--settings-card-edge);
+  border-radius: var(--settings-radius);
+  background: var(--settings-card);
+  box-shadow: var(--settings-shadow);
+}
+[data-sheet="settings"] .section[aria-label] > .head {
+  padding-bottom: 10px;
+}
+[data-sheet="settings"] .section[aria-label] > .bare {
+  padding-bottom: 10px;
+}
+[data-sheet="settings"] .section[aria-label] > .card {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+[data-sheet="settings"] .section[aria-label] .label {
+  font-size: var(--settings-heading);
+  letter-spacing: -0.018em;
+  line-height: 22px;
+  font-weight: var(--weight-strong);
+  color: var(--text);
+}
+[data-sheet="settings"] .section[data-part="profile"]:has(> .group:empty) {
+  display: none;
+}
+@media (max-width: 640px) {
+  [data-sheet="settings"] .section[aria-label] {
+    padding-block: 14px 8px;
+  }
+}
+[data-sheet="settings"] .section[aria-label] .section[aria-label] {
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
 }
 .section:focus {
   outline: none;
@@ -20,6 +54,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
   min-width: 0;
   padding: 0 0 var(--space-1);
@@ -134,7 +169,7 @@
 }
 /* A narrow window: the control goes under its words rather than squeezing them. */
 @media (max-width: 640px) {
-  .rowHead {
+  .rowHead:not(:has(> .control > :is([role="switch"], [aria-haspopup="menu"]):only-child)) {
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-2);
   }
@@ -159,6 +194,98 @@
   min-width: 0;
   min-height: 44px;
   padding: 6px 0;
+}
+[data-sheet="settings"] [data-company] {
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  min-height: 50px;
+}
+[data-sheet="settings"] [data-company]::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  background: var(--provider-mark) center / contain no-repeat;
+}
+[data-sheet="settings"] [data-company]:is([data-form-open], :has(ul))::before {
+  align-self: start;
+}
+[data-sheet="settings"] [data-company]:has(ul) > .control {
+  align-self: start;
+}
+[data-company="claude"] {
+  --provider-mark: url("./claude.svg");
+}
+[data-company="google"] {
+  --provider-mark: url("./antigravity.svg");
+}
+[data-company="openai"] {
+  --provider-mark: url("./openai.svg");
+}
+[data-theme="dark"] [data-company="openai"]::before {
+  filter: invert(1);
+}
+@media (max-width: 540px) {
+  [data-sheet="settings"] [data-company] {
+    grid-template-columns: 20px minmax(0, 1fr);
+    row-gap: 6px;
+  }
+  [data-sheet="settings"] [data-company] > .control {
+    grid-column: 2;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
+[data-sheet="settings"] [data-company] .rowNotices {
+  grid-column: 2;
+}
+[data-sheet="settings"] [data-company] .name {
+  justify-content: space-between;
+  column-gap: 10px;
+}
+[data-sheet="settings"] [data-company] .name > span:first-child {
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+}
+[data-sheet="settings"] [data-company] .name > span:nth-child(2) {
+  min-width: 61px;
+  margin-right: 8px;
+}
+[data-sheet="settings"] [data-company] .control button:not([aria-haspopup="menu"]) {
+  min-height: 30px;
+}
+[data-sheet="settings"] [data-company] [aria-haspopup="menu"] {
+  color: var(--quiet);
+}
+[data-screen="settings.ai"] [data-models] {
+  min-height: 46px;
+}
+[data-screen="settings.ai"] [data-models] .control {
+  gap: 12px;
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+[data-screen="settings.ai"] [data-models] .chevron {
+  color: var(--quiet);
+  width: 15px;
+  height: 15px;
+}
+[data-part="hub.profiles"] > .group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(242px, 100%), 1fr));
+  column-gap: 20px;
+}
+[data-part="hub.profiles"] > .group > :not([data-pick]) {
+  grid-column: 1 / -1;
+}
+[data-part="hub.profiles"] .rowHead {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding-block: 4px 10px;
+}
+[data-part="hub.profiles"] .control {
+  justify-content: flex-start;
+}
+[data-part="hub.profiles"] [data-model-menu] {
+  width: 100%;
 }
 .listRow > .control {
   flex-wrap: nowrap;
@@ -209,6 +336,9 @@
 }
 /* A row's notices: under its words in their column, a line of their own in the row's grid, outside the block a
    picture centres on. Spaced from the words as they were inside it (its 2 px gap, the notice's own margin). */
+.rowNotices:empty {
+  display: none;
+}
 .rowNotices {
   grid-column: 1;
   display: flex;
@@ -297,6 +427,7 @@
 }
 /* ...but its dot and its chevron are marks, not controls: the pointer falls through them to the link, which opens the
    row and holds the dot's why as its tooltip. */
+[data-models] > .control > span,
 .opens > .control > .needs,
 .opens > .control > .state,
 .opens > .control > .chevron {

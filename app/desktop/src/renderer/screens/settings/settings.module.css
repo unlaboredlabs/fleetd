@@ -44,14 +44,15 @@
 .column {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
-  max-width: 704px;
+  gap: var(--settings-gap, 22px);
+  max-width: 780px;
   margin: 0 auto;
-  padding: var(--space-2) var(--space-10) 96px;
+  padding-block: 10px 48px;
+  padding-inline: var(--settings-padding, 32px);
 }
 /* The page's head, in the sheet's header zone (SettingsSheet.tsx) or at the column's head: the way back (a built-in
    prompt's) small over the title, the title the one large line on the page with the set's picture before it, a
-   control for the whole page at its line's end, and a set's pages as tabs under it. */
+   control for the whole page at its line's end. */
 .pageHead {
   display: flex;
   flex-direction: column;
@@ -76,6 +77,7 @@
   gap: var(--space-4);
   min-width: 0;
   min-height: 32px;
+  flex-wrap: wrap;
 }
 .pageTitle {
   display: flex;
@@ -84,10 +86,10 @@
   min-width: 0;
   margin: 0;
   color: var(--text);
-  font-size: var(--text-title);
+  font-size: var(--settings-title);
   line-height: var(--leading-title);
   font-weight: var(--weight-strong);
-  letter-spacing: -0.025em;
+  letter-spacing: -0.036em;
 }
 .pageIcon {
   flex: none;
@@ -97,7 +99,7 @@
 .part {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--settings-gap, 22px);
   min-width: 0;
   outline: none;
   scroll-margin-top: var(--space-4);
@@ -171,10 +173,6 @@
   min-width: 0;
   margin-bottom: -12px;
   padding: 0 var(--space-3) 0 var(--space-4);
-}
-/* A page that is mostly one text (a built-in prompt): a wider column for it. */
-.wide {
-  max-width: 900px;
 }
 .warnings {
   display: flex;
@@ -348,41 +346,6 @@
 }
 [data-theme="dark"] {
   --search-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239a9fa8' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
-}
-/* A set's pages as tabs under the page's title: words in a row, the open one in a rounded box
-   whose edge is the title's, no line under them. */
-.pageTabs {
-  flex: none;
-  min-width: 0;
-}
-.pageTabList.pageTabList {
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 0;
-  border: 0;
-  box-shadow: none;
-}
-.pageTabList .pageTab {
-  height: 30px;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--quiet);
-  font-size: var(--text-md);
-  font-weight: var(--weight-regular);
-}
-.pageTabList .pageTab::after,
-.pageTabList .pageTab::before {
-  display: none;
-}
-.pageTabList .pageTab:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.pageTabList .pageTab[data-state="active"] {
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-  font-weight: var(--weight-medium);
-  color: var(--text);
 }
 .directory {
   gap: 14px;
@@ -788,11 +751,4 @@
 }
 .detail {
   display: contents;
-}
-/* A short form opened as its own page (a workspace's name and color): plain fields under the title, no card. */
-.detailForm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-top: var(--space-2);
 }

@@ -1,15 +1,10 @@
-/*
- * Settings as one sheet over the app (SettingsSheet.tsx): the app stays under a light scrim, the sheet floats on it,
- * its index of pages and the page side by side on the same white, nothing ruled between them.
- */
-
 .scrim {
   position: fixed;
   inset: 0;
   z-index: 40;
   display: grid;
   place-items: center;
-  padding: 40px 48px;
+  padding: clamp(8px, (100vh - 758px) / 2, 40px) 48px;
   background: var(--settings-scrim);
   animation: scrimIn 160ms var(--ease-out) both;
   /* No backdrop filter: the app under it blurs itself (ui/lib/under.ts). */
@@ -22,15 +17,22 @@
 .sheet {
   position: relative;
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  --settings-gap: 22px;
+  --settings-inset: 22px;
+  --settings-radius: 9px;
+  --settings-shadow: 0 1px 2px #12151c08;
+  --settings-padding: 32px 54px;
+  --field-border: color-mix(in srgb, var(--text) 16%, transparent);
+  --field-shadow: 0 1px 2px #10131809;
+  grid-template-columns: 224px minmax(0, 1fr);
   /* One row, the sheet's height: a long page scrolls inside its column, never the sheet. */
   grid-template-rows: minmax(0, 1fr);
   width: min(1032px, 100%);
-  height: min(920px, 100%);
+  height: min(758px, 100%);
   min-height: 0;
   overflow: hidden;
   border-radius: var(--radius-lg);
-  background: var(--sheet);
+  background: var(--settings-canvas);
   box-shadow: var(--settings-lift);
   animation: sheetIn 240ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
 }
@@ -47,12 +49,12 @@
   }
 }
 
-/* The page's header zone: its head (title, the page's own control, a set's tabs) in the column's measure, on the
+/* The page's header zone: its head (title, the page's own control) in the column's measure, on the
    index title's line, the × at the sheet's end of that line; the page scrolls under it. */
 .head {
   position: relative;
   flex: none;
-  padding: 20px 0 20px;
+  padding: 28px 0 20px;
   /* The page's scroll keeps a gutter for its bar: the head keeps the same, so title and column share one edge. */
   overflow: hidden;
   scrollbar-gutter: stable both-edges;
@@ -63,14 +65,14 @@
   width: 8px;
 }
 .headSlot {
-  max-width: 704px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: 0 var(--space-10);
+  padding-inline: var(--settings-padding);
 }
 .close {
   position: absolute;
-  top: 22px;
-  right: 16px;
+  top: 30px;
+  right: 18px;
   color: var(--quiet);
   border-radius: var(--radius-sm);
 }
@@ -86,16 +88,26 @@
   min-height: 0;
 }
 
-/* ---- The index: the sheet's pages on a quiet surface of its own ---- */
+.navigation {
+  min-height: 0;
+}
+.sheet .menu {
+  display: none;
+}
 .index {
   display: flex;
   flex-direction: column;
-  gap: var(--space-5, 20px);
-  min-height: 0;
+  gap: 19px;
+  height: 100%;
   overflow-y: auto;
-  padding: 20px var(--space-3) var(--space-6);
-  background: var(--settings-index);
+  padding: 26px 8px 18px 20px;
   scrollbar-width: none;
+}
+.index > * {
+  flex-shrink: 0;
+}
+.index > .item:last-child {
+  margin-top: auto;
 }
 .sheet:focus {
   outline: none;
@@ -104,20 +116,27 @@
   display: flex;
   align-items: center;
   height: 36px;
-  margin-bottom: calc(-1 * var(--space-2));
-  padding: 0 var(--space-2);
+  margin-bottom: -6px;
+  padding: 0 10px;
 }
 .indexTitle {
   color: var(--text);
-  font-size: 16px;
+  font-size: var(--text-lg);
   line-height: 20px;
   font-weight: var(--weight-strong);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.03em;
 }
 .group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+}
+.groupTitle {
+  padding: 0 10px 4px;
+  font-size: var(--text-sm);
+  line-height: 19px;
+  color: color-mix(in srgb, var(--text) 56%, var(--sheet));
+  font-weight: 550;
 }
 .item {
   display: flex;
@@ -125,14 +144,16 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 37px;
-  padding: 0 var(--space-2);
+  min-height: 33px;
+  padding: 0 10px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text);
+  color: color-mix(in srgb, var(--text) 86%, var(--sheet));
   font: inherit;
   font-size: var(--text-md);
+  font-weight: 450;
+  letter-spacing: -0.007em;
   line-height: var(--leading-md);
   text-align: start;
   cursor: default;
@@ -142,12 +163,9 @@
   background: var(--hover);
 }
 .item[aria-current="page"] {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  font-weight: var(--weight-medium);
-}
-.botTitle + .group .item {
-  font-size: 13px;
-  letter-spacing: -0.01em;
+  color: var(--text);
+  background: var(--settings-current);
+  font-weight: 550;
 }
 .returnLink,
 .botTitle {
@@ -171,29 +189,9 @@
 .returnLink:hover {
   background: var(--hover);
 }
-/* Delete team, the Team group's last row. */
-.item.danger {
-  color: var(--danger);
-}
 .item:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-}
-.itemIcon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  color: var(--quiet);
-}
-.itemIcon > svg {
-  width: 15px;
-  height: 15px;
-  stroke-width: 1.6;
-}
-.item[aria-current="page"] .itemIcon {
-  color: var(--text);
 }
 .itemLabel {
   flex: 1;
@@ -233,9 +231,9 @@
   font-size: var(--text-md);
 }
 
-/* The search: a filled field with its magnifier, no frame, the shade of a row's hover deepened. */
 .search {
   position: relative;
+  margin: 0 2px 2px;
   display: flex;
   align-items: center;
 }
@@ -249,11 +247,11 @@
 }
 .search > input {
   width: 100%;
-  height: var(--field);
+  height: 33px;
   padding: 0 var(--space-2) 0 32px;
   border: 1px solid var(--field-border);
   border-radius: var(--radius-md);
-  background: var(--field-bg);
+  background: var(--sheet);
   box-shadow: var(--field-shadow);
   color: var(--text);
   font: inherit;
@@ -277,40 +275,86 @@
   display: none;
 }
 
-/* ---- A narrow window: the sheet takes the window, the index a row of its own over the page ---- */
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .scrim {
     padding: var(--space-2);
   }
-  /* The column fills the pane: the head keeps clear of the ×. */
+  .sheet {
+    grid-template-columns: 202px minmax(0, 1fr);
+    --settings-padding: 24px;
+  }
   .headSlot {
     padding-right: 56px;
   }
-  .sheet {
-    height: 100%;
+  .index {
+    padding-left: 12px;
   }
 }
-@media (max-width: 640px) {
-  .sheet {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+@media (max-height: 770px) {
+  .scrim {
+    padding-block: 8px;
   }
   .index {
-    flex-direction: row;
-    flex-wrap: wrap;
-    max-height: 34vh;
-    gap: var(--space-1);
-    padding: var(--space-3);
-    box-shadow: inset 0 -1px 0 var(--hairline);
-  }
-  .group {
-    display: contents;
-  }
-  .indexHead {
-    display: none;
+    gap: 14px;
+    padding-block: 18px;
   }
   .item {
-    width: auto;
+    min-height: 30px;
+  }
+  .head {
+    padding-block: 20px 12px;
+  }
+  .close {
+    top: 22px;
+  }
+}
+@media (max-width: 800px) {
+  .sheet {
+    --settings-padding: 12px;
+    --settings-inset: 14px;
+    --settings-gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .head {
+    padding-block: 16px;
+  }
+  .headSlot {
+    padding-inline: 46px;
+  }
+  .sheet .menu,
+  .close {
+    position: absolute;
+    top: 18px;
+    right: 12px;
+  }
+  .sheet .menu {
+    display: inline-flex;
+    right: auto;
+    left: 12px;
+    z-index: 1;
+  }
+  .navigation {
+    display: none;
+  }
+  .sheet[data-index-open] .navigation {
+    display: block;
+    position: absolute;
+    inset: 62px 0 0;
+    z-index: 1;
+    background: var(--settings-canvas);
+  }
+  .sheet[data-index-open] .indexHead {
+    position: absolute;
+    left: 44px;
+    top: -48px;
+  }
+  .sheet[data-index-open] .page > :not(.head),
+  .sheet[data-index-open] .headSlot {
+    visibility: hidden;
+  }
+  .index {
+    padding: 0 16px 16px;
+    gap: 14px;
   }
 }
 

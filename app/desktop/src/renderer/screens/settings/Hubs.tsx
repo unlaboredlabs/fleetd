@@ -289,9 +289,9 @@ function HubSetting({ only }: { only: boolean }) {
                 title: "Name and color",
                 screen: "settings.hubs.name",
                 children: (
-                  <div className={s.detailForm}>
+                  <SettingsSection title="Workspace" bare>
                     <NameAndColor key={`${self.label}:${self.color ?? ""}`} />
-                  </div>
+                  </SettingsSection>
                 ),
               }
         }

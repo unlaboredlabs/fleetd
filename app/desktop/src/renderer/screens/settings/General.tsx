@@ -24,7 +24,7 @@ export function General() {
     <div className={s.scroll} data-screen="settings.general">
       <div className={s.column}>
         <PageHead title="General" />
-        <SettingsSection>
+        <SettingsSection title="App">
           <SettingsRow
             reveal="general.appearance"
             title="Appearance"

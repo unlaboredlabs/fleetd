@@ -250,5 +250,5 @@ it("settles with hubs from before hub_info: the Hub group shows once, and nobody
   expect(calls("hub", "hub_info").length).toBe(asked);
   expect(asked).toBeLessThan(10);
   const groups = [...host.querySelectorAll("nav[aria-label='Settings'] button")].map((item) => item.textContent);
-  expect(groups).toContain("Workspace");
+  expect(groups).toContain("People");
 });

@@ -104,23 +104,23 @@ function VaultList({ whose }: { whose: Whose }) {
       <div className={s.column}>
         <PageHead title="Vault" />
         {status.data === undefined ? null : <StatusNote status={status.data} whose={whose} />}
-        <div className={v.bar} ref={ref}>
-          <Input className={v.search} type="search" aria-label="Search the vault" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} />
-          {whose.kind === "team" ? <Segmented label="Kind" options={FILTERS} value={filter} onChange={setFilter} /> : null}
-          <AddMenu whose={whose} live={live} onPick={setAdding} />
-        </div>
-        {opened === null ? null : (
-          <VaultItemPanel
-            key={opened.itemId}
-            back="Vault"
-            listed={opened}
-            onGone={() => setOpen(null)}
-            onClose={() => setOpen(null)}
-            from={fromName(opened)}
-            notUsed={notUsedLine(opened, listed, fromName)}
-          />
-        )}
-        <SettingsSection title={trash ? "Trash" : undefined}>
+        <SettingsSection title={trash ? "Trash" : whose.kind === "project" ? "Variables" : "Vault items"}>
+          <div className={v.bar} ref={ref}>
+            <Input className={v.search} type="search" aria-label="Search the vault" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} />
+            {whose.kind === "team" ? <Segmented label="Kind" options={FILTERS} value={filter} onChange={setFilter} /> : null}
+            <AddMenu whose={whose} live={live} onPick={setAdding} />
+          </div>
+          {opened === null ? null : (
+            <VaultItemPanel
+              key={opened.itemId}
+              back="Vault"
+              listed={opened}
+              onGone={() => setOpen(null)}
+              onClose={() => setOpen(null)}
+              from={fromName(opened)}
+              notUsed={notUsedLine(opened, listed, fromName)}
+            />
+          )}
           {!live ? (
             <GroupNote>Not connected. Connect to a workspace to see its vault.</GroupNote>
           ) : list.isLoadingError ? (

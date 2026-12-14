@@ -105,8 +105,8 @@ export function AiPage() {
   return (
     <div className={s.scroll} data-screen="settings.ai">
       <div className={s.column}>
-        <PageHead title="AI" />
-        <SettingsSection reveal="ai">
+        <PageHead title="AI & models" />
+        <SettingsSection title="Providers" reveal="ai">
           <CompanyList />
         </SettingsSection>
         {live ? <WorkspaceModels /> : null}
@@ -546,7 +546,7 @@ export function PersonalPlans() {
   const openai = usePlan("openai");
   if (!live || !(claude.data?.me ?? google.me ?? openai.me)) return null;
   return (
-    <SettingsSection title="Your AI accounts">
+    <SettingsSection title="Your AI accounts" reveal="accounts.plans">
       <SettingsList label="Your AI accounts">
         <PersonalPlan company="claude" me={claude.data?.me} />
         <PersonalPlan company="google" me={google.me} />

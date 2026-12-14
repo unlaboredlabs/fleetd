@@ -286,7 +286,7 @@ const Card = memo(function Card(props: { automation: Automation; locked: boolean
         <ListDetail
           back="Automations"
           onBack={() => setHistory(false)}
-          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> }}
+          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <SettingsSection title="Run history"><Runs automationId={a.automationId} projectRef={a.projectRef} /></SettingsSection> }}
         />
       ) : null}
       {deleting ? (
@@ -368,7 +368,7 @@ function Editor(props: { projectRef: ProjectRef; automation?: Automation; onClos
   };
 
   return (
-    <SettingsRow
+    <SettingsSection bare
       // The page it opens on names it (New automation, Edit …).
       title="What it does and when"
       hint="Something the lead does on a schedule or from a webhook. Reviews and approvals still apply. A run missed while the workspace is down runs once when it is back."
@@ -427,6 +427,6 @@ function Editor(props: { projectRef: ProjectRef; automation?: Automation; onClos
         </Button>
       </div>
       <div role="status">{error ? <Text tone="danger">{error}</Text> : null}</div>
-    </SettingsRow>
+    </SettingsSection>
   );
 }
