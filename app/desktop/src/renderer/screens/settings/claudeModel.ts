@@ -56,7 +56,7 @@ export function theirRunsOn(runsOn: ClaudeRunsOn, noMachine = false): string {
 const placeName = (machineId: string): string => (machineId === RUNNER_ID ? "fleetd's computers" : machineId);
 
 export function roomWords(row: Pick<ClaudeAccountRow, "room" | "limited" | "limitedUntil">, nowMs: number): string {
-  if (row.limitedUntil !== undefined) return `At its limit until ${when(row.limitedUntil, nowMs)}`;
+  if (row.limitedUntil !== undefined) return Date.parse(row.limitedUntil) > nowMs ? `At its limit until ${when(row.limitedUntil, nowMs)}` : "Usage not reported";
   if (row.limited) return "At its limit";
   return row.room === undefined ? "Usage not reported" : `${String(row.room)}% left`;
 }

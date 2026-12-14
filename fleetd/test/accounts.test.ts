@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { decodeInput } from "../src/hub/api/decode.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { spread } from "../src/hub/claude_accounts/spread.ts";
@@ -263,6 +264,7 @@ for (const provider of ["claude", "google", "openai"]) {
     expect(link.calls.filter(([, request]) => request.op === signin).map(([, request]) => request.personId)).toEqual([accountId, accountId]);
     await expect(call(ann, remove, { ...input, accountId })).rejects.toMatchObject({ code: "invalid" });
     await call(bob, remove, input);
+    await call(bob, remove, decodeInput(remove, { ...input, accountId: personId }));
     expect((await list()).accounts).toEqual([mine.accounts![1]!]);
     expect((await list()).runsOn).toEqual({ kind: "account", account: second });
     await call(bob, remove, { ...input, accountId });

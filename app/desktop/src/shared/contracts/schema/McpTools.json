@@ -5524,8 +5524,8 @@
     "ClaudeSubscriptionRemoveInput": {
       "properties": {
         "accountId": {
-          "description": "The extra account to remove (ClaudeAccount.accountId); absent: the first account.",
-          "pattern": "^p_[a-z2-7]{8}\\.[0-9a-f]{32}$",
+          "description": "The account to remove: accountId, or personId for the original sign-in. Absent: the first account.",
+          "pattern": "^p_[a-z2-7]{8}(?:\\.[0-9a-f]{32})?$",
           "type": "string"
         }
       },

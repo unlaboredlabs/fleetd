@@ -260,8 +260,19 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "browser_sessions"], { gcTime: SCREEN_GC_MS });
   // Each provider's row of Settings › Account: a workspace key saved or removed, or the members' switch flipped, sends
   // no event, and from another device no refetch either, so the rows read again each time they show.
-  queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always" });
-  queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always" });
+  const nextReading = (query: Query) => {
+    const accounts = (query.state.data as ToolOutput<"claude_accounts_get"> | undefined)?.me?.accounts;
+    if (!accounts?.length) return false;
+    const now = Date.now();
+    let delay = 60_000;
+    for (const { limitedUntil } of accounts) {
+      const remaining = limitedUntil && Date.parse(limitedUntil) - now;
+      if (remaining && remaining > 0) delay = Math.min(delay, remaining);
+    }
+    return delay;
+  };
+  queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
+  queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
   // Usage's slowest list: what the apps timed since it last showed comes with no event, so it reads them each time it shows.
   queryClient.setQueryDefaults(["call", "timings_get"], { refetchOnMount: "always" });
 

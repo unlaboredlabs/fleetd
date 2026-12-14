@@ -118,7 +118,7 @@ const answer = (tool: string, input: unknown) => {
     case "claude_subscription_remove": {
       if (claude.me !== undefined) {
         const { subscription: _gone, accounts, ...rest } = claude.me;
-        const kept = accounts?.filter(({ account }) => account.kind === "person" && account.accountId !== (input as { accountId?: string }).accountId);
+        const kept = accounts?.filter(({ account }) => account.kind === "person" && (account.accountId ?? account.personId) !== (input as { accountId?: string }).accountId);
         claude = { ...claude, me: kept?.[0] ? { ...rest, subscription: kept[0], accounts: kept } : { ...rest, runsOn: { kind: "machine_login" } } };
       }
       return ok({ me: claude.me });
@@ -389,9 +389,8 @@ it("rejects a malformed or refused Claude Code sign-in inline without saving, an
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(0);
 });
 
-it("lists a person's Claude accounts with the room each has left, and removes just the one asked", async () => {
-  const calls: Call[] = [];
-  const second = `${SAM.personId}.${"b".repeat(32)}`;
+const second = `${SAM.personId}.${"b".repeat(32)}`;
+function twoAccounts(limitedUntil = new Date(Date.now() + 3600000).toISOString()) {
   const sealedOn = [{ machineId: "devbox", fingerprint: "ab12cd34" }];
   claude = {
     ...claude,
@@ -401,11 +400,68 @@ it("lists a person's Claude accounts with the room each has left, and removes ju
       runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId, accountId: second } },
       subscription: { connectedAt: AT, sealedOn },
       accounts: [
-        { account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn, limitedUntil: "2027-01-01T15:00:00.000Z" },
+        { account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn, limitedUntil },
         { account: { kind: "person", personId: SAM.personId, accountId: second }, connectedAt: AT, sealedOn, room: 62 },
       ],
     },
   };
+}
+
+function keepSecond(room: number) {
+  const entry = claude.me?.accounts?.[1];
+  if (!claude.me || !entry) throw new Error("Second account missing");
+  claude = { ...claude, me: { ...claude.me, accounts: [{ ...entry, room }] } };
+}
+
+const refreshAccounts = async () => {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+  await settle();
+};
+
+it("dismisses a stale confirmation when another client removes the legacy account", async () => {
+  twoAccounts();
+  const fake = await render([], <PersonalPlans />);
+  await click(buttonIn(row("claude"), "Remove"));
+  const dialog = () => document.querySelector("[role='alertdialog'], [role='dialog']");
+  expect(dialog()).not.toBeNull();
+  keepSecond(62);
+  act(() => fake.push({ t: "event", event: { seq: 2, at: AT, type: "people.changed", summary: "" } }));
+  await refreshAccounts();
+  expect(shown("claude")).toContain("62% left");
+  expect(dialog()).toBeNull();
+});
+
+it("refreshes the open account lists after usage resumes", async () => {
+  twoAccounts();
+  const calls: Call[] = [];
+  const fake = await render(calls, <PersonalPlans />);
+  const reads = () => calls.filter(({ tool }) => tool === "model_accounts_get").length;
+  const before = reads();
+  keepSecond(95);
+  act(() => fake.push({ t: "event", event: { seq: 2, at: AT, type: "usage.resumed", summary: "" } }));
+  await refreshAccounts();
+  expect(shown("claude")).toContain("95% left");
+  expect(reads()).toBeGreaterThan(before);
+});
+
+it("reads the accounts again at the first reset without a usage event", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    twoAccounts(new Date(Date.now() + 10_000).toISOString());
+    await render([], <PersonalPlans />);
+    expect(shown("claude")).toContain("At its limit until");
+    keepSecond(93);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    await settle();
+    expect(shown("claude")).toContain("93% left");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lists a person's Claude accounts with the room each has left, and removes just the one asked", async () => {
+  const calls: Call[] = [];
+  twoAccounts();
   await render(calls);
   const line = (n: number) => {
     const found = row("claude").querySelector<HTMLElement>(`[aria-label='Account ${String(n)}']`);
@@ -421,4 +477,7 @@ it("lists a person's Claude accounts with the room each has left, and removes ju
   expect(calls.find((c) => c.tool === "claude_subscription_remove")?.input).toEqual({ accountId: second });
   expect(row("claude").querySelector("[aria-label='Account 2']")).toBeNull();
   expect(line(1).textContent).toContain("At its limit until");
+  await click(buttonIn(line(1), "Remove"));
+  await click(buttonIn(document.querySelector<HTMLElement>("[role='alertdialog'], [role='dialog']") ?? document, "Remove"));
+  expect(calls.filter((c) => c.tool === "claude_subscription_remove").at(-1)?.input).toEqual({ accountId: SAM.personId });
 });

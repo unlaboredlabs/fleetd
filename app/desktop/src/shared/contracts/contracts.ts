@@ -3524,8 +3524,8 @@ export type ClaudeSubscription = {
 };
 
 export type ClaudeSubscriptionRemoveInput = {
-  /** The extra account to remove (ClaudeAccount.accountId); absent: the first account. */
-  accountId?: ClaudeAccountId;
+  /** The account to remove: accountId, or personId for the original sign-in. Absent: the first account. */
+  accountId?: ClaudeAccountId | PersonId;
 };
 
 export type ClaudeSubscriptionRemoveOutput = {

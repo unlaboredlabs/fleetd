@@ -6,7 +6,7 @@
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
 // (Models.tsx), and the models each company offers, switched on or off (AiModels.tsx).
 import { Check, MoreHorizontal } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
@@ -395,7 +395,7 @@ function useKeyTest(tool: "gemini_key_test" | "openai_key_test", read: "antigrav
 }
 
 /** A confirm before something is removed, as the row's last word. */
-type Removing = { title: string; description: string; action: string; onRemove: () => Promise<unknown> };
+type Removing = { title: string; description: string; action: string; onRemove: () => Promise<unknown>; accountId?: string };
 
 function useRowState() {
   const [panel, setPanel] = useState<Panel | undefined>(undefined);
@@ -583,6 +583,8 @@ function PersonalPlan({ company, me }: { company: Company; me: PersonalAccount }
   );
 }
 
+const slot = ({ account }: ClaudeAccountRow) => account.kind === "person" ? account.accountId ?? account.personId : "hub";
+
 function AccountList({ company, me, row, nowMs, onRemoved }: {
   company: Company;
   me: PersonalAccount;
@@ -593,12 +595,16 @@ function AccountList({ company, me, row, nowMs, onRemoved }: {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const team = useHub().cloud === true;
+  const { removing, setRemoving } = row;
+  useEffect(() => {
+    if (removing?.accountId && !me?.accounts?.some((entry) => slot(entry) === removing.accountId)) setRemoving(undefined);
+  }, [me?.accounts, removing, setRemoving]);
   if (!me?.subscription) return null;
   const accounts: ClaudeAccountRow[] = me.accounts ?? [{ account: { kind: "person", personId: me.person.personId }, ...me.subscription }];
   const remove = (entry: ClaudeAccountRow, position: number) => {
-    const accountId = entry.account.kind === "person" ? entry.account.accountId : undefined;
-    const target = accountId === undefined ? {} : { accountId };
+    const target = me.accounts === undefined ? {} : { accountId: slot(entry) };
     row.setRemoving({
+      ...target,
       title: `Remove ${COMPANY[company].name} account ${String(position)}?`,
       description: accounts.length > 1 ? "Your work will use your remaining accounts." : signOutWords(team),
       action: "Remove",
@@ -615,11 +621,10 @@ function AccountList({ company, me, row, nowMs, onRemoved }: {
       <ul aria-label={`Your ${COMPANY[company].name} accounts`}>
         {accounts.map((entry, index) => {
           const label = `Account ${String(index + 1)}`;
-          const { account } = entry;
           return (
-            <li key={account.kind === "person" ? (account.accountId ?? account.personId) : "hub"} className={a.account} aria-label={label}>
+            <li key={slot(entry)} className={a.account} aria-label={label}>
               <span>{entry.plan ? `${label} · ${entry.plan}` : label}</span>
-              <span className={entry.limited || entry.limitedUntil ? a.limited : a.room}>{roomWords(entry, nowMs)}</span>
+              <span className={(entry.limitedUntil ? Date.parse(entry.limitedUntil) > nowMs : entry.limited) ? a.limited : a.room}>{roomWords(entry, nowMs)}</span>
               <span className={a.spacer} />
               <Button size="sm" variant="ghost" onClick={() => remove(entry, index + 1)}>
                 Remove
