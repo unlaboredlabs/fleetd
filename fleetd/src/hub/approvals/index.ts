@@ -282,9 +282,18 @@ export class Approvals {
     if (sink.order !== undefined) {
       const name = await this.orderSink(project, sink.order, sink.machineId, call);
       const answer = this.listQuiet({ projectRef: project, kind: "secret", states: ["stored"] }).find((request) => request.secret?.key === call.key);
-      if (answer && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name)) return answer;
+      if (answer && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name)) {
+        return this.changeFrom(answer.requestId, "stored", (request) => {
+          request.workstreamId = sink.order;
+          request.secret = { ...request.secret!, sink: call.sink, envName: name };
+          request.evidence = `fingerprint ${request.secret.fingerprint}; moved to ${call.sink} as ${name}`;
+        });
+      }
       workstreamId = sink.order;
     } else {
+      if (call.sink.startsWith("env:") && call.envName === undefined && secretEnvName(call.key) === undefined) {
+        throw refuse("invalid", `${call.key} names no valid variable.`, "Ask again with envName.");
+      }
       const why = await this.deps.nodes.checkSecretSink(sink.machineId, call.sink).catch(() => {
         throw refuse("machine_offline", `Could not check the sink on ${sink.machineId}.`, "Try again when its node is online.");
       });

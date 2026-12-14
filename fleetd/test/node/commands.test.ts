@@ -2,7 +2,7 @@
 // commands that read them back (scrubbed from their output) and keep their result for a gated_resume, node actions,
 // and lead calls relayed over the link with the calling process's session named by the kernel.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GatedRuns } from "../../src/node/gated/index.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -31,6 +31,24 @@ test("checking a secret sink confines its nearest existing directory without cre
       expect(checkSecretSink(`${kind}:devbox:${root}/outside/nested/token`, ctx)).toContain(`(${root})`);
     }
   } finally {
+    home.done();
+  }
+});
+
+test("checking a secret sink refuses dangling directories and unwritable parents", () => {
+  const home = tempHome();
+  try {
+    const ctx = { machineId: "devbox", roots: [home.dir] };
+    const check = (path: string) => checkSecretSink(`file:devbox:${home.dir}/${path}`, ctx);
+    symlinkSync(join(home.dir, "missing"), join(home.dir, "dangling"));
+    expect(check("dangling/cache/token")).toContain("dangling");
+    if (process.getuid?.() !== 0) {
+      chmodSync(home.dir, 0o555);
+      expect(check("token")).toContain("cannot write");
+      expect(check("missing/token")).toContain("cannot write");
+    }
+  } finally {
+    chmodSync(home.dir, 0o700);
     home.done();
   }
 });

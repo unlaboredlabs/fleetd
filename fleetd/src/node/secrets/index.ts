@@ -2,7 +2,7 @@
 // X25519 key, write the sink under the command roots (mode 0600, atomically) and answer with its fingerprint.
 // Approved commands (`gated_run`) read the values back from those sinks, so a value never crosses the hub in either
 // direction. `<node home>/secret-sinks.json` remembers which sink holds which secret key; it holds no values.
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { confine, runConfined } from "../cmd/index.ts";
 import type { NodeBoxKey } from "../identity.ts";
@@ -63,15 +63,29 @@ function makeSinkDirs(dir: string, roots: string[], checkOnly = false): string |
   const missing: string[] = [];
   let at = dir;
   while (!existsSync(at)) {
+    if (checkOnly) {
+      try {
+        if (lstatSync(at, { throwIfNoEntry: false })) return `${at} is not a usable directory`;
+      } catch (error) {
+        return `cannot check ${at}: ${ioCode(error)}`;
+      }
+    }
     const up = dirname(at);
     if (up === at) return `${dir} does not exist on this machine`;
     missing.unshift(basename(at));
     at = up;
   }
-  if (missing.length === 0) return undefined;
+  if (!checkOnly && missing.length === 0) return undefined;
   const base = confine(at, roots);
   if (typeof base !== "string") return base.refused;
-  if (checkOnly) return undefined;
+  if (checkOnly) {
+    try {
+      accessSync(base, constants.W_OK | constants.X_OK);
+      return undefined;
+    } catch (error) {
+      return `cannot write in ${base}: ${ioCode(error)}`;
+    }
+  }
   let made = base;
   for (const part of missing) {
     made = join(made, part);
@@ -88,7 +102,8 @@ export function checkSecretSink(text: string, ctx: Pick<SecretsContext, "machine
   const sink = parseSecretSink(text);
   if (!sink || sink.machineId !== ctx.machineId || (sink.kind !== "env" && sink.kind !== "file")) return "Not a file or env sink on this machine.";
   const parent = dirname(sink.path);
-  if (!existsSync(parent)) return makeSinkDirs(parent, ctx.roots, true)?.replace(" runs commands in ", " writes secrets in ");
+  const why = makeSinkDirs(parent, ctx.roots, true);
+  if (why !== undefined || !existsSync(parent)) return why?.replace(" runs commands in ", " writes secrets in ");
   const target = confineSink(sink.path, ctx.roots);
   return typeof target === "string" ? undefined : target.refused;
 }

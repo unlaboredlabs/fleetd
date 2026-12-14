@@ -60,6 +60,7 @@ export function linkNodes(hub: Hub): ApprovalNodes {
   };
   return {
     async checkSecretSink(m, sink) {
+      if (store(hub).machineGet(m)?.agentsMac) return `${m} is the agents' Mac and takes no secrets.`;
       if (!nodePort(hub).can(m, CAP_SECRET_SINK_CHECK)) return undefined;
       const result = await ask(m, { t: "node_action", action: "secret_sink_check", sink });
       return result.ok === true ? undefined : String(result.message || `Could not check the sink on ${m}.`);

@@ -4,9 +4,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { leadWakes } from "../src/hub/api/leads.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
+import { chatItem } from "../src/hub/approvals/outcome.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { nodePort } from "../src/hub/link/node_port.ts";
 import { answer, start as startPurchases } from "../src/hub/project_lead/purchases.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import { seal } from "../src/shared/sealed_box.ts";
@@ -43,6 +45,24 @@ test("request_secret refuses file and env sinks outside the machine's roots befo
   expect((await requests.requestSecret(PROJECT, { key: "service.key", sink: `file:${M}:/srv/p1/token`, text: "Key" })).state).toBe("open");
 });
 
+test("an agents' Mac takes no file or env sink even without the check capability", async () => {
+  store(k.hub).machineUpsert({ ...store(k.hub).machineGet(M)!, agentsMac: true });
+  const requests = approvals(k.hub);
+  for (const kind of ["env", "file"]) {
+    const error = await refusal(requests.requestSecret(PROJECT, { key: "service.key", sink: `${kind}:${M}:/work/token`, text: "Key" }));
+    expect(error.message).toContain("Mac");
+  }
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+});
+
+test("an env sink whose key cannot name a variable needs an explicit envName before a form opens", async () => {
+  const requests = approvals(k.hub);
+  const ask = { key: "1password.token", sink: `env:${M}:/srv/p1/.env`, text: "Key" };
+  expect((await refusal(requests.requestSecret(PROJECT, ask))).fix).toContain("envName");
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+  expect((await requests.requestSecret(PROJECT, { ...ask, envName: "SERVICE_TOKEN" })).state).toBe("open");
+});
+
 test("only the requesting bot can move a refused answer to its open order without another form", async () => {
   const requests = approvals(k.hub);
   requests.deps.hooks.orderRefusal = async () => undefined;
@@ -60,6 +80,17 @@ test("only the requesting bot can move a refused answer to its open order withou
   const result = await leadCalls(k.hub).handler("request_secret")!(lead, { op: "request_secret", ...retry });
   expect(result).toEqual({ requestId: original.requestId, state: "stored", next: expect.stringContaining("no new entry") });
   expect(requests.listQuiet({ kind: "secret", projectRef: PROJECT })).toHaveLength(1);
+  const moved = requests.get(original.requestId)!;
+  expect(moved).toMatchObject({ workstreamId: "W8", secret: { sink: retry.sink, envName: retry.envName } });
+  expect(chatItem(moved)).not.toHaveProperty("note");
+  let command;
+  requests.deps.nodes.runGated = async (_machine, input) => {
+    command = input;
+    return { exitCode: 0, outputTail: "", timedOut: false };
+  };
+  const gated = await requests.gatedRun(PROJECT, { argv: ["true"], workstreamId: "W8", class: "credential", reason: "check", timeoutSec: 5, secretEnv: [{ name: "K", secretKey: ask.key }] });
+  await requests.runApproved(requests.changeFrom(gated.requestId, "open", (request) => { request.state = "approved"; request.answeredBy = "human:Ada"; }));
+  expect(command).toMatchObject({ secretEnv: [{ name: "K", secretKey: ask.key, envName: retry.envName }] });
   k.node.refuseSinks = undefined;
   await deliveries(k.hub).reconcile(M);
   expect(k.node.orderFiles.get("p1/W8")?.get("BUILDS_TOKEN")).toBe("planted-reroute");
