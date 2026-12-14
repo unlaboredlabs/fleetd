@@ -25,6 +25,7 @@ import {
   type PendingPermission,
 } from "./ports.ts";
 import { checkedTaskRun, enrolledIdentity } from "./task_target.ts";
+import { FOLDER_REMOVED, ORDER_CLOSED } from "./rules.ts";
 import { Requests } from "./store.ts";
 
 /** A node that keeps an approved command's result for a `gated_resume` (node_link.rs `CAP_GATED_RESUME`). */
@@ -144,6 +145,10 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
     },
     async workspaceRoot(project) {
       return runTarget(project).workspaceRoot;
+    },
+    taskClosure(orderId, taskId) {
+      if (readWorkstream(hub.db.conn, orderId)?.state !== "open") return ORDER_CLOSED;
+      return TaskRecords.worktreeRemoved(hub.db.conn, taskId) ? FOLDER_REMOVED : undefined;
     },
     async wakeRequest(request: HumanRequest) {
       const workstreamId = requestOrder(hub, request);
