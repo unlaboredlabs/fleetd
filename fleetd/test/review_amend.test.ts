@@ -84,7 +84,10 @@ test("only an active owner device with authority over this order can see or conf
   }));
   const session = (await rpc("initialize")).headers.get("mcp-session-id")!;
   expect(await (await rpc("tools/call", session)).json()).toMatchObject({ error: { code: -32602 } });
+  // Another person's approved order is still work inside an order: only its starter leaving stops it.
   hub.db.conn.query("UPDATE workstreams SET data = ? WHERE n = 1").run(JSON.stringify({ ...order, startedBy: admin }));
+  expect((await read()).reviewAssignment).toBeDefined();
+  hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(admin.personId);
   expect((await read()).reviewAssignment).toBeUndefined();
   expect(await amend(body)).toMatchObject({ error: { error: { code: "forbidden" } } });
   expect(run()).toEqual(before);
@@ -184,7 +187,7 @@ test("one winner, with audit, fresh exact review, partial evidence and wait clea
   expect(host.task("T51")?.state).toBe("cancelled");
   expect(host.task("T52")?.state).toBe("running");
   expect(runOf(db.conn, other.changeId)).toEqual(unrelated);
-  expect(host.spawns.at(-1)).toMatchObject({ model: second.model, reasoning: "high", funding: [owner.person!.personId] });
+  expect(host.spawns.at(-1)).toMatchObject({ model: second.model, reasoning: "high" });
   expect(host.spawns.at(-1)?.prompt).toContain("M1");
   expect(restarted.gateReady(change)).toBe(false);
   write("T54", { resolved: [{ id: "M1", status: "open" }] });

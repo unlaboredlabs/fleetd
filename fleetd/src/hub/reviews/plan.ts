@@ -94,7 +94,6 @@ export type Slot = Reviewer & {
   reportId?: number;
   failure?: string;
   waiting?: string;
-  funding?: (string | null)[];
   scope?: { reportId: number; notes: number[] };
   substitutedFor?: string;
 };

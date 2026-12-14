@@ -76,9 +76,13 @@ export async function resolveTask(hub: Hub, caller: LeadCaller, order: string, t
         (origin.kind === "background" && origin.continuations?.includes(order)))) {
       throw new ToolError("forbidden", "Only the lead working on this order can request a command on its writer's computer.");
     }
-    requireOrderAccount(hub, bot, order, caller.agent, origin);
+    requireOrderAccount(hub, bot, order);
     const route = taskTarget(hub, bot, order, taskId);
     if (route.lead.machineId !== caller.via || route.lead.threadId !== caller.threadId) throw unavailable();
+    // A command on a personal order's writer's computer is asked in its starter's own turn, not another person's.
+    if (origin.kind === "person" && route.starter && origin.person.personId !== route.starter) {
+      throw new ToolError("forbidden", "Only the order's starter can ask for a command on its writer's computer.");
+    }
     return route;
   };
   const route = resolve();

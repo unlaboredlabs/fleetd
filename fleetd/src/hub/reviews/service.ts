@@ -10,7 +10,7 @@ import { held, type Pull, type TrainGitHub } from "../train/github.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
-import { numberOf, sameRef } from "../train/seams.ts";
+import { sameRef } from "../train/seams.ts";
 import { reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
@@ -390,14 +390,7 @@ export class Reviews implements ReviewGate {
     return open;
   }
 
-  private inheritedFunding(slot?: Slot): Slot["funding"] {
-    if (slot?.funding || !slot?.taskId || slot.reportId !== undefined) return slot?.funding;
-    const task = this.db.query<{ funding_requesters: string | null }, [number]>(
-      "SELECT funding_requesters FROM tasks WHERE n = ? AND thread_id IS NULL").get(numberOf(slot.taskId));
-    return task?.funding_requesters ? JSON.parse(task.funding_requesters) : undefined;
-  }
-
-  private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[], funding?: Slot["funding"]): Promise<Run> {
+  private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[]): Promise<Run> {
     this.notified.delete(change.changeId);
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Starting a fresh review.");
     const reopened = previous ? undefined : this.priorChange(change);
@@ -411,13 +404,8 @@ export class Reviews implements ReviewGate {
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
     const assigned = replacement ? undefined : this.host.assignedReviewers?.(change);
     const inherited = replacement ? undefined : previous?.slots ?? mandated ?? assigned;
-    const unknownRequester = assigned?.some(slot => slot.funding?.includes(null)) ? [null] : undefined;
     const slots: Slot[] = roster(replacement ?? inherited ?? []);
-    for (const [index, slot] of slots.entries()) {
-      slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
-      const requesters = funding ?? this.inheritedFunding(inherited?.[index]) ?? unknownRequester;
-      if (requesters) slot.funding = requesters;
-    }
+    for (const [index, slot] of slots.entries()) slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
     const sameHead = prior?.headSha === change.headSha && prior.patchId === change.patchId;
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
       writer: sameHead && prior.writer !== undefined ? prior.writer : change.taskId ?? null,
@@ -505,13 +493,10 @@ export class Reviews implements ReviewGate {
       try {
         const task = await this.host.spawnReview({ projectRef: change.projectRef, workstreamId: change.workstreamId,
           by: REVIEWS_BY, title: reviewTitle(pull?.title, change.prNumber), prompt, pr: change.prUrl,
-          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind, funding: slot.funding });
+          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind });
         if (!slot.taskId) bind(task.taskId);
       } catch (error) {
         slot.failure = redact(oneLine(String(error), 500));
-        if (slot.funding?.includes(null) && error instanceof ToolError && error.code === "forbidden") {
-          slot.failure += " No verified requester for this shared review. Keep the assignment and retry only on a direct request from someone authorized for the account.";
-        }
         this.save(change, run);
       }
     }));
@@ -530,7 +515,7 @@ export class Reviews implements ReviewGate {
       const model = replacementModel(slot, run.slots, fallback.picks, fallback.models, exhausted);
       if (!model) continue;
       if (slot.taskId) retired.push(slot.taskId);
-      const replacement: Slot = { model, effort: slot.effort, funding: this.inheritedFunding(slot), substitutedFor: slot.substitutedFor ?? slot.model };
+      const replacement: Slot = { model, effort: slot.effort, substitutedFor: slot.substitutedFor ?? slot.model };
       run.slots[run.slots.indexOf(slot)] = replacement;
       notices.push(`Review at ${short(run.headSha)}: ${slot.model} ran out of ${slot.waiting ? "usage" : "credit"}. Substituting ${model} at ${slot.effort} effort.`);
     }
@@ -664,17 +649,17 @@ export class Reviews implements ReviewGate {
     return { headSha: run.headSha, reviewers: roster(run.slots), revision, models };
   }
 
-  async amend(input: ReviewAmendInput, authorize: (change: Change) => Slot["funding"],
+  async amend(input: ReviewAmendInput, authorize: (change: Change) => void,
     audit: (change: Change, before: Reviewer[], after: Reviewer[], supersededChoice?: RecordedChoice) => void) {
     const stale = () => new ToolError("invalid", "This review changed or is no longer available. Reload the PR and check its reviewers.");
     const current = () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.headSha !== input.headSha || input.confirm !== true) throw stale();
-      const funding = authorize(change);
+      authorize(change);
       const run = runOf(this.db, change.changeId);
       const assignment = this.assignment(change, run);
       if (!run || !assignment || assignment.revision !== input.revision) throw stale();
-      return { change, run, assignment, funding };
+      return { change, run, assignment };
     };
     await this.lock.run(async () => {
       const { change, run } = current();
@@ -682,12 +667,12 @@ export class Reviews implements ReviewGate {
       if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== input.headSha) throw stale();
       if (!run.settled) await this.scopeReports(change, run);
       const replacement = this.db.transaction(() => {
-        const { change, assignment, funding } = current();
+        const { change, assignment } = current();
         const issue = reviewerError(input.reviewers, assignment.models);
         if (issue) throw new ToolError("invalid", issue);
         const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort]).sort());
         if (picks(assignment.reviewers) === picks(input.reviewers)) throw new ToolError("invalid", "Choose a different reviewer list.");
-        const slots: Slot[] = input.reviewers.map(({ model, effort }) => ({ model, effort, mandate: "exact", funding }));
+        const slots: Slot[] = input.reviewers.map(({ model, effort }) => ({ model, effort, mandate: "exact" }));
         const retained = [...(run.retained ?? []), ...(run.settled?.filter(f => f.bucket === "note") ?? [])];
         const earlier = this.prior(change.changeId, run, retained);
         const retiring = [...(run.retiring ?? [])];
@@ -716,10 +701,7 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => {
-    funding: Slot["funding"];
-    retry(model: string, previous: Slot["funding"]): Slot["funding"];
-  }) {
+  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => void) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.projectRef.projectId !== project.projectId || change.projectRef.machineId !== project.machineId)
@@ -731,9 +713,8 @@ export class Reviews implements ReviewGate {
       const pending = run.pending;
       if (!pending || pending.request !== input.request || getCouncil(this.db, change.changeId)?.needsYou)
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
-      const authority = authorize?.(change);
+      authorize?.(change);
       const { action, groups, reason } = input;
-      const funding = action === "retry" ? undefined : authority?.funding;
       let next = run;
       const stopped: string[] = [];
       this.refreshFailure(change, run);
@@ -755,7 +736,7 @@ export class Reviews implements ReviewGate {
           // transfers responsibility for arranging the fix; a wake alone is not delivery.
           if (!change.taskId) run.sent = true;
         }
-        else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason, undefined, funding);
+        else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason);
         else throw new ToolError("invalid", "Send all open findings for a fix or give a reason to recheck.");
       } else {
         const offered = this.offered(change);
@@ -767,22 +748,14 @@ export class Reviews implements ReviewGate {
         if (action === "plan" && run.slots.length && !reason?.trim()) throw new ToolError("invalid", "Explain any change to an assigned plan. Never drop a required reviewer.");
         const failed = run.slots.flatMap(s => s.failure && s.taskId ? [s.taskId] : []);
         const reported = failed.some(id => this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ? AND sha = ? AND blocking > 0").get(id, run.headSha));
-        if (action === "retry" && authority) {
-          for (const slot of run.slots) {
-            if (slot.failure || reported) slot.funding = authority.retry(slot.model, this.inheritedFunding(slot));
-          }
-        } else if (action === "plan" && run.slots.length && authority) {
-          for (const reviewer of reviewers) authority.retry(reviewer.model, undefined);
-        }
         if ((action === "plan" && run.slots.length) || reported) {
           // Preserve any claims submitted before a crash, including when a new team must reassess them.
-          next = await this.begin(change, run, undefined, action === "retry" ? undefined : reviewers, funding);
+          next = await this.begin(change, run, undefined, action === "retry" ? undefined : reviewers);
         } else {
           stopped.push(...failed);
           next.slots = roster(reviewers).map((pick, i) => {
             const prior = action === "retry" ? run.slots[i] : undefined;
-            if (prior && !prior.failure) return prior;
-            return { ...pick, funding: funding ?? this.inheritedFunding(prior) };
+            return prior && !prior.failure ? prior : pick;
           });
         }
       }
