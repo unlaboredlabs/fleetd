@@ -64,6 +64,7 @@ import { behind } from "./up_to_date.ts";
 import { dropHealed, repoVerifying, verifying } from "./verify.ts";
 import { fixing, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
+import { writersBranch } from "../tasks/pr.ts";
 import { openBlocking } from "../reviews/read.ts";
 import { prKey } from "../reviews/verdict_input.ts";
 import type { HubDb } from "../store/db.ts";
@@ -2868,19 +2869,6 @@ const changeIds = (c: Change) => ({
   ...(c.taskId !== undefined ? { taskId: c.taskId } : {}),
 });
 
-
-/**
- * Whether a PR from `headRef` is the writer's: from its own branch, or from any other under the same
- * `<prefix>T<n>-` (`fleetd/T7-pricing-2`, `fleetd/T7-cloud-pin`), so a second PR in any of the bot's repos is its too.
- * A branch with no `T<n>-` of its task in it keeps the older rule: the branch itself, or `<branch>-<anything>`.
- */
-export function writersBranch(taskId: string, branch: string, headRef: string): boolean {
-  if (headRef === branch) return true;
-  const at = branch.indexOf(`${taskId}-`);
-  const own = at >= 0 && (at === 0 || !/[A-Za-z0-9]/.test(branch[at - 1]!)) ? branch.slice(0, at + taskId.length + 1) : `${branch}-`;
-  return headRef.length > own.length && headRef.startsWith(own);
-}
-
 /** A writer's ready PR (a slice): it goes on the train now, as its task's. */
 export async function sliceReady(train: Train, projectRef: ProjectRef, taskId: string, prUrl: string): Promise<Change> {
   const writer = train.host.task(taskId);
@@ -2890,4 +2878,4 @@ export async function sliceReady(train: Train, projectRef: ProjectRef, taskId: s
   return train.enqueue(projectRef, { taskId, prUrl });
 }
 
-export { GhError, isHeld };
+export { GhError, isHeld, writersBranch };

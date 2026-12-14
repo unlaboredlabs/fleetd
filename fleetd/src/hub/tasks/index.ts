@@ -1760,7 +1760,7 @@ export class Tasks {
     let retry = false;
     let skipped: string | undefined;
     try {
-      const found = await within(PR_LOOKUP_TIMEOUT_MS, this.ports.branchPr(remote, task.branch).then((pr) => ({ pr })));
+      const found = await within(PR_LOOKUP_TIMEOUT_MS, this.ports.branchPr(remote, task.branch, task.taskId).then((pr) => ({ pr })));
       if (found === undefined) throw { kind: "unread", why: "the host did not answer" } satisfies BranchPrError;
       host = found.pr;
     } catch (error) {

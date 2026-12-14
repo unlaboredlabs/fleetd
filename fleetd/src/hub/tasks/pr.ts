@@ -33,6 +33,32 @@ export function openElseMerged(repo: string, pulls: readonly BranchPull[]): stri
   return pull ? `https://github.com/${repo}/pull/${pull.number}` : undefined;
 }
 
+/** A PR GitHub lists open in a repo (`pulls?state=open`), as the writer's lookup reads it. */
+export type OpenHeadPull = { number: number; draft?: boolean; head: { ref: string; repo?: { full_name: string } | null } };
+
+/**
+ * Whether a PR from `headRef` is the writer's: from its own branch, or from any other under the same
+ * `<prefix>T<n>-` (`fleetd/T7-pricing-2`, `fleetd/T7-cloud-pin`), so a second PR in any of the bot's repos is its too.
+ * A branch with no `T<n>-` of its task in it keeps the older rule: the branch itself, or `<branch>-<anything>`.
+ */
+export function writersBranch(taskId: string, branch: string, headRef: string): boolean {
+  if (headRef === branch) return true;
+  const at = branch.indexOf(`${taskId}-`);
+  const own = at >= 0 && (at === 0 || !/[A-Za-z0-9]/.test(branch[at - 1]!)) ? branch.slice(0, at + taskId.length + 1) : `${branch}-`;
+  return headRef.length > own.length && headRef.startsWith(own);
+}
+
+/**
+ * The writer's newest open, non-draft PR in `repo` from another of its branches (`writersBranch`), not a fork's: a
+ * resumed writer's second PR, once the one of its own branch merged. `open` as GitHub lists it, newest first.
+ */
+export function writersOpenPr(repo: string, taskId: string, branch: string, open: readonly OpenHeadPull[]): string | undefined {
+  const pull = open.find(
+    (p) => p.draft !== true && p.head.ref !== branch && writersBranch(taskId, branch, p.head.ref) && p.head.repo?.full_name.toLowerCase() === repo.toLowerCase(),
+  );
+  return pull ? `https://github.com/${repo}/pull/${pull.number}` : undefined;
+}
+
 /** "github.com/acme/shop" from any form of a remote URL: https, ssh, scp-like `git@host:path`, with or without `.git`. */
 export function shortRemote(url: string): string {
   let u = url.trim().replace(/\/+$/, "");

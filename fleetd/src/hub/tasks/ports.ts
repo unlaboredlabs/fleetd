@@ -73,7 +73,7 @@ import { usage } from "../usage/wire.ts";
 import { work } from "../work/index.ts";
 import type { CiGitHub, MergeReads } from "./ci_wait.ts";
 import { KEPT_STEPS } from "./kept_rules.ts";
-import { type BranchPrError, type BranchPull, githubRepo, hostError, openElseMerged } from "./pr.ts";
+import { type BranchPrError, type BranchPull, githubRepo, hostError, type OpenHeadPull, openElseMerged, writersOpenPr } from "./pr.ts";
 import { PortError, portError, type LaunchRequest, workspaceOf } from "./launch.ts";
 
 export { PortError, portError, type LaunchRequest, type Worktree, workspaceOf } from "./launch.ts";
@@ -178,8 +178,11 @@ export interface TaskPorts {
   defaultBranch(machineId: MachineId, cwd: string): Promise<string | undefined>;
   /** What the thread changed; undefined when the node could not say. */
   changes(thread: ThreadRef): Promise<ThreadChanges | undefined>;
-  /** The open, else merged, PR whose head is `branch` in the repo at `remote`. Throws a BranchPrError. */
-  branchPr(remote: string, branch: string): Promise<string | undefined>;
+  /**
+   * The PR whose head is `branch` in the repo at `remote`: its open one; else task `taskId`'s newest open one from another
+   * of its branches (`writersOpenPr`); else its merged one. Throws a BranchPrError.
+   */
+  branchPr(remote: string, branch: string, taskId: TaskId): Promise<string | undefined>;
   /** The train queues a finished task's PR found after its `task.completed`. */
   prFound(taskId: TaskId): void;
   /** What the thread waits on a human for, if anything. */
@@ -421,29 +424,35 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         return undefined;
       }
     },
-    branchPr: async (remote, branch) => {
+    branchPr: async (remote, branch, taskId) => {
       const repo = githubRepo(remote);
       if (repo === undefined) throw { kind: "no_reader" } satisfies BranchPrError;
       const train = hooks().train;
       if (!train) throw { kind: "unread", why: "the train's GitHub reader isn't running yet" } satisfies BranchPrError;
       const owner = repo.split("/")[0] ?? "";
-      const path = `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=10`;
-      let answer: Awaited<ReturnType<typeof train.github.get>>;
-      try {
-        answer = await train.github.get(path);
-      } catch (error) {
-        const e = error as { kind?: string; message?: string };
-        console.warn(`tasks: branch PR not read (${remote} ${branch}): ${e.message}`);
-        if (e.kind === "auth") throw { kind: "refused", why: "gh not logged in" } satisfies BranchPrError;
-        if (e.kind === "missing") throw { kind: "refused", why: "gh not installed" } satisfies BranchPrError;
-        throw { kind: "unread", why: e.message ?? String(error) } satisfies BranchPrError;
-      }
-      if (!answer.ok) {
-        console.warn(`tasks: branch PR not read (${remote} ${branch}): ${answer.status} ${answer.message}`);
-        throw hostError(answer.status, answer.message);
-      }
-      if (!Array.isArray(answer.value)) throw { kind: "unread", why: `gh api ${path} returned an unexpected shape` } satisfies BranchPrError;
-      return openElseMerged(repo, answer.value as BranchPull[]);
+      const list = async (path: string): Promise<unknown[]> => {
+        let answer: Awaited<ReturnType<typeof train.github.get>>;
+        try {
+          answer = await train.github.get(path);
+        } catch (error) {
+          const e = error as { kind?: string; message?: string };
+          console.warn(`tasks: branch PR not read (${remote} ${branch}): ${e.message}`);
+          if (e.kind === "auth") throw { kind: "refused", why: "gh not logged in" } satisfies BranchPrError;
+          if (e.kind === "missing") throw { kind: "refused", why: "gh not installed" } satisfies BranchPrError;
+          throw { kind: "unread", why: e.message ?? String(error) } satisfies BranchPrError;
+        }
+        if (!answer.ok) {
+          console.warn(`tasks: branch PR not read (${remote} ${branch}): ${answer.status} ${answer.message}`);
+          throw hostError(answer.status, answer.message);
+        }
+        if (!Array.isArray(answer.value)) throw { kind: "unread", why: `gh api ${path} returned an unexpected shape` } satisfies BranchPrError;
+        return answer.value;
+      };
+      const own = (await list(`repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=10`)) as BranchPull[];
+      if (own.some((p) => p.state === "open")) return openElseMerged(repo, own);
+      // None open on its branch: a resumed writer's newer PR from another of its branches, before the merged one.
+      const open = (await list(`repos/${repo}/pulls?state=open&sort=created&direction=desc&per_page=100`)) as OpenHeadPull[];
+      return writersOpenPr(repo, taskId, branch, open) ?? openElseMerged(repo, own);
     },
     prFound: (taskId) => {
       const train = hooks().train;
