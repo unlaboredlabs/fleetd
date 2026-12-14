@@ -625,17 +625,25 @@ export class Train {
     }
   }
 
-  newerWriter(change: Change, after: string) {
+  newerWriter(change: Change, after: string, displaced?: string[]) {
     const key = prKey(change.prUrl);
-    const writer = this.host.prWriters(change, numberOf(after)).find(writer =>
-      [writer.pr, writer.prUrl].some(url => url && prKey(url) === key))?.taskId;
-    if (!writer) return;
     const override = this.records.wait(change.changeId, WRITER_OVERRIDE);
-    if (override && override.head === change.taskId && numberOf(writer) <= numberOf(override.state)) return;
-    return writer;
+    const cutoff = override && override.head === change.taskId ? numberOf(override.state) : 0;
+    let current = after;
+    for (;;) {
+      const matches = this.host.prWriters(change, numberOf(current)).filter(writer =>
+        numberOf(writer.taskId) > cutoff && [writer.pr, writer.prUrl].some(url => url && prKey(url) === key));
+      const next = matches[0];
+      if (!next) return current === after ? undefined : current;
+      for (const other of matches.slice(1)) {
+        if (next.workstreamId !== change.workstreamId || other.workstreamId === change.workstreamId) displaced?.push(other.taskId);
+      }
+      if (current !== after) displaced?.push(current);
+      current = next.taskId;
+    }
   }
 
-  assignWriter(change: Change, taskId: string, explicit = false) {
+  assignWriter(change: Change, taskId: string, explicit = false, displaced: string[] = []) {
     const { changeId, taskId: previous } = change;
     return this.records.db.transaction(() => {
       const assigned = this.update(changeId, undefined, stored => ({ ...stored, taskId }));
@@ -646,7 +654,9 @@ export class Train {
         if (newest) this.records.startWait(assigned, WRITER_OVERRIDE, taskId, this.nowMs(), newest.taskId);
       }
       if (previous && previous !== taskId) {
-        this.records.startWait(assigned, `former_writer:${previous}`, assigned.headSha, this.nowMs(), taskId);
+        for (const former of [previous, ...displaced]) {
+          this.records.startWait(assigned, `former_writer:${former}`, assigned.headSha, this.nowMs(), taskId);
+        }
         this.transferWriterWaits(assigned);
       }
       return assigned;
@@ -656,26 +666,31 @@ export class Train {
   transferWriterWaits(change: Change) {
     const { taskId, prUrl } = change;
     if (!taskId) return;
-    const waits = this.records.db.all<{ rowid: number; task_id: string }>(
-      `SELECT rowid, task_id FROM ci_waits WHERE url = ? COLLATE NOCASE
-       ORDER BY merged IS NOT NULL DESC, task_id = ? DESC`, [prUrl, taskId]);
-    const [keep, ...duplicates] = waits.filter(wait => {
+    const waits = this.records.db.all<{ rowid: number; task_id: string; merging: number }>(
+      `SELECT rowid, task_id, merged IS NOT NULL AS merging FROM ci_waits WHERE url = ? COLLATE NOCASE
+       ORDER BY task_id = ? DESC, merging DESC`, [prUrl, taskId]);
+    const [keep, ...others] = waits.filter(wait => {
       if (wait.task_id === taskId || this.records.wait(change.changeId, `former_writer:${wait.task_id}`)) return true;
       const task = this.host.task(wait.task_id);
       return task?.kind === "write" && task.workstreamId === change.workstreamId && sameRef(task.projectRef, change.projectRef) &&
         [task.pr, task.prUrl].some(url => url && prKey(url) === prKey(prUrl));
     });
-    if (!keep || (keep.task_id === taskId && !duplicates.length)) return;
+    if (!keep || (keep.task_id === taskId && !others.length)) return;
     this.records.db.transaction(db => {
-      for (const wait of duplicates) db.query("DELETE FROM ci_waits WHERE rowid = ?").run(wait.rowid);
+      const distinct = others.find(wait => wait.merging !== keep.merging);
+      if (distinct) this.records.startWait(change, `former_writer:${distinct.task_id}`, change.headSha, this.nowMs(), taskId);
+      for (const wait of others) {
+        if (wait !== distinct) db.query("DELETE FROM ci_waits WHERE rowid = ?").run(wait.rowid);
+      }
       if (keep.task_id !== taskId) db.query("UPDATE ci_waits SET task_id = ? WHERE rowid = ?").run(taskId, keep.rowid);
     });
   }
 
   withWriter(change: Change): Change {
     const current = this.records.get(change.changeId) ?? change;
-    const writer = current.taskId && this.newerWriter(current, current.taskId);
-    if (writer) this.assignWriter(current, writer);
+    const displaced: string[] = [];
+    const writer = current.taskId && this.newerWriter(current, current.taskId, displaced);
+    if (writer) this.assignWriter(current, writer, false, displaced);
     return { ...change, taskId: writer ?? current.taskId };
   }
 

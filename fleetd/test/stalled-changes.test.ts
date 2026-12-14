@@ -104,6 +104,69 @@ test("another open order can take over only by naming the PR and the replaced wr
   expect(writerOf(kit.train, change.prUrl)).toBe(local.taskId);
 });
 
+for (const source of ["local", "recovery", "separate recovery"]) {
+  test(`a recovery that names the intermediate ${source} writer gets the first wake`, async () => {
+    const kit = rig();
+    const first = kit.writer("failed", `https://github.com/${repo}/pull/7`);
+    const change = kit.park(7, first);
+    const other = workstream(kit.hub, PROJECT, "Recover web");
+    const replace = (notDuplicateOf: string[], order = other) => {
+      const task = { ...first, taskId: "", workstreamId: order.workstreamId, state: "running" as const, notDuplicateOf };
+      return TaskRecords.create(kit.hub.db.conn, task);
+    };
+    const order = source === "separate recovery" ? workstream(kit.hub, PROJECT, "First recovery") : other;
+    const middle = source === "local" ? kit.writer("done", change.prUrl) : replace([first.taskId], order);
+    kit.wait(middle, change.prUrl);
+    const current = replace([first.taskId, middle.taskId]);
+    const sent: string[] = [];
+    kit.host.messageTask = async (_, __, taskId) => { sent.push(taskId); };
+    await kit.train.tellAuthor(change, "conflicts with main");
+    const service = tasks(kit.hub);
+    service.message = async (_, taskId) => {
+      sent.push(taskId);
+      return service.get(taskId)!;
+    };
+    await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
+      writer: target => writerOf(kit.train, targetUrl(target)),
+      read: async () => ({ kind: "running" }),
+      merge: async () => ({ kind: "merged" }),
+    });
+    expect(sent).toEqual([current.taskId, current.taskId]);
+  });
+}
+
+for (const late of [false, true]) {
+  test(`green CI ${late ? "after review" : "during review"} does not consume an inherited merge wait`, async () => {
+    const kit = rig();
+    const old = kit.writer("running", `https://github.com/${repo}/pull/7`);
+    const change = kit.park(7, old, { state: late ? "ready" : "reviewing" });
+    const current = kit.writer("running", change.prUrl);
+    if (!late) kit.wait(old, change.prUrl);
+    kit.wait(current, change.prUrl, false);
+    const sent: string[] = [];
+    const service = tasks(kit.hub);
+    service.message = async (_, taskId, text) => {
+      sent.push(`${taskId}: ${text.split(" ")[0]}`);
+      return service.get(taskId)!;
+    };
+    const state = () => kit.train.records.get(change.changeId)!.state;
+    const poll = () => pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
+      writer: target => writerOf(kit.train, targetUrl(target)), state,
+      read: async () => {
+        if (late) kit.wait(old, change.prUrl);
+        return { kind: "finished", label: head, failing: [], total: 1 };
+      },
+      merge: async () => state() === "merged" ? { kind: "merged" } : { kind: "pending" },
+    });
+    await poll();
+    const green = late ? [] : [`${current.taskId}: CI`];
+    expect(sent).toEqual(green);
+    kit.train.update(change.changeId, undefined, stored => ({ ...stored, state: "merged" }));
+    await poll();
+    expect(sent).toEqual([...green, `${current.taskId}: A`]);
+  });
+}
+
 for (const scenario of ["mixed waits", "skipped writer", "late wait"]) {
   test(`a pending merge reaches only the current writer: ${scenario}`, async () => {
     const kit = rig();
@@ -163,19 +226,23 @@ test("a takeover during a CI read keeps the replacement's own merge wait instead
   kit.wait(old, change.prUrl, false);
   const service = tasks(kit.hub);
   const sent: string[] = [];
+  let merged = false;
   service.message = async (_, taskId) => {
     sent.push(taskId);
     return service.get(taskId)!;
   };
   const poll = () => pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
     writer: target => writerOf(kit.train, targetUrl(target)),
+    state: () => merged ? "merged" : "reviewing",
     read: async () => {
+      if (merged) return { kind: "over", why: "was merged" };
       kit.wait(kit.writer("done", change.prUrl), change.prUrl);
       return { kind: "finished", label: head, failing: ["tests"], total: 1 };
     },
     merge: async () => ({ kind: "merged" }),
   });
   expect(await poll()).toBe(0);
+  merged = true;
   expect(await poll()).toBe(1);
   expect(sent).toEqual(["T2"]);
 });

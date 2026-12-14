@@ -185,8 +185,8 @@ export class HubHost implements TrainHost {
 
   prWriters(change: Change, after: number) {
     const { machineId, projectId } = change.projectRef;
-    return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null }>(
-      `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl
+    return this.hub.db.all<{ taskId: string; workstreamId: string; pr: string | null; prUrl: string | null }>(
+      `SELECT 'T' || n AS taskId, workstream_id AS workstreamId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl
        FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND n > ?4
        AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write'
        AND (workstream_id = ?3 OR (
