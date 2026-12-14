@@ -54,6 +54,7 @@ import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
+import * as clone from "../worktree/clone.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
@@ -1382,7 +1383,7 @@ export class SessionService {
   }
 
   #worktreesDir(projectId: string): string {
-    return join(this.home, "worktrees", projectId);
+    return clone.worktrees(this.home, projectId);
   }
 
   async #projectWorktrees(projectId: string): Promise<SessionOutput> {
@@ -1406,6 +1407,8 @@ export class SessionService {
   async #projectRemove(projectId: string, removeWorktrees: boolean, erase: boolean, removeFolder: boolean): Promise<SessionOutput> {
     const project = this.store.project(projectId);
     const ids = this.store.sessions().filter((r) => r.summary.projectId === projectId);
+    if (removeWorktrees && ids.some((row) => clone.onVolume(this.home, row.local.cwd)) && !clone.mounted(this.home))
+      throw invalid("worktree volume missing: mount it before removing this bot's worktrees");
     // All at once: a busy agent's claude takes its few seconds' grace to stop, and one after another a bot with many
     // took that many times as long.
     const stopping = ids.filter((row) => this.#live.has(row.summary.sessionId)).map((row) => this.#stop(row.summary.sessionId, false, "the bot was removed"));
@@ -1416,7 +1419,8 @@ export class SessionService {
     // bot with hundreds of agents' sessions answers its delete at once rather than past the hub's wait.
     // Its worktrees and folder go after them, as before.
     const workers = ids.filter((row) => row.local.role === "worker").map((row) => hostDir(this.home, row.summary.sessionId));
-    const worktreesDir = this.#worktreesDir(projectId);
+    const worktreeDirs = [join(this.home, "worktrees", projectId)];
+    if (clone.mounted(this.home)) worktreeDirs.push(join(this.home, "worktrees", ".cow", projectId));
     void (async () => {
       for (const dir of workers) {
         try {
@@ -1427,10 +1431,12 @@ export class SessionService {
       }
       try {
         if (removeWorktrees && project) {
-          try {
-            await worktree.removeAll(project.workspaceRoot, worktreesDir);
-          } catch {}
-          await rm(worktreesDir, { recursive: true, force: true });
+          for (const dir of worktreeDirs) {
+            try {
+              await worktree.removeAll(project.workspaceRoot, dir);
+            } catch {}
+            await rm(dir, { recursive: true, force: true });
+          }
           await warm.dropPool(this.home, project.workspaceRoot);
         }
         if (erase && removeFolder && project) await rm(project.workspaceRoot, { recursive: true, force: true });
@@ -2572,7 +2578,7 @@ export class SessionService {
     // packages, so an edit under its node_modules never reaches bun's shared cache or another worktree.
     for (const [k, v] of jobsEnv(env, buildJobsHere())) env[k] = v;
     addToPath(this.home, selfArgv(), env);
-    bunCopies.addToPath(this.home, env);
+    bunCopies.addToPath(this.home, env, row.local.hosted ? undefined : row.local.cwd);
     // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them: Codex's shell
     // keeps the environment of its spawn, where a token renewed since never reaches.
     const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
@@ -3321,6 +3327,7 @@ export class SessionService {
    * is there, or for a session in the root. */
   async #lostWorktree(row: SessionRow): Promise<worktree.Source | undefined> {
     const { baseRef, branch, cwd, workspaceRoot, orderId } = row.local;
+    if (baseRef && clone.onVolume(this.home, cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${cwd}`);
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
     return worktree.source(workspaceRoot, branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
   }
@@ -3455,7 +3462,7 @@ export class SessionService {
     };
     const place = pick({ sessionId: id, dir: hostDir(this.home, id), role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(hostedOf(row.local.hosted) ? { hosted: hostedOf(row.local.hosted)! } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     // Installs on this machine copy packages out of bun's shared cache, as the agent's own do (bun_copies.ts).
-    if (place.kind === "process") bunCopies.addToPath(this.home, env);
+    if (place.kind === "process") bunCopies.addToPath(this.home, env, row.local.cwd);
     // A box starts from its bot's computer image where one is ready for this setup (place/image.ts): its setup ran there.
     const image = place.kind === "process" || !takesImage(row.local) ? undefined : images()?.use(row.summary.projectId, plan, row.local.cwd, id, hostedOf(row.local.hosted), row.local.baseRef);
     const outcome = await setup.run(
@@ -3828,6 +3835,7 @@ export class SessionService {
     const checkRemoval = () => {
       if (!removeWorktree) return;
       const session = this.#session(id);
+      if (clone.onVolume(this.home, session.local.cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${session.local.cwd}`);
       if (session.summary.worktreePath && (!session.local.baseRef || session.summary.worktreePath !== session.local.cwd))
         throw invalid(`session ${id} not removed: cannot verify its working folder`);
       if (session.local.superseded || this.#hasSuccessor(session))

@@ -20,6 +20,18 @@ bun src/main.ts hub start --home "$TMPDIR/hub" --listen 127.0.0.1:4795   # from 
 Never point it at the live hub's home or database: tests and runs use a fresh `--home` under `$TMPDIR`, and set
 `FLEETD_HOME` too, so nothing reads `~/.fleetd`.
 
+## Worktree storage
+
+New checkouts on APFS or a reflink-capable Linux filesystem share blocks, not writable files. Git still does
+the checkout. The node replaces byte-identical tracked files (16 KiB–32 MiB) with private clones from a
+per-project `.template`, keeping only the latest set of blobs. It never does this to an existing checkout.
+The probe runs once per volume; unsupported volumes keep Git's files and Bun's private copies.
+
+If the node home is on ext4, a separate clone-capable filesystem can be mounted at `<node home>/worktrees/.cow`.
+Use a real mount, not a symlink. Only new sessions go there. Local Bun installs use a cache on that same volume
+unless `BUN_INSTALL_CACHE_DIR` is set. Older sessions keep their original paths. Keep the mount available while
+any sessions use it: if absent, the node refuses to recreate or remove those checkouts on the underlying disk.
+
 ## Layout
 
 | Path | What |
