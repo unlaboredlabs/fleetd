@@ -3,8 +3,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { readable, requireRole } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
-import { requireOrderAccount } from "../leads/order_account.ts";
-import { TaskRecords } from "../tasks/records.ts";
+import { requireTaskThread } from "../leads/order_account.ts";
 import { cap, queuePorts, unknownMachine, unknownThread } from "../leads/seams.ts";
 import { store } from "../store/hub_store.ts";
 import { WakeInvalid, wakes } from "./index.ts";
@@ -21,8 +20,7 @@ export function register(tools: Registry): void {
   tools.add("wake_set", (hub, caller, input) => {
     requireRole(caller, "operate", input.target.machineId);
     requireKnownThread(hub, input.target);
-    const task = TaskRecords.byThread(hub.db.conn, input.target)?.task;
-    if (task) requireOrderAccount(hub, task.projectRef, task.workstreamId);
+    requireTaskThread(hub, input.target, caller);
     let set: { wakeId: string; nextRunAt: string };
     try {
       set = wakes(hub).set({

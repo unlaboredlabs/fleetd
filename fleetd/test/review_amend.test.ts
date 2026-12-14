@@ -84,10 +84,7 @@ test("only an active owner device with authority over this order can see or conf
   }));
   const session = (await rpc("initialize")).headers.get("mcp-session-id")!;
   expect(await (await rpc("tools/call", session)).json()).toMatchObject({ error: { code: -32602 } });
-  // Another person's approved order is still work inside an order: only its starter leaving stops it.
   hub.db.conn.query("UPDATE workstreams SET data = ? WHERE n = 1").run(JSON.stringify({ ...order, startedBy: admin }));
-  expect((await read()).reviewAssignment).toBeDefined();
-  hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(admin.personId);
   expect((await read()).reviewAssignment).toBeUndefined();
   expect(await amend(body)).toMatchObject({ error: { error: { code: "forbidden" } } });
   expect(run()).toEqual(before);

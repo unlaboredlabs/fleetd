@@ -9,7 +9,8 @@ import { registerLeadCalls as briefs } from "../src/hub/leads/calls.ts";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { ClaudeAccountStore, orderRefusal } from "../src/hub/claude_accounts/index.ts";
+import { ClaudeAccountStore, forTask, orderRefusal } from "../src/hub/claude_accounts/index.ts";
+import { forLaunch } from "../src/hub/model_accounts/index.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadOrigin, requester } from "../src/hub/leads/inputs.ts";
@@ -29,16 +30,20 @@ import { steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
+import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
+import { wakes } from "../src/hub/wakes/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { answering, nodeTurn, turnFor } from "./lead-input.ts";
 import { FakePorts, GIB } from "./tasks-kit.ts";
-import { AT, kit, project, workstream } from "./work-kit.ts";
+import { AT, key, kit, project, workstream } from "./work-kit.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
 const thread = { machineId: bot.machineId, threadId: "th-lead" };
 const ada = { personId: "p-ada", name: "Ada" };
 const bo = { personId: "p-bo", name: "Bo" };
+const device = (person: typeof ada) => key("operate", { human: true, name: person.name, person });
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; });
 
@@ -228,6 +233,24 @@ test("an approved fix writer starts from a red-main CI wake, on a shared order a
   expect(readWorkstream(k.hub.db.conn, k.order)?.startedBy).toEqual(ada);
 });
 
+test("another bot's project_message opens a shared order and starts its writer in that same turn", async () => {
+  const { hub, callLead, ports } = await setup("write");
+  const accounts = new ClaudeAccountStore(hub.db);
+  accounts.putHubApi(held);
+  accounts.setSettings({ membersUseHubApi: false });
+  ports.claudeRefusal = hubTaskPorts(hub).claudeRefusal;
+  const text = "Add an export";
+  const ask = chat(hub).add(bot, { author: "agent", by: "Storefront", lead: { handle: "N1" }, text, delivery: "turn" }).message;
+  answering(hub, bot, ask);
+  const opened = await callLead({ op: "brief_create", asked: ask.lead!.handle, text, brief: { goal: text, why: "Report", constraints: [], pointers: [], doneWhen: ["Ready"] } });
+  if ("error" in opened) throw new Error(opened.error.message);
+  const workstreamId = String(opened.result.workstreamId);
+  expect(readWorkstream(hub.db.conn, workstreamId)?.startedBy).toBeUndefined();
+  expect(await callLead({ op: "task_spawn", workstreamId, kind: "write", title: text, prompt: text })).toMatchObject({ result: { task: { workstreamId, state: "running" } } });
+  expect(ports.launches.at(-1)?.request.orderId).toBe(workstreamId);
+  expect(forTask(hub.db, () => "runs", bot, workstreamId, bot.machineId)).toEqual({ kind: "hub" });
+});
+
 test("the lead answers its own agent's question in a turn another person's message started", async () => {
   const k = await setup();
   const asked = await k.callLead({ op: "ask_lead", question: "Which table?" }, k.task.threadRef!.threadId);
@@ -254,6 +277,81 @@ test("the lead steers and resumes its own agent from another bot's text wake", a
   await flush({ kind: "line", line: "factory", text: "Another bot asks: and the averages" });
   expect(await k.callLead({ ...k.message, message: "Add the averages too" })).toMatchObject({ result: { op: "task_message" } });
   expect(k.tasks.get(k.task.taskId)).toMatchObject({ state: "running", attempt: k.task.attempt + 1 });
+});
+
+test("a local shell cannot spend the owner's plan, but the bot's own shared work still can", async () => {
+  const { hub, accounts, ports, workspaceRoot, order, shared, message } = await sharedOrder();
+  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  expect(forTask(hub.db, () => "runs", bot, shared, bot.machineId)).toEqual({ kind: "person", personId: ada.personId });
+  const shell = (call: LeadCall) => leadCalls(hub).answer(bot.machineId, { id: "local", cwd: workspaceRoot, call });
+  const opened = await shell({ op: "brief_create", text: "Export", brief: { goal: "Export", why: "Report", constraints: [], pointers: [], doneWhen: ["Ready"] } });
+  expect(opened).toMatchObject({ error: { code: "forbidden" } });
+  const spawn = { op: "task_spawn", kind: "read", title: "Export", prompt: "Check the export" } as const;
+  expect(await shell({ ...spawn, workstreamId: shared })).toMatchObject({ error: { code: "forbidden" } });
+  expect(await shell({ ...spawn, workstreamId: order })).toMatchObject({ error: { code: "forbidden" } });
+  expect(await shell(message)).toMatchObject({ error: { code: "forbidden" } });
+  expect(ports.launches).toHaveLength(1);
+});
+
+test("only the starter can steer a personal task directly or give its finished agent a new assignment", async () => {
+  const { hub, task, direct, refused, ok, sent } = await sharedOrder();
+  expect(await refused(device(bo), "steer_send", direct)).toBe("forbidden");
+  await ok(device(ada), "steer_send", direct);
+  expect(sent).toEqual([task.threadRef!.threadId]);
+  TaskRecords.put(hub.db.conn, { task: { ...task, state: "done" } });
+  expect(await refused(device(bo), "steer_send", { ...direct, clientRequestId: "continue" })).toBe("forbidden");
+  expect(hub.db.all("SELECT 1 FROM steers")).toHaveLength(1);
+});
+
+test("only the starter can schedule a personal task, and cancelling it blocks new schedules", async () => {
+  const { hub, task, tasks, lead, refused, ok } = await sharedOrder();
+  const wake = { target: task.threadRef, schedule: { kind: "every", everySec: 60 }, once: false, message: "Check", clientRequestId: "repeat" };
+  expect(await refused(device(bo), "wake_set", wake)).toBe("forbidden");
+  await ok(device(ada), "wake_set", wake);
+  await tasks.stop(lead, task.taskId);
+  expect(await refused(device(ada), "wake_set", { ...wake, clientRequestId: "again" })).toBe("invalid");
+  expect(wakes(hub).list({})).toHaveLength(1);
+});
+
+for (const end of ["cancel", "close"]) {
+  test(`scheduled and offline task wakes do not dispatch after ${end}`, async () => {
+    const { hub, task, tasks, lead, clock, ok, queue, sent, order } = await sharedOrder();
+    const timer = wakes(hub);
+    const { wakeId } = await ok(device(ada), "wake_set", {
+      target: task.threadRef, schedule: { kind: "every", everySec: 60 }, once: false, message: "Check", clientRequestId: "repeat",
+    });
+    queue.stop();
+    queue.writer.isConnected = () => false;
+    queuePorts(hub).send = queue.send.bind(queue);
+    clock.ms += 60_000;
+    await timer["fire"](timer.get(wakeId)!, 0, false);
+    expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(1);
+    if (end === "cancel") await tasks.stop(lead, task.taskId);
+    else hub.db.conn.query("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done') WHERE n = ?").run(Number(order.slice(1)));
+    queue.writer.isConnected = () => true;
+    const restarted = new WriteQueue(hub, queue.writer);
+    await restarted["flush"](bot.machineId);
+    expect(sent).toEqual([]);
+    queuePorts(hub).send = restarted.send.bind(restarted);
+    clock.ms += 60_000;
+    await timer["fire"](timer.get(wakeId)!, 1, false);
+    expect(sent).toEqual([]);
+    expect(timer.get(wakeId)?.state).toBe("cancelled");
+  });
+}
+
+test("automatic reviewers and delayed launches cannot move a departed starter's order to the new owner", async () => {
+  const { hub, accounts, order, ports } = await sharedOrder();
+  hub.db.conn.query("UPDATE people SET role = 'owner' WHERE person_id = ?").run(bo.personId);
+  hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(ada.personId);
+  accounts.putSubscription(bo.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+  ports.claudeRefusal = hubTaskPorts(hub).claudeRefusal;
+  await expect(new HubHost(hub).spawnReview({ projectRef: bot, workstreamId: order, by: "train", title: "Review", prompt: "Review", pr: "https://github.com/devbox/shop/pull/42" }))
+    .rejects.toThrow("no longer on this workspace");
+  expect(ports.launches).toHaveLength(1);
+  expect(forTask(hub.db, () => "runs", bot, order, bot.machineId)).toHaveProperty("message");
+  expect(forLaunch(hub.db, "gpt-6.3-astra", order, bot.machineId, () => "runs")).toHaveProperty("message");
 });
 
 test("a new order binds only the person whose own message opened it, never another person's account", async () => {
