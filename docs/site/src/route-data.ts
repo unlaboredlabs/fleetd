@@ -1,6 +1,6 @@
 import { defineRouteMiddleware } from "@astrojs/starlight/route-data";
 
-// Pages are built as docs/<page>.html (build.format "file", astro.config.mjs) and served by Vercel's cleanUrls at
+// Pages are built as docs/<page>.html (build.format "file", astro.config.mjs) and served by the Worker at
 // /docs/<page>, which is where a page's canonical link, og:url, the site title, the sidebar and Previous/Next point: the .html address
 // only redirects there, a round trip a click.
 const clean = (href: string): string => href.replace(/\/index\.html$/u, "").replace(/\.html$/u, "");

@@ -16,7 +16,7 @@ GEMINI.md
 /.local/
 # The docs: the Vercel build of site/ builds them from docs/site, with their search index (site/README.md).
 /site/docs/
-# The Vercel build's assembled output directory (site/build.mjs, outputDirectory in site/vercel.json).
+# Worker static assets assembled by site/build.mjs.
 /site/dist/
 /.wrangler/
 /site/cloudflare/.wrangler/

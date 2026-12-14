@@ -1,6 +1,6 @@
 // The update manifests as expo-updates reads them: the multipart body its iOS reader splits, the expo-signature
 // dictionary checked against a code signing certificate made as `npx expo-updates codesigning:generate` makes one, the
-// asset hashes, and site/vercel.json's route from the request's headers to the file the release writes.
+// asset hashes, and site/cloudflare/worker.mjs's route from the request's headers to the file the release writes.
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import {
 } from "@expo/code-signing-certificates";
 import { parseDictionary } from "structured-headers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { manifest, serve } from "../../../site/cloudflare/worker.mjs";
 import { ALG, BOUNDARY, HERMES_MAGIC, KEY_ID, type Manifest, publish } from "./updates";
 
 const RUNTIME = "c000c8604aa0d2894156f26ad966e2a8e5ec81ae";
@@ -137,7 +138,7 @@ describe("update manifests", () => {
   it("refuse a runtime version the route wouldn't match", () => {
     expect(() =>
       publish({ dist: exported(), out: mkdtempSync(join(tmpdir(), "updates-out-")), url: URL, channel: "edge", privateKeyPem: keyPem, runtimes: { ios: "../x" }, createdAt: "" }),
-    ).toThrow("isn't one site/vercel.json routes");
+    ).toThrow("isn't one site/cloudflare/worker.mjs routes");
   });
 
   it("carry what takes a phone back should they be pulled: the update everyone had, signed again as a newer one", () => {
@@ -165,48 +166,28 @@ describe("update manifests", () => {
   });
 });
 
-type Rule = { source: string; has?: { type: string; key: string; value: string }[]; destination: string };
-type RedirectRule = { source: string; destination: string; permanent?: boolean; statusCode?: number };
-type HeaderRule = { source: string; headers: { key: string; value: string }[] };
-const vercel = JSON.parse(readFileSync(join(__dirname, "../../../site/vercel.json"), "utf8")) as {
-  redirects: RedirectRule[];
-  rewrites: Rule[];
-  headers: HeaderRule[];
-};
 const R2_UPDATES = "https://media.unlabored.net/updates";
 
-/** The path Vercel rewrites a request to: the first rule for the path whose header conditions all match (anchored, as
- * Vercel's are), with their named groups put in the destination. */
-function route(path: string, headers: Record<string, string>): string | undefined {
-  for (const rule of vercel.rewrites) {
-    if (rule.source !== path) continue;
-    const params: Record<string, string> = {};
-    const all = (rule.has ?? []).every((h) => {
-      const value = headers[h.key.toLowerCase()];
-      const m = h.type === "header" && value !== undefined ? new RegExp(`^${h.value}$`, "u").exec(value) : null;
-      Object.assign(params, m?.groups);
-      return m !== null;
-    });
-    if (all) return rule.destination.replace(/:([a-z]+)/gu, (_, name: string) => params[name] ?? `:${name}`);
-  }
-  return undefined;
+function route(headers: Record<string, string>) {
+  const path = manifest(new Headers(headers));
+  return path && `https://media.unlabored.net${path}`;
 }
 
-describe("site/vercel.json", () => {
+describe("site/cloudflare/worker.mjs", () => {
   const ask = { "expo-channel-name": "edge", "expo-runtime-version": RUNTIME, "expo-platform": "ios" };
 
   it("routes the app's request to the manifest the release writes for its channel, runtime version and platform", () => {
     const out = published(exported());
-    const to = route("/updates", ask);
+    const to = route(ask);
     expect(to).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
     // site/mobile-updates.mjs uploads a channel's files to R2 under updates/<channel>/.
     verified(join(out, to!.slice(`${R2_UPDATES}/edge/`.length)));
-    expect(route("/updates", { ...ask, "expo-channel-name": "stable", "expo-platform": "android" })).toBe(`${R2_UPDATES}/stable/${RUNTIME}/android`);
+    expect(route({ ...ask, "expo-channel-name": "stable", "expo-platform": "android" })).toBe(`${R2_UPDATES}/stable/${RUNTIME}/android`);
   });
 
   it("routes an edge install by its id: about 10% to the first stage, 50% to the first two, the rest to everyone", () => {
     // expo-updates sends the install's random id with every check (EAS-Client-ID), iOS in capitals, Android not.
-    const at = (id: string, channel = "edge") => route("/updates", { ...ask, "expo-channel-name": channel, "eas-client-id": id });
+    const at = (id: string, channel = "edge") => route({ ...ask, "expo-channel-name": channel, "eas-client-id": id });
     expect(at("00C1D2E3-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
     expect(at("19ffffff-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
     expect(at("1A000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
@@ -219,28 +200,15 @@ describe("site/vercel.json", () => {
     expect(firsts.filter((id) => /\/stage(10|50)\//u.test(at(id) ?? "")).length).toBe(128);
     // Stable has no stages, and an install that sends no id is everyone's.
     expect(at("00C1D2E3-0000-4000-8000-000000000000", "stable")).toBe(`${R2_UPDATES}/stable/${RUNTIME}/ios`);
-    expect(route("/updates", ask)).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
+    expect(route(ask)).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
   });
 
-  it("redirects OTA asset downloads to R2 and proxies served.txt/updates.txt from R2", () => {
-    const assetRedirect = vercel.redirects.find((r) => r.source === "/updates/:channel(edge|stable)/assets/:file");
-    expect(assetRedirect).toEqual({
-      source: "/updates/:channel(edge|stable)/assets/:file",
-      destination: `${R2_UPDATES}/:channel/assets/:file`,
-      statusCode: 302,
+  it("answers with the expo-updates protocol's headers and the manifests' boundary", async () => {
+    const response = await serve(new Request(URL, { headers: ask }), {}, {}, async (url) => {
+      expect(url).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
+      return new Response("manifest");
     });
-    const channelRewrite = vercel.rewrites.find((r) => r.source === "/updates/:channel(edge|stable)/:path*");
-    expect(channelRewrite).toEqual({
-      source: "/updates/:channel(edge|stable)/:path*",
-      destination: `${R2_UPDATES}/:channel/:path*`,
-    });
-    const textHeaders = vercel.headers.find((h) => h.source === "/updates/:channel(edge|stable)/:file(served|updates).txt");
-    expect(textHeaders?.headers.find((h) => h.key.toLowerCase() === "cache-control")?.value).toMatch(/max-age=0/u);
-  });
-
-  it("answers with the expo-updates protocol's headers and the manifests' boundary", () => {
-    const rule = vercel.headers.find((h) => h.source === "/updates");
-    const headers = Object.fromEntries((rule?.headers ?? []).map((h) => [h.key.toLowerCase(), h.value]));
+    const headers = Object.fromEntries(response.headers);
     expect(headers).toMatchObject({
       "content-type": `multipart/mixed; boundary=${BOUNDARY}`,
       "expo-protocol-version": "1",

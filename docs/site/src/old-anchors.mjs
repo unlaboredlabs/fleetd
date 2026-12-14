@@ -1,5 +1,5 @@
 // Sections that moved when the docs were rebuilt (W846), or whose ids said hub before the hub became the workspace. A
-// redirect in site/vercel.json can't see a link's #section, but the browser keeps it: /docs/projects#max-agents lands
+// redirect in site/cloudflare/worker.mjs can't see a link's #section, but the browser keeps it: /docs/projects#max-agents lands
 // on /docs/bots#max-agents. On a page here, a #section that no longer exists on it is sent on to where it lives now.
 export const OLD_ANCHORS = {
   "/docs/reference/cli": {

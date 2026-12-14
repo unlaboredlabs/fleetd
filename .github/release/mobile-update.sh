@@ -43,7 +43,7 @@ served)
   channel="${3:?}"
   url="${FLEETD_UPDATES_URL:-https://fleetd.sh/updates}"
   deadline=$((SECONDS + ${SERVED_WAIT_S:-900}))
-  # An install id the first stage (about 10%) serves: site/vercel.json routes 00-1a there.
+  # An install id the first stage (about 10%) serves: site/cloudflare/worker.mjs routes 00-1a there.
   client=00000000-0000-4000-8000-000000000000
   tar -xzOf "$tarball" ./updates.txt | grep -E '^(ios|android) ' | while read -r platform runtime id; do
     while :; do

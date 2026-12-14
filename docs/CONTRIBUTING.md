@@ -39,7 +39,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
 - `tests/lab`: the factory lab (`factory/`, offline, in CI), and the tools that record claude's fixtures, the site's
   captures and the demo. `tests/compare`: black-box tests and benchmarks of two builds side by side.
 - `site/` and `.github/release/`: the `fleetd.sh` installer and site, and the release pipeline. `docs/site/` is
-  the docs' Starlight site, built into `site/docs/` by the Vercel build; `fleetd/scripts/docs.ts` writes its generated
+  the docs' Starlight site, built into `site/docs/` by the Cloudflare site workflow; `fleetd/scripts/docs.ts` writes its generated
   pages.
 
 ## The desktop app
