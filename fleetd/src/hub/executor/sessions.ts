@@ -5,7 +5,7 @@ import { slots } from "../slots/index.ts";
 import { CAP_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
-import { forLead, forTask, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
+import { accountKey, forLead, forTask, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import type {
   McpSessionConfig,
@@ -342,9 +342,20 @@ const nodeAccounts = (hub: Hub, m: string): NodeAccounts =>
  * no account to run on refuses the turn in plain words, never runs it on someone else's.
  */
 function turnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefined, input: LeadInput | undefined): ClaudeAccount | undefined {
-  if (!nodeCan(hub, r.machineId, CAP_TURN_ACCOUNT) || threadOffClaude(hub, r)) return undefined;
+  if (threadOffClaude(hub, r)) return undefined;
   const node = (m: string) => nodeAccounts(hub, m);
   let on: ReturnType<typeof forLead>;
+  if (!nodeCan(hub, r.machineId, CAP_TURN_ACCOUNT)) {
+    // An older node runs every turn on the account its session started on: a lead's turn someone else pays for waits.
+    if (!project) return undefined;
+    on = forLead(hub.db, node, project, r.machineId, turnPayer(hub, project, input) ?? current(hub, r));
+    if (isRefusal(on)) throw ExecutorError.failed(r.machineId, "send", on.message, on.fix);
+    const was = accounts(hub).threadAccount(r.machineId, r.threadId);
+    if ((on && accountKey(on)) !== (was && accountKey(was))) {
+      throw ExecutorError.failed(r.machineId, "send", "fleetd on this computer is too old to run this turn on the account of who asked for it", "Update fleetd on it: the turn goes in once it runs the new one.");
+    }
+    return undefined;
+  }
   if (project) {
     on = forLead(hub.db, node, project, r.machineId, turnPayer(hub, project, input) ?? current(hub, r));
   } else {

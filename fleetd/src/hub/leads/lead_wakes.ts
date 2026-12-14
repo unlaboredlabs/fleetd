@@ -24,6 +24,7 @@ import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inp
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
+import { orderPayer } from "./payer.ts";
 import { incidentStalls } from "./incident.ts";
 import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
@@ -453,6 +454,15 @@ export class LeadWakes {
     // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
     let triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
+    // A turn is one payer's (payer.ts): another person's orders wake the lead again, in a turn of their own.
+    const payerOf = new Map<string, string>();
+    const payer = (id: string) => payerOf.get(id) ?? payerOf.set(id, JSON.stringify(orderPayer(this.hub, id))).get(id)!;
+    const firstOrder = triggers.find((t) => t.workstreamId !== undefined)?.workstreamId;
+    if (firstOrder !== undefined) {
+      const later = triggers.filter((t) => t.workstreamId !== undefined && payer(t.workstreamId) !== payer(firstOrder));
+      for (const t of later) this.trigger(r, t);
+      if (later.length) triggers = triggers.filter((t) => !later.includes(t));
+    }
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
     if (wiring.hooks.usageHold?.(thread) !== undefined) {
       const clear = wiring.hooks.whenClear?.(thread) ?? Promise.resolve();

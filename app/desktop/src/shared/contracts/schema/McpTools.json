@@ -2112,6 +2112,10 @@
     },
     "Automation": {
       "properties": {
+        "askedBy": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "The person who made it, or asked the lead for it: the orders it opens are theirs and run on their accounts. Absent\nfor one made before it was recorded, whose orders run on the workspace's."
+        },
         "automationId": {
           "$ref": "defs.json#/$defs/AutomationId"
         },

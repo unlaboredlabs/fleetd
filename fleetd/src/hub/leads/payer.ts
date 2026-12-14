@@ -30,12 +30,9 @@ function askerOf(hub: Hub, r: ProjectRef, ids: readonly string[]): Whose | undef
   return undefined;
 }
 
-/** The person who asked for order `id`, or the hub's for a shared one. */
-function orderPayer(hub: Hub, id: string): Whose {
-  const setup = new ClaudeAccountStore(hub.db).setup();
-  const whose = whoseForTask(hub.db, setup, id);
-  // An order whose starter left asks for nothing now: no one else's account runs it, the hub's does.
-  return "removed" in whose ? { hub: true } : whose;
+/** The person who asked for order `id`, or the hub's for a shared one. One whose starter left waits: no one else pays. */
+export function orderPayer(hub: Hub, id: string): Whose {
+  return whoseForTask(hub.db, new ClaudeAccountStore(hub.db).setup(), id);
 }
 
 /**
