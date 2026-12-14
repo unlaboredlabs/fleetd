@@ -232,6 +232,62 @@ test("a lead's turn for another person runs on that person's Google sign-in, in 
   }
 });
 
+/** Ada's and Bo's Google sign-ins on this machine, and what a session `id`'s agy was asked and started on. */
+function twoSignins(id: string) {
+  writeFileSync(signin, "");
+  const folder = (p: string) => join(home.dir, "node", "model-accounts", "google", p);
+  for (const p of ["p_aaaaaaaa", "p_bbbbbbbb"]) {
+    mkdirSync(join(folder(p), "antigravity-cli"), { recursive: true });
+    writeFileSync(join(folder(p), "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  }
+  const google = (p: string) => ({ provider: "google", account: { kind: "person", personId: p } });
+  const prompts = () =>
+    readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      .filter((m) => m.method === "session/prompt").map((m) => m.params?.prompt?.[0]?.text as string);
+  const done = (run: string) => () => (summary(id)?.latestRun?.id === run && summary(id)?.latestRun?.status === "completed" ? true : undefined);
+  const on = () => JSON.parse(readFileSync(started, "utf8")).argv;
+  return { folder, google, prompts, done, on };
+}
+
+test("a turn for Bo queued behind Ada's waits for her turn's end, then runs on his sign-in, never on her process", async () => {
+  const { folder, google, prompts, done, on } = twoSignins("gq1");
+  try {
+    await ok("launch", { sessionId: "gq1", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    const pending = await until("Ada's turn waits on a permission", () => summary("gq1")?.pendingPermission);
+    writeFileSync(agyLog, "");
+    expect(await ok("send", { sessionId: "gq1", runId: "r2", text: "Bo order wake", modelAccount: google("p_bbbbbbbb") })).toMatchObject({ queued: true });
+    await ok("answer", { sessionId: "gq1", requestId: pending.requestId, decision: { behavior: "allow" } });
+    await until("Bo's turn", done("r2"));
+    expect(on()).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    const [said, ...rest] = prompts();
+    expect(rest).toEqual([]);
+    expect(said).toContain(ACCOUNT_MOVED_NOTE);
+    expect(said).toContain("Bo order wake");
+    await ok("stop", { sessionId: "gq1" });
+  } finally {
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("Bo's send while the lead still starts ahead on Ada's sign-in moves it to his first, and his later turns stay there", async () => {
+  const { folder, google, prompts, done, on } = twoSignins("ga1");
+  try {
+    await ok("launch", { sessionId: "ga1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", ahead: true, role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "ga1", runId: "r2", text: "Bo asks", modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's turn", done("r2"));
+    expect(on()).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "ga1", runId: "r3", text: "Bo asks again", modelAccount: google("p_bbbbbbbb") });
+    await until("Bo's next turn", done("r3"));
+    expect(on()).toEqual(["acp", "--gemini-dir", folder("p_bbbbbbbb")]);
+    expect(prompts()).toEqual(["Bo asks again"]);
+    await ok("stop", { sessionId: "ga1" });
+  } finally {
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
 test("without the workspace's leave, an agent whose person removed their sign-in fails plainly as signed out, and goes on once they sign in again", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   writeFileSync(signin, "");

@@ -490,6 +490,9 @@ type Live = {
   watching: Map<string, number>;
   /** Queued runs explicitly withdrawn via `withdraw` (`by_stop: false`), so their end doesn't re-queue their message. */
   withdrawn: Set<string>;
+  /** The account the process was started for (`planOf` its row then, before any fallback to the workspace's key): a run
+   * for another never goes to it (`#onItsAccount`). */
+  account?: ClaudeAccount;
 };
 
 /** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
@@ -724,6 +727,7 @@ export class SessionService {
   #adopt(row: SessionRow, link: HostLink): void {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
+    live.account = planOf(row);
     for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
       live.aliases.set(uuid, runId);
       if (attempt) {
@@ -2046,13 +2050,7 @@ export class SessionService {
     const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || instructionChange(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
     // Held for another account: its process ends first, and the next one, on that account, takes it.
-    const account = row.local.runAccounts?.find(([run]) => run === runId)?.[1];
-    if (account !== undefined && !sameAccount(account, planOf(row))) {
-      this.update(id, change => takeAccount(change, account));
-      this.#closeForAccount(id);
-      void live.exited.then(() => this.#restartLegacy(id));
-      return;
-    }
+    if (!this.#onItsAccount(id, live, runId)) return;
     this.update(id, change => {
       const held = change.row.local.legacyWaiting!;
       held.ids.splice(first, 1);
@@ -2085,7 +2083,32 @@ export class SessionService {
       if (!active) return;
       live.aliases.set(alias[0], alias[1]);
     }
+    if (!this.#onItsAccount(id, live, runId, note)) return;
     this.#handoff(id, live, runId, command, note);
+  }
+
+  /**
+   * Whether run `runId` may go to process `live`: one for another account than the process was started on
+   * (`send.claudeAccount`, `send.modelAccount`) never does, whether it is fresh, was queued, or came while the session
+   * was starting. The process closes first (so a release re-entered by the update below hands it nothing), the session
+   * takes the run's account, and the run waits for the next start, on that account (`#releaseLegacy`). `note`: what
+   * this start had to tell the run, kept for the next.
+   */
+  #onItsAccount(id: string, live: Live, runId: string, note?: string): boolean {
+    const account = this.store.session(id)?.local.runAccounts?.find(([run]) => run === runId)?.[1];
+    if (account === undefined || sameAccount(account, live.account)) return true;
+    this.#closeForAccount(id);
+    this.update(id, (c) => {
+      if (!sameAccount(account, planOf(c.row))) takeAccount(c, account);
+      const waiting = (c.row.local.legacyWaiting ??= { ids: [], passes: 0 });
+      if (!waiting.ids.includes(runId)) waiting.ids.unshift(runId);
+      if (note) {
+        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
+        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
+      }
+    });
+    void live.exited.then(() => this.#restartLegacy(id));
+    return false;
   }
 
   #handoff(id: string, live: Live, runId: string, command: Extract<SessionCommand, { Send: unknown }>, note?: string): void {
@@ -2155,6 +2178,8 @@ export class SessionService {
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
+    // The account this start is for: a fallback to the workspace's key below still runs that account's turns.
+    const startedFor = planOf(this.#session(id));
     const signedOut = this.#signedOut(this.#session(id));
     const moved = this.#newConversation(id, signedOut === undefined);
     const row = this.#session(id);
@@ -2278,6 +2303,7 @@ export class SessionService {
     }
     this.store.commit(latest, [], false);
     const live = this.#newLive(link, this.#secrets(latest));
+    live.account = startedFor;
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
