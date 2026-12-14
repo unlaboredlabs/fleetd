@@ -117,7 +117,7 @@ describe("waitEndedAt in wakeOf", () => {
 
   test("ends the person's wait immediately when a stop or failure activity sets waitEndedAt >= asked", () => {
     expect(waitEndedAtOf(new Date(T0 + 2_000).toISOString(), T0 + 1_000)).toBe(T0 + 2_000);
-    expect(wakeOf(base({ waiting: true, asked: T0 }))).toEqual({ phase: "received", since: T0 });
+    expect(wakeOf(base({ waiting: true, asked: T0 }))).toEqual({ phase: "received" });
     expect(wakeOf(base({ waiting: true, asked: T0, waitEndedAt: T0 + 1_000 }))).toBeUndefined();
   });
 });
