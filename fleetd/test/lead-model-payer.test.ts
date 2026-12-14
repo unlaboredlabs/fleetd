@@ -249,6 +249,37 @@ test("a member's first turn deferred behind their own pending order launches on 
   expect(gated).toEqual(gated.map(() => ({ person: bo.personId })));
 });
 
+test("a fresh launch carrying Ada's and Bo's pending orders starts on Bo's for his message and his order; Ada's goes in a turn of its own, hers", async () => {
+  const { hub, said } = hubOf();
+  new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
+  const area = leads(hub);
+  const orders = new Map<string, string>();
+  for (const p of [ada, bo]) {
+    const order = workstream(hub, bot, `${p.name} report`);
+    area.records.workstreamPut({ ...order, startedBy: p, source: { ...order.source, text: `Work on ${p.name}'s report`, at: order.createdAt } });
+    orders.set(p.personId, order.workstreamId);
+  }
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: true, asOf: AT } });
+  switches(hub).set(MODEL, true);
+  picks(hub).set(bot, "leads", { model: MODEL, reasoning: "high" });
+  const launched: { payer?: Whose; prompt: string }[] = [];
+  leadWiring(hub).ports.launch = async (_m, req) => {
+    launched.push({ ...(req.payer ? { payer: req.payer } : {}), prompt: req.prompt });
+    return "new-lead";
+  };
+  await area.freshIfDue(bot, "yes", chatInput(said(bo)));
+  expect(launched.map((l) => l.payer)).toEqual([{ person: bo.personId }]);
+  expect(launched[0]!.prompt).toContain("Work on Bo's report");
+  expect(launched[0]!.prompt).not.toContain("Work on Ada's report");
+  // Ada's order waits in the queue for a turn of its own, bound to her order: her accounts.
+  const queued = hub.db.all<{ client_request_id: string; message: string }>("SELECT client_request_id, message FROM queued_writes ORDER BY write_id");
+  const hers = queued.find((row) => row.message.includes("Work on Ada's report"));
+  expect(hers).toBeDefined();
+  const inputs = hub.db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map((row) => JSON.parse(row.input) as LeadInput);
+  const bound = inputs.find((input) => input.kind === "background" && input.continuations?.includes(orders.get(ada.personId)!));
+  expect(bound && turnPayer(hub, bot, bound)).toEqual({ person: ada.personId });
+});
+
 test("a Codex lead on a member's sign-in isn't started again only because the hub's own way would pick another", () => {
   const { hub } = hubOf();
   // The owner's sign-in is what work no person asked for would run on; the lead's thread is on Ada's.
