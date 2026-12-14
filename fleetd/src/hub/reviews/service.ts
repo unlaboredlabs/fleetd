@@ -617,6 +617,29 @@ export class Reviews implements ReviewGate {
     this.notify(change, `limit:${change.headSha}`, `${why} You can grant one more round with review_choose. Only a person can choose Merge as is.`);
   }
 
+  private retryLegacyRefusals(change: Change, run: Run) {
+    if (run.pending?.kind !== "failure" || run.settled || !this.host.workstream(change.workstreamId)?.open) return;
+    const refusal = "This request can't use the account that runs this shared work.";
+    const refused = run.slots.filter(slot => {
+      if (slot.reportId || !slot.failure) return false;
+      if (!slot.taskId) return slot.failure.startsWith(`ToolError: ${refusal}`) || slot.failure === refusal;
+      return slot.failure === `fleetd could not start the task: ${refusal}` && this.host.task(slot.taskId)?.state === "failed" &&
+        !this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(slot.taskId);
+    });
+    if (!refused.length) return;
+    this.db.transaction(() => {
+      for (const slot of refused) {
+        if (slot.taskId) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(slot.taskId);
+        delete slot.taskId;
+        delete slot.failure;
+      }
+      delete run.pending;
+      this.save(change, run);
+    })();
+    this.notified.delete(change.changeId);
+    if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Review in progress.");
+  }
+
   private refreshFailure(change: Change, run: Run) {
     if (run.pending?.kind !== "failure" || !run.slots.some(slot => slot.waiting)) return;
     for (const slot of run.slots) if (slot.waiting) this.report(run, slot);
@@ -984,6 +1007,7 @@ export class Reviews implements ReviewGate {
         this.bindWriter(change, run);
       }
     }
+    this.retryLegacyRefusals(change, run);
     this.refreshFailure(change, run);
     if (run.pending?.kind === "failure") await this.substitute(change, run);
     if (!this.current(change)) return { kind: "pending" };

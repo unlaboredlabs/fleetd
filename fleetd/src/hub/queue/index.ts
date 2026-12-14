@@ -713,11 +713,10 @@ export class WriteQueue {
         // Withdrawn between the read and now: nothing to send.
         if (!this.stillQueued(row.write_id)) continue;
         const target = { machineId: row.machine_id, threadId: row.thread_id };
-        if (row.sent_ms === null) {
-          if (!this.steerCurrent(row) || !this.currentWake(row) || ((row.wake_id || row.steer_id) && !currentTaskThread(this.hub, target))) {
-            this.expired(row, "refused");
-            continue;
-          }
+        if (((row.wake_id || row.steer_id) && !currentTaskThread(this.hub, target)) ||
+            (row.sent_ms === null && (!this.steerCurrent(row) || !this.currentWake(row)))) {
+          this.expired(row, "refused");
+          continue;
         }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
         const { message, accepted, keptOriginal } = queuedRecovery(this.hub, target, row.client_request_id, row.message, row.sent_ms !== null);

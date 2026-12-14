@@ -26,6 +26,7 @@ import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { NEEDS_YOU_PREFIX } from "../src/hub/train/notes.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
+import { ToolError } from "../src/shared/errors.ts";
 import { assignedReviewer, hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { FakePorts, launchNode, tasksKit, until } from "./tasks-kit.ts";
@@ -348,6 +349,45 @@ test("train reviewers start on a shared order's own account after the writer's c
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({ exactReview: true, model: pick.model, effort: pick.effort, claudeAccount: { kind: "hub" } });
   hub.shutdown.abort();
+});
+
+const sharedRefusal = "This request can't use the account that runs this shared work.";
+
+for (const count of [1, 2]) {
+  test(`after restart the train retries ${count} refused shared-account reviewer slots without a lead decision`, async () => {
+    const fixture = lab();
+    const { host, train } = fixture.k;
+    host.picked.length = count;
+    const spawn = host.spawnReview;
+    const hint = count === 1 ? " No verified requester for this shared review. Keep the assignment and retry only on a direct request from someone authorized for the account." : "";
+    host.spawnReview = async () => { throw new ToolError("forbidden", sharedRefusal + hint); };
+    await fixture.start();
+    expect(fixture.run().pending?.kind).toBe("failure");
+    host.spawnReview = spawn;
+    host.wakes.length = 0;
+    fixture.restart();
+    await train.step(REPO);
+    await train.step(REPO);
+    expect(host.spawns.map(({ model, reasoning }) => ({ model, effort: reasoning }))).toEqual(pair.slice(0, count));
+    expect(fixture.run().pending).toBeUndefined();
+    expect(host.wakes).toHaveLength(0);
+    expect(fixture.reviews.gateReady(fixture.change())).toBe(false);
+  });
+}
+
+test("the train retries a failed shared-account launch but keeps the other reviewer's verdict", async () => {
+  const fixture = lab();
+  const { host, train } = fixture.k;
+  host.reviewSpawnFails = spawn => spawn.model === pair[1]!.model ? `fleetd could not start the task: ${sharedRefusal}` : undefined;
+  await fixture.start();
+  expect(fixture.run().pending?.kind).toBe("failure");
+  fixture.write("T50", [bug("keep this finding")]);
+  host.reviewSpawnFails = undefined;
+  fixture.restart();
+  await train.step(REPO);
+  expect(fixture.run().slots.map(slot => slot.taskId)).toEqual(["T50", "T52"]);
+  await fixture.report("T52");
+  expect(openFindings(fixture.run())).toHaveLength(1);
 });
 
 for (const state of ["failed", "done", "cancelled"]) {

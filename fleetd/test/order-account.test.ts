@@ -24,7 +24,7 @@ import { projectMessage } from "../src/hub/project_lead/bridge.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
-import { WriteQueue } from "../src/hub/queue/index.ts";
+import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
 import { steerTasks, takeHeld } from "../src/hub/steer/index.ts";
@@ -341,22 +341,25 @@ test("only the starter can schedule a personal task, and cancelling it blocks ne
   expect(wakes(hub).list({})).toHaveLength(1);
 });
 
-for (const end of ["cancel", "close"]) {
-  test(`scheduled and offline task wakes do not dispatch after ${end}`, async () => {
+for (const end of ["cancel", "close"]) for (const handed of [false, true]) {
+  test(`scheduled and ${handed ? "interrupted" : "offline"} task wakes do not dispatch after ${end}`, async () => {
     const { hub, task, tasks, lead, clock, ok, queue, sent, order } = await sharedOrder();
     const timer = wakes(hub);
     const { wakeId } = await ok(device(ada), "wake_set", {
       target: task.threadRef, schedule: { kind: "every", everySec: 60 }, once: false, message: "Check", clientRequestId: "repeat",
     });
     queue.stop();
-    queue.writer.isConnected = () => false;
+    const send = queue.writer.sendWith;
+    if (handed) queue.writer.sendWith = async () => { throw new WriteError("MachineNotConnected", "link dropped", undefined, true); };
+    else queue.writer.isConnected = () => false;
     queuePorts(hub).send = queue.send.bind(queue);
     clock.ms += 60_000;
     await timer["fire"](timer.get(wakeId)!, 0, false);
-    expect(hub.db.all("SELECT 1 FROM queued_writes")).toHaveLength(1);
+    expect(hub.db.all("SELECT sent_ms IS NOT NULL AS handed FROM queued_writes")).toEqual([{ handed: Number(handed) }]);
     if (end === "cancel") await tasks.stop(lead, task.taskId);
     else hub.db.conn.query("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done') WHERE n = ?").run(Number(order.slice(1)));
     queue.writer.isConnected = () => true;
+    queue.writer.sendWith = send;
     const restarted = new WriteQueue(hub, queue.writer);
     await restarted["flush"](bot.machineId);
     expect(sent).toEqual([]);
