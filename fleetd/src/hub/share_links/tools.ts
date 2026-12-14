@@ -12,7 +12,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { isHuman } from "../api/grants.ts";
+import { isHuman, requireRole } from "../api/grants.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
 import { sessionOf } from "../intake/chat_file.ts";
@@ -246,6 +246,8 @@ export function registerLeadCalls(hub: Hub): void {
 export function register(tools: Registry): void {
   tools.add("share_port", (hub, caller, input) => {
     const who = member(hub, caller);
+    // A key limited to some machines shares only their ports: a link is a way into the machine's own loopback.
+    requireRole(caller, "operate", input.machineId);
     return { link: share(hub, { machineId: input.machineId, port: input.port, minutes: input.minutes, label: input.label, actor: { kind: "person", ...who } }) };
   });
   tools.add("share_links_list", (hub) => {
@@ -255,6 +257,7 @@ export function register(tools: Registry): void {
   });
   tools.add("share_link_renew", (hub, caller, input) => {
     const l = openLink(hub, input.name);
+    requireRole(caller, "operate", l.machineId);
     const minutes = lifeMinutes(input.minutes);
     if (minutes === undefined) throw badMinutes();
     const renewed = shareLinks(hub).renew(l.name, hub.clock.now() + minutes * 60_000)!;
@@ -264,6 +267,7 @@ export function register(tools: Registry): void {
   });
   tools.add("share_link_revoke", (hub, caller, input) => {
     const l = openLink(hub, input.name);
+    requireRole(caller, "operate", l.machineId);
     shareLinks(hub).revoke(l.name);
     cut(hub, l.name);
     audit(hub, "share_link.revoke", actorOf(hub, caller), l, `Stopped the share link of ${where(l)}`);
