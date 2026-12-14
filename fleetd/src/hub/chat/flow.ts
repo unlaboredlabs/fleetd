@@ -1126,7 +1126,7 @@ function repeatsReply(hub: Hub, raw: ChatMessage, posted: ChatMessage): boolean 
   if (final.text !== posted.text) return false;
   return final.parts?.every((part, index) => {
     const original = posted.parts?.find((other) => other.start === part.start && other.end === part.end);
-    const marked = raw.parts?.[index];
+    const marked = (posted.addressed?.length ?? 0) > 1 ? raw.parts?.[index] : undefined;
     if (marked && part.answers?.messageId !== original?.answers?.messageId && answerMarker(raw.text.slice(marked.start, marked.end))) return false;
     if (!part.reply) return true;
     return (part.reply === "ask") === asksQuestion(posted.text, [original ?? { start: part.start, end: part.end }]);

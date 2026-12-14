@@ -277,6 +277,19 @@ test("the same visible paragraphs reassigned to different questions are not an e
   expect(leadBubbles().map((entry) => entry.addressed)).toEqual([[from, to], [to, from]]);
 });
 
+test("repeating the sole addressed ID on a later paragraph does not duplicate a busy reply", async () => {
+  const { hub, say, reply, leadBubbles, finish, open } = setup();
+  const first = await say("Is the import ready?");
+  const second = await say("Check the export too.");
+  const runs = [first.run, second.run];
+  const id = first.message.messageId;
+  steered(hub, runs);
+  await reply(`[${id}] [reply:info] Import passed.\n\n[reply:info] All rows imported.`);
+  await finish(runs, `[${id}] [reply:info] Import passed.\n\n[${id}] [reply:info] All rows imported.`);
+  expect(leadBubbles().map((entry) => entry.addressed)).toEqual([[id]]);
+  expect([...open()]).toEqual([second.message.messageId]);
+});
+
 test("a shared opening does not hide a correction to which question each later paragraph answers", async () => {
   const { hub, say, reply, leadBubbles, finish } = setup();
   const first = await say("Import?");
