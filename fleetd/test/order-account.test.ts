@@ -303,6 +303,24 @@ test("only the starter can steer a personal task directly or give its finished a
   expect(hub.db.all("SELECT 1 FROM steers")).toHaveLength(1);
 });
 
+test("direct requests on a shared agent need access to its account, but the lead's messages do not", async () => {
+  const { accounts, shared, spawn, refused, ok, callLead, message, direct } = await sharedOrder();
+  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  const started = await spawn(shared);
+  if ("error" in started) throw new Error(started.error.message);
+  const { taskId, threadRef } = started.result.task as Task;
+  const steer = { ...direct, target: { taskId } };
+  const wake = { target: threadRef, schedule: { kind: "every", everySec: 60 }, message: "Check", clientRequestId: "later" };
+  for (const account of [ada.personId, "openai:hub"]) {
+    accounts.setThreadAccountKey(bot.machineId, threadRef!.threadId, account);
+    expect(await refused(device(bo), "steer_send", steer)).toBe("forbidden");
+    expect(await refused(device(bo), "wake_set", wake)).toBe("forbidden");
+    expect(await callLead({ ...message, taskId })).toHaveProperty("result");
+  }
+  accounts.setSettings({ membersUseHubApi: true });
+  expect(await ok(device(bo), "wake_set", wake)).toHaveProperty("wakeId");
+});
+
 test("only the starter can schedule a personal task, and cancelling it blocks new schedules", async () => {
   const { hub, task, tasks, lead, refused, ok } = await sharedOrder();
   const wake = { target: task.threadRef, schedule: { kind: "every", everySec: 60 }, once: false, message: "Check", clientRequestId: "repeat" };
@@ -341,12 +359,19 @@ for (const end of ["cancel", "close"]) {
 }
 
 test("automatic reviewers and delayed launches cannot move a departed starter's order to the new owner", async () => {
-  const { hub, accounts, order, ports } = await sharedOrder();
+  const { hub, accounts, order, ports, spawn, tasks } = await sharedOrder();
+  ports.pausedWhy = "disk";
+  const queued = await spawn(order);
+  if ("error" in queued) throw new Error(queued.error.message);
+  expect(queued.result.task).toMatchObject({ state: "queued" });
   hub.db.conn.query("UPDATE people SET role = 'owner' WHERE person_id = ?").run(bo.personId);
   hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(ada.personId);
   accounts.putSubscription(bo.personId, { sealedOn: held.sealedOn, connectedAt: AT });
   accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
   ports.claudeRefusal = hubTaskPorts(hub).claudeRefusal;
+  ports.pausedWhy = undefined;
+  await tasks["retryQueue"]();
+  expect(tasks.get((queued.result.task as Task).taskId)).toMatchObject({ state: "queued", queuedReason: expect.stringContaining("no longer on this workspace") });
   await expect(new HubHost(hub).spawnReview({ projectRef: bot, workstreamId: order, by: "train", title: "Review", prompt: "Review", pr: "https://github.com/devbox/shop/pull/42" }))
     .rejects.toThrow("no longer on this workspace");
   expect(ports.launches).toHaveLength(1);

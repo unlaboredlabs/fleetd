@@ -68,6 +68,7 @@ import {
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
 import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
 import { withParts } from "./report.ts";
+import { starterPresent } from "../leads/order_account.ts";
 import { agentBrief, proofSteps } from "../leads/steps.ts";
 import { stepsPart } from "../reviews/screens_rules.ts";
 import { KeptSteps } from "./steps_kept.ts";
@@ -835,6 +836,10 @@ export class Tasks {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
     if (this.removing.has(stored.task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
+    const starter = this.workstream(stored.task.workstreamId)?.startedBy;
+    if (starter && !starterPresent(this.hub, starter.personId)) {
+      return { now: this.queue(stored, "signin", "This order's starter is no longer on this workspace.") };
+    }
     const machine = this.runsOn(stored.task);
     // Checked before the slot: taking and releasing one would run the queue again at once.
     if (!this.ports.isConnected(machine)) {

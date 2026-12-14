@@ -86,6 +86,7 @@ test("only an active owner device with authority over this order can see or conf
   expect(await (await rpc("tools/call", session)).json()).toMatchObject({ error: { code: -32602 } });
   hub.db.conn.query("UPDATE workstreams SET data = ? WHERE n = 1").run(JSON.stringify({ ...order, startedBy: admin }));
   expect((await read()).reviewAssignment).toBeUndefined();
+  expect(await tools.call(hub, owner, "review_choose", { ...pr, choice: "round" })).toMatchObject({ error: { error: { code: "forbidden" } } });
   expect(await amend(body)).toMatchObject({ error: { error: { code: "forbidden" } } });
   expect(run()).toEqual(before);
 });
