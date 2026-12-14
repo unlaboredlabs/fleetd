@@ -51,6 +51,7 @@ export type SessionLocal = {
   workspaceRoot: string;
   baseRef?: string;
   branch?: string;
+  pushedHead?: string;
   started: boolean;
   pid?: number;
   pidStart?: string;
