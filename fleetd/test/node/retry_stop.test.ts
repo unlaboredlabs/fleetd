@@ -1,6 +1,9 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { processPlace } from "../../src/node/place/process.ts";
+import { classify } from "../../src/node/runner/host/failure.ts";
+import { StreamMapper } from "../../src/node/runner/host/mapper.ts";
+import { claudeDriver } from "../../src/node/runner/host/session.ts";
 import { HostLink, PROTOCOL, type HostHandlers, type SessionCommand } from "../../src/node/runner/host_link.ts";
 import { RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -9,7 +12,7 @@ import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 const sessionId = "devbox-lead";
 const delay = 1_000;
 
-async function lead(legacy = false) {
+async function lead(legacy = false, retryScheduleMs = [delay, delay]) {
   const home = tempHome();
   const repo = join(home.dir, "repo");
   gitRepo(repo);
@@ -38,7 +41,7 @@ async function lead(legacy = false) {
   const link = async () => (current = await open());
   const start = spyOn(processPlace, "start").mockImplementation(link);
   const adopt = spyOn(processPlace, "adopt").mockImplementation(link);
-  const config = sessionConfig(home.dir, { retryScheduleMs: [delay, delay] });
+  const config = sessionConfig(home.dir, { retryScheduleMs });
   let service = await SessionService.start(config);
   const { ok } = hubCalls(() => service);
   const row = () => service.store.session(sessionId)!;
@@ -63,10 +66,10 @@ async function lead(legacy = false) {
     expect(adopt).toHaveBeenCalledTimes(1);
     for (const frame of unacked.values()) await deliver(frame);
   };
-  const crashBeforeAck = async () => {
+  const crashBeforeAck = async (expected = [3, 4]) => {
     current.detached = true;
     host.close();
-    expect([...unacked.keys()]).toEqual([3, 4]);
+    expect([...unacked.keys()]).toEqual(expected);
     await restart();
   };
   const close = async () => {
@@ -81,8 +84,50 @@ async function lead(legacy = false) {
   await ok("launch", { sessionId, projectId: "shop", role: "lead", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "first", runId: "first" });
   await begin("first");
   commands.length = 0;
-  return { commands, row, runs, send, stop, begin, fail, restart, retry: retry.promise, crashBeforeAck, close };
+  return { commands, row, runs, send, stop, emit, begin, fail, restart, retry: retry.promise, crashBeforeAck, close };
 }
+
+test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
+  const session = await lead(false, [delay]);
+  try {
+    const driver = claudeDriver(new StreamMapper(sessionId, classify));
+    const line = (message: object) => driver.line(JSON.stringify(message), { at: new Date().toISOString(), ms: Date.now() })!.events;
+    const ids = ["first", "second", "third", "fourth", "fifth"];
+    for (const id of ids) {
+      driver.send(id, id, "plain", [], "person");
+      const started = line({ type: "command_lifecycle", command_uuid: id, state: "started" });
+      if (id === "first") continue;
+      await session.send(id);
+      expect(started).toContainEqual({ Joined: { run_id: id } });
+      for (const event of started) await session.emit(event);
+    }
+    const result = line({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 503, result: "upstream reset before headers", user_message_uuid: "fifth" });
+    expect(result.flatMap(event => "RunEnded" in event ? [event.RunEnded.run_id] : [])).toEqual(ids);
+    for (const event of result) await session.emit(event);
+    expect(session.row().local.retryWaits?.map(wait => wait.runId)).toEqual(["first"]);
+    expect(session.row().summary.turnRunIds).toEqual(ids);
+    session.commands.length = 0;
+    if (status === "interrupted") {
+      await session.stop();
+      jest.advanceTimersByTime(delay);
+      expect(session.commands).toEqual([]);
+    } else {
+      if (status === "failed") await session.crashBeforeAck(Array.from({ length: ids.length + result.length }, (_, index) => index + 1));
+      else await session.restart();
+      expect(session.row().local.retryWaits?.map(wait => wait.runId)).toEqual(["first"]);
+      jest.advanceTimersByTime(delay);
+      const retryId = await session.retry;
+      expect(session.commands).toEqual([{ Send: { run_id: retryId, text: RETRY_MESSAGE, mode: "plain" } }]);
+      await session.begin(retryId);
+      const outcome = status === "completed" ? { Completed: { text: "Answered" } } : { Failed: { class: "overloaded", apiStatus: 503, message: "Still unavailable", retries: 0 } };
+      await session.emit({ RunEnded: { run_id: retryId, outcome, usage: null } });
+    }
+    expect(session.row().summary.activeRunId).toBeUndefined();
+    expect(session.runs()).toMatchObject(ids.map(id => ({ id, status, ...(id === "first" ? {} : { joinedTo: "first" }) })));
+  } finally {
+    await session.close();
+  }
+});
 
 test("Stop on second backoff, abrupt node exit before host ACK, adopt and send", async () => {
   const session = await lead();

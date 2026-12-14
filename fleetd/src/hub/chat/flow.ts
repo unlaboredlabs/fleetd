@@ -338,11 +338,17 @@ export async function withHeldByRun(hub: Hub, r: ProjectRef, thread: ThreadRef, 
   const runs = await executors(hub).views.runs(thread).catch(() => undefined);
   if (hub.shutdown.signal.aborted) return;
   const prior = new Map<string, string[]>();
+  const include = (id: string, input: string) => {
+    const ids = prior.get(id) ?? [];
+    ids.push(input);
+    prior.set(id, ids);
+  };
   for (const run of runs ?? []) {
-    if (!run.supersededBy || run.supersededByStop) continue;
-    const ids = prior.get(run.supersededBy) ?? [];
-    ids.push(run.id);
-    prior.set(run.supersededBy, ids);
+    if (run.joinedTo) {
+      include(run.joinedTo, run.id);
+      include(run.id, run.joinedTo);
+    }
+    if (run.supersededBy && !run.supersededByStop) include(run.supersededBy, run.id);
   }
   for (const id of turn) for (const earlier of prior.get(id) ?? []) turn.add(earlier);
   const c = chat(hub);

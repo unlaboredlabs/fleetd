@@ -244,6 +244,10 @@ export class NodeStore {
     return row ? (JSON.parse(row.json) as T) : undefined;
   }
 
+  run(sessionId: string, id: string): RunInfo | undefined {
+    return this.#get("runs", sessionId, id);
+  }
+
   message(sessionId: string, id: string): ThreadMessage | undefined {
     return this.#get("messages", sessionId, id);
   }
