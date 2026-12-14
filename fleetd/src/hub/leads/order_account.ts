@@ -14,7 +14,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
-import { ModelAccountStore, PROVIDERS } from "../model_accounts/index.ts";
+import { ModelAccountStore, PROVIDERS, type Provider } from "../model_accounts/index.ts";
 import { administers } from "../people/roles.ts";
 import { getOn } from "../people/store.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -26,17 +26,25 @@ export function starterPresent(hub: Hub, personId: string): boolean {
   return !!starter && !starter.removedAt;
 }
 
-/** The person whose own plan shared work runs on: `task`'s own thread's account when it has one, else the hub's Claude
- * way (the owner's plan where there is no key). Undefined on a workspace key or the machine's own login. */
-function sharedPlan(hub: Hub, task?: Task): string | undefined {
+/** The provider new work in an order runs on: Claude, or one beside it. */
+export type SpawnProvider = Provider | "claude";
+
+/** The person whose own plan shared work runs on: `task`'s own thread's account when it has one, else the hub's way on
+ * `provider` (the owner's plan where there is no key), on any provider when it isn't known. Undefined on a workspace key
+ * or the machine's own login. */
+function sharedPlan(hub: Hub, task?: Task, provider?: SpawnProvider): string | undefined {
   const accounts = new ClaudeAccountStore(hub.db);
   if (task?.threadRef) {
     const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
     const payer = key?.slice(key.indexOf(":") + 1);
     return payer === undefined || payer === "hub" ? undefined : payer;
   }
-  const on = accounts.setup().runsOn({ hub: true });
-  return on.kind === "account" && on.account.kind === "person" ? on.account.personId : undefined;
+  const providers = provider === undefined ? ["claude" as const, ...PROVIDERS] : [provider];
+  for (const p of providers) {
+    const on = (p === "claude" ? accounts : new ModelAccountStore(hub.db, p)).setup().runsOn({ hub: true });
+    if (on.kind === "account" && on.account.kind === "person") return on.account.personId;
+  }
+  return undefined;
 }
 
 /** Shared work runs on a workspace key: `task`'s own thread when it has one (the account it was launched on; none
@@ -59,14 +67,14 @@ function onWorkspaceKey(hub: Hub, task?: Task): boolean {
  * workspace's key takes it from whoever may use that key: anyone while members may, else an owner or admin. With `task`, the agent the word is for, its own thread's account says
  * whether that is the workspace's key.
  */
-export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefined, task?: Task): string | undefined {
+export function entryRefusal(hub: Hub, w: Workstream, personId: string | undefined, task?: Task, provider?: SpawnProvider): string | undefined {
   if (w.startedBy) {
     if (personId === w.startedBy.personId) return undefined;
     const starter = getOn(hub.db.conn, w.startedBy.personId)?.name ?? w.startedBy.name;
     return `${w.workstreamId} runs on ${starter}'s account, so only ${starter} can give its agents work.`;
   }
   // Shared work on a person's own plan (the owner's, with no key) takes new work only from them: never a teammate's.
-  const plan = sharedPlan(hub, task);
+  const plan = sharedPlan(hub, task, provider);
   if (plan !== undefined && plan !== personId) {
     const name = getOn(hub.db.conn, plan)?.name ?? "another person";
     return `${w.workstreamId} runs on ${name}'s own account, so only ${name} can give its agents work.`;
@@ -99,11 +107,11 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, dire
  * started (chat messages, an order steer, a wake one of them scheduled), one of those people must be able to use the
  * order's account. Any other turn passes: an order's own wakes are never refused, whoever's message joined them.
  */
-export function requireTurnAccount(hub: Hub, caller: Pick<LeadCaller, "projectRef" | "agent" | "threadId">, order: string, task?: Task): Workstream {
+export function requireTurnAccount(hub: Hub, caller: Pick<LeadCaller, "projectRef" | "agent" | "threadId">, order: string, task?: Task, provider?: SpawnProvider): Workstream {
   const w = requireOrderAccount(hub, caller.projectRef, order);
   const people = caller.agent.kind === "lead" ? turnPeople(hub, caller.projectRef, caller.threadId) : undefined;
   if (!people?.length) return w;
-  const refusals = people.map((personId) => entryRefusal(hub, w, personId, task));
+  const refusals = people.map((personId) => entryRefusal(hub, w, personId, task, provider));
   if (refusals.some((refused) => refused === undefined)) return w;
   const names = people.map((personId) => getOn(hub.db.conn, personId)?.name ?? "someone").join(" and ");
   throw new ToolError("forbidden", `This turn is ${names}'s request alone. ${refusals[0]}`,

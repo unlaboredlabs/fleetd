@@ -10,7 +10,7 @@ import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { ClaudeAccountStore, forTask, orderRefusal } from "../src/hub/claude_accounts/index.ts";
-import { forLaunch } from "../src/hub/model_accounts/index.ts";
+import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadOrigin, requester } from "../src/hub/leads/inputs.ts";
@@ -217,6 +217,22 @@ test("the idle reminder skips an order whose agent the disk guard holds, and its
   expect(idle()).not.toContain("own account");
   expect(await k.spawn(k.order)).toMatchObject({ result: { task: { workstreamId: k.order } } });
   expect(await k.spawn(shared)).toMatchObject({ result: { task: { workstreamId: shared } } });
+});
+
+test("a member's spawn into a shared order is checked on its own model's provider: the owner's ChatGPT sign-in refuses it, a workspace key takes it", async () => {
+  const k = await sharedOrder();
+  // The owner, Ada, is signed in to ChatGPT only; Claude runs on the workspace's key, which members may use.
+  new ModelAccountStore(k.hub.db, PROVIDERS.find((p) => p.name === "openai")!).putSubscription(ada.personId, { connectedAt: AT, sealedOn: held.sealedOn });
+  k.accounts.putHubApi(held);
+  k.accounts.setSettings({ membersUseHubApi: true });
+  const codex = profiles(k.hub).create({ name: "astra", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  const claude = profiles(k.hub).create({ name: "opus", model: "claude-opus-5-5", effort: "high", default: false }, AT);
+  // Bo's turn: a Codex writer would run on Ada's own ChatGPT sign-in, so it is refused...
+  k.ports.spawnProfile = () => codex.name;
+  expect(await k.spawn(k.shared)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("Ada's own account") } });
+  // ...while a Claude writer runs on the workspace's key, which Bo may use: the owner's ChatGPT sign-in doesn't hold it up.
+  k.ports.spawnProfile = () => claude.name;
+  expect(await k.spawn(k.shared)).toMatchObject({ result: { task: { workstreamId: k.shared } } });
 });
 
 test("an approved fix writer starts from a red-main CI wake, on a shared order and on a personal one", async () => {
