@@ -129,6 +129,48 @@ describe("senderOf", () => {
   });
 });
 
+describe("sender headers", () => {
+  const handle = "N1" as unknown as NonNullable<ChatMessage["lead"]>["handle"];
+  const heads = (items: readonly ChatItem[], me?: string) =>
+    threadRows(items, undefined, undefined, { timeZone: "UTC" }, me).flatMap((r) => (r.t === "item" ? [`${r.item.id}${r.head === true ? "^" : ""}`] : []));
+
+  it("go over an incoming group where its sender changes, by identity, never by display name or a time line", () => {
+    const ada = { personId: "pr_ada", name: "Sam" };
+    const sam = { personId: "pr_sam", name: "Sam" };
+    expect(
+      heads(
+        [
+          said("a", "2026-12-07T10:00:00Z", "human", { person: sam }),
+          said("b", "2026-12-07T10:01:00Z"),
+          said("c", "2026-12-07T10:02:00Z"),
+          said("d", "2026-12-07T12:00:00Z"),
+          said("e", "2026-12-07T12:01:00Z", "human", { person: ada }),
+          said("f", "2026-12-07T12:02:00Z", "agent", { by: "Sam" }),
+          said("g", "2026-12-07T12:03:00Z", "agent", { by: "Sam" }),
+          said("h", "2026-12-07T12:04:00Z", "agent", { by: "deploy" }),
+          said("i", "2026-12-07T12:05:00Z", "human", { person: sam }),
+          said("j", "2026-12-07T12:06:00Z"),
+        ],
+        "pr_sam",
+      ),
+    ).toEqual(["a", "b^", "c", "d", "e^", "f^", "g", "h^", "i", "j^"]);
+  });
+
+  it("go over every visiting bot's direct reply, each with its own link; never over bot-to-bot texts or your own", () => {
+    const direct = (id: string) => said(id, "2026-12-07T10:00:00Z", "agent", { by: "Tern", mentionFrom: { machineId: "m", projectId: "tern", title: "Tern", messageId: id } });
+    expect(
+      heads([
+        direct("a"),
+        direct("b"),
+        said("c", "2026-12-07T10:01:00Z", "agent", { by: "Tern", lead: { handle } }),
+        said("d", "2026-12-07T10:02:00Z", "agent", { by: "lead", lead: { handle, to: "Tern" } }),
+        said("e", "2026-12-07T10:03:00Z"),
+        said("f", "2026-12-07T10:04:00Z", "human"),
+      ]),
+    ).toEqual(["a^", "b^", "c", "d", "e^", "f"]);
+  });
+});
+
 describe("bot relays", () => {
   const at = "2026-12-07T10:00:00Z";
   const handle = "N1" as unknown as NonNullable<ChatMessage["lead"]>["handle"];
