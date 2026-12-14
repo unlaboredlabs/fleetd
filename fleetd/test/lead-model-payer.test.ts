@@ -933,3 +933,56 @@ test("Bo's reminder queued for the lead's offline machine and expired undelivere
     stop();
   }
 });
+
+test("Bo's unanswered message and his order's reminder queued together for the offline machine and expired wake the lead again for his order", async () => {
+  const { hub, area, orders, queue, said, stop } = twoOrders({ boSignedIn: false });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    link(hub).can = link(hub).lacks = () => false;
+    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
+    setFact(hub, bot, [said(bo).messageId], "queued");
+    leadWiring(hub).hooks.unansweredAsk = () => dueAskOf(hub, bot, false);
+    area.wakes.trigger(bot, { kind: "line", line: "unanswered", text: "unanswered" });
+    signedInAgain(hub);
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    await flush(area, takeWake(area));
+    const row = hub.db.all<{ message: string; expires_ms: number; client_request_id: string }>("SELECT * FROM queued_writes")[0]!;
+    expect(row.message).toContain("Check its agents");
+    // Queued, not delivered: the order stays owed, and nothing asks for it again meanwhile.
+    expect(hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = 2")).not.toEqual([{ t: null }]);
+    area.wakes.wakeOwed(bot);
+    expect(area.wakes.pending(bot, (t) => t.workstreamId === his)).toBe(false);
+    (hub.clock as unknown as { ms: number }).ms = row.expires_ms + 1;
+    (queue as unknown as { expired: (row: unknown, reason: string) => void }).expired(row, "ttl");
+    area.wakes.givenBack(thread, row.client_request_id);
+    const wake = takeWake(area) as { workstreamId?: string; line?: string }[];
+    expect(wake.some((t) => t.workstreamId === his && t.line === "task_waiting")).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's order's reminder queued for the offline machine is owed no second turn once it's delivered", async () => {
+  const { hub, area, orders, stop } = twoOrders({ boSignedIn: false });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    link(hub).can = link(hub).lacks = () => false;
+    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    (hub.clock as unknown as { ms: number }).ms += 1_000;
+    await flush(area, takeWake(area));
+    const row = hub.db.all<{ client_request_id: string }>("SELECT client_request_id FROM queued_writes")[0]!;
+    area.wakes.delivered(row.client_request_id);
+    expect(hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = 2")).toEqual([{ t: null }]);
+  } finally {
+    stop();
+  }
+});

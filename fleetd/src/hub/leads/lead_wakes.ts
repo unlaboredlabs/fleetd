@@ -138,6 +138,8 @@ const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
 /** `workstreams.payer_turn` of an order a turn of its payer's owes the lead (`wakeOwed`); a waiting line's text says it too. */
 const OWED = "owed";
+/** `payer_turn` of an order a queued send carries, until it's delivered (`delivered`); dropped undelivered, it's owed again. */
+const QUEUED = "queued:";
 const payerTurn = (hub: Hub, id: string) =>
   hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = ?1", [workstreamNumber(id)])[0]?.t ?? undefined;
 /** Whether trigger `t` says order `id` to the lead itself (its ask, or `wakeOwed`'s line for it): its sending is the
@@ -343,10 +345,15 @@ export class LeadWakes {
       "SELECT data FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn IS NOT NULL",
       [r.machineId, r.projectId],
     );
+    // A queued send carrying an order keeps it marked `queued:<request>` until it's delivered: while it waits, nothing asks again.
+    const queued = new Set(this.hub.db.all<{ id: string }>(
+      "SELECT client_request_id AS id FROM queued_writes WHERE machine_id = ?1 AND thread_id = ?2",
+      [thread.machineId, thread.threadId],
+    ).map((w) => `${QUEUED}${w.id}`));
     for (const row of owed) {
       const work = JSON.parse(row.data) as Workstream;
       const id = work.workstreamId;
-      if (this.onItsWay(r, (t) => carries(t, id))) continue;
+      if (this.onItsWay(r, (t) => carries(t, id)) || queued.has(payerTurn(this.hub, id) ?? "")) continue;
       const payer = JSON.stringify(orderPayer(this.hub, id));
       byPayer.set(payer, [...(byPayer.get(payer) ?? []), work]);
     }
@@ -370,6 +377,11 @@ export class LeadWakes {
     chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${why.message} ${titles} ${told.length === 1 ? "waits" : "wait"} for them.`, detail: why.fix });
   }
 
+  /** Queued send `request` was delivered: the orders whose own text it carried reached their payer's turn. */
+  delivered(request: string): void {
+    this.hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE payer_turn = ?1").run(`${QUEUED}${request}`);
+  }
+
   /** Orders `ids` reached their lead in a turn of their payer's: their own text was in what it was sent. */
   taken(ids: readonly string[]): void {
     for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE n = ?1").run(workstreamNumber(id));
@@ -388,10 +400,7 @@ export class LeadWakes {
     )[0];
     if (!row) return;
     const input = JSON.parse(row.input) as LeadInput;
-    this.owe([
-      ...("intents" in input ? input.intents ?? [] : []),
-      ...(input.kind === "order" ? [input.workstreamId] : input.kind === "background" ? input.continuations ?? [] : []),
-    ]);
+    this.owe("intents" in input ? input.intents ?? [] : []);
     this.wakeOwed({ machineId: row.machine_id, projectId: row.project_id } as ProjectRef);
   }
 
@@ -693,8 +702,12 @@ export class LeadWakes {
       }
     }
     follow?.accepted(request);
-    // The orders whose own text it carried reached their payer's turn; any other order still owed one wakes the lead next.
-    this.taken(triggers.flatMap((t) => (carries(t) ? [t.workstreamId!] : [])));
+    // The orders whose own text it carried reached their payer's turn, or, queued, will once it's delivered (`delivered`);
+    // any other order still owed one wakes the lead next.
+    const carried = triggers.flatMap((t) => (carries(t) ? [t.workstreamId!] : []));
+    if (queued && request !== undefined) {
+      for (const id of carried) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2").run(`${QUEUED}${request}`, workstreamNumber(id));
+    } else this.taken(carried);
     this.wakeOwed(r);
     for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();
     redTaken(this.hub, alerts, request);
