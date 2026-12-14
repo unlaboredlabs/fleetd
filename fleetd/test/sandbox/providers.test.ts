@@ -26,6 +26,40 @@ const create = (p: Provider, key = "sess-1", labels: Record<string, string> = { 
 
 for (const id of ["boat"] as const) {
   describe(id, () => {
+    test("a cancelled port lookup never opens the guest socket even when the lookup answers", async () => {
+      const release = new AbortController();
+      let dials = 0;
+      const client = provider(id, { key: KEY }, {
+        fetch: (async (_url, init) => {
+          expect(init?.method).toBe("POST");
+          release.abort();
+          return Response.json({ url: "https://guest.invalid" });
+        }) as typeof fetch,
+        WebSocket: class {
+          constructor() {
+            dials++;
+            throw new Error("unexpected guest connection");
+          }
+        } as unknown as typeof WebSocket,
+      });
+      await expect(client.connect("box", 7787, "fixture", { signal: release.signal })).rejects.toThrow();
+      expect(release.signal.aborted).toBe(true);
+      expect(dials).toBe(0);
+    });
+
+    test("a start cancelled while writing its environment never submits the command", async () => {
+      const release = new AbortController();
+      const methods: string[] = [];
+      const client = provider(id, { key: KEY }, {
+        fetch: (async (_url, init) => {
+          methods.push(init!.method!);
+          release.abort();
+          return Response.json({});
+        }) as typeof fetch,
+      });
+      await expect(client.start("box", { argv: ["fleetd"], env: { HOME: "/home/user" }, signal: release.signal })).rejects.toThrow();
+      expect(methods).toEqual(["PUT"]);
+    });
 
     test("the leak sweep's list is fleetd's own boxes only, every page", async () => {
       const { s, p } = make(id);
