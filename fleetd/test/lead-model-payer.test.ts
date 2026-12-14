@@ -17,6 +17,16 @@ import { CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCO
 import { leadLogin } from "../src/hub/leads/usage.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns } from "./lead-input.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { workstream } from "./work-kit.ts";
+import { setFact } from "../src/hub/chat/asks.ts";
+import { dueAskOf } from "../src/hub/chat/unanswered.ts";
+import { turnPayer } from "../src/hub/leads/payer.ts";
+
+type Wakes = { flush: (r: typeof bot, triggers: unknown[]) => Promise<void> };
+/** A wake of the lead as its batch flushes. */
+const flush = (area: ReturnType<typeof leads>, triggers: unknown[]) => (area.wakes as unknown as Wakes).flush(bot, triggers);
 
 const bot = PROJECT;
 const machine = bot.machineId;
@@ -121,4 +131,42 @@ test("a lead's launch is held by the usage pause of the login its first turn run
   new ModelAccountStore(hub.db, openai).putSubscription(ola.personId, signin);
   expect(leadLogin(hub, bot, machine, MODEL, { person: bo.personId }).account).toBe(`openai:${bo.personId}`);
   expect(leadLogin(hub, bot, machine, MODEL).account).toBe(`openai:${ola.personId}`);
+});
+
+test("another person's order wake while a turn runs waits for that turn's end, then goes on its payer's sign-in", async () => {
+  const { hub, sends, on } = hubOf();
+  const area = leads(hub);
+  const wire = leadWiring(hub);
+  wire.ports.send = async (target, text, id) => {
+    await sendBrief(hub, target, text, id);
+    return false;
+  };
+  const order = workstream(hub, bot, "Ship web");
+  area.records.workstreamPut({ ...order, startedBy: bo, source: { ...order.source, text: "Ship web", at: order.createdAt } });
+  nodeRuns(hub, thread, MODEL, [{ id: "r1", status: "running", ordinal: 2 }]);
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "running", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+  await flush(area, [{ kind: "line", line: "task_result", workstreamId: order.workstreamId, text: "Result" }]);
+  // It goes to the node with Bo's sign-in, never dropped; the node holds it for the turn's end and moves the session
+  // first (test/node/sessions_antigravity.test.ts, "queued behind Ada's").
+  expect(sends.map(on)).toEqual([person(bo)]);
+});
+
+test("Ada's and Bo's unanswered messages are asked one person's at a time, each on their own sign-in", async () => {
+  const { hub, sends, said, on } = hubOf();
+  const area = leads(hub);
+  const wire = leadWiring(hub);
+  const ids = [said(ada).messageId, said(bo).messageId];
+  setFact(hub, bot, ids, "queued");
+  wire.hooks.unansweredAsk = () => dueAskOf(hub, bot, false);
+  wire.ports.send = async (target, text, id) => {
+    await sendBrief(hub, target, text, id);
+    return false;
+  };
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([ids[0]!]);
+  await flush(area, [{ kind: "line", line: "unanswered", text: "unanswered" }]);
+  expect(sends.map(on)).toEqual([person(ada)]);
+  // Bo's is still owed, for the next reminder; a recovery holding both people's is no one's to guess.
+  expect(dueAskOf(hub, bot, false)?.ids).toEqual([ids[1]!]);
+  expect(turnPayer(hub, bot, { kind: "unknown", cutOff: ids })).toEqual({ hub: true });
 });

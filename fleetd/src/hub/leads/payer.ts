@@ -19,15 +19,21 @@ function personOf(hub: Hub, personId: string | undefined): Whose | undefined {
   return p && !p.removedAt ? { person: personId } : undefined;
 }
 
-/** The person whose own message among `ids` (of bot `r`'s chat) this turn answers: the first a person wrote. */
-function askerOf(hub: Hub, r: ProjectRef, ids: readonly string[]): Whose | undefined {
+/** The people who wrote the messages among `ids` of bot `r`'s chat, in order: a person's own, not another bot's. */
+export function authorsOf(hub: Hub, r: ProjectRef, ids: readonly string[]): string[] {
   const c = chat(hub);
+  const people: string[] = [];
   for (const id of ids) {
     const m = c.byId(id);
     if (!m || !same(m.projectRef, r) || m.author !== "human" || !m.person || m.history) continue;
-    return personOf(hub, m.person.personId);
+    if (!people.includes(m.person.personId)) people.push(m.person.personId);
   }
-  return undefined;
+  return people;
+}
+
+/** The person whose own message among `ids` (of bot `r`'s chat) this turn answers: the first a person wrote. */
+function askerOf(hub: Hub, r: ProjectRef, ids: readonly string[]): Whose | undefined {
+  return personOf(hub, authorsOf(hub, r, ids)[0]);
 }
 
 /** The person who asked for order `id`, or the hub's for a shared one. One whose starter left waits: no one else pays. */
@@ -56,9 +62,11 @@ export function turnPayer(hub: Hub, r: ProjectRef, input: LeadInput | undefined)
       return payers.size === 1 ? (JSON.parse([...payers][0]!) as Whose) : { hub: true };
     }
     case "unknown": {
-      // A recovery hands the model the person's messages a restart left open: theirs.
+      // A recovery hands the model the person's messages a restart left open: theirs. Several people's is no one's to
+      // guess (a reminder goes one person's at a time, chat/unanswered.ts `dueAskOf`): the hub's, as a mixed follow-up.
       const open = [...(input.unanswered ?? []), ...(input.cutOff ?? []), ...(input.asked ?? [])];
-      return open.length > 0 ? askerOf(hub, r, open) : undefined;
+      if (open.length === 0) return undefined;
+      return authorsOf(hub, r, open).length > 1 ? { hub: true } : askerOf(hub, r, open);
     }
   }
 }
