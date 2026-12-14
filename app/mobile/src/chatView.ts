@@ -4,6 +4,7 @@
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
 import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
+import { keyOf } from "./projectKey";
 
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
@@ -499,14 +500,15 @@ const voice = (item: ChatItem): string => {
 
 /**
  * Who an incoming bubble's header names, by identity, never by display name: the lead, a teammate by person id, an agent
- * by the key that wrote it, each visiting bot's direct reply on its own (each carries its own source link). Undefined
+ * by the key that wrote it, a visiting bot by its project (each reply still carries its own source link). Undefined
  * for what draws no header: your own, the centred lines, bot-to-bot texts and the cards a message can be.
  */
 const headOf = (item: ChatItem, me?: string): string | undefined => {
   if (sideOf(item, me) !== "them" || isBotRelay(item)) return undefined;
   const m = item.message;
-  if (m?.item !== undefined || m?.skillSaved !== undefined || m?.setupChanged !== undefined || m?.artifact !== undefined || m?.vaultImport !== undefined || m?.remembered !== undefined) return undefined;
-  return voice(item);
+  if (m?.item !== undefined || m?.skillSaved !== undefined || m?.setupChanged !== undefined || m?.artifact !== undefined || m?.vaultImport !== undefined || m?.remembered?.hold === "waiting") return undefined;
+  const origin = directReplyOf(item);
+  return origin === undefined ? voice(item) : `direct:${keyOf(origin)}`;
 };
 
 const joins = (a: ChatItem | undefined, b: ChatItem | undefined, me?: string): boolean =>

@@ -1495,7 +1495,8 @@ function ItemView({
 }) {
   const t = useTheme();
   const session = useSession();
-  const gap = headed ? styles.headedGap : first ? styles.groupGap : styles.tightGap;
+  const continuation = headed ? undefined : directReplyOf(item);
+  const gap = first && !headed && continuation === undefined ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
   if (inline?.kind === "command_approval") return <InlineApproval chatKey={chatKey} item={inline} />;
   if (inline?.kind === "secret_request" && inline.secureInput?.signIn !== undefined) {
@@ -1678,8 +1679,9 @@ function ItemView({
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
   const linked = item.author === "human" || !item.text.includes("artifact:") ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
-    <View style={[styles.them, gap]}>
+    <View style={[styles.them, gap, continuation !== undefined && styles.continuation]}>
       {shown}
+      {continuation === undefined ? null : <DirectSource origin={continuation} onOpen={actions.openBot} />}
       {linked}
       {media}
       {mentionOrigin !== undefined ? (
@@ -1702,7 +1704,7 @@ function SenderHeader({ item, chatKey, title, onOpen }: { item: ChatItem; chatKe
   const person = item.author === "human" ? item.message?.person : undefined;
   const key = direct === undefined ? (item.author === "lead" ? chatKey : undefined) : keyOf(direct);
   const bot = useHubSelect((s) => (key === undefined ? undefined : s.projects?.[key]));
-  const name = direct !== undefined ? (bot?.title ?? direct.title) : item.author === "lead" ? title : (person?.name ?? agentName(item.message));
+  const name = direct?.title ?? (item.author === "lead" ? title : (person?.name ?? agentName(item.message)));
   const avatar =
     person !== undefined ? (
       <Avatar person name={name} size={HEADER_AVATAR} picture={{ personId: person.personId }} />
@@ -1723,17 +1725,26 @@ function SenderHeader({ item, chatKey, title, onOpen }: { item: ChatItem; chatKe
     );
   }
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${name}, Direct message`}
-      accessibilityHint="Opens the original reply"
-      hitSlop={8}
-      onPress={() => onOpen(keyOf(direct), direct.messageId)}
-      style={({ pressed }) => [styles.header, pressed && styles.pressed]}
-    >
+    <DirectSource origin={direct} onOpen={onOpen}>
       {avatar}
       {named}
-      <Icon name="envelope" size={13} color={t.secondary} />
+    </DirectSource>
+  );
+}
+
+function DirectSource({ origin, onOpen, children }: { origin: ChatMentionOrigin; onOpen: ThreadActions["openBot"]; children?: ReactNode }) {
+  const t = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${origin.title}, Direct message`}
+      accessibilityHint="Opens the original reply"
+      hitSlop={8}
+      onPress={() => onOpen(keyOf(origin), origin.messageId)}
+      style={({ pressed }) => [children === undefined ? styles.source : styles.header, pressed && styles.pressed]}
+    >
+      {children}
+      <Icon name="envelope" size={13} color={t.quiet} />
     </Pressable>
   );
 }
@@ -2350,8 +2361,8 @@ const styles = StyleSheet.create({
   // The header: avatar, name and a direct reply's envelope 4 apart, the group's room above it and the bubble 4 under it.
   header: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: space.xs, marginTop: metrics.burstGap, paddingRight: 56 },
   headerName: { flexShrink: 1, lineHeight: HEADER_AVATAR },
-  headedGap: { marginTop: metrics.gap },
-  // As far from the bubble before it as from its own: the group's gap above, and the row's gap under it.
+  continuation: { alignSelf: "flex-start" },
+  source: { position: "absolute", right: 24, top: 0, width: 32, height: 42, justifyContent: "center", alignItems: "center" },
   senderName: { flexShrink: 1 },
   mentionMeta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, marginTop: 2 },
   mentionMetaRight: { justifyContent: "flex-end", marginRight: 4 },

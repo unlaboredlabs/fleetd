@@ -156,18 +156,21 @@ describe("sender headers", () => {
     ).toEqual(["a", "b^", "c", "d", "e^", "f^", "g", "h^", "i", "j^"]);
   });
 
-  it("go over every visiting bot's direct reply, each with its own link; never over bot-to-bot texts or your own", () => {
-    const direct = (id: string) => said(id, "2026-12-07T10:00:00Z", "agent", { by: "Tern", mentionFrom: { machineId: "m", projectId: "tern", title: "Tern", messageId: id } });
+  it("group direct replies by visiting bot, never over bot-to-bot texts or your own", () => {
+    const direct = (id: string, projectId = "tern", machineId = "m") => said(id, "2026-12-07T10:00:00Z", "agent", { by: "Tern", mentionFrom: { machineId, projectId, title: "Tern", messageId: id } });
     expect(
       heads([
         direct("a"),
         direct("b"),
+        direct("namesake", "other"),
+        direct("elsewhere", "other", "another"),
         said("c", "2026-12-07T10:01:00Z", "agent", { by: "Tern", lead: { handle } }),
         said("d", "2026-12-07T10:02:00Z", "agent", { by: "lead", lead: { handle, to: "Tern" } }),
         said("e", "2026-12-07T10:03:00Z"),
         said("f", "2026-12-07T10:04:00Z", "human"),
       ]),
-    ).toEqual(["a^", "b^", "c", "d", "e^", "f"]);
+    ).toEqual(["a^", "b", "namesake^", "elsewhere^", "c", "d", "e^", "f"]);
+    expect(heads([direct("b")])).toEqual(["b^"]);
   });
 });
 
