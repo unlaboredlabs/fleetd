@@ -23,7 +23,7 @@ import { findingText, where } from "./finding_text.ts";
 import { BLOCKED_WAKE_MS, heldFor, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { WAIT_BLOCKED } from "../train/records.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
-import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replanError, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
+import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replacementModel, replanError, reviewerError, type Pending, type Run, type Slot, openFindings, roster, scopedVerdict, unchangedFindings } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type StoredFinding } from "./council_view.ts";
 import { getCouncil, listFollowups, listRounds, putRound, recordChoice, type RecordedChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
@@ -37,6 +37,7 @@ export const REVIEWS_BY = "hub:reviews";
 export const BLOCKED = "waiting for a new head: ";
 const NO_WRITER = "No writer for this PR. Choose fix to take responsibility for arranging the fix, or request an independent recheck.";
 const LANDED_MAX = 100;
+const OUT_OF_CREDIT = /credit balance is too low|out of credits?\b|no credits? left|insufficient[_ ]quota|exceeded your current quota|billing_hard_limit|spend_limit|HTTP 402/iu;
 
 /** Hard round limit before stopping and asking via `needs-you` (`review_choose`). */
 export const CAP_ROUNDS = MAX_ROUNDS;
@@ -367,14 +368,14 @@ export class Reviews implements ReviewGate {
     const earlier = run?.earlier ?? last?.findings.filter(f => f.bucket === "must") ?? [];
     // A settled legacy round supersedes the raw verdicts it adjudicated. Only reports
     // from an unfinished later round can add claims to that last authoritative set.
-    const rows = this.db.query<{ task_id: string; data: string; model: string | null }, [string, number | null]>(
-      `SELECT t.task_id, v.data, t.model FROM review_tasks t JOIN review_verdicts v ON t.task_id = v.task_id
+    const rows = this.db.query<{ task_id: string; n: number; data: string; model: string | null }, [string, number | null]>(
+      `SELECT t.task_id, v.n, v.data, t.model FROM review_tasks t JOIN review_verdicts v ON t.task_id = v.task_id
        WHERE t.change_id = ? AND t.role NOT IN ('resolved','superseded') AND COALESCE(t.lane,'') != 'check' AND (t.head_sha IS NULL OR v.sha = t.head_sha)
          AND (?2 IS NULL OR (v.at_ms > ?2 AND NOT EXISTS (
            SELECT 1 FROM review_rounds r WHERE r.change_id = t.change_id AND r.head_sha = v.sha AND r.at_ms >= v.at_ms)))
        ORDER BY v.n`).all(id, run ? null : last?.atMs ?? null);
     const claims = rows.flatMap(r => {
-      const v: ReviewVerdict = JSON.parse(r.data);
+      const v = scopedVerdict(JSON.parse(r.data), r.n, run?.slots.find(slot => slot.taskId === r.task_id));
       const findings = v.findings ?? (v.blocking ? [{ severity: "blocking" as const, claim: v.summary }] : []);
       return evaluateRound([{ taskId: r.task_id, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged.map(toStoredFinding);
     });
@@ -402,6 +403,7 @@ export class Reviews implements ReviewGate {
     const reopened = previous ? undefined : this.priorChange(change);
     const source = reopened ?? change.changeId;
     const prior = previous ?? runOf(this.db, source);
+    if (prior && !prior.settled) await this.scopeReports(change, prior);
     const retained = prior?.amended ? [...(prior.retained ?? [])] : undefined;
     const earlier = this.prior(source, prior, retained);
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
@@ -412,6 +414,7 @@ export class Reviews implements ReviewGate {
     const unknownRequester = assigned?.some(slot => slot.funding?.includes(null)) ? [null] : undefined;
     const slots: Slot[] = roster(replacement ?? inherited ?? []);
     for (const [index, slot] of slots.entries()) {
+      slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
       const requesters = funding ?? this.inheritedFunding(inherited?.[index]) ?? unknownRequester;
       if (requesters) slot.funding = requesters;
     }
@@ -466,9 +469,18 @@ export class Reviews implements ReviewGate {
   }
 
   private async startSlots(change: Change, run: Run) {
-    const fresh = run.slots.filter(slot => !slot.taskId && !slot.failure);
+    let fresh = run.slots.filter(slot => !slot.taskId && !slot.failure);
     if (!fresh.length) return;
-    const issue = reviewerError(fresh, this.offered(change));
+    const offered = this.offered(change);
+    for (const slot of fresh) {
+      const refusal = offered.find(model => model.id === slot.model)?.refused;
+      if (refusal && !slot.mandate && !run.slots.some(other => other.mandate === "exact") && OUT_OF_CREDIT.test(refusal)) {
+        slot.failure = redact(oneLine(refusal, 500));
+      }
+    }
+    fresh = fresh.filter(slot => !slot.failure);
+    if (!fresh.length) return;
+    const issue = reviewerError(fresh, offered);
     if (issue) {
       for (const slot of fresh) slot.failure = issue;
       this.save(change, run);
@@ -505,6 +517,63 @@ export class Reviews implements ReviewGate {
     }));
   }
 
+  private async substitute(change: Change, run: Run) {
+    const limited = run.slots.filter(slot => !slot.reportId && (slot.waiting || OUT_OF_CREDIT.test(slot.failure ?? "")) &&
+      (!slot.taskId || !this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(slot.taskId)));
+    if (!limited.some(slot => !slot.mandate) || run.slots.some(slot => slot.mandate === "exact")) return false;
+    const fallback = this.host.reviewFallback?.(change);
+    if (!fallback) return false;
+    const exhausted = new Set([...(run.exhausted ?? []), ...limited.map(slot => slot.model)]);
+    const retired: string[] = [];
+    const notices: string[] = [];
+    for (const slot of limited) {
+      const model = replacementModel(slot, run.slots, fallback.picks, fallback.models, exhausted);
+      if (!model) continue;
+      if (slot.taskId) retired.push(slot.taskId);
+      const replacement: Slot = { model, effort: slot.effort, funding: this.inheritedFunding(slot), substitutedFor: slot.substitutedFor ?? slot.model };
+      run.slots[run.slots.indexOf(slot)] = replacement;
+      notices.push(`Review at ${short(run.headSha)}: ${slot.model} ran out of ${slot.waiting ? "usage" : "credit"}. Substituting ${model} at ${slot.effort} effort.`);
+    }
+    if (!notices.length) return false;
+    run.exhausted = [...exhausted];
+    run.retiring = [...(run.retiring ?? []), ...retired];
+    if (run.pending?.kind === "failure") delete run.pending;
+    this.db.transaction(() => {
+      for (const id of retired) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
+      this.save(change, run);
+    })();
+    this.posting = this.posting.then(() => this.train.github.commentOnce(change.repo, change.prNumber, notices.join("\n")))
+      .catch(error => console.warn(`reviews: substitution not posted: ${error}`));
+    await this.retire(change, run);
+    return true;
+  }
+
+  private async scopeReports(change: Change, run: Run) {
+    if (!run.previous) return;
+    let updated = false;
+    for (const slot of run.slots) {
+      if (!slot.taskId) continue;
+      const row = this.db.query<{ n: number; data: string }, [string, string]>(
+        "SELECT n, data FROM review_verdicts WHERE task_id = ? AND sha = ? ORDER BY n DESC LIMIT 1").get(slot.taskId, run.headSha);
+      if (!row || slot.scope?.reportId === row.n) continue;
+      const verdict: ReviewVerdict = JSON.parse(row.data);
+      if (!Array.isArray(verdict.findings)) continue;
+      const notes = await unchangedFindings(verdict.findings, run.previous, run.headSha,
+        (path, sha) => this.train.github.reviewFile(change.repo, path, sha));
+      slot.scope = { reportId: row.n, notes };
+      updated = true;
+      if (!notes.length) continue;
+      const claims = notes.map(index => {
+        const finding = verdict.findings![index]!;
+        return `${where(finding) ?? "No location"}: ${oneLine(finding.claim, 200)}`;
+      });
+      const text = `Follow up separately on these non-blocking review notes at ${short(run.headSha)}. They do not point to changed lines since the last round:\n${claims.join("\n")}`;
+      void this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, redact(text)), "review", change.workstreamId)
+        .catch(error => console.warn(`reviews: follow-up not sent: ${error}`));
+    }
+    return updated;
+  }
+
   /** Read the durable report, never counts from an event or text from a task's last message. */
   private report(run: Run, slot: Slot): LaneVerdict | undefined {
     const taskId = slot.taskId;
@@ -526,12 +595,13 @@ export class Reviews implements ReviewGate {
       if (task.state === "done") slot.failure = "Review ended without a verdict.";
       return;
     }
-    const v: ReviewVerdict = JSON.parse(row.data);
+    const v = scopedVerdict(JSON.parse(row.data), row.n, slot);
     if (row.sha !== run.headSha || v.prHeadSha !== run.headSha || v.taskId !== taskId || v.checks !== undefined || !v.summary?.trim() ||
       (v.model && v.model !== slot.model) || !Array.isArray(v.findings) || v.blocking !== v.findings.filter(f => f.severity === "blocking").length) {
       slot.failure = "Missing, stale or invalid review report.";
       return;
     }
+    if (run.previous && slot.scope?.reportId !== row.n) return;
     const verdict: LaneVerdict = { taskId, lane: "reviewer", model: slot.model, company: companyOf(slot.model), findings: v.findings, resolved: v.resolved };
     if (evaluateRound([verdict], run.earlier).incomplete.length) {
       slot.failure = "Review did not answer every open finding exactly once.";
@@ -607,11 +677,12 @@ export class Reviews implements ReviewGate {
       return { change, run, assignment, funding };
     };
     await this.lock.run(async () => {
-      const { change } = current();
+      const { change, run } = current();
       const pull = await this.train.github.pull(change.repo, change.prNumber);
       if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== input.headSha) throw stale();
+      if (!run.settled) await this.scopeReports(change, run);
       const replacement = this.db.transaction(() => {
-        const { change, run, assignment, funding } = current();
+        const { change, assignment, funding } = current();
         const issue = reviewerError(input.reviewers, assignment.models);
         if (issue) throw new ToolError("invalid", issue);
         const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort]).sort());
@@ -627,6 +698,7 @@ export class Reviews implements ReviewGate {
           if (retired.changes) retiring.push(slot.taskId);
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
+          previous: run.settled ? (earlier.length ? run.headSha : undefined) : run.previous,
           slots, earlier, retained, retiring, writer: run.writer, delivered: run.delivered, deliveryError: run.deliveryError };
         const superseded = getCouncil(this.db, change.changeId)?.choice;
         if (superseded) this.db.query("UPDATE review_councils SET choice = NULL WHERE change_id = ?").run(change.changeId);
@@ -738,9 +810,9 @@ export class Reviews implements ReviewGate {
     const rounds = listRounds(this.db, change.changeId);
     const rec = getCouncil(this.db, change.changeId);
     const lanes = run.slots.map(slot => {
-      const report = slot.taskId && slot.reportId && !slot.failure ? this.db.query<{data:string},[string]>(
-        "SELECT data FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(slot.taskId) : undefined;
-      const v: ReviewVerdict | undefined = report ? JSON.parse(report.data) : undefined;
+      const report = slot.taskId && slot.reportId && !slot.failure ? this.db.query<{n:number;data:string},[string]>(
+        "SELECT n, data FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(slot.taskId) : undefined;
+      const v = report ? scopedVerdict(JSON.parse(report.data), report.n, slot) : undefined;
       const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) || v?.resolved?.some(a => a.status === "open");
       const verdict = !v ? "reviewing" as const : blocked ? "blocked" as const : "approved" as const;
       return { company: companyOf(slot.model), model: slot.model, verdict };
@@ -911,14 +983,24 @@ export class Reviews implements ReviewGate {
       run = await this.begin(change, run);
     } else if (!run || run.patchId !== patchId || run.headSha !== change.headSha) run = await this.begin(change, run);
     if (!this.current(change)) return { kind: "pending" };
+    if (!run.settled && await this.scopeReports(change, run)) this.save(change, run);
+    if (!this.current(change)) return { kind: "pending" };
     this.refreshFailure(change, run);
+    if (run.pending?.kind === "failure") await this.substitute(change, run);
+    if (!this.current(change)) return { kind: "pending" };
     const pendingDelivery = run.deliveryError && run.pending?.kind === "dispute";
     if ((!run.pending || pendingDelivery) && !run.settled) {
       if (!run.slots.length) this.request(run, "plan", "The lead needs to choose reviewers and effort.");
       else {
         await this.startSlots(change, run);
         if (!this.current(change)) return { kind: "pending" };
-        const reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
+        let reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
+        while (await this.substitute(change, run)) {
+          if (!this.current(change)) return { kind: "pending" };
+          await this.startSlots(change, run);
+          if (!this.current(change)) return { kind: "pending" };
+          reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
+        }
         const failures = failureWhy(run);
         if (failures) {
           this.request(run, "failure", failures);
@@ -926,13 +1008,17 @@ export class Reviews implements ReviewGate {
           const { merged, disputed } = evaluateRound(reports, run.earlier);
           const disagreement = disputed || dissent(reports) ? "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck." : undefined;
           const stored = merged.map(toStoredFinding);
-          const summary = stored.map(f => findingText(asFinding(f), undefined, f.by)).join("\n");
+          const summary = stored.map(f => findingText(asFinding(f), undefined, f.bucket === "note" ? `${f.by}, non-blocking` : f.by)).join("\n");
           this.db.transaction(() => {
             const round = putRound(this.db, id, patchId, run!.headSha, undefined, stored, this.nowMs(), run!.retained);
             run!.settled = round.findings;
             delete run!.pending;
             const must = openFindings(run!);
-            if (must.length && round.round >= MAX_ROUNDS + (record?.extraRounds ?? 0)) {
+            const atCap = round.round >= MAX_ROUNDS + (record?.extraRounds ?? 0);
+            const previous = must.length && atCap ? listRounds(this.db, id).at(-2) : undefined;
+            const falling = must.length < (previous?.findings.filter(f => f.bucket === "must").length ?? 0);
+            if (falling) this.db.query("UPDATE review_councils SET extra_rounds = extra_rounds + 1 WHERE change_id = ?").run(id);
+            if (must.length && atCap && !falling) {
               const why = `${must.length} must-fix findings still open after ${round.round} rounds.`;
               setNeedsYou(this.db, id, { limit: "rounds", why, patchId, headSha: change.headSha, atMs: this.nowMs() }, this.nowMs());
             } else if (must.length && !change.taskId) {

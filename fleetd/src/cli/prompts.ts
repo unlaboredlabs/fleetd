@@ -12,7 +12,7 @@ import type { HubDb } from "../hub/store/db.ts";
 import { HubStore } from "../hub/store/hub_store.ts";
 import { ArgError, parse } from "./args.ts";
 import { isLiveHubHome, isMachineId, liveHubRefusal, resolveHome } from "./common.ts";
-import { createPatch } from "./diff.ts";
+import { createPatch } from "../shared/diff.ts";
 import { sortKeys } from "./json.ts";
 import { padEnd } from "./project.ts";
 import { type CliResult, err, ok } from "./result.ts";

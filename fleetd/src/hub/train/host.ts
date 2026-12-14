@@ -138,6 +138,7 @@ export interface TrainHost {
   defaultProfile?(r: ProjectRef): string | undefined;
   /** The models the workspace offers (filtered to accounts usable for `workstreamId` when given). */
   offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
+  reviewFallback?(change: Change): { picks: string[]; models: AiModel[] };
   assignedReviewers?(change: Change): Slot[] | undefined;
   /** Profile name for a resolved model + reasoning run (`projects/picks.ts` `profileFor`). */
   profileFor?(on: RunsOn): string;
