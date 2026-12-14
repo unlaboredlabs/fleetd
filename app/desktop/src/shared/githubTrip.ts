@@ -114,6 +114,7 @@ const sayTaken = (message: string): boolean => /\b(name|slug)\b.*\b(taken|alread
 export type Trip = {
   /** The page to open in the browser: the trip's own loopback root. */
   readonly url: string;
+  /** `url` as the request named it, with the host of its Host header: only the trip's own address is answered. */
   readonly handle: (method: string, url: URL) => Promise<TripReply>;
   /** Ends it from outside (Cancel, a timeout). */
   readonly end: (end: TripEnd) => void;
@@ -135,6 +136,9 @@ export async function githubTrip(opts: {
 }): Promise<Trip | TripEnd> {
   const { base, calls } = opts;
   const callback = `${base}${CALLBACK_PATH}`;
+  // The names a browser on this computer reaches the port by. A page of another site whose name was pointed at
+  // 127.0.0.1 (DNS rebinding) reaches it too, under that site's name, and could read the first page: the trip's state.
+  const hosts = [new URL(base).host, `localhost:${new URL(base).port}`];
   const state = randomText(16);
   let ended = false;
   let app: GithubApp | undefined;
@@ -176,7 +180,7 @@ export async function githubTrip(opts: {
   }
 
   const handle = async (method: string, url: URL): Promise<TripReply> => {
-    if (method !== "GET" || ended) return { status: 404, html: tripLanding("Nothing here", "This address is fleetd's, for GitHub's answer only.") };
+    if (method !== "GET" || ended || !hosts.includes(url.host)) return { status: 404, html: tripLanding("Nothing here", "This address is fleetd's, for GitHub's answer only.") };
     if (url.pathname === "/") return opts.start.at === "sign-in" ? openSignIn() : first;
     if (url.pathname === "/created") {
       if (url.searchParams.get("state") !== state) return { status: 400, html: tripLanding("This isn't fleetd's page", "Go back to fleetd and press Connect GitHub again.") };
