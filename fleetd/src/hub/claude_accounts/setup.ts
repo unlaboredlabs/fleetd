@@ -15,7 +15,8 @@ import { ToolError } from "../../shared/errors.ts";
 import { isSealedSecret } from "../approvals/sink.ts";
 import { administers, refOf } from "../people/roles.ts";
 
-export const CONNECT_REFUSAL = "Connect your Claude to start this order.";
+/** The one line work waits with when the person who asked for it has no Claude account to run it on. */
+export const CONNECT_REFUSAL = (name: string) => `Waiting for ${name}'s Claude accounts: none is connected.`;
 
 /** The hub (including shared orders), or a personal order whose starter is present or has left. */
 export type Whose = { hub: true } | { person: string } | { removed: true };
@@ -36,8 +37,8 @@ export type SetupWords = {
   account: (a: ClaudeAccount) => string;
   /** How it is set up: "Sign in with Claude in Settings › AI". */
   connect: (a: ClaudeAccount) => string;
-  /** A person's order with no way to run. */
-  refusal: string;
+  /** Work `name` asked for with no way to run. */
+  refusal: (name: string) => string;
   /** How a person connects their own, mid-sentence. */
   subscribe: string;
   /** Where they do it: "Settings › AI". */
@@ -59,7 +60,7 @@ export const GOOGLE_WORDS: SetupWords = {
     a.kind === "hub"
       ? "Save the workspace's Gemini key in Settings › AI"
       : "Sign in with Google in Settings › AI",
-  refusal: "Connect your Google Antigravity to start this order.",
+  refusal: (name) => `Waiting for ${name}'s Google sign-ins: none is connected.`,
   subscribe: "sign in with Google in Settings › AI",
   place: "Settings › AI",
 };
@@ -68,7 +69,7 @@ export const OPENAI_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
   connect: (a) =>
     a.kind === "hub" ? "Save the workspace's OpenAI key in Settings › AI" : "Sign in with ChatGPT in Settings › AI",
-  refusal: "Connect your OpenAI to start this order.",
+  refusal: (name) => `Waiting for ${name}'s ChatGPT sign-ins: none is connected.`,
   subscribe: "sign in with ChatGPT in Settings › AI",
   place: "Settings › AI",
 };
@@ -77,8 +78,9 @@ export const OPENAI_WORDS: SetupWords = {
  * provider's under its name (`google:hub`, `google:p_abcdefgh`), so a limit on one pauses only that account. */
 export const modelAccountKey = (provider: string, a: ClaudeAccount) => (provider === "claude" ? accountKey(a) : `${provider}:${accountKey(a)}`);
 
-/** The hub's Claude setup at one moment: what a launch's account is decided from. A person's work runs on their own
- * plan when they connected one, else on the workspace's key when it is theirs to use; nobody picks between them. */
+/** The hub's Claude setup at one moment: what a launch's account is decided from. Whoever asked for some work pays for
+ * it: it runs on that person's own plan when they connected one, else on the workspace's key when it is theirs to use.
+ * Work no person asked for runs on the key, else the owner's plan. Nobody else's plan ever runs it. */
 export class Setup {
   constructor(
     readonly hubApi: ClaudeHubApi | undefined,
@@ -88,6 +90,8 @@ export class Setup {
     readonly owner: string | undefined,
     readonly roles: Map<string, HubRole>,
     readonly words: SetupWords = CLAUDE_WORDS,
+    /** People's names, for the line work waits with. */
+    readonly names: Map<string, string> = new Map(),
   ) {}
 
   /** Anything at all is set up: else every machine runs on its own `claude login`. */
@@ -148,7 +152,8 @@ export class Setup {
     }
     // Only members' subscriptions are set up: projects' leads keep the machines' own login.
     if ("hub" in whose) return { kind: "machine_login" };
-    return { kind: "refused", message: this.words.refusal, fix: this.connectFix(whose.person) };
+    const name = this.names.get(whose.person) ?? "the person who asked";
+    return { kind: "refused", message: this.words.refusal(name), fix: this.connectFix(whose.person) };
   }
 
   /** What someone with no way to run does, in their own settings. */

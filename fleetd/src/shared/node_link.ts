@@ -180,6 +180,9 @@ export const CAP_KEY_FALLBACK = "key_fallback";
 /** Takes `claude_signin`: Sign in with Claude, `claude setup-token` run on the machine for a person, its token kept as
  * their subscription. */
 export const CAP_CLAUDE_SIGNIN = "claude_signin";
+/** Takes `send.claudeAccount`: the turn runs on that Claude account (whoever asked for it), the session's process
+ * started again on it between turns when it ran on another. */
+export const CAP_TURN_ACCOUNT = "claude_turn_account";
 /** The node runs the Rust build of its `nodeVersion`, or the Bun one, and takes `NodeUpdate.flavour`. A node listing
  * neither is older and says nothing of its flavour. */
 export const CAP_BUILD_RUST = "build_rust";

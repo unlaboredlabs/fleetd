@@ -100,6 +100,7 @@ export class ModelAccountStore {
       people.find((p) => p.role === "owner")?.personId,
       new Map(people.map((p) => [p.personId, p.role])),
       this.provider.words,
+      new Map(people.map((p) => [p.personId, p.name])),
     );
   }
 }

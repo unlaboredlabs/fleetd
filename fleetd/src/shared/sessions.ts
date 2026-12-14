@@ -309,6 +309,9 @@ export type SessionCall =
       mode?: SendMode;
       leadGroup?: string;
       startRetry?: true;
+      /** The Claude account this turn runs on, whoever asked for it (CAP_TURN_ACCOUNT): the session's process starts
+       * again on it between turns when it runs on another. Absent: the one it runs on. */
+      claudeAccount?: ClaudeAccount;
       steer?: SteerTag;
       mcp?: McpSessionConfig;
       skills?: SkillBundle[];

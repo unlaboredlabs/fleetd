@@ -9,10 +9,13 @@ import type { Hub } from "../api/hub.ts";
 import { listDecisions } from "../ledger/repo.ts";
 import { changeRecords, trainArea, trainUnlanded } from "../train/index.ts";
 import type { AgentsLine } from "./events.ts";
+import type { Whose } from "../claude_accounts/setup.ts";
 
 /** One lead launch (hub/executor `LaunchInput`), the parts the leads area fills in. */
 export type LaunchInput = {
   leadGroup?: string;
+  /** Whose the launch's first turn is (leads/payer.ts): its Claude account is theirs. Absent: the hub's. */
+  payer?: Whose;
   projectId: string;
   prompt: string;
   systemPrompt?: string;
