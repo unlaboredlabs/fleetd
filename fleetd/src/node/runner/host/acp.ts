@@ -75,6 +75,7 @@ const AGY_GAVE_UP = [/^there was a network issue connecting to the server, pleas
 const AGY_EXECUTOR = /^agent executor error:/i;
 /** A notice in other words is agy's when it is the whole reply and says something failed. */
 const FAILED_WORDS = /\berror\b|\bfail|try again|network|connect|unavailable|timed? ?out|server|quota|exceeded|limit|overloaded|busy|traffic/i;
+const NO_CREDIT = /\b(?:credit balance is too low|out of (?:usage )?credits?|insufficient[_ ]quota|exceeded your current quota)\b/i;
 
 /**
  * agy's words for giving up, with the HTTP status they name, when the turn's reply ends with them: its known words as
@@ -88,7 +89,7 @@ export function gaveUp(reply: string, last = ""): { text: string; status?: numbe
   const text =
     AGY_GAVE_UP.some((r) => r.test(line))
       ? line
-      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
+      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) || NO_CREDIT.test(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
         ? notice
         : undefined;
   if (text === undefined) return undefined;
@@ -993,7 +994,7 @@ export class AcpDriver {
     if (notice === undefined) return { Completed: { text: this.#reply } };
     const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
     // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
-    return { Failed: failure.class === "other" ? { ...failure, class: "network" } : failure };
+    return { Failed: failure.class === "other" && !NO_CREDIT.test(notice.text) ? { ...failure, class: "network" } : failure };
   }
 
   #failure(e: FailureEvidence): RunFailure {

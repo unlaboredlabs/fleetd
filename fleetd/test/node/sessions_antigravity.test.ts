@@ -286,6 +286,27 @@ test("a turn agy ends on its network notice (its tries at the endpoint ran out) 
   }
 });
 
+test("a Gemini lead at its individual quota ends limited until the reported reset without a network retry", async () => {
+  const sessionId = "gemini-quota";
+  const message = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 46h43m52s.";
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    const before = Date.now();
+    await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: `notice ${message}`, runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    const run = await until("the quota refusal", () => {
+      const latest = summary(sessionId)?.latestRun;
+      return latest?.endedAt ? latest : undefined;
+    });
+    expect(service.store.item(sessionId, "node-retry-r1-1")).toBeUndefined();
+    expect(run).toMatchObject({ end: "limited", failure: { class: "usage_limit", message, retries: 0 } });
+    const resetFrom = Date.parse(run.failure!.resetAt!) - (46 * 3600 + 43 * 60 + 52) * 1000;
+    expect(resetFrom).toBeGreaterThanOrEqual(before);
+    expect(resetFrom).toBeLessThanOrEqual(Date.now());
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
 test("Google keeps the earlier input when a boundary steer continues its turn, not after Send Now", async () => {
   const sessionId = "devbox-steers";
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
