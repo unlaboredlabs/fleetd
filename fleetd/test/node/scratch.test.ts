@@ -81,6 +81,132 @@ async function nodeKit() {
   return k;
 }
 
+test("an offline checkout volume cannot be treated as a lost or already removed worktree", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    await kit.call("stop", { sessionId: "writer" });
+    const row = kit.service.store.session("writer")!;
+    const missing = join(kit.node, "worktrees", ".cow", "p1", "writer");
+    row.local.cwd = missing;
+    row.summary.worktreePath = missing;
+    kit.service.store.commit(row, [], false);
+    const listing = await kit.call("project_worktrees", { projectId: "p1" });
+    const takeover = await kit.launch("next", "second", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "writer" });
+    const removal = await kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    for (const reply of [listing, takeover, removal]) expect(reply.result).toMatchObject({ err: { message: expect.stringContaining("volume missing") } });
+    expect(existsSync(missing)).toBe(false);
+    expect(existsSync(kit.scratch("writer"))).toBe(true);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("an ended writer releases its pushed checkout but resumes at its tip with scratch intact", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    const draft = join(kit.scratch("writer"), "draft");
+    writeFileSync(draft, "keep");
+    writeFileSync(join(path, "feature"), "pushed");
+    expect(git(path, "add", "feature").status).toBe(0);
+    expect(git(path, "commit", "-qm", "pushed").status).toBe(0);
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    const head = git(path, "rev-parse", "HEAD").stdout;
+    expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    await kit.reopen();
+    writeFileSync(join(kit.repo, "unrelated"), "not the writer's change");
+    expect((await kit.call("changes", { sessionId: "writer" })).result).toMatchObject({ ok: { paths: ["feature"] } });
+    expect(readFileSync(draft, "utf8")).toBe("keep");
+    expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
+    await until("the resumed writer", kit.done("writer", "next"));
+    expect(git(path, "rev-parse", "HEAD").stdout).toBe(head);
+    expect(readFileSync(draft, "utf8")).toBe("keep");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["send", "takeover"])("a %s arriving during idle release continues the writer", async (wake) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    const stop = kit.call("stop", { sessionId: "writer", idle: true });
+    const next = wake === "send"
+      ? kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })
+      : kit.launch("successor", "next", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "writer" });
+    expect((await stop).result).toEqual({ ok: { kind: "done" } });
+    expect((await next).result).toMatchObject({ ok: { kind: wake === "send" ? "sent" : "launched" } });
+    await until("the continuation", kit.done(wake === "send" ? "writer" : "successor", "next"));
+    expect(existsSync(path)).toBe(true);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work and scratch", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    if (kind === "unpushed") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
+    if (kind === "ignored") mkdirSync(join(path, "target"));
+    if (kind !== "unpushed") writeFileSync(join(path, kind === "ignored" ? "target/draft" : "draft"), "uncommitted");
+    expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(true);
+    expect(existsSync(kit.scratch("writer"))).toBe(true);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("the final sweep remembers a pushed tip after pruning but never accepts a later commit", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
+    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
+    const tip = git(path, "rev-parse", "HEAD").stdout.trim();
+    mkdirSync(join(path, "target"));
+    writeFileSync(join(path, "target/output"), "build");
+    await kit.call("stop", { sessionId: "writer", idle: true });
+    await kit.reopen();
+    expect(git(path, "update-ref", "-d", "refs/remotes/origin/fleetd/T1-feature").status).toBe(0);
+    expect(git(path, "commit", "-qm", "never pushed", "--allow-empty").status).toBe(0);
+    const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(git(path, "reset", "--soft", tip).status).toBe(0);
+    expect(git(path, "update-index", "--skip-worktree", "Cargo.lock").status).toBe(0);
+    writeFileSync(join(path, "Cargo.lock"), "hidden");
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(readFileSync(join(path, "Cargo.lock"), "utf8")).toBe("hidden");
+    expect(git(path, "update-index", "--no-skip-worktree", "Cargo.lock").status).toBe(0);
+    expect(git(path, "restore", "Cargo.lock").status).toBe(0);
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(git(kit.repo, "rev-parse", "refs/heads/fleetd/T1-feature").stdout.trim()).toBe(tip);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 // The nightly sweep's removal past the bound: a worktree kept for its unsaved work stays for the person, but the task
 // can't come back, so its scratch dir goes (they reach 0.7-6.3 GB each).
 test.each(["uncommitted changes", "1 commit(s) not pushed"])("a removal refused for %s keeps the worktree and takes the scratch dir", async (reason) => {

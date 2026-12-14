@@ -7,6 +7,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync 
 import { dirname, join, resolve } from "node:path";
 import { inTurn } from "../util.ts";
 import { withGithubTokens } from "../repos/github.ts";
+import { shareCheckout } from "./clone.ts";
 
 export class GitError extends Error {}
 
@@ -214,6 +215,7 @@ export const ensure = (root: string, path: string, branch: string, start: string
     if (await branchExists(root, branch)) await git(root, ["worktree", "add", path, branch]);
     else await git(root, ["worktree", "add", "--no-track", "-b", branch, path, start]);
     await lock(root, path);
+    await shareCheckout(path, join(dirname(path), ".template"), git);
   });
 
 /** A detached worktree at `start`, for a read or review task. */
@@ -227,6 +229,7 @@ export const ensureDetached = (root: string, path: string, start: string): Promi
     mkdirSync(dirname(path), { recursive: true });
     await git(root, ["worktree", "add", "--detach", path, start]);
     await lock(root, path);
+    await shareCheckout(path, join(dirname(path), ".template"), git);
   });
 
 function entry(path: string) {
@@ -287,15 +290,37 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
+async function safeIndex(path: string): Promise<boolean> {
+  const entries = await git(path, ["ls-files", "-vz", "--stage"]);
+  if (entries.split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
+  const admin = (await git(path, ["rev-parse", "--absolute-git-dir"])).trim();
+  return !["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"].some((file) => entry(join(admin, file)));
+}
+
+export const releasePushed = (root: string, path: string, branch: string): Promise<string | undefined> =>
+  serial(root, async () => {
+    if (!(await removable(root, path, branch))) return;
+    const name = await remote(path);
+    const head = await refSha(path, "HEAD");
+    if (!name || !head || head !== await refSha(path, `refs/remotes/${name}/${branch}`)) return;
+    if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"])) return head;
+    if (!(await safeIndex(path))) return head;
+    if (await refSha(path, "HEAD") !== head) return;
+    await git(root, [...REMOVE, path]);
+    requireAbsent(path);
+    return head;
+  });
+
 /** Removes the worktree, and its branch only when `baseRef` contains it; refuses while it holds work found nowhere
  * else. Whether the branch was deleted. */
-export const remove = (root: string, path: string, branch: string, baseRef: string): Promise<boolean> =>
+export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string): Promise<boolean> =>
   serial(root, async () => {
     if (!(await removable(root, path, branch))) return false;
     if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
-    if (unpushed !== "0") throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
+    if (unpushed !== "0" && (!pushedHead || !(await safeIndex(path)) || pushedHead !== await refSha(path, "HEAD")))
+      throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;
@@ -322,13 +347,14 @@ export const removeAll = (root: string, dir: string): Promise<number> =>
     return removed;
   });
 
+export async function committedChanges(cwd: string, baseRef: string, head: string): Promise<string[]> {
+  const base = (await git(cwd, ["merge-base", baseRef, head])).trim();
+  return (await git(cwd, ["diff", "--name-only", base, head])).split("\n").filter(Boolean).sort();
+}
+
 /** Repo-relative paths the work at `cwd` touched: committed since its merge base with `baseRef`, plus `git status`. */
 export async function changes(cwd: string, baseRef?: string): Promise<string[]> {
-  const paths = new Set<string>();
-  if (baseRef) {
-    const base = (await git(cwd, ["merge-base", baseRef, "HEAD"])).trim();
-    for (const l of (await git(cwd, ["diff", "--name-only", base, "HEAD"])).split("\n")) if (l) paths.add(l);
-  }
+  const paths = new Set<string>(baseRef ? await committedChanges(cwd, baseRef, "HEAD") : []);
   const status = await git(cwd, ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"]);
   const entries = status.split("\0").filter(Boolean);
   for (let i = 0; i < entries.length; i++) {
