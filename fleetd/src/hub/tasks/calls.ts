@@ -4,7 +4,7 @@ import type { ProjectRef, Task, TaskState } from "../../shared/contracts.ts";
 import { internalError, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
-import { requireOrderAccount } from "../leads/order_account.ts";
+import { requireTurnAccount } from "../leads/order_account.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
 import { notes as botNotes } from "../steer/dm.ts";
@@ -103,7 +103,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
-      requireOrderAccount(hub, r, spawn.workstreamId);
+      requireTurnAccount(hub, caller, spawn.workstreamId);
       if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
       const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawned = await t.spawnNoted(lead, spawn);
@@ -164,7 +164,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_message": {
       const target = t.get(String(c.taskId));
       if (!target || !sameProject(r, target.projectRef)) throw new ToolError("not_found", `No task ${String(c.taskId)} in this bot.`, "Call `agents`.");
-      requireOrderAccount(hub, r, target.workstreamId);
+      requireTurnAccount(hub, caller, target.workstreamId);
       // This fallback has no steer receipt and cannot settle an ask.
       if (c.answerTo !== undefined) throw new ToolError("failed", "Answer delivery is unavailable until steering starts.");
       const task = await t.message(lead, String(c.taskId), String(c.message));

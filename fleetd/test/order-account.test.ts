@@ -374,6 +374,7 @@ for (const end of ["cancel", "close"]) for (const handed of [false, true]) {
 test("automatic reviewers and delayed launches cannot move a departed starter's order to the new owner", async () => {
   const { hub, accounts, order, ports, spawn, tasks } = await sharedOrder();
   ports.pausedWhy = "disk";
+  turnFor(hub, bot, ada);
   const queued = await spawn(order);
   if ("error" in queued) throw new Error(queued.error.message);
   expect(queued.result.task).toMatchObject({ state: "queued" });

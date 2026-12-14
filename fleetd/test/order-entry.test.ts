@@ -1,13 +1,17 @@
-// Findings 13 and 14 of the security report (artifact security-hardening-fleetd): what is left of them after the
-// account rework. A person's direct steer of an order's agent, and a wake they schedule on an agent's thread, are
-// refused already (order-account.test.ts). Still open: the same person reaches the order's agents through its lead, by
-// steering the order itself, by a chat message, or by a wake they schedule on the lead's thread. Each case below expects
-// the refusal, on a throwaway in-memory hub: no real node, model, credentials or external service.
+// Findings 13 and 14 of the security report (artifact security-hardening-fleetd): a person's own word entering an order
+// through its lead. A direct steer of an order's agent, and a wake scheduled on an agent's thread, were refused already
+// (order-account.test.ts). These cover the same person reaching the order's agents by steering the order itself, by a
+// chat message, by a wake they schedule on the lead's thread, or by asking for a review round. A personal order takes
+// these only from its starter; a shared one on the workspace's key, from whoever may use that key. On a throwaway
+// in-memory hub: no real node, model, credentials or external service. (The lead's answer to its agent's own question
+// in someone else's turn stays allowed: order-account.test.ts.)
 import { afterEach, expect, test } from "bun:test";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { bindInput } from "../src/hub/leads/inputs.ts";
+import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
+import { requireChangeOrders } from "../src/hub/leads/order_account.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
@@ -18,7 +22,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { wakes } from "../src/hub/wakes/index.ts";
-import type { Task } from "../src/shared/contracts.ts";
+import type { Change, Task } from "../src/shared/contracts.ts";
 import { nodeTurn, turnFor } from "./lead-input.ts";
 import { FakePorts, GIB } from "./tasks-kit.ts";
 import { AT, key, kit, project, workstream } from "./work-kit.ts";
@@ -75,6 +79,11 @@ async function setup() {
   accounts.setThreadAccount(bot.machineId, orders.shared.task.threadRef!.threadId, { kind: "hub" });
   accounts.setSettings({ membersUseHubApi: false });
   hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, ?, 'member', 0)").run(bo.personId, bo.name);
+  // Their devices' keys as the hub stores them: a wake keeps the key that set it, and the key says whose it is.
+  for (const person of [ada, bo]) {
+    hub.db.conn.query("INSERT INTO agent_keys (key_id, hash, prefix, name, grants, created_ms, kind, person_id) VALUES (?, ?, 'fld_abcdef', ?, '[]', 0, 'human', ?)")
+      .run(device(person).keyId, `hash-${person.name}`, person.name, person.personId);
+  }
   sent.length = 0;
   const message = (taskId: string) => callLead({ op: "task_message", taskId, message: "Rewrite the report" });
   const steer = (order: string) => ({ target: { workstreamId: order }, text: "Have the agent rewrite the report", clientRequestId: `steer-${order}` });
@@ -85,7 +94,14 @@ async function setup() {
     nodeTurn(hub, thread, [run]);
     return run;
   };
-  return { ...k, orders, sent, callLead, spawn, message, steer, ownWake };
+  /** `person` schedules a message to the lead on their device, and it comes due. */
+  const wake = async (person: typeof ada) => {
+    const { wakeId } = await k.ok(device(person), "wake_set", { target: thread, schedule: { kind: "every", everySec: 60 }, message: "Have the agent rewrite the report", clientRequestId: crypto.randomUUID() });
+    const timer = wakes(hub);
+    k.clock.ms += 60_000;
+    await timer["fire"](timer.get(wakeId)!, 0, false);
+  };
+  return { ...k, orders, sent, callLead, spawn, message, steer, ownWake, wake };
 }
 
 const cases = [
@@ -112,36 +128,47 @@ for (const [which, order, who, allowed] of cases) {
 
   test(`a wake ${who} schedules on the lead's thread doesn't reach an agent of ${order}`, async () => {
     const k = await setup();
-    const { wakeId } = await k.ok(device(bo), "wake_set", { target: thread, schedule: { kind: "every", everySec: 60 }, message: "Have the agent rewrite the report", clientRequestId: "later" });
-    const timer = wakes(k.hub);
-    k.clock.ms += 60_000;
-    await timer["fire"](timer.get(wakeId)!, 0, false);
+    await k.wake(bo);
     expect(k.sent).toEqual([thread.threadId]);
     expect(await k.message(k.orders[which].task.taskId)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining(allowed) } });
     expect(k.sent).toEqual([thread.threadId]);
   });
 }
 
+test("a review round asked for on their device follows the same rule as a steer", async () => {
+  const k = await setup();
+  // What review_choose (round) and review_amend check before any reviewer starts, on the stored change.
+  for (const which of ["shared", "personal"] as const) {
+    const change = { workstreamId: k.orders[which].order, taskId: k.orders[which].task.taskId } as Change;
+    expect(() => requireChangeOrders(k.hub, bot, change, device(bo))).toThrow(which === "shared" ? "owner or admin" : "Ada");
+    expect(() => requireChangeOrders(k.hub, bot, change, device(ada))).not.toThrow();
+    // The train's own rounds name no person and are never refused.
+    expect(() => requireChangeOrders(k.hub, bot, change)).not.toThrow();
+  }
+});
+
 test("the starter, an owner on a shared order and an order's own wakes go on with no refusal", async () => {
   const k = await setup();
   const { personal, shared } = k.orders;
-  // Their own steers and chat messages.
+  // Their own steers, chat messages and scheduled wakes.
   for (const { order, task } of [personal, shared]) {
     await k.ok(device(ada), "steer_send", k.steer(order));
     expect(await k.message(task.taskId)).toHaveProperty("result");
     turnFor(k.hub, bot, ada);
     expect(await k.message(task.taskId)).toHaveProperty("result");
     expect(await k.spawn(order)).toMatchObject({ workstreamId: order });
+    await k.wake(ada);
+    expect(await k.message(task.taskId)).toHaveProperty("result");
   }
   // The order's own wake, and one that Bo's message joined: neither is Bo's turn alone.
   for (const { order, task } of [personal, shared]) {
     const run = k.ownWake(order);
     expect(await k.message(task.taskId)).toHaveProperty("result");
-    turnFor(k.hub, bot, bo);
     const joined = crypto.randomUUID();
-    bindInput(k.hub, bot, thread, joined, { kind: "order", workstreamId: order });
+    bindInput(k.hub, bot, thread, joined, chatInput(chat(k.hub).add(bot, { author: "human", person: bo, text: "Rewrite the report", delivery: "turn" }).message));
     nodeTurn(k.hub, thread, [run, joined]);
     expect(await k.message(task.taskId)).toHaveProperty("result");
+    expect(await k.spawn(order)).toMatchObject({ workstreamId: order });
   }
   // Members may use the key again: Bo's word reaches the shared order, never Ada's personal one.
   new ClaudeAccountStore(k.hub.db).setSettings({ membersUseHubApi: true });

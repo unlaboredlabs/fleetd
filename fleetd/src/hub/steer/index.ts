@@ -15,7 +15,7 @@ import { uuidFrom } from "../executor/index.ts";
 import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
 import type { CallerAgent } from "../lead_calls/types.ts";
-import { requireTaskAccount } from "../leads/order_account.ts";
+import { requireOrderAccount, requireTaskAccount, requireTurnAccount } from "../leads/order_account.ts";
 import { bindInput } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
@@ -114,6 +114,8 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
       requireRole(by.caller, "operate", r.machineId);
     }
     if (isClosed(w.state)) throw invalid(`${target.workstreamId} has ended; its lead no longer works on it.`, "Tell the bot's lead in its chat (chat_send).");
+    // A steer into an order is its sender's own word to its agents: theirs to give on the order's account.
+    if (by.kind === "human") requireOrderAccount(hub, r, w.workstreamId, by.caller);
     // An archived project's lead takes no turn (W79): this says why first.
     const holder = repos.holders(hub.db.conn, r)[0];
     if (holder) {
@@ -207,6 +209,11 @@ function cut(hub: Hub, steer: Steer, crid: string): boolean {
  */
 export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> {
   const to = resolveSteer(hub, by, req.target);
+  // The lead passing on what one person alone asked. Its answer to its agent's own question is the order's own work
+  // (the store takes `answerTo` only for a question that agent still has open).
+  if (by.kind === "lead" && to.task && req.answerTo === undefined) {
+    requireTurnAccount(hub, { projectRef: by.project, agent: by.agent, threadId: by.thread?.threadId }, to.workstreamId);
+  }
   const crid = `steer:${stored(by)}:${req.clientRequestId}`;
   const now = nowMs(hub.clock);
   const text = jsTake(req.text, STEER_TEXT_MAX);
