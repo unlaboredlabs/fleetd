@@ -228,6 +228,7 @@ export interface ApprovalHub {
   boxKey(machineId: string): Promise<string | null | undefined>;
   /** The project's workspace root; undefined when the hub has no record of it. */
   workspaceRoot(project: ProjectRef): Promise<string | undefined>;
+  taskClosure?(orderId: string, taskId: string): string | undefined;
   /** Wakes the project's lead with a request's outcome (one event line). */
   wakeRequest(request: HumanRequest): Promise<void>;
   /** The MCP servers the project's sessions are configured from, for the integrations policy. */

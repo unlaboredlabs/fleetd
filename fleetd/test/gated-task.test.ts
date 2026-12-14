@@ -8,6 +8,7 @@ import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
 import { chatItem } from "../src/hub/approvals/outcome.ts";
 import { canonical, kindRule } from "../src/hub/approvals/store.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { showRequest } from "../src/hub/chat/flow.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -19,7 +20,7 @@ import { slots } from "../src/hub/slots/index.ts";
 import { steerTasks } from "../src/hub/steer/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { Tasks } from "../src/hub/tasks/index.ts";
+import { Tasks, tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { taskCommand, type TaskFrame } from "../src/node/gated/target.ts";
 import type { SessionRow } from "../src/node/sessions/store.ts";
@@ -222,6 +223,28 @@ test("the person sees the exact command and linked folder; a legacy app or downg
   expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
 });
 
+test.each(["order", "folder"])("a linked card closes when its %s is gone", async (gone) => {
+  const k = setup();
+  const { input, request } = await k.pending();
+  const message = chat(k.hub).item(bot, chatItem(request));
+  k.finish();
+  if (gone === "order") await workstreams(k.hub).close(bot, k.task.workstreamId, "finished", "lead");
+  else {
+    const service = tasks(k.hub);
+    service.ports.removeWorktree = async () => {};
+    expect(await service.removeEndedWorktree(service.get(k.task.taskId)!)).toBe(true);
+  }
+  const closed = k.a.get(input.requestId)!;
+  expect(closed).toMatchObject({ state: "denied", answeredBy: "hub" });
+  await showRequest(k.hub, input.requestId);
+  const line = chat(k.hub).byId(message.messageId);
+  expect(line?.item).toBeUndefined();
+  expect(line?.text).toContain(gone);
+  expect(line?.text).toContain("Nothing ran.");
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  expect(k.ran).toHaveLength(0);
+});
+
 test("denial is final, even when the writer is offline", async () => {
   const k = setup();
   const { input } = await k.pending();
@@ -296,6 +319,75 @@ test("moving the folder after approval was requested fails closed on the node", 
   await k.ok(human, "approval_answer", input);
   expect((await k.wake).state).toBe("failed");
   expect(k.ran).toHaveLength(0);
+});
+
+for (const gone of ["order", "folder"]) test.each(["during", "after"])(`the ${gone} ends %s recovery of an unknown result`, async (timing) => {
+  const sample = setup();
+  const { input, request } = await sample.pending();
+  const message = chat(sample.hub).item(bot, chatItem(request));
+  const reply = Promise.withResolvers<void>();
+  const resume = sample.a.deps.nodes.resumeGated;
+  sample.a.deps.nodes.resumeGated = async (...args) => { await reply.promise; return resume(...args); };
+  sample.link.drop = sample.link.unknown = true;
+  await sample.ok(human, "approval_answer", input);
+  sample.finish();
+  if (timing === "after") {
+    reply.resolve();
+    expect((await sample.wake).state).toBe("open");
+  }
+  if (gone === "order") await workstreams(sample.hub).close(bot, sample.task.workstreamId, "finished", "lead");
+  else {
+    const service = tasks(sample.hub);
+    service.ports.removeWorktree = async () => {};
+    expect(await service.removeEndedWorktree(service.get(sample.task.taskId)!)).toBe(true);
+  }
+  if (timing === "during") {
+    expect(sample.a.get(input.requestId)?.state).toBe("approved");
+    reply.resolve();
+    await sample.wake;
+  }
+  expect(sample.ran).toHaveLength(1);
+  expect(sample.a.get(input.requestId)?.state).toBe("denied");
+  await showRequest(sample.hub, input.requestId);
+  const line = chat(sample.hub).byId(message.messageId);
+  expect(line?.item).toBeUndefined();
+  expect(line?.text).toContain(gone);
+  expect(line?.text).toContain("may have run");
+  expect(line?.text).not.toContain("Nothing ran");
+});
+
+test.each([true, false])("removing and rebuilding a checkout during recovery never reopens the old card (unknown: %s)", async (unknown) => {
+  const sample = setup();
+  const { input, request } = await sample.pending();
+  const message = chat(sample.hub).item(bot, chatItem(request));
+  const reply = Promise.withResolvers<void>();
+  const resume = sample.a.deps.nodes.resumeGated;
+  sample.a.deps.nodes.resumeGated = async (...args) => { await reply.promise; return resume(...args); };
+  sample.link.drop = true;
+  sample.link.unknown = unknown;
+  await sample.ok(human, "approval_answer", input);
+  sample.finish();
+  const ports = new FakePorts();
+  ports.link(writer.machineId);
+  ports.link(bot.machineId);
+  const service = new Tasks(sample.hub, ports);
+  const { taskId } = sample.task;
+  expect(await service.removeEndedWorktree(service.get(taskId)!)).toBe(true);
+  renameSync(sample.cwd, `${sample.cwd}-old`);
+  mkdirSync(sample.cwd);
+  await service.message({ projectRef: bot, by: "lead:home/shop" }, taskId, "check the merge");
+  await until(() => service.get(taskId)?.state === "running");
+  expect(TaskRecords.worktreeRemoved(sample.hub.db.conn, taskId)).toBe(false);
+  expect(sample.a.get(input.requestId)?.state).toBe("approved");
+  reply.resolve();
+  expect((await sample.wake).state).toBe(unknown ? "denied" : "ran");
+  await showRequest(sample.hub, input.requestId);
+  const line = chat(sample.hub).byId(message.messageId);
+  if (unknown) {
+    expect(line?.item).toBeUndefined();
+    expect(line?.text).toContain("folder was removed. The command may have run");
+  } else expect(line?.item).toMatchObject({ state: "ran" });
+  expect(sample.ran).toHaveLength(1);
 });
 
 test("lost reply only asks the same computer for its result; reopening invalidates the first confirmation", async () => {

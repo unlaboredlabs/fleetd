@@ -3,6 +3,7 @@
 import type { Brief, ChatMessage, HubEventType, PersonRef, IntakeChannel, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
+import { approvals } from "../approvals/index.ts";
 import { onClose } from "../checklist/index.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -235,6 +236,7 @@ export class Workstreams {
     };
     this.records.workstreamPut(done);
     this.event(done, "workstream.done", `${id} is done: ${why}`, { workstreamId: id, reason: why, by });
+    await approvals(this.hub).closeTaskCommands(caller, id);
     const { stopped, running } = await this.stopLeftovers(caller, id, why);
     let next = "Closed.";
     if (done.recovery?.recovered) next += ` Tell the person what worked: ${done.recovery.recovered}`;
