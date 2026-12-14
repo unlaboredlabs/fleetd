@@ -212,6 +212,7 @@ export async function flakyNote(t: Train, change: Change, sha: string, flaky: Fl
   if (flaky.length === 0) return;
   const text = flakyText(sha, flaky);
   console.info(`train: ${change.changeId}: ${text}`);
+  change = t.withWriter(change);
   if (change.taskId !== undefined) {
     try {
       await t.host.messageTask(change.projectRef, TRAIN_BY, change.taskId, `Your PR ${change.prUrl} (${change.changeId}): ${text}.`);

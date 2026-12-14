@@ -96,8 +96,10 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
   if (open >= PER_TASK) throw tooManyWaits(taskId, open);
   // Asked again, a wait keeps its start and the failure it last woke for; the newest call says which kind it is.
   db.query(
-    `INSERT INTO ci_waits (task_id, url, created_ms, merged) VALUES (?, ?, ?, ?)
-     ON CONFLICT (task_id, url) DO UPDATE SET
+    `INSERT INTO ci_waits (rowid, task_id, url, created_ms, merged) VALUES (
+       (SELECT rowid FROM ci_waits WHERE task_id = ?1 AND url = ?2 ORDER BY (merged IS NULL) = (?4 IS NULL) DESC LIMIT 1),
+       ?1, ?2, ?3, ?4)
+     ON CONFLICT DO UPDATE SET
        created_ms = CASE WHEN (excluded.merged IS NULL) = (merged IS NULL) THEN created_ms ELSE excluded.created_ms END,
        merged = CASE WHEN excluded.merged IS NULL THEN NULL ELSE COALESCE(merged, '') END`,
   ).run(taskId, canonical, now, merged ? "" : null);
@@ -106,12 +108,12 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
 }
 
 /** A wait with `merged` keeps the failure it last woke its task for ('' none); NULL for a CI wait. */
-type WaitRow = { task_id: string; url: string; created_ms: number; errors: number; merged: string | null };
+type WaitRow = { rowid: number; task_id: string; url: string; created_ms: number; errors: number; merged: string | null };
 
 /** Every open wait: task, URL, when asked, GitHub reads failed in a row, and a merge wait's last told failure. */
 function ciWaits(db: Database): WaitRow[] {
   try {
-    return db.query<WaitRow, []>("SELECT task_id, url, created_ms, errors, merged FROM ci_waits ORDER BY created_ms").all();
+    return db.query<WaitRow, []>("SELECT rowid, task_id, url, created_ms, errors, merged FROM ci_waits ORDER BY created_ms").all();
   } catch (error) {
     console.warn("ci waits not read:", error);
     return [];
@@ -131,27 +133,43 @@ export function openCiWaits(db: Database, except?: string): Map<string, string[]
 }
 
 
-function done(db: Database, taskId: string, url: string): void {
+function done(db: Database, wait: WaitRow): void {
   try {
-    db.query("DELETE FROM ci_waits WHERE task_id = ? AND url = ?").run(taskId, url);
+    db.query("DELETE FROM ci_waits WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS ?")
+      .run(wait.rowid, wait.url, wait.created_ms, wait.merged);
   } catch (error) {
-    console.warn(`ci wait not cleared (${taskId}):`, error);
+    console.warn(`ci wait not cleared (${wait.task_id}):`, error);
   }
 }
 
-function told(db: Database, taskId: string, url: string, why: string): void {
+function told(db: Database, wait: WaitRow, why: string): void {
   try {
-    db.query("UPDATE ci_waits SET merged = ? WHERE task_id = ? AND url = ?").run(why, taskId, url);
+    db.query("UPDATE ci_waits SET merged = ? WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS ?")
+      .run(why, wait.rowid, wait.url, wait.created_ms, wait.merged);
   } catch (error) {
-    console.warn(`merge wait: failure not kept (${taskId}):`, error);
+    console.warn(`merge wait: failure not kept (${wait.task_id}):`, error);
   }
 }
 
-function setErrors(db: Database, taskId: string, url: string, errors: number): void {
+function setErrors(db: Database, wait: WaitRow, errors: number): void {
   try {
-    db.query("UPDATE ci_waits SET errors = ? WHERE task_id = ? AND url = ?").run(errors, taskId, url);
+    db.query("UPDATE ci_waits SET errors = ? WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS NULL")
+      .run(errors, wait.rowid, wait.url, wait.created_ms);
   } catch (error) {
-    console.warn(`ci wait: errors not counted (${taskId}):`, error);
+    console.warn(`ci wait: errors not counted (${wait.task_id}):`, error);
+  }
+}
+
+function waiter(db: Database, wait: WaitRow, target: Target, reads: CiReads) {
+  if (target.kind !== "pr" || !reads.writer) return wait.task_id;
+  try {
+    reads.writer(target);
+    return db.query<{ task_id: string }, [number, string, number, string | null]>(
+      "SELECT task_id FROM ci_waits WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS ?")
+      .get(wait.rowid, wait.url, wait.created_ms, wait.merged)?.task_id;
+  } catch (error) {
+    console.warn(`ci wait: writer not read (${wait.url}):`, error);
+    return undefined;
   }
 }
 
@@ -168,7 +186,15 @@ export async function pollCiWaits(
   openBlocking: (prUrl: string) => string = () => "",
 ): Promise<number> {
   let woken = 0;
-  for (const { task_id: taskId, url, created_ms: created, errors, merged } of ciWaits(db)) {
+  for (const wait of ciWaits(db)) {
+    const { url, created_ms: created, errors, merged } = wait;
+    const target = targetOf(url);
+    if (!target) {
+      done(db, wait);
+      continue;
+    }
+    const taskId = waiter(db, wait, target, reads);
+    if (!taskId) continue;
     let task: ReturnType<Tasks["get"]>;
     try {
       task = tasks.get(taskId);
@@ -177,12 +203,7 @@ export async function pollCiWaits(
       continue;
     }
     if (!task || task.state === "cancelled" || task.state === "failed" || tasks.closedOrder(task)) {
-      done(db, taskId, url);
-      continue;
-    }
-    const target = targetOf(url);
-    if (!target) {
-      done(db, taskId, url);
+      done(db, wait);
       continue;
     }
     // The line, and for a merge wait that goes on after it, the failure it tells.
@@ -191,11 +212,11 @@ export async function pollCiWaits(
     if (merged === null) {
       try {
         const read = await reads.read(target);
-        if (errors > 0) setErrors(db, taskId, url, 0);
+        if (errors > 0) setErrors(db, wait, 0);
         // Its own PR passed review and is on the train, green or merged: no news, so its writer stays ended.
         if (target.kind === "pr" && ownPrWait(task, target, reads) && quietOwnWake(read, reads.state?.(target))) {
           console.info(`ci wait: ${taskId}'s own PR passed review and is on the train; its wait ends without a wake (${url})`);
-          done(db, taskId, url);
+          done(db, wait);
           continue;
         }
         line = summary(target, read);
@@ -206,7 +227,7 @@ export async function pollCiWaits(
         if (limitReset(error) !== undefined) continue;
         if (errors + 1 < READ_TRIES) {
           console.warn(`ci wait: GitHub not read (${url}): ${why}`);
-          setErrors(db, taskId, url, errors + 1);
+          setErrors(db, wait, errors + 1);
         } else {
           line = unreadLine(url, why);
         }
@@ -224,7 +245,7 @@ export async function pollCiWaits(
         const red = ownPrWait(task, target, reads) ? await headRed(reads, target, url) : undefined;
         if (red !== undefined && merged !== red[0]) [line, goesOn] = [red[1], red[0]];
         // Back on its way, its next failure wakes the task again.
-        else if (red === undefined && merged !== "") told(db, taskId, url, "");
+        else if (red === undefined && merged !== "") told(db, wait, "");
       } else if (m.kind === "failed" && m.why !== merged) {
         line = mergeLine(url, m);
         goesOn = m.why;
@@ -235,7 +256,7 @@ export async function pollCiWaits(
       line = givenUpLine(url, merged !== null);
       goesOn = undefined;
     }
-    if (line === undefined) continue;
+    if (line === undefined || waiter(db, wait, target, reads) !== taskId) continue;
     // A PR's CI wake carries its still-open blocking findings, so a writer back from a rebase still fixes them.
     const open = target.kind === "pr" && task.kind !== "review" && merged === null ? openBlocking(targetUrl(target)) : "";
     if (open !== "") line = `${line}\n\n${open}`;
@@ -251,8 +272,8 @@ export async function pollCiWaits(
       }
       console.warn(`ci wait: given up unsent (${taskId}): ${message}`);
     }
-    if (goesOn !== undefined && !givenUp) told(db, taskId, url, goesOn);
-    else done(db, taskId, url);
+    if (goesOn !== undefined && !givenUp) told(db, wait, goesOn);
+    else done(db, wait);
   }
   return woken;
 }

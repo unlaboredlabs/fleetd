@@ -71,9 +71,11 @@ export async function tellWriter(t: Train, change: Change, taskId: string, text:
 
 /** On each pass over a Change back with its writer: its writer, ended since it was told with no push and no wait armed, is continued. */
 export async function stillBack(t: Train, change: Change): Promise<void> {
-  const taskId = change.taskId;
   const w = t.records.wait(change.changeId, WAIT_BACK);
-  if (taskId === undefined || !isBack(change) || w?.head !== change.headSha || w.state !== TOLD) return;
+  if (!isBack(change) || w?.head !== change.headSha || w.state !== TOLD) return;
+  change = t.withWriter(change);
+  const taskId = change.taskId;
+  if (taskId === undefined) return;
   const task = t.host.task(taskId);
   if (task?.state === "running" || task?.state === "queued" || task?.state === "idle") return;
   if (task?.state === "done" && waitingOn(t, change, taskId) !== undefined) return;
@@ -113,17 +115,17 @@ const HANDOFF_TAIL = 600;
  * send-back goes to it. Why neither could take it, else undefined.
  */
 async function handOn(t: Train, change: Change, taskId: string, text: string): Promise<string | undefined> {
-  const live = t.host.tasksUnderWay?.(change.projectRef).find((w) => w.pr === change.prUrl && w.taskId !== taskId);
+  const live = t.newerWriter(change, taskId);
   if (live) {
     try {
-      await t.host.messageTask(change.projectRef, TRAIN_BY, live.taskId, text);
+      await t.host.messageTask(change.projectRef, TRAIN_BY, live, text);
     } catch (error) {
-      return `telling ${live.taskId}, already on it, failed: ${(error as Error).message}`;
+      return `telling ${live}, already on it, failed: ${(error as Error).message}`;
     }
-    adopt(t, change, live.taskId);
+    t.assignWriter(change, live);
     // Told as any running writer is: continued once if its turn ends with no push and nothing armed.
     t.records.setWait(change.changeId, WAIT_BACK, change.headSha, TOLD);
-    console.info(`train: ${change.changeId} back with ${taskId}, which was cancelled: handed to ${live.taskId}, already on its PR`);
+    console.info(`train: ${change.changeId} back with ${taskId}, which was cancelled: handed to ${live}, already on its PR`);
     return undefined;
   }
   const old = t.host.task(taskId);
@@ -152,14 +154,9 @@ async function handOn(t: Train, change: Change, taskId: string, text: string): P
   } catch (error) {
     return `starting a fresh writer for it failed: ${(error as Error).message}`;
   }
-  adopt(t, change, spawned.taskId);
+  t.assignWriter(change, spawned.taskId);
   console.info(`train: ${change.changeId} back with ${taskId}, which was cancelled: fresh writer ${spawned.taskId} on ${change.branch}`);
   return undefined;
-}
-
-/** `taskId` is the writer of `change` from now on. */
-function adopt(t: Train, change: Change, taskId: string): void {
-  t.update(change.changeId, undefined, (c) => ({ ...c, taskId }));
 }
 
 /** `fleetd#12` for the PR of `change`. */

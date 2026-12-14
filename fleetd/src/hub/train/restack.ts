@@ -191,6 +191,7 @@ async function rebaseOnto(t: Train, change: Change, pull: Pull, moved: Moved): P
       `(\`git rebase --onto origin/${branch} ${head}\`). Never force-push over the train's commit.`;
   }
   t.update(change.changeId, STATES, (c) => ({ ...c, lastError: errorText(note) }));
+  change = t.withWriter(change);
   if (change.taskId === undefined) return;
   const text = `The merge train moved your PR ${change.prUrl} onto ${onto}: ${moved.why}, so it now goes into ${onto}. ${rebase}`;
   try {

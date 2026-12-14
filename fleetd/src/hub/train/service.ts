@@ -57,7 +57,7 @@ import {
 import { scheduledPass } from "./scheduled.ts";
 import { observeStranded, STRANDED } from "./stranded.ts";
 import { rerunStale, type StaleHead } from "./stale.ts";
-import { type FreshLike, freshGithub, freshTrain, GITHUB_STALE_MS, isoMs, parseMs, sleep, TRAIN_STALE_MS } from "./seams.ts";
+import { type FreshLike, freshGithub, freshTrain, GITHUB_STALE_MS, isoMs, numberOf, parseMs, sleep, TRAIN_STALE_MS } from "./seams.ts";
 import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
 import { behind } from "./up_to_date.ts";
@@ -65,6 +65,7 @@ import { dropHealed, repoVerifying, verifying } from "./verify.ts";
 import { fixing, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { openBlocking } from "../reviews/read.ts";
+import { prKey } from "../reviews/verdict_input.ts";
 import type { HubDb } from "../store/db.ts";
 import {
   BLOCKED_WAKE_MS,
@@ -114,6 +115,7 @@ export { fixYourPr } from "./prompts.ts";
 
 /** Recorded as the sender of the train's task messages. */
 export const TRAIN_BY = "hub:train";
+const WRITER_OVERRIDE = "writer_override";
 
 /** The gate's verdict on a Change in review. */
 export type Verdict = { kind: "ready"; reviews: ChangeReview[] } | { kind: "pending" } | { kind: "blocked" };
@@ -624,12 +626,82 @@ export class Train {
     }
   }
 
+  newerWriter(change: Change, after: string, displaced?: string[]) {
+    const key = prKey(change.prUrl);
+    const override = this.records.wait(change.changeId, WRITER_OVERRIDE);
+    const cutoff = override && override.head === change.taskId ? numberOf(override.state) : 0;
+    let current = after;
+    for (;;) {
+      const matches = this.host.prWriters(change, numberOf(current)).filter(writer =>
+        numberOf(writer.taskId) > cutoff && [writer.pr, writer.prUrl].some(url => url && prKey(url) === key));
+      const next = matches[0];
+      if (!next) return current === after ? undefined : current;
+      for (const other of matches.slice(1)) {
+        if (numberOf(other.taskId) < numberOf(next.taskId)) displaced?.push(other.taskId);
+      }
+      if (current !== after) displaced?.push(current);
+      current = next.taskId;
+    }
+  }
+
+  assignWriter(change: Change, taskId: string, explicit = false, displaced: string[] = []) {
+    const { changeId, taskId: previous } = change;
+    return this.records.db.transaction(() => {
+      const assigned = this.update(changeId, undefined, stored => ({ ...stored, taskId }));
+      if (!assigned) return;
+      if (explicit) {
+        this.records.endWait(changeId, WRITER_OVERRIDE);
+        const newest = this.host.prWriters(assigned, numberOf(taskId))[0];
+        if (newest) this.records.startWait(assigned, WRITER_OVERRIDE, taskId, this.nowMs(), newest.taskId);
+      }
+      if (previous && previous !== taskId) {
+        for (const former of [previous, ...displaced]) {
+          this.records.startWait(assigned, `former_writer:${former}`, assigned.headSha, this.nowMs(), taskId);
+        }
+        this.transferWriterWaits(assigned);
+      }
+      return assigned;
+    });
+  }
+
+  transferWriterWaits(change: Change) {
+    const { taskId, prUrl } = change;
+    if (!taskId) return;
+    const waits = this.records.db.all<{ rowid: number; task_id: string; merging: number }>(
+      `SELECT rowid, task_id, merged IS NOT NULL AS merging FROM ci_waits WHERE url = ? COLLATE NOCASE
+       ORDER BY task_id = ? DESC`, [prUrl, taskId]);
+    const writers = waits.filter(wait => {
+      if (wait.task_id === taskId || this.records.wait(change.changeId, `former_writer:${wait.task_id}`)) return true;
+      const task = this.host.task(wait.task_id);
+      return task?.kind === "write" && task.workstreamId === change.workstreamId && sameRef(task.projectRef, change.projectRef) &&
+        [task.pr, task.prUrl].some(url => url && prKey(url) === prKey(prUrl));
+    });
+    if (writers.every(wait => wait.task_id === taskId)) return;
+    this.records.db.transaction(db => {
+      const kept = new Set<number>();
+      for (const wait of writers) {
+        if (kept.has(wait.merging)) db.query("DELETE FROM ci_waits WHERE rowid = ?").run(wait.rowid);
+        else if (wait.task_id !== taskId) db.query("UPDATE ci_waits SET task_id = ? WHERE rowid = ?").run(taskId, wait.rowid);
+        kept.add(wait.merging);
+      }
+    });
+  }
+
+  withWriter(change: Change): Change {
+    const current = this.records.get(change.changeId) ?? change;
+    const displaced: string[] = [];
+    const writer = current.taskId && this.newerWriter(current, current.taskId, displaced);
+    if (writer) this.assignWriter(current, writer, false, displaced);
+    return { ...change, taskId: writer ?? current.taskId };
+  }
+
   /** The `pr.fix` prompt with `problem` to the task that wrote the PR, else to the lead as an event line. */
   tellAuthor(change: Change, problem: string): Promise<void> {
     return this.tellAuthorWith(change, problem, "");
   }
 
   private async tellAuthorWith(change: Change, problem: string, details: string): Promise<void> {
+    change = this.withWriter(change);
     const set = this.promptSet(change);
     const open = openBlocking(this.records.db, change.prUrl);
     const all = [details.trim(), open].filter((d) => d !== "").join("\n\n");
@@ -1977,6 +2049,7 @@ export class Train {
     const text =
       `no check started on its head ${short(head)} in ${min} min: GitHub skipped its CI, or no workflow took the push. It ` +
       "keeps its place in the train; push to it again (an empty commit will do) to start its CI";
+    change = this.withWriter(change);
     if (change.taskId !== undefined) {
       try {
         await this.host.messageTask(change.projectRef, TRAIN_BY, change.taskId, `Your PR ${change.prUrl} (${change.changeId}): ${text}.`);
@@ -2575,7 +2648,7 @@ export class Train {
           if (reassigned && (task.kind !== "write" || task.state === "cancelled" || task.state === "failed")) {
             throw err("invalid", `${task.taskId} cannot take over this PR.`, "Choose a live writer.");
           }
-          const bound = reassigned ? this.update(existing0.changeId, undefined, (current) => ({ ...current, taskId: task.taskId })) : undefined;
+          const bound = reassigned ? this.assignWriter(existing0, task.taskId, true) : undefined;
           const existing = next.addAfter(this, bound ?? existing0, after);
           // Enqueued again while it waits queued (a draft, or GitHub not answering its admit): read from GitHub now.
           if (existing.state === "queued") await this.rereadQueued(existing);

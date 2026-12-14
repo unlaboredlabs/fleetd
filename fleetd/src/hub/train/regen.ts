@@ -464,6 +464,7 @@ async function regenerated(
 
 /** The author task hears that the train pushed to its PR's branch, so its next push builds on that commit. */
 async function tellPushed(t: Train, change: Change, pull: Pull, sha: string): Promise<void> {
+  change = t.withWriter(change);
   if (change.taskId === undefined) return;
   const base = pull.base.ref;
   const branch = pull.head.ref;
