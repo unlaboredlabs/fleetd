@@ -5,7 +5,7 @@ import { slots } from "../slots/index.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
-import { accountKey, forLead, forTask, isRefusal, type NodeAccounts } from "../claude_accounts/index.ts";
+import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import type {
   McpSessionConfig,
@@ -390,6 +390,42 @@ const nodeModelAccounts = (hub: Hub, m: string): NodeAccounts =>
   link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline";
 
 /**
+ * Why `payer`'s turn can't run when only members' sign-ins are set up and the thread runs on one (`key`), else undefined:
+ * work no person asked for keeps the machine's own sign-in, never a member's.
+ */
+function noOwnAccount(hub: Hub, key: string | undefined, payer: Whose, provider: NonNullable<ReturnType<typeof providerOf>>): { message: string; fix: string } | undefined {
+  const was = key === undefined ? undefined : fromThreadKey(key)?.account;
+  if (was?.kind !== "person" || ("person" in payer && payer.person === was.personId)) return undefined;
+  const words = provider.words;
+  if ("person" in payer) {
+    const name = getOn(hub.db.conn, payer.person)?.name ?? "the person who asked";
+    return { message: words.refusal(name), fix: `Open ${words.place} and ${words.subscribe}.` };
+  }
+  return {
+    message: `Waiting for ${words.account({ kind: "hub" }).replace(/^The/, "the")} or the owner's sign-in: no person asked for this turn, so it never runs on a member's.`,
+    fix: `${words.connect({ kind: "hub" })}, or the owner can ${words.subscribe}.`,
+  };
+}
+
+/** Why `payer`'s turn on lead thread `r` can't run now, no account of theirs to run it on, as its send would say; else undefined. */
+export function turnRefusal(hub: Hub, r: ThreadRef, payer: Whose): { message: string; fix: string } | undefined {
+  try {
+    const model = threadModel(hub, r);
+    const provider = providerOf(model);
+    if (provider !== undefined) {
+      const key = accounts(hub).threadAccountKey(r.machineId, r.threadId);
+      const on = forLaunch(hub.db, model, undefined, r.machineId, () => nodeModelAccounts(hub, r.machineId), payer, key);
+      if (on === undefined) return noOwnAccount(hub, key, payer, provider);
+      return "message" in on ? { message: on.message, fix: on.fix } : undefined;
+    }
+    const on = accounts(hub).setup().runsOn(payer, r.machineId);
+    return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The account a lead's turn on a provider beside Claude runs on (Codex's, Antigravity's): whoever asked for it
  * (leads/payer.ts), as a Claude lead's turn (`turnAccount`), recorded as the thread's before it goes. The node starts a
  * new conversation on it between turns (CAP_MODEL_TURN_ACCOUNT); an older one refuses a turn for another account than
@@ -409,20 +445,9 @@ function modelTurnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefine
   const on = forLaunch(hub.db, model, task?.workstreamId, r.machineId, () => nodeModelAccounts(hub, r.machineId), payer, retry && key ? { retry: key } : key);
   if (on !== undefined && "message" in on) throw ExecutorError.failed(r.machineId, "send", on.message, on.fix);
   if (on === undefined) {
-    // Only members' sign-ins are set up: work no person asked for keeps the machine's own sign-in, never a member's.
-    const was = key === undefined ? undefined : fromThreadKey(key)?.account;
-    if (was?.kind !== "person" || ("person" in payer && payer.person === was.personId)) return undefined;
-    const words = provider.words;
-    if ("person" in payer) {
-      const name = getOn(hub.db.conn, payer.person)?.name ?? "the person who asked";
-      throw ExecutorError.failed(r.machineId, "send", words.refusal(name), `Open ${words.place} and ${words.subscribe}.`);
-    }
-    throw ExecutorError.failed(
-      r.machineId,
-      "send",
-      `Waiting for ${words.account({ kind: "hub" }).replace(/^The/, "the")} or the owner's sign-in: no person asked for this turn, so it never runs on a member's.`,
-      `${words.connect({ kind: "hub" })}, or the owner can ${words.subscribe}.`,
-    );
+    const why = noOwnAccount(hub, key, payer, provider);
+    if (why) throw ExecutorError.failed(r.machineId, "send", why.message, why.fix);
+    return undefined;
   }
   requireSlot(hub, r.machineId, "send", on.account);
   if (modelThreadKey(on) === key) return asked || task ? on : undefined;

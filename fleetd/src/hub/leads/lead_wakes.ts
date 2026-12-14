@@ -17,14 +17,14 @@ import { RedDeferred, type RedNotice, redNotices, redPending, redTaken, withoutR
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
 import { taskOrder } from "../chat/about.ts";
-import { sendRunId, threadModel } from "../executor/sessions.ts";
+import { sendRunId, turnRefusal } from "../executor/sessions.ts";
 import { executors } from "../executor/index.ts";
 import { failedDispatch, finishRecovery, resolveRecovery } from "./recovery.ts";
 import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
-import { LeadRecords, threadOf } from "./records.ts";
-import { byAsker, current as threadPayer, orderPayer, payerRefusal, samePayer, turnPayer } from "./payer.ts";
+import { LeadRecords, threadOf, workstreamNumber } from "./records.ts";
+import { byAsker, current as threadPayer, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import type { Whose } from "../claude_accounts/index.ts";
 import { incidentStalls } from "./incident.ts";
 import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
@@ -135,6 +135,11 @@ export class Debouncer<T> {
 }
 
 const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
+
+/** `workstreams.payer_turn` of an order a turn of its payer's owes the lead (`wakeOwed`); a waiting line's text says it too. */
+const OWED = "owed";
+const payerTurn = (hub: Hub, id: string) =>
+  hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = ?1", [workstreamNumber(id)])[0]?.t ?? undefined;
 const refOf = (key: string): ProjectRef => {
   const at = key.indexOf("/");
   return { machineId: key.slice(0, at), projectId: key.slice(at + 1) };
@@ -179,8 +184,6 @@ export class LeadWakes {
   private readonly quietHeld = new Map<string, Trigger[]>();
   /** The idle stretch whose idle line the project's lead was shown: one line per stretch. */
   private readonly idleShown = new Map<string, number>();
-  /** Wakes whose payer has no account to run them now, by project: each goes again on any account change (`retryHeld`). */
-  private readonly heldForAccount = new Map<string, Trigger[]>();
   /** A wake to a cold lead, or one whose MCP servers changed, starts a fresh session (set by the leads area). */
   freshIfDue: (r: ProjectRef, first: string, input: LeadInput, follow?: FollowUp) => Promise<boolean> = async () => false;
 
@@ -323,60 +326,58 @@ export class LeadWakes {
   }
 
   /**
-   * Pending orders a launch left out of its first turn, another payer's: each wakes the lead in a turn of its own (on its
-   * payer's accounts, or held for them), unless its wake is already on its way or held.
+   * Every open order of bot `r` with no brief that a turn of its payer's still owes the lead (`payer_turn`), from the rows:
+   * each wakes the lead in a turn of its payer's; while that payer has no account to run it on, it stays as it is, and the
+   * chat says so once. Each wake sent and anything that may make an account usable calls it, so none is ever lost.
    */
-  leftOut(r: ProjectRef, orders: readonly Workstream[]): void {
-    const held = this.heldForAccount.get(keyOf(r)) ?? [];
-    for (const order of orders) {
-      const same = (t: Trigger) => t.kind === "intent" && t.left === true && t.workstreamId === order.workstreamId;
-      if (held.some(same) || this.onItsWay(r, same)) continue;
-      this.trigger(r, { kind: "intent", workstreamId: order.workstreamId, text: order.source.text, left: true });
+  wakeOwed(r: ProjectRef): void {
+    const lead = this.records.leadGet(r);
+    if (!lead || lead.removed) return;
+    const thread = threadOf(lead);
+    const byPayer = new Map<string, Workstream[]>();
+    for (const work of this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 })) {
+      const id = work.workstreamId;
+      if (work.brief || payerTurn(this.hub, id) === undefined || this.onItsWay(r, (t) => t.kind === "intent" && t.workstreamId === id)) continue;
+      const payer = JSON.stringify(orderPayer(this.hub, id));
+      byPayer.set(payer, [...(byPayer.get(payer) ?? []), work]);
+    }
+    for (const [payer, works] of byPayer) {
+      const why = turnRefusal(this.hub, thread, JSON.parse(payer) as Whose);
+      if (why) this.waiting(r, works, why);
+      else for (const work of works) this.trigger(r, { kind: "intent", workstreamId: work.workstreamId, text: work.source.text });
     }
   }
 
-  /** Holds `triggers` until `person` has an account to run them on, saying so once in the bot's chat. */
-  private holdForAccount(r: ProjectRef, triggers: Trigger[], person: string, why: { message: string; fix: string }): void {
-    const key = keyOf(r);
-    const held = this.heldForAccount.get(key) ?? [];
-    for (const t of triggers) {
-      if (t.kind === "intent" && held.some((h) => h.kind === "intent" && h.workstreamId === t.workstreamId)) continue;
-      held.push(t.kind === "intent" ? { ...t, left: true } : t);
-    }
-    this.heldForAccount.set(key, held);
-    const orders = [...new Set(held.flatMap((t) => (t.workstreamId === undefined ? [] : [t.workstreamId])))];
-    const titles = orders.flatMap((id) => {
-      const work = this.records.workstreamGet(id);
-      return work ? [`“${work.title}”`] : [];
-    });
-    const what = titles.length ? `${titles.join(", ")} ${titles.length === 1 ? "waits" : "wait"} for them.` : "Their turn waits for them.";
-    chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${why.message} ${what}`, detail: why.fix, source: `account_wait:${person}:${orders.join(",")}` });
+  /** One payer's orders `works` wait for an account of theirs: one line names the ones the chat wasn't told of yet. */
+  private waiting(r: ProjectRef, works: readonly Workstream[], why: { message: string; fix: string }): void {
+    const told = works.filter((work) => this.hub.db.conn
+      .query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NOT ?1")
+      .run(why.message, workstreamNumber(work.workstreamId)).changes > 0);
+    if (told.length === 0) return;
+    const titles = told.map((work) => `“${work.title}”`).join(", ");
+    chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${why.message} ${titles} ${told.length === 1 ? "waits" : "wait"} for them.`, detail: why.fix });
   }
 
-  /** An account was added, removed or freed: every wake held for one goes again, and runs where its payer now can. */
-  retryHeld(r: ProjectRef): void {
-    const held = this.heldForAccount.get(keyOf(r));
-    if (!held) return;
-    this.heldForAccount.delete(keyOf(r));
-    for (const t of held) this.trigger(r, t);
+  /** Orders `ids` reached their lead in a turn of their payer's. */
+  private taken(ids: readonly string[]): void {
+    for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE n = ?1").run(workstreamNumber(id));
   }
 
-  /**
-   * A queued send dropped undelivered (`write.expired`): the pending orders it carried wake the lead again, never lost.
-   */
+  /** A turn of their own payer's owes the lead orders `ids` (another payer's left them out). */
+  owe(ids: readonly string[]): void {
+    for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NULL").run(OWED, workstreamNumber(id));
+  }
+
+  /** A queued send dropped undelivered (`write.expired`): the orders it carried are owed again, never lost. */
   givenBack(thread: ThreadRef, request: string): void {
     const row = this.hub.db.all<{ machine_id: string; project_id: string; input: string }>(
       "SELECT machine_id, project_id, input FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
       [thread.machineId, thread.threadId, sendRunId(thread, request)],
     )[0];
     if (!row) return;
-    const r = { machineId: row.machine_id, projectId: row.project_id } as ProjectRef;
     const input = JSON.parse(row.input) as LeadInput;
-    const intents: string[] = "intents" in input ? input.intents ?? [] : [];
-    this.leftOut(r, intents.flatMap((id) => {
-      const work = this.records.workstreamGet(id);
-      return work && work.state === "open" && !work.brief ? [work] : [];
-    }));
+    this.owe("intents" in input ? input.intents ?? [] : []);
+    this.wakeOwed({ machineId: row.machine_id, projectId: row.project_id } as ProjectRef);
   }
 
   /** Per workstream with a brief: its steers. */
@@ -487,9 +488,9 @@ export class LeadWakes {
     const passed = all.flatMap((t): Trigger[] => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
-        // One a launch left out for its payer's own turn goes while the order still waits for a brief.
-        if (t.left) return w && w.state === "open" && !w.brief ? [t] : [];
-        return !w || w.createdAt >= lead.startedAt ? [t] : [];
+        // One a turn of its payer's still owes (another payer's launch left it out) goes while it waits for a brief.
+        const owed = w !== undefined && w.state === "open" && !w.brief && payerTurn(this.hub, w.workstreamId) !== undefined;
+        return !w || w.createdAt >= lead.startedAt || owed ? [t] : [];
       }
       if (t.cutOff) {
         const { thread: from, messageIds } = t.cutOff;
@@ -564,11 +565,24 @@ export class LeadWakes {
     const set = prompts(this.hub.db).forThread(thread.machineId, thread.threadId);
     const asked = (ask as { ids: string[] } | undefined | null)?.ids;
     let { input, workstreamIds } = this.wakeInput(r, triggers, asked);
-    // A person's order with no account of theirs to run on waits for them, with one line, and goes on their next change.
-    const whose = turnPayer(this.hub, r, input) ?? threadPayer(this.hub, thread);
-    if ("person" in whose && triggers.some((t) => t.workstreamId !== undefined)) {
-      const why = payerRefusal(this.hub, whose, threadModel(this.hub, thread), thread.machineId);
-      if (why) return this.holdForAccount(r, triggers, whose.person, why);
+    let whose = turnPayer(this.hub, r, input) ?? threadPayer(this.hub, thread);
+    // An order with no brief goes only in a turn of its own payer's: another payer's goes again on its own. One whose payer
+    // has no account to run it on stays as it is, with one line, until a wake finds them able (`wakeOwed`); the rest goes.
+    const pending = (t: Trigger) => {
+      const w = t.kind === "intent" ? this.records.workstreamGet(t.workstreamId) : undefined;
+      return w !== undefined && w.state === "open" && !w.brief;
+    };
+    const others = triggers.filter((t) => pending(t) && !samePayer(orderPayer(this.hub, t.workstreamId!), whose));
+    this.owe(others.map((t) => t.workstreamId!));
+    for (const t of others) this.trigger(r, t);
+    const mine = triggers.filter((t) => pending(t) && !others.includes(t));
+    const why = mine.length ? turnRefusal(this.hub, thread, whose) : undefined;
+    if (why) this.waiting(r, mine.flatMap((t) => this.records.workstreamGet(t.workstreamId!) ?? []), why);
+    if (others.length || why) {
+      triggers = triggers.filter((t) => !others.includes(t) && !(why && mine.includes(t)));
+      if (triggers.length === 0) return;
+      ({ input, workstreamIds } = this.wakeInput(r, triggers, asked));
+      whose = turnPayer(this.hub, r, input) ?? threadPayer(this.hub, thread);
     }
     const updates = triggers.filter(trigger => trigger.kind !== "line" || !trigger.startRetry);
     if (updates.length) triggers = updates;
@@ -661,6 +675,9 @@ export class LeadWakes {
       }
     }
     follow?.accepted(request);
+    // Its orders reached their payer's turn; any other order still owed one wakes the lead next.
+    this.taken(triggers.flatMap((t) => (t.kind === "intent" ? [t.workstreamId] : [])));
+    this.wakeOwed(r);
     for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();
     redTaken(this.hub, alerts, request);
     // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.

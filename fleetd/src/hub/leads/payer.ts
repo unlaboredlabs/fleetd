@@ -8,8 +8,6 @@ import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { accountFromKey } from "../../shared/account_key.ts";
 import { ClaudeAccountStore, type Whose, whoseForTask } from "../claude_accounts/index.ts";
-import type { Refusal } from "../claude_accounts/setup.ts";
-import { ModelAccountStore, providerOf } from "../model_accounts/index.ts";
 import { getOn } from "../people/store.ts";
 import type { LeadInput } from "./inputs.ts";
 
@@ -68,18 +66,6 @@ export function orderPayer(hub: Hub, id: string): Whose {
 
 /** Whether two payers are the same one: a person and the same person, or the hub's and the hub's. */
 export const samePayer = (a: Whose, b: Whose) => JSON.stringify(a) === JSON.stringify(b);
-
-/** Why `payer`'s turn can't run on `model` on `machine` now (no account of theirs to run on), or undefined. */
-export function payerRefusal(hub: Hub, payer: Whose, model: string | undefined, machine: string): Refusal | undefined {
-  try {
-    const provider = providerOf(model);
-    const setup = provider ? new ModelAccountStore(hub.db, provider).setup() : new ClaudeAccountStore(hub.db).setup();
-    const on = setup.runsOn(payer, machine);
-    return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Whose a lead's turn of bot `r` is, from its run's bound `input`; undefined when the input says nothing of who asked

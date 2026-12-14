@@ -106,7 +106,7 @@ test("an automation draft and the direct request starting the lead have independ
   expect(prompts[0]).not.toContain("Routine draft");
   const [draft] = leads(hub).records.workstreamsList({ projectRef: bot, state: "open", limit: 5 });
   leadWiring(hub).ports.send = async (target, text, key) => (await writeQueue(hub).send(target, text, key)).queued;
-  await leads(hub).wakes["flush"](bot, [{ kind: "intent", workstreamId: draft!.workstreamId, text: "Routine draft", left: true }]);
+  await leads(hub).wakes["flush"](bot, [{ kind: "intent", workstreamId: draft!.workstreamId, text: "Routine draft" }]);
   expect(runs).toHaveLength(2);
   expect(prompts.at(-1)).toContain("Routine draft");
   expect(prompts.at(-1)).not.toContain("Direct request");

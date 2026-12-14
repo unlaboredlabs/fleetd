@@ -1181,7 +1181,7 @@ export class Leads {
     const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter(work => !work.brief);
     const queuedDrafts = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
     // The first turn takes only its own payer's pending orders (leads/payer.ts): each other payer's wakes the lead in a
-    // turn of its own, on their accounts, whatever accounts anyone has now.
+    // turn of its own, on their accounts, or waits for them (lead_wakes.ts `wakeOwed`).
     const whose: Whose = asker ?? { hub: true };
     const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts, whose);
     const unqueued = open.filter(work => !queuedDrafts?.has(work.workstreamId));
@@ -1342,6 +1342,7 @@ export class Leads {
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
+      this.wakes.owe(othersOrders.map((work) => work.workstreamId));
       opts.follow?.accepted();
       const combined = deferred !== undefined && pendingDraft && existing && writeQueue(this.hub).prependDraft(r, threadOf(existing), pendingDraft, deferred);
       if (deferred !== undefined && !combined) {
@@ -1364,7 +1365,7 @@ export class Leads {
         queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
       }
     });
-    this.wakes.leftOut(r, othersOrders);
+    this.wakes.wakeOwed(r);
     this.failures.delete(projectKey(r));
     if (leadProfile.model !== preferred.model) {
       const from = (previous && profiles(this.hub).byName(previous)?.model) || preferred.model;

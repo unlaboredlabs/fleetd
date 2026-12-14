@@ -306,6 +306,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       carriedOn.add(`${lead.projectRef.machineId}/${lead.projectRef.projectId}`);
       area.wakes.trigger(lead.projectRef, trigger);
     }
+    // An order no turn of its payer's took up before the restart wakes it now, or waits for their account.
+    area.wakes.wakeOwed(lead.projectRef);
   }
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed", "thread.usage_limited"], async (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
