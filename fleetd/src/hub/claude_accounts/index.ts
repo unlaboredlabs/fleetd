@@ -173,13 +173,11 @@ function startedBy(db: HubDb, id: string): string | undefined {
   return parse<{ startedBy?: { personId?: string } }>(row?.data)?.startedBy?.personId;
 }
 
-/**
- * Whose work a task of `order` is: the person who started the order, else nobody's (the hub's). A person since removed
- * counts as nobody.
- */
+/** A personal order never becomes shared, even when its starter leaves. */
 export function whoseForTask(db: HubDb, setup: Setup, order?: string): Whose {
   const started = order !== undefined ? startedBy(db, order) : undefined;
-  return started !== undefined && setup.roles.has(started) ? { person: started } : { hub: true };
+  if (started === undefined) return { hub: true };
+  return setup.roles.has(started) ? { person: started } : { removed: true };
 }
 
 /** Whose work a lead is: every project's lead is the hub's (D491). */

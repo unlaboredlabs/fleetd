@@ -19,7 +19,7 @@ function owner(hub: Hub, caller: Caller) {
 
 function authorize(hub: Hub, caller: Caller, change: Change) {
   owner(hub, caller);
-  requireChangeOrders(hub, change.projectRef, change);
+  requireChangeOrders(hub, change.projectRef, change, caller);
 }
 
 export function ownerAssignment(hub: Hub, caller: Caller, change: Change) {

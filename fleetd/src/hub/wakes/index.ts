@@ -3,6 +3,7 @@
 // wake is due. A firing is a turn, so one whose thread the usage layer holds stays due until the hold clears.
 import type { MachineId, ThreadId, Wake, WakeCatchUp, WakeSchedule, WakeState, WakeTarget } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { currentTaskThread } from "../leads/order_account.ts";
 import { queuePorts } from "../leads/seams.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -176,6 +177,10 @@ export class Wakes {
     const ports = queuePorts(this.hub);
     if (!afterHold && (await ports.usageHold(thread(wake.target))) !== undefined) {
       this.holdUntilClear(wake);
+      return;
+    }
+    if (!currentTaskThread(this.hub, thread(wake.target))) {
+      this.cancel(wake.wakeId);
       return;
     }
     const now = this.now();
