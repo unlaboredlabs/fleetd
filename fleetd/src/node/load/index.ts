@@ -24,9 +24,9 @@ export function parseMeminfo(text: string): Memory | undefined {
 export const usedPct = (m: Memory) =>
   m.total > 0 ? Math.min(100, Math.max(0, Math.round(((m.total - Math.min(m.available, m.total)) / m.total) * 100))) : undefined;
 
-/** The default free-space floor: 10% of the volume or 20 GB, whichever is larger. */
+/** The default free-space floor: 10% of the volume, at least 20 GB and at most 100 GB. */
 export const minFreeBytes = (total: number, minFreeGb?: number) =>
-  minFreeGb === undefined ? Math.max(Math.floor(total / 10), 20_000_000_000) : minFreeGb * 1_000_000_000;
+  minFreeGb === undefined ? Math.min(100_000_000_000, Math.max(Math.floor(total / 10), 20_000_000_000)) : minFreeGb * 1_000_000_000;
 
 /** The memory an agent is sized for here, as the hub sizes the machine's cap. */
 const MEM_PER_AGENT = 2_000_000_000;
