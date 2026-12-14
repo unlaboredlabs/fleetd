@@ -45,7 +45,7 @@ test("an order runs on its starter's account and never on anyone else's subscrip
   ]);
   let setup = team({ subscriptions: subs });
   expect(setup.runsOn(person("p_cccccccc"), "lab")).toEqual(account("p_cccccccc"));
-  expect(refused(setup.runsOn(person("p_bbbbbbbb"), "lab"))).toBe(CONNECT_REFUSAL);
+  expect(refused(setup.runsOn(person("p_bbbbbbbb"), "lab"))).toBe(CONNECT_REFUSAL("the person who asked"));
   expect(setup.runsOn({ hub: true }, "lab")).toEqual(account("p_aaaaaaaa"));
   setup = team({ subscriptions: subs, hubApi: api(["lab"]) });
   expect(setup.runsOn(person("p_bbbbbbbb"), "lab")).toEqual(account("hub"));
@@ -79,7 +79,7 @@ test("a person's work runs on their own plan first, then the workspace's key; le
 test("the members switch turns the workspace's API off for members only", () => {
   const setup = team({ hubApi: api(["lab"]), members: false, subscriptions: new Map([["p_cccccccc", sub(["lab"])]]) });
   const bob = setup.runsOn(person("p_bbbbbbbb"), "lab");
-  expect(bob.kind === "refused" && bob.message).toBe(CONNECT_REFUSAL);
+  expect(bob.kind === "refused" && bob.message).toBe(CONNECT_REFUSAL("the person who asked"));
   expect(bob.kind === "refused" && bob.fix).toContain("Members may not use the workspace's API");
   expect(setup.runsOn(person("p_cccccccc"), "lab")).toEqual(account("p_cccccccc"));
   expect(setup.runsOn(person("p_dddddddd"), "lab")).toEqual(account("hub"));
@@ -104,7 +104,7 @@ test("a way missing from the machine gives way to one there, or refuses the work
   // Only members' subscriptions: leads keep the machines' own login.
   const members = team({ subscriptions: new Map([["p_cccccccc", sub(["lab"])]]) });
   expect(members.runsOn({ hub: true }, "lab")).toEqual({ kind: "machine_login" });
-  expect(refused(members.runsOn(person("p_aaaaaaaa"), "lab"))).toBe(CONNECT_REFUSAL);
+  expect(refused(members.runsOn(person("p_aaaaaaaa"), "lab"))).toBe(CONNECT_REFUSAL("the person who asked"));
 });
 
 /** A node link that answers session calls the way a node does, and records them. */
@@ -261,7 +261,7 @@ test("Google: an order runs on its starter's own sign-in or the Gemini key by th
   expect(link.calls.filter(([, c]) => c.op === "model_signin").map(([m]) => m)).toEqual(["lab", "lab"]);
   expect(runs("W3")).toEqual({ provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } });
   // Bob's sign-in never runs Ann's order, nor the leads: Ann has none and there is no Gemini key.
-  expect(runs("W5")).toMatchObject({ message: "Connect your Google Antigravity to start this order." });
+  expect(runs("W5")).toMatchObject({ message: "Waiting for Ann's Google sign-ins: none is connected." });
   expect(runs(undefined)).toBeUndefined();
 
   await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
@@ -273,7 +273,7 @@ test("Google: an order runs on its starter's own sign-in or the Gemini key by th
   expect(link.calls.at(-1)).toEqual(["lab", { op: "model_signin_secret", provider: "google", personId: "p_bbbbbbbb" }]);
   expect(runs("W3")).toEqual({ provider: "google", account: { kind: "hub" } });
   await call(ann, "claude_settings_set", { membersUseHubApi: false });
-  expect(runs("W3")).toMatchObject({ message: "Connect your Google Antigravity to start this order.", fix: expect.stringContaining("Members may not use the workspace's API") });
+  expect(runs("W3")).toMatchObject({ message: "Waiting for Bob's Google sign-ins: none is connected.", fix: expect.stringContaining("Members may not use the workspace's API") });
 });
 
 test("an OpenAI, Claude or Gemini endpoint is plain http only on the person's own network, https anywhere", async () => {

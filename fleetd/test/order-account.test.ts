@@ -71,10 +71,10 @@ async function setup(kind: "read" | "write" = "read") {
   startSteering(hub);
   const call = (call: LeadCall, threadId = thread.threadId) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, call, threadId });
   const lead: LeadCaller = { agent: { kind: "lead" }, by: "lead:devbox/shop", projectRef: bot, threadId: thread.threadId };
-  const open = () => workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: lead.by }).workstreamId;
+  const open = (requestedBy?: string) =>
+    workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: lead.by, ...(requestedBy ? { requestedBy } : {}) }).workstreamId;
   const spawn = (workstreamId: string) => call({ op: "task_spawn", kind, workstreamId, title: "Report", prompt: "Check the report" });
-  turnFor(hub, bot, ada);
-  const order = open();
+  const order = open(turnFor(hub, bot, ada));
   const launched = await spawn(order);
   if ("error" in launched) throw new Error(launched.error.message);
   const task = launched.result.task as Task;
@@ -313,11 +313,13 @@ test("only the starter can steer a personal task directly or give its finished a
   expect(hub.db.all("SELECT 1 FROM steers")).toHaveLength(1);
 });
 
-test("direct requests on a shared agent need access to its account; the lead's messages do only on the workspace's key", async () => {
+test("direct requests on a shared agent need access to its account, and so do the lead's messages for one person", async () => {
   const { accounts, shared, spawn, refused, ok, callLead, message, direct } = await sharedOrder();
-  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
   const started = await spawn(shared);
   if ("error" in started) throw new Error(started.error.message);
+  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  // With the shared work on the owner's own plan now, Bo's turn can't put more of it there.
+  expect(await spawn(shared)).toMatchObject({ error: { code: "forbidden" } });
   const { taskId, threadRef } = started.result.task as Task;
   const steer = { ...direct, target: { taskId } };
   const wake = { target: threadRef, schedule: { kind: "every", everySec: 60 }, message: "Check", clientRequestId: "later" };
@@ -325,8 +327,9 @@ test("direct requests on a shared agent need access to its account; the lead's m
     accounts.setThreadAccountKey(bot.machineId, threadRef!.threadId, account);
     expect(await refused(device(bo), "steer_send", steer)).toBe("forbidden");
     expect(await refused(device(bo), "wake_set", wake)).toBe("forbidden");
-    // This turn is Bo's alone: the lead can't pass his word on to an agent on the key he is barred from (order-entry.test.ts).
-    expect(await callLead({ ...message, taskId })).toHaveProperty(account === "openai:hub" ? "error.code" : "result", ...(account === "openai:hub" ? ["forbidden"] : []));
+    // This turn is Bo's alone: the lead can't pass Bo's word on to an agent on the owner's own plan, nor on the key Bo is
+    // barred from (order-entry.test.ts).
+    expect(await callLead({ ...message, taskId })).toHaveProperty("error.code", "forbidden");
   }
   accounts.setSettings({ membersUseHubApi: true });
   expect(await ok(device(bo), "wake_set", wake)).toHaveProperty("wakeId");
@@ -399,16 +402,17 @@ test("a new order binds only the person whose own message opened it, never anoth
   const k = await setup();
   new ClaudeAccountStore(k.hub.db).putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
   // Bo's turn opens Bo's order: it runs on Bo's account, which Bo hasn't connected, never on Ada's plan.
-  turnFor(k.hub, bot, bo);
-  const mine = k.open();
+  const mine = k.open(turnFor(k.hub, bot, bo));
   expect(readWorkstream(k.hub.db.conn, mine)?.startedBy).toEqual(bo);
-  expect(orderRefusal(k.hub.db, bot, mine, bot.machineId)?.message).toContain("Connect your");
+  expect(orderRefusal(k.hub.db, bot, mine, bot.machineId)?.message).toBe("Waiting for Bo's Claude accounts: none is connected.");
   expect(orderRefusal(k.hub.db, bot, k.order, bot.machineId)).toBeUndefined();
-  // A turn carrying both people's messages has no one person to bind: nothing opens.
+  // A turn carrying both people's messages: the message the lead names binds its author, whatever else the turn took in.
   const said = (person: typeof ada) => chat(k.hub).add(bot, { author: "human", person, text: "Start the export", delivery: "turn" }).message;
-  answering(k.hub, bot, said(ada), said(bo));
-  expect(() => k.open()).toThrow("no clear requester");
-  expect(k.hub.db.all("SELECT 1 FROM workstreams")).toHaveLength(2);
+  const [fromAda, fromBo] = [said(ada), said(bo)];
+  answering(k.hub, bot, fromAda, fromBo);
+  expect(readWorkstream(k.hub.db.conn, k.open(fromBo.messageId))?.startedBy).toEqual(bo);
+  // Named by none, in a turn holding both people's words: the lead must say whose ask it is, never Ada's plan by default.
+  expect(() => k.open()).toThrow("say whose ask");
   // Stop still wins, and a starter who left the workspace takes their account with them: the order waits.
   k.hub.db.conn.query("UPDATE people SET removed_ms = ? WHERE person_id = ?").run(k.clock.ms, ada.personId);
   expect(await k.spawn(k.order)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("no longer on this workspace") } });

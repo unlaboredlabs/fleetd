@@ -54,13 +54,13 @@ function setup() {
   store(hub).checkoutUpsert(bot, writer.machineId, "shop", root);
   nodeTurn(hub, writer, ["run"]);
   let worker = executors(hub).tracked(writer);
-  turnFor(hub, bot, person);
+  const asked = turnFor(hub, bot, person);
   const syncWriter = () => {
     const lead = executors(hub).tracked;
     executors(hub).tracked = (r) => r.machineId === writer.machineId && r.threadId === writer.threadId ? worker : lead(r);
   };
   syncWriter();
-  const open = () => workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: "lead:home/shop" }).workstreamId;
+  const open = () => workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: "lead:home/shop", requestedBy: asked }).workstreamId;
   const workstreamId = open();
   const task = TaskRecords.create(hub.db.conn, { projectRef: bot, taskId: "", threadRef: writer, workstreamId, title: "Report", kind: "write", state: "running", attempt: 1, prompt: "Check", createdAt: AT });
   slots(hub).observeMachine(writer.machineId, "devbox", { cpus: 8, load1: 0.1, memTotalBytes: 32 * 2 ** 30 });

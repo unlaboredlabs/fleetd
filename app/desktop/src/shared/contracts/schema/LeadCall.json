@@ -311,6 +311,10 @@
           "description": "With workstreamId of an incident order: the lead judged a new report the same failure again. It is recorded\non the order (no new one opens) and the answer says the order's step that is stalled now.",
           "type": "boolean"
         },
+        "requestedBy": {
+          "$ref": "defs.json#/$defs/ChatMessageId",
+          "description": "Opening an order: the person's own chat message in this bot that asked for it (their request, or their yes to your proposal). Its author is who asked: every agent, reviewer and lead turn of the order runs on their accounts. Leave it out only for work no person asked for (another bot's ask, your own housekeeping)."
+        },
         "text": {
           "description": "The order in the human's words, when this opens the workstream.",
           "maxLength": 4000,

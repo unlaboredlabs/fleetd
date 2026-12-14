@@ -72,6 +72,7 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
         ...(call.watch === undefined ? {} : { watch: call.watch as AutomationWatch, schedule: { tz: schedule?.tz ?? personZone() } }),
         webhook: false,
         by,
+        ...(person ? { person } : {}),
         confirmed: false,
       });
       const s = automation.schedule;

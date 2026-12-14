@@ -1,6 +1,6 @@
 // Intake, briefs and closes. A workstream's brief is a plain record the
 // lead sets and edits; every write is an event, so the history shows each version.
-import type { Brief, HubEventType, IntakeChannel, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
+import type { Brief, ChatMessage, HubEventType, PersonRef, IntakeChannel, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
@@ -11,7 +11,9 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { leadWakes } from "./seams.ts";
 import { checkQueued, leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
-import { leadOrigin } from "./inputs.ts";
+import { askedBy } from "./requested_by.ts";
+import { turnAskers } from "./inputs.ts";
+import { getOn, refOf } from "../people/store.ts";
 import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
 import { briefSteps, proofOn } from "./steps.ts";
@@ -25,6 +27,10 @@ export type IntakeInput = {
   automationRevision?: string;
   /** An agent keyId, "human" or "lead:<machineId>/<projectId>". */
   by: string;
+  /** The lead's `requestedBy`: the person's own chat message in this bot that asked for the order. */
+  requestedBy?: string;
+  /** An automation's: the person who made it (`Automation.askedBy`), who asked for its orders. */
+  startedBy?: PersonRef;
 };
 
 const sameProject = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -83,13 +89,30 @@ export class Workstreams {
     return this.create(input, false, asked);
   }
 
+  /**
+   * Who asked for an order the lead opens: the author of the message it names (`requestedBy`), whenever it was sent and
+   * whatever else the turn took in. With none named, the one person who asked for something in the turn (`turnAskers`):
+   * the order runs on their accounts, never on the workspace's key or the owner's because the lead named nobody. A turn
+   * no person's word entered opens shared work; one that can't be read opens none without a named message.
+   */
+  private askerOf(input: IntakeInput): { person: PersonRef; message?: ChatMessage } | undefined {
+    const r = input.projectRef;
+    const cite = "Give requestedBy: the id of the person's own message that asked for it.";
+    if (input.requestedBy !== undefined) return askedBy(this.hub, r, input.requestedBy);
+    const people = turnAskers(this.hub, r);
+    if (!people) throw new ToolError("invalid", "This turn can't be read whole: say whose ask this order is.", `${cite} Work no person asked for opens from a later turn.`);
+    if (!people.length) return undefined;
+    const words = people.map((id) => getOn(this.hub.db.conn, id)?.name ?? id).join(" and ");
+    if (people.length > 1) throw new ToolError("invalid", `This turn holds ${words}'s words: say whose ask this order is.`, cite);
+    const p = getOn(this.hub.db.conn, people[0]!);
+    if (!p || p.removedAt) throw new ToolError("forbidden", `${words} is no longer in this workspace: nothing opens on their ask.`);
+    return { person: refOf(p) };
+  }
+
   private create(input: IntakeInput, wake: boolean, asked?: string): { workstreamId: string } {
     if (!store(this.hub).projectGet(input.projectRef)) throw noProject(input.projectRef);
-    const origin = input.channel === "lead" ? leadOrigin(this.hub, input.projectRef) : undefined;
-    // Never turn a lost or mixed requester into a hub-funded order. A project-message handle is routing only.
-    if (origin?.kind === "unknown") {
-      throw new ToolError("forbidden", "This turn has no clear requester for a new order.", "Ask the person to send their request separately.");
-    }
+    // Who asked: the author of the message the lead names, whenever it was sent and whatever else its turn took in.
+    const asker = input.channel === "lead" ? this.askerOf(input) : input.startedBy ? { person: input.startedBy } : undefined;
     const { workstream, created } = this.records.workstreamCreate({
       projectRef: input.projectRef,
       title: titleOf(input.text),
@@ -99,16 +122,16 @@ export class Workstreams {
       at: this.nowIso(),
       clientRequestId: input.clientRequestId,
       ...(input.automationRevision ? { automationRevision: input.automationRevision } : {}),
-      ...(origin && "person" in origin ? { startedBy: origin.person } : {}),
+      ...(asker ? { startedBy: asker.person } : {}),
     });
     const id = workstream.workstreamId;
-    if (created && origin) {
-      const first = origin.kind === "person" ? origin.messages[0] : undefined;
-      const atMs = first && parseMs(first.createdAt);
+    if (created && input.channel === "lead") {
+      const atMs = asker?.message && parseMs(asker.message.createdAt);
       setRequested(this.hub.db, workstream, atMs == null ? { atMs: parseMs(workstream.createdAt) ?? nowMs(this.hub.clock), basis: "opened" } : { atMs, basis: "chat" });
     }
     if (created) {
-      this.event(workstream, "workstream.created", `New intent ${id}: ${workstream.title}`, asked === undefined ? { workstreamId: id } : { workstreamId: id, asked });
+      const data = { workstreamId: id, ...(asked !== undefined ? { asked } : {}), ...(asker?.message ? { requestedBy: asker.message.messageId } : {}) };
+      this.event(workstream, "workstream.created", `New intent ${id}: ${workstream.title}`, data);
     }
     if (created && wake) leadWakes(this.hub).trigger(input.projectRef, { kind: "intent", workstreamId: id, text: input.text });
     return { workstreamId: id };
