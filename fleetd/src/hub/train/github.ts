@@ -64,7 +64,7 @@ export type Pull = {
   merge_commit_sha?: string | null;
   body?: string | null;
   head: PullHead;
-  base: { ref: string };
+  base: { ref: string; repo?: { default_branch?: string } };
   labels: Label[];
   /** A draft waits on the train until it is marked ready. */
   draft: boolean;

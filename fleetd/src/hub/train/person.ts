@@ -131,5 +131,5 @@ async function keepCurrent(t: Train, change: Change, pull: Pull): Promise<boolea
 /** Forgets what is kept in memory for `repo`'s Changes that left the line. */
 export function forget(t: Train, repo: string, live: Set<string>): void {
   const gone = (id: string) => !live.has(id) && (t.records.get(id)?.repo ?? repo) === repo;
-  for (const map of [t.decisions, t.personChecks, t.heldUpdates, t.pullFiles]) for (const id of [...map.keys()]) if (gone(id)) map.delete(id);
+  for (const map of [t.decisions, t.personChecks, t.heldUpdates, t.pullFiles, t.patchBases]) for (const id of [...map.keys()]) if (gone(id)) map.delete(id);
 }

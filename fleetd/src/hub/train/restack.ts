@@ -27,6 +27,8 @@ export type Closed = { base: string; closed: number; why: string };
 /** The start of the line on a Change held for its base: restack writes it, and clears it once the base is live again. */
 export const BASE_HELD = "held: its base ";
 
+export const waitingForBase = (base: string, main: string) => `${BASE_HELD}is ${base}; waiting for the PR to target ${main}`;
+
 /** The script that rebases the PR's own commits, on the node in the repo's checkout. */
 const SCRIPT = `set -u
 onto=refs/remotes/origin/$1 upstream=$2 head=$3
@@ -59,15 +61,23 @@ say "done $(git rev-parse HEAD)"
  * The Change whose PR `pull` is based on a branch that landed, or is gone: pointed at its new base and rebased onto it,
  * or back with its writer (`true`). Held instead, with a line saying why, when its base's PR was closed without merging
  * or GitHub refused to point it elsewhere (`"held"`): it merges into no such branch, and the train's next pass looks
- * again at its own pace. False while its base is live.
+ * again at its own pace. A live non-default base allows review during refresh, never selection for merge.
  */
-export async function restack(t: Train, change: Change, pull: Pull): Promise<boolean | "held"> {
+export async function restack(t: Train, change: Change, pull: Pull, phase: "refresh" | "merge"): Promise<boolean | "held"> {
   if (!STATES.includes(change.state) || pull.head.sha.toLowerCase() !== change.headSha) return false;
   let moved: Moved | Closed | undefined;
   try {
-    moved = await landedBase(t, change, pull);
+    const main = await defaultBase(t, change.repo, pull);
+    moved = await landedBase(t, change, pull, main);
     if (!moved) {
-      // Live again (pointed elsewhere by hand, or its base's PR reopened): its hold goes.
+      if (pull.base.ref !== main) return phase === "merge" ? hold(t, change, waitingForBase(pull.base.ref, main)) : false;
+      const seen = t.patchBases.get(change.changeId);
+      if (phase === "merge" && (seen?.base !== main || seen.headSha !== change.headSha || seen.patchId !== change.patchId)) {
+        t.pullFiles.delete(change.changeId);
+        t.decisions.delete(change.changeId);
+        await t.admit(change, pull);
+        return true;
+      }
       if (change.lastError?.startsWith(BASE_HELD)) {
         t.update(change.changeId, STATES, (c) => {
           const { lastError: _, ...rest } = c;
@@ -108,10 +118,9 @@ function hold(t: Train, change: Change, note: string): "held" {
  * Where the PR goes now: its base's PR merged (by the train or a person), or its base branch is gone. Or nowhere: its
  * base is the branch of a PR closed without merging, with none open from it (`Closed`). Undefined while it is live.
  */
-export async function landedBase(t: Train, change: Change, pull: Pull): Promise<Moved | Closed | undefined> {
+async function landedBase(t: Train, change: Change, pull: Pull, main: string): Promise<Moved | Closed | undefined> {
   const repo = change.repo;
   const base = pull.base.ref;
-  const main = await defaultBase(t, repo);
   // Still waiting on a PR under it: nothing landed yet, and GitHub isn't asked.
   if (base === main || (await waitingOn(t, change)) !== undefined) return undefined;
   const tip = await t.github.branchTip(repo, base);
@@ -189,11 +198,6 @@ async function rebaseOnto(t: Train, change: Change, pull: Pull, moved: Moved): P
   } catch (error) {
     t.warnHourly([`train: author ${change.taskId} not told of the move of ${change.changeId}`], (error as Error).message, `train: author ${change.taskId} not told of the move of ${change.changeId}: ${(error as Error).message}`);
   }
-}
-
-/** Whether the Change's conflict is with the branch of a PR it waits on, which the train may have rewritten: it moves once that one lands. */
-export async function waitsBelow(t: Train, change: Change, pull: Pull): Promise<boolean> {
-  return pull.base.ref !== (await defaultBase(t, change.repo)) && (await waitingOn(t, change)) !== undefined;
 }
 
 type Outcome = { kind: "rebased"; sha: string } | { kind: "conflict"; files: string } | { kind: "failed"; why: string };

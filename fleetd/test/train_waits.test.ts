@@ -6,7 +6,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Train } from "../src/hub/train/service.ts";
-import { git, Kit, PROJECT, REPO, WS } from "./train_kit.ts";
+import { watchMerge } from "../src/hub/train/watch.ts";
+import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -163,19 +164,12 @@ test("a check that fails on main and on its re-run opens one fix order, and is n
 
 // --- Stacked PRs merged into another open PR's branch open no fix order; they tell that PR's writer instead ---
 
-/** Creates branch `branch` from `origin/${on}` with `files` committed and pushed, plus an open PR #`n` into `base`. */
-function stackedPr(k: Kit, n: number, branch: string, on: string, base: string, files: Record<string, string>): void {
-  git(k.clone, ["fetch", "-q", "origin"]);
-  git(k.clone, ["checkout", "-q", "-B", branch, `origin/${on}`]);
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(join(k.clone, path, ".."), { recursive: true });
-    writeFileSync(join(k.clone, path), text);
-  }
-  git(k.clone, ["add", "-A"]);
-  git(k.clone, ["commit", "-q", "-m", `change ${branch}`]);
-  git(k.clone, ["push", "-q", "-f", "origin", `${branch}:${branch}`]);
-  k.gh.pulls.set(n, { repo: REPO, branch, base, title: `PR ${n}`, body: "", state: "open", merged: false, labels: [], draft: false, comments: [] });
-  k.host.tasks.set(`T${n}`, { taskId: `T${n}`, projectRef: PROJECT, workstreamId: WS, kind: "write", state: "done", prUrl: `https://github.com/${REPO}/pull/${n}` });
+function watchEarlierMerge(k: Kit, number: number, base: string): string {
+  pushTo(k, base, { "sub.txt": "sub\n" });
+  const sha = k.gh.headOf(base)!;
+  k.train.records.ensureTrain(REPO, PROJECT, k.clock.ms);
+  watchMerge(k.train, REPO, base, sha, `https://github.com/${REPO}/pull/${number}`);
+  return sha;
 }
 
 /** Pushes one more commit onto `branch` in origin (branching from `from` when it doesn't exist yet). */
@@ -195,14 +189,9 @@ test("a red check after merging a stacked PR into another open PR's branch opens
   let failed = false;
   const k = kitWithLateIos(40, () => [run(50, "ios sessions", failed ? "failure" : undefined)]);
   k.pr(10, "fleetd/T10-base", { "base.txt": "base\n" }, { labels: ["hold"] });
-  stackedPr(k, 11, "fleetd/T11-sub", "fleetd/T10-base", "fleetd/T10-base", { "sub.txt": "sub\n" });
-  // #10 moves ahead of where #11 branched so #11 merges into #10's branch while #10 is still open.
-  pushTo(k, "fleetd/T10-base", { "base2.txt": "base2\n" });
+  watchEarlierMerge(k, 11, "fleetd/T10-base");
   await k.enqueue(10);
-  await k.enqueue(11);
-  expect(await step(k)).toBe(true);
-  expect(k.change(11).state).toBe("merged");
-  expect(k.gh.pulls.get(11)!.base).toBe("fleetd/T10-base");
+  await step(k);
   expect(k.gh.pulls.get(10)!.state).toBe("open");
 
   failed = true;
@@ -230,17 +219,14 @@ test("an open fix order on main for the same check does not swallow a red check 
   const mainOrder = await k.host.openOrder(PROJECT, "Fix the check `ios sessions` on main", "train-fix:main");
   k.train.records.putFixOrder(REPO, "ios sessions", "a".repeat(40), mainOrder, k.clock.now());
   k.pr(12, "fleetd/T12-base", { "base.txt": "base\n" }, { labels: ["hold"] });
-  stackedPr(k, 13, "fleetd/T13-sub", "fleetd/T12-base", "fleetd/T12-base", { "sub.txt": "sub\n" });
-  pushTo(k, "fleetd/T12-base", { "base2.txt": "base2\n" });
+  const mergedSha = watchEarlierMerge(k, 13, "fleetd/T12-base");
   await k.enqueue(12);
-  await k.enqueue(13);
-  expect(await step(k)).toBe(true);
-  expect(k.change(13).state).toBe("merged");
+  await step(k);
 
   failed = true;
   for (let i = 0; i < 5; i++) await step(k);
   expect(k.host.orders).toHaveLength(1);
-  expect(k.train.records.fixOrderAt(REPO, "ios sessions", k.change(13).mergedSha!)).toBeUndefined();
+  expect(k.train.records.fixOrderAt(REPO, "ios sessions", mergedSha)).toBeUndefined();
   const toBaseWriter = k.host.sends.filter(([id]) => id === "T12");
   expect(toBaseWriter).toHaveLength(1);
   expect(toBaseWriter[0]![1]).toContain("`ios sessions`");
@@ -262,11 +248,8 @@ test("multiple red checks on a base PR's branch (not yet on the train) coalesce 
   ];
   k.pr(20, "fleetd/T20-base", { "base.txt": "base\n" }, { draft: true });
   k.host.branches.set("T20", "fleetd/T20-base");
-  stackedPr(k, 21, "fleetd/T21-sub", "fleetd/T20-base", "fleetd/T20-base", { "sub.txt": "sub\n" });
-  pushTo(k, "fleetd/T20-base", { "base2.txt": "base2\n" });
-  await k.enqueue(21);
-  expect(await step(k)).toBe(true);
-  expect(k.change(21).state).toBe("merged");
+  watchEarlierMerge(k, 21, "fleetd/T20-base");
+  await step(k);
 
   failed = true;
   await step(k);
@@ -285,10 +268,8 @@ test("a red check on a non-default branch with no open PR opens no order, sends 
   const k = kitWithLateIos(42, () => [run(50, "ios sessions", failed ? "failure" : undefined)]);
   // Create a plain feature branch in origin with no open PR for it.
   pushTo(k, "feature/staging", { "stage.txt": "stage\n" }, "main");
-  stackedPr(k, 31, "fleetd/T31-sub", "feature/staging", "feature/staging", { "sub.txt": "sub\n" });
-  await k.enqueue(31);
-  expect(await step(k)).toBe(true);
-  expect(k.change(31).state).toBe("merged");
+  watchEarlierMerge(k, 31, "feature/staging");
+  await step(k);
 
   failed = true;
   for (let i = 0; i < 4; i++) await step(k);

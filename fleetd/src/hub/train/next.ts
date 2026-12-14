@@ -381,7 +381,7 @@ export async function stack(t: Train, change: Change, pull: Pull): Promise<Chang
     .filter((o) => o.head.repo?.full_name.toLowerCase() === repo.toLowerCase())
     .filter((o) => o.head.ref.startsWith(prefix) && !o.head.ref.startsWith(scratch));
   if (writers.length === 0) return change;
-  const base = await defaultBase(t, repo);
+  const base = await defaultBase(t, repo, pull);
   // GitHub lists at most 250 commits: past that none counts.
   const commits = (await t.github.range(repo, base, head))?.commits ?? [];
   const under: string[] = [];
@@ -400,8 +400,13 @@ export async function stack(t: Train, change: Change, pull: Pull): Promise<Chang
   return addAfter(t, change, under);
 }
 
-/** The repo's default branch, read once. */
-export async function defaultBase(t: Train, repo: string): Promise<string> {
+/** Prefer the default branch on the current PR read over an older cached name. */
+export async function defaultBase(t: Train, repo: string, pull?: Pull): Promise<string> {
+  const current = pull?.base.repo?.default_branch;
+  if (current) {
+    t.sync.setBase(repo, current);
+    return current;
+  }
   const known = t.sync.base(repo);
   if (known !== undefined) return known;
   const base = await t.github.defaultBranch(repo);
