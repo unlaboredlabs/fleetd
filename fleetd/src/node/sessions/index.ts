@@ -705,7 +705,13 @@ export class SessionService {
   #adopt(row: SessionRow, link: HostLink): void {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
-    live.aliases = new Map(row.local.retryAliases);
+    for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
+      live.aliases.set(uuid, runId);
+      if (attempt) {
+        const owner = this.store.run(id, runId)?.joinedTo ?? runId;
+        this.#retries.set(owner, Math.max(attempt, this.#retries.get(owner) ?? 0));
+      }
+    }
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
@@ -2029,7 +2035,7 @@ export class SessionService {
     if (alias) {
       const active = this.update(id, (c) => {
         if (!c.runs.some((run) => run.id === runId && isActive(run.status))) return false;
-        (c.row.local.retryAliases ??= []).push(alias);
+        (c.row.local.retryAliases ??= []).push([...alias, this.#retries.get(runId)]);
         if (c.row.local.retryWaits) c.row.local.retryWaits = c.row.local.retryWaits.filter((w) => w.runId !== alias[1]);
         return true;
       });
@@ -2701,7 +2707,15 @@ export class SessionService {
               if (run && (run.status === "queued" || run.status === "starting")) {
                 run.status = "running";
                 run.startedAt ??= c.at;
-                if (runId && runId !== joined && providerOfModel(c.row.summary.model) === "claude") run.joinedTo = runId;
+              }
+              if (run && isActive(run.status) && runId && runId !== joined && providerOfModel(c.row.summary.model) === "claude") {
+                run.joinedTo = runId;
+                for (const member of joinedRuns(c.runs, joined)) member.joinedTo = runId;
+                const attempt = this.#retries.get(joined);
+                if (attempt !== undefined) {
+                  this.#retries.set(runId, Math.max(attempt, this.#retries.get(runId) ?? 0));
+                  this.#retries.delete(joined);
+                }
               }
             });
             break;
@@ -2906,7 +2920,7 @@ export class SessionService {
         retries = attempt - 1;
       }
     }
-    this.#retries.delete(runId);
+    const retried = this.#retries.delete(runId);
     const model = this.store.session(id)?.summary.model;
     const offClaude = model !== undefined && (antigravity.agyModel(model) !== undefined || codex.codexModel(model) !== undefined);
     if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "auth" && offClaude) {
@@ -2940,7 +2954,15 @@ export class SessionService {
     this.update(id, (c) => {
       const at = state.ending(c.runs, runId);
       const root = at === undefined ? undefined : c.runs[at];
-      for (const run of root ? [root, ...joinedRuns(c.runs, root.id)] : []) {
+      const turn = root ? [root, ...joinedRuns(c.runs, root.id)] : [];
+      if (turn.length > 1 && retried) {
+        const members = new Set(turn);
+        const settled = c.runs.filter(run => !isActive(run.status) || members.has(run));
+        const slots = settled.map(run => run.ordinal);
+        settled.sort((left, right) => Number(members.has(left)) - Number(members.has(right)));
+        settled.forEach((run, index) => run.ordinal = slots[index]!);
+      }
+      for (const run of turn) {
         // A queued run never reached the agent: keep its message for the next send on process death, node restart, or watchdog interrupt.
         if (
           run.status === "queued" &&
