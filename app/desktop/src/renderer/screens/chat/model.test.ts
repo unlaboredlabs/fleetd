@@ -97,6 +97,17 @@ describe("the chat's rows", () => {
     ]);
   });
 
+  it("groups by sender identity, keeping each visiting reply's own source", () => {
+    const person = (id: string, personId: string) =>
+      item(id, "human", at(19, 9), { message: { person: { personId, name: "Sam" } } as ChatMessage });
+    const visit = (messageId: string, projectId: string, title: string) =>
+      item(messageId, "agent", at(19, 9), { message: { mentionFrom: { machineId: "devbox", projectId, title, messageId } } as ChatMessage });
+    const thread = rows([person("a", "one"), person("b", "two"), visit("c", "app", "Sam"), visit("d", "app", "Shop"), visit("e", "other", "Shop")], { me: "me" });
+    expect(thread.flatMap((row) => row.kind === "message" ? [[row.head, row.direct?.messageId]] : [])).toEqual([
+      [true, undefined], [true, undefined], [true, "c"], [false, "d"], [true, "e"],
+    ]);
+  });
+
   it("group another bot's texts, and an agent's messages, as any run: one label over the run, a new one for whoever writes next", () => {
     const from = (by: string, to?: string) => ({ by, lead: { handle: "N1", ...(to === undefined ? {} : { to }) } }) as unknown as ChatItem["message"];
     const items = [

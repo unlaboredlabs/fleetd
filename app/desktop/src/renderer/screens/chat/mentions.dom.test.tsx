@@ -182,11 +182,8 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
   });
 
   const direct = rows[3]?.querySelector("[data-direct]");
-  expect(direct?.textContent).toContain("Direct message");
-  expect(direct?.querySelector("a")?.textContent).toBe("Billing");
-  expect(direct?.querySelector("a")?.getAttribute("href")).toContain("message=mb-9");
-  expect(direct?.querySelector('[data-avatar="bot"]')?.getAttribute("aria-hidden")).toBe("true");
-  expect(rows[3]?.querySelector("[data-from]")).toBeNull();
+  expect(direct?.textContent).toBe("Billing");
+  expect(direct?.getAttribute("href")).toContain("message=mb-9");
   const relay = rows[2]?.querySelector<HTMLButtonElement>("[data-bot-relay] button[aria-expanded]");
   act(() => relay?.click());
   expect(relay?.getAttribute("aria-expanded")).toBe("true");

@@ -234,13 +234,19 @@ export const rowKeyOf = (item: ChatItem): string => item.clientRequestId ?? item
 /** From before the chat existed: the layer shows these as one-liners, this view as the conversation they were. */
 const isHistory = (item: ChatItem): boolean => item.message?.history !== undefined;
 
+function senderKey(item: ChatItem, by: string | undefined, direct: ChatMentionOrigin | undefined): string {
+  if (direct !== undefined) return `direct:${direct.machineId}/${direct.projectId}`;
+  if (item.author === "human") return by === undefined ? "mine" : `person:${item.message?.person?.personId}`;
+  return item.author === "agent" ? agentLabel(item.message) : item.author;
+}
+
 export function chatRows(i: RowsInput): Row[] {
   const top: TopState = i.loadingOlder ? "loading" : !i.hasOlder ? "start" : i.held !== true ? "more" : i.offline === false ? "reread" : "held";
   const out: Row[] = [{ kind: "top", key: "top", state: top }];
   let lastDay: string | undefined;
   let prev: ChatItem | undefined;
   let prevMs = 0;
-  let prevLabel = "";
+  let prevSender = "";
   let inHistory = false;
   const turn = i.worked;
   const inTurn = (item: ChatItem) => {
@@ -295,15 +301,14 @@ export function chatRows(i: RowsInput): Row[] {
     }
     const by = otherPerson(item, i.me, i.names);
     const theirs = !isMine(item, i.me);
-    const label = authorLabel(item, i.me, i.names);
     const direct = !history && item.author === "agent" && item.message?.lead === undefined ? item.message?.mentionFrom : undefined;
+    const sender = senderKey(item, by, direct);
+    const run = prev === undefined || (!history && prev.kind !== "message") || prevSender !== sender || at.ms - prevMs > GROUP_MS;
     if (history && item.author !== "system") {
-      const run = prev === undefined || prevLabel !== label || at.ms - prevMs > GROUP_MS;
       out.push({ kind: "message", key: item.id, item, run, end: true, head: run && theirs, history: true, ...(by === undefined ? {} : { by }) });
     } else if (item.kind === "event") out.push({ kind: "event", key: item.id, item });
     else if (item.kind === "secret" || item.kind === "gated") out.push({ kind: "inline", key: item.id, item });
     else {
-      const run = direct !== undefined || prev === undefined || prev.kind !== "message" || prevLabel !== label || at.ms - prevMs > GROUP_MS;
       const closed = item.message?.closed;
       const mentioned = mentionsMe(item, i.me);
       out.push({
@@ -321,9 +326,9 @@ export function chatRows(i: RowsInput): Row[] {
         ...(closed !== undefined ? { worked: turnStamp({ ms: 0, order: closed }) } : n === reply ? { worked } : {}),
       });
     }
-    prev = direct === undefined ? item : undefined;
+    prev = item;
     prevMs = at.ms;
-    prevLabel = label;
+    prevSender = sender;
   }
   // A bubble ends its stack unless the next row is the next bubble of the same run.
   for (let n = 0; n < out.length - 1; n++) {

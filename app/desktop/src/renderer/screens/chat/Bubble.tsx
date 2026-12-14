@@ -7,7 +7,7 @@
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } from "react";
 import { clock } from "../../../shared/clock";
-import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
+import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
 import { useToolQuery } from "../../src/data/react";
@@ -30,13 +30,13 @@ import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
-import { DirectSender, FromLabel } from "./FromLabel";
+import { DirectSource, SenderHeader } from "./FromLabel";
 import { ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { authorLabel, ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type Row } from "./model";
+import { ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
@@ -181,6 +181,7 @@ const BubbleLine = memo(function BubbleLine(props: {
   step: number;
   /** The message's first bubble. */
   opening: boolean;
+  source?: ChatMentionOrigin | undefined;
   /** Yours: drawn as your side of the chat. */
   mine: boolean;
   /** Another person's message that `@mentioned` you: subtly marked on the bubble. */
@@ -274,6 +275,7 @@ const BubbleLine = memo(function BubbleLine(props: {
         </div>
       </ContextMenu>
       {props.receipt !== undefined ? <ReceiptMarkView item={item} latest={props.receipt} /> : null}
+      {props.source !== undefined ? <DirectSource origin={props.source} /> : null}
       {props.worked !== undefined ? (
         // Beside the bubble's last line, over the room its actions keep: it takes none, so nothing moves as it comes.
         <span className={s.workedSlot}>
@@ -377,8 +379,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   const humanOrigin = i.author === "human" && !r.history ? i.message?.mentionFrom : undefined;
   // A text between two bots' leads renders as its own compact hairline row, never a speech bubble.
   const relay = isBotRelay(i, r.history);
-  // Another bot's mirrored `@mention` reply, an agent or an integration writing in (not past order lines or a bot relay).
-  const outside = i.author === "agent" && !r.history && !relay;
+  const source = r.head ? undefined : r.direct;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
   if (relay && projectRef !== undefined) {
     const fullText = bubbles
@@ -430,20 +431,13 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
     <ImageViewerContext.Provider value={setViewing}>
       <div
         ref={box}
-        className={cx(s.message, r.run && (outside && !r.direct ? s.messageFrom : s.messageHead), r.direct && s.direct, r.history && s.quietMessage, mine && s.mine)}
+        className={cx(s.message, r.run && s.messageHead, r.history && s.quietMessage, mine && s.mine)}
         data-entry="message"
         data-author={i.author}
         data-mine={mine ? "" : undefined}
         data-glide="row"
       >
-        {r.direct ? <DirectSender origin={r.direct} /> : r.run && outside ? <FromLabel message={i.message} /> : null}
-        {r.head && !mine && i.author !== "lead" && !outside ? (
-          <div className={s.head} data-head>
-            <Text size="xs" tone="quiet">
-              {r.by ?? authorLabel(i)}
-            </Text>
-          </div>
-        ) : null}
+        {r.head && !mine && !typing ? <SenderHeader row={r} project={projectRef} /> : null}
         {r.reply !== undefined ? (
           <button type="button" className={cx(s.quote, quote.className)} style={quote.style} disabled={target === undefined} onClick={() => target !== undefined && actions?.show(target)} aria-label={`Replying to: ${r.reply.quote}`}>
             <Truncate size="xs" tone="quiet" expand="none" className={s.quoteText}>
@@ -472,6 +466,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
                 enter={enter}
                 step={n}
                 opening={n === 0}
+                source={n === 0 ? source : undefined}
                 mine={mine}
                 mentioned={r.mentionedMe}
                 mentions={markdownMentions}
@@ -486,6 +481,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
         {files && actions !== undefined ? (
           <div className={cx(s.attachments, tail.className)} style={tail.style}>
             <Attachments project={actions.project} files={i.attachments} strip={sent} />
+            {lines.length === 0 && source !== undefined ? <DirectSource origin={source} /> : null}
           </div>
         ) : null}
         {botMentions.length > 0 || humanOrigin !== undefined ? (
