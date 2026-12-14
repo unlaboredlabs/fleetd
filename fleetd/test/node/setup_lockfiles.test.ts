@@ -7,6 +7,8 @@ import type { Place } from "../../src/node/place/index.ts";
 import { imageKey } from "../../src/node/place/image.ts";
 import { lockfiles } from "../../src/node/worktree/lockfiles.ts";
 import { run, type Plan } from "../../src/node/worktree/setup.ts";
+import { projectSettings, taskSetup } from "../../src/hub/projects/settings.ts";
+import { kit, project } from "../work-kit.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-setup-lockfiles-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -70,12 +72,16 @@ test("setup with no inputs is reused while the tracked lockfiles are unchanged, 
   expect(ran).toEqual(["bun install", "bun install"]);
 });
 
-test("inputs a bot named still key its setup, not the lockfiles", async () => {
+test("a fresh worktree runs a bot's saved commands in order and still keys them on its named inputs", async () => {
   const cwd = repo("named", { "bun.lock": "a\n", "deps.txt": "1\n" });
-  const { place } = counting();
-  const plan: Plan = { commands: ["make deps"], inputs: ["deps.txt"] };
+  const { place, ran } = counting();
+  const { hub } = kit();
+  const bot = project(hub, { machineId: "devbox", projectId: "notes" });
+  projectSettings(hub).setSetup(bot, { commands: ["make deps", "make generate"], inputs: ["deps.txt"] });
+  const plan = taskSetup(hub, bot, undefined)!;
 
   expect((await setUp(place, plan, cwd)).kind).toBe("done");
+  expect(ran).toEqual(["make deps", "make generate"]);
   writeFileSync(join(cwd, "bun.lock"), "b\n");
   expect((await setUp(place, plan, cwd)).kind).toBe("reused");
   writeFileSync(join(cwd, "deps.txt"), "2\n");

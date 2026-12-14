@@ -449,6 +449,16 @@ describe("Settings → Bots → Repos", () => {
     return el;
   };
 
+  it("keeps a repo's image controls without setup fields or empty computer sections", async () => {
+    repos = [web, api];
+    repoAnswers.api = { ...settings, setup: { commands: ["make deps"] }, image: { state: "ready" } };
+    await renderRepos();
+    expect(document.body.textContent).not.toContain("Computer: web");
+    expect(document.body.textContent).toContain("Computer: api");
+    expect(button("Rebuild")).toBeDefined();
+    expect(document.querySelector('[aria-label="Setup commands"]')).toBeNull();
+  });
+
   it("removes a repo once asked, never the bot's own directory", async () => {
     repos = [web, api];
     await renderRepos();

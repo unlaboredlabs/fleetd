@@ -1,5 +1,5 @@
 // What a part of a settings page measured when it was last shown on this device, so the part keeps its place while the
-// hub's answer is still to come and nothing under it moves when it lands (W842): a bot's computer, whose setup and
+// hub's answer is still to come and nothing under it moves when it lands (W842): a bot's computer, whose size and
 // image rows the answer brings, and the line under its How it merges. Kept in localStorage, a small value per part.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import s from "./settings.module.css";

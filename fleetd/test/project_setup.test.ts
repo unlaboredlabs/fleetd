@@ -110,6 +110,22 @@ test("a lead adds a repo by path and takes it out; each is recorded in Activity,
   expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_changes WHERE undone_ms IS NULL").get()).toEqual({ n: 0 });
 });
 
+test("the lead changes only the named repo's setup commands, keeping its saved inputs", async () => {
+  const k = await rig();
+  await k.lead({ op: "repo_add", path: "/home/me/src/api" });
+  const repo = repos.of(k.db, NOTES)[0]!;
+  const saved = { commands: ["make deps"], inputs: ["deps.txt"] };
+  const settings = projectSettings(k.hub);
+  settings.setSetupIn(NOTES, repo.repoId, saved);
+  const commands = ["make deps", "make generate"];
+  expect(refusal(await k.send(undefined, { op: "project_setup", setup: { repo: "api", commands } }))?.fix).toContain("lead in chat");
+  await k.lead({ op: "project_setup", setup: { repo: "api", commands } });
+  expect(settings.setupIn(NOTES, repo.repoId)).toEqual({ commands, inputs: saved.inputs });
+  expect(settings.setup(NOTES)).toBeUndefined();
+  await k.undo(k.lines().at(-1)!);
+  expect(settings.setupIn(NOTES, repo.repoId)).toEqual(saved);
+});
+
 test("the setup calls are a lead's, for its own bot: a task, a person's shell and another bot's session are refused", async () => {
   const k = await rig();
   for (const call of [{ op: "repo_add", path: "/home/me/src/api" }, { op: "repo_remove", repo: "api" }, { op: "project_setup", title: "Mine" }]) {

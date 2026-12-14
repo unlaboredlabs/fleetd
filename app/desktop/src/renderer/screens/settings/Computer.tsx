@@ -1,14 +1,5 @@
-// Settings › Bots › Bot › Computer, its own section under Code (it was Setup): what runs in each new worktree of a repo
-// before its agent starts (install dependencies, generate code), saved with project_settings_set, and the computer image
-// those commands build, which agents start from instead of a clean box plus setup. Each repo has its own: the project's
-// directory's is the project's, another repo's is saved with `repo`. The image rebuilds in the background when its
-// commands change, and on Rebuild (project_image_rebuild); a missing, building or failed one only means a clean start plus
-// setup, as before. Each setup run shows on the agent's thread, a command at a time with the end of its output, each
-// within 10 minutes; when one fails the agent starts anyway and is told what failed. A worktree set up before is skipped
-// while the repo's lockfiles are unchanged (the workspace keys it on them): the inputs a bot saved once, which no field
-// shows now, are kept as they are on save.
 import { useCallback, useState } from "react";
-import { Button, Select, Textarea } from "../../ui";
+import { Button, Select } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
 import { useNow } from "../live";
 import { useData, useHub, useSectionShown } from "../../src/data/react";
@@ -16,8 +7,8 @@ import { useBotSettings } from "./botSettings";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { CommandLine } from "../onboarding/Prose";
 import { HoldsPlace } from "./HoldsPlace";
-import { GroupNote, SettingsRow, SettingsSection } from "./parts";
-import { AUTO, changed, draftOf, imageLine, pickOptions, pickValue, runsOnHint, setupFrom, whereOf, type SetupDraft } from "./setupModel";
+import { SettingsRow, SettingsSection } from "./parts";
+import { AUTO, imageLine, pickOptions, pickValue, runsOnHint, whereOf, type PickOption } from "./computerModel";
 import s from "./settings.module.css";
 
 /** One of the project's other repos' computer, read with `repo`: in its place at once, filled in once the hub answers. */
@@ -28,14 +19,8 @@ export function RepoComputer({ project, repo }: { project: { machineId: string; 
 }
 
 const SETTINGS_READ = ["project_settings_get"] as const;
-const COMPUTER_HINT = "What's installed on each agent's computer before it starts. Setup runs once on a fresh computer, and agents start from a saved copy of the result.";
-const SETUP_HINT =
-  "One command per line, run in order in the agent's working copy with the bot's variables (each with sh -c, for up to 10 minutes): install tools and dependencies, generate code. If one fails, the rest are skipped and the agent starts anyway, told what failed. A working copy set up before isn't set up again while the repo's lockfiles are unchanged. Never write a secret to disk here: the saved copy would keep it.";
+const COMPUTER_HINT = "Ask the lead in chat to change what runs on a fresh computer.";
 
-/**
- * A repo's computer, its image and its setup: the project's own directory's without `repo`. Until the hub answers
- * (`settings` undefined) its rows hold their place, empty and off.
- */
 export function Computer(props: {
   project: { machineId: string; projectId: string };
   settings: Settings | undefined;
@@ -45,99 +30,21 @@ export function Computer(props: {
 }) {
   const { project, settings, title, repo, reveal } = props;
   useSectionShown("settings.bot.computer", settings !== undefined, SETTINGS_READ);
-  // As tall as it was when last shown here until the hub answers, so its image and setup rows move nothing under them.
+  const cloud = useHub().cloud === true;
+  const options = settings && repo === undefined ? pickOptions(settings, cloud) : null;
+  const commands = settings?.setup.commands?.length ?? 0;
+  const image = settings?.image;
+  const showImage = image && (image.state !== "none" || (commands > 0 && image.where !== undefined));
+  if (settings && !options && !showImage) return null;
   return (
     <HoldsPlace id={`computer:${project.machineId}/${project.projectId}/${repo ?? ""}`} ready={settings !== undefined}>
-      {settings === undefined ? (
+      {settings ? (
         <SettingsSection title={title} reveal={reveal} hint={COMPUTER_HINT}>
-          <SettingsRow title="Setup" hint={SETUP_HINT}>
-            <Textarea mono aria-label="Setup commands" minRows={2} value="" disabled placeholder="…" onChange={() => undefined} />
-          </SettingsRow>
+          {options ? <RunsOnRow settings={settings} options={options} /> : null}
+          {showImage ? <ImageRow settings={settings} repo={repo} image={image} commands={commands} /> : null}
         </SettingsSection>
-      ) : (
-        <ComputerRead settings={settings} title={title} {...(repo === undefined ? {} : { repo })} {...(reveal === undefined ? {} : { reveal })} />
-      )}
+      ) : null}
     </HoldsPlace>
-  );
-}
-
-function ComputerRead({ settings, title, repo, reveal }: { settings: Settings; title: string; repo?: RepoName; reveal?: string }) {
-  const [draft, setDraft] = useState<SetupDraft>(() => draftOf(settings.setup));
-  const [busy, setBusy] = useState(false);
-  const [echo, setEcho] = useState<{ ok: boolean; text: string } | null>(null);
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const next = setupFrom(draft);
-  const edit = (patch: Partial<SetupDraft>) => {
-    setDraft((d) => ({ ...d, ...patch }));
-    setEcho(null);
-  };
-  const save = () => {
-    if (!next.ok) return;
-    setBusy(true);
-    setEcho(null);
-    hubCall("project_settings_set", { machineId: settings.machineId, projectId: settings.projectId, ...(repo === undefined ? {} : { repo }), setup: next.setup }).then(
-      (out) => {
-        setBusy(false);
-        const off = next.setup.commands.length === 0;
-        setEcho({ ok: true, text: off ? "Setup is off: agents start from a clean computer." : `Saved. ${out.next ?? "The computer image is rebuilt with them."}` });
-        refetch(["project_settings_get"]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
-      },
-    );
-  };
-  const dirty = changed(draft, settings.setup);
-  return (
-    <SettingsSection
-      title={title}
-      reveal={reveal}
-      hint={COMPUTER_HINT}
-    >
-      {repo === undefined ? <RunsOnRow settings={settings} /> : null}
-      <ImageRow settings={settings} repo={repo} commands={(settings.setup.commands ?? []).length} />
-      <SettingsRow
-        title="Setup"
-        hint={SETUP_HINT}
-      >
-        <Textarea
-          mono
-          aria-label="Setup commands"
-          minRows={2}
-          value={draft.commands}
-          disabled={busy}
-          spellCheck={false}
-          placeholder={"pnpm install --frozen-lockfile\npnpm codegen"}
-          onChange={(e) => edit({ commands: e.target.value })}
-        />
-      </SettingsRow>
-      {/* Save shows once there is something to save; while it can't save, its line says why. */}
-      {dirty ? (
-        <SettingsRow
-          title="Unsaved changes"
-          hint="New agents run the saved setup until you save."
-          line={next.ok ? null : next.problem}
-          lineTone={next.ok ? "quiet" : "danger"}
-          control={
-            <>
-              <Button variant="ghost" disabled={busy} onClick={() => setDraft(draftOf(settings.setup))}>
-                Revert
-              </Button>
-              <Button variant="primary" disabled={busy || !next.ok} onClick={save}>
-                {busy ? "Saving…" : "Save setup"}
-              </Button>
-            </>
-          }
-        />
-      ) : null}
-      {echo ? (
-        <GroupNote tone={echo.ok ? "quiet" : "danger"}>
-          <span role={echo.ok ? "status" : "alert"}>{echo.text}</span>
-        </GroupNote>
-      ) : null}
-    </SettingsSection>
   );
 }
 
@@ -147,15 +54,13 @@ function ComputerRead({ settings, title, repo, reveal }: { settings: Settings; t
  * that can't be used now are greyed, and the list says why once under them, with the command that fixes it; a pick that
  * can't be had now says so under the row, since its agents wait for it. No row when there is nothing to pick.
  */
-function RunsOnRow({ settings }: { settings: Settings }) {
+function RunsOnRow({ settings, options }: { settings: Settings; options: PickOption[] }) {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const machineName = useData((d) => d.machines[settings.machineId]?.name ?? settings.machineId);
   const cloud = useHub().cloud === true;
-  const options = pickOptions(settings, cloud);
-  if (options === null) return null;
   const value = pickValue(settings.computer);
   const current = options.find((o) => o.value === value);
   const hint = runsOnHint(settings.machineId, machineName, cloud);
@@ -219,7 +124,7 @@ function RunsOnRow({ settings }: { settings: Settings }) {
  * log behind Log), and Rebuild. No row while there are no commands (no image), on a machine that can't build one, nor
  * from a hub too old to say.
  */
-function ImageRow({ settings, repo, commands }: { settings: Settings; repo: RepoName | undefined; commands: number }) {
+function ImageRow({ settings, repo, image: current, commands }: { settings: Settings; repo: RepoName | undefined; image: ComputerImage; commands: number }) {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   // Rebuild's own answer, shown until the hub's next read replaces the image it answered over.
@@ -227,12 +132,10 @@ function ImageRow({ settings, repo, commands }: { settings: Settings; repo: Repo
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
-  const image = mine !== null && mine.over === settings.image ? mine.image : settings.image;
-  const nowMs = useNow(image !== undefined, 60_000);
-  const line = imageLine(image, commands, nowMs);
+  const image = mine !== null && mine.over === current ? mine.image : current;
+  const line = imageLine(image, useNow(true, 60_000));
   // The log opens at its end, where the build failed.
   const toEnd = useCallback((el: HTMLPreElement | null) => el?.scrollTo({ top: el.scrollHeight }), []);
-  if (line === null || image === undefined) return null;
   const rebuild = () => {
     const over = settings.image;
     setBusy(true);

@@ -76,7 +76,7 @@ Each tool below says when only one of them gets it.
 
 ### Bots and repos
 
-- <span id="project_setup"></span>`project_setup`: Set up its bot: instructions, setup commands and variables, when you ask. Lead only.
+- <span id="project_setup"></span>`project_setup`: Set a repo's setup commands, or change the bot's settings when you ask. Lead only.
 - <span id="repo_add"></span>`repo_add`: Add a repo to its bot, when you ask. Lead only.
 - <span id="repo_create"></span>`repo_create`: Make a new GitHub repo for its bot, once you say yes. Lead only.
 - <span id="repo_remove"></span>`repo_remove`: Take a repo out of its bot, when you ask. Lead only.
