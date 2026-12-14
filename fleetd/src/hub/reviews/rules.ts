@@ -1,5 +1,5 @@
 // The text reviewers and authors get.
-import type { Change } from "../../shared/contracts.ts";
+import type { Change, Decision } from "../../shared/contracts.ts";
 import { fixYourPr, type PromptSetLike } from "../train/prompts.ts";
 
 /** What a revert the merge train opened reverts (`ChangeRecords.revertIn`): its reviewers judge it by that. */
@@ -29,7 +29,7 @@ export function reviewPrompt(
   reviewed: string | undefined,
   body: string | null | undefined,
   revert: RevertOf | undefined,
-  opts?: { goal?: string; steps?: readonly string[]; earlierMustFixes?: string },
+  opts?: { goal?: string; steps?: readonly string[]; decisions?: readonly Decision[]; earlierMustFixes?: string },
 ): string {
   const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha })];
   parts.push(...revertBar(set, revert));
@@ -37,6 +37,12 @@ export function reviewPrompt(
     parts.push(`The brief's goal (judge scope against this; real bugs outside it are notes with outOfScope: true, not blockers):\n${opts.goal.trim()}`);
   }
   if (revert === undefined) parts.push(...stepsPart(opts?.steps));
+  if (revert === undefined && opts?.decisions?.length) {
+    parts.push([
+      "Active decisions for this order (newest first) override earlier brief constraints. If a must-fix no longer applies under the current scope, answer `fixed` and explain why. Never waive a defect.",
+      ...opts.decisions.map(decision => `- ${decision.key} = ${decision.value}${decision.why ? ` (why: ${decision.why})` : ""}`),
+    ].join("\n"));
+  }
   const unsure = unsureLine(body);
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
   if (reviewed !== undefined && reviewed !== change.headSha) {

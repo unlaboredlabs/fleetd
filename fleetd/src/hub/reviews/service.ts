@@ -4,6 +4,7 @@ import type { Change, ChangeReview, PrCouncil, ProjectRef, ReviewAmendInput, Rev
 import { companyOf, autoGuide } from "../../shared/ai_models.ts";
 import { redact } from "../../shared/redact.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { listDecisions } from "../ledger/repo.ts";
 import { tellWriter } from "../train/back.ts";
 import { prNote } from "../train/events.ts";
 import { held, type Pull, type TrainGitHub } from "../train/github.ts";
@@ -23,7 +24,7 @@ import { findingText, where } from "./finding_text.ts";
 import { BLOCKED_WAKE_MS, heldFor, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { WAIT_BLOCKED } from "../train/records.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
-import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replacementModel, replanError, reviewerError, type Pending, type Run, type Slot, openFindings, roster, scopedVerdict, unchangedFindings } from "./plan.ts";
+import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replacementModel, replanError, reviewerError, reviewRequestKind, type Pending, type Run, type Slot, openFindings, roster, scopedVerdict, unchangedFindings } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type StoredFinding } from "./council_view.ts";
 import { getCouncil, listFollowups, listRounds, putRound, recordChoice, type RecordedChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
@@ -480,6 +481,7 @@ export class Reviews implements ReviewGate {
     const set = this.train.prompts.current(change.projectRef);
     const prompt = reviewPrompt(set, change, run.previous, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), {
       goal: this.host.workstreamGoal?.(change.workstreamId), steps: this.host.workstreamSteps?.(change.workstreamId),
+      decisions: listDecisions(this.db, { scope: { kind: "workstream", workstreamId: change.workstreamId }, chain: { projectRef: change.projectRef }, limit: -1 }),
       earlierMustFixes: run.earlier.map(f => `${f.id}: ${findingText(asFinding(f), undefined)}`).join("\n"),
     }) + (run.reason ? `\nReassess the open findings independently. The lead asks: ${run.reason}` : "");
     await Promise.all(fresh.map(async slot => {
@@ -734,7 +736,8 @@ export class Reviews implements ReviewGate {
         throw new ToolError("invalid", "This review changed. Read review_read again.");
       if (run.answered === input.request) return input.action === "retry" ? retryResult(run) : { next: "Already recorded." };
       const pending = run.pending;
-      if (!pending || pending.request !== input.request || getCouncil(this.db, change.changeId)?.needsYou)
+      const kind = reviewRequestKind(run, input);
+      if (!kind || getCouncil(this.db, change.changeId)?.needsYou || this.override(change))
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
       authorize?.(change);
       const { action, groups, reason } = input;
@@ -745,12 +748,12 @@ export class Reviews implements ReviewGate {
         this.train.kick(change.repo);
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
       }
-      const retryWriter = !!run.deliveryError && !run.settled && pending.kind === "dispute";
+      const retryWriter = !!run.deliveryError && !run.settled && kind === "dispute";
       if (retryWriter) {
         if (action !== "fix" || !change.taskId || change.taskId !== run.writer || !this.eligibleWriter(change, change.taskId, true)) {
           throw new ToolError("invalid", "Only retry delivery to the original writer with fix.");
         }
-      } else if (pending.kind === "dispute") {
+      } else if (kind === "dispute") {
         const error = groupError(groups, openFindings(run));
         if (error) throw new ToolError("invalid", error);
         if (action === "fix") {
@@ -784,7 +787,7 @@ export class Reviews implements ReviewGate {
       }
       this.notified.delete(change.changeId);
       delete next.pending;
-      next.answered = input.request;
+      next.answered = pending?.request;
       next.generation = crypto.randomUUID();
       this.db.transaction(() => {
         for (const id of stopped) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
