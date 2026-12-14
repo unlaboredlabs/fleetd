@@ -24,7 +24,7 @@ import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inp
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
-import { orderPayer } from "./payer.ts";
+import { byAsker, orderPayer } from "./payer.ts";
 import { incidentStalls } from "./incident.ts";
 import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
@@ -454,7 +454,21 @@ export class LeadWakes {
     // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
     let triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
-    // A turn is one payer's (payer.ts): another person's orders wake the lead again, in a turn of their own.
+    // A turn is one payer's (payer.ts): another person's messages a restart cut off (`byAsker`) or orders wake the lead
+    // again, in a turn of their own.
+    const cut = triggers.flatMap((t) => (t.kind === "line" && t.cutOff?.messageIds ? t.cutOff.messageIds : []));
+    const { later: notNow } = byAsker(this.hub, r, cut);
+    if (notNow.length) {
+      triggers = triggers.flatMap((t) => {
+        if (t.kind !== "line" || !t.cutOff?.messageIds) return [t];
+        const ids = t.cutOff.messageIds;
+        const theirs = ids.filter((id) => notNow.includes(id));
+        if (theirs.length) this.trigger(r, { ...t, cutOff: { ...t.cutOff, messageIds: theirs } });
+        const mine = ids.filter((id) => !notNow.includes(id));
+        return mine.length ? [{ ...t, cutOff: { ...t.cutOff, messageIds: mine } }] : [];
+      });
+      if (triggers.length === 0) return;
+    }
     const payerOf = new Map<string, string>();
     const payer = (id: string) => payerOf.get(id) ?? payerOf.set(id, JSON.stringify(orderPayer(this.hub, id))).get(id)!;
     const firstOrder = triggers.find((t) => t.workstreamId !== undefined)?.workstreamId;

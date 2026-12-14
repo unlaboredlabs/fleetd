@@ -10,6 +10,7 @@ import type { Hub } from "../api/hub.ts";
 import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { turnMessages } from "../leads/inputs.ts";
 import { unanswered as waitingIds } from "../leads/recap.ts";
+import { byAsker } from "../leads/payer.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadOf } from "../leads/stored.ts";
 import { oneLine } from "../leads/text.ts";
@@ -65,10 +66,10 @@ export function dueAskOf(hub: Hub, r: ProjectRef, working = threadWorking(hub, r
   const facts = factsOf(hub, r, open.map((m) => m.messageId));
   const queued = open.filter((m) => facts.get(m.messageId) === "queued");
   if (queued.length === 0) return undefined;
-  // One person's at a time: a turn runs on its asker's own accounts (leads/payer.ts). The others' stay queued, and the
-  // end of this turn asks for them (`owed`).
-  const first = queued.find((m) => m.person)?.person?.personId;
-  const due = queued.filter((m) => m.person?.personId === first);
+  // One person's at a time (`byAsker`): a turn runs on its asker's own accounts. The others' stay queued, and the end
+  // of this turn asks for them (`owed`).
+  const { now } = byAsker(hub, r, queued.map((m) => m.messageId));
+  const due = queued.filter((m) => now.includes(m.messageId));
   const ids = due.map((m) => m.messageId);
   if (working) {
     setFact(hub, r, ids, "deferred");

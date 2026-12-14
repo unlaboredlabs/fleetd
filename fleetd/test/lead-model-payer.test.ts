@@ -169,9 +169,31 @@ test("Ada's and Bo's unanswered messages are asked one person's at a time, each 
   expect(dueAskOf(hub, bot, false)?.ids).toEqual([ids[0]!]);
   await flush(area, [{ kind: "line", line: "unanswered", text: "unanswered" }]);
   expect(sends.map(on)).toEqual([person(ada)]);
-  // Bo's is still owed, for the next reminder; a recovery holding both people's is no one's to guess.
+  // Bo's is still owed, for the next reminder.
   expect(dueAskOf(hub, bot, false)?.ids).toEqual([ids[1]!]);
-  expect(turnPayer(hub, bot, { kind: "unknown", cutOff: ids })).toEqual({ hub: true });
+});
+
+test("a restart's cut-off messages of Ada and Bo go in one turn each, on their own sign-ins; one no one can be named for waits", async () => {
+  const { hub, sends, said, on } = hubOf();
+  const area = leads(hub);
+  leadWiring(hub).ports.send = async (target, text, id) => {
+    await sendBrief(hub, target, text, id);
+    return false;
+  };
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+  const ids = [said(ada).messageId, said(bo).messageId];
+  const cut = (messageIds: string[]) => ({ kind: "line", line: "cut_off", text: "Your turn was cut off.", cutOff: { thread, runId: "r0", messageIds } });
+  await flush(area, [cut(ids)]);
+  // Ada's goes now, on hers; Bo's is woken again for a turn of its own.
+  expect(sends.map(on)).toEqual([person(ada)]);
+  expect(area.wakes.pending(bot, (t) => t.kind === "line" && JSON.stringify(t.cutOff?.messageIds) === JSON.stringify([ids[1]]))).toBe(true);
+  (hub.clock as unknown as { ms: number }).ms += 1_000;
+  await flush(area, [cut([ids[1]!])]);
+  expect(sends.map(on)).toEqual([person(ada), person(bo)]);
+  // The one payer function never guesses: several people's, or a sender no one can name, waits with a plain line.
+  expect(turnPayer(hub, bot, { kind: "unknown", cutOff: ids })).toMatchObject({ removed: true, why: { message: expect.stringContaining("several people's messages") } });
+  const unnamed = chat(hub).add(bot, { author: "human", text: "Run it", delivery: "turn" }).message.messageId;
+  expect(turnPayer(hub, bot, { kind: "unknown", cutOff: [unnamed] })).toMatchObject({ removed: true, why: { message: expect.stringContaining("can't tell who sent") } });
 });
 
 test("a member's first turn deferred behind their own pending order launches on their sign-in, its usage checked only there", async () => {

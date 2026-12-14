@@ -19,7 +19,8 @@ import { administers, refOf } from "../people/roles.ts";
 export const CONNECT_REFUSAL = (name: string) => `Waiting for ${name}'s Claude accounts: none is connected.`;
 
 /** The hub (including shared orders), or a personal order whose starter is present or has left. */
-export type Whose = { hub: true } | { person: string } | { removed: true };
+/** `removed`: no one's accounts run it, and it waits; `why` says what it waits for (default: an order's starter left). */
+export type Whose = { hub: true } | { person: string } | { removed: true; why?: { message: string; fix: string } };
 
 /** `hub`, or the person's id: how the hub and the node key an account's records and usage. */
 export const accountKey = (a: ClaudeAccount) => (a.kind === "hub" ? "hub" : a.personId);
@@ -121,7 +122,7 @@ export class Setup {
    * there rather than run it on the machine's own login.
    */
   runsOn(whose: Whose, machine?: string): ClaudeRunsOn {
-    if ("removed" in whose) return { kind: "refused", message: "This order's starter is no longer on this workspace.", fix: "Tell an admin the order is waiting." };
+    if ("removed" in whose) return { kind: "refused", ...(whose.why ?? { message: "This order's starter is no longer on this workspace.", fix: "Tell an admin the order is waiting." }) };
     // Nothing set up: the machines' own login is the owner's, so it runs only the owner's and the hub's work; a member's
     // waits for their own sign-in.
     if (!this.configured() && ("hub" in whose || whose.person === this.owner)) return { kind: "machine_login" };

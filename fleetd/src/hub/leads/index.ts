@@ -40,7 +40,7 @@ import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
 import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
-import { turnPayer } from "./payer.ts";
+import { byAsker, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
@@ -454,7 +454,9 @@ export class Leads {
           // If a human message was delivered right before the old machine crashed mid-turn, it isn't in the last
           // turn-end transcript copy yet: forward unanswered human messages so the moved lead replies once.
           if (openIds.size > 0) {
-            const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
+            // One asker's: the others' stay open, and the end of its turn asks for them, each in a turn of their own.
+            const { now } = byAsker(this.hub, r, recent.filter((m) => openIds.has(m.messageId)).reverse().map((m) => m.messageId));
+            const pending = recent.filter((m) => now.includes(m.messageId)).reverse();
             recovered = pending.map((m) => m.messageId);
             const parts: string[] = [];
             for (const msg of pending) parts.push(await formatMsg(msg));
@@ -1055,8 +1057,9 @@ export class Leads {
     for (const m of messages) {
       if (m.author === "human" && !settled.has(m.messageId) && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
     }
-    const history = recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true });
-    return { first: startedAgain(history, open), ids: [...open] };
+    const mine = this.oneAsker(r, open);
+    const history = recap(messages, ofChat(this.hub.db, r), { unanswered: mine, keepOpen: true });
+    return { first: startedAgain(history, mine), ids: [...mine] };
   }
 
   /** The drafts waiting for this lead whose order says more than its title, oldest first, as a wake says a new order. */
@@ -1074,8 +1077,14 @@ export class Leads {
    */
   private startedAgain(r: ProjectRef): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
-    const open = unanswered(messages);
+    const open = this.oneAsker(r, unanswered(messages));
     return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true }), open), ids: [...open] };
+  }
+
+  /** Of a restart's open messages, the first asker's (`byAsker`): the others' stay open, and the end of its turn asks
+   * for them, each in a turn of their own, on their own accounts. */
+  private oneAsker(r: ProjectRef, open: ReadonlySet<string>): Set<string> {
+    return new Set(byAsker(this.hub, r, [...open]).now);
   }
 
   /** The project's chat newest first, none held for the lead. */
