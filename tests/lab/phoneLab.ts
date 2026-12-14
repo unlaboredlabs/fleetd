@@ -358,6 +358,8 @@ await withFactory(
         await turnEnds("storefront answers about checkout", threads.get("storefront")!, cursor);
         await turnEnds("payments replies directly in storefront", threads.get("payments")!, cursor);
         fs.writeFileSync(replies, JSON.stringify(canned));
+        const { messages } = await must("chat_history", { projectRef: storefront });
+        check(messages.some((m: { author: string; mentionFrom?: Ref }) => m.author === "agent" && m.mentionFrom?.projectId === payments.projectId), "storefront has a direct reply from payments");
       }
       // An order of inventory's waiting on the person: the lead's gated command, Approve or Deny in its chat.
       const workstreamId = f.workstream("Ship the low-stock alert fix.");
