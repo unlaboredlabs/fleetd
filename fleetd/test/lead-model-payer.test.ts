@@ -34,6 +34,7 @@ import { usage } from "../src/hub/usage/wire.ts";
 import { signedInAgain } from "../src/hub/leads/signed_in.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { wire } from "../src/hub/leads/wiring.ts";
+import { queuedDropped } from "../src/hub/leads/lead_wakes.ts";
 
 type Wakes = { flush: (r: typeof bot, triggers: unknown[]) => Promise<void> };
 /** A wake of the lead as its batch flushes. */
@@ -539,6 +540,7 @@ test("a queued send dropped undelivered gives back the pending orders it carried
     const his = orders.get(bo.personId)!;
     bindInput(hub, bot, thread, sendRunId(thread, "dropped"), { kind: "background", continuations: [his], intents: [his] });
     hub.db.conn.query("UPDATE lead_run_inputs SET owes = ?1 WHERE run_id = ?2").run(JSON.stringify([his]), sendRunId(thread, "dropped"));
+    queuedDropped(hub, thread, "dropped");
     area.wakes.givenBack(thread, "dropped");
     expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
   } finally {
@@ -1035,6 +1037,94 @@ test("Bo's agent's question queued behind an earlier queued result for his order
     (hub.clock as unknown as { ms: number }).ms = rows[1]!.expires_ms + 1;
     q.expired(rows[1], "ttl");
     area.wakes.givenBack(thread, rows[1]!.client_request_id);
+    expect(linesAbout(hub, "Bo report").length).toBe(1);
+    accounts.putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    const wake = takeWake(area) as { workstreamId?: string; line?: string }[];
+    expect(wake.some((t) => t.workstreamId === his && t.line === "task_waiting")).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's agent's result and question queued apart for his order, both expired while he's signed out, tell the chat once that it waits for him", async () => {
+  const { hub, area, orders, queue, stop } = twoOrders({ boSignedIn: true });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_result", text: "Another agent finished", workstreamId: his }]);
+    (hub.clock as unknown as { ms: number }).ms += 60_000;
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    const rows = hub.db.all<{ expires_ms: number; client_request_id: string }>("SELECT * FROM queued_writes ORDER BY write_id");
+    expect(rows.length).toBe(2);
+    const accounts = new ModelAccountStore(hub.db, openai);
+    accounts.removeSubscription(bo.personId);
+    (hub.clock as unknown as { ms: number }).ms = rows[1]!.expires_ms + 1;
+    for (const row of rows) {
+      (queue as unknown as { expired: (row: unknown, reason: string) => void }).expired(row, "ttl");
+      area.wakes.givenBack(thread, row.client_request_id);
+    }
+    expect(linesAbout(hub, "Bo report").length).toBe(1);
+    accounts.putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    const wake = takeWake(area) as { workstreamId?: string; line?: string }[];
+    expect(wake.some((t) => t.workstreamId === his && t.line === "task_waiting")).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's agent's question queued for the offline machine stays owed once the queue drops it, even if the hub restarts before the chat hears of it", async () => {
+  const { hub, area, orders, queue, stop } = twoOrders({ boSignedIn: true });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    const row = hub.db.all<{ expires_ms: number; client_request_id: string }>("SELECT * FROM queued_writes")[0]!;
+    const accounts = new ModelAccountStore(hub.db, openai);
+    accounts.removeSubscription(bo.personId);
+    (hub.clock as unknown as { ms: number }).ms = row.expires_ms + 1;
+    // Only the queue's own transaction runs: the chat follower never sees write.expired (`givenBack` isn't called).
+    (queue as unknown as { expired: (row: unknown, reason: string) => void }).expired(row, "refused");
+    expect(hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = 2")).toEqual([{ t: "owed" }]);
+    // The restarted hub's scan of owed orders.
+    area.wakes.wakeOwed(bot);
+    expect(linesAbout(hub, "Bo report").length).toBe(1);
+    accounts.putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    const wake = takeWake(area) as { workstreamId?: string; line?: string }[];
+    expect(wake.some((t) => t.workstreamId === his && t.line === "task_waiting")).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's agent's question in one queued write, expired while another queued write carries his order's reminder, stays owed once that one is delivered", async () => {
+  const { hub, area, orders, queue, stop } = twoOrders({ boSignedIn: true });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", owedTurn: true, text: "“Bo report”: check its agents.", workstreamId: his }]);
+    (hub.clock as unknown as { ms: number }).ms += 60_000;
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    const rows = hub.db.all<{ message: string; expires_ms: number; client_request_id: string }>("SELECT * FROM queued_writes ORDER BY write_id");
+    expect(rows.map((row) => row.message.includes("Which report format?"))).toEqual([false, true]);
+    const marker = () => hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = 2")[0]!.t;
+    expect(marker()).toBe(`queued:${rows[0]!.client_request_id}`);
+    const q = queue as unknown as { delivered: (row: unknown, sent: unknown, accepted: () => void) => void; expired: (row: unknown, reason: string) => void };
+    const accounts = new ModelAccountStore(hub.db, openai);
+    accounts.removeSubscription(bo.personId);
+    (hub.clock as unknown as { ms: number }).ms = rows[1]!.expires_ms + 1;
+    q.expired(rows[1], "ttl");
+    area.wakes.givenBack(thread, rows[1]!.client_request_id);
+    q.delivered(rows[0], {}, () => {});
+    expect(marker()).not.toBeNull();
     expect(linesAbout(hub, "Bo report").length).toBe(1);
     accounts.putSubscription(bo.personId, signin);
     signedInAgain(hub);

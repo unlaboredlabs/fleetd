@@ -145,6 +145,20 @@ const QUEUED = "queued:";
 export const queuedDelivered = (hub: Hub, request: string): void => {
   hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE payer_turn = ?1").run(`${QUEUED}${request}`);
 };
+/** Queued send `request` to `thread` was dropped undelivered (by its time or refused): every order it carried is owed
+ * again, even one another queued write also carries (whose delivery must not clear this one's debt). The queue calls it in
+ * the transaction that takes the write, so a restart can't skip it. An order already owed or waiting for an account keeps
+ * its marker, so its waiting line isn't posted again. */
+export const queuedDropped = (hub: Hub, thread: ThreadRef, request: string): void => {
+  const row = hub.db.all<{ owes: string | null }>(
+    "SELECT owes FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
+    [thread.machineId, thread.threadId, sendRunId(thread, request)],
+  )[0];
+  for (const id of JSON.parse(row?.owes ?? "[]") as string[]) {
+    hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND state = 'open' AND (payer_turn IS NULL OR substr(payer_turn, 1, ?3) = ?4)")
+      .run(OWED, workstreamNumber(id), QUEUED.length, QUEUED);
+  }
+};
 const payerTurn = (hub: Hub, id: string) =>
   hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = ?1", [workstreamNumber(id)])[0]?.t ?? undefined;
 /** Whether trigger `t` says order `id` to the lead itself (its ask, or `wakeOwed`'s line for it): its sending is the
@@ -392,18 +406,14 @@ export class LeadWakes {
     for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NULL").run(OWED, workstreamNumber(id));
   }
 
-  /** A queued send dropped undelivered (`write.expired`, by its time or refused): every order it carried is owed again,
-   * whatever another write did to its marker meanwhile. */
+  /** A queued send dropped undelivered (`write.expired`, by its time or refused): the orders the queue owed again
+   * (`queuedDropped`) wake the lead, or say what they wait for. */
   givenBack(thread: ThreadRef, request: string): void {
-    const row = this.hub.db.all<{ machine_id: string; project_id: string; owes: string | null }>(
-      "SELECT machine_id, project_id, owes FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
+    const row = this.hub.db.all<{ machine_id: string; project_id: string }>(
+      "SELECT machine_id, project_id FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
       [thread.machineId, thread.threadId, sendRunId(thread, request)],
     )[0];
-    if (!row) return;
-    for (const id of JSON.parse(row.owes ?? "[]") as string[]) {
-      this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND state = 'open'").run(OWED, workstreamNumber(id));
-    }
-    this.wakeOwed({ machineId: row.machine_id, projectId: row.project_id } as ProjectRef);
+    if (row) this.wakeOwed({ machineId: row.machine_id, projectId: row.project_id } as ProjectRef);
   }
 
   /** Per workstream with a brief: its steers. */

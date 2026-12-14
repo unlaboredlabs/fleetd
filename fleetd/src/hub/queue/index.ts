@@ -10,7 +10,7 @@ import { askLine } from "../chat/unanswered.ts";
 import { executors } from "../executor/index.ts";
 import { draftLines } from "../leads/digest.ts";
 import { bindInput, moveInput, runInput } from "../leads/inputs.ts";
-import { queuedDelivered, triggerLines } from "../leads/lead_wakes.ts";
+import { queuedDelivered, queuedDropped, triggerLines } from "../leads/lead_wakes.ts";
 import { currentTaskThread } from "../leads/order_account.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
@@ -638,6 +638,7 @@ export class WriteQueue {
   private expired(row: Row, reason: "ttl" | "refused"): void {
     this.hub.db.transaction(() => {
       if (!this.take(row)) return;
+      queuedDropped(this.hub, { machineId: row.machine_id, threadId: row.thread_id }, row.client_request_id);
       redExpired(this.hub, row.client_request_id);
       const now = this.now();
       const [t, m] = [row.thread_id, row.machine_id];
