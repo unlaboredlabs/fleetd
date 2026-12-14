@@ -6950,8 +6950,8 @@ export type NodeDisk = {
   /** Free for the node's user. */
   freeBytes: number;
   /**
-   * Below this the hub starts no new agents there: node.json's `minFreeGb`, else 10% of the volume or 20 GB,
-   * whichever is larger.
+   * Below this the hub starts no new agents there: node.json's `minFreeGb`, else 10% of the volume,
+   * at least 20 GB and at most 100 GB.
    */
   minFreeBytes: number;
   totalBytes: number;
