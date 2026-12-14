@@ -916,22 +916,25 @@ test("revision: the lead can find its pending decision past 200 newer Changes wi
   expect(() => reviewRead(hub, { ...lead, projectRef: { ...PROJECT, projectId: "other" } }, { pr: c.prUrl })).toThrow("not one of");
 });
 
-for (const failure of ["external PR", "failed writer send", "refused replacement"]) {
+for (const failure of ["external PR", "failed writer send", "cancelled writer without a successor"]) {
   test(`revision: ${failure} leaves a durable lead handoff, not a sent claim`, async () => {
     const l = lab();
     l.k.host.picked.length = 1;
     const c = await l.start();
     if (failure === "external PR") l.k.train.records.put({ ...c, taskId: undefined });
-    else if (failure === "refused replacement") {
+    else if (failure === "cancelled writer without a successor") {
       l.k.host.tasks.get(c.taskId!)!.state = "cancelled";
-      l.k.host.writerRefusal = "replacement refused";
+      l.k.host.underWay.push({ taskId: "T33", workstreamId: c.workstreamId, text: "Other work", notDuplicateOf: [c.taskId!] });
     } else l.k.host.messageTask = async () => { throw new Error("offline writer"); };
     const calls: unknown[] = [];
     l.k.host.wakeLead = async (_project, _line, startIfAbsent?: "review") => { calls.push(startIfAbsent); };
     await l.report("T50", [bug("payment doubled"), bug("lost receipt")]);
     expect(l.run().sent).not.toBe(true);
     expect(l.run().pending?.kind).toBe("dispute");
-    if (failure === "refused replacement") expect(l.run().pending?.why).toContain("replacement refused");
+    if (failure === "cancelled writer without a successor") {
+      expect(l.run().pending?.why).toContain("was cancelled");
+      expect(l.k.host.writerSpawns).toHaveLength(0);
+    }
     if (failure === "failed writer send") expect(l.run().pending?.why).toContain("offline writer");
     expect(getCouncil(l.k.db.conn, c.changeId)?.snapshot?.short).toBe("Waiting for lead");
     expect(l.change().lastError).toContain("held: needs you:");
@@ -940,6 +943,13 @@ for (const failure of ["external PR", "failed writer send", "refused replacement
     expect(calls).toEqual(["review", "review"]);
     expect(openFindings(l.run()).map(f => f.id)).toEqual(["M1", "M2"]);
     expect(l.reviews.gateReady(l.change())).toBe(false);
+    if (failure === "cancelled writer without a successor") {
+      l.k.host.tasks.set("T33", { ...l.k.host.tasks.get(c.taskId!)!, taskId: "T33", state: "running" });
+      await l.k.train.enqueue(c.projectRef, { taskId: "T33", prUrl: c.prUrl });
+      expect(l.k.host.sends.at(-1)?.[0]).toBe("T33");
+      expect(l.run().pending).toBeUndefined();
+      expect(getCouncil(l.k.db.conn, c.changeId)?.snapshot?.short).not.toBe("Waiting for lead");
+    }
   });
 }
 
@@ -1273,6 +1283,30 @@ for (const action of ["recheck", "fix"] as const) {
     expect(l.reviews.gateReady(l.change())).toBe(false);
   });
 }
+
+test("writer takeover clears a refused handoff but preserves the reviewers' disagreement", async () => {
+  const l = lab();
+  const change = await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  const send = l.k.host.messageTask.bind(l.k.host);
+  l.k.host.messageTask = async () => { throw new Error("offline writer"); };
+  await l.report("T51", [bug("lost receipt")]);
+  l.k.host.messageTask = send;
+  await l.report("T50");
+  expect(l.run().pending?.why).toContain("offline writer");
+  const writer = l.k.host.tasks.get(change.taskId!)!;
+  writer.state = "cancelled";
+  for (const taskId of ["T33", "T34"]) l.k.host.tasks.set(taskId, { ...writer, taskId, state: "running" });
+  l.k.host.underWay.push({ taskId: "T33", workstreamId: change.workstreamId, text: "Take over", pr: change.prUrl, notDuplicateOf: [writer.taskId] });
+  await l.reviews.again(l.change());
+  expect(l.change().taskId).toBe("T33");
+  expect(l.run().pending?.why).toContain("recheck");
+  expect(l.run().pending?.why).not.toContain("offline writer");
+  await l.k.train.enqueue(PROJECT, { taskId: "T34", prUrl: change.prUrl });
+  expect(l.k.host.sends).toHaveLength(0);
+  await l.reviews.decide(PROJECT, l.decide("fix"));
+  expect(l.k.host.sends).toEqual([["T34", expect.stringContaining("lost receipt")]]);
+});
 
 test("a refused handoff remains pending until authorized recovery sends once to the same writer", async () => {
   const l = lab();

@@ -35,6 +35,27 @@ function lab(companies: AiCompany[] = ["claude", "google"]) {
   return { k, reviews, verdict };
 }
 
+test("blockers follow a cancelled writer's successor and an explicit enqueue can reassign the PR", async () => {
+  const { k, verdict } = lab(["claude"]);
+  k.pr(8, "fleetd/T8-a", { "a.txt": "a\n" });
+  const change = await k.enqueue(8);
+  const old = k.host.tasks.get("T8")!;
+  old.state = "cancelled";
+  for (const taskId of ["T9", "T10"]) k.host.tasks.set(taskId, { ...old, taskId, state: "running" });
+  k.host.underWay.push(
+    { taskId: "T11", workstreamId: "W999", text: "Separate order", pr: change.prUrl, notDuplicateOf: ["T8"] },
+    { taskId: "T10", workstreamId: change.workstreamId, text: "Other PR", pr: "https://github.com/acme/storefront/pull/9", notDuplicateOf: ["T8"] },
+    { taskId: "T9", workstreamId: change.workstreamId, text: "Take over", pr: change.prUrl, notDuplicateOf: ["T8"] },
+  );
+  await verdict("T50", change.headSha, [bug("a.txt", 1, { repro })]);
+  expect(k.change(8).taskId).toBe("T9");
+  expect(k.host.sends.at(-1)?.[0]).toBe("T9");
+  expect(k.host.writerSpawns).toHaveLength(0);
+  await k.train.enqueue(change.projectRef, { taskId: "T10", prUrl: change.prUrl });
+  expect(k.change(8).taskId).toBe("T10");
+  expect(k.host.sends.at(-1)?.[0]).toBe("T10");
+});
+
 test("batch merge pre-merge guard blocks a batch member whose review gate is no longer clean", async () => {
   const { k, verdict } = lab(["claude"]);
   k.pr(51, "fleetd/T51-a", { "a.txt": "a\n" });

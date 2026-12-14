@@ -2154,6 +2154,7 @@ export class Tasks {
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),
         ...(input.paths !== undefined ? { paths: input.paths } : {}),
+        ...(input.notDuplicateOf?.length ? { notDuplicateOf: input.notDuplicateOf } : {}),
         state: "queued",
         attempt: 1,
         createdAt: this.nowIso(),
