@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: set reviewers for its PRs (exact models and effort per instructions). Review needs pr. repo defaults to the PR's or bot's. See Models. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. End your turn; results wake you.",
+   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: spawn all independent writers this turn; set reviewers per instructions (models and effort). Review needs pr. repo defaults to the PR's or bot's. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. Results wake you.",
    "inputSchema": {
     "properties": {
      "kind": {
