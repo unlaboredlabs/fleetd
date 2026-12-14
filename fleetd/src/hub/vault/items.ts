@@ -16,7 +16,7 @@ import { deliveries, mirrorProjectRow } from "./deliver.ts";
 import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, metaOf, type Secret, type VaultKind } from "./fields.ts";
 import { type ItemRow, type Viewer, vault } from "./index.ts";
 import { orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
-import { sinkTarget } from "./sink_delivery.ts";
+import { sinkHeld } from "./sink_delivery.ts";
 import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
 
@@ -57,10 +57,7 @@ export function moveSecret(hub: Hub, answer: HumanRequest, order: string, name: 
   const sink = parseContractSink(answer.secret?.sink ?? "");
   if (!answer.secret || !sink || (sink.kind !== "file" && sink.kind !== "env")) return false;
   const row = sinkItem(hub, { ...sink, kind: sink.kind, secretKey: answer.secret.key }, answer.projectRef);
-  if (!row) return false;
-  const failed = hub.db.conn.query(`SELECT 1 FROM vault_deliveries WHERE item_id = ? AND machine_id = ? AND target = ? AND version = ? AND error IS NOT NULL AND fingerprint IS NULL`)
-    .get(row.itemId, sink.machineId, sinkTarget(row.itemId), row.version);
-  if (!failed) return false;
+  if (!row || "fingerprint" in sinkHeld(hub, row)) return false;
   const draft = orderFromSink(answer, row, order, name);
   if (!draft) return false;
   checkEnvLimits(hub, draft, draft.meta.bytes ?? 0, row.itemId);

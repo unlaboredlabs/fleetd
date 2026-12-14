@@ -294,7 +294,10 @@ export class Approvals {
       if (call.sink.startsWith("env:") && call.envName === undefined && secretEnvName(call.key) === undefined) {
         throw refuse("invalid", `${call.key} names no valid variable.`, "Ask again with envName.");
       }
-      const why = await this.deps.nodes.checkSecretSink(sink.machineId, call.sink).catch(() => {
+      const why = await this.deps.nodes.checkSecretSink(sink.machineId, call.sink).catch((error) => {
+        if (error instanceof NodeCommandError && error.reason === "offline") {
+          throw refuse("machine_offline", `${sink.machineId} is offline, so this path can't be checked: ask again once it's back, or use an order variable.`);
+        }
         throw refuse("machine_offline", `Could not check the sink on ${sink.machineId}.`, "Try again when its node is online.");
       });
       if (why !== undefined) throw refuse("invalid", why, "Use a path the machine can write, or an order sink.");

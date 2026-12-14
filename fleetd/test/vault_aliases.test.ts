@@ -45,6 +45,35 @@ test("request_secret refuses file and env sinks outside the machine's roots befo
   expect((await requests.requestSecret(PROJECT, { key: "service.key", sink: `file:${M}:/srv/p1/token`, text: "Key" })).state).toBe("open");
 });
 
+test("an offline machine takes no new file or env request until its path can be checked", async () => {
+  const requests = approvals(k.hub);
+  k.node.online = false;
+  for (const kind of ["env", "file"]) {
+    const error = await refusal(requests.requestSecret(PROJECT, { key: "service.key", sink: `${kind}:${M}:/work/token`, text: "Key" }));
+    expect(error.code).toBe("machine_offline");
+    expect(error.message).toBe(`${M} is offline, so this path can't be checked: ask again once it's back, or use an order variable.`);
+  }
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+});
+
+test("an answer kept while offline can move before the first delivery receipt", async () => {
+  const requests = approvals(k.hub);
+  requests.deps.hooks.orderRefusal = async () => undefined;
+  const ask = { key: "service.key", text: "Key" };
+  const original = await requests.requestSecret(PROJECT, { ...ask, sink: `file:${M}:/srv/p1/token` });
+  k.node.online = false;
+  await k.call(k.ownerDevice, "secret_submit", { requestId: original.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-offline"))) });
+  expect(k.hub.db.all("SELECT 1 FROM vault_deliveries")).toHaveLength(0);
+  k.hub.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (8, ?, ?, 'open', ?)")
+    .run(M, PROJECT.projectId, JSON.stringify({ workstreamId: "W8", projectRef: PROJECT, state: "open" }));
+  k.node.online = true;
+  const retry = await requests.requestSecret(PROJECT, { ...ask, sink: `order:${M}:W8` });
+  expect(retry).toMatchObject({ requestId: original.requestId, state: "stored", workstreamId: "W8" });
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W8")?.get("SERVICE_KEY")).toBe("planted-offline");
+  expect(k.node.sinks.size).toBe(0);
+});
+
 test("an agents' Mac takes no file or env sink even without the check capability", async () => {
   store(k.hub).machineUpsert({ ...store(k.hub).machineGet(M)!, agentsMac: true });
   const requests = approvals(k.hub);
