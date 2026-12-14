@@ -240,10 +240,7 @@ function editScript(solution: DiffRange[]): Edit[] {
   return out;
 }
 
-/** `diffy::create_patch(original, modified)`, as text. */
-export function createPatch(original: string, modified: string, context = 3): string {
-  const l1 = lineSplit(original);
-  const l2 = lineSplit(modified);
+function edits(l1: string[], l2: string[]) {
   const ids = new Map<string, number>();
   const id = (l: string) => {
     let n = ids.get(l);
@@ -254,7 +251,20 @@ export function createPatch(original: string, modified: string, context = 3): st
   const b = l2.map(id);
   const solution = myers(a, b);
   compact(solution, a, b);
-  const script = editScript(solution);
+  return editScript(solution);
+}
+
+export function changedLines(original: string, modified: string) {
+  return edits(lineSplit(original), lineSplit(modified))
+    .filter(edit => edit.new.end > edit.new.start)
+    .map(edit => ({ first: edit.new.start + 1, last: edit.new.end }));
+}
+
+/** `diffy::create_patch(original, modified)`, as text. */
+export function createPatch(original: string, modified: string, context = 3): string {
+  const l1 = lineSplit(original);
+  const l2 = lineSplit(modified);
+  const script = edits(l1, l2);
   const calcEnd = (e1: number, e2: number): [number, number] => {
     const post = Math.min(context, Math.min(Math.max(0, l1.length - e1), Math.max(0, l2.length - e2)));
     return [e1 + post, e2 + post];

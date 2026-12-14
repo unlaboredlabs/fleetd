@@ -240,7 +240,8 @@ test("an old One more round click cannot override a grant after a same-head revi
   expect(run()).toEqual(replacement);
   for (const taskId of ["T53", "T54"]) expect(kit.host.task(taskId)?.state).toBe("running");
   expect(await amend(await input())).toHaveProperty("output");
-  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original defect" }, { id: "M2", claim: "Replacement defect" }]);
+  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original defect" }]);
+  expect(run().retained).toContainEqual(expect.objectContaining({ bucket: "note", claim: "Replacement defect" }));
   expect(council().extraRounds).toBe(1);
   expect(stale).toMatchObject({ error: { error: { code: "invalid" } } });
   const audit = kit.db.conn.query<{ data: string }, []>("SELECT data FROM audit_log ORDER BY n LIMIT 1").get();
@@ -252,9 +253,9 @@ test("only the displayed replacement verdict can be accepted at the next same-he
   expect(await amend(await input())).toHaveProperty("output");
   const live = kit.change(7);
   await reviews.again(live);
-  write("T53", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
+  write("T53", { resolved: [{ id: "M1", status: "open" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
   await reviews.again(live);
-  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
+  expect(run().settled).toMatchObject([{ id: "M1", claim: "Original defect" }, { bucket: "note", claim: "Replacement defect" }]);
   for (const choice of ["merge", "round"]) {
     for (const click of [{ ...pr, choice }, { ...pr, choice, revision }]) {
       expect(await tools.call(hub, owner, "review_choose", click)).toMatchObject({ error: { error: { code: "invalid" } } });

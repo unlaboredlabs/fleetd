@@ -20,8 +20,8 @@ import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
-import { openFindings, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
-import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
+import { openFindings, replacementModel, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
+import { latest, openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
 import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
@@ -73,6 +73,73 @@ function lab() {
   });
   return { k, start, change, run, write, report, decide, get reviews() { return reviews; }, restart() { reviews = withReviews(k.train, k.host); } };
 }
+
+test("cloud #1737: fresh demands on untouched lines cannot keep restarting review after each fix", async () => {
+  const fixture = lab();
+  const { k, report, change, run } = fixture;
+  k.host.picked = k.host.picked.slice(0, 1);
+  k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 1;\noriginal\n" });
+  const first = await k.enqueue(32);
+  await report("T50", [bug("original")]);
+  k.pr(32, first.branch, { "a.ts": "export const a = 1;\nsecond\n" });
+  await k.train.refresh(REPO);
+  await report("T51", [bug("late demand"), { ...bug("new defect"), endLine: 2 }], [{ id: "M1", status: "open" }]);
+  expect(openFindings(run()).map(f => f.claim)).toEqual(["original", "new defect"]);
+  expect(k.host.wakes).toEqual([expect.stringContaining("late demand")]);
+  k.pr(32, first.branch, { "a.ts": "export const a = 1;\nfixed\n" });
+  await k.train.refresh(REPO);
+  await report("T52", [bug("another late demand"), { severity: "blocking", claim: "unlocated" }],
+    ["M1", "M2"].map(id => ({ id, status: "fixed" })));
+  expect(run().settled?.map(f => f.bucket)).toEqual(["note", "note"]);
+  expect(latest(k.db, first.prUrl, { run: run() })[0]?.items?.map(item => item.severity)).toEqual(["nonBlocking", "nonBlocking"]);
+  expect(fixture.reviews.gateReady(change())).toBe(true);
+  expect(change().reviews[0]).toMatchObject({ blocking: 0, nonBlocking: 2 });
+});
+
+test("only a falling must-fix count extends the cap, one round at a time", async () => {
+  const { k, start, report, run } = lab();
+  k.host.picked = k.host.picked.slice(0, 1);
+  const first = await start();
+  const council = () => getCouncil(k.db.conn, first.changeId)!;
+  await report("T50", [bug("first"), bug("second")]);
+  for (const round of [2, 3, 4]) {
+    k.pr(32, first.branch, { "a.ts": `revision ${round}\n` });
+    await k.train.refresh(REPO);
+    await report(`T${49 + round}`, [], run().earlier.map(({ id }) => ({ id: id!, status: round === 3 && id === "M1" ? "fixed" : "open" })));
+    if (round === 3) {
+      expect(council().extraRounds).toBe(1);
+      expect(council().needsYou).toBeUndefined();
+      expect(k.host.sends).toHaveLength(3);
+    }
+  }
+  expect(council()).toMatchObject({ extraRounds: 1, needsYou: { limit: "rounds" } });
+  expect(k.host.wakes).toEqual([expect.stringContaining("review_choose")]);
+});
+
+test("usage and credit outages replace only discretionary reviewers at equal effort, once", async () => {
+  const { k, start, reviews, run, report, change } = lab();
+  Object.assign(k.host, { reviewFallback: () => ({ picks: pair.map(pick => pick.model), models: k.host.offeredModels() }) });
+  expect(replacementModel(pair[0]!, [pair[0]!, { ...pair[1]!, mandate: "exact" }], [], k.host.offeredModels(), new Set())).toBeUndefined();
+  expect(replacementModel(pair[0]!, pair, [], k.host.offeredModels(), new Set([pair[1]!.model]))).toBeUndefined();
+  expect(replacementModel(pair[0]!, [pair[0]!], [], k.host.offeredModels(), new Set())).toBe(pair[1]!.model);
+  k.host.assignedReviewers = () => [undefined, undefined, "required" as const].map(mandate => ({ ...k.host.picked[0]!, mandate }));
+  const first = await start();
+  Object.assign(k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  Object.assign(k.host.tasks.get("T51")!, { state: "failed", resultTail: "Your credit balance is too low" });
+  Object.assign(k.host.tasks.get("T52")!, { state: "queued", parked: true });
+  await reviews.again(first);
+  expect(k.host.spawns.slice(3).map(s => [s.model, s.reasoning])).toEqual([[pair[1]!.model, "high"], [pair[1]!.model, "high"]]);
+  expect(k.host.task("T50")?.state).toBe("cancelled");
+  expect(run().slots[2]).toMatchObject({ taskId: "T52", mandate: "required" });
+  await report("T53");
+  await report("T54");
+  expect(reviews.gateReady(change())).toBe(false);
+  await report("T52");
+  expect(reviews.gateReady(change())).toBe(true);
+  await reviews.posted();
+  const comment = k.gh.pulls.get(32)!.comments.join("\n");
+  for (const pick of pair) expect(comment).toContain(pick.model);
+});
 
 test("a fresh bot with no instructions can assign its one usable model to an independent clean review", async () => {
   const k = tasksKit();
@@ -787,7 +854,7 @@ test("revision: a Python indentation change keeps git patch-id but cannot inheri
   expect(moved.state).toBe("reviewing");
   expect(l.reviews.gateReady(moved)).toBe(false);
   expect(l.k.host.spawns).toHaveLength(2);
-  await l.report("T51", [bug("unauthorized save")]);
+  await l.report("T51", [{ ...bug("unauthorized save"), path: "x.py", line: 4 }]);
   expect(l.reviews.gateReady(l.change())).toBe(false);
 });
 
