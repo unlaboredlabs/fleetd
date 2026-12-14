@@ -13,8 +13,9 @@ import { link } from "../src/hub/link/server.ts";
 import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
-import { CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_MODEL_TURN_ACCOUNT } from "../src/shared/node_link.ts";
 import { writeQueue } from "../src/hub/queue/index.ts";
+import { queuePorts } from "../src/hub/leads/seams.ts";
 import { leadLogin } from "../src/hub/leads/usage.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns } from "./lead-input.ts";
@@ -54,7 +55,7 @@ afterEach(() => {
 });
 
 /** Ola the owner, Ada and Bo members; Ada's Codex lead on her ChatGPT sign-in; members may not use a workspace key. */
-function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: boolean } = {}) {
+function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: boolean; model?: string } = {}) {
   const t = testHub(Date.parse(AT));
   done = t.done;
   const { hub } = t;
@@ -66,11 +67,11 @@ function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: bool
   const signins = new ModelAccountStore(hub.db, openai);
   signins.putSubscription(ada.personId, signin);
   if (o.boSignedIn !== false) signins.putSubscription(bo.personId, signin);
-  const caps = [CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_MODEL_ACCOUNTS, ...(o.oldNode ? [] : [CAP_MODEL_TURN_ACCOUNT])];
+  const caps = [CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_MODEL_ACCOUNTS, ...(o.oldNode ? [] : [CAP_MODEL_TURN_ACCOUNT, CAP_ACCOUNT_SLOTS])];
   link(hub).can = (_, cap) => caps.includes(cap);
   link(hub).lacks = (_, cap) => !caps.includes(cap);
   new LeadRecords(hub.db).leadPut({ projectRef: bot, threadId: thread.threadId, sessionGeneration: 1, startedAt: AT });
-  nodeRuns(hub, thread, MODEL, [{ id: "r0", ordinal: 1, status: "completed" }]);
+  nodeRuns(hub, thread, o.model ?? MODEL, [{ id: "r0", ordinal: 1, status: "completed" }]);
   if (!o.machineLogin) new ClaudeAccountStore(hub.db).setThreadAccountKey(machine, thread.threadId, `openai:${ada.personId}`);
   const sends: SessionCall[] = [];
   executors(hub).call = async (_m, _operation, call) => {
@@ -89,6 +90,30 @@ function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: bool
 }
 
 const person = (p: typeof ada) => ({ provider: "openai", account: { kind: "person", personId: p.personId } });
+
+for (const provider of PROVIDERS) {
+  test(`${provider.name}: a usage pause moves the next turn to the same member's other sign-in`, async () => {
+    const model = provider.name === "google" ? "gemini-4-argon" : MODEL;
+    const { hub, turn, said, sends, key, on } = hubOf({ model });
+    const meter = usage(hub);
+    const signins = new ModelAccountStore(hub.db, provider);
+    const accountId = `${bo.personId}.${"c".repeat(32)}`;
+    for (const id of [ada.personId, bo.personId, accountId]) signins.putSubscription(id, signin);
+    await turn(chatInput(said(bo)));
+    expect(key()).toBe(`${provider.name}:${bo.personId}`);
+    queuePorts(hub).send = async () => {
+      await turn({ kind: "unknown" });
+      return {} as never;
+    };
+    events(hub).append({ type: "thread.usage_limited", ...thread, at: AT, summary: "hit limit", data: { model, usageClass: "usage_limit", usageAccount: key(), resumeAt: "2026-11-08T11:00:00.000Z" } });
+    await meter.drain();
+    expect(on(sends.at(-1))).toEqual({ provider: provider.name, account: { kind: "person", personId: bo.personId, accountId } });
+    expect(key()).toBe(`${provider.name}:${accountId}`);
+    expect(leadLogin(hub, bot, machine, model, { person: bo.personId }).account).toBe(key());
+    expect(leadLogin(hub, bot, machine, model, { person: ada.personId }).account).toBe(`${provider.name}:${ada.personId}`);
+    expect(signins.setup().room({ kind: "person", personId: bo.personId }, machine)?.limited).toBe(true);
+  });
+}
 
 test("each turn of a Codex lead carries its payer's own sign-in, and the session moves to it", async () => {
   const { sends, said, turn, key, on } = hubOf();

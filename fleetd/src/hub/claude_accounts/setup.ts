@@ -2,6 +2,7 @@
 // moment, whose work a launch is, and what it runs on or why it can't run.
 import type {
   ClaudeAccount,
+  ClaudeAccountRow,
   ClaudeHubApi,
   ClaudeRunsOn,
   ClaudeSeal,
@@ -12,22 +13,24 @@ import type {
   PersonClaude,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { accountFromKey, accountKey, accountOf, modelAccountKey } from "../../shared/account_key.ts";
 import { isSealedSecret } from "../approvals/sink.ts";
 import { administers, refOf } from "../people/roles.ts";
 
 /** The one line work waits with when the person who asked for it has no Claude account to run it on. */
-export const CONNECT_REFUSAL = (name: string) => `Waiting for ${name}'s Claude accounts: none is connected.`;
+const waitingFor = (plans: string) => (name: string, limited = false) =>
+  `Waiting for ${name}'s ${plans}: ${limited ? "all are at their usage limit" : "none is connected"}.`;
+export const CONNECT_REFUSAL = waitingFor("Claude accounts");
 
 /** The hub (including shared orders), or a personal order whose starter is present or has left. */
 /** `removed`: no one's accounts run it, and it waits; `why` says what it waits for (default: an order's starter left). */
 export type Whose = { hub: true } | { person: string } | { removed: true; why?: { message: string; fix: string } };
 
-/** `hub`, or the person's id: how the hub and the node key an account's records and usage. */
-export const accountKey = (a: ClaudeAccount) => (a.kind === "hub" ? "hub" : a.personId);
-export function accountFromKey(key: string): ClaudeAccount | undefined {
-  if (key === "hub") return { kind: "hub" };
-  return /^p_[a-z2-7]{8}$/.test(key) ? { kind: "person", personId: key } : undefined;
-}
+export { accountFromKey, accountKey, accountOf, modelAccountKey };
+export const newAccountId = (personId: string) => `${personId}.${crypto.randomUUID().replaceAll("-", "")}`;
+export type Room = { limited?: boolean; until?: string; room?: number };
+export type RoomOf = (key: string, machine?: string) => Room | undefined;
+export type CurrentAccount = string | { retry: string };
 
 /** One way some work could run, and whether it is there. */
 type Way = { account: ClaudeAccount; held?: string[]; barred?: string };
@@ -39,7 +42,7 @@ export type SetupWords = {
   /** How it is set up: "Sign in with Claude in Settings › AI". */
   connect: (a: ClaudeAccount) => string;
   /** Work `name` asked for with no way to run. */
-  refusal: (name: string) => string;
+  refusal: (name: string, limited?: boolean) => string;
   /** How a person connects their own, mid-sentence. */
   subscribe: string;
   /** Where they do it: "Settings › AI". */
@@ -61,7 +64,7 @@ export const GOOGLE_WORDS: SetupWords = {
     a.kind === "hub"
       ? "Save the workspace's Gemini key in Settings › AI"
       : "Sign in with Google in Settings › AI",
-  refusal: (name) => `Waiting for ${name}'s Google sign-ins: none is connected.`,
+  refusal: waitingFor("Google sign-ins"),
   subscribe: "sign in with Google in Settings › AI",
   place: "Settings › AI",
 };
@@ -70,14 +73,10 @@ export const OPENAI_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
   connect: (a) =>
     a.kind === "hub" ? "Save the workspace's OpenAI key in Settings › AI" : "Sign in with ChatGPT in Settings › AI",
-  refusal: (name) => `Waiting for ${name}'s ChatGPT sign-ins: none is connected.`,
+  refusal: waitingFor("ChatGPT sign-ins"),
   subscribe: "sign in with ChatGPT in Settings › AI",
   place: "Settings › AI",
 };
-
-/** A thread's account as thread_accounts and usage key it: Claude's `hub` or person id as they were, another
- * provider's under its name (`google:hub`, `google:p_abcdefgh`), so a limit on one pauses only that account. */
-export const modelAccountKey = (provider: string, a: ClaudeAccount) => (provider === "claude" ? accountKey(a) : `${provider}:${accountKey(a)}`);
 
 /** The hub's Claude setup at one moment: what a launch's account is decided from. Whoever asked for some work pays for
  * it: it runs on that person's own plan when they connected one, else on the workspace's key when it is theirs to use.
@@ -93,6 +92,8 @@ export class Setup {
     readonly words: SetupWords = CLAUDE_WORDS,
     /** People's names, for the line work waits with. */
     readonly names: Map<string, string> = new Map(),
+    readonly provider = "claude",
+    readonly reading?: RoomOf,
   ) {}
 
   /** Anything at all is set up: else every machine runs on its own `claude login`. */
@@ -101,7 +102,38 @@ export class Setup {
   }
 
   private hubHeld = () => this.hubApi?.sealedOn.map((s) => s.machineId);
-  private subscriptionHeld = (person: string) => this.subscriptions.get(person)?.sealedOn.map((s) => s.machineId);
+  accountsOf(person: string): ClaudeAccount[] {
+    const accounts: ClaudeAccount[] = [];
+    for (const key of this.subscriptions.keys()) {
+      if (key === person) accounts.push({ kind: "person", personId: person });
+      else if (accountOf(person, key)) accounts.push({ kind: "person", personId: person, accountId: key });
+    }
+    return accounts;
+  }
+
+  room(account: ClaudeAccount, machine?: string): Room | undefined {
+    return this.reading?.(modelAccountKey(this.provider, account), machine);
+  }
+
+  private plans(person: string): Way[] {
+    return this.accountsOf(person).map((account) => ({ account, held: this.subscriptions.get(accountKey(account))!.sealedOn.map((seal) => seal.machineId) }));
+  }
+
+  private pick(plans: Way[], machine?: string, current?: string): Way | undefined {
+    let best: Way | undefined;
+    let most = -1;
+    for (const plan of plans) {
+      const reading = this.room(plan.account, machine);
+      if (reading?.limited) continue;
+      if (current === modelAccountKey(this.provider, plan.account)) return plan;
+      const left = reading?.room ?? -1;
+      if (!best || left > most) {
+        best = plan;
+        most = left;
+      }
+    }
+    return best;
+  }
 
   /** The hub's API is the person's to use: it is set up, and they administer the hub or members may use it. */
   mayUseHubApi(person: string): boolean {
@@ -112,7 +144,8 @@ export class Setup {
   /** A person's work on their own plan on `machine` may go on on the workspace's key there once the plan hits its usage
    * limit: the key is theirs to use and held on the machine. */
   keyFallback(person: string, machine: string): boolean {
-    return this.mayUseHubApi(person) && (this.hubHeld()?.includes(machine) ?? false);
+    return this.mayUseHubApi(person) && (this.hubHeld()?.includes(machine) ?? false) &&
+      this.plans(person).filter((plan) => plan.held?.includes(machine)).length <= 1;
   }
 
   /**
@@ -121,7 +154,7 @@ export class Setup {
    * (a lead's, an automation's) are the key, then the owner's plan. One set up but on no such machine refuses the work
    * there rather than run it on the machine's own login.
    */
-  runsOn(whose: Whose, machine?: string): ClaudeRunsOn {
+  runsOn(whose: Whose, machine?: string, current?: CurrentAccount, purpose: "launch" | "gate" = "launch"): ClaudeRunsOn {
     if ("removed" in whose) return { kind: "refused", ...(whose.why ?? { message: "This order's starter is no longer on this workspace.", fix: "Tell an admin the order is waiting." }) };
     // Nothing set up: the machines' own login is the owner's, so it runs only the owner's and the hub's work; a member's
     // waits for their own sign-in.
@@ -130,21 +163,31 @@ export class Setup {
     let ways: Way[];
     if ("hub" in whose) {
       ways = [hub];
-      if (this.owner !== undefined) {
-        ways.push({ account: { kind: "person", personId: this.owner }, held: this.subscriptionHeld(this.owner) });
-      }
+      if (this.owner !== undefined) ways.push(...this.plans(this.owner));
     } else {
       const person = whose.person;
-      const own: Way = { account: { kind: "person", personId: person }, held: this.subscriptionHeld(person) };
       const theHub: Way = {
         ...hub,
         ...(this.hubApi !== undefined && !this.mayUseHubApi(person) ? { barred: "members may not use the workspace's API on this workspace" } : {}),
       };
-      ways = [own, theHub];
+      ways = [...this.plans(person), theHub];
     }
     const usable = ways.filter((w): w is Way & { held: string[] } => w.barred === undefined && w.held !== undefined);
-    const onMachine = usable.find((w) => (machine === undefined ? w.held.length > 0 : w.held.includes(machine)));
+    const here = usable.filter((way) => machine === undefined ? way.held.length > 0 : way.held.includes(machine));
+    const key = here.find((way) => way.account.kind === "hub");
+    const plans = here.filter((way) => way.account.kind === "person");
+    const plan = this.pick(plans, machine, typeof current === "string" ? current : current?.retry);
+    const onMachine = "hub" in whose ? key ?? plan : plan ?? key;
     if (onMachine) return { kind: "account", account: onMachine.account };
+    if (plans[0]) {
+      if (purpose === "gate") return { kind: "account", account: plans[0].account };
+      const name = this.names.get("person" in whose ? whose.person : this.owner!) ?? "the person who asked";
+      if (typeof current === "object") {
+        const retry = plans.find((way) => modelAccountKey(this.provider, way.account) === current.retry);
+        if (retry) return { kind: "account", account: retry.account };
+      }
+      return { kind: "refused", message: this.words.refusal(name, true), fix: "Work continues when a limit resets." };
+    }
     // Set up, but not on this machine: refused there, never run on the machine's own login instead.
     const first = usable[0];
     if (first) {
@@ -169,9 +212,20 @@ export class Setup {
   /** A person's setup as the tools show it. */
   person(person: Person): PersonClaude {
     const id = person.personId;
-    const subscription = this.subscriptions.get(id);
+    const accounts: ClaudeAccountRow[] = this.accountsOf(id).map((account) => {
+      const reading = this.room(account);
+      return {
+        account,
+        ...this.subscriptions.get(accountKey(account))!,
+        ...(reading?.room !== undefined ? { room: Math.round(reading.room) } : {}),
+        ...(reading?.limited ? { limited: true } : {}),
+        ...(reading?.until ? { limitedUntil: reading.until } : {}),
+      };
+    });
+    const subscription = accounts[0] && this.subscriptions.get(accountKey(accounts[0].account));
     return {
       person: refOf(person),
+      accounts,
       ...(subscription !== undefined ? { subscription } : {}),
       mayUseHubApi: this.mayUseHubApi(id),
       runsOn: this.runsOn({ person: id }),
@@ -186,8 +240,8 @@ export type Refusal = { message: string; fix: string };
 export type NodeAccounts = "runs" | "too_old" | "offline";
 
 /** What `whose` work on `machine` runs on: undefined for the machine's own login; a Refusal when it can't run. */
-export function launchAccount(setup: Setup, whose: Whose, machine: string, node: () => NodeAccounts): ClaudeAccount | undefined | Refusal {
-  const on = setup.runsOn(whose, machine);
+export function launchAccount(setup: Setup, whose: Whose, machine: string, node: () => NodeAccounts, current?: CurrentAccount): ClaudeAccount | undefined | Refusal {
+  const on = setup.runsOn(whose, machine, current);
   if (on.kind === "machine_login") return undefined;
   if (on.kind === "refused") return { message: on.message, fix: on.fix };
   const state = node();
@@ -210,7 +264,7 @@ export const isRefusal = (v: ClaudeAccount | undefined | Refusal): v is Refusal 
  * leads/fresh.ts). A lead refused now keeps its thread, as its launch would be refused.
  */
 export function leadAccountMoved(setup: Setup, machine: string, was: ClaudeAccount | undefined): boolean {
-  const on = setup.runsOn({ hub: true }, machine);
+  const on = setup.runsOn({ hub: true }, machine, was && accountKey(was));
   if (on.kind === "refused") return false;
   return (on.kind === "account" ? accountKey(on.account) : undefined) !== (was === undefined ? undefined : accountKey(was));
 }

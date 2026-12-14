@@ -37,7 +37,7 @@ export type LaunchAt = { model: string | undefined; machine: string };
 function sharedPlan(hub: Hub, w: Workstream, task?: Task, at?: LaunchAt): string | undefined {
   if (task?.threadRef) {
     const key = new ClaudeAccountStore(hub.db).threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
-    const payer = key?.slice(key.indexOf(":") + 1);
+    const payer = key?.slice(key.indexOf(":") + 1).split(".")[0];
     return payer === undefined || payer === "hub" ? undefined : payer;
   }
   const launch = at ?? (task ? { model: profileModel(hub, task.profile), machine: task.projectRef.machineId } : undefined);
@@ -136,7 +136,7 @@ export function requireTaskAccount(hub: Hub, task: Task, direct?: Caller): Works
   const accounts = new ClaudeAccountStore(hub.db);
   const key = accounts.threadAccountKey(task.threadRef.machineId, task.threadRef.threadId);
   if (key === undefined) return order;
-  const payer = key.slice(key.indexOf(":") + 1);
+  const payer = key.slice(key.indexOf(":") + 1).split(".")[0];
   const person = isHuman(direct) && direct.person && getOn(hub.db.conn, direct.person.personId);
   if (!person || person.removedAt || (payer === "hub" ? !administers(person.role) && !accounts.settings().membersUseHubApi : payer !== person.personId)) {
     throw new ToolError("forbidden", "You can't give work directly to an agent on this account.", "Send a separate request in chat for your own order.");

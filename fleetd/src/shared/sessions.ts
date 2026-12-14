@@ -753,6 +753,7 @@ export type SessionSummary = {
    * (SessionLaunch.keyFallback): the provider (`claude`, `google`, `openai`), whose plan it was, and when. It runs on
    * the key from then on. */
   keyFallback?: KeyFallback;
+  usageAccount?: string;
   runtimeMode: RuntimeMode;
   latestRun?: RunInfo;
   activeRunId?: string;

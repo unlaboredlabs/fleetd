@@ -71,6 +71,8 @@ export type UsageDeps = {
   clock: Clock;
   /** Resolves after `ms` (the hub's: a timer that stops with the hub; tests move a manual clock). */
   sleep(ms: number): Promise<void>;
+  /** The thread's next turn would run on another account of whoever pays for it, one with room left now (usage/wire.ts). */
+  movesOn?(thread: ThreadKey): boolean;
 };
 
 /** A login's breaker as usage_status shows it. Keys in the Rust struct's order. */
@@ -157,6 +159,8 @@ export class Usage {
 
   private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined {
     if (event.machineId === undefined || event.threadId === undefined) return undefined;
+    const recorded = (event.data as { usageAccount?: unknown } | undefined)?.usageAccount;
+    if (typeof recorded === "string") return recorded;
     const account = replayAccounts !== undefined
       ? replayAccounts.get(`${event.machineId}\0${event.threadId}`)
       : this.deps.accountOf({ machineId: event.machineId, threadId: event.threadId });
@@ -276,6 +280,8 @@ export class Usage {
     if (checkAt !== undefined) this.schedule(checkAt);
     const breakerCheck = this.state.machines.get(login)?.breaker?.checkAt;
     if (breakerCheck !== undefined) this.schedule(breakerCheck);
+    const moving = this.state.parkedOn(login).filter((p) => this.deps.accountOf(p.thread) === account && this.deps.movesOn?.(p.thread) === true);
+    if (moving.length > 0) await this.resumeThreads(login, moving, false, "account");
   }
 
   /** Applies every followed event appended so far. The caller holds the op lock. */
@@ -305,6 +311,24 @@ export class Usage {
     return this.state.gate(loginKey(machineId, account), this.nowMs());
   }
 
+  limited(account: string): { until?: string } | undefined {
+    const now = this.nowMs();
+    let until = 0;
+    for (const [login, state] of this.state.machines) {
+      if (splitLogin(login)[1] !== account) continue;
+      if (this.state.gate(login, now) !== undefined) {
+        if (!state.breaker?.until) return {};
+        until = Math.max(until, parseMs(state.breaker.until) ?? 0);
+      }
+      for (const limit of state.exhausted.values()) {
+        if (limit.checkAt !== undefined && limit.checkAt <= now) continue;
+        if (limit.until === undefined) return {};
+        until = Math.max(until, limit.until);
+      }
+    }
+    return until > now ? { until: isoMs(until) } : undefined;
+  }
+
   outOfCapacity(machineId: string, account: string | undefined, model: string, knownResetOnly = false): boolean {
     return this.state.outOfCapacity(loginKey(machineId, account), model, this.nowMs(), knownResetOnly);
   }
@@ -315,7 +339,8 @@ export class Usage {
 
   /** `gate` of the thread's own login, or why this thread is parked. Lead wakes wait while it is set. */
   hold(thread: ThreadKey): string | undefined {
-    return this.state.hold(thread, this.deps.accountOf(thread), this.nowMs());
+    const hold = this.state.hold(thread, this.deps.accountOf(thread), this.nowMs());
+    return hold && this.deps.movesOn?.(thread) ? undefined : hold;
   }
 
   parkedOf(thread: ThreadKey): UsageParked | undefined {

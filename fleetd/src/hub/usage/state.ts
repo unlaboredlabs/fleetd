@@ -80,7 +80,7 @@ export type Breaker = {
 };
 
 export type MachineUsage = {
-  exhausted: Map<string, { clearAfterSuccessFrom: number; until: number | undefined }>;
+  exhausted: Map<string, { clearAfterSuccessFrom: number; until: number | undefined; checkAt?: number }>;
   /** Limit hits inside the breaker window, one per thread. */
   recent: Hit[];
   breaker?: Breaker;
@@ -350,7 +350,9 @@ export class UsageState {
       const model = creditsGone(event) ? "" : limit?.model ?? str(data.model) ?? "";
       const recheck = !limit || rechecked(limit.class, limit.resumeAt, limit.proxy);
       const until = limit?.resumeAt ? parseMs(limit.resumeAt) : undefined;
-      this.machine(login).exhausted.set(model, { clearAfterSuccessFrom: recheck ? atMs : until ?? atMs, until });
+      const state = this.machine(login);
+      const checkAt = recheck && event.threadId ? atMs + checkAfterMs(state.streaks.get(event.threadId) ?? 0) : undefined;
+      state.exhausted.set(model, { clearAfterSuccessFrom: recheck ? atMs : until ?? atMs, until, checkAt });
     }
     switch (event.type) {
       case "thread.usage_limited": {
@@ -662,6 +664,8 @@ function resumedWhy(by: string): string {
       return "nothing was left parked to check it with; the next turn there tries the login";
     case "turn":
       return "a turn on its login succeeded";
+    case "account":
+      return "their next account has room";
     default:
       return `usage_resume by ${by}`;
   }
@@ -683,6 +687,7 @@ export function resumedEvent(
   else if (breakerCleared) summary = `Usage pause on ${where} lifted (${resumedWhy(by)}); ${what}`;
   else if (by === "turn") summary = `A turn succeeded on ${loginName}; ${what}`;
   else if (by === "check") summary = `Trying ${loginName} again; ${what}`;
+  else if (by === "account") summary = `Usage limit on ${where}; ${what}, each going on on another account of whoever asked for it`;
   else summary = `Usage limit reset on ${where}; ${what}`;
   const threads = sent.slice(0, RESUMED_LISTED).map((r) => ({
     threadId: r.threadId,

@@ -19,12 +19,12 @@ import { resumeAllIntros } from "../projects/intro.ts";
 import { invalidateServed } from "../projects/served.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import { accountKey, ClaudeAccountStore } from "./index.ts";
+import { accountKey, accountOf, ClaudeAccountStore, newAccountId } from "./index.ts";
 import { accountRemoved, activePeople, administrator, me as person, refOf, RUNS_ON_GONE } from "./people.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
-import { CAP_CLAUDE_KEY_TRIAL, CAP_CLAUDE_SIGNIN, CAP_CLAUDE_TOKEN_TRIAL } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_KEY_TRIAL, CAP_CLAUDE_SIGNIN, CAP_CLAUDE_TOKEN_TRIAL } from "../../shared/node_link.ts";
 import { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "./refusal.ts";
 import { endpointProblem } from "../../shared/model_endpoint.ts";
 
@@ -32,14 +32,30 @@ export { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 
 const STARTED_NEXT = "Agents started from now on run this way; a running agent keeps the account it started on.";
 
-/** Where each person's Sign in with Claude waits for its code: the machine it started on, by person. */
-const signinWaiting = (hub: Hub) => hub.area("claude_signin_waiting", () => new Map<string, string>());
-const signinReady = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_CLAUDE_SIGNIN);
+/** Where each person's Sign in with Claude waits for its code: the machine it started on and the account it signs in,
+ * by person. */
+const signinWaiting = (hub: Hub) => hub.area("claude_signin_waiting", () => new Map<string, { machine: string; account: ClaudeAccount }>());
+/** A person's account other than their first is kept only by a node that keeps several per person. */
+const slotReady = (hub: Hub, m: string, account: ClaudeAccount) => account.kind === "hub" || account.accountId === undefined || nodeCan(hub, m, CAP_ACCOUNT_SLOTS);
+const signinReady = (hub: Hub, m: string, account: ClaudeAccount) => linked(hub, m) && nodeCan(hub, m, CAP_CLAUDE_SIGNIN) && slotReady(hub, m, account);
+
+/** The account of `p` a call names: a new one (`add`), one of theirs (`accountId`), else their first. */
+function named(p: Person, input: Record<string, unknown>): ClaudeAccount {
+  const first: ClaudeAccount = { kind: "person", personId: p.personId };
+  if (input.add === true) {
+    if (input.accountId !== undefined) throw new ToolError("invalid", "Give add or accountId, not both.");
+    return { ...first, accountId: newAccountId(p.personId) };
+  }
+  const id = input.accountId;
+  if (id === undefined || id === p.personId) return first;
+  if (typeof id !== "string" || !accountOf(p.personId, id)) throw new ToolError("invalid", `${String(id)} isn't one of your Claude accounts.`, "Open Settings › AI to see your accounts.");
+  return { ...first, accountId: id };
+}
 const SIGN_IN_AGAIN = "Press Sign in with Claude again.";
 
 /** The machine a Sign in with Claude runs on: the one asked for, else one already holding the person's subscription,
  * else the first agent machine online that can. */
-function signinMachine(hub: Hub, held: ClaudeSealedOn[], asked: unknown): string {
+function signinMachine(hub: Hub, account: ClaudeAccount, held: ClaudeSealedOn[], asked: unknown): string {
   const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
   const tooOld = (m: string) =>
     new ToolError("invalid", `fleetd on ${m} is too old to sign in with Claude.`, `Update fleetd on ${m}, or paste a token instead (Claude's menu in Settings › AI).`);
@@ -47,10 +63,10 @@ function signinMachine(hub: Hub, held: ClaudeSealedOn[], asked: unknown): string
     const m = typeof asked === "string" ? machines.find((x) => x.machineId === asked)?.machineId : undefined;
     if (m === undefined) throw new ToolError("invalid", `${String(asked)} isn't a machine agents run on in this workspace.`);
     if (!linked(hub, m)) throw offline(m);
-    if (!signinReady(hub, m)) throw tooOld(m);
+    if (!signinReady(hub, m, account)) throw tooOld(m);
     return m;
   }
-  const found = [...held.map((x) => x.machineId), ...machines.map((x) => x.machineId)].find((m) => signinReady(hub, m));
+  const found = [...held.map((x) => x.machineId), ...machines.map((x) => x.machineId)].find((m) => signinReady(hub, m, account));
   if (found !== undefined) return found;
   const online = machines.find((x) => linked(hub, x.machineId));
   if (online) throw tooOld(online.machineId);
@@ -142,13 +158,15 @@ export function register(tools: Registry): void {
     const p = me(hub, caller);
     const seals = checkSeals(input.sealed ?? []);
     const s = accounts(hub);
-    const account: ClaudeAccount = { kind: "person", personId: p.personId };
+    const account = named(p, input);
+    const before = s.subscription(accountKey(account));
+    if (account.kind === "person" && account.accountId !== undefined && input.add !== true && !before) throw notYours(account.accountId);
     // A token Claude refuses is never saved: no machine gets it, and the one before it stays.
     if (seals.length > 0 && (await tokenRefused(hub, account, seals))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
-    const [held, problems] = await relay(hub, account, seals, undefined, s.subscription(p.personId)?.sealedOn ?? []);
+    const [held, problems] = await relay(hub, account, seals, undefined, before?.sealedOn ?? []);
     if (held.length === 0) throw noneTook(problems);
-    const subscription = { sealedOn: held, connectedAt: isoMs(hub.clock.now()) };
-    s.putSubscription(p.personId, subscription);
+    const subscription = { sealedOn: held, connectedAt: before?.connectedAt ?? isoMs(hub.clock.now()) };
+    s.putSubscription(accountKey(account), subscription);
     // A lead Claude refused for its sign-in carries on with this one.
     signedInAgain(hub);
     void spread(hub);
@@ -164,14 +182,20 @@ export function register(tools: Registry): void {
     const code = typeof input.code === "string" ? input.code.trim() : undefined;
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one Claude's sign-in page shows.");
     const s = accounts(hub);
-    const before = s.subscription(p.personId);
-    const m = code !== undefined ? signinWaiting(hub).get(p.personId) : signinMachine(hub, before?.sealedOn ?? [], input.machineId);
-    if (m === undefined) throw new ToolError("invalid", "No Claude sign-in is waiting for a code.", SIGN_IN_AGAIN);
-    if (!signinReady(hub, m)) throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `${SIGN_IN_AGAIN.slice(0, -1)} while ${m} is online.`);
-    const out = await sessionCall(hub, m, { op: "claude_signin", personId: p.personId, ...(code !== undefined ? { code } : {}) });
+    const waiting = code !== undefined ? signinWaiting(hub).get(p.personId) : undefined;
+    if (code !== undefined && !waiting) throw new ToolError("invalid", "No Claude sign-in is waiting for a code.", SIGN_IN_AGAIN);
+    const account = waiting?.account ?? named(p, input);
+    const key = accountKey(account);
+    const before = s.subscription(key);
+    if (account.kind === "person" && account.accountId !== undefined && input.add !== true && !before && !waiting) throw notYours(account.accountId);
+    const m = waiting?.machine ?? signinMachine(hub, account, before?.sealedOn ?? [], input.machineId);
+    if (!signinReady(hub, m, account)) throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `${SIGN_IN_AGAIN.slice(0, -1)} while ${m} is online.`);
+    const attempt = waiting ?? { machine: m, account };
+    signinWaiting(hub).set(p.personId, attempt);
+    const out = await sessionCall(hub, m, { op: "claude_signin", personId: key, ...(code !== undefined ? { code } : {}) });
+    if (signinWaiting(hub).get(p.personId) !== attempt) throw new ToolError("invalid", "That sign-in was cancelled.");
     if (code === undefined) {
       if (typeof out.loginUrl !== "string") throw new ToolError("failed", `${m} gave no page to sign in at.`, SIGN_IN_AGAIN);
-      signinWaiting(hub).set(p.personId, m);
       return {
         loginUrl: out.loginUrl,
         next: "Open loginUrl and sign in with your Claude account; then call claude_signin again with the code the page shows. The sign-in waits 10 minutes.",
@@ -182,22 +206,25 @@ export function register(tools: Registry): void {
     if (fingerprint === undefined) throw new ToolError("failed", `${m} kept no subscription.`, SIGN_IN_AGAIN);
     // A new token replaces the one before everywhere: the other machines forget theirs, then get this one.
     const others = (before?.sealedOn ?? []).filter((x) => x.machineId !== m).map((x) => x.machineId);
-    const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: isoMs(hub.clock.now()), signedIn: true };
-    s.putSubscription(p.personId, subscription);
+    const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: before?.connectedAt ?? isoMs(hub.clock.now()), signedIn: true };
+    s.putSubscription(key, subscription);
     // A lead Claude refused for its sign-in carries on with this one.
     signedInAgain(hub);
-    await forget(hub, { kind: "person", personId: p.personId }, others);
+    await forget(hub, account, others);
     void spread(hub);
     return { signedIn: true, me: s.setup().person(p), missingOn: missingOn(hub, subscription.sealedOn), next: STARTED_NEXT };
   });
 
-  tools.add("claude_subscription_remove", async (hub, caller) => {
+  tools.add("claude_subscription_remove", async (hub, caller, input) => {
     const p = me(hub, caller);
     const s = accounts(hub);
-    const before = s.subscription(p.personId);
+    const account = named(p, input);
+    const pending = signinWaiting(hub).get(p.personId);
+    if (pending && accountKey(pending.account) === accountKey(account)) signinWaiting(hub).delete(p.personId);
+    const before = s.subscription(accountKey(account));
     if (before) {
-      s.removeSubscription(p.personId);
-      await forget(hub, { kind: "person", personId: p.personId }, before.sealedOn.map((x) => x.machineId));
+      s.removeSubscription(accountKey(account));
+      await forget(hub, account, before.sealedOn.map((x) => x.machineId));
       accountRemoved(hub, refOf(p), "Claude subscription");
       signedInAgain(hub);
     }
@@ -221,11 +248,12 @@ export function register(tools: Registry): void {
       [account, held] = [{ kind: "hub" }, api.sealedOn];
     } else if (input.account === "mine") {
       const p = me(hub, caller);
-      const subscription = s.subscription(p.personId);
-      if (!subscription) {
+      const mine = input.accountId === undefined ? s.setup().accountsOf(p.personId)[0] : named(p, input);
+      const subscription = mine && s.subscription(accountKey(mine));
+      if (!mine || !subscription) {
         throw new ToolError("not_found", "You have no subscription connected.", "Sign in with Claude in Settings › AI, then test it.");
       }
-      [account, held] = [{ kind: "person", personId: p.personId }, subscription.sealedOn];
+      [account, held] = [mine, subscription.sealedOn];
     } else {
       throw new ToolError("invalid", "account is hub_api or mine.");
     }
@@ -262,8 +290,8 @@ export async function testAccount(hub: Hub, account: ClaudeAccount, held: Claude
     const api = s.hubApi();
     if (api) s.putHubApi({ ...api, lastTest: tried });
   } else {
-    const sub = s.subscription(account.personId);
-    if (sub) s.putSubscription(account.personId, { ...sub, lastTest: tried });
+    const sub = s.subscription(accountKey(account));
+    if (sub) s.putSubscription(accountKey(account), { ...sub, lastTest: tried });
   }
   // A new bot's intro held for want of a working Claude starts now.
   if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
@@ -407,7 +435,10 @@ export type NodeSecret = { call: (set?: Record<string, unknown>) => { op: string
 
 const claudeSecret = (account: ClaudeAccount): NodeSecret => ({
   call: (set) => ({ op: "claude_account_secret", account, ...(set === undefined ? {} : { set }) }),
-  ready: nodeReady,
+  ready: (hub, m) => {
+    nodeReady(hub, m);
+    if (!slotReady(hub, m, account)) throw new ToolError("invalid", `fleetd on ${m} is too old to keep more than one Claude account per person.`, `Update fleetd on ${m}, then try again.`);
+  },
 });
 
 /** relay for any secret the nodes keep (a Claude account, the team's Gemini key). */
@@ -464,11 +495,16 @@ export async function forgetSecret(hub: Hub, secret: NodeSecret, machines: strin
   }
 }
 
-/** Forgets a removed person's subscription everywhere (`person_remove`): nobody's work runs on it again. */
+/** Forgets each of a removed person's accounts everywhere (`person_remove`): nobody's work runs on them again. */
 export async function forgetPerson(hub: Hub, personId: string): Promise<void> {
   const s = accounts(hub);
-  const held = s.subscription(personId)?.sealedOn;
-  if (!held) return;
-  await forget(hub, { kind: "person", personId }, held.map((x) => x.machineId));
-  s.removeSubscription(personId);
+  signinWaiting(hub).delete(personId);
+  for (const account of s.setup().accountsOf(personId)) {
+    const held = s.subscription(accountKey(account))?.sealedOn;
+    if (!held) continue;
+    await forget(hub, account, held.map((x) => x.machineId));
+    s.removeSubscription(accountKey(account));
+  }
 }
+
+const notYours = (id: string) => new ToolError("not_found", `${id} isn't one of your Claude accounts.`, "Open Settings › AI to see your accounts.");

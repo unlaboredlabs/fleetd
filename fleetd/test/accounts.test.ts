@@ -13,7 +13,8 @@ import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
 import { forTask as opForTask } from "../src/hub/onepassword/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import type { ClaudeRunsOn, ClaudeSubscription, HubRole } from "../src/shared/contracts.ts";
+import type { ClaudeRunsOn, ClaudeSubscription, HubRole, PersonClaude } from "../src/shared/contracts.ts";
+import { CAP_ACCOUNT_SLOTS } from "../src/shared/node_link.ts";
 
 const sub = (machines: string[]): ClaudeSubscription => ({
   sealedOn: machines.map((machineId) => ({ machineId, fingerprint: "ab12cd34" })),
@@ -172,6 +173,45 @@ function setup() {
 }
 
 const SEALED = Buffer.alloc(60, 1).toString("base64");
+
+for (const provider of ["claude", "google", "openai"]) {
+  test(`${provider}: a single legacy row stays first, adding and removing a second touches only its own slot`, async () => {
+    const { hub, link, call, bob, ann } = setup();
+    const personId = "p_bbbbbbbb";
+    const claude = provider === "claude";
+    const original = sub(["lab"]);
+    if (claude) hub.db.conn.query("INSERT INTO claude_accounts VALUES (?, ?)").run(personId, JSON.stringify(original));
+    else hub.db.conn.query("INSERT INTO model_accounts VALUES (?, ?, ?)").run(provider, personId, JSON.stringify(original));
+    const input = claude ? {} : { provider };
+    const list = async () => (await call(bob, claude ? "claude_accounts_get" : "model_accounts_get", input)).me as PersonClaude;
+    const first = { account: { kind: "person" as const, personId }, ...original };
+    expect((await list()).accounts).toEqual([first]);
+    const signin = claude ? "claude_signin" : "model_signin";
+    const remove = claude ? "claude_subscription_remove" : "model_signin_remove";
+    link.caps.add("claude_signin").add("model_accounts").add("codex").add(CAP_ACCOUNT_SLOTS);
+    link.online.delete("mac");
+    const answer = link.answer;
+    link.answer = (machine, request) => request.op === signin
+      ? request.code ? { kind: signin, signedIn: "Pro", fingerprint: "abcd" } : { kind: signin, loginUrl: "https://example.test/" }
+      : answer(machine, request);
+    await call(bob, signin, { ...input, add: true });
+    await call(bob, signin, { ...input, code: "done" });
+    const mine = await list();
+    expect(mine.accounts).toHaveLength(2);
+    expect(mine.accounts?.[0]).toEqual(first);
+    const second = mine.accounts![1]!.account;
+    if (second.kind !== "person") throw new Error("expected a personal account");
+    const accountId = second.accountId;
+    expect(accountId).toMatch(/^p_bbbbbbbb\.[0-9a-f]{32}$/);
+    expect(link.calls.filter(([, request]) => request.op === signin).map(([, request]) => request.personId)).toEqual([accountId, accountId]);
+    await expect(call(ann, remove, { ...input, accountId })).rejects.toMatchObject({ code: "invalid" });
+    await call(bob, remove, input);
+    expect((await list()).accounts).toEqual([mine.accounts![1]!]);
+    expect((await list()).runsOn).toEqual({ kind: "account", account: second });
+    await call(bob, remove, { ...input, accountId });
+    expect((await list()).accounts).toEqual([]);
+  });
+}
 
 test("only admins set the workspace's API, and its key reaches the nodes sealed, never the workspace", async () => {
   const { hub, link, call, ann, bob } = setup();

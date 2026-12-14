@@ -682,6 +682,7 @@
     "LoginLimit": {
       "description": "One claude.ai usage window, as claude's `rate_limit_event` last reported it.",
       "properties": {
+        "account": { "type": "string" },
         "limitType": {
           "description": "claude's own name for the window, e.g. \"five_hour\", \"seven_day\".",
           "maxLength": 40,
@@ -972,7 +973,7 @@
           "items": {
             "$ref": "#/$defs/LoginLimit"
           },
-          "maxItems": 4,
+          "maxItems": 256,
           "type": "array"
         },
         "load1": {

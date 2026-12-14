@@ -6,6 +6,7 @@
 import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
+import { accountFromKey } from "../../shared/account_key.ts";
 import { ClaudeAccountStore, type Whose, whoseForTask } from "../claude_accounts/index.ts";
 import type { Refusal } from "../claude_accounts/setup.ts";
 import { ModelAccountStore, providerOf } from "../model_accounts/index.ts";
@@ -117,6 +118,8 @@ const SEVERAL = { message: "Waiting: this turn holds several people's messages, 
 
 /** Whose the turns on `thread` have been so far: the person whose account it runs on, else the hub's. */
 export function current(hub: Hub, thread: ThreadRef): Whose {
-  const account = new ClaudeAccountStore(hub.db).threadAccount(thread.machineId, thread.threadId);
-  return (account?.kind === "person" && personOf(hub, account.personId)) || { hub: true };
+  const key = new ClaudeAccountStore(hub.db).threadAccountKey(thread.machineId, thread.threadId);
+  const account = key && accountFromKey(key.slice(key.indexOf(":") + 1));
+  if (account && account.kind === "person") return personOf(hub, account.personId) ?? { removed: true };
+  return { hub: true };
 }

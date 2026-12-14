@@ -15,7 +15,8 @@ import { ACCOUNT_CLEARS, saveSubscription } from "./accounts.ts";
 import { invalid } from "./refusal.ts";
 
 const DIR = "claude-signin";
-const PERSON = /^p_[a-z2-7]{8}$/;
+/** A person's id for their first account, or the full id of another of theirs (`<person id>.<32 hex>`). */
+const PERSON = /^p_[a-z2-7]{8}(\.[0-9a-f]{32})?$/;
 /** The token `claude setup-token` prints, on a line of its own (the terminal is 2000 columns wide). */
 const TOKEN = /sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}/;
 const TOKEN_MAX = 512;

@@ -25,7 +25,7 @@ import { classifyLimit, limitData } from "../src/hub/usage/classify.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import type { ClaudeAccount, ClaudeSubscription } from "../src/shared/contracts.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
-import { CAP_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX } from "../src/shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX } from "../src/shared/node_link.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns, nodeTurn } from "./lead-input.ts";
 
@@ -98,7 +98,7 @@ function hubOf(o: { membersUseKey?: boolean; oldNode?: boolean } = {}) {
   accounts.putSubscription(ada.personId, sub());
   accounts.putSubscription(bo.personId, sub());
   accounts.putSubscription(ola.personId, sub());
-  const caps = [...(o.oldNode ? [] : [CAP_TURN_ACCOUNT]), CAP_CLAUDE_ACCOUNTS, CAP_CODEX];
+  const caps = [...(o.oldNode ? [] : [CAP_TURN_ACCOUNT, CAP_ACCOUNT_SLOTS]), CAP_CLAUDE_ACCOUNTS, CAP_CODEX];
   link(hub).can = (_, cap) => caps.includes(cap);
   link(hub).lacks = (_, cap) => !caps.includes(cap);
   new LeadRecords(hub.db).leadPut({ projectRef: bot, threadId: thread.threadId, sessionGeneration: 1, startedAt: AT });
@@ -173,6 +173,56 @@ test("with every account removed, a member's turn waits for their own sign-in, n
   expect(await turn(chatInput(said(ola)))).toBeUndefined();
   expect(await turn({ kind: "background" })).toBeUndefined();
   expect(sends.length).toBe(before + 2);
+});
+
+test("a turn keeps its account until a limit, then continues on the same person's roomiest account", async () => {
+  const { hub, accounts, said, turn } = hubOf({ membersUseKey: false });
+  const meter = usage(hub);
+  const second = `${bo.personId}.${"a".repeat(32)}`;
+  const third = `${bo.personId}.${"b".repeat(32)}`;
+  accounts.putSubscription(second, sub());
+  accounts.putSubscription(third, sub());
+  expect(await turn(chatInput(said(bo)))).toEqual(person(bo.personId));
+  const window = (account: string, utilization: number, limitType = "five_hour") => ({ account, utilization, limitType, status: "allowed" });
+  link(hub).accountLimits = () => [window(bo.personId, 0.9), window(second, 0.1), window(second, 0.8, "seven_day"), window(third, 0.3), window(ada.personId, 0)];
+  expect(runs(accounts.setup(), { person: bo.personId })).toBe(third);
+  expect(await turn(chatInput(said(bo)))).toEqual(person(bo.personId));
+  const continued: (ClaudeAccount | undefined)[] = [];
+  queuePorts(hub).send = async () => {
+    continued.push(await turn({ kind: "unknown" }));
+    return {} as never;
+  };
+  const hit = async (usageAccount: string) => {
+    events(hub).append({ at: AT, type: "thread.usage_limited", ...thread, summary: "hit limit", data: { usageAccount, usageClass: "usage_limit", resumeAt: isoMs(Date.parse(AT) + 3600000) } });
+    await meter.drain();
+  };
+  await hit(bo.personId);
+  expect(continued).toEqual([{ kind: "person", personId: bo.personId, accountId: third }]);
+  expect(accounts.threadAccountKey(machine, thread.threadId)).toBe(third);
+  expect(meter.parkedOf(thread)).toBeUndefined();
+  await hit(third);
+  expect(continued[1]).toEqual({ kind: "person", personId: bo.personId, accountId: second });
+  await hit(second);
+  expect(continued).toHaveLength(2);
+  expect(meter.parkedOf(thread)).toBeDefined();
+  expect(runs(accounts.setup(), { person: bo.personId })).toContain("Waiting for Bo's Claude accounts");
+  accounts.setSettings({ membersUseHubApi: true });
+  expect(runs(accounts.setup(), { person: bo.personId })).toBe("hub");
+});
+
+test("without a reset time the current account waits for the meter's check, not an ordinary send", async () => {
+  const { hub, accounts, said, turn } = hubOf({ membersUseKey: false });
+  const meter = usage(hub);
+  await turn(chatInput(said(bo)));
+  events(hub).append({ at: AT, type: "thread.usage_limited", ...thread, summary: "hit limit", data: { usageAccount: bo.personId, usageClass: "usage_limit" } });
+  await meter.drain();
+  const payer = { person: bo.personId };
+  expect(accounts.setup().runsOn(payer, machine, bo.personId).kind).toBe("refused");
+  expect(accounts.setup().runsOn(payer, machine, { retry: bo.personId })).toEqual({ kind: "account", account: person(bo.personId) });
+  expect(accounts.setup().runsOn(payer, machine, { retry: ada.personId }).kind).toBe("refused");
+  const checkAt = meter.parkedOf(thread)!.checkAt!;
+  (hub.clock as unknown as { ms: number }).ms = Date.parse(checkAt);
+  expect(runs(accounts.setup(), payer)).toBe(bo.personId);
 });
 
 test("a payer at their usage limit waits it out, never going on on a teammate's account", async () => {

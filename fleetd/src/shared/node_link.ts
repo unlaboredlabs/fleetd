@@ -179,6 +179,7 @@ export const CAP_KEY_FALLBACK = "key_fallback";
 /** Takes `claude_signin`: Sign in with Claude, `claude setup-token` run on the machine for a person, its token kept as
  * their subscription. */
 export const CAP_CLAUDE_SIGNIN = "claude_signin";
+export const CAP_ACCOUNT_SLOTS = "claude_account_slots";
 /** Takes `send.claudeAccount`: the turn runs on that Claude account (whoever asked for it), the session's process
  * started again on it between turns when it ran on another. */
 export const CAP_TURN_ACCOUNT = "claude_turn_account";
@@ -284,6 +285,7 @@ export type NodeNetwork = {
 
 /** One claude.ai usage window, as claude's `rate_limit_event` last reported it. */
 export type LoginLimit = {
+  account?: string;
   limitType: string;
   utilization?: number;
   resetsAt?: Timestamp;
