@@ -58,6 +58,16 @@ const blocksSummed = (text: string) =>
 
 /** A card in the chat as one line: an approval and how it went, a secret asked for. */
 function itemLine(item: ChatItem): string {
+  if (item.kind === "secret_request" && item.secureInput?.signIn) {
+    const { site, signIn } = item.secureInput;
+    const form = `sign-in form for ${oneLine(site.domain, NAME_CHARS)}`;
+    if (item.state === "stored") {
+      const saved = signIn.saved ? " and saved to the vault" : "";
+      return `The person filled the ${form}. Submitted${saved}; this form is closed.`;
+    }
+    if (item.state === "withdrawn") return `The ${form} was withdrawn without being filled.`;
+    if (item.state === "open") return `The ${form} is waiting for the person in chat.`;
+  }
   if (item.kind === "secret_request") return `asked for the secret ${oneLine(item.name, NAME_CHARS)}: ${item.state}${item.by ? ` by ${item.by}` : ""}`;
   if (item.kind !== "command_approval") return `a ${String((item as { kind?: unknown }).kind ?? "card")} card`;
   const what = item.gated

@@ -3,15 +3,21 @@
 // node sealed to it; "Save to Vault" keeps the login for that site so the next sign-in fills by itself; a code alone is
 // never kept; no value ever shows in the request, its events or the lead's wake; the person may dismiss a form, and one
 // whose browser session ended goes by itself.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { requestOutcome } from "../src/hub/approvals/outcome.ts";
+import { showRequest } from "../src/hub/chat/flow.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { start as startLeads } from "../src/hub/leads/loops.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { answer, found } from "../src/hub/project_lead/bridge.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { seal } from "../src/shared/sealed_box.ts";
-import { browserSession, M, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
+import { browserSession, M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
 const S = "B0123456789abcdef0123456789abcdef";
@@ -82,6 +88,48 @@ test("no vault login: the form opens as a request sealed to the hub's key, once 
   expect((await open({ username: "#email", password: "#pw" })).requestId).toBe(opened.requestId!);
   // No field: refused before anything opens.
   expect((await refused(open({}))).message).toContain("at least one field");
+});
+
+test("another bot wakes the lead after a task's sign-in: the form is gone and the recap says it was filled", async () => {
+  const { hub } = k;
+  delete found.sendAsAgent;
+  delete found.noteSent;
+  startLeads(hub);
+  const launches: string[] = [];
+  Object.assign(leadWiring(hub).ports, {
+    isOnline: () => true,
+    launch: async (_machine: string, input: { prompt: string }) => {
+      launches.push(input.prompt);
+      return `shop-lead-${launches.length}`;
+    },
+  });
+  await leads(hub).start(PROJECT);
+
+  const session = `B${"2".repeat(32)}`;
+  const agent = { kind: "task", taskId: "T1" } as const;
+  browserSession(k, session, PROJECT, { taskId: agent.taskId });
+  const { requestId } = await open({ username: "#email", password: "#pw" }, session, { ...lead, agent });
+  await showRequest(hub, requestId!);
+  const history = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages;
+  expect(chat(hub).state(PROJECT, false).needsYou).toBe(true);
+  expect(history()[0]?.item).toMatchObject({ requestId, state: "open", secureInput: { signIn: { fields: ["username", "password"] } } });
+
+  await submit(requestId!, { username: USER, password: PASSWORD });
+  await showRequest(hub, requestId!);
+  expect(woken).toEqual([]);
+  expect(chat(hub).state(PROJECT, false).needsYou).toBe(false);
+  expect(history()).toEqual([]);
+
+  using cold = spyOn(leads(hub), "cold").mockReturnValue(true);
+  const sent = await answer(hub, OTHER, { op: "project_message", project: "Shop", text: "Please finish the upload." });
+  expect(sent).not.toHaveProperty("leadWaiting");
+  expect(launches[1]).toContain("Please finish the upload.");
+  expect(launches[1]).toContain("The person filled the sign-in form for shop.example");
+  expect(launches[1]).toContain("saved to the vault");
+  expect(launches[1]).not.toContain("secret browser.sign_in");
+  expect(launches[1]).not.toContain(USER);
+  expect(launches[1]).not.toContain(PASSWORD);
+  expect(chat(hub).state(PROJECT, false).needsYou).toBe(false);
 });
 
 test("submitted with Save: filled on the node, saved as the site's login, and the next sign-in fills with no form", async () => {
