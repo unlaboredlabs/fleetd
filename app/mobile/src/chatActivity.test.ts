@@ -42,7 +42,7 @@ describe("mobile chat keeps only messages and open waits, and shows transient st
     };
 
     // Before endsWait, the person's ask is waiting.
-    expect(chatWakeIn(s, KEY, false, T0 + 2_000)).toEqual({ phase: "received", since: T0 + 1_000 });
+    expect(chatWakeIn(s, KEY, false, T0 + 2_000)).toEqual({ phase: "received" });
 
     // Live chat.activity with endsWait: true populates transient status and ends the wait.
     s = reduce(s, {

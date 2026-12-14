@@ -119,7 +119,7 @@ function WokenRow({
   }, []);
   const working = atWork(wake);
   // Claude's retries too: their plain line comes once they have gone on for a while (RETRY_SAID_MS).
-  const ticking = working || wake.phase === "waking" || wake.phase === "failed" || wake.phase === "received";
+  const ticking = working || wake.phase === "waking" || wake.phase === "failed";
   // Timed on the hub's clock, as its start's times are (store.ts skewMs).
   const slice = useHubSelect(
     (state) => ({

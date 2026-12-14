@@ -83,7 +83,7 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
     return () => clearTimeout(timer);
   }, []);
   const working = atWork(wake);
-  const now = useHubNow(working || wake.phase === "waking" || wake.phase === "failed" || wake.phase === "received");
+  const now = useHubNow(working || wake.phase === "waking" || wake.phase === "failed");
   const doing = useLeadStep(key);
   // Since its turn began; opened mid-turn, with no start among the events this app has, since your message it answers.
   const since = useData((state) => {
