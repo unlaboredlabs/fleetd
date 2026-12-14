@@ -151,6 +151,32 @@ test("hosted subscription uses its own relay capability, no on-box credentials o
   }
 });
 
+test("a hosted POST waits through a handoff longer than Bun's idle timeout", async () => {
+  let posts = 0;
+  const box = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, async fetch() {
+    posts++;
+    await Bun.sleep(10_000);
+    return new Response("continued");
+  } });
+  const selected = { ...launch(`${box.url}v2`), hostedRelay: true };
+  const script = `
+    import { startKeyRelay } from ${JSON.stringify(import.meta.resolve("../../src/node/runner/host/openai_relay.ts"))};
+    const relay = startKeyRelay(${JSON.stringify(selected.endpoint)}, "fixture", undefined, ${JSON.stringify(selected)});
+    try {
+      const response = await fetch(relay.url + "/responses", { ...${JSON.stringify(turn())}, timeout: false, signal: AbortSignal.timeout(15_000) });
+      console.log(await response.text());
+    } finally { relay.stop(); }
+  `;
+  try {
+    const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, BUN_CONFIG_HTTP_IDLE_TIMEOUT: "1" }, stdout: "pipe" });
+    expect(await child.exited).toBe(0);
+    expect((await child.stdout.text()).trim()).toBe("continued");
+    expect(posts).toBe(1);
+  } finally {
+    box.stop(true);
+  }
+}, 20_000);
+
 test("only a hosted relay retries a lost guest link once, never an HTTP answer or a started stream", async () => {
   const requests: string[] = [];
   let mode = "move";

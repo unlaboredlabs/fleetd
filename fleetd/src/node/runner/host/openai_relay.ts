@@ -96,7 +96,10 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       if (spec?.serviceTier) body.service_tier = spec.serviceTier;
       if (credentials.account || spec?.apiKey === false) body.store = false;
       const text = JSON.stringify(masker && !masker.empty ? masker.jsonValue(body) : body);
-      const post = () => fetch(`${base}/responses`, { method: "POST", headers, body: text, redirect: "manual", signal: request.signal });
+      const post = () => fetch(`${base}/responses`, {
+        method: "POST", headers, body: text, redirect: "manual", signal: request.signal,
+        ...(spec?.hostedRelay ? { timeout: 35 * 60_000 } : {}),
+      });
       let answer: Response;
       try {
         answer = await post().catch((error: NodeJS.ErrnoException) => {
