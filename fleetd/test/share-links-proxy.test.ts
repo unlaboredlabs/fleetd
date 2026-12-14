@@ -169,6 +169,11 @@ test("the rules: names, hosts, addresses, lives", () => {
   expect(safePath("//evil.com")).toBe("/");
   expect(safePath("https://evil.com")).toBe("/");
   expect(safePath("/\\evil.com")).toBe("/");
+  // A browser drops a tab or newline from a Location, and `/<tab>/evil.com` is then `//evil.com`: another host.
+  expect(new URL("/\t/evil.com", "https://k7.preview.example.com").host).toBe("evil.com");
+  expect(safePath("/\t/evil.com")).toBe("/");
+  expect(safePath("/\t\\evil.com")).toBe("/");
+  expect(safePath("/a\u0000b")).toBe("/");
   expect(safePath("/ok?x")).toBe("/ok?x");
   expect(lifeMinutes(undefined)).toBe(120);
   expect(lifeMinutes(MAX_MINUTES + 1)).toBeUndefined();

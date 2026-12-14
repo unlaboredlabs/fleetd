@@ -81,6 +81,11 @@ test("refused: a name the bot has, a bad or reserved name, a value not sealed to
   for (const risky of ["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONSTARTUP", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL", "PROMPT_COMMAND"]) {
     expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
   }
+  // So are an everyday tool's options that name a command: `TAR_OPTIONS=--checkpoint-action=exec=…` runs it at the
+  // next tar, `MAKEFLAGS=--eval=$(shell …)` at the next make, `PS4='$(…)'` in any script under `set -x`.
+  for (const risky of ["TAR_OPTIONS", "MAKEFLAGS", "PS4", "RSYNC_RSH", "GOFLAGS", "RUSTC_WRAPPER", "makeflags"]) {
+    expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
+  }
   expect((await refused(store({ name: "PATH" }))).message).toContain("reserved for fleetd itself");
   // Provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY) are allowed; fleetd internals stay refused.
   expect((await store({ name: "ANTHROPIC_API_KEY" })).sealTo).toBeString();

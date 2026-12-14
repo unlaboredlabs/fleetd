@@ -103,8 +103,9 @@ export function enterUrl(base: string, name: string, code: string, to = "/"): st
   return `${previewUrl(base, name)}${ENTER_PATH}?code=${code}&to=${encodeURIComponent(safePath(to))}`;
 }
 
-/** `to` as a path on the preview host: anything else (another host, `//evil`, a scheme) is `/`. */
+/** `to` as a path on the preview host: anything else (another host, `//evil`, a scheme) is `/`. So is one with a
+ * control character: a browser drops a tab or newline from a URL, and `/<tab>/evil.com` is then `//evil.com`. */
 export function safePath(to: string | null | undefined): string {
-  if (!to || !to.startsWith("/") || to.startsWith("//") || to.startsWith("/\\") || /[\r\n]/.test(to)) return "/";
+  if (!to || !to.startsWith("/") || to.startsWith("//") || to.startsWith("/\\") || /[\x00-\x1f\x7f]/.test(to)) return "/";
   return to;
 }
