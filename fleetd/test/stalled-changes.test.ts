@@ -143,9 +143,8 @@ test("closing the original order cannot drop a recovery writer's inherited merge
   const arm = (task: Task, merge: boolean) => waitCi(service, kit.hub.db.conn, kit.clock.ms, task.taskId, change.prUrl, merge);
   arm(first, true);
   const other = workstream(kit.hub, PROJECT, "Recover web");
-  const current = TaskRecords.create(kit.hub.db.conn, {
-    ...first, taskId: "", workstreamId: other.workstreamId, state: "running", notDuplicateOf: [first.taskId],
-  });
+  const takeover = { ...first, taskId: "", workstreamId: other.workstreamId, state: "running" as const, notDuplicateOf: [first.taskId] };
+  const current = TaskRecords.create(kit.hub.db.conn, takeover);
   arm(current, false);
   expect(writerOf(kit.train, change.prUrl)).toBe(current.taskId);
   kit.train.update(change.changeId, undefined, stored => ({ ...stored, state: "merged" }));
