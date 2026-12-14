@@ -147,6 +147,32 @@ test("a review round asked for on their device follows the same rule as a steer"
   }
 });
 
+test("another provider's workspace key doesn't bar a member from a shared agent on the machine's own login", async () => {
+  const k = await setup();
+  const accounts = new ClaudeAccountStore(k.hub.db);
+  // Claude runs on the machine's own login; the only workspace key is Gemini's. No account is recorded for a thread
+  // launched on the machine's login.
+  accounts.removeHubApi();
+  accounts.putGeminiKey({ sealedOn: [{ machineId: bot.machineId, fingerprint: "ab12cd34" }], updatedAt: AT });
+  const local = await k.spawn(k.orders.shared.order);
+  expect(accounts.threadAccountKey(bot.machineId, local.threadRef!.threadId)).toBeUndefined();
+  const onKey = k.orders.shared.task;
+  const steer = (taskId: string) => ({ target: { taskId }, text: "Rewrite the report", clientRequestId: `steer-${taskId}` });
+  const wake = (task: Task) => ({ target: task.threadRef, schedule: { kind: "every", everySec: 60 }, message: "Check", clientRequestId: `wake-${task.taskId}` });
+  // Bo's own steer and scheduled wake, and the lead passing on what Bo alone asked.
+  await k.ok(device(bo), "steer_send", steer(local.taskId));
+  expect(await k.ok(device(bo), "wake_set", wake(local))).toHaveProperty("wakeId");
+  turnFor(k.hub, bot, bo);
+  expect(await k.message(local.taskId)).toHaveProperty("result");
+  // The agent beside it, launched on a workspace key, is still not Bo's to steer.
+  for (const account of ["hub", "google:hub"]) {
+    accounts.setThreadAccountKey(bot.machineId, onKey.threadRef!.threadId, account);
+    expect(await k.call(device(bo), "steer_send", steer(onKey.taskId))).toMatchObject({ error: { kind: "tool", error: { code: "forbidden", message: expect.stringContaining("owner or admin") } } });
+    expect(await k.call(device(bo), "wake_set", wake(onKey))).toMatchObject({ error: { kind: "tool", error: { code: "forbidden" } } });
+    expect(await k.message(onKey.taskId)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("owner or admin") } });
+  }
+});
+
 test("the starter, an owner on a shared order and an order's own wakes go on with no refusal", async () => {
   const k = await setup();
   const { personal, shared } = k.orders;

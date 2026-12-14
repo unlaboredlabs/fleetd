@@ -313,7 +313,7 @@ test("only the starter can steer a personal task directly or give its finished a
   expect(hub.db.all("SELECT 1 FROM steers")).toHaveLength(1);
 });
 
-test("direct requests on a shared agent need access to its account, but the lead's messages do not", async () => {
+test("direct requests on a shared agent need access to its account; the lead's messages do only on the workspace's key", async () => {
   const { accounts, shared, spawn, refused, ok, callLead, message, direct } = await sharedOrder();
   accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
   const started = await spawn(shared);
@@ -325,10 +325,12 @@ test("direct requests on a shared agent need access to its account, but the lead
     accounts.setThreadAccountKey(bot.machineId, threadRef!.threadId, account);
     expect(await refused(device(bo), "steer_send", steer)).toBe("forbidden");
     expect(await refused(device(bo), "wake_set", wake)).toBe("forbidden");
-    expect(await callLead({ ...message, taskId })).toHaveProperty("result");
+    // This turn is Bo's alone: the lead can't pass his word on to an agent on the key he is barred from (order-entry.test.ts).
+    expect(await callLead({ ...message, taskId })).toHaveProperty(account === "openai:hub" ? "error.code" : "result", ...(account === "openai:hub" ? ["forbidden"] : []));
   }
   accounts.setSettings({ membersUseHubApi: true });
   expect(await ok(device(bo), "wake_set", wake)).toHaveProperty("wakeId");
+  expect(await callLead({ ...message, taskId })).toHaveProperty("result");
 });
 
 test("only the starter can schedule a personal task, and cancelling it blocks new schedules", async () => {

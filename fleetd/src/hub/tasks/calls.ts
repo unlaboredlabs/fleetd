@@ -164,7 +164,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_message": {
       const target = t.get(String(c.taskId));
       if (!target || !sameProject(r, target.projectRef)) throw new ToolError("not_found", `No task ${String(c.taskId)} in this bot.`, "Call `agents`.");
-      requireTurnAccount(hub, caller, target.workstreamId);
+      requireTurnAccount(hub, caller, target.workstreamId, target);
       // This fallback has no steer receipt and cannot settle an ask.
       if (c.answerTo !== undefined) throw new ToolError("failed", "Answer delivery is unavailable until steering starts.");
       const task = await t.message(lead, String(c.taskId), String(c.message));

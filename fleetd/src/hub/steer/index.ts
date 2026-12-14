@@ -212,7 +212,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   // The lead passing on what one person alone asked. Its answer to its agent's own question is the order's own work
   // (the store takes `answerTo` only for a question that agent still has open).
   if (by.kind === "lead" && to.task && req.answerTo === undefined) {
-    requireTurnAccount(hub, { projectRef: by.project, agent: by.agent, threadId: by.thread?.threadId }, to.workstreamId);
+    requireTurnAccount(hub, { projectRef: by.project, agent: by.agent, threadId: by.thread?.threadId }, to.workstreamId, to.task);
   }
   const crid = `steer:${stored(by)}:${req.clientRequestId}`;
   const now = nowMs(hub.clock);
