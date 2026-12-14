@@ -322,7 +322,8 @@ export async function upstream(t: Train, url: string): Promise<Waiting | undefin
 /** The task that wrote the PR, as its newest Change on the train has it. */
 export function writerOf(t: Train, url: string): string | undefined {
   const p = parsePrUrl(url);
-  return p ? t.records.latestFor(p.repo.toLowerCase(), p.number)?.taskId : undefined;
+  const change = p && t.records.latestFor(p.repo.toLowerCase(), p.number);
+  return change && t.withWriter(change).taskId;
 }
 
 /** The state of the PR's newest Change on the train; undefined when the train has none. */

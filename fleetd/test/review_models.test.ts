@@ -1105,6 +1105,24 @@ for (const action of ["recheck", "fix"] as const) {
   });
 }
 
+test("a review fix after a failed writer's takeover wakes only the newest writer on that PR", async () => {
+  const labRun = lab();
+  const change = await labRun.start();
+  await labRun.report("T50", [bug("lost receipt")]);
+  await labRun.report("T51");
+  const decision = labRun.decide("fix");
+  const host = labRun.k.host;
+  const writer = host.tasks.get(change.taskId!)!;
+  writer.state = "failed";
+  for (const taskId of ["T99", "T100"]) {
+    host.tasks.set(taskId, { ...writer, taskId, state: "running" });
+    host.underWay.push({ taskId, workstreamId: change.workstreamId, text: "Take over", pr: change.prUrl, notDuplicateOf: [writer.taskId] });
+  }
+  await labRun.reviews.decide(PROJECT, decision);
+  expect(host.sends).toEqual([["T100", expect.stringContaining("lost receipt")]]);
+  expect(labRun.change().taskId).toBe("T100");
+});
+
 test("writer takeover clears a refused handoff but preserves the reviewers' disagreement", async () => {
   const l = lab();
   const change = await l.start();

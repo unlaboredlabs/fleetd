@@ -885,6 +885,10 @@ export class FakeHost implements TrainHost {
   }
   /** The write tasks under way, with what each was asked. */
   readonly underWay: WorkView[] = [];
+  prWriters(change: Change, after: number) {
+    return this.underWay.filter(task => task.workstreamId === change.workstreamId && Number(task.taskId.slice(1)) > after)
+      .sort((left, right) => Number(right.taskId.slice(1)) - Number(left.taskId.slice(1)));
+  }
   tasksUnderWay(): WorkView[] {
     return this.underWay;
   }

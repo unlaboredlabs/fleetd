@@ -17,9 +17,11 @@ import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
+import { pollCiWaits, targetUrl } from "../src/hub/tasks/ci_wait.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { tellWriter } from "../src/hub/train/back.ts";
 import { trainArea } from "../src/hub/train/index.ts";
+import { writerOf } from "../src/hub/train/next.ts";
 import { BACK_IDLE_MS } from "../src/hub/train/notes.ts";
 import { WAIT_BACK } from "../src/hub/train/records.ts";
 import { tempHome } from "./helpers.ts";
@@ -57,6 +59,78 @@ function rig() {
   const preview = () => leads(hub).wakes.digest(PROJECT);
   return { hub, order, train, host, labels, writer, park, wait, scan, preview, clock };
 }
+
+for (const state of ["needs_rebase", "ci_failed"] as const) {
+  test(`${state} follows a writer who took over by result URL alone`, async () => {
+    const kit = rig();
+    const change = kit.park(7, kit.writer("done"), { state });
+    const owner = kit.writer("done");
+    TaskRecords.put(kit.hub.db.conn, { task: { ...owner, result: { at: owner.createdAt, status: "done", prUrl: change.prUrl, tail: "" } } });
+    kit.writer("running", change.prUrl + "1");
+    const sent: string[] = [];
+    kit.host.messageTask = async (_, __, taskId) => { sent.push(taskId); };
+    await kit.train.tellAuthor(change, state);
+    expect(sent).toEqual([owner.taskId]);
+  });
+}
+
+test("an explicit older writer remains assigned until a new takeover", async () => {
+  const kit = rig();
+  const chosen = kit.writer("running");
+  const change = kit.park(7, kit.writer("done", `https://github.com/${repo}/pull/7`));
+  await kit.train.enqueue(PROJECT, { taskId: chosen.taskId, prUrl: change.prUrl });
+  expect(writerOf(kit.train, change.prUrl)).toBe(chosen.taskId);
+  const successor = kit.writer("running", change.prUrl);
+  expect(writerOf(kit.train, change.prUrl)).toBe(successor.taskId);
+});
+
+for (const merged of [false, true]) {
+  test(`a takeover transfers only the old writer's ${merged ? "merge" : "CI"} wait`, async () => {
+    const kit = rig();
+    const old = kit.writer("failed");
+    const change = kit.park(7, old);
+    const dependent = kit.writer("done");
+    kit.wait(old, change.prUrl, merged);
+    kit.wait(dependent, change.prUrl, merged);
+    const owner = kit.writer("done", change.prUrl);
+    const service = tasks(kit.hub);
+    const sent: string[] = [];
+    service.message = async (_, taskId) => {
+      sent.push(taskId);
+      return service.get(taskId)!;
+    };
+    await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
+      writer: target => writerOf(kit.train, targetUrl(target)),
+      read: async () => ({ kind: "finished", label: head, failing: ["tests"], total: 1 }),
+      merge: async () => ({ kind: "merged" }),
+    });
+    expect(sent.sort()).toEqual([dependent.taskId, owner.taskId]);
+  });
+}
+
+test("a takeover during a CI read keeps the replacement's own merge wait instead of waking either writer twice", async () => {
+  const kit = rig();
+  const old = kit.writer("done");
+  const change = kit.park(7, old);
+  kit.wait(old, change.prUrl, false);
+  const service = tasks(kit.hub);
+  const sent: string[] = [];
+  service.message = async (_, taskId) => {
+    sent.push(taskId);
+    return service.get(taskId)!;
+  };
+  const poll = () => pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
+    writer: target => writerOf(kit.train, targetUrl(target)),
+    read: async () => {
+      kit.wait(kit.writer("done", change.prUrl), change.prUrl);
+      return { kind: "finished", label: head, failing: ["tests"], total: 1 };
+    },
+    merge: async () => ({ kind: "merged" }),
+  });
+  expect(await poll()).toBe(0);
+  expect(await poll()).toBe(1);
+  expect(sent).toEqual(["T2"]);
+});
 
 test("an active sibling does not hide a change whose writer failed after the train woke it", async () => {
   const kit = rig();

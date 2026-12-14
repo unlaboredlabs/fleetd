@@ -106,12 +106,12 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
 }
 
 /** A wait with `merged` keeps the failure it last woke its task for ('' none); NULL for a CI wait. */
-type WaitRow = { task_id: string; url: string; created_ms: number; errors: number; merged: string | null };
+type WaitRow = { rowid: number; task_id: string; url: string; created_ms: number; errors: number; merged: string | null };
 
 /** Every open wait: task, URL, when asked, GitHub reads failed in a row, and a merge wait's last told failure. */
 function ciWaits(db: Database): WaitRow[] {
   try {
-    return db.query<WaitRow, []>("SELECT task_id, url, created_ms, errors, merged FROM ci_waits ORDER BY created_ms").all();
+    return db.query<WaitRow, []>("SELECT rowid, task_id, url, created_ms, errors, merged FROM ci_waits ORDER BY created_ms").all();
   } catch (error) {
     console.warn("ci waits not read:", error);
     return [];
@@ -155,6 +155,17 @@ function setErrors(db: Database, taskId: string, url: string, errors: number): v
   }
 }
 
+function waiter(db: Database, wait: WaitRow, target: Target, reads: CiReads) {
+  if (target.kind !== "pr" || !reads.writer) return wait.task_id;
+  try {
+    reads.writer(target);
+    return db.query<{ task_id: string }, [number, string]>("SELECT task_id FROM ci_waits WHERE rowid = ? AND url = ?").get(wait.rowid, wait.url)?.task_id;
+  } catch (error) {
+    console.warn(`ci wait: writer not read (${wait.url}):`, error);
+    return undefined;
+  }
+}
+
 /**
  * One pass: each finished wait wakes its task and goes. A wait of a failed, cancelled or deleted task, or of one whose
  * order is closed (its token went with it), goes silently.
@@ -168,7 +179,15 @@ export async function pollCiWaits(
   openBlocking: (prUrl: string) => string = () => "",
 ): Promise<number> {
   let woken = 0;
-  for (const { task_id: taskId, url, created_ms: created, errors, merged } of ciWaits(db)) {
+  for (const wait of ciWaits(db)) {
+    const { url, created_ms: created, errors, merged } = wait;
+    const target = targetOf(url);
+    if (!target) {
+      done(db, wait.task_id, url);
+      continue;
+    }
+    const taskId = waiter(db, wait, target, reads);
+    if (!taskId) continue;
     let task: ReturnType<Tasks["get"]>;
     try {
       task = tasks.get(taskId);
@@ -177,11 +196,6 @@ export async function pollCiWaits(
       continue;
     }
     if (!task || task.state === "cancelled" || task.state === "failed" || tasks.closedOrder(task)) {
-      done(db, taskId, url);
-      continue;
-    }
-    const target = targetOf(url);
-    if (!target) {
       done(db, taskId, url);
       continue;
     }
@@ -235,7 +249,7 @@ export async function pollCiWaits(
       line = givenUpLine(url, merged !== null);
       goesOn = undefined;
     }
-    if (line === undefined) continue;
+    if (line === undefined || waiter(db, wait, target, reads) !== taskId) continue;
     // A PR's CI wake carries its still-open blocking findings, so a writer back from a rebase still fixes them.
     const open = target.kind === "pr" && task.kind !== "review" && merged === null ? openBlocking(targetUrl(target)) : "";
     if (open !== "") line = `${line}\n\n${open}`;

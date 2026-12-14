@@ -257,7 +257,8 @@ async function basePrTarget(t: Train, w: Watch): Promise<{ prUrl: string; writer
   const pull = pulls.find((p) => p.head.ref === w.base && (p.head.repo?.full_name.toLowerCase() ?? repo) === repo);
   if (!pull) return undefined;
   const prUrl = `https://github.com/${repo}/pull/${pull.number}`;
-  const change = t.records.openFor(repo, pull.number) ?? t.records.latestFor(repo, pull.number);
+  const stored = t.records.openFor(repo, pull.number) ?? t.records.latestFor(repo, pull.number);
+  const change = stored && t.withWriter(stored);
   const task = change?.taskId !== undefined ? t.host.task(change.taskId) : undefined;
   if (change?.taskId !== undefined && task !== undefined && task.state !== "cancelled") {
     return { prUrl, writer: { projectRef: change.projectRef, taskId: change.taskId } };

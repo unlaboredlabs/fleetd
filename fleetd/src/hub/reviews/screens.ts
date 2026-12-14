@@ -395,7 +395,7 @@ export class Screens {
     if (s.told) return;
     s.told = true;
     this.save(change.changeId, patch, s);
-    const author = now.taskId;
+    const author = this.train.withWriter(now).taskId;
     if (author === undefined) return;
     const problem = `a user agent tried it on screens: ${stepName(steps, final.n)} failed twice`;
     const next =

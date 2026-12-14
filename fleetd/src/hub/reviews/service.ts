@@ -176,7 +176,7 @@ export class Reviews implements ReviewGate {
     const fresh = this.people.unsent(change.prUrl, open);
     if (fresh.length === 0) return;
     const why = `${PEOPLE_HOLD}${holdWhy(open)}`;
-    const author = change.taskId;
+    const author = this.train.withWriter(change).taskId;
     if (author === undefined) {
       this.people.markSent(change.prUrl, fresh);
       return this.holdNote(change, `${why}; no author task to send them to`);
@@ -909,9 +909,11 @@ export class Reviews implements ReviewGate {
   }
 
   private async sendWhileWaiting(change: Change, run: Run, fixes: StoredFinding[], retry: boolean) {
-    const author = change.taskId;
-    if (!author || (run.writer !== undefined && run.writer !== author) || (run.deliveryError && !retry)) return;
+    if (!change.taskId || (run.writer !== undefined && run.writer !== change.taskId) || (run.deliveryError && !retry)) return;
     if (!await this.partialPull(change, run)) return;
+    change = this.withWriter(change, run);
+    const author = change.taskId;
+    if (!author || (run.writer !== undefined && run.writer !== author)) return;
     const live = this.stillWaiting(change, run, retry);
     if (!live || !this.eligibleWriter(live, author, retry)) return;
     const message = this.message(live, run, author, fixes);
@@ -930,6 +932,7 @@ export class Reviews implements ReviewGate {
   }
 
   private async send(change: Change, run: Run) {
+    change = this.withWriter(change, run);
     const open = openFindings(run);
     const author = change.taskId;
     if (!author) return this.handoff(change, run, NO_WRITER);
@@ -947,6 +950,14 @@ export class Reviews implements ReviewGate {
     delete run.deliveryError;
     run.sent = true;
     this.save(change, run);
+  }
+
+  private withWriter(change: Change, run: Run) {
+    const current = this.train.withWriter(change);
+    if (run.writer && current.taskId !== run.writer && this.train.newerWriter(current, run.writer) === current.taskId) {
+      this.bindWriter(current, run);
+    }
+    return current;
   }
 
   private bindWriter(change: Change, run: Run) {
@@ -999,17 +1010,7 @@ export class Reviews implements ReviewGate {
     if (!this.current(change)) return { kind: "pending" };
     if (!run.settled && await this.scopeReports(change, run)) this.save(change, run);
     if (!this.current(change)) return { kind: "pending" };
-    const author = change.taskId;
-    if (author && this.host.task(author)?.state === "cancelled" && this.train.records.get(id)?.taskId === author) {
-      const matching = this.host.tasksUnderWay?.(change.projectRef).filter(writer =>
-        writer.workstreamId === change.workstreamId && writer.notDuplicateOf?.includes(author) &&
-        writer.pr && prKey(writer.pr) === prKey(change.prUrl));
-      const successor = matching?.length === 1 ? matching[0] : undefined;
-      if (successor) {
-        change = this.train.update(id, undefined, current => ({ ...current, taskId: successor.taskId }))!;
-        this.bindWriter(change, run);
-      }
-    }
+    change = this.withWriter(change, run);
     this.retryLegacyRefusals(change, run);
     this.refreshFailure(change, run);
     if (run.pending?.kind === "failure") await this.substitute(change, run);

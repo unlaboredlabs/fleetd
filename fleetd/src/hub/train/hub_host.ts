@@ -182,6 +182,15 @@ export class HubHost implements TrainHost {
     return writers;
   }
 
+  prWriters(change: Change, after: number) {
+    const { machineId, projectId } = change.projectRef;
+    return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null }>(
+      `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl
+       FROM tasks WHERE machine_id = ? AND project_id = ? AND workstream_id = ? AND n > ?
+       AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write' ORDER BY n DESC`,
+      [machineId, projectId, change.workstreamId, after]);
+  }
+
   /** The write tasks of the project's open orders that are queued, running or idle, each with its title and prompt. */
   tasksUnderWay(r: ProjectRef): WorkView[] {
     const out: WorkView[] = [];

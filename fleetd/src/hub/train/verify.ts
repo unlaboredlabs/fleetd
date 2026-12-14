@@ -310,8 +310,9 @@ async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: R
   t.records.putRevert(repo, sha, check.name, w.sha, opened.number, t.nowMs());
   const projectRef = change?.projectRef ?? w.projectRef;
   await landFirst(t, projectRef, change, opened.url, culprit, check, w);
-  const writer = change?.taskId;
-  if (change && writer !== undefined) await tellWriter(t, change, writerText(culprit, check, w.base, opened.url));
+  const owned = change && t.withWriter(change);
+  const writer = owned?.taskId;
+  if (owned && writer !== undefined) await tellWriter(t, owned, writerText(culprit, check, w.base, opened.url));
   await t.wakeLead(projectRef, leadLine(change?.changeId ?? short(sha), culprit, check, w, opened.url, writer), change?.workstreamId);
   return "taken";
 }
