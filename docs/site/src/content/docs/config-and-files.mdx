@@ -61,8 +61,8 @@ Restart fleetd on that machine after a change (`fleetd node restart`), except wh
 - `machineId`, `name`: how the workspace knows this machine.
 - `cmdRoots`: folders the machine may run commands in. Default: your home folder.
 - `claudeConfigDir`: a separate Claude Code profile for this machine's sessions ([below](#claude-profile)).
-- `minFreeGb`: new agents wait while the disk has less free than this. Default: 10% of the disk or 20 GB,
-  whichever is larger. `0` turns it off. No restart needed.
+- `minFreeGb`: new agents wait while the disk has less free than this. Default: 10% of the disk, at least 20 GB
+  and at most 100 GB. `0` turns it off. No restart needed.
 - `buildSlots`: how many agents' cargo builds run at once; the rest wait their turn. Default: one per 16 GB of
   memory. `0` turns it off. No restart needed.
 - `heavySlots`: how many heavy runs (agents' full checks, whole test suites, full builds) run at once; the rest

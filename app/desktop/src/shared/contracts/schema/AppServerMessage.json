@@ -909,7 +909,7 @@
           "type": "integer"
         },
         "minFreeBytes": {
-          "description": "Below this the hub starts no new agents there: node.json's `minFreeGb`, else 10% of the volume or 20 GB,\nwhichever is larger.",
+          "description": "Below this the hub starts no new agents there: node.json's `minFreeGb`, else 10% of the volume,\nat least 20 GB and at most 100 GB.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
