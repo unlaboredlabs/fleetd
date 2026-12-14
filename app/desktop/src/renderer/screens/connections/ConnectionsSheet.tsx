@@ -18,7 +18,7 @@ import { useSettledAdministers } from "../admin/role";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { accountLabel, accountsOf, accountState, NAMED, nameFor, namedInput, turnOnInput, type Named } from "../settings/namedServers";
 import { ListDetail } from "../settings/ListDetail";
-import { useProjects } from "../settings/parts";
+import { SettingsSection, useProjects } from "../settings/parts";
 import { useTailnet, type Tailnet } from "../settings/Tailscale";
 import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/tailscaleModel";
 import { ConnectorGroup, ConnectorView, connectorShown, useConnector } from "./AgentConnector";
@@ -205,14 +205,14 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
           ))
         )}
       </ul>
-      {connectorShown(hub) ? <ConnectorGroup read={connector} bots={bots} onOpen={() => setView({ kind: "connector" })} /> : null}
+      {connectorShown(hub) ? <ConnectorGroup inline={inline} read={connector} bots={bots} onOpen={() => setView({ kind: "connector" })} /> : null}
       {admin && signIns.state !== undefined ? (
         <>
           <div className={c.label}>
             <h3 className={c.labelText}>Signing in</h3>
           </div>
           <ul className={c.group} aria-label="Signing in">
-            <SignInRow signIns={signIns} />
+            <SignInRow inline={inline} signIns={signIns} />
           </ul>
         </>
       ) : null}
@@ -238,7 +238,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
         <ListDetail
           back="Connections"
           onBack={() => setView({ kind: "list" })}
-          detail={detail === null ? null : { title, screen: form ? "settings.hub.connections.form" : "settings.hub.connections.connector", children: <div className={c.inline}>{detail}</div> }}
+          detail={detail === null ? null : { title, screen: form ? "settings.hub.connections.form" : "settings.hub.connections.connector", children: <SettingsSection title={form ? "Server" : "Connections"} bare><div className={c.inline}>{detail}</div></SettingsSection> }}
         />
         {dialogs}
       </div>
@@ -302,6 +302,7 @@ function Strip({ items }: { items: ReadonlyArray<StripItem> }) {
 function Row(props: {
   tile: ReactNode;
   name: string;
+  hint?: string | undefined;
   where?: ReactNode;
   word?: { text: string; tone: "quiet" | "success" | "warning" | "danger"; hint?: string } | null | undefined;
   line?: { text: string; tone: "quiet" | "success" | "warning" | "danger" } | null | undefined;
@@ -316,7 +317,9 @@ function Row(props: {
       </span>
       <div className={c.main}>
         <div className={c.top}>
-          <span className={c.name}>{props.name}</span>
+          <Tooltip content={props.hint ?? null} prose>
+            <span className={c.name} tabIndex={props.hint ? 0 : undefined}>{props.name}</span>
+          </Tooltip>
           {props.where === undefined ? null : <span className={c.where}>{props.where}</span>}
         </div>
         {props.line == null ? null : (
@@ -587,7 +590,7 @@ function CustomRow(props: { server: McpServer; bots: ReadonlyArray<Bot>; tests: 
  * Where services send a sign-in back, an admin's: the workspace's https address once it has one; else fleetd's return
  * page with its switch, and the one-click https address beside it (SignInAddress.tsx).
  */
-function SignInRow({ signIns }: { signIns: ReturnType<typeof useSignIns> }) {
+function SignInRow({ signIns, inline }: { inline: boolean; signIns: ReturnType<typeof useSignIns> }) {
   const { state, busy, problem } = signIns;
   if (state === undefined) return null;
   if (state.https !== undefined) {
@@ -600,7 +603,8 @@ function SignInRow({ signIns }: { signIns: ReturnType<typeof useSignIns> }) {
     <Row
       tile={<LockKeyhole aria-hidden className={c.mark} />}
       name="Sign-in return page"
-      line={line}
+      hint={inline && line.tone === "quiet" ? line.text : undefined}
+      line={inline && line.tone === "quiet" ? null : line}
       data={{ "data-sign-ins": state.returnPage ? "return-page" : "off" }}
       controls={<Toggle aria-label="Sign-in return page" checked={state.returnPage} disabled={busy !== null} onCheckedChange={signIns.setReturnPage} />}
     >

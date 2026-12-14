@@ -94,7 +94,7 @@ export function ImportMemory() {
   const full = done?.skipped.filter((x) => x.why === "full") ?? [];
 
   return (
-    <SettingsSection reveal="import-memory">
+    <SettingsSection title="Import memory" reveal="import-memory">
       <SettingsRow
         title="Import from another assistant"
         hint="Bring what another AI assistant knows about you, so you don't teach it all again."

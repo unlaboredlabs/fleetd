@@ -152,7 +152,7 @@ export function MachinePage({ machineId }: { machineId: string }) {
             </SettingsSection>
           ) : problems.length === 0 ? null : (
             <div className={a.problems}>
-              <SettingsSection data={{ "data-problems": String(problems.length) }}>
+              <SettingsSection title="Checks" data={{ "data-problems": String(problems.length) }}>
                 {problems.map((problem) =>
                   problem.login === true ? (
                     <LoginRow key={problem.key} problem={problem} machineId={machineId} onLoggedIn={() => void rerun()} />
@@ -168,15 +168,15 @@ export function MachinePage({ machineId }: { machineId: string }) {
               </span>
             </div>
           )}
-          {machine === undefined || roles === undefined ? null : (
-            <SettingsSection reveal="hub.roles">
-              <MachineRole machine={roles} />
-            </SettingsSection>
-          )}
-          {machine === undefined || roles?.mac !== undefined || (roles !== undefined && !roles.roles.includes("agents")) ? null : (
-            <SettingsSection title="Agents" reveal="hub.caps">
-              <MachineCap machineId={machineId} />
-              {roles?.antigravityLogin === true ? <AntigravityRow machineId={machineId} /> : null}
+          {machine === undefined ? null : (
+            <SettingsSection title="Roles & capacity" reveal="hub.roles">
+              {roles === undefined ? null : <MachineRole machine={roles} />}
+              {roles?.mac !== undefined || (roles !== undefined && !roles.roles.includes("agents")) ? null : (
+                <SettingsSection reveal="hub.caps">
+                  <MachineCap machineId={machineId} />
+                  {roles?.antigravityLogin === true ? <AntigravityRow machineId={machineId} /> : null}
+                </SettingsSection>
+              )}
             </SettingsSection>
           )}
           {machine !== undefined && roles !== undefined && (roles.mac !== undefined || roles.sims !== undefined || roles.roles.includes("sessions")) ? (

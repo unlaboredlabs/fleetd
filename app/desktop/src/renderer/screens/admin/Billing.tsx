@@ -248,7 +248,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
           </Notice>
         </div>
       )}
-      <SettingsSection intro={why} card>
+      <SettingsSection title="Subscription" intro={why}>
         <SettingsRow
           reveal="hub.billing.plan"
           title="Plan"

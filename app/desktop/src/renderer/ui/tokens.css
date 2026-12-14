@@ -233,7 +233,9 @@
   --text-lg: 18px; /* an order's title when it has the board to itself */
   --text-xl: 20px; /* the one headline on connect and empty states */
   --text-display: 28px; /* the Status view's progress number */
-  --text-title: 24px; /* a Settings page's own title, in its column */
+  --text-title: 24px;
+  --settings-title: 26px;
+  --settings-heading: 17px;
   --leading-title: 32px;
   --leading-xs: 17px;
   --leading-sm: 18px;
@@ -403,8 +405,9 @@
   --settings-current: var(--row-on);
   --settings-field: #0f17200a;
   --settings-fill: #eff1f3;
-  --settings-card: #0f172004;
-  --settings-card-edge: #0f172012;
+  --settings-canvas: #fafafa;
+  --settings-card: var(--sheet);
+  --settings-card-edge: #0b0d101f;
   --settings-fill-hover: #e9ebee;
   --settings-chip: var(--row-on-lift);
   --settings-control-edge: var(--control-border);
@@ -416,8 +419,9 @@
   --settings-current: var(--row-on);
   --settings-field: #ffffff0d;
   --settings-fill: #1d1f23;
-  --settings-card: #ffffff05;
-  --settings-card-edge: #ffffff12;
+  --settings-canvas: #0d0e10;
+  --settings-card: var(--sheet);
+  --settings-card-edge: #ecedf01f;
   --settings-fill-hover: #23252a;
   --settings-chip: var(--row-on-lift);
   --settings-control-edge: var(--control-border);

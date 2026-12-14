@@ -163,7 +163,7 @@ export function VaultItemPanel({
         </div>
         ),
         children: (
-    <SettingsSection intro={line} data={{ "data-vault-item": item.itemId }}>
+    <SettingsSection title="Details" intro={line} data={{ "data-vault-item": item.itemId }}>
       {trashed ? <TrashPart item={item} onGone={onGone} /> : null}
       {(plain ? fieldsOf("env") : fields).map((f) => {
         const value = valueOf(f);

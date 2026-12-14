@@ -12,20 +12,13 @@ breaks a rule changes this page in the same PR and says why.
   between them; groups by a quiet label with room above it. The title is the row's one line in full voice. Everything
   under it is smaller and `--quiet`. Rows that have ended (merged, closed, done) step back to `--quiet`. A line between
   every row of a list reads as clutter, Settings' included (below), where a quiet card holds what belongs together.
-- **Settings are a document** (`screens/settings/parts.tsx`; every Settings page, and the Vault's, is built from these
-  and has no row, line or card style of its own):
-  - a section is its title (13 px, strong, `--text`) with **its rows close under it, and room, not a line, between
-    sections** (`SettingsSection`, `groups.module.css`): no hairline under a title or between two rows. **What belongs
-    together sits on a quiet card**, by one rule the parts apply themselves: a list of items (repos, machines,
-    memory entries, automations, and the list's loading or empty state), or two rows or more under one heading. A
-    lone row, an editor, a form and a note stay on the page. The card is a faint fill (`--settings-card`) and a
-    hairline edge (`--settings-card-edge`), `md` corners, no shadow; its edge reaches 16 px past the column, so its
-    words keep the column's line. A section that holds one thing standing on its own (the workspace's GitHub App,
-    the plan on Billing) is a card too (`card`). A table
-    (Usage's per-bot spend, the Audit log) keeps one hairline under its head and none between rows; Usage's figures
-    sit on the page, apart by room, never a box each. A row that opens a page
-    lights on hover a little past the column's edges, with small corners. A flow inside a page (Add machine, an
-    invite, Pair a phone) is built of the same sections, never loose rows;
+- **Settings have one index** (`screens/settings/SettingsSheet.tsx`). Small section headings group the pages in a
+  text-only sidebar. A list item opens its own page with Back, never another strip of tabs.
+  - **One card per coherent group**, not one per row (`screens/settings/parts.tsx`, `groups.module.css`). Put the
+    title and its rows, list, form or empty state together on the card (`--settings-card`, `--settings-card-edge`)
+    against the quieter page (`--settings-canvas`). Leave room between groups, no lines between rows. A table
+    (Usage's per-bot spend, the Audit log) keeps one hairline under its head; Usage's figures share a card. A flow
+    inside a page (Add machine, an invite, Pair a phone) is built of the same sections, never loose rows;
   - a row is a title in regular weight and **one control at its right end** (`SettingsRow`); a row that holds a list
     or a form puts it under its title, full width;
   - **at rest a row is its title and its control; what explains it is its `hint`.** The hint shows under the title, in

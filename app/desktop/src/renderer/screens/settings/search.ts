@@ -103,6 +103,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "general.updates", label: "Version", tab: "general", keywords: ["version", "update", "check for updates", "edge", "stable", "up to date"] },
   { key: "general.about", label: "About", tab: "general", keywords: ["privacy policy", "terms of service", "legal", "support", "help", "contact"] },
   page("accounts", ["account", "accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"]),
+  { key: "accounts.plans", label: "Your AI accounts", tab: "accounts", keywords: ["claude account", "google account", "antigravity account", "openai account", "plan", "subscription", "sign in"] },
   { key: "general.name", label: "Name", tab: "accounts", keywords: ["your name", "rename", "display name", "profile", "account", "who you are"] },
   page("ai", [
     "ai", "providers", "models", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex",
@@ -175,9 +176,9 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.usage", ["usage", "stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"]),
   page("hub.machines", ["machine", "computer", "box", "repair", "remove", "devices"]),
   // Settings › AI's Models, marked by the old Profiles page's name, whose links land here (route.ts).
-  { key: "hub.profiles", label: "Models", tab: "hub.profiles", keywords: ["models", "model", "auto", "reasoning", "effort", "fast mode", "profile", "task profiles", "default profile"] },
+  { key: "hub.profiles", label: "Default models", tab: "ai", keywords: ["models", "model", "auto", "reasoning", "effort", "fast mode", "profile", "task profiles", "default profile"] },
   { key: "ai.leads", label: "Leads' model", tab: "ai", keywords: ["lead", "lead model", "lead runs on", "lead profile", "model", "reasoning"] },
-  { key: "ai.models", label: "Models to pick from", tab: "ai", keywords: ["models", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model", "gemini", "opus", "fable", "gpt"] },
+  { key: "ai.models", label: "Available models", tab: "ai", keywords: ["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model", "gemini", "opus", "fable", "gpt"] },
   { key: "ai.agents", label: "Agents' model", tab: "ai", keywords: ["agents", "agent model", "default profile", "which profile for what", "model", "reasoning"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),
   { key: "hub.billing.plan", label: "Plan", tab: "hub.billing", keywords: ["plan", "solo", "team", "scale", "upgrade", "subscription", "price"] },
