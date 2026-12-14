@@ -59,14 +59,15 @@ import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
-import type { Reach } from "./rules.ts";
+import { asksQuestion, type Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
 import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
-import { addressedIds, answerQuote, markAnswers } from "./answers.ts";
+import { addressedIds, answerMarker, answerQuote, markAnswers } from "./answers.ts";
+import { answerFinder } from "./stored_answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { recoveryExpired, withRecovery } from "../leads/stalled.ts";
 import { againLine, isResend } from "./resend.ts";
@@ -1119,12 +1120,16 @@ function runOver(hub: Hub, thread: ThreadRef): boolean {
   return t !== undefined && t.thread.status !== "running" && t.thread.status !== "waiting";
 }
 
-function repeatsReply(final: ChatMessage, posted: ChatMessage): boolean {
+function repeatsReply(hub: Hub, raw: ChatMessage, posted: ChatMessage): boolean {
+  const final = { ...raw };
+  markAnswers(final, answerFinder(hub.db.conn, posted));
   if (final.text !== posted.text) return false;
-  return final.parts?.every((part) => {
-    if (!part.reply) return true;
+  return final.parts?.every((part, index) => {
     const original = posted.parts?.find((other) => other.start === part.start && other.end === part.end);
-    return (part.reply === "ask") === (original?.reply === "ask");
+    const marked = raw.parts?.[index];
+    if (marked && part.answers?.messageId !== original?.answers?.messageId && answerMarker(raw.text.slice(marked.start, marked.end))) return false;
+    if (!part.reply) return true;
+    return (part.reply === "ask") === asksQuestion(posted.text, [original ?? { start: part.start, end: part.end }]);
   }) ?? true;
 }
 
@@ -1187,7 +1192,6 @@ export async function mirror(
       const text = m.text ?? "";
       const final = { text, parts: partsOf(text) } as ChatMessage;
       const ids = addressedIds(final) ?? [];
-      markAnswers(final, () => undefined);
       const repeats = (source: string) => {
         const answered = replyIds(source, thread.threadId);
         const positions = ids.map((id) => answered.indexOf(id));
@@ -1195,7 +1199,7 @@ export async function mirror(
         const reordered = positions.some((position, index) => index > 0 && position < positions[index - 1]!);
         if (reordered && !source.endsWith(`:${replyHash(text)}`)) return false;
         const posted = c.bySource(r, source);
-        return posted !== undefined && repeatsReply(final, posted);
+        return posted !== undefined && repeatsReply(hub, final, posted);
       };
       if (before && isReplyOf(before, thread.threadId) && sameTurn(runs, replyTurn(before, thread.threadId), runId) && repeats(before)) continue;
       // A final naming only messages one of its turn's replies answered, in that reply's words, is the reply again even

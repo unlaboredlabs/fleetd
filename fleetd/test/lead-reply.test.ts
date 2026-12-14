@@ -277,6 +277,38 @@ test("the same visible paragraphs reassigned to different questions are not an e
   expect(leadBubbles().map((entry) => entry.addressed)).toEqual([[from, to], [to, from]]);
 });
 
+test("a shared opening does not hide a correction to which question each later paragraph answers", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const first = await say("Import?");
+  const second = await say("Export?");
+  const runs = [first.run, second.run];
+  steered(hub, runs);
+  const from = first.message.messageId;
+  const to = second.message.messageId;
+  const status = (ready: string, pending: string) =>
+    `[${from}] [${to}] [reply:info] Status.\n\n[${ready}] [reply:info] Ready.\n\n[${pending}] [reply:info] Pending.`;
+  await reply(status(from, to));
+  await finish(runs, status(to, from));
+  expect(leadBubbles().map((entry) => entry.parts?.map((part) => part.answers?.messageId))).toEqual([
+    [from, from, undefined],
+    [from, undefined, from],
+  ]);
+});
+
+test("an explicit ask repeating a question already waiting for an answer posts only once", async () => {
+  const { hub, say, reply, leadBubbles, finish } = setup();
+  const first = await say("Check the import.");
+  const second = await say("Can I deploy?");
+  const runs = [first.run, second.run];
+  steered(hub, runs);
+  const start = `[${second.message.messageId}] [reply:info] Build passed.\n\n`;
+  await reply(`${start}Which environment?`);
+  expect(chat(hub).state(bot, false).needsYou).toBe(true);
+  await finish(runs, `${start}[reply:ask] Which environment?`);
+  expect(leadBubbles()).toHaveLength(1);
+  expect(chat(hub).state(bot, false).needsYou).toBe(true);
+});
+
 test("the turn's final text that repeats its reply posts nothing more; new words still post, and a nudge stays for them", async () => {
   const t = testHub();
   done = t.done;
