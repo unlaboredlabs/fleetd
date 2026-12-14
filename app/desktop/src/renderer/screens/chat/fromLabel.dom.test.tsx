@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Texts between bots' leads render as just the centred quiet "Message to/from" label until clicked to expand in place,
-// clearly apart from ordinary lead bubbles; an agent or integration message still shows its FromLabel over an ordinary
+// clearly apart from ordinary lead bubbles; an agent or integration message still shows its name over an ordinary
 // bubble. (Texts back to back with one bot group into one line: systemLines.test.ts.)
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -98,7 +98,7 @@ const mount = async () => {
   await vi.waitFor(() => expect(host.querySelectorAll('[data-entry="message"]').length).toBe(MESSAGES.length));
 };
 
-it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps FromLabel for non-lead agents", async () => {
+it("renders bot-to-bot texts as collapsible relay rows and agent messages as ordinary bubbles", async () => {
   await mount();
   const rows = [...host.querySelectorAll<HTMLElement>('[data-entry="message"]')].map((el) => {
     const relay = el.querySelector<HTMLElement>("[data-bot-relay]");
@@ -106,16 +106,14 @@ it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps 
       const btn = relay.querySelector<HTMLButtonElement>("button[aria-expanded]");
       return `relay:${relay.getAttribute("data-bot-relay") ?? ""} ${btn?.getAttribute("aria-label") ?? ""} [${btn?.getAttribute("aria-expanded") ?? ""}]`;
     }
-    const label = el.querySelector("[data-from]");
-    const words = [...el.querySelectorAll('[data-bubble="text"]')].map((b) => b.textContent.trim()).join(" | ");
-    return `${label === null ? "-" : `${label.getAttribute("data-from") ?? ""} ${label.textContent}`}: ${words}`;
+    return [...el.querySelectorAll('[data-bubble="text"]')].map((b) => b.textContent.trim()).join(" | ");
   });
   expect(rows).toEqual([
     "relay:from Message from Shop [false]",
     "relay:from Message from Billing [false]",
-    "-: Thanks, updating the fixture.",
+    "Thanks, updating the fixture.",
     "relay:to Message to Shop [false]",
-    "from Message fromsandbox-watch: The sandbox is back to normal.",
+    "The sandbox is back to normal.",
   ]);
   // Collapsed shows only the label (no preview text); clicking expands it in place and clicking again collapses.
   const firstRelay = host.querySelector<HTMLElement>('[data-bot-relay="from"]');

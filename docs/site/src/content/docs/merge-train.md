@@ -131,8 +131,10 @@ following your [instructions](/docs/what-agents-are-told#instructions). You can 
 and at what effort. The train starts independent reviewers together. Each gets the diff, the goal and the PR's
 `Unsure:` line, not the rest of the description or another reviewer's verdict.
 
-Every assigned reviewer must report. A missing plan (including on an outside PR), unavailable reviewer or failed
-review goes back to the lead, never through as an approval. A clean round needs no further decision.
+Every assigned review needs a verdict. If a model runs out of usage or credits, the train tries another available
+reviewer model at the same effort and records the switch on the PR. It tries other models on the review, then the
+bot's agent and lead picks, then the strongest available model from another provider. It never replaces a reviewer
+you required or changes an exact roster. A missing plan or failed review goes back to the lead, never through as an approval.
 
 If you require a particular reviewer and effort, the lead must keep them. If you specify **only** those reviewers,
 the lead cannot add others. Editing your instructions changes future assignments only. For its own choices, the lead
@@ -143,14 +145,11 @@ A reviewer waiting for a machine update resumes automatically when the updated n
 
 Only real defects in scope go back to the writer. Notes stay on the PR. The lead can group duplicate reports
 without losing their evidence, or ask reviewers to reconsider a dispute. The lead cannot dismiss a defect.
-Rechecks cover every open finding by id and any changes since the last round.
+Rechecks cover every open finding by id. New blockers must point to lines changed since the last reviewed head.
+Otherwise the train records them as notes and sends them to the lead for separate follow-up.
 
-A round limit stops review loops:
-
-- **3 rounds max**: rounds 2–3 check only what changed and whether earlier must-fixes are fixed, and never raise new
-  blockers on code unchanged since round 1.
-
-When the round limit hits, the PR pauses and wakes the bot's lead (never posting a chat line to you). The lead can
+After **3 rounds**, the train grants one more round whenever there are fewer blockers than in the previous round.
+If the count stays flat or grows at the limit, the PR pauses and wakes the bot's lead. The lead can
 grant **One more round** (`review_choose`); **Merge as is** is a person-only action on the PR page, never prompted.
 
 ### People's reviews on GitHub {#people}

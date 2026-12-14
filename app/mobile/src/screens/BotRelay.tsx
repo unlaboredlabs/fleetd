@@ -21,7 +21,7 @@ import { dur, ease, PRESSED_OPACITY, useReduceMotion } from "../ui/motion";
 import { LinkedReports } from "./artifacts/ArtifactCard";
 import { useNow } from "./time";
 
-/** The bot avatar beside the name in the label: matches SenderLine's 16 pt. */
+/** The bot avatar beside the name in the label: 16 pt, about its words' height. */
 export const RELAY_AVATAR = 16;
 
 /** Small corners for the opened quiet block, clearly distinct from speech bubbles' 18 pt radius. */

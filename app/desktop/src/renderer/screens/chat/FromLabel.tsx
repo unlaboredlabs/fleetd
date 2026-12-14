@@ -5,10 +5,11 @@ import { projectKey } from "../../src/data/store";
 import { Avatar } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { toHash } from "../shell/routes";
+import { authorLabel, type Row } from "./model";
+import type { ProjectRef } from "./slots";
 import s from "./view.module.css";
 
-/** The avatar beside the name: a step over the label's 13 px text, as the phone's 14 pt is over its 12 pt. */
-const AVATAR = 16;
+const AVATAR = 20;
 
 /** Who the label names, and whether the message went to them. */
 export const fromOf = (m: ChatMessage | undefined): { readonly name: string; readonly to: boolean } => {
@@ -18,33 +19,34 @@ export const fromOf = (m: ChatMessage | undefined): { readonly name: string; rea
   return { name: m?.by ?? (m?.lead !== undefined ? "another bot" : "an agent"), to: false };
 };
 
-export function DirectSender({ origin }: { origin: ChatMentionOrigin }) {
-  const bot = useDataIf((data) => data?.projects[projectKey(origin)]);
-  const name = bot?.title ?? origin.title;
-  const href = toHash({ id: "project", project: origin, message: origin.messageId });
+const source = (origin: ChatMentionOrigin) => toHash({ id: "project", project: origin, message: origin.messageId });
+
+export function DirectSource({ origin }: { origin: ChatMentionOrigin }) {
+  const label = `Open direct message from ${origin.title}`;
   return (
-    <div className={s.directSender} data-direct="">
-      <a href={href} className={s.directLink} title={`Open ${name}`}>
-        {bot !== undefined ? <ProjectAvatar project={bot} size={32} className={s.directAvatar} /> : <Avatar name={name} size={32} bot="idle" className={s.directAvatar} />}
-        <span className={s.fromName}>{name}</span>
-      </a>
-      <span className={s.directLabel}>
-        <Mail size={13} aria-hidden />
-        Direct message
-      </span>
-    </div>
+    <a href={source(origin)} className={s.directSource} title={label} aria-label={label}>
+      <Mail size={13} aria-hidden />
+    </a>
   );
 }
 
-export function FromLabel({ message }: { message: ChatMessage | undefined }) {
-  const { name, to } = fromOf(message);
+export function SenderHeader({ row, project }: { row: Extract<Row, { kind: "message" }>; project: ProjectRef | undefined }) {
+  const { item, direct } = row;
+  const ref = direct ?? (item.author === "lead" ? project : undefined);
+  const bot = useDataIf((data) => ref === undefined ? undefined : data?.projects[projectKey(ref)]);
+  const name = bot?.title ?? direct?.title ?? row.by ?? (item.author === "agent" ? fromOf(item.message).name : authorLabel(item));
+  const sender = (
+    <>
+      {bot !== undefined ? <ProjectAvatar project={bot} size={AVATAR} /> : <Avatar name={name} size={AVATAR} bot={ref === undefined ? undefined : "idle"} />}
+      <span className={s.fromName}>{name}</span>
+    </>
+  );
+  if (direct === undefined) return <div className={s.head} data-head>{sender}</div>;
+  const label = `Open direct message from ${name}`;
   return (
-    <div className={s.from} data-from={to ? "to" : "from"}>
-      <span>{to ? "Message to" : "Message from"}</span>
-      <span className={s.fromWho}>
-        <Avatar name={name} size={AVATAR} className={s.fromAvatar} />
-        <span className={s.fromName}>{name}</span>
-      </span>
-    </div>
+    <a className={s.head} data-direct="" href={source(direct)} title={label} aria-label={label}>
+      {sender}
+      <Mail className={s.envelope} size={13} aria-hidden />
+    </a>
   );
 }

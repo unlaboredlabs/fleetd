@@ -17,7 +17,7 @@ import type { ReviewFinding } from "./verdict_input.ts";
 import type { ReviewItem } from "./findings.ts";
 import type { Lane } from "./panel_rules.ts";
 import { runOf } from "./run.ts";
-import { asFinding, openFindings, roster, type Run } from "./plan.ts";
+import { asFinding, openFindings, roster, scopedVerdict, type Run } from "./plan.ts";
 import { ChangeRecords, parsePrUrl } from "../train/records.ts";
 import { getCouncil } from "./council_store.ts";
 import { reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
@@ -188,7 +188,8 @@ export function latest(db: HubDb, pr: string, opts?: { run?: Run; excludePatchId
     if ((!opts?.run && r.sha !== head) || seen.has(r.task_id)) continue;
     seen.add(r.task_id);
     try {
-      kept.push({ r, v: JSON.parse(r.data) as ReviewVerdict, lane: laneOf(db, r.task_id) });
+      const slot = opts?.run?.slots.find(s => s.taskId === r.task_id);
+      kept.push({ r, v: scopedVerdict(JSON.parse(r.data), r.n, slot), lane: laneOf(db, r.task_id) });
     } catch {
       continue;
     }
