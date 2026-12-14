@@ -1,7 +1,7 @@
 // Which Claude account work runs on (teams step 8, D200), in a person's words: Settings › AI's Claude row (a person's
 // own plan, the workspace's API key, who may use it, what leads run on) reads claude_accounts_get and says it so. Pure,
 // so the wording is tested without a hub.
-import type { ClaudeAccount, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonRef, UsageBreaker, UsageStatus } from "../../../shared/contracts";
+import type { ClaudeAccount, ClaudeAccountRow, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonRef, UsageBreaker, UsageStatus } from "../../../shared/contracts";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import { RUNNER_ID } from "../../../shared/providers";
 import { when } from "../live/when";
@@ -54,6 +54,12 @@ export function theirRunsOn(runsOn: ClaudeRunsOn, noMachine = false): string {
 
 /** A place a secret is kept or tried, as the person reads it: the hosted runner's machine is fleetd's computers. */
 const placeName = (machineId: string): string => (machineId === RUNNER_ID ? "fleetd's computers" : machineId);
+
+export function roomWords(row: Pick<ClaudeAccountRow, "room" | "limited" | "limitedUntil">, nowMs: number): string {
+  if (row.limitedUntil !== undefined) return `At its limit until ${when(row.limitedUntil, nowMs)}`;
+  if (row.limited) return "At its limit";
+  return row.room === undefined ? "Usage not reported" : `${String(row.room)}% left`;
+}
 
 /** Where a secret is, never what: "Sealed on buildbox and devbox." */
 export function sealedLine(sealedOn: ReadonlyArray<ClaudeSealedOn>): string {
@@ -117,7 +123,7 @@ const pausedFor = (breaker: UsageBreaker, nowMs: number): string => {
 
 /** One account's usage pauses, a line per machine: "Paused on devbox until today 15:00: usage limit reached." */
 export function accountPauses(account: ClaudeAccount, usage: ReadonlyArray<UsageStatus>, nowMs: number): Pause[] {
-  const key = (a: ClaudeAccount) => (a.kind === "hub" ? "hub" : a.personId);
+  const key = (a: ClaudeAccount) => (a.kind === "hub" ? "hub" : (a.accountId ?? a.personId));
   return usage.flatMap((m) =>
     (m.accounts ?? [])
       .filter((a) => key(a.account) === key(account) && a.breaker.state === "open")

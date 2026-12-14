@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 // Settings › AI's companies: three equal rows, each its name, how it is connected, and its controls. Sign in brings the
 // person's own plan, its sign-in in place; an admin's quiet Use an API key adds the workspace's key, sealed by main.
-// Once connected, the row's ⋯ menu holds the rest (another account, test, replace, the members' check, sign out,
-// remove). A member has one way, their own plan: Sign in alone, never a greyed key.
+// Once connected, the row's ⋯ menu holds the rest (add another account, test, replace, the members' check, sign out,
+// remove); Claude's accounts list under its row, each with its room left and its own Remove. A member has one way, their own plan: Sign in alone, never a greyed key.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, OpenaiStatusOutput } from "../../../shared/contracts";
@@ -10,7 +10,7 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-util";
-import { AiPage } from "./Ai";
+import { AiPage, PersonalPlans } from "./Ai";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -71,7 +71,10 @@ const answer = (tool: string, input: unknown) => {
     provider,
     leadsRunOn: { kind: "machine_login" },
     settings: claude.settings,
-    me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, ...(provider === "openai" && openaiPlan !== undefined ? { subscription: { connectedAt: AT, sealedOn: [], plan: openaiPlan } } : {}) },
+    me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, ...(provider === "openai" && openaiPlan !== undefined ? {
+      subscription: { connectedAt: AT, sealedOn: [], plan: openaiPlan },
+      accounts: [{ account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn: [], plan: openaiPlan, room: 81 }],
+    } : {}) },
   });
   switch (tool) {
     case "hub_info":
@@ -107,13 +110,16 @@ const answer = (tool: string, input: unknown) => {
       if (code === undefined) return ok({ loginUrl: "https://claude.ai/oauth/authorize?state=c1" });
       // A wrong code: Claude refuses it, and the sign-in waits on for the right one.
       if (code !== "right") return Promise.resolve({ ok: false as const, error: { code: "failed", message: "claude setup-token failed: OAuth error: Invalid code" } });
-      claude = { ...claude, me: { ...claude.me, person: SAM, mayUseHubApi: false, runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId } }, subscription: { connectedAt: AT, sealedOn: [], signedIn: true } } };
+      const account = { kind: "person" as const, personId: SAM.personId };
+      const subscription = { connectedAt: AT, sealedOn: [], signedIn: true as const };
+      claude = { ...claude, me: { ...claude.me, person: SAM, mayUseHubApi: false, runsOn: { kind: "account", account }, subscription, accounts: [{ account, ...subscription }] } };
       return ok({ signedIn: true, me: claude.me });
     }
     case "claude_subscription_remove": {
       if (claude.me !== undefined) {
-        const { subscription: _gone, ...rest } = claude.me;
-        claude = { ...claude, me: { ...rest, runsOn: { kind: "machine_login" } } };
+        const { subscription: _gone, accounts, ...rest } = claude.me;
+        const kept = accounts?.filter(({ account }) => account.kind === "person" && account.accountId !== (input as { accountId?: string }).accountId);
+        claude = { ...claude, me: kept?.[0] ? { ...rest, subscription: kept[0], accounts: kept } : { ...rest, runsOn: { kind: "machine_login" } } };
       }
       return ok({ me: claude.me });
     }
@@ -134,14 +140,12 @@ const answer = (tool: string, input: unknown) => {
   }
 };
 
-const render = async (calls: Call[] = []) => {
+const render = async (calls: Call[] = [], page = <AiPage />) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
       <UiProvider>
-        <DataProvider layer={createDataLayer(fake.hub)}>
-          <AiPage />
-        </DataProvider>
+        <DataProvider layer={createDataLayer(fake.hub)}>{page}</DataProvider>
       </UiProvider>,
     );
     await Promise.resolve();
@@ -260,6 +264,21 @@ it("turns members' use of the workspace keys off from a keyed row's menu", async
   expect(calls.find((c) => c.tool === "claude_settings_set")?.input).toEqual({ membersUseHubApi: false });
 });
 
+it("Account shows only personal plans and never tries to add on a single-account hub", async () => {
+  const calls: Call[] = [];
+  claude = { ...claude, me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, subscription: { connectedAt: AT, sealedOn: [] } } };
+  openaiPlan = "ChatGPT Plus";
+  await render(calls, <PersonalPlans />);
+  expect(dom.host.textContent).not.toContain("API key");
+  expect(shown("claude")).toContain("Usage not reported");
+  expect(shown("claude")).not.toContain("Add another account");
+  expect(shown("openai")).toContain("81% left");
+  expect(shown("openai")).toContain("Add another account");
+  await click(buttonIn(row("google"), "Sign in"));
+  await settle();
+  expect(calls.find((call) => call.tool === "model_signin")?.input).toEqual({ provider: "google" });
+});
+
 it("gives a member one way in, their own plan: Sign in runs ChatGPT's sign-in in place", async () => {
   role = "member";
   const calls: Call[] = [];
@@ -275,10 +294,10 @@ it("gives a member one way in, their own plan: Sign in runs ChatGPT's sign-in in
   await click(buttonIn(row("openai").querySelector("form[aria-label='Sign in']") ?? row("openai"), "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.filter((c) => c.tool === "model_signin").map((c) => c.input)).toEqual([{ provider: "openai" }, { provider: "openai", code: "http://localhost:1455/auth/callback?code=abc" }]);
-  // Signed in, the row says who, and its control is its menu (switch and sign out live there).
-  expect(shown("openai")).toBe("OpenAISigned in · ChatGPT Pro");
-  await pick(buttonIn(row("openai"), "OpenAI's menu"), "Sign out");
-  expect(document.body.textContent).toContain("Sign out of ChatGPT?");
+  expect(shown("openai")).toContain("81% left");
+  await click(buttonIn(row("openai"), "Add another account"));
+  await settle();
+  expect(calls.filter((c) => c.tool === "model_signin").at(-1)?.input).toEqual({ provider: "openai", add: true });
 });
 
 /** Types `value` into the row's open sign-in and presses its Sign in. */
@@ -291,7 +310,7 @@ const code = async (company: string, value: string) => {
   for (let i = 0; i < 3; i++) await settle();
 };
 
-it("signs a member in with Claude in place, retries cleanly after a wrong code, and switches account from the menu", async () => {
+it("signs a member in with Claude in place, retries cleanly after a wrong code, and adds another account", async () => {
   role = "member";
   const calls: Call[] = [];
   await render(calls);
@@ -313,8 +332,11 @@ it("signs a member in with Claude in place, retries cleanly after a wrong code, 
   expect(shown("claude")).toMatch(/^ClaudeSigned in/);
   expect(shown("claude")).toContain("Your Claude plan has reached its usage limit.");
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(1);
-  await pick(buttonIn(row("claude"), "Claude's menu"), "Sign in with another account");
+  // Their sign-in shows as their first account; Add another account connects a second one beside it.
+  expect(row("claude").querySelector("[aria-label='Your Claude accounts']")?.textContent).toContain("Account 1");
+  await click(buttonIn(row("claude"), "Add another account"));
   for (let i = 0; i < 3; i++) await settle();
+  expect(calls.filter((c) => c.tool === "claude_signin").at(-1)?.input).toEqual({ add: true });
   expect(row("claude").querySelector("form[aria-label='Sign in']")).not.toBeNull();
 });
 
@@ -360,9 +382,43 @@ it("rejects a malformed or refused Claude Code sign-in inline without saving, an
   for (let i = 0; i < 4; i++) await settle();
   expect(shown("claude")).toMatch(/^ClaudeSigned in/);
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(1);
-  await pick(buttonIn(row("claude"), "Claude's menu"), "Sign out");
-  await click(buttonIn(document.body, "Sign out"));
+  await click(buttonIn(row("claude"), "Remove"));
+  await click(buttonIn(document.querySelector<HTMLElement>("[role='alertdialog'], [role='dialog']") ?? document, "Remove"));
   for (let i = 0; i < 4; i++) await settle();
   expect(calls.some((c) => c.tool === "claude_subscription_remove")).toBe(true);
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(0);
+});
+
+it("lists a person's Claude accounts with the room each has left, and removes just the one asked", async () => {
+  const calls: Call[] = [];
+  const second = `${SAM.personId}.${"b".repeat(32)}`;
+  const sealedOn = [{ machineId: "devbox", fingerprint: "ab12cd34" }];
+  claude = {
+    ...claude,
+    me: {
+      person: SAM,
+      mayUseHubApi: false,
+      runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId, accountId: second } },
+      subscription: { connectedAt: AT, sealedOn },
+      accounts: [
+        { account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn, limitedUntil: "2027-01-01T15:00:00.000Z" },
+        { account: { kind: "person", personId: SAM.personId, accountId: second }, connectedAt: AT, sealedOn, room: 62 },
+      ],
+    },
+  };
+  await render(calls);
+  const line = (n: number) => {
+    const found = row("claude").querySelector<HTMLElement>(`[aria-label='Account ${String(n)}']`);
+    if (!found) throw new Error("Account row missing");
+    return found;
+  };
+  // Their existing sign-in is the first; each says how much it has left.
+  expect(line(1).textContent).toContain("At its limit until");
+  expect(line(2).textContent).toContain("62% left");
+  await click(buttonIn(line(2), "Remove"));
+  await click(buttonIn(document.querySelector<HTMLElement>("[role='alertdialog'], [role='dialog']") ?? document, "Remove"));
+  for (let i = 0; i < 4; i++) await settle();
+  expect(calls.find((c) => c.tool === "claude_subscription_remove")?.input).toEqual({ accountId: second });
+  expect(row("claude").querySelector("[aria-label='Account 2']")).toBeNull();
+  expect(line(1).textContent).toContain("At its limit until");
 });
