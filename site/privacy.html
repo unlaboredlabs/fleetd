@@ -117,7 +117,7 @@
         <tr><th scope="row">Stripe</th><td>Payments, invoices and tax</td></tr>
         <tr><th scope="row">Cloudflare</th><td>Hosting fleetd.sh and the phone app’s updates, DNS, network protection, file storage and email routing</td></tr>
         <tr><th scope="row">PlanetScale</th><td>Database</td></tr>
-        <tr><th scope="row">Better Stack</th><td>Uptime monitoring and alerts</td></tr>
+        <tr><th scope="row">openstatus</th><td>Uptime checks, alerts and hosting the status page</td></tr>
         <tr><th scope="row">A cloud computer provider in the EU</th><td>The computers your agents run on</td></tr>
         <tr><th scope="row">GitHub</th><td>The GitHub App your bots reach your repositories with, and running our deploys and backups</td></tr>
         <tr><th scope="row">Blacksmith</th><td>The machines our builds and backups run on; a backup passes a copy of the database through them</td></tr>
@@ -172,13 +172,13 @@
     <p>fleetd isn’t meant for anyone under 18, and we don’t knowingly collect children’s data.</p>
 
     <h2 id="cookies">Cookies</h2>
-    <p>fleetd itself doesn’t use tracking, advertising or analytics cookies. Every cookie fleetd sets is needed for the service to work, so we don’t show a cookie banner. The status page is the exception, below.</p>
+    <p>fleetd itself doesn’t use tracking, advertising or analytics cookies. Every cookie fleetd sets is needed for the service to work, so we don’t show a cookie banner.</p>
     <ul>
       <li><b>app.fleetd.dev</b> sets a cookie that keeps you signed in (<code>__Host-fleetd_web</code>, 7 days). While you sign in, it sets one more for up to 10 minutes (<code>__Host-fleetd_signin</code>), and another while you connect GitHub (<code>__Host-fleetd_github</code>, 10 minutes).</li>
       <li><b>A share link</b> sets its own cookie on its own address once you open it (<code>__Host-fleetd_preview</code>, an hour, renewed while you use it).</li>
       <li><b>The app in your browser</b> keeps your layout and choices, unsent drafts, and a copy of your bot list and recent chats in your browser’s local storage, so it opens quickly and works while offline. The copy is deleted when you sign out.</li>
       <li><b>fleetd.sh</b> stores only your light or dark theme choice, in your browser’s local storage.</li>
-      <li><b>Our status page</b>, fleetd.betteruptime.com, is hosted by Better Stack on its own address. It sets Google Analytics and Google Ads cookies (<code>_ga</code>, <code>_ga_…</code>, <code>_gcl_au</code>) and Better Stack’s own (<code>_bs</code>) there, kept for up to about 13 months. They stay on Better Stack’s address and never reach fleetd.dev or app.fleetd.dev.</li>
+      <li><b>Our status page</b>, <a href="https://status.fleetd.dev">status.fleetd.dev</a>, is hosted by openstatus and sets no cookies. When you visit, your browser also sends a request to Sentry, which openstatus uses to monitor errors on that page.</li>
       <li><b>Stripe’s</b> checkout and <b>WorkOS’s</b> sign-in pages set their own cookies, under their own policies. They use them for security and fraud prevention, and WorkOS’s page also sets a Datadog cookie that it uses to monitor how its page works.</li>
     </ul>
 
@@ -201,7 +201,7 @@
       <a href="/support">Support</a>
       <a href="/security">Security</a>
       <a href="/subprocessors">Subprocessors</a>
-      <a href="https://fleetd.betteruptime.com">Status</a>
+      <a href="https://status.fleetd.dev">Status</a>
     </nav>
   </div>
   <nav aria-label="Footer">
