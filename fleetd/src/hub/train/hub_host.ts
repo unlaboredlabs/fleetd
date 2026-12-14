@@ -6,6 +6,7 @@
 import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
+import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "../leads/index.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
@@ -425,14 +426,21 @@ export class HubHost implements TrainHost {
     return run;
   }
 
-  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string, mainRed?: string): Promise<void> {
+  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string, notice?: string | ReviewLimitNotice): Promise<void> {
+    const reviewLimit = typeof notice === "object" ? notice : undefined;
     // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
     if (startIfAbsent === "review") {
       const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId], funding: [] } : undefined);
-      if (lead.kind === "started") return; // the first turn already carries the request
+      if (lead.kind === "started") return reviewLimit?.accepted();
       if (lead.kind === "held") throw lead.error;
     }
-    if (mainRed !== undefined) {
+    if (reviewLimit) {
+      const { fold } = reviewLimit;
+      if (!leads(this.hub).wakes.onItsWay(r, trigger => trigger.kind === "line" && trigger.fold === fold)) {
+        leadWakes(this.hub).trigger(r, { kind: "line", line: "train", text: line, workstreamId, fold, reviewLimit });
+      }
+    } else if (typeof notice === "string") {
+      const mainRed = notice;
       const area = leads(this.hub);
       if (area.records.leadGet(r) && !area.wakes.onItsWay(r, (trigger) => trigger.kind === "line" && trigger.mainRed === mainRed)) {
         leadWakes(this.hub).trigger(r, { kind: "line", line: "train", text: line, mainRed, fold: `main-red:${mainRed}` });

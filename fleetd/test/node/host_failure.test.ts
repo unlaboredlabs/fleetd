@@ -79,6 +79,21 @@ test("a proxy cooldown that names its reset is a rate limit until then, whatever
   expect([bare.class, bare.resetAt]).toEqual(["rate_limit", iso(NOW + 4 * MIN + 15_000)]);
 });
 
+/** 2026-12-13 08:27 to 12-14 10:10 UTC: CLIProxyAPI turned away a pair of claude-sonnet-5-5 requests every 10 s with
+ * these words, "retry after" where it used to say "reset after". The 96 h was never read, so each was a short rate
+ * limit, tried again for a day. */
+test("a proxy cooldown that says retry after a long span is the model's limit until then", () => {
+  const text =
+    "API Error: Request rejected (429) · All credentials for model claude-sonnet-5-5 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 96h49m25s)";
+  const span = (96 * 3600 + 49 * 60 + 25) * 1000;
+  expect(gatewayLimit(text, NOW)).toEqual({ class: "usage_limit", resetMs: NOW + span, model: "claude-sonnet-5-5" });
+  const f = classify(make({ isError: true, apiErrorStatus: 429, text, nowMs: NOW }))!;
+  expect([f.class, f.resetAt, f.model]).toEqual(["usage_limit", iso(NOW + span), "claude-sonnet-5-5"]);
+  // A short rest stays a rate limit, whichever word the proxy uses.
+  const short = text.replace("96h49m25s", "4m15s");
+  expect(gatewayLimit(short, NOW)).toEqual({ class: "rate_limit", resetMs: NOW + 4 * MIN + 15_000, model: "claude-sonnet-5-5" });
+});
+
 test("auth_unavailable with an upstream rate or usage limit classifies as that limit, not pool_exhausted", () => {
   const rateText =
     "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.)";

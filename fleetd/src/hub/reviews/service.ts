@@ -6,7 +6,7 @@ import { redact } from "../../shared/redact.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { tellWriter } from "../train/back.ts";
 import { prNote } from "../train/events.ts";
-import type { Pull, TrainGitHub } from "../train/github.ts";
+import { held, type Pull, type TrainGitHub } from "../train/github.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
@@ -789,18 +789,60 @@ export class Reviews implements ReviewGate {
       this.host.workstream(change.workstreamId)?.open;
   }
 
-  private async sendWhileWaiting(change: Change, run: Run, fixes: StoredFinding[], retry: boolean) {
-    const author = change.taskId;
-    if (!author || (run.writer !== undefined && run.writer !== author) || (run.deliveryError && !retry)) return;
-    let pull: Pull;
-    try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { return; }
+  private stillWaiting(change: Change, run: Run, retry: boolean) {
     const live = this.train.records.get(change.changeId);
-    if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== run.headSha ||
-        pull.head.ref !== change.branch || !live || live.taskId !== author || live.headSha !== run.headSha || live.patchId !== run.patchId ||
-        !["reviewing", "ci", "rebasing"].includes(live.state) || !this.eligibleWriter(live, author, retry)) return;
+    if (!live || live.taskId !== change.taskId || live.headSha !== run.headSha || live.patchId !== run.patchId ||
+        !["reviewing", "ci", "rebasing"].includes(live.state)) return;
     if (!retry && !run.slots.some(s => s.waiting && s.taskId && this.host.task(s.taskId)?.parked)) return;
     if (run.slots.some(s =>
       s.taskId && this.db.query<{ n: number }, [string]>("SELECT n FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(s.taskId)?.n !== s.reportId)) return;
+    return live;
+  }
+
+  private async partialPull(change: Change, run: Run) {
+    let pull: Pull;
+    try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { return; }
+    if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== run.headSha ||
+        pull.head.ref !== change.branch) return;
+    return pull;
+  }
+
+  private async partialLimit(change: Change, run: Run, fixes: StoredFinding[]) {
+    const { changeId, headSha, projectRef, workstreamId } = change;
+    const { records } = this.train;
+    const key = (finding: StoredFinding) => `review-limit:${deliveryKey(finding)}`;
+    const unseen = (finding: StoredFinding) => records.wait(changeId, key(finding))?.head !== headSha;
+    const fresh = fixes.filter(unseen);
+    if (!fresh.length) return;
+    const current = async () => {
+      const pull = await this.partialPull(change, run);
+      if (!pull || held(pull) || this.stopped.signal.aborted) return false;
+      const active = runOf(this.db, changeId);
+      const order = this.host.workstream(workstreamId);
+      return !!active && active.generation === run.generation && !active.pending && !active.settled && !active.deliveryError &&
+        !!order?.open && sameRef(order.projectRef, projectRef) && !!this.stillWaiting(change, run, false) && fresh.every(unseen);
+    };
+    if (!await current()) return;
+    const accepted = () => {
+      if (!this.current(change)) return;
+      this.db.transaction(() => {
+        for (const finding of fresh) records.startWait(change, key(finding), headSha, this.nowMs(), "notified");
+      })();
+    };
+    const claims = fresh.map(finding => oneLine(redact(finding.claim), 150)).join("; ");
+    const text = `At the round limit on ${change.repo}@${short(headSha)}, review is paused for usage. ` +
+      `Read ${fresh.length} submitted ${fresh.length === 1 ? "blocker" : "blockers"} with review_read. ` +
+      `No automatic writer handoff. Wait for all verdicts before a round decision. Findings: ${claims}`;
+    void this.host.wakeLead(projectRef, prNote(changeId, change.prUrl, text), "review", workstreamId,
+      { fold: `review-limit:${changeId}:${headSha}`, current, accepted }).catch(error => console.warn(`reviews: lead not notified: ${error}`));
+  }
+
+  private async sendWhileWaiting(change: Change, run: Run, fixes: StoredFinding[], retry: boolean) {
+    const author = change.taskId;
+    if (!author || (run.writer !== undefined && run.writer !== author) || (run.deliveryError && !retry)) return;
+    if (!await this.partialPull(change, run)) return;
+    const live = this.stillWaiting(change, run, retry);
+    if (!live || !this.eligibleWriter(live, author, retry)) return;
     const message = this.message(live, run, author, fixes);
     run.writer = author;
     run.deliveryError = "Delivery to the writer was interrupted. Check whether the writer received the findings.";
@@ -908,9 +950,13 @@ export class Reviews implements ReviewGate {
             this.limit(change, hold.why);
             return { kind: "blocked" };
           }
-        } else if ((run.deliveryError || run.slots.some(slot => slot.waiting)) && (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 < MAX_ROUNDS + (record?.extraRounds ?? 0)) {
+        } else if (run.deliveryError || run.slots.some(slot => slot.waiting)) {
+          const atLimit = (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 >= MAX_ROUNDS + (record?.extraRounds ?? 0);
           const fixes = partialFixes(run, reports);
-          if (fixes.length) {
+          if (atLimit) {
+            if (!run.deliveryError) await this.partialLimit(change, run, fixes);
+            if (!this.current(change)) return { kind: "pending" };
+          } else if (fixes.length) {
             await this.sendWhileWaiting(change, run, fixes, retryWriter);
             if (!this.current(change)) return { kind: "pending" };
             if (!run.pending && run.deliveryError) this.request(run, "dispute", run.deliveryError);

@@ -4,7 +4,7 @@
 // does.
 import { join } from "node:path";
 import { turnInputs } from "../../shared/turn_inputs.ts";
-import { gatewayModel } from "../../shared/limit_text.ts";
+import { COOLDOWN, gatewayModel } from "../../shared/limit_text.ts";
 import { headUtf16, tailUtf16 } from "../text.ts";
 import { ALWAYS_DISALLOWED } from "../runner/claude_spec.ts";
 import { isActive, RESUME_REFUSED, type FailureClass, type PermissionDecision, type RunEnd, type RunFailure, type RunInfo, type RuntimeMode, type SessionSummary, type ThreadItem } from "./types.ts";
@@ -140,6 +140,14 @@ export function isModelRefused(failure: RunFailure, sessionModel: string | undef
   if (sessionModel === undefined || failure.model !== sessionModel) return false;
   if (failure.class === "invalid_request") return true;
   return failure.class === "pool_exhausted" && gatewayModel(failure.message) === sessionModel;
+}
+
+/** Whether a failed run means the gateway has `sessionModel` itself cooling down ("All credentials for model X are
+ * cooling down"): a limit on that one model, not on the login, so another model may still answer. Not a refusal:
+ * nothing about the model is flagged, the session only goes on without it (`#fallBack`). */
+export function isModelCooling(failure: RunFailure, sessionModel: string | undefined): boolean {
+  if (sessionModel === undefined || failure.model !== sessionModel) return false;
+  return (failure.class === "usage_limit" || failure.class === "rate_limit") && COOLDOWN.test(failure.message);
 }
 
 export type RunOutcome =

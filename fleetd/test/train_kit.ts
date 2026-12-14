@@ -830,8 +830,9 @@ export class FakeHost implements TrainHost {
     const r = Bun.spawnSync(argv, { cwd: this.checkout, env: GIT_ENV, stdout: "pipe", stderr: "pipe" });
     return { exitCode: r.exitCode, outputTail: `${r.stdout}${r.stderr}` };
   }
-  async wakeLead(_r: ProjectRef, line: string) {
+  async wakeLead(_r: ProjectRef, line: string, _start?: "review", _order?: string, notice?: Parameters<TrainHost["wakeLead"]>[4]) {
     this.wakes.push(line);
+    if (typeof notice === "object") notice.accepted();
   }
   whoMerges(): { merges: Merger; rules: RiskRules } {
     return this.who ?? { merges: "fleetd", rules: { itself: [], person: [] } };
