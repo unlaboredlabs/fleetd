@@ -147,6 +147,26 @@ test.each(["filled", "dismissed"])("a warm lead gets the task's %s sign-in with 
   expect(messages[1]).not.toContain("shop.example");
 });
 
+test("a quiet mirrored @bot reply does not consume a warm lead's sign-in update", async () => {
+  const { hub, clock, ownerDevice } = k;
+  const { requestId } = await taskForm();
+  const messages: string[] = [];
+  writeQueue(hub).send = async (_thread, text) => {
+    messages.push(text);
+    return { queued: false };
+  };
+  await send(hub, ownerDevice, { projectRef: PROJECT, text: "@Blog status?", mentions: [{ kind: "bot", ...OTHER }], clientRequestId: "blog" });
+  clock.advance(1000);
+  await submit(requestId, { username: USER, password: PASSWORD });
+  clock.advance(1000);
+  chat(hub).add(OTHER, { author: "lead", text: "Blog ready." });
+  expect(chat(hub).page(PROJECT, undefined, undefined, 10).messages.at(-1)?.mentionFrom?.projectId).toBe(OTHER.projectId);
+  clock.advance(1000);
+  await send(hub, ownerDevice, { projectRef: PROJECT, text: "Is the sign-in done?", clientRequestId: "confirm" });
+  expect(messages).toHaveLength(2);
+  expect(messages[1]).toContain("The person filled the sign-in form for shop.example");
+});
+
 test("another bot wakes the lead after a task's sign-in: the form is gone and the recap says it was filled", async () => {
   const { hub } = k;
   delete found.sendAsAgent;

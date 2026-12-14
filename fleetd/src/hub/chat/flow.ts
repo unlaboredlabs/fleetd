@@ -864,7 +864,7 @@ function settledSignIns(hub: Hub, message: ChatMessage): string {
          SELECT json_extract(data, '$.createdAt') FROM chat_messages
          WHERE machine_id = ?3 AND project_id = ?4 AND seq < ?5 AND held = 0
            AND json_extract(data, '$.author') IN ('human', 'agent') AND json_extract(data, '$.history') IS NULL
-           AND json_extract(data, '$.lead.to') IS NULL
+           AND json_extract(data, '$.delivery') IN ('turn', 'steer', 'now')
          ORDER BY seq DESC LIMIT 1
        ), ''))
      ORDER BY json_extract(data, '$.answeredAt') DESC, n DESC LIMIT 5`,
