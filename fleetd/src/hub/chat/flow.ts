@@ -29,15 +29,17 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals, openRequests, projectOf } from "../approvals/index.ts";
 import { chatItem } from "../approvals/outcome.ts";
+import { readRequest } from "../approvals/store.ts";
 import { ExecutorError } from "../executor/error.ts";
 import { executors } from "../executor/index.ts";
 import { fromExecutor, READ_TIMEOUT_MS } from "../executor/rules.ts";
 import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
-import { leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
+import { LEAD_FRESH_AFTER_MS, leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
 import { CONNECT_MODEL } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
+import { itemLine } from "../leads/recap.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
@@ -853,6 +855,24 @@ export async function movedChatPrompt(hub: Hub, r: ProjectRef, message: ChatMess
   return chatPrompt(hub, message, prompts(hub.db).current(r), files, cut);
 }
 
+function settledSignIns(hub: Hub, message: ChatMessage): string {
+  const project = message.projectRef;
+  const rows = hub.db.all<{ data: string }>(
+    `SELECT data FROM requests WHERE project_key = ?1 AND kind = 'secret' AND state IN ('stored', 'withdrawn')
+       AND json_extract(data, '$.secureInput.signIn') IS NOT NULL
+       AND json_extract(data, '$.answeredAt') >= MAX(?2, COALESCE((
+         SELECT json_extract(data, '$.createdAt') FROM chat_messages
+         WHERE machine_id = ?3 AND project_id = ?4 AND seq < ?5 AND held = 0
+           AND json_extract(data, '$.author') IN ('human', 'agent') AND json_extract(data, '$.history') IS NULL
+           AND json_extract(data, '$.delivery') IN ('turn', 'steer', 'now')
+         ORDER BY seq DESC LIMIT 1
+       ), ''))
+     ORDER BY json_extract(data, '$.answeredAt') DESC, n DESC LIMIT 5`,
+    [projectKey(project), isoMs(hub.clock.now() - LEAD_FRESH_AFTER_MS), project.machineId, project.projectId, message.seq],
+  );
+  return rows.reverse().map(({ data }) => `System: ${itemLine(chatItem(readRequest(data).request))}\n\n`).join("");
+}
+
 function chatPrompt(hub: Hub, message: ChatMessage, set: PromptSet, files: string, cut: ChatMessage[]): string {
   const writer = writerName(hub.db, message.person);
   const aside = cut.map((m) => {
@@ -860,7 +880,7 @@ function chatPrompt(hub: Hub, message: ChatMessage, set: PromptSet, files: strin
     return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };
   });
   const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside, message.messageId)}` : files;
-  return forLead(set, message, replied(hub, message), told, writer, when(hub, message));
+  return settledSignIns(hub, message) + forLead(set, message, replied(hub, message), told, writer, when(hub, message));
 }
 
 /** The message's files placed on the lead's running machine, as the lines the lead reads after its text. */

@@ -4,11 +4,12 @@
 import { describe, expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { showRequest } from "../src/hub/chat/flow.ts";
-import { chat } from "../src/hub/chat/index.ts";
+import { chat, type NewMessage } from "../src/hub/chat/index.ts";
 import { isChatVisible } from "../src/hub/chat/rules.ts";
 import { answer as memoryAnswer } from "../src/hub/memory/calls.ts";
 import { putMemoryChange } from "../src/hub/memory/changes_store.ts";
 import { Memory, projectTarget } from "../src/hub/memory/index.ts";
+import { people } from "../src/hub/people/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -16,6 +17,34 @@ import type { ChatActivityEventData, ChatMessage } from "../src/shared/contracts
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 describe("chat keeps only messages and what waits on the person", () => {
+  const waits: Record<string, NewMessage> = {
+    question: { author: "lead", text: "Ship it?" },
+    ask: { author: "lead", text: "[reply:ask] Choose a release date." },
+    approval: { author: "lead", item: { kind: "command_approval", requestId: "Q1", state: "open", machineId: PROJECT.machineId } },
+    secret: { author: "lead", item: { kind: "secret_request", requestId: "Q1", state: "open", name: "API_KEY", sink: "env:API_KEY", text: "Enter the API key" } },
+    memory: { author: "system", remembered: { scope: "project", text: "Allow deploys", hold: "waiting" } },
+  };
+  for (const [kind, wait] of Object.entries(waits)) {
+    test(`needs-you: ${kind} has a visible action in this chat`, () => {
+      const { hub, done } = testHub();
+      try {
+        people(hub).ensureOwner();
+        const store = chat(hub);
+        const { message } = store.add(PROJECT, wait);
+        const state = store.state(PROJECT, false);
+        expect(state.needsYou).toBe(true);
+        expect(store.page(PROJECT, undefined, undefined, 50).messages).toEqual([message]);
+        if (wait.item || wait.remembered) expect(state.openItems?.map((item) => item.messageId)).toEqual([message.messageId]);
+        else {
+          store.add(PROJECT, { author: "human", text: "Tomorrow." });
+          expect(store.state(PROJECT, false).needsYou).toBe(false);
+        }
+      } finally {
+        done();
+      }
+    });
+  }
+
   test("open approval cards, sign-in/secret forms, open 1Password imports, and held memory rules are never hidden; old system lines and settled cards are hidden but never deleted", async () => {
     const { hub, clock, done } = testHub();
     try {

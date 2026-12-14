@@ -10,7 +10,7 @@
   "streamFps": 49,
   "keyP95Ms": 11.7,
   "keyRefP50Ms": 2,
-  "keyOverMs": 4,
+  "keyCpuPercent": 65,
   "chatOpenBlankFrames": 0,
   "chatOpenMovedPx": 0,
   "botSettingsShownMs": 284
