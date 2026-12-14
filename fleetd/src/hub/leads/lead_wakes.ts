@@ -24,7 +24,7 @@ import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inp
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
-import { byAsker, orderPayer } from "./payer.ts";
+import { byAsker, orderPayer, turnPayer } from "./payer.ts";
 import { incidentStalls } from "./incident.ts";
 import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
@@ -462,7 +462,7 @@ export class LeadWakes {
     // (`ask` is set inside the closure above, so TypeScript can't see it.)
     const reminder = ask as { ids: string[] } | undefined | null;
     const reminded = reminder && triggers.some((t) => t.kind === "line" && t.line === "unanswered") ? reminder.ids : [];
-    const { later: notNow } = byAsker(this.hub, r, [...reminded, ...cut]);
+    const { now: theirsNow, later: notNow } = byAsker(this.hub, r, [...reminded, ...cut]);
     if (notNow.length) {
       triggers = triggers.flatMap((t) => {
         if (t.kind !== "line" || !t.cutOff?.messageIds) return [t];
@@ -476,9 +476,12 @@ export class LeadWakes {
     }
     const payerOf = new Map<string, string>();
     const payer = (id: string) => payerOf.get(id) ?? payerOf.set(id, JSON.stringify(orderPayer(this.hub, id))).get(id)!;
+    // A person's reminder or cut-off message makes the turn theirs: an order of anyone else's waits for its own.
+    const asker = theirsNow.length ? turnPayer(this.hub, r, { kind: "unknown", asked: theirsNow }) : undefined;
     const firstOrder = triggers.find((t) => t.workstreamId !== undefined)?.workstreamId;
     if (firstOrder !== undefined) {
-      const later = triggers.filter((t) => t.workstreamId !== undefined && payer(t.workstreamId) !== payer(firstOrder));
+      const first = asker !== undefined ? JSON.stringify(asker) : payer(firstOrder);
+      const later = triggers.filter((t) => t.workstreamId !== undefined && payer(t.workstreamId) !== first);
       for (const t of later) this.trigger(r, t);
       if (later.length) triggers = triggers.filter((t) => !later.includes(t));
     }

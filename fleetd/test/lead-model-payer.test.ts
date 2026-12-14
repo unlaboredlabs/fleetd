@@ -198,6 +198,29 @@ test("Ada's reminder and Bo's cut-off message in one wake go as two turns, each 
   expect(sends.map(on)).toEqual([person(ada), person(bo)]);
 });
 
+test("Ada's reminder and the result of Bo's order in one wake go as two turns: his order's never on her sign-in", async () => {
+  const { hub, sends, said, on } = hubOf();
+  const area = leads(hub);
+  const wire = leadWiring(hub);
+  setFact(hub, bot, [said(ada).messageId], "queued");
+  wire.hooks.unansweredAsk = () => dueAskOf(hub, bot, false);
+  wire.ports.send = async (target, text, id) => {
+    await sendBrief(hub, target, text, id);
+    return false;
+  };
+  const order = workstream(hub, bot, "Ship web");
+  area.records.workstreamPut({ ...order, startedBy: bo, source: { ...order.source, text: "Ship web", at: order.createdAt } });
+  store(hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model: MODEL, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+  const result = { kind: "line", line: "task_result", workstreamId: order.workstreamId, text: "Bo's agent is done" } as const;
+  await flush(area, [{ kind: "line", line: "unanswered", text: "unanswered" }, result]);
+  expect(sends.map(on)).toEqual([person(ada)]);
+  expect(JSON.stringify(sends[0])).not.toContain("Bo's agent is done");
+  expect(area.wakes.pending(bot, (t) => t.workstreamId === order.workstreamId)).toBe(true);
+  (hub.clock as unknown as { ms: number }).ms += 1_000;
+  await flush(area, [result]);
+  expect(sends.map(on)).toEqual([person(ada), person(bo)]);
+});
+
 test("a restart's cut-off messages of Ada and Bo go in one turn each, on their own sign-ins; the hub's own token's goes on its own, on the hub's", async () => {
   const { hub, sends, said, on } = hubOf();
   const area = leads(hub);
