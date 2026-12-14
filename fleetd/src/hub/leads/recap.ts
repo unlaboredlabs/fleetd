@@ -57,7 +57,7 @@ const blocksSummed = (text: string) =>
   text.replace(/^ {0,3}(`{3,}|~{3,})[ \t]*fleetd-block[^\n]*\n([\s\S]*?)(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gmu, (_all, _fence: string, json: string) => blockLine(json));
 
 /** A card in the chat as one line: an approval and how it went, a secret asked for. */
-function itemLine(item: ChatItem): string {
+export function itemLine(item: ChatItem): string {
   if (item.kind === "secret_request" && item.secureInput?.signIn) {
     const { site, signIn } = item.secureInput;
     const form = `sign-in form for ${oneLine(site.domain, NAME_CHARS)}`;

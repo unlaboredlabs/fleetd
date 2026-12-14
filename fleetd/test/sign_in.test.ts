@@ -6,13 +6,17 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { requestOutcome } from "../src/hub/approvals/outcome.ts";
-import { showRequest } from "../src/hub/chat/flow.ts";
+import { send, showRequest } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start as startLeads } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { answer, found } from "../src/hub/project_lead/bridge.ts";
+import { writeQueue } from "../src/hub/queue/index.ts";
+import { steerTasks } from "../src/hub/steer/index.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -90,10 +94,8 @@ test("no vault login: the form opens as a request sealed to the hub's key, once 
   expect((await refused(open({}))).message).toContain("at least one field");
 });
 
-test("another bot wakes the lead after a task's sign-in: the form is gone and the recap says it was filled", async () => {
+async function taskForm() {
   const { hub } = k;
-  delete found.sendAsAgent;
-  delete found.noteSent;
   startLeads(hub);
   const launches: string[] = [];
   Object.assign(leadWiring(hub).ports, {
@@ -103,12 +105,53 @@ test("another bot wakes the lead after a task's sign-in: the form is gone and th
       return `shop-lead-${launches.length}`;
     },
   });
-  await leads(hub).start(PROJECT);
+  const { threadId } = await leads(hub).start(PROJECT);
+  const at = new Date(hub.clock.now()).toISOString();
+  store(hub).threadUpsert({
+    thread: { ...PROJECT, threadId, title: "Lead", status: "idle", lastProgressAt: at, asOf: at, headline: "", latestMessageTail: "", stale: false },
+  });
+  const { taskId } = TaskRecords.create(hub.db.conn, {
+    projectRef: PROJECT, taskId: "", workstreamId: "W1", title: "Upload", kind: "write", state: "running", attempt: 1,
+    prompt: "Upload", createdAt: at, threadRef: { machineId: M, threadId: "writer" },
+  });
+  const taskMessages: string[] = [];
+  steerTasks(hub).message = async (_caller, _id, text) => { taskMessages.push(text); };
 
   const session = `B${"2".repeat(32)}`;
-  const agent = { kind: "task", taskId: "T1" } as const;
+  const agent = { kind: "task", taskId } as const;
   browserSession(k, session, PROJECT, { taskId: agent.taskId });
   const { requestId } = await open({ username: "#email", password: "#pw" }, session, { ...lead, agent });
+  return { launches, taskMessages, requestId: requestId! };
+}
+
+test.each(["filled", "dismissed"])("a warm lead gets the task's %s sign-in with the immediate human follow-up", async (result) => {
+  const { hub } = k;
+  const { launches, taskMessages, requestId } = await taskForm();
+  const messages: string[] = [];
+  writeQueue(hub).send = async (_thread, text) => {
+    messages.push(text);
+    return { queued: false };
+  };
+  if (result === "filled") await submit(requestId, { username: USER, password: PASSWORD });
+  else await k.call(k.ownerDevice, "sign_in_dismiss", { requestId });
+  expect(taskMessages).toHaveLength(1);
+  expect(woken).toEqual([]);
+  k.clock.advance(1);
+  await send(hub, k.ownerDevice, { projectRef: PROJECT, text: "Is the sign-in done?", clientRequestId: "confirm" });
+  expect(launches).toHaveLength(1);
+  expect(messages[0]).toContain("Is the sign-in done?");
+  expect(messages[0]).toContain(result === "filled" ? "The person filled the sign-in form for shop.example" : "The sign-in form for shop.example was withdrawn");
+  expect(messages[0]).not.toContain(USER);
+  expect(messages[0]).not.toContain(PASSWORD);
+  await send(hub, k.ownerDevice, { projectRef: PROJECT, text: "Thanks", clientRequestId: "thanks" });
+  expect(messages[1]).not.toContain("shop.example");
+});
+
+test("another bot wakes the lead after a task's sign-in: the form is gone and the recap says it was filled", async () => {
+  const { hub } = k;
+  delete found.sendAsAgent;
+  delete found.noteSent;
+  const { launches, requestId } = await taskForm();
   await showRequest(hub, requestId!);
   const history = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages;
   expect(chat(hub).state(PROJECT, false).needsYou).toBe(true);
