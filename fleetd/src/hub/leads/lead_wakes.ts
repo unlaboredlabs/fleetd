@@ -24,7 +24,7 @@ import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inp
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
-import { byAsker, orderPayer, turnPayer } from "./payer.ts";
+import { byAsker, orderPayer, ordersWaitingForAccount, turnPayer } from "./payer.ts";
 import { incidentStalls } from "./incident.ts";
 import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
@@ -258,7 +258,11 @@ export class LeadWakes {
     const project = store(this.hub).projectGet(r);
     const lead = clean ? undefined : this.records.leadGet(r);
     const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
-    if (!queuedDrafts && open.some(work => !work.brief)) queuedDrafts = writeQueue(this.hub).queuedDrafts(r, lead && threadOf(lead));
+    if (!queuedDrafts && open.some(work => !work.brief)) {
+      // An order whose payer has no account to run on waits for them: no other payer's turn is told to take it up.
+      const waiting = ordersWaitingForAccount(this.hub, r, open.flatMap((work) => (work.brief ? [] : [work.workstreamId])), lead ? threadOf(lead).machineId : r.machineId);
+      queuedDrafts = new Set([...writeQueue(this.hub).queuedDrafts(r, lead && threadOf(lead)), ...waiting.keys()]);
+    }
     const workstreams = open.filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
     const since = lead?.lastWakeAt;
     const requests = openRequests(this.hub, r, 50);

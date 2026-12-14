@@ -430,7 +430,7 @@ test("Ada's order left out of Bo's fresh launch and closed before her turn goes 
   }
 });
 
-test("Bo's order left out of Ada's fresh launch, with no sign-in of his, waits open with one line naming his", async () => {
+test("Bo's order, with no sign-in of his, waits open for him with one line naming his: never in Ada's launch, restart or wake", async () => {
   const { hub, said, area, orders, queue, stop } = twoOrders({ boSignedIn: false });
   try {
     leadWiring(hub).ports.launch = async () => "new-lead";
@@ -441,6 +441,18 @@ test("Bo's order left out of Ada's fresh launch, with no sign-in of his, waits o
     const lines = events(hub).page(0).events.flatMap((e) => (e.type === "chat.activity" ? [(e.data as { label: string }).label] : []))
       .filter((label) => label.includes("Bo report"));
     expect(lines).toEqual(["Waiting for Bo's ChatGPT sign-ins: none is connected. “Bo report” waits for them."]);
+    // It waits for him: no other payer's turn is told to take it up, a wake's digest or a restart for Ada's message.
+    expect(area.wakes.digest(bot)).not.toContain("Bo report");
+    const restarts: { payer?: Whose; prompt: string }[] = [];
+    leadWiring(hub).ports.launch = async (_m, req) => (restarts.push({ ...(req.payer ? { payer: req.payer } : {}), prompt: req.prompt }), "restarted");
+    expect(await area.switchSoon(bot)).toBe(true);
+    expect(restarts.map((l) => l.payer)).toEqual([{ person: ada.personId }]);
+    expect(restarts[0]!.prompt).toContain("Work on Ada's report");
+    expect(restarts[0]!.prompt).not.toContain("Bo report");
+    expect(restarts[0]!.prompt).not.toContain("Work on Bo's report");
+    // Once he signs in, it is his to run again.
+    new ModelAccountStore(hub.db, openai).putSubscription(bo.personId, signin);
+    expect(area.wakes.digest(bot)).toContain("Bo report");
   } finally {
     stop();
   }

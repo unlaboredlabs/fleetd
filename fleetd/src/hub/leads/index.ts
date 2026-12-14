@@ -14,9 +14,9 @@ import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
 import type { FollowUp } from "../checklist/follow_up.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
-import { leadMoved, orderRefusal, type Whose } from "../claude_accounts/index.ts";
+import { leadMoved, type Whose } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
-import { leadMoved as modelLeadMoved, orderRefusal as modelOrderRefusal, providerOf } from "../model_accounts/index.ts";
+import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
 import { latestRun, missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
@@ -40,7 +40,7 @@ import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
 import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
-import { byAsker, orderPayer, turnPayer } from "./payer.ts";
+import { byAsker, orderPayer, ordersWaitingForAccount, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
@@ -1179,7 +1179,10 @@ export class Leads {
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
     const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter(work => !work.brief);
-    const queuedDrafts = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
+    // An order whose payer has no account to run on waits for them, out of this launch and its digest.
+    const waitingForAccount = ordersWaitingForAccount(this.hub, r, open.map((work) => work.workstreamId), runMachine);
+    const queued = open.length ? writeQueue(this.hub).queuedDrafts(r, opts.transfer && existing ? threadOf(existing) : undefined) : undefined;
+    const queuedDrafts = waitingForAccount.size ? new Set([...(queued ?? []), ...waitingForAccount.keys()]) : queued;
     const { text: digest, idleSince, red } = this.wakes.digestToSend(r, true, true, !opts.follow, queuedDrafts);
     const drafts = open.filter(work => !queuedDrafts?.has(work.workstreamId));
     const manual = wiring.ports.oneLeadMode(runMachine);
@@ -1348,14 +1351,6 @@ export class Leads {
       console.warn("lead prompts not pinned:", error);
     }
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
-    // Each other payer's pending orders go in a turn of their own, as drafts the queue tracks (a move leaves them out of
-    // its first message, a closed one is dropped). One whose payer has no account to run on isn't queued: it waits, open,
-    // with one plain line naming whose accounts it needs.
-    const laterOrders = draftGroups.slice(1).map((group) => {
-      const first = group[0]!.workstreamId;
-      const refused = providerOf(choice.model) ? modelOrderRefusal(this.hub.db, choice.model, first, runMachine) : orderRefusal(this.hub.db, r, first, runMachine);
-      return { group, refused };
-    });
     this.hub.db.transaction(() => {
       this.records.leadPut(lead);
       opts.follow?.accepted();
@@ -1367,9 +1362,11 @@ export class Leads {
         bindInput(this.hub, r, target, sendRunId(target, request), input);
         claimRecovery(this.hub, request, recovery);
         writeQueue(this.hub).firstTurn(target, deferred, request);
-        for (const [i, { group, refused }] of laterOrders.entries()) {
+        // Each other payer's pending orders go in a turn of their own, as drafts the queue tracks (a move leaves them out
+        // of its first message, a closed one is dropped).
+        for (const [i, group] of draftGroups.slice(1).entries()) {
           const theirs = this.waitingOrders([...group]);
-          if (theirs === undefined || refused) continue;
+          if (theirs === undefined) continue;
           const orders = `${clientRequestId}:orders:${i + 1}`;
           const ids = group.map((draft) => draft.workstreamId);
           bindInput(this.hub, r, target, sendRunId(target, orders), { kind: "background", continuations: ids, intents: ids });
@@ -1388,11 +1385,17 @@ export class Leads {
         queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
       }
     });
-    for (const { group, refused } of laterOrders) {
-      if (!refused) continue;
-      const titles = group.map((draft) => `“${draft.title}”`).join(", ");
-      chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${refused.message} ${titles} waits for them.`, detail: refused.fix,
-        source: `orders_wait:${clientRequestId}:${group[0]!.workstreamId}` });
+    // One plain line per payer whose orders wait for an account of theirs.
+    const waits = new Map<string, { fix: string; titles: string[] }>();
+    for (const work of open) {
+      const why = waitingForAccount.get(work.workstreamId);
+      if (!why) continue;
+      const line = waits.get(why.message) ?? waits.set(why.message, { fix: why.fix, titles: [] }).get(why.message)!;
+      line.titles.push(`“${work.title}”`);
+    }
+    for (const [message, { fix, titles }] of waits) {
+      chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${message} ${titles.join(", ")} ${titles.length === 1 ? "waits" : "wait"} for them.`, detail: fix,
+        source: `orders_wait:${clientRequestId}:${message}` });
     }
     this.failures.delete(projectKey(r));
     if (leadProfile.model !== preferred.model) {
