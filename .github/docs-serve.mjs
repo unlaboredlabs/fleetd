@@ -1,4 +1,4 @@
-// Serves site/ the way Vercel does for a browser (clean URLs, `/` is home.html, a miss gets 404.html), to read the docs
+// Serves site/ the way the Worker does for a browser (clean URLs, `/` is home.html, a miss gets 404.html), to read the docs
 // locally:
 //   node .github/docs-serve.mjs [port]     then open http://127.0.0.1:4791/docs
 import fs from "node:fs";

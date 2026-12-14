@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Mac app's disk image, fleetd-desktop-macos-universal.dmg: what "Download for Mac" on fleetd.sh hands a person
-# (fleetd.sh/download/mac, site/vercel.json). It opens on a window with the app beside an Applications shortcut
+# (fleetd.sh/download/mac, site/cloudflare/worker.mjs). It opens on a window with the app beside an Applications shortcut
 # (dmg-settings.py), laid out by dmgbuild, which writes the window's .DS_Store itself, so no Finder runs. The zip stays
 # what the installer and the app's updates download. A zip opened from ~/Downloads runs translocated, where the app
 # can't update itself; dragged to Applications from the image, it can.

@@ -1,4 +1,4 @@
-import { DMG, RELEASES, dmgThere } from "../api/download-mac.mjs";
+import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
 
 const MEDIA = "https://media.unlabored.net";
 const REVALIDATE = "public, max-age=0, must-revalidate";
@@ -7,7 +7,7 @@ const SECURITY = {
   "x-content-type-options": "nosniff",
   "strict-transport-security": "max-age=63072000; includeSubDomains",
 };
-const DOCS = new Map([
+export const DOCS = new Map([
   ["/docs/cli", "/docs/reference/cli"],
   ["/docs/concepts", "/docs/how-fleetd-works"],
   ["/docs/projects-and-orders", "/docs/bots"],
@@ -44,7 +44,7 @@ function redirect(request, location, status = 308, security = { "strict-transpor
   });
 }
 
-function manifest(headers) {
+export function manifest(headers) {
   const channel = headers.get("expo-channel-name") ?? "";
   const platform = headers.get("expo-platform") ?? "";
   const runtime = headers.get("expo-runtime-version") ?? "";

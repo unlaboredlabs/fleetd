@@ -1,6 +1,6 @@
 // The phone app's over-the-air updates (D219, D800) on Cloudflare R2 (the fleetd-media bucket at
 // https://media.unlabored.net/updates/<channel>/..., site/README.md). Keeping them on R2 keeps the ~133 MiB of
-// Hermes bundles and assets out of Vercel deployments, and lets releases and rollout ticks publish without triggering
+// Hermes bundles and assets out of Worker deployments, and lets releases and rollout ticks publish without triggering
 // a site rebuild or deploy.
 //
 //   node site/mobile-updates.mjs upload <channel> <dir>   uploads an unpacked channel directory (rollout.ts for edge,

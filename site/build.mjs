@@ -1,10 +1,10 @@
-// Assembles site/dist/, the dedicated small Vercel output directory (vercel.json's outputDirectory).
+// Assembles site/dist/, the Worker’s static asset directory.
 // Copies only what the site serves (HTML pages, static assets, brand/, fonts/, hero/, .well-known/, and the built
 // docs/), rewrites dist/home.html to load every clip and poster R2 already serves from media.unlabored.net without
-// mutating site/home.html, and leaves R2-served showcase-* files, Vercel functions (api/), repo/build scripts, and
+// mutating site/home.html, and leaves R2-served showcase-* files, Worker code (cloudflare/), repo/build scripts, and
 // OTA updates (updates/) out of the deployment upload.
 //
-//   node build.mjs          writes site/dist/ (run by vercel.json's buildCommand after astro + pagefind)
+//   node build.mjs          writes site/dist/ (after Astro + Pagefind)
 //   node build.mjs check    CI's `site` job (.github/site-check.mjs): verifies what a build with all media on R2
 //                           includes and excludes, without touching disk or the network.
 import fs from "node:fs";
@@ -15,11 +15,9 @@ import { BASE, files as mediaFiles, MEDIA, rewrite, served } from "./media.mjs";
 const SITE = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(SITE, "dist");
 
-/** Top-level entries in site/ that are repo/build/server files, never static output for Vercel. */
+/** Top-level entries in site/ that are repo/build/server files, never static assets. */
 const EXCLUDED = new Set([
   "README.md",
-  "vercel.json",
-  "api",
   "cloudflare",
   "dist",
   "updates",
@@ -93,7 +91,7 @@ function check() {
   for (const required of ["home.html", "404.html", "install.sh", "pricing.html", "robots.txt", "sitemap.xml", ".well-known", "brand", "fonts", "hero"]) {
     if (!included.includes(required)) errors.push(`site/build.mjs would omit required ${required}`);
   }
-  for (const forbidden of ["README.md", "vercel.json", "api", "cloudflare", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {
+  for (const forbidden of ["README.md", "cloudflare", "dist", "updates", "media.mjs", "build.mjs", "mobile-updates.mjs", ".stale-terms"]) {
     if (included.includes(forbidden)) errors.push(`site/build.mjs would include forbidden ${forbidden}`);
   }
   const leaked = included.filter((name) => MEDIA.test(name));
@@ -102,7 +100,7 @@ function check() {
     console.error(`site/build.mjs:\n${errors.map((e) => `  ${e}`).join("\n")}`);
     process.exit(1);
   }
-  console.log(`site/build.mjs: ${included.length} top-level entries for site/dist/ (0 R2 media, 0 updates, 0 api/scripts)`);
+  console.log(`site/build.mjs: ${included.length} top-level entries for site/dist/ (0 R2 media, 0 updates, 0 Worker scripts)`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

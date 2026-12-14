@@ -770,7 +770,7 @@ jobs:
   mobile-updates:
     # Signs the export's manifests with the code signing key (.github/release/mobile-update.sh, which needs only Node's
     # own modules: no npm install here), puts them on the release as mobile-updates.tar.gz, and uploads the channel to
-    # R2 (site/mobile-updates.mjs), where fleetd.sh's /updates routes serve them by request headers (site/vercel.json).
+    # R2 (site/mobile-updates.mjs), where fleetd.sh's /updates routes serve them by request headers (site/cloudflare/worker.mjs).
     # Without the key, nothing is published and the job passes.
     needs: mobile-export
     if: always() && needs.mobile-export.result == 'success'

@@ -1,6 +1,6 @@
 // The phone app's over-the-air updates in stages (D800, with D701's stages): each update reaches about 10% of
 // installs as it is published, 50% an hour later and everyone after 3 hours. Every phone sends its install's random id
-// with each check (expo-updates' EAS-Client-ID), and site/vercel.json routes it by that id's first two hex digits:
+// with each check (expo-updates' EAS-Client-ID), and site/cloudflare/worker.mjs routes it by that id's first two hex digits:
 // up to 1a (27 of 256, about 10%) to the channel's stage10/ manifests, below 80 (50%) to stage50/, else to the channel's
 // own. phone.json on the edge release lists the updates (mobile-release.yml's update job adds each one), and
 // rollout.ts writes what each stage serves into edge's mobile-updates.tar.gz on publish and on every tick.

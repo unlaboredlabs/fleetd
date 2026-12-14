@@ -30,6 +30,13 @@ jobs:
         with:
           node-version: 24
       - run: node --test site/site.test.mjs site/cloudflare/worker.test.mjs
+      - name: Upload new showcase media before building production assets
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: node site/media.mjs upload
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: |
           npm ci --prefix docs/site --no-audit --no-fund
           npm run build --prefix docs/site
@@ -52,8 +59,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
-      name: ${{ github.event_name == 'pull_request' && 'site-preview' || 'site-staging' }}
-      url: ${{ steps.preview.outputs.url || steps.staging.outputs.url }}
+      name: ${{ github.event_name == 'pull_request' && 'site-preview' || 'site-production' }}
+      url: ${{ steps.preview.outputs.url || steps.production.outputs.url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,30 +75,20 @@ jobs:
         with:
           name: site
           path: site
-      - id: credentials
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -f site/cloudflare/wrangler.json ]; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          else
-            echo '::warning::Cloudflare publishing not configured yet on the base branch; build only.'
-          fi
       - id: preview
-        if: steps.credentials.outputs.ready && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         working-directory: site/cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node preview.mjs "$PR_NUMBER"
-      - id: staging
-        if: steps.credentials.outputs.ready && github.event_name != 'pull_request'
+      - id: production
+        if: github.event_name != 'pull_request'
         working-directory: site/cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           wrangler deploy --no-bundle
-          echo 'url=https://fleetd-site.2092756604628.workers.dev' >> "$GITHUB_OUTPUT"
+          echo 'url=https://fleetd.sh' >> "$GITHUB_OUTPUT"
