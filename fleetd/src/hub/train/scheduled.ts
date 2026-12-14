@@ -104,14 +104,19 @@ async function scheduledFixOrder(
 ): Promise<boolean> {
   const now = t.nowMs();
   const sha = run.head_sha.toLowerCase();
-  const known = jobs.map((j) => t.records.fixOrder(repo, j)).filter((k): k is NonNullable<typeof k> => k !== undefined);
-  if (known.length === jobs.length && known.every((k) => k.sha === sha)) return true;
-  for (const { order } of known) {
-    const open = t.host.workstream(order);
-    if (!open?.open) continue;
-    await attachFailure(t, repo, sha, jobs, open);
-    return true;
+  const known = jobs.map(job => ({ job, fix: t.records.fixOrder(repo, job) }));
+  if (known.every(({ fix }) => fix?.sha === sha)) return true;
+  const owners = new Set(known.map(({ fix }) => fix?.order));
+  const open = [...owners].flatMap(id => {
+    const order = id && t.host.workstream(id);
+    return order && order.open ? [order] : [];
+  });
+  for (const order of open) {
+    const owned = open.length === 1 ? jobs : known.filter(({ fix }) => fix?.order === order.workstreamId).map(({ job }) => job);
+    await attachFailure(t, repo, sha, owned, order);
   }
+  jobs = jobs.filter(job => t.records.fixOrderAt(repo, job, sha) === undefined);
+  if (!jobs.length) return true;
   let commits;
   if (green && green.head_sha.toLowerCase() !== run.head_sha.toLowerCase()) {
     try {

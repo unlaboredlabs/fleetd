@@ -687,10 +687,13 @@ test("a later failing commit wakes an idle fix once and the lead can start its w
     train.github.scheduledRuns = async () => [{ id, workflow_id: 1, head_sha: sha, conclusion: "failure", html_url: `https://github.com/${repo}/actions/runs/${id}`, updated_at: new Date(work.clock.ms).toISOString() }];
     train.github.runJobs = async () => jobs.map(name => ({ name, conclusion: "failure" }));
     await scheduledPass(train, repo, bot);
-    for (const job of jobs) expect(train.records.fixOrderAt(repo, job, sha)).toBe(order);
+    for (const job of jobs) expect(train.records.fixOrderAt(repo, job, sha)).toBe(job === "desktop" ? work.order : order);
   };
-  await fail(1, "b".repeat(40), "mobile", "unit");
-  await fail(2, "b".repeat(40), "unit", "lint");
+  train.records.putFixOrder(repo, "desktop", "a".repeat(40), work.order, work.clock.ms);
+  await fail(1, "b".repeat(40), "desktop", "mobile");
+  expect(queued).toMatchObject([{ workstreamId: order, text: expect.stringContaining("mobile") }]);
+  expect(queued[0]).not.toMatchObject({ text: expect.stringContaining("desktop") });
+  await fail(2, "b".repeat(40), "mobile", "lint");
   expect(queued).toHaveLength(1);
   expect(queued).toMatchObject([{ kind: "line", line: "train", workstreamId: order }]);
   await flush({ kind: "line", line: "task_result", workstreamId: work.order, text: "Report ready" });
