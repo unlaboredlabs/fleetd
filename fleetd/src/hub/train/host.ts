@@ -3,6 +3,7 @@
 // services (`HubHost`, hub_host.ts).
 import type { AiCompany, AiModel, Brief, Change, Effort, Merger, MergeMode, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
+import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import type { Slot } from "../reviews/plan.ts";
 import type { Lane } from "../reviews/panel_rules.ts";
 
@@ -151,7 +152,7 @@ export interface TrainHost {
    * which has no web app): the PR's line says where in fleetd the clip is instead (screens_rules.ts clipPart). */
   clipLink?(taskId: string): string | undefined;
   /** A review decision may need a bot's first lead; ordinary train events never start one. */
-  wakeLead(projectRef: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string, mainRed?: string): Promise<void>;
+  wakeLead(projectRef: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string, notice?: string | ReviewLimitNotice): Promise<void>;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
   tellPerson?(projectRef: ProjectRef, text: string): void;
   /** The project's branch prefix (its policy's `branchPrefix`, default `fleetd/`); undefined when unreadable now. */

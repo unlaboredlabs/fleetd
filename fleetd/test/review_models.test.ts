@@ -3,17 +3,22 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { found } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { bindInput } from "../src/hub/leads/inputs.ts";
+import { bindInput, inputOrigin } from "../src/hub/leads/inputs.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { Debouncer } from "../src/hub/leads/lead_wakes.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords, threadOf } from "../src/hub/leads/records.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { WriteQueue } from "../src/hub/queue/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, replanError, type ReviewDecision } from "../src/hub/reviews/plan.ts";
 import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
@@ -1311,6 +1316,156 @@ test("partial delivery requires the original eligible writer, fresh head and no 
   expect(moved.k.host.sends).toHaveLength(0);
 });
 
+async function parkedLastRound() {
+  const fixture = lab();
+  const { k } = fixture;
+  const first = await fixture.start();
+  await fixture.report("T50", [bug("lost receipt")]);
+  await fixture.report("T51", [bug("duplicate refund")]);
+  const open = ["M1", "M2"].map(id => ({ id, status: "open" as const }));
+  k.pr(32, first.branch, { "a.ts": "second revision\n" });
+  await k.train.refresh(REPO);
+  await fixture.report("T52", [], open);
+  await fixture.report("T53", [], open);
+  k.pr(32, first.branch, { "a.ts": "third revision\n" });
+  await k.train.refresh(REPO);
+  const head = fixture.change().headSha;
+  const fixed = open.map(({ id }) => ({ id, status: "fixed" as const }));
+  k.host.waits.set(first.taskId!, `wait_ci on ${first.prUrl} (merge)`);
+  Object.assign(k.host.tasks.get("T54")!, { state: "idle", parked: true });
+  fixture.write("T55", [bug("balance doubled"), bug("deposit missing"), { ...bug("other"), outOfScope: true }], fixed);
+  const sent: string[] = [];
+  const restart = async () => {
+    const train = k.restarted();
+    const reviews = withReviews(train, k.host);
+    const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+    project(hub, PROJECT);
+    const { records, wakes } = leads(hub);
+    records.leadPut({ projectRef: PROJECT, threadId: "lead", startedAt: new Date(k.clock.ms).toISOString(), sessionGeneration: 1 });
+    const host = new HubHost(hub);
+    k.host.wakeLead = host.wakeLead.bind(host);
+    const pending: (() => void)[] = [];
+    Object.assign(wakes, { debouncer: new Debouncer<Trigger>(() => k.clock.ms, 10, 60, 5,
+      () => new Promise<void>(resolve => pending.push(resolve))) });
+    wakes.freshIfDue = async () => false;
+    leadWakes(hub).trigger = (owner, trigger) => wakes.trigger(owner, trigger);
+    leadWiring(hub).ports.send = async (_thread, text) => { sent.push(text); return false; };
+    await train.step(REPO);
+    return { hub, train, reviews, pending, flush: async () => {
+      for (const resolve of pending.splice(0)) resolve();
+      await Promise.resolve();
+      await wakes["flushing"];
+    } };
+  };
+  return { fixture, k, first, head, fixed, sent, restart };
+}
+
+test("the last round's parked review reaches the lead once through restart before and after the wake flush", async () => {
+  const { fixture, k, first, head, fixed, sent, restart } = await parkedLastRound();
+  const before = await restart();
+  expect(before.pending).toHaveLength(1);
+  before.hub.shutdown.abort();
+  const stopped = await restart();
+  k.host.wsClosed = true;
+  await stopped.flush();
+  expect(sent).toHaveLength(0);
+  stopped.hub.shutdown.abort();
+  k.host.wsClosed = false;
+  const again = await restart();
+  await again.train.step(REPO);
+  await again.flush();
+  expect(sent).toHaveLength(1);
+  for (const text of ["round limit", "usage", "review_read", head.slice(0, 7), "balance doubled", "deposit missing"]) expect(sent[0]).toContain(text);
+  expect(sent[0]).not.toMatch(/lost receipt|duplicate refund|trace: other|review_choose/);
+  again.hub.shutdown.abort();
+  const after = await restart();
+  await after.flush();
+  expect(sent).toHaveLength(1);
+  expect(fixture.run().pending).toBeUndefined();
+  expect(fixture.run().delivered).toBeUndefined();
+  expect(getCouncil(k.db.conn, first.changeId)?.needsYou).toBeUndefined();
+  expect(after.reviews.gateReady(fixture.change())).toBe(false);
+  expect(listRounds(k.db.conn, first.changeId)).toHaveLength(2);
+  Object.assign(k.host.tasks.get("T54")!, { state: "running", parked: undefined });
+  fixture.write("T54", [], fixed);
+  await after.train.step(REPO);
+  await after.train.step(REPO);
+  await after.flush();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toContain("review_choose");
+  expect(getCouncil(k.db.conn, first.changeId)?.needsYou?.limit).toBe("rounds");
+  expect(listRounds(k.db.conn, first.changeId)).toHaveLength(3);
+  expect(k.host.sends).toHaveLength(2);
+  expect(k.host.held).toHaveLength(0);
+  expect(k.host.spawns).toHaveLength(6);
+  after.hub.shutdown.abort();
+});
+
+test("a hold added while the last-round notice is pending defers it until release", async () => {
+  const { k, sent, restart } = await parkedLastRound();
+  const { hub, train, flush } = await restart();
+  const pull = k.gh.pulls.get(32)!;
+  pull.labels.push("hold");
+  await train.step(REPO);
+  await flush();
+  expect(sent).toHaveLength(0);
+  pull.labels.pop();
+  await train.step(REPO);
+  await flush();
+  expect(sent).toEqual([expect.stringContaining("balance doubled")]);
+  hub.shutdown.abort();
+});
+
+for (const otherTrigger of ["offline", "task_result", "intent"] as const) {
+  test(`a last-round notice stays out of the lead's queue: ${otherTrigger}`, async () => {
+    const { fixture, k, first, head, sent, restart } = await parkedLastRound();
+    const { hub, train, flush } = await restart();
+    const fallback = otherTrigger !== "offline";
+    let online = false;
+    const queue = new WriteQueue(hub, {
+      isConnected: () => online,
+      awaitLive: (_machine, signal) => new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve())),
+      sendWith: async (_target, message) => { sent.push(message); return {}; },
+    });
+    const { ports } = leadWiring(hub);
+    ports.isOnline = () => fallback || online;
+    ports.send = async (target, text, id) => (await queue.send(target, text, id)).queued;
+    const review = workstream(hub, PROJECT, "Review");
+    expect(review.workstreamId).toBe(first.workstreamId);
+    const other = workstream(hub, PROJECT, "Other");
+    other.createdAt = new Date(k.clock.ms).toISOString();
+    leads(hub).records.workstreamPut(other);
+    if (fallback) leadWakes(hub).trigger(PROJECT, otherTrigger === "intent"
+      ? { kind: "intent", workstreamId: other.workstreamId, text: "Start Other work" }
+      : { kind: "line", line: "task_result", workstreamId: other.workstreamId, text: "Other work" });
+    await flush();
+    expect(k.db.all("SELECT 1 FROM train_waits WHERE kind LIKE 'review-limit:%'")).toHaveLength(0);
+    if (fallback) {
+      expect(k.db.all("SELECT 1 FROM queued_writes")).toHaveLength(1);
+      if (otherTrigger === "intent") leads(hub).records.workstreamPut({ ...other, state: "stopped" });
+      k.pr(32, first.branch, { "a.ts": "fourth revision\n" });
+      await train.step(REPO);
+      expect(fixture.change().headSha).not.toBe(head);
+      online = true;
+      await queue["flush"](PROJECT.machineId);
+      expect(sent).toEqual(otherTrigger === "intent" ? [] : [expect.stringContaining("Other work")]);
+      expect(sent.join("")).not.toContain("balance doubled");
+      const inputs = k.db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map(row => JSON.parse(row.input));
+      expect(inputOrigin(hub, PROJECT, inputs)).toMatchObject({ kind: "order", workstreamId: other.workstreamId });
+    } else {
+      expect(k.db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
+      k.clock.ms += 25 * 60 * 60 * 1000;
+      hub.shutdown.abort();
+      const resumed = await restart();
+      await resumed.flush();
+      expect(sent).toEqual([expect.stringContaining("balance doubled")]);
+      resumed.hub.shutdown.abort();
+    }
+    queue.stop();
+    hub.shutdown.abort();
+  });
+}
+
 test("only confirmed open evidence goes early, never at the round limit", async () => {
   const l = lab();
   const change = await l.start();
@@ -1328,7 +1483,15 @@ test("only confirmed open evidence goes early, never at the round limit", async 
   l.k.pr(32, change.branch, { "a.ts": "third revision\n" });
   await l.k.train.refresh(REPO);
   Object.assign(l.k.host.tasks.get("T54")!, { state: "idle", parked: true });
+  const pull = l.k.gh.pulls.get(32)!;
+  pull.labels.push("hold");
   await l.report("T55", [], [answers[1]!]);
+  expect(l.k.host.wakes).toHaveLength(0);
+  pull.labels.pop();
+  await l.reviews.again(l.change());
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(l.k.host.wakes).toEqual([expect.stringContaining("still broken")]);
   expect(listRounds(l.k.db.conn, change.changeId)).toHaveLength(2);
   expect(l.run().pending).toBeUndefined();
   await l.report("T54", [], [answers[1]!]);

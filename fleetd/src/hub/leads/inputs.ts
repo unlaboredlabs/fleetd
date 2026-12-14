@@ -39,6 +39,12 @@ export function bindInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: str
     .run(r.machineId, r.projectId, thread.machineId, thread.threadId, runId, JSON.stringify(input));
 }
 
+export function replaceUnsentInput(hub: Hub, project: ProjectRef, thread: ThreadRef, runId: string, previous: LeadInput, next: LeadInput): boolean {
+  return hub.db.conn.query(`UPDATE lead_run_inputs SET input = ? WHERE machine_id = ? AND project_id = ?
+    AND thread_machine = ? AND thread_id = ? AND run_id = ? AND input = ?`)
+    .run(JSON.stringify(next), project.machineId, project.projectId, thread.machineId, thread.threadId, runId, JSON.stringify(previous)).changes === 1;
+}
+
 /** Copy only a dispatch the offline queue never handed to a runner. A recap or a partial/mixed turn is not proof
  * that a person authorized a new call. Never infer a requester from the text. */
 export function moveInput(hub: Hub, r: ProjectRef, from: ThreadRef, prior: string, to: ThreadRef, next: string): void {
