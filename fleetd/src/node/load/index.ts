@@ -88,7 +88,7 @@ export function read(limits: LoginLimit[], home: string, extra?: (load: NodeLoad
   const load: NodeLoad = {
     cpus: Math.min(4096, Math.max(1, availableParallelism())),
     load1: Math.max(0, load1),
-    limits: limits.slice(0, 4),
+    limits: limits.slice(-256),
   };
   const pct = mem && usedPct(mem);
   if (pct !== undefined) load.memUsedPct = pct;

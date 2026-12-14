@@ -16,6 +16,8 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
+import { modelAccountKey } from "../../shared/account_key.ts";
+import type { LoginLimit } from "../../shared/node_link.ts";
 import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
@@ -523,6 +525,7 @@ const planOf = (row: SessionRow): ClaudeAccount | undefined =>
 function takeAccount({ row }: Change, runId: string): void {
   const [, account, fallback] = row.local.runAccounts?.find(([run]) => run === runId) ?? [];
   if (account === undefined) return;
+  delete row.summary.keyFallback;
   if (fallback) row.local.keyFallback = true;
   else delete row.local.keyFallback;
   const provider = providerOfModel(row.summary.model);
@@ -580,7 +583,7 @@ export class SessionService {
   /** Sessions whose Monitors were lost in the restart before this node, woken at the hub's subscription. */
   #held: string[] = [];
   #heldTimer: ReturnType<typeof setTimeout> | undefined;
-  #limits = new Map<string, { limitType: string; utilization?: number; resetsAt?: string; status: string; observedAt: string }>();
+  #limits = new Map<string, LoginLimit>();
   #spans = { enabled: false, sent: 0 };
   #onRunning: ((n: number) => void)[] = [];
   #reaper: ReturnType<typeof setInterval> | undefined;
@@ -1017,6 +1020,9 @@ export class SessionService {
       if (Number.isFinite(background)) c.row.summary.backgroundUntil = new Date(background).toISOString();
       else delete c.row.summary.backgroundUntil;
       state.settle(c.row.summary, c.runs, c.at);
+      const plan = planOf(c.row);
+      if (plan) c.row.summary.usageAccount = modelAccountKey(providerOfModel(c.row.summary.model), plan);
+      else delete c.row.summary.usageAccount;
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
       const paused = pausedLegacy(c);
@@ -1186,7 +1192,16 @@ export class SessionService {
           const row = this.store.session(c.sessionId);
           const provider = row ? providerOfModel(row.summary.model) : "claude";
           const account = provider === "claude" ? c.claudeAccount : c.modelAccount?.provider === provider ? c.modelAccount.account : undefined;
-          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
+          let text = c.text;
+          if (c.usageRetry && provider === "google" && row && account) {
+            const previous = planOf(row);
+            const last = row.summary.latestRun;
+            if (previous?.kind === "person" && (account.kind === "hub" || account.personId === previous.personId) && !sameAccount(account, previous) && last?.failure && last.ordinal > 1) {
+              const request = this.store.message(c.sessionId, last.id)?.text;
+              if (request) text = `${text}\n\n${request}`;
+            }
+          }
+          const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -2357,7 +2372,7 @@ export class SessionService {
     let signinDir: string | undefined;
     if (chosen?.account.kind === "person") {
       try {
-        signinDir = signinDirFor(this.home, chosen.provider, chosen.account.personId);
+        signinDir = signinDirFor(this.home, chosen.provider, accountKey(chosen.account));
       } catch (error) {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
@@ -2447,7 +2462,7 @@ export class SessionService {
     let auth: codex.Auth;
     if (chosen?.account.kind === "person") {
       try {
-        signinDir = signinDirFor(this.home, "openai", chosen.account.personId);
+        signinDir = signinDirFor(this.home, "openai", accountKey(chosen.account));
       } catch {
         throw new Refusal("runner_unavailable", codex.SIGNIN_MISSING_TEXT, undefined, "auth");
       }
@@ -2875,14 +2890,20 @@ export class SessionService {
             if (this.#followed.has(id)) this.#thread(id, { type: "usage", runId: this.#resolve(live, body.run_id), usage: body.usage });
             break;
           case "RateLimit":
-            if (body.limit_type)
-              this.#limits.set(body.limit_type, {
+            if (body.limit_type) {
+              const account = live.account && modelAccountKey(providerOfModel(this.#session(id).summary.model), live.account);
+              const key = `${account ?? ""}/${body.limit_type}`;
+              this.#limits.delete(key);
+              this.#limits.set(key, {
+                ...(account ? { account } : {}),
                 limitType: body.limit_type,
                 status: body.status,
                 observedAt: nowIso(),
                 ...(body.utilization === null || body.utilization === undefined ? {} : { utilization: body.utilization }),
                 ...(body.resets_at ? { resetsAt: new Date(body.resets_at * 1000).toISOString() } : {}),
               });
+              if (this.#limits.size > 256) this.#limits.delete(this.#limits.keys().next().value!);
+            }
             break;
           case "Spans":
             this.store.putSpans(
@@ -3188,7 +3209,7 @@ export class SessionService {
       const agyRoots = [join(dir, "agy")];
       if (chosen?.account.kind === "person" && chosen.provider === "gemini") {
         try {
-          agyRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
+          agyRoots.push(signinDirFor(this.home, chosen.provider, accountKey(chosen.account)));
         } catch {}
       }
       if (agyConv) agyRoots.push(join(homeDir(), ".gemini"));
@@ -3616,7 +3637,9 @@ export class SessionService {
    */
   #keyFallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
-    if (!row || failure.class !== "usage_limit" || row.local.keyFallback !== true) return false;
+    if (!row || failure.class !== "usage_limit") return false;
+    const turn = row.local.runAccounts?.find(([run]) => run === runId);
+    if ((turn ? turn[2] : row.local.keyFallback) !== true) return false;
     const provider = providerOfModel(row.summary.model);
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return false;
@@ -3652,7 +3675,7 @@ export class SessionService {
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return undefined;
     try {
-      const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, plan.personId);
+      const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, accountKey(plan));
       return holds ? undefined : { provider, plan };
     } catch {
       // Unreadable is not removed: the start says what failed, as before.

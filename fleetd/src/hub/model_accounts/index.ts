@@ -11,7 +11,8 @@ import type { ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts
 import type { ModelAccount } from "../../shared/sessions.ts";
 import { ClaudeAccountStore, launchAccount, type NodeAccounts, type Refusal, Setup, type Whose, whoseForTask } from "../claude_accounts/index.ts";
 import { activePeople } from "../claude_accounts/people.ts";
-import { modelAccountKey } from "../claude_accounts/setup.ts";
+import { accountFromKey, type CurrentAccount, modelAccountKey } from "../claude_accounts/setup.ts";
+import { roomReader } from "../claude_accounts/room.ts";
 import type { HubDb } from "../store/db.ts";
 import { PROVIDERS, providerOf, type Provider } from "./providers.ts";
 
@@ -80,7 +81,7 @@ export class ModelAccountStore {
     const machines = this.machines();
     const out = new Map<string, ModelSubscription>();
     const rows = this.db.conn
-      .query<{ account: string; data: string }, [string]>("SELECT account, data FROM model_accounts WHERE provider = ? ORDER BY account")
+      .query<{ account: string; data: string }, [string]>("SELECT account, data FROM model_accounts WHERE provider = ? ORDER BY rowid")
       .all(this.provider.name);
     for (const r of rows) {
       const s = parse<ModelSubscription>(r.data);
@@ -101,6 +102,8 @@ export class ModelAccountStore {
       new Map(people.map((p) => [p.personId, p.role])),
       this.provider.words,
       new Map(people.map((p) => [p.personId, p.name])),
+      this.provider.name,
+      roomReader(this.db),
     );
   }
 }
@@ -110,14 +113,14 @@ export class ModelAccountStore {
  * is): undefined when no provider beside Claude runs the model, or when nothing is set up for it (the node's own way:
  * the machine's sign-in); a Refusal when it can't run there.
  */
-export function forLaunch(db: HubDb, model: string | undefined, order: string | undefined, machine: string, node: () => NodeAccounts, payer?: Whose): ModelAccount | Refusal | undefined {
+export function forLaunch(db: HubDb, model: string | undefined, order: string | undefined, machine: string, node: () => NodeAccounts, payer?: Whose, current?: CurrentAccount): ModelAccount | Refusal | undefined {
   const provider = providerOf(model);
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
     // An order's work is its starter's; a lead's first turn whoever asked for it (leads/payer.ts), else the hub's.
     const whose = order === undefined && payer !== undefined ? payer : whoseForTask(db, setup, order);
-    const on = launchAccount(setup, whose, machine, node);
+    const on = launchAccount(setup, whose, machine, node, current);
     if (on === undefined || "message" in on) return on;
     return { provider: provider.name, account: on };
   } catch (e) {
@@ -152,7 +155,7 @@ export function fromThreadKey(key: string): ModelAccount | undefined {
   const provider = key.slice(0, at);
   const rest = key.slice(at + 1);
   if (!PROVIDERS.some((p) => p.name === provider)) return undefined;
-  const account: ClaudeAccount | undefined = rest === "hub" ? { kind: "hub" } : /^p_[a-z2-7]{8}$/.test(rest) ? { kind: "person", personId: rest } : undefined;
+  const account: ClaudeAccount | undefined = accountFromKey(rest);
   return account && { provider, account };
 }
 
@@ -168,7 +171,7 @@ export function leadMoved(db: HubDb, machine: string, threadId: string): boolean
     const was = key === undefined ? undefined : fromThreadKey(key);
     const provider = PROVIDERS.find((p) => p.name === was?.provider);
     if (was === undefined || provider === undefined) return false;
-    const on = new ModelAccountStore(db, provider).setup().runsOn({ hub: true }, machine);
+    const on = new ModelAccountStore(db, provider).setup().runsOn({ hub: true }, machine, key);
     return on.kind === "account" && modelAccountKey(provider.name, on.account) !== key;
   } catch {
     return false;
@@ -187,7 +190,7 @@ export function taskKey(db: HubDb, model: string | undefined, order: string | un
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
-    const on = setup.runsOn(order === undefined && payer !== undefined ? payer : whoseForTask(db, setup, order), machine);
+    const on = setup.runsOn(order === undefined && payer !== undefined ? payer : whoseForTask(db, setup, order), machine, undefined, "gate");
     if (on.kind === "machine_login") return localUsageKey(model);
     return on.kind === "account" ? modelAccountKey(provider.name, on.account) : undefined;
   } catch {

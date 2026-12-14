@@ -166,7 +166,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     // A window claude rejected, until it resets: an older node keeps reporting it after.
     let usageHit: number | null | undefined;
     for (const l of claude ? link(hub).load(runMachineId)?.limits ?? [] : []) {
-      if (l.status !== "rejected") continue;
+      if (l.status !== "rejected" || (l.account !== undefined && l.account !== account)) continue;
       const resets = l.resetsAt === undefined ? undefined : parseMs(l.resetsAt);
       if (resets !== undefined && resets <= now) continue;
       const v = resets ?? null;

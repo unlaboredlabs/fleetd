@@ -5047,10 +5047,60 @@
       ],
       "type": "object"
     },
+    "ClaudeAccountRow": {
+      "description": "One of a person's Claude accounts as Settings shows it: never the token, only where it is and how much room it has left.",
+      "properties": {
+        "account": {
+          "$ref": "defs.json#/$defs/ClaudeAccount"
+        },
+        "connectedAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "lastTest": {
+          "$ref": "#/$defs/ClaudeTest"
+        },
+        "limited": { "type": "boolean" },
+        "limitedUntil": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "At a usage limit until then: new work goes to another of their accounts meanwhile."
+        },
+        "plan": { "type": "string" },
+        "room": {
+          "description": "How much of its usage is left, 0 to 100, from Claude's latest reading of its busiest window; absent until one is read.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "sealedOn": {
+          "items": {
+            "$ref": "#/$defs/ClaudeSealedOn"
+          },
+          "type": "array"
+        },
+        "signedIn": {
+          "description": "Made by Sign in with Claude; absent: a pasted token.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account",
+        "sealedOn",
+        "connectedAt"
+      ],
+      "type": "object"
+    },
     "ClaudeAccountTestInput": {
       "properties": {
         "account": {
           "$ref": "#/$defs/ClaudeTestTarget"
+        },
+        "accountId": {
+          "description": "With account mine: which of the caller's extra accounts; absent: their first.",
+          "pattern": "^p_[a-z2-7]{8}\\.[0-9a-f]{32}$",
+          "type": "string"
         },
         "machineId": {
           "$ref": "defs.json#/$defs/MachineId",
@@ -5387,6 +5437,18 @@
     "ClaudeSigninInput": {
       "description": "Sign in with Claude: the caller's own subscription made on an agent machine, which runs `claude setup-token` and keeps the token it prints. Without code it starts; with code it finishes on the machine where it started.",
       "properties": {
+        "accountId": {
+          "description": "One of the caller's extra accounts (ClaudeAccount.accountId): replace that one. Absent with no add: their first account.",
+          "pattern": "^p_[a-z2-7]{8}\\.[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "add": {
+          "description": "Connect another account of the caller's besides those they have: the hub makes its accountId.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "code": {
           "description": "The code Claude's sign-in page showed; absent starts a sign-in.",
           "maxLength": 4000,
@@ -5460,6 +5522,13 @@
       "type": "object"
     },
     "ClaudeSubscriptionRemoveInput": {
+      "properties": {
+        "accountId": {
+          "description": "The extra account to remove (ClaudeAccount.accountId); absent: the first account.",
+          "pattern": "^p_[a-z2-7]{8}\\.[0-9a-f]{32}$",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "ClaudeSubscriptionRemoveOutput": {
@@ -5481,6 +5550,18 @@
     },
     "ClaudeSubscriptionSetInput": {
       "properties": {
+        "accountId": {
+          "description": "One of the caller's extra accounts (ClaudeAccount.accountId): replace that one. Absent with no add: their first account.",
+          "pattern": "^p_[a-z2-7]{8}\\.[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "add": {
+          "description": "Connect another account of the caller's besides those they have: the hub makes its accountId.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "sealed": {
           "description": "The caller's long-lived token (`claude setup-token`) sealed to each machine agents run on.",
           "items": {
@@ -14062,6 +14143,7 @@
     },
     "ModelSigninInput": {
       "properties": {
+        "add": { "type": "boolean", "enum": [true] },
         "code": {
           "description": "The code the sign-in page showed; absent starts a sign-in.",
           "maxLength": 4000,
@@ -14104,6 +14186,7 @@
     },
     "ModelSigninRemoveInput": {
       "properties": {
+        "accountId": { "type": "string" },
         "provider": {
           "$ref": "#/$defs/ModelProvider"
         }
@@ -15037,6 +15120,13 @@
     "PersonClaude": {
       "description": "One person's Claude setup.",
       "properties": {
+        "accounts": {
+          "description": "Each of their Claude accounts, the first (subscription) first, with how much room it has left.",
+          "items": {
+            "$ref": "#/$defs/ClaudeAccountRow"
+          },
+          "type": "array"
+        },
         "choice": {
           "$ref": "#/$defs/ClaudeChoice",
           "description": "Absent: their subscription once connected, else the hub's API."
@@ -15066,6 +15156,7 @@
     "PersonModel": {
       "description": "One person's setup on a model provider, as PersonClaude is for Claude.",
       "properties": {
+        "accounts": { "type": "array", "items": { "$ref": "#/$defs/ClaudeAccountRow" } },
         "choice": {
           "$ref": "#/$defs/ClaudeChoice",
           "description": "Absent: their own sign-in once connected, else the workspace's key."

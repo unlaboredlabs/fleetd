@@ -5,15 +5,20 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { spread } from "../src/hub/claude_accounts/spread.ts";
+import { setRoomReader } from "../src/hub/claude_accounts/room.ts";
 import { forLaunch, ModelAccountStore, threadKey } from "../src/hub/model_accounts/index.ts";
 import { providerFor } from "../src/hub/model_accounts/providers.ts";
 import { renewSignins } from "../src/hub/model_accounts/renew.ts";
 import { auditLog } from "../src/hub/audit/store.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
+import { link as nodeLink } from "../src/hub/link/server.ts";
+import { events } from "../src/hub/store/events.ts";
+import { usage } from "../src/hub/usage/wire.ts";
 import { forTask as opForTask } from "../src/hub/onepassword/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import type { ClaudeRunsOn, ClaudeSubscription, HubRole } from "../src/shared/contracts.ts";
+import type { ClaudeRunsOn, ClaudeSubscription, HubRole, PersonClaude } from "../src/shared/contracts.ts";
+import { CAP_ACCOUNT_SLOTS } from "../src/shared/node_link.ts";
 
 const sub = (machines: string[]): ClaudeSubscription => ({
   sealedOn: machines.map((machineId) => ({ machineId, fingerprint: "ab12cd34" })),
@@ -172,6 +177,108 @@ function setup() {
 }
 
 const SEALED = Buffer.alloc(60, 1).toString("base64");
+
+test("Add a model ID tests only the caller's ChatGPT sign-in, even when a teammate signed in first", async () => {
+  const { link, call, ann, bob } = setup();
+  link.online.delete("mac");
+  link.caps.add("model_accounts").add("codex").add("model_test_signin").add(CAP_ACCOUNT_SLOTS);
+  const answer = link.answer;
+  link.answer = (machine, request) => request.op === "model_signin" ? { kind: "model_signin", signedIn: "Pro", fingerprint: "abcd" }
+    : request.op === "model_test" ? { kind: "model_test", ok: true } : answer(machine, request);
+  await call(bob, "model_signin", { provider: "openai" });
+  const add = () => call(ann, "ai_model_add", { company: "openai", model: "gpt-7-nova" });
+  await expect(add()).rejects.toThrow();
+  const mine = (await call(ann, "model_signin", { provider: "openai" })).me as PersonClaude;
+  await add();
+  const account = mine.accounts![0]!.account;
+  if (account.kind !== "person") throw new Error("expected a personal account");
+  expect(link.calls.filter(([, request]) => request.op === "model_test").map(([, request]) => request.personId)).toEqual([account.accountId]);
+});
+
+for (const provider of ["claude", "google", "openai"]) {
+  for (const slots of [false, true]) test(`${provider}: a ${slots ? "direct replacement" : "new login on a legacy node"} drops the old login's usage`, async () => {
+    const { hub, link, call, bob } = setup();
+    const meter = usage(hub);
+    const claude = provider === "claude";
+    const input = claude ? {} : { provider };
+    const signin = claude ? "claude_signin" : "model_signin";
+    const personId = "p_bbbbbbbb";
+    const at = "2026-11-08T09:59:00.000Z";
+    const old = JSON.stringify({ ...sub(["lab"]), connectedAt: at });
+    if (claude) hub.db.conn.query("INSERT INTO claude_accounts VALUES (?, ?)").run(personId, old);
+    else hub.db.conn.query("INSERT INTO model_accounts VALUES (?, ?, ?)").run(provider, personId, old);
+    link.online.delete("mac");
+    link.caps.add("claude_signin").add("model_accounts").add("codex");
+    if (slots) link.caps.add(CAP_ACCOUNT_SLOTS);
+    const answer = link.answer;
+    link.answer = (machine, request) => request.op === signin
+      ? request.code ? { kind: signin, signedIn: "Pro", fingerprint: "ef56ab78" } : { kind: signin, loginUrl: "https://example.test/" }
+      : request.op === "model_signin_secret" ? { kind: "model_signin_saved" } : answer(machine, request);
+    const key = claude ? personId : `${provider}:${personId}`;
+    const resumeAt = "2026-11-08T11:00:00.000Z";
+    nodeLink(hub).accountLimits = () => [{ account: key, observedAt: at, limitType: "five_hour", status: "rejected", resetsAt: resumeAt }];
+    events(hub).append({ machineId: "lab", threadId: "one", at, type: "thread.usage_limited", summary: "hit limit", data: { usageAccount: key, usageClass: "usage_limit", resumeAt } });
+    await meter.drain();
+    expect(meter.limited(key)).toBeDefined();
+    const read = async () => (await call(bob, claude ? "claude_accounts_get" : "model_accounts_get", input)).me as PersonClaude;
+    expect((await read()).accounts![0]!.limited).toBe(true);
+    if (!slots) await call(bob, claude ? "claude_subscription_remove" : "model_signin_remove", input);
+    await call(bob, signin, input);
+    const replacement = (await call(bob, signin, { ...input, code: "done" })).me as PersonClaude;
+    expect(replacement.runsOn).toEqual(account(personId));
+    expect(replacement.accounts![0]!.limited).toBeUndefined();
+    expect(meter.limited(key)).toBeUndefined();
+    nodeLink(hub).accountLimits = () => [{ account: key, observedAt: replacement.subscription!.connectedAt, limitType: "five_hour", status: "rejected", resetsAt: resumeAt }];
+    expect((await read()).accounts![0]!.limited).toBe(true);
+  });
+
+  test(`${provider}: a single legacy row stays first, adding and removing a second touches only its own slot`, async () => {
+    const { hub, link, call, bob, ann } = setup();
+    const personId = "p_bbbbbbbb";
+    const claude = provider === "claude";
+    const original = sub(["lab"]);
+    if (claude) hub.db.conn.query("INSERT INTO claude_accounts VALUES (?, ?)").run(personId, JSON.stringify(original));
+    else hub.db.conn.query("INSERT INTO model_accounts VALUES (?, ?, ?)").run(provider, personId, JSON.stringify(original));
+    const input = claude ? {} : { provider };
+    const list = async () => (await call(bob, claude ? "claude_accounts_get" : "model_accounts_get", input)).me as PersonClaude;
+    const first = { account: { kind: "person" as const, personId }, ...original };
+    expect((await list()).accounts).toEqual([first]);
+    const signin = claude ? "claude_signin" : "model_signin";
+    const remove = claude ? "claude_subscription_remove" : "model_signin_remove";
+    link.caps.add("claude_signin").add("model_accounts").add("codex").add(CAP_ACCOUNT_SLOTS);
+    link.online.delete("mac");
+    const answer = link.answer;
+    link.answer = (machine, request) => request.op === signin
+      ? request.code ? { kind: signin, signedIn: "Pro", fingerprint: "abcd" } : { kind: signin, loginUrl: "https://example.test/" }
+      : answer(machine, request);
+    await call(bob, signin, { ...input, add: true });
+    await call(bob, signin, { ...input, code: "done" });
+    const mine = await list();
+    expect(mine.accounts).toHaveLength(2);
+    expect(mine.accounts?.[0]).toEqual(first);
+    const second = mine.accounts![1]!.account;
+    if (second.kind !== "person") throw new Error("expected a personal account");
+    const accountId = second.accountId;
+    expect(accountId).toMatch(/^p_bbbbbbbb\.[0-9a-f]{32}$/);
+    expect(link.calls.filter(([, request]) => request.op === signin).map(([, request]) => request.personId)).toEqual([accountId, accountId]);
+    await expect(call(ann, remove, { ...input, accountId })).rejects.toMatchObject({ code: "invalid" });
+    await call(bob, remove, input);
+    expect((await list()).accounts).toEqual([mine.accounts![1]!]);
+    expect((await list()).runsOn).toEqual({ kind: "account", account: second });
+    await call(bob, remove, { ...input, accountId });
+    expect((await list()).accounts).toEqual([]);
+    const old = claude ? personId : `${provider}:${personId}`;
+    setRoomReader(hub.db, (key) => key === old ? { limited: true, room: 0 } : undefined);
+    await call(bob, signin, input);
+    await call(bob, signin, { ...input, code: "replacement" });
+    const replacement = await list();
+    expect(replacement.runsOn).toEqual({ kind: "account", account: replacement.accounts![0]!.account });
+    expect(replacement.accounts![0]!.account).toMatchObject({ personId, accountId: expect.stringMatching(/^p_bbbbbbbb\.[0-9a-f]{32}$/) });
+    expect(replacement.accounts![0]!.limited).toBeUndefined();
+    await call(bob, remove, input);
+    expect((await list()).accounts).toEqual([]);
+  });
+}
 
 test("only admins set the workspace's API, and its key reaches the nodes sealed, never the workspace", async () => {
   const { hub, link, call, ann, bob } = setup();

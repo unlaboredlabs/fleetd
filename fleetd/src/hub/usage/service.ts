@@ -71,6 +71,8 @@ export type UsageDeps = {
   clock: Clock;
   /** Resolves after `ms` (the hub's: a timer that stops with the hub; tests move a manual clock). */
   sleep(ms: number): Promise<void>;
+  /** The thread's next turn would run on another account of whoever pays for it, one with room left now (usage/wire.ts). */
+  movesOn?(thread: ThreadKey): boolean;
 };
 
 /** A login's breaker as usage_status shows it. Keys in the Rust struct's order. */
@@ -130,18 +132,26 @@ export class Usage {
       }
       this.cursor = cursor;
       const resets: string[] = [];
+      const parked = this.state.allParked();
+      const checkPool = this.deps.movesOn && parked.length > 0;
       for (const login of this.state.logins()) {
-        const b = this.state.machines.get(login)?.breaker;
+        const state = this.state.machines.get(login)!;
+        const b = state.breaker;
         if (b?.until !== undefined) resets.push(b.until);
         if (b?.checkAt !== undefined) resets.push(b.checkAt);
+        if (checkPool) for (const limit of state.exhausted.values()) {
+          const next = limit.checkAt ?? limit.until;
+          if (next !== undefined && next > this.nowMs()) resets.push(isoMs(next));
+        }
       }
-      for (const p of this.state.allParked()) {
+      if (checkPool) resets.push(isoMs(this.nowMs()));
+      for (const p of parked) {
         if (p.parked.resumeAt !== undefined) resets.push(p.parked.resumeAt);
         if (p.parked.checkAt !== undefined) resets.push(p.parked.checkAt);
       }
       // A proxy's reset or pool_exhausted kept from before they were checked: its first check now.
       resets.push(...this.state.recheckProxyResets(this.nowMs()));
-      for (const at of resets) this.schedule(at);
+      for (const at of new Set(resets)) this.schedule(at);
     });
     while (!signal.aborted) {
       try {
@@ -157,6 +167,8 @@ export class Usage {
 
   private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined {
     if (event.machineId === undefined || event.threadId === undefined) return undefined;
+    const recorded = (event.data as { usageAccount?: unknown } | undefined)?.usageAccount;
+    if (typeof recorded === "string") return recorded;
     const account = replayAccounts !== undefined
       ? replayAccounts.get(`${event.machineId}\0${event.threadId}`)
       : this.deps.accountOf({ machineId: event.machineId, threadId: event.threadId });
@@ -204,6 +216,9 @@ export class Usage {
       const by = d.check || d.threads.some((p) => onCheck(p, this.nowMs())) ? "check" : "reset";
       // A thread still limited parks again on its next turn, and onLive schedules its next check then.
       await this.resumeThreads(d.machineId, d.threads, d.breakerCleared, by);
+    }
+    if (this.deps.movesOn) {
+      for (const login of new Set(this.state.allParked().map((park) => park.login))) await this.moveParked(login);
     }
   }
 
@@ -276,6 +291,14 @@ export class Usage {
     if (checkAt !== undefined) this.schedule(checkAt);
     const breakerCheck = this.state.machines.get(login)?.breaker?.checkAt;
     if (breakerCheck !== undefined) this.schedule(breakerCheck);
+    await this.moveParked(login);
+  }
+
+  private async moveParked(login: string): Promise<void> {
+    const account = splitLogin(login)[1];
+    if (!account || !this.deps.movesOn) return;
+    const moving = this.state.parkedOn(login).filter((p) => this.deps.accountOf(p.thread) === account && this.deps.movesOn?.(p.thread) === true);
+    if (moving.length > 0) await this.resumeThreads(login, moving, false, "account");
   }
 
   /** Applies every followed event appended so far. The caller holds the op lock. */
@@ -295,6 +318,19 @@ export class Usage {
     return this.op(() => this.pump());
   }
 
+  reconnected(account: string): Promise<void> {
+    return this.op(async () => {
+      await this.pump();
+      for (const [login, state] of this.state.machines) {
+        if (splitLogin(login)[1] !== account) continue;
+        const parked = this.state.parkedOn(login);
+        if (!state.breaker && !state.exhausted.size && !state.recent.length && !parked.length) continue;
+        this.emit(resumedEvent(login, isoMs(this.nowMs()), [], true, "signin")!);
+        await this.resumeThreads(login, parked, false, "signin");
+      }
+    });
+  }
+
   /** Why a new turn may not start on the machine's own login now, as a queued reason ("usage: paused until …"). */
   gate(machineId: string): string | undefined {
     return this.gateFor(machineId, undefined);
@@ -303,6 +339,24 @@ export class Usage {
   /** `gate` for one Claude account on the machine (by key), or its own login with none. */
   gateFor(machineId: string, account: string | undefined): string | undefined {
     return this.state.gate(loginKey(machineId, account), this.nowMs());
+  }
+
+  limited(account: string): { until?: string } | undefined {
+    const now = this.nowMs();
+    let until = 0;
+    for (const [login, state] of this.state.machines) {
+      if (splitLogin(login)[1] !== account) continue;
+      if (state.breaker?.capacity && this.state.gate(login, now) !== undefined) {
+        if (!state.breaker?.until) return {};
+        until = Math.max(until, parseMs(state.breaker.until) ?? 0);
+      }
+      for (const limit of state.exhausted.values()) {
+        if (limit.checkAt !== undefined && limit.checkAt <= now) continue;
+        if (limit.until === undefined) return {};
+        until = Math.max(until, limit.until);
+      }
+    }
+    return until > now ? { until: isoMs(until) } : undefined;
   }
 
   outOfCapacity(machineId: string, account: string | undefined, model: string, knownResetOnly = false): boolean {
@@ -315,7 +369,8 @@ export class Usage {
 
   /** `gate` of the thread's own login, or why this thread is parked. Lead wakes wait while it is set. */
   hold(thread: ThreadKey): string | undefined {
-    return this.state.hold(thread, this.deps.accountOf(thread), this.nowMs());
+    const hold = this.state.hold(thread, this.deps.accountOf(thread), this.nowMs());
+    return hold && this.deps.movesOn?.(thread) ? undefined : hold;
   }
 
   parkedOf(thread: ThreadKey): UsageParked | undefined {

@@ -315,6 +315,7 @@ export type SessionCall =
       /** The same on a provider beside Claude (CAP_MODEL_TURN_ACCOUNT): a session on another account starts a new
        * conversation on this one between turns. Absent: the one it runs on. */
       modelAccount?: ModelAccount;
+      usageRetry?: true;
       /** With a person's `claudeAccount` or `modelAccount`: the workspace's key is theirs to use here, so a turn at that
        * plan's usage limit goes on on it (SessionLaunch.keyFallback). A session moving to the turn's account takes this
        * with it; absent, the account it moves to has no such leave (CAP_KEY_FALLBACK). */
@@ -753,6 +754,7 @@ export type SessionSummary = {
    * (SessionLaunch.keyFallback): the provider (`claude`, `google`, `openai`), whose plan it was, and when. It runs on
    * the key from then on. */
   keyFallback?: KeyFallback;
+  usageAccount?: string;
   runtimeMode: RuntimeMode;
   latestRun?: RunInfo;
   activeRunId?: string;

@@ -22,6 +22,7 @@ import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Vars } from "../secrets/env.ts";
 import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
+import { accountFromKey, accountKey } from "../../shared/account_key.ts";
 import type { Env } from "../util.ts";
 import { hasControl, ioWhy, openB64, readIfThere, removeIfThere, utf8 } from "./refusal.ts";
 
@@ -38,8 +39,8 @@ export const ACCOUNT_CLEARS = [OAUTH_TOKEN_ENV, API_KEY_ENV, BASE_URL_ENV, "ANTH
 
 type AccountFile = { value: string; endpoint?: string };
 
-/** `hub`, or the person's id: how the hub and the node key an account's records. */
-export const accountKey = (account: ClaudeAccount) => (account.kind === "hub" ? "hub" : account.personId);
+/** `hub`, a person's id for their first account, or the full id of another of theirs (`<person id>.<32 hex>`). */
+export { accountKey };
 const path = (home: string, account: ClaudeAccount) => join(home, DIR, `${accountKey(account)}.json`);
 /** "the hub's API key", "p_abcdefgh's subscription": what errors name. */
 const shown = (account: ClaudeAccount) => (account.kind === "hub" ? "the workspace's API key" : `${account.personId}'s subscription`);
@@ -94,8 +95,9 @@ export function applySecret(file: string, what: string, set: ClaudeSecretSet | u
 
 /** A person's subscription made on this machine (Sign in with Claude, ./claude_signin.ts), kept as a sealed one is.
  * Its fingerprint. */
-export const saveSubscription = (home: string, personId: string, token: string): string => {
-  const account: ClaudeAccount = { kind: "person", personId };
+export const saveSubscription = (home: string, key: string, token: string): string => {
+  const account = accountFromKey(key);
+  if (account?.kind !== "person") throw new Error("Invalid subscription account.");
   return writeSecret(path(home, account), shown(account), { value: token });
 };
 
@@ -178,11 +180,12 @@ export function held(home: string): ClaudeAccount | undefined {
   } catch {
     return undefined;
   }
-  const personId = names
+  const key = names
     .map((n) => n.replace(/\.json$/, ""))
-    .filter((id) => /^p_[a-z2-7]{8}$/.test(id))
+    .filter((id) => accountFromKey(id)?.kind === "person")
     .sort()[0];
-  return personId === undefined ? undefined : { kind: "person", personId };
+  if (key === undefined) return undefined;
+  return accountFromKey(key);
 }
 
 /** `env` with the account's variables in place of every credential and gateway the machine's own setup set. */

@@ -145,6 +145,7 @@ export type TrackedThread = {
   keptTurn?: boolean;
   /** Number of tool calls made during the latest run, if reported. */
   toolCalls?: number;
+  usageAccount?: string;
 };
 
 export const knownRun = (t: TrackedThread) => t.runId ?? undefined;
@@ -422,6 +423,7 @@ class Applier {
       ...(session.latestRun?.supersededBy !== undefined ? { supersededBy: session.latestRun.supersededBy } : {}),
       ...(session.latestRun?.failure?.keptTurn ? { keptTurn: true } : {}),
       ...(session.latestRun?.toolCalls !== undefined ? { toolCalls: session.latestRun.toolCalls } : {}),
+      ...(session.usageAccount !== undefined ? { usageAccount: session.usageAccount } : {}),
     };
     this.state.threads.set(id, next);
     if (known && known.summary.projectId !== summary.projectId) this.touch(known.summary.projectId);
@@ -592,6 +594,7 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
     putPermission(data, thread.pending);
   }
   if (limit) Object.assign(data, limitData(limit));
+  if (thread.usageAccount !== undefined) data.usageAccount = thread.usageAccount;
   return {
     at: s.lastProgressAt,
     type: EVENT_TYPE[t.kind],

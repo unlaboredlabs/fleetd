@@ -198,7 +198,8 @@ test("an agent whose person removed their Google sign-in goes on on the team's k
 test("a lead's turn for another person runs on that person's Google sign-in, in a new conversation told why with its brief", async () => {
   writeFileSync(signin, "");
   const folder = (id: string) => join(home.dir, "node", "model-accounts", "google", id);
-  for (const id of ["p_aaaaaaaa", "p_bbbbbbbb"]) {
+  const accountId = `p_bbbbbbbb.${"a".repeat(32)}`;
+  for (const id of ["p_aaaaaaaa", "p_bbbbbbbb", accountId]) {
     mkdirSync(join(folder(id), "antigravity-cli"), { recursive: true });
     writeFileSync(join(folder(id), "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
   }
@@ -226,6 +227,15 @@ test("a lead's turn for another person runs on that person's Google sign-in, in 
     await ok("send", { sessionId: "gm1", runId: "r3", text: "Bo again", modelAccount: google("p_bbbbbbbb") });
     await until("Bo's next turn", done("r3"));
     expect(prompts()).toEqual(["Bo again"]);
+    await ok("send", { sessionId: "gm1", runId: "limited", text: "limit-once: change the invoice date", modelAccount: google("p_bbbbbbbb") });
+    await until("the follow-up to hit a limit", () => summary("gm1")?.latestRun?.failure?.class === "usage_limit" ? true : undefined);
+    writeFileSync(agyLog, "");
+    await ok("send", { sessionId: "gm1", runId: "r4", text: "continue", usageRetry: true, modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb", accountId } } });
+    await until("Bo's turn on his second sign-in", done("r4"));
+    expect(prompts()[0]).toContain("lead the bot");
+    expect(prompts()[0]).toContain("change the invoice date");
+    expect(JSON.parse(readFileSync(started, "utf8")).argv).toEqual(["acp", "--gemini-dir", folder(accountId)]);
+    expect(summary("gm1")?.usageAccount).toBe(`google:${accountId}`);
     await ok("stop", { sessionId: "gm1" });
   } finally {
     rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
