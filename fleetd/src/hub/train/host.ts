@@ -34,7 +34,7 @@ export type TaskView = {
 
 /** A write task under way (queued, running or idle) as the watch reads it: what it was asked, its title and prompt,
  * and the PR it was pointed at, if any. */
-export type WorkView = { taskId: string; workstreamId: string; text: string; pr?: string };
+export type WorkView = { taskId: string; workstreamId: string; text: string; pr?: string; notDuplicateOf?: string[] };
 
 export type WorkstreamView = {
   workstreamId: string;

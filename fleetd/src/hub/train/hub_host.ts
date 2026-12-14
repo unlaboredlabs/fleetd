@@ -187,9 +187,10 @@ export class HubHost implements TrainHost {
     const out: WorkView[] = [];
     try {
       for (const workstreamId of seams.openWorkstreams(this.hub.db.conn, r, WRITERS_MAX)) {
-        for (const t of seams.tasks<Task>(this.hub.db.conn, { projectRef: r, workstreamId, limit: WRITERS_MAX })) {
+        for (const t of seams.tasks<Task & Pick<WorkView, "notDuplicateOf">>(this.hub.db.conn, { projectRef: r, workstreamId, limit: WRITERS_MAX })) {
           if (t.kind === "write" && ["queued", "running", "idle"].includes(t.state)) {
-            out.push({ taskId: t.taskId, workstreamId, text: `${t.title}\n${t.prompt}`, ...(t.pr !== undefined ? { pr: t.pr } : {}) });
+            out.push({ taskId: t.taskId, workstreamId, text: `${t.title}\n${t.prompt}`, ...(t.pr !== undefined ? { pr: t.pr } : {}),
+              ...(t.notDuplicateOf ? { notDuplicateOf: t.notDuplicateOf } : {}) });
           }
         }
       }

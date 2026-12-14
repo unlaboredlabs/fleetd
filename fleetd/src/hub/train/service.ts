@@ -136,7 +136,7 @@ export interface ReviewGate {
    * The lead enqueued the Change again while blocking findings hold its current patch, or after its reviewers stalled
    * without a verdict: a fresh full review starts, and this is the Change's note. Undefined when neither holds it.
    */
-  resolved(change: Change): Promise<string | undefined>;
+  resolved(change: Change, reassigned?: boolean): Promise<string | undefined>;
 }
 
 /** A gate that approves nothing, for a train without reviews. */
@@ -2569,12 +2569,17 @@ export class Train {
               fix: "to keep it from landing first, add the `hold` label to it, and remove the label once the other PR merges",
             });
           }
-          const existing = next.addAfter(this, existing0, after);
+          const reassigned = !result && task && task.taskId !== existing0.taskId;
+          if (reassigned && (task.kind !== "write" || task.state === "cancelled" || task.state === "failed")) {
+            throw err("invalid", `${task.taskId} cannot take over this PR.`, "Choose a live writer.");
+          }
+          const bound = reassigned ? this.update(existing0.changeId, undefined, (current) => ({ ...current, taskId: task.taskId })) : undefined;
+          const existing = next.addAfter(this, bound ?? existing0, after);
           // Enqueued again while it waits queued (a draft, or GitHub not answering its admit): read from GitHub now.
           if (existing.state === "queued") await this.rereadQueued(existing);
           // Enqueued again while its review's findings block it, or after its reviewers stalled: the lead resolved them
           // without a new patch.
-          const resolved = !result && existing.state === "reviewing" ? await this.gate.resolved(existing) : undefined;
+          const resolved = !result && existing.state === "reviewing" ? await this.gate.resolved(existing, reassigned) : undefined;
           if (resolved !== undefined) {
             this.note(existing.changeId, resolved);
             this.records.endWait(existing.changeId, WAIT_BLOCKED);

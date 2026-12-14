@@ -934,6 +934,7 @@ export class Reviews implements ReviewGate {
     const open = openFindings(run);
     const author = change.taskId;
     if (!author) return this.handoff(change, run, NO_WRITER);
+    if (this.host.task(author)?.state === "cancelled") return this.handoff(change, run, `Could not send blockers to writer: ${author} was cancelled.`);
     const delivered = run.writer === author && run.delivered ? new Set(run.delivered) : undefined;
     const fixes = delivered ? open.filter(f => !delivered.has(deliveryKey(f))) : open;
     this.note(change.changeId, `${BLOCKED}review found ${open.length} must-fix at ${short(run.headSha)}; sent to ${author}`);
@@ -947,6 +948,18 @@ export class Reviews implements ReviewGate {
     delete run.deliveryError;
     run.sent = true;
     this.save(change, run);
+  }
+
+  private bindWriter(change: Change, run: Run) {
+    run.writer = change.taskId;
+    delete run.delivered;
+    delete run.sent;
+    const deliveryHold = run.pending?.kind === "dispute" &&
+      (run.deliveryError || run.pending.why === NO_WRITER || run.pending.why.startsWith("Could not send blockers to writer:"));
+    if (deliveryHold) delete run.pending;
+    delete run.deliveryError;
+    this.save(change, run);
+    if (deliveryHold) this.snapshot(change, run);
   }
 
   private async round(change: Change, retryWriter = false): Promise<Verdict> {
@@ -985,6 +998,17 @@ export class Reviews implements ReviewGate {
     if (!this.current(change)) return { kind: "pending" };
     if (!run.settled && await this.scopeReports(change, run)) this.save(change, run);
     if (!this.current(change)) return { kind: "pending" };
+    const author = change.taskId;
+    if (author && this.host.task(author)?.state === "cancelled" && this.train.records.get(id)?.taskId === author) {
+      const matching = this.host.tasksUnderWay?.(change.projectRef).filter(writer =>
+        writer.workstreamId === change.workstreamId && writer.notDuplicateOf?.includes(author) &&
+        writer.pr && prKey(writer.pr) === prKey(change.prUrl));
+      const successor = matching?.length === 1 ? matching[0] : undefined;
+      if (successor) {
+        change = this.train.update(id, undefined, current => ({ ...current, taskId: successor.taskId }))!;
+        this.bindWriter(change, run);
+      }
+    }
     this.refreshFailure(change, run);
     if (run.pending?.kind === "failure") await this.substitute(change, run);
     if (!this.current(change)) return { kind: "pending" };
@@ -1081,8 +1105,14 @@ export class Reviews implements ReviewGate {
     return this.lock.run(() => change.patchId ? this.round(change) : { kind: "pending" as const });
   }
 
-  async resolved(change: Change): Promise<string | undefined> {
+  async resolved(change: Change, reassigned = false): Promise<string | undefined> {
     return this.lock.run(async () => {
+      if (reassigned) {
+        const run = runOf(this.db, change.changeId);
+        if (run) this.bindWriter(change, run);
+        if (change.patchId) await this.round(change);
+        return;
+      }
       if (!this.blocked(change)) return undefined;
       await this.begin(change, runOf(this.db, change.changeId), "The writer disputes the findings. Check each claim on this exact head.");
       await this.round(change);
