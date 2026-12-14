@@ -1402,12 +1402,8 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     }
     case "write.waiting":
       return waitsForMachine(hub, event.data, event.machineId);
-    case "write.delivered": {
-      // The orders a queued wake carried reached the lead (lead_wakes.ts `delivered`).
-      const request = (event.data as { clientRequestId?: unknown } | undefined)?.clientRequestId;
-      if (typeof request === "string") leads(hub).wakes.delivered(request);
+    case "write.delivered":
       return waitsForMachine(hub, event.data, undefined);
-    }
     case "machine.online": {
       const machine = event.machineId;
       if (machine === undefined) return;

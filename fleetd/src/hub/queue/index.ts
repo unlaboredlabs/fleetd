@@ -10,7 +10,7 @@ import { askLine } from "../chat/unanswered.ts";
 import { executors } from "../executor/index.ts";
 import { draftLines } from "../leads/digest.ts";
 import { bindInput, moveInput, runInput } from "../leads/inputs.ts";
-import { triggerLines } from "../leads/lead_wakes.ts";
+import { queuedDelivered, triggerLines } from "../leads/lead_wakes.ts";
 import { currentTaskThread } from "../leads/order_account.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
 import { beforeRecovery, queuedRecovery } from "../leads/stalled.ts";
@@ -621,6 +621,7 @@ export class WriteQueue {
   private delivered(row: Row, { runId }: Sent, accepted: () => void): void {
     this.hub.db.transaction(() => {
       if (!this.take(row)) return;
+      queuedDelivered(this.hub, row.client_request_id);
       accepted();
       const now = this.now();
       this.emit({

@@ -140,6 +140,11 @@ const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 const OWED = "owed";
 /** `payer_turn` of an order a queued send carries, until it's delivered (`delivered`); dropped undelivered, it's owed again. */
 const QUEUED = "queued:";
+/** Queued send `request` was delivered: the orders it kept owed reached their payer's turn. The queue calls it in the
+ * transaction that takes the write, so no wake sees the write gone with its orders still marked. */
+export const queuedDelivered = (hub: Hub, request: string): void => {
+  hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE payer_turn = ?1").run(`${QUEUED}${request}`);
+};
 const payerTurn = (hub: Hub, id: string) =>
   hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = ?1", [workstreamNumber(id)])[0]?.t ?? undefined;
 /** Whether trigger `t` says order `id` to the lead itself (its ask, or `wakeOwed`'s line for it): its sending is the
@@ -375,11 +380,6 @@ export class LeadWakes {
     if (told.length === 0) return;
     const titles = told.map((work) => `“${work.title}”`).join(", ");
     chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${why.message} ${titles} ${told.length === 1 ? "waits" : "wait"} for them.`, detail: why.fix });
-  }
-
-  /** Queued send `request` was delivered: the orders whose own text it carried reached their payer's turn. */
-  delivered(request: string): void {
-    this.hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE payer_turn = ?1").run(`${QUEUED}${request}`);
   }
 
   /** Orders `ids` reached their lead in a turn of their payer's: their own text was in what it was sent. */
@@ -704,9 +704,14 @@ export class LeadWakes {
     follow?.accepted(request);
     // The orders whose own text it carried reached their payer's turn, or, queued, will once it's delivered (`delivered`);
     // any other order still owed one wakes the lead next.
+    // Queued, an agent's result or question for an order is kept owed too: dropped undelivered, the order wakes the lead again.
     const carried = triggers.flatMap((t) => (carries(t) ? [t.workstreamId!] : []));
     if (queued && request !== undefined) {
-      for (const id of carried) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2").run(`${QUEUED}${request}`, workstreamNumber(id));
+      const marker = `${QUEUED}${request}`;
+      for (const id of carried) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2").run(marker, workstreamNumber(id));
+      for (const t of triggers) if (t.kind === "line" && t.workstreamId !== undefined && (t.line === "task_waiting" || t.line === "task_result")) {
+        this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND state = 'open' AND payer_turn IS NULL").run(marker, workstreamNumber(t.workstreamId));
+      }
     } else this.taken(carried);
     this.wakeOwed(r);
     for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();

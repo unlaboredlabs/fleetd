@@ -967,7 +967,7 @@ test("Bo's unanswered message and his order's reminder queued together for the o
 });
 
 test("Bo's order's reminder queued for the offline machine is owed no second turn once it's delivered", async () => {
-  const { hub, area, orders, stop } = twoOrders({ boSignedIn: false });
+  const { hub, area, orders, queue, stop } = twoOrders({ boSignedIn: false });
   try {
     live(hub);
     wire(hub);
@@ -979,9 +979,37 @@ test("Bo's order's reminder queued for the offline machine is owed no second tur
     signedInAgain(hub);
     (hub.clock as unknown as { ms: number }).ms += 1_000;
     await flush(area, takeWake(area));
-    const row = hub.db.all<{ client_request_id: string }>("SELECT client_request_id FROM queued_writes")[0]!;
-    area.wakes.delivered(row.client_request_id);
+    const row = hub.db.all("SELECT * FROM queued_writes")[0]!;
+    // A reconnect's scan right after the queue delivers it, before the chat follower sees write.delivered: no second turn.
+    (queue as unknown as { delivered: (row: unknown, sent: unknown, accepted: () => void) => void }).delivered(row, {}, () => {});
     expect(hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = 2")).toEqual([{ t: null }]);
+    area.wakes.wakeOwed(bot);
+    expect(area.wakes.pending(bot, (t) => t.workstreamId === his)).toBe(false);
+  } finally {
+    stop();
+  }
+});
+
+test("Bo's agent's question queued for the offline machine and expired after he signed out waits for him and wakes the lead once he signs in", async () => {
+  const { hub, area, orders, queue, stop } = twoOrders({ boSignedIn: true });
+  try {
+    live(hub);
+    wire(hub);
+    const his = orders.get(bo.personId)!;
+    area.records.workstreamPut({ ...area.records.workstreamGet(his)!, brief: { goal: "Report", doneWhen: [] } as never });
+    await flush(area, [{ kind: "line", line: "task_waiting", text: "Which report format?", workstreamId: his, ask: { taskId: "T5", questionId: "q" } }]);
+    const row = hub.db.all<{ message: string; expires_ms: number; client_request_id: string }>("SELECT * FROM queued_writes")[0]!;
+    expect(row.message).toContain("Which report format?");
+    const accounts = new ModelAccountStore(hub.db, openai);
+    accounts.removeSubscription(bo.personId);
+    (hub.clock as unknown as { ms: number }).ms = row.expires_ms + 1;
+    (queue as unknown as { expired: (row: unknown, reason: string) => void }).expired(row, "ttl");
+    area.wakes.givenBack(thread, row.client_request_id);
+    expect(linesAbout(hub, "Bo report").length).toBe(1);
+    accounts.putSubscription(bo.personId, signin);
+    signedInAgain(hub);
+    const wake = takeWake(area) as { workstreamId?: string; line?: string }[];
+    expect(wake.some((t) => t.workstreamId === his && t.line === "task_waiting")).toBe(true);
   } finally {
     stop();
   }
