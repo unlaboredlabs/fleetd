@@ -462,6 +462,64 @@ function service() {
 
 
 describe("the service", () => {
+  test("short throttles pause a plan without moving work to a paid key", async () => {
+    const fake = new Fake();
+    const person = "p_aaaaaaaa";
+    const meter: Usage = new Usage({
+      events: fake,
+      clock: { now: () => fake.ms },
+      sleep: (ms) => fake.sleep(ms),
+      ownerOf: () => OWNERS.lead,
+      stillParked: () => true,
+      accountOf: () => person,
+      movesOn: () => meter.limited(person) !== undefined,
+      sendContinue: async (thread) => void fake.sent.push(thread.threadId),
+    });
+    for (const id of ["w1", "w2"]) fake.limited(T0, id, "rate_limit", T0 + 10_000);
+    await meter.drain();
+    expect(meter.gateFor("devbox", person)).toBeDefined();
+    expect(meter.limited(person)).toBeUndefined();
+    expect(fake.sent).toEqual([]);
+  });
+
+  for (const replay of [false, true]) test(`a parked turn uses the first account to reset (restart: ${replay})`, async () => {
+    const fake = new Fake();
+    const first = "p_aaaaaaaa";
+    const second = `${first}.${"a".repeat(32)}`;
+    let active = first;
+    const other = () => active === first ? second : first;
+    const create = (): Usage => new Usage({
+      events: fake,
+      clock: { now: () => fake.ms },
+      sleep: (ms) => fake.sleep(ms),
+      ownerOf: () => OWNERS.lead,
+      stillParked: () => true,
+      accountOf: () => active,
+      movesOn: () => !!meter.limited(active) && !meter.limited(other()),
+      sendContinue: async () => {
+        active = other();
+        fake.sent.push(active);
+      },
+    });
+    let meter = create();
+    const hit = async (reset: number) => {
+      fake.push(fake.ms, "thread.usage_limited", "lead", { usageAccount: active, usageClass: "usage_limit", resumeAt: isoMs(reset) });
+      await meter.drain();
+    };
+    await hit(T0 + 300_000);
+    await hit(T0 + HOUR);
+    expect(fake.sent).toEqual([second]);
+    const stop = new AbortController();
+    if (replay) {
+      fake.clearSleepers();
+      meter = create();
+      void meter.serve(stop.signal);
+    }
+    await fake.advance(300_000);
+    stop.abort();
+    expect(fake.sent).toEqual([second, first]);
+    expect(meter.parkedOf({ machineId: "devbox", threadId: "lead" })).toBeUndefined();
+  });
 
 
   test("a replay at start rebuilds the pause and fires its reset", async () => {

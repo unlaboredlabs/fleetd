@@ -2,7 +2,7 @@
 // single message, the code-rendered digest then one event line per trigger (`events`).
 import { confirmAsk, setFact } from "../chat/asks.ts";
 import { chat } from "../chat/index.ts";
-import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
+import type { ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
 import { dispatchFollowUp, type FollowUp } from "../checklist/follow_up.ts";
@@ -17,18 +17,19 @@ import { RedDeferred, type RedNotice, redNotices, redPending, redTaken, withoutR
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
 import { taskOrder } from "../chat/about.ts";
-import { sendRunId } from "../executor/sessions.ts";
+import { sendRunId, turnRefusal } from "../executor/sessions.ts";
 import { executors } from "../executor/index.ts";
 import { failedDispatch, finishRecovery, resolveRecovery } from "./recovery.ts";
 import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
-import { LeadRecords, threadOf } from "./records.ts";
-import { orderPayer } from "./payer.ts";
+import { LeadRecords, threadOf, workstreamNumber } from "./records.ts";
+import { byAsker, current as threadPayer, orderPayer, samePayer, turnPayer } from "./payer.ts";
+import type { Whose } from "../claude_accounts/index.ts";
 import { incidentStalls } from "./incident.ts";
 import { recoveryLines, stalledLines, withRecovery } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
-import { OWED_LINE, wakeFacts } from "./owed_rules.ts";
+import { ORDER_LINES, OWED_LINE, wakeFacts } from "./owed_rules.ts";
 import { asksToGo, askTaken } from "./owed.ts";
 import { proofOn } from "./steps.ts";
 
@@ -134,6 +135,11 @@ export class Debouncer<T> {
 }
 
 const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
+
+/** `workstreams.payer_turn` of an order a turn of its payer's owes the lead (`wakeOwed`); a waiting line's text says it too. */
+const OWED = "owed";
+const payerTurn = (hub: Hub, id: string) =>
+  hub.db.all<{ t: string | null }>("SELECT payer_turn AS t FROM workstreams WHERE n = ?1", [workstreamNumber(id)])[0]?.t ?? undefined;
 const refOf = (key: string): ProjectRef => {
   const at = key.indexOf("/");
   return { machineId: key.slice(0, at), projectId: key.slice(at + 1) };
@@ -253,13 +259,15 @@ export class LeadWakes {
    * The digest, and the idle stretch whose line it carries. `clean`: as of no wake, for a new session's first message,
    * whatever wakes the session before it had.
    */
-  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true, queuedDrafts?: ReadonlySet<string>): { text: string; idleSince?: number; red: RedNotice[] } {
+  digestToSend(r: ProjectRef, clean = false, includeRed = true, suggestStarts = true, queuedDrafts?: ReadonlySet<string>, payer?: Whose): { text: string; idleSince?: number; red: RedNotice[] } {
     const hooks = leadWiring(this.hub).hooks;
     const project = store(this.hub).projectGet(r);
     const lead = clean ? undefined : this.records.leadGet(r);
     const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 50 });
     if (!queuedDrafts && open.some(work => !work.brief)) queuedDrafts = writeQueue(this.hub).queuedDrafts(r, lead && threadOf(lead));
-    const workstreams = open.filter(work => work.brief || !queuedDrafts?.has(work.workstreamId));
+    // A turn sees only its own payer's pending orders (payer.ts): each other payer's has a wake of its own.
+    const whose = payer ?? (lead ? threadPayer(this.hub, threadOf(lead)) : { hub: true });
+    const workstreams = open.filter(work => work.brief || (!queuedDrafts?.has(work.workstreamId) && samePayer(orderPayer(this.hub, work.workstreamId), whose)));
     const since = lead?.lastWakeAt;
     const requests = openRequests(this.hub, r, 50);
     const decisions = decisionsInProject(this.hub, r, 500);
@@ -315,6 +323,69 @@ export class LeadWakes {
       proofByUse: proofOn(this.hub, r),
     });
     return { text, red: red.filter((notice) => text.includes(notice.text)), ...(idleSince === undefined ? {} : { idleSince }) };
+  }
+
+  /**
+   * Every open order of bot `r` with no brief that a turn of its payer's still owes the lead (`payer_turn`), from the rows:
+   * each wakes the lead in a turn of its payer's; while that payer has no account to run it on, it stays as it is, and the
+   * chat says so once. Each wake sent and anything that may make an account usable calls it, so none is ever lost.
+   */
+  wakeOwed(r: ProjectRef): void {
+    const lead = this.records.leadGet(r);
+    if (!lead || lead.removed) return;
+    const thread = threadOf(lead);
+    const byPayer = new Map<string, Workstream[]>();
+    const owed = this.hub.db.all<{ data: string }>(
+      "SELECT data FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn IS NOT NULL",
+      [r.machineId, r.projectId],
+    );
+    for (const row of owed) {
+      const work = JSON.parse(row.data) as Workstream;
+      const id = work.workstreamId;
+      if (this.onItsWay(r, (t) => t.workstreamId === id)) continue;
+      const payer = JSON.stringify(orderPayer(this.hub, id));
+      byPayer.set(payer, [...(byPayer.get(payer) ?? []), work]);
+    }
+    for (const [payer, works] of byPayer) {
+      const why = turnRefusal(this.hub, thread, JSON.parse(payer) as Whose);
+      if (why) this.waiting(r, works, why);
+      // One with no brief goes as its ask; one with a brief, whose agents' results or questions waited, as a line of its own.
+      else for (const work of works) this.trigger(r, work.brief
+        ? { kind: "line", line: "task_waiting", workstreamId: work.workstreamId, text: `“${work.title}”: its agents' results or questions waited for an account of whoever asked for it, which is usable again. Check its agents and answer any question waiting.` }
+        : { kind: "intent", workstreamId: work.workstreamId, text: work.source.text });
+    }
+  }
+
+  /** One payer's orders `works` wait for an account of theirs: one line names the ones the chat wasn't told of yet. */
+  private waiting(r: ProjectRef, works: readonly Workstream[], why: { message: string; fix: string }): void {
+    const told = works.filter((work) => this.hub.db.conn
+      .query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NOT ?1")
+      .run(why.message, workstreamNumber(work.workstreamId)).changes > 0);
+    if (told.length === 0) return;
+    const titles = told.map((work) => `“${work.title}”`).join(", ");
+    chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${why.message} ${titles} ${told.length === 1 ? "waits" : "wait"} for them.`, detail: why.fix });
+  }
+
+  /** Orders `ids` reached their lead in a turn of their payer's. */
+  taken(ids: readonly string[]): void {
+    for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = NULL WHERE n = ?1").run(workstreamNumber(id));
+  }
+
+  /** A turn of their own payer's owes the lead orders `ids` (another payer's left them out). */
+  owe(ids: readonly string[]): void {
+    for (const id of ids) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NULL").run(OWED, workstreamNumber(id));
+  }
+
+  /** A queued send dropped undelivered (`write.expired`): the orders it carried are owed again, never lost. */
+  givenBack(thread: ThreadRef, request: string): void {
+    const row = this.hub.db.all<{ machine_id: string; project_id: string; input: string }>(
+      "SELECT machine_id, project_id, input FROM lead_run_inputs WHERE thread_machine = ?1 AND thread_id = ?2 AND run_id = ?3",
+      [thread.machineId, thread.threadId, sendRunId(thread, request)],
+    )[0];
+    if (!row) return;
+    const input = JSON.parse(row.input) as LeadInput;
+    this.owe("intents" in input ? input.intents ?? [] : []);
+    this.wakeOwed({ machineId: row.machine_id, projectId: row.project_id } as ProjectRef);
   }
 
   /** Per workstream with a brief: its steers. */
@@ -425,7 +496,9 @@ export class LeadWakes {
     const passed = all.flatMap((t): Trigger[] => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
-        return !w || w.createdAt >= lead.startedAt ? [t] : [];
+        // One a turn of its payer's still owes (another payer's launch left it out) goes while it waits for a brief.
+        const owed = w !== undefined && w.state === "open" && !w.brief && payerTurn(this.hub, w.workstreamId) !== undefined;
+        return !w || w.createdAt >= lead.startedAt || owed ? [t] : [];
       }
       if (t.cutOff) {
         const { thread: from, messageIds } = t.cutOff;
@@ -454,12 +527,34 @@ export class LeadWakes {
     // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
     let triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
-    // A turn is one payer's (payer.ts): another person's orders wake the lead again, in a turn of their own.
+    // A turn is one payer's (payer.ts): another person's messages a restart cut off (`byAsker`) or orders wake the lead
+    // again, in a turn of their own.
+    // A reminder's asker comes first (its ids are one person's, `dueAskOf`), so a cut-off of another person's never rides
+    // along with it: it waits for no one, only for its own turn.
+    const cut = triggers.flatMap((t) => (t.kind === "line" && t.cutOff?.messageIds ? t.cutOff.messageIds : []));
+    // (`ask` is set inside the closure above, so TypeScript can't see it.)
+    const reminder = ask as { ids: string[] } | undefined | null;
+    const reminded = reminder && triggers.some((t) => t.kind === "line" && t.line === "unanswered") ? reminder.ids : [];
+    const { now: theirsNow, later: notNow } = byAsker(this.hub, r, [...reminded, ...cut]);
+    if (notNow.length) {
+      triggers = triggers.flatMap((t) => {
+        if (t.kind !== "line" || !t.cutOff?.messageIds) return [t];
+        const ids = t.cutOff.messageIds;
+        const theirs = ids.filter((id) => notNow.includes(id));
+        if (theirs.length) this.trigger(r, { ...t, cutOff: { ...t.cutOff, messageIds: theirs } });
+        const mine = ids.filter((id) => !notNow.includes(id));
+        return mine.length ? [{ ...t, cutOff: { ...t.cutOff, messageIds: mine } }] : [];
+      });
+      if (triggers.length === 0) return;
+    }
     const payerOf = new Map<string, string>();
     const payer = (id: string) => payerOf.get(id) ?? payerOf.set(id, JSON.stringify(orderPayer(this.hub, id))).get(id)!;
+    // A person's reminder or cut-off message makes the turn theirs: an order of anyone else's waits for its own.
+    const asker = theirsNow.length ? turnPayer(this.hub, r, { kind: "unknown", asked: theirsNow }) : undefined;
     const firstOrder = triggers.find((t) => t.workstreamId !== undefined)?.workstreamId;
     if (firstOrder !== undefined) {
-      const later = triggers.filter((t) => t.workstreamId !== undefined && payer(t.workstreamId) !== payer(firstOrder));
+      const first = asker !== undefined ? JSON.stringify(asker) : payer(firstOrder);
+      const later = triggers.filter((t) => t.workstreamId !== undefined && payer(t.workstreamId) !== first);
       for (const t of later) this.trigger(r, t);
       if (later.length) triggers = triggers.filter((t) => !later.includes(t));
     }
@@ -478,6 +573,28 @@ export class LeadWakes {
     const set = prompts(this.hub.db).forThread(thread.machineId, thread.threadId);
     const asked = (ask as { ids: string[] } | undefined | null)?.ids;
     let { input, workstreamIds } = this.wakeInput(r, triggers, asked);
+    let whose = turnPayer(this.hub, r, input) ?? threadPayer(this.hub, thread);
+    // An order with no brief goes only in a turn of its own payer's: another payer's goes again on its own. One whose payer
+    // has no account to run it on stays as it is, with one line, until a wake finds them able (`wakeOwed`); the rest goes.
+    const pending = (t: Trigger) => {
+      const w = t.kind === "intent" ? this.records.workstreamGet(t.workstreamId) : undefined;
+      return w !== undefined && w.state === "open" && !w.brief;
+    };
+    const others = triggers.filter((t) => pending(t) && !samePayer(orderPayer(this.hub, t.workstreamId!), whose));
+    this.owe(others.map((t) => t.workstreamId!));
+    for (const t of others) this.trigger(r, t);
+    // The payer's own orders' asks, and their agents' results and questions, wait for their account; nothing else does.
+    const ofOrder = (t: Trigger) => t.workstreamId !== undefined && (t.kind === "intent" || ORDER_LINES.has(t.line)) &&
+      this.records.workstreamGet(t.workstreamId)?.state === "open";
+    const mine = triggers.filter((t) => !others.includes(t) && ofOrder(t) && samePayer(orderPayer(this.hub, t.workstreamId!), whose));
+    const why = mine.length ? turnRefusal(this.hub, thread, whose) : undefined;
+    if (why) this.waiting(r, [...new Set(mine.map((t) => t.workstreamId!))].flatMap((id) => this.records.workstreamGet(id) ?? []), why);
+    if (others.length || why) {
+      triggers = triggers.filter((t) => !others.includes(t) && !(why && mine.includes(t)));
+      if (triggers.length === 0) return;
+      ({ input, workstreamIds } = this.wakeInput(r, triggers, asked));
+      whose = turnPayer(this.hub, r, input) ?? threadPayer(this.hub, thread);
+    }
     const updates = triggers.filter(trigger => trigger.kind !== "line" || !trigger.startRetry);
     if (updates.length) triggers = updates;
     // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
@@ -509,7 +626,7 @@ export class LeadWakes {
         for (const trigger of triggers) this.trigger(r, trigger);
         return;
       }
-      const { text: digest, idleSince, red } = this.digestToSend(r, false, online, !follow);
+      const { text: digest, idleSince, red } = this.digestToSend(r, false, online, !follow, undefined, whose);
       if (!updates.length && !red.length && input.kind === "unknown") input.startRetry = true;
       const included = triggers.filter((trigger) => trigger.kind !== "line" || !red.some((notice) => notice.key === trigger.mainRed));
       const render = (state: string, events: Trigger[], hasRed: boolean) => {
@@ -543,7 +660,7 @@ export class LeadWakes {
           triggers = triggers.filter((trigger) => trigger.kind !== "line" || (trigger.mainRed === undefined && !trigger.reviewLimit));
           if (!triggers.length) throw new RedDeferred();
           alerts.length = 0;
-          const state = this.digestToSend(r, false, false).text;
+          const state = this.digestToSend(r, false, false, true, undefined, whose).text;
           if (!limits.size) return renderWake(set, state, triggers);
           const previous = input;
           ({ input, workstreamIds } = this.wakeInput(r, triggers, asked));
@@ -569,6 +686,9 @@ export class LeadWakes {
       }
     }
     follow?.accepted(request);
+    // Its orders reached their payer's turn; any other order still owed one wakes the lead next.
+    this.taken(triggers.flatMap((t) => (t.kind === "intent" || (t.workstreamId !== undefined && ORDER_LINES.has(t.line)) ? [t.workstreamId!] : [])));
+    this.wakeOwed(r);
     for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();
     redTaken(this.hub, alerts, request);
     // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.

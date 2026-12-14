@@ -1395,6 +1395,8 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
       if (typeof request === "string") {
         askExpired(hub, request);
         recoveryExpired(hub, request);
+        // Pending orders it carried wake the lead again: a dropped send never loses one.
+        if (event.machineId !== undefined && event.threadId !== undefined) leads(hub).wakes.givenBack({ machineId: event.machineId, threadId: event.threadId }, request);
       }
       return expired(hub, event.data);
     }

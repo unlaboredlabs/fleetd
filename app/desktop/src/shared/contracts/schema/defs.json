@@ -1995,6 +1995,11 @@
         },
         {
           "properties": {
+            "accountId": {
+              "description": "One of the person's extra accounts: `<personId>.<32 lowercase hex>`. Absent: their first account.",
+              "pattern": "^p_[a-z2-7]{8}\\.[0-9a-f]{32}$",
+              "type": "string"
+            },
             "kind": {
               "const": "person",
               "type": "string"

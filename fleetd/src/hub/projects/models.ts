@@ -23,12 +23,12 @@ import {
   unlisted,
   validModelId,
 } from "../../shared/ai_models.ts";
+import { accountKey } from "../../shared/account_key.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/node_link.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { activePeople } from "../claude_accounts/people.ts";
 import { executors } from "../executor/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
@@ -186,22 +186,18 @@ const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google
 /** A machine that can make Add a model ID's call, and the ChatGPT sign-in it makes it on (`personId`, OpenAI's). */
 type Tester = { machine: string; personId?: string };
 
-/**
- * A machine holding a person's ChatGPT sign-in that can test a model ID on it: the caller's own sign-in first, then the
- * owner's, then anyone's. Undefined with `held` whether any sign-in is there at all.
- */
 function signinTester(hub: Hub, caller: Caller): { tester?: Tester; held: boolean } {
   const provider = providerFor("openai");
-  if (provider === undefined) return { held: false };
-  const signins = new ModelAccountStore(hub.db, provider).subscriptions();
   const mine = caller.kind === "human" ? caller.person?.personId : undefined;
-  const owner = activePeople(hub.db.conn).find((p) => p.role === "owner")?.personId;
-  const rank = (p: string) => (p === mine ? 0 : p === owner ? 1 : 2);
-  for (const personId of [...signins.keys()].sort((a, b) => rank(a) - rank(b))) {
-    const machine = signins.get(personId)!.sealedOn.map((x) => x.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_TEST_SIGNIN) && nodeCan(hub, m, CAP_CODEX));
+  if (!provider || !mine) return { held: false };
+  const setup = new ModelAccountStore(hub.db, provider).setup();
+  const signins = setup.accountsOf(mine);
+  for (const account of signins) {
+    const personId = accountKey(account);
+    const machine = setup.subscriptions.get(personId)!.sealedOn.map((x) => x.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_TEST_SIGNIN) && nodeCan(hub, m, CAP_CODEX));
     if (machine !== undefined) return { tester: { machine, personId }, held: true };
   }
-  return { held: signins.size > 0 };
+  return { held: signins.length > 0 };
 }
 
 /**

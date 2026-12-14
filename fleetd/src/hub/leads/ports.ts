@@ -65,7 +65,8 @@ export type LeadHooks = {
   /** Why no lead may start or take a turn on this hub now: it moved to fleetd cloud (hub/transfer/move.ts). */
   moved?(): string | undefined;
   /** The usage layer: the pause on the machine the lead runs (or would run) on, a thread's park and hold, and when a hold clears. */
-  usageGate?(r: ProjectRef, runMachine?: string, model?: string): string | undefined;
+  /** `payer`: whose a launch's first turn is (leads/payer.ts), whose login it would run on. */
+  usageGate?(r: ProjectRef, runMachine?: string, model?: string, payer?: Whose): string | undefined;
   parkedOf?(thread: ThreadRef): UsageParked | undefined;
   usageHold?(thread: ThreadRef): string | undefined;
   whenClear?(thread: ThreadRef): Promise<void>;
