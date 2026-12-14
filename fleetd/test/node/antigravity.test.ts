@@ -225,6 +225,18 @@ test("agy's give-up notice ends the turn Failed as a network failure, its text k
   await run.end();
 });
 
+test("agy's credit refusal is not an answer or a lost connection", async () => {
+  const run = await Run.fresh({}, { GEMINI_API_KEY: "team-key" });
+  try {
+    for (const message of ["Your credit balance is too low.", "You exceeded your current quota."]) {
+      const { outcome } = await run.turn(crypto.randomUUID(), `notice ${message}`);
+      expect(outcome).toEqual({ Failed: { class: "other", message, retries: 0 } });
+    }
+  } finally {
+    await run.end();
+  }
+});
+
 test("a turn agy gives up on as a steer takes it over is superseded, not failed: the steer's turn asks the model again", async () => {
   const run = await Run.fresh({}, { GEMINI_API_KEY: "team-key" });
   run.session.command({ Send: { run_id: "r1", text: "hang-drop", mode: "plain" } });
