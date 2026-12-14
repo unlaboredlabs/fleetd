@@ -204,6 +204,10 @@ describe("a proxy's reset", () => {
     const done = { seq: 5, at: isoMs(140_000), type: "thread.completed", machineId: "lab-a", threadId: "t2" } as HubEvent;
     const lifted = s.liftedBy(done, "hub")!;
     expect([lifted.breakerCleared, lifted.threads.map((p) => p.thread.threadId)]).toEqual([true, ["t1"]]);
+    expect(s.outOfCapacity("lab-a@hub", "claude-sonnet-5-5", 140_000)).toBeTrue();
+    s.apply(done, undefined, "hub");
+    s.apply(appended(6, resumedEvent(lifted.machineId, isoMs(141_000), [], lifted.breakerCleared, "turn")!), undefined, undefined);
+    expect(s.outOfCapacity("lab-a@hub", "claude-opus-5-5", 142_000)).toBeFalse();
   });
 
   test("a login's own reset still waits for itself", () => {

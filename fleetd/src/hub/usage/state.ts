@@ -39,7 +39,7 @@ export type ParkedThread = {
   parked: UsageParked;
 };
 
-type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean };
+type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean; capacity: boolean };
 
 function withHit(recent: Hit[], hit: Hit): Hit[] {
   const hits = recent.filter((prior) => prior.threadId !== hit.threadId && prior.atMs > hit.atMs - BREAKER_WINDOW_MS);
@@ -63,6 +63,7 @@ const rechecked = (cls: UsageClass, reset: string | undefined, proxy: boolean | 
 const gotThrough = (p: Probe) => p.completed && !p.limited;
 
 export type Breaker = {
+  capacity?: boolean;
   class: UsageClass;
   since: string;
   /** The reset the limits named. */
@@ -79,7 +80,7 @@ export type Breaker = {
 };
 
 export type MachineUsage = {
-  exhausted: Map<string, { since: number; until: number | undefined }>;
+  exhausted: Map<string, { clearAfterSuccessFrom: number; until: number | undefined }>;
   /** Limit hits inside the breaker window, one per thread. */
   recent: Hit[];
   breaker?: Breaker;
@@ -263,8 +264,10 @@ const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export class UsageState {
   outOfCapacity(login: string, model: string, now: number, knownResetOnly = false): boolean {
-    const limits = this.machines.get(login)?.exhausted;
-    if (!limits) return false;
+    const machine = this.machines.get(login);
+    if (!machine) return false;
+    if (machine.breaker?.capacity && this.gate(login, now)) return true;
+    const limits = machine.exhausted;
     return [limits.get(model), limits.get("")].some(limit => limit && (limit.until === undefined ? !knownResetOnly : limit.until > now));
   }
 
@@ -341,10 +344,13 @@ export class UsageState {
         ? loginKey(machineId, accountOfData(data) ?? legacyNoticeAccount(event.summary, machineId))
         : loginKey(machineId, account);
     const atMs = parseMs(event.at) ?? 0;
-    if (capacityLost(event)) {
+    const capacity = capacityLost(event);
+    if (capacity) {
       const limit = limitOfEvent(event);
       const model = creditsGone(event) ? "" : limit?.model ?? str(data.model) ?? "";
-      this.machine(login).exhausted.set(model, { since: atMs, until: limit?.resumeAt ? parseMs(limit.resumeAt) : undefined });
+      const recheck = !limit || rechecked(limit.class, limit.resumeAt, limit.proxy);
+      const until = limit?.resumeAt ? parseMs(limit.resumeAt) : undefined;
+      this.machine(login).exhausted.set(model, { clearAfterSuccessFrom: recheck ? atMs : until ?? atMs, until });
     }
     switch (event.type) {
       case "thread.usage_limited": {
@@ -373,7 +379,7 @@ export class UsageState {
         } else {
           m.streaks.delete(threadId);
         }
-        const hit: Hit = { login, threadId, class: limit.class, atMs, proxy: limit.proxy };
+        const hit: Hit = { login, threadId, class: limit.class, atMs, proxy: limit.proxy, capacity };
         if (limit.resumeAt !== undefined) hit.resumeAt = limit.resumeAt;
         if (limit.model !== undefined) hit.model = limit.model;
         m.recent = withHit(m.recent, hit);
@@ -418,7 +424,7 @@ export class UsageState {
         const started = m.started.get(t);
         if (m.started.delete(t)) m.streaks.clear();
         if (started !== undefined) {
-          for (const [model, limit] of m.exhausted) if (started >= (limit.until ?? limit.since)) m.exhausted.delete(model);
+          for (const [model, limit] of m.exhausted) if (started >= limit.clearAfterSuccessFrom) m.exhausted.delete(model);
         }
         return;
       }
@@ -432,6 +438,7 @@ export class UsageState {
         UsageState.remember(m, event);
         const cls = data.class;
         const breaker: Breaker = {
+          capacity: cls !== "rate_limit" || m.recent.some(hit => hit.class === cls && hit.capacity),
           class: cls === "usage_limit" || cls === "rate_limit" || cls === "pool_exhausted" ? cls : "usage_limit",
           since: event.at,
           message: event.summary,

@@ -13,7 +13,7 @@ import { isoMs } from "../store/time.ts";
 import { pendingFunding, requireSharedModel, SharedFundingRefusal } from "../tasks/funding.ts";
 import { usage } from "./wire.ts";
 
-export function usable(hub: Hub, project: ProjectRef, machine: string, model: string, task?: Task, knownResetOnly = false): boolean {
+export function usable(hub: Hub, project: ProjectRef, machine: string, model: string, task?: Task): boolean {
   if (missingRuntime(hub, machine, model)) return false;
   const node = (cap: string) => link(hub).lacks(machine, cap) ? "too_old" : "runs";
   let account: string | undefined;
@@ -29,7 +29,7 @@ export function usable(hub: Hub, project: ProjectRef, machine: string, model: st
     if (runnerRefusal(hub, machine, "launch") && !(on && runner?.login === "logged_out" && runner.conformanceOk)) return false;
     account = on && accountKey(on);
   }
-  if (usage(hub).gateFor(machine, account) || usage(hub).outOfCapacity(machine, account, model, knownResetOnly)) return false;
+  if (usage(hub).gateFor(machine, account) || usage(hub).outOfCapacity(machine, account, model)) return false;
   const funding = task && pendingFunding(hub, task.taskId);
   if (funding) {
     try {

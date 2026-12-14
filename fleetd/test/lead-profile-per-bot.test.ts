@@ -316,6 +316,26 @@ test("an exhausted Claude key cannot block a switch to Astra or a fresh Astra st
   accounts(hub).setThreadAccountKey(PROJECT.machineId, area.get(PROJECT)!.threadId, "openai:hub");
   picks(hub).set(PROJECT, "leads", { model: "claude-opus-5-5", reasoning: "max" });
   expect(reason()).toBeUndefined();
+  expect(leadWiring(hub).hooks.usageGate!(PROJECT, PROJECT.machineId)).toBeUndefined();
+  expect(leadWiring(hub).hooks.usageGate!(PROJECT, PROJECT.machineId, "claude-opus-5-5")).toBeDefined();
+});
+
+test("a new lead skips a usage-paused login and its wake digest follows the running login", async () => {
+  const { hub, area, launched, meter, clock } = await meteredLead();
+  picks(hub).set(PROJECT, "leads", { model: "claude-sonnet-5-5", reasoning: "high" });
+  picks(hub).set(PROJECT, "agents", { model: astra, reasoning: "high" });
+  for (const threadId of ["one", "two"]) {
+    accounts(hub).setThreadAccountKey(PROJECT.machineId, threadId, "hub");
+    events(hub).append({ type: "thread.usage_limited", ...PROJECT, threadId, at: isoMs(clock.ms), summary: "paused",
+      data: { model: "claude-opus-5-5", usageClass: "usage_limit", resumeAt: isoMs(clock.ms + 7_200_000) } });
+  }
+  await meter.drain();
+  expect(meter.gateFor(PROJECT.machineId, "hub")).toBeDefined();
+  await area.start(PROJECT);
+  expect(launched).toEqual([`${astra}-high`]);
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, threadIs(hub, "idle"), "openai:hub");
+  expect(leadWiring(hub).hooks.usageGate!(PROJECT, PROJECT.machineId)).toBeUndefined();
+  expect(area.wakes.digest(PROJECT)).not.toContain("usage: paused");
 });
 
 test("the target's own pause holds the handoff and its unanswered message until capacity returns", async () => {

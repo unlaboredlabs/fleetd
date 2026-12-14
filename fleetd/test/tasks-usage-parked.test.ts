@@ -2,10 +2,12 @@
 // "continue" runs its thread, and the words held for it go to that run.
 import { expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { launchIds } from "../src/hub/executor/launch_call.ts";
 import { picks, pickProfile } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import type { TaskPorts } from "../src/hub/tasks/ports.ts";
 import { parkedOf } from "../src/hub/usage/classify.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
@@ -57,6 +59,44 @@ test("writer capacity handoff keeps the checkout and input, ignores the old park
   await restored;
   expect(ports.launches[2]?.request).toMatchObject({ profile, worktree: { from: "s2" } });
   expect(tasks.get(task.taskId)?.preferredProfile).toBeUndefined();
+  const retry = ports.launches[2]!.request;
+  const { runId } = launchIds(machineId, retry.clientRequestId);
+  ports.runInput = async () => retry.prompt;
+  threadRow("s3", "failed");
+  const back = started();
+  thread("thread.failed", "s3", { runId, error: { class: "invalid_request", message: "Your credit balance is too low" } });
+  await tasks.sweep();
+  await back;
+  const fallback = ports.launches[3]!.request;
+  expect(fallback.profile).toBe(launch.profile);
+  expect(fallback.prompt.match(/Check the total again/g)).toHaveLength(1);
+  threadRow("s4", "completed", "Checked");
+  thread("thread.completed", "s4", { runId: "checked", toolCalls: 1 });
+  await tasks.sweep();
+  await tasks.message(lead, task.taskId, "Fix the review finding");
+  expect(ports.sends.at(-1)).toMatchObject({ thread: { threadId: "s4" }, message: "Fix the review finding" });
+  expect(ports.launches).toHaveLength(4);
+  hub.shutdown.abort();
+});
+
+test("a writer skips a login paused by another model's usage limit", async () => {
+  const { hub, clock, thread, ports, spawn, lead } = tasksKit();
+  const { projectRef } = lead;
+  const { machineId } = projectRef;
+  const at = new Date(clock.ms).toISOString();
+  store(hub).machineUpsert({ machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: at });
+  new ClaudeAccountStore(hub.db).putOpenaiKey({ sealedOn: [{ machineId, fingerprint: "ab12cd34" }], updatedAt: at });
+  picks(hub).set(projectRef, "leads", { model: "gpt-6.3-astra", reasoning: "high" });
+  picks(hub).set(projectRef, "agents", { model: "claude-sonnet-5-5", reasoning: "high" });
+  const meter = usage(hub);
+  const taskPorts: TaskPorts = ports;
+  taskPorts.claudeAccountKey = (_project, _order, _machine, profile) => profile?.includes("astra") ? "openai:hub" : undefined;
+  taskPorts.usageGate = (machine, account) => meter.gateFor(machine, account);
+  for (const id of ["one", "two"]) thread("thread.usage_limited", id, { usageClass: "usage_limit", model: "claude-opus-5-5", resumeAt: new Date(clock.ms + 3_600_000).toISOString() });
+  await meter.drain();
+  const task = await spawn("Add a cart", "write", { profile: pickProfile(hub, projectRef, "agents") });
+  expect(task.state).toBe("running");
+  expect(profiles(hub).byName(task.profile!)?.model).toBe("gpt-6.3-astra");
   hub.shutdown.abort();
 });
 

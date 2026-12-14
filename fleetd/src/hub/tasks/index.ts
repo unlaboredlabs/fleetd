@@ -817,8 +817,7 @@ export class Tasks {
     const current = profiles(this.hub).byName(task.profile);
     if (!current) return stored;
     const { account, usagePaused } = this.usageFor(task, machine);
-    const switching = task.recovery?.signature === "Capacity" && task.recovery.nextAt !== undefined;
-    const restore = preferred && !preferred.refused && usable(this.hub, task.projectRef, machine, preferred.model, task, !switching);
+    const restore = preferred && !preferred.refused && usable(this.hub, task.projectRef, machine, preferred.model, task);
     if (!restore && !usage(this.hub).outOfCapacity(machine, account, current.model, !usagePaused)) return stored;
     const next = restore ? preferred : alternative(this.hub, task.projectRef, machine, current, task);
     if (!next) return stored;
@@ -1091,11 +1090,8 @@ export class Tasks {
     next.startedAt = task.startedAt ?? at;
     // From here the board holds the slot while the thread runs and frees it whenever it stops.
     slots(this.hub).bind(task.taskId, threadRef);
-    this.put({
-      task: next,
-      // Held back until the compaction completed.
-      ...(compact && stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}),
-    });
+    const keepInput = compact || (fresh && task.kind === "write" && task.recovery?.signature === "Capacity");
+    this.put({ task: next, ...(keepInput && stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
     const now = this.nowIso();
     let summary: string;
     if (recovering && next.recovery) {
@@ -1837,14 +1833,16 @@ export class Tasks {
     // An earlier run's end is not this run's: the task goes on.
     const live = (task.state === "running" || task.state === "idle") && !this.earlierRun(task, event);
     const machineId = event.machineId;
+    const launchInput = live && task.state === "running" && task.recovery?.signature === "Capacity" ? stored.pendingMessage : undefined;
+    if (launchInput !== undefined) delete stored.pendingMessage;
     if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
       await usage(this.hub).drain();
       const current = profiles(this.hub).byName(task.profile);
       const next = current && alternative(this.hub, task.projectRef, machineId, current, task);
       if (current && next) {
         const run = (event.data as { runId?: string } | undefined)?.runId;
-        const input = run && this.ports.runInput && run !== launchIds(machineId, requestId(task, [String(task.attempt)])).runId
-          ? await this.bounded(this.ports.runInput(threadRef, run)) : undefined;
+        const input = !run || run === launchIds(machineId, requestId(task, [String(task.attempt)])).runId
+          ? launchInput : this.ports.runInput && await this.bounded(this.ports.runInput(threadRef, run));
         const changed = { ...task, preferredProfile: task.preferredProfile ?? task.profile, profile: next.name };
         delete changed.parked;
         const pending = input ? { pendingMessage: withPending(input, stored.pendingMessage) } : {};
