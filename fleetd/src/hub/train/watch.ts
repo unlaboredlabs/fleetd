@@ -12,7 +12,8 @@
 // for: an open PR or a write task under way that names the failing test or the run. What it did is kept per commit, so
 // a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
 // show, and after `WATCH_MAX_MS` at most.
-import type { ProjectRef, WorkstreamId } from "../../shared/contracts.ts";
+import type { ProjectRef } from "../../shared/contracts.ts";
+import type { WorkstreamView } from "./host.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
 import { batchNames, defaultBase, gatedName, workflows } from "./next.ts";
@@ -381,9 +382,10 @@ async function failedCheck(
     }
   }
   if (isDefault) {
-    const order = openFixOrder(t, repo, name);
-    if (order !== undefined) {
-      t.records.putFixOrder(repo, name, sha, order, now);
+    const known = t.records.fixOrder(repo, name);
+    const order = known && t.host.workstream(known.order);
+    if (order?.open) {
+      await attachFailure(t, repo, sha, [name], order);
       return false;
     }
     if (due) return fixOrder(t, w, check, reran, onBatch, true);
@@ -410,10 +412,13 @@ async function failedCheck(
   return true;
 }
 
-/** The newest fix order of `check` failing on the base, while it is open. */
-function openFixOrder(t: Train, repo: string, check: string): WorkstreamId | undefined {
-  const known = t.records.fixOrder(repo, check);
-  return known && t.host.workstream(known.order)?.open ? known.order : undefined;
+export async function attachFailure(t: Train, repo: string, sha: string, checks: string[], { projectRef, workstreamId: order }: WorkstreamView): Promise<void> {
+  const known = t.records.hasFixCommit(repo, sha, order);
+  const now = t.nowMs();
+  const added = checks.filter(check => t.records.putFixOrder(repo, check, sha, order, now));
+  if (known || !added.length || t.host.orderBusy(projectRef, order)) return;
+  const line = `${added.join(", ")} failed again on ${repo}@${short(sha)}. Nothing is running in ${order}. Resume the fix there if still needed.`;
+  await t.host.wakeLead(projectRef, line, undefined, order);
 }
 
 /** The checks the watch re-ran on merged commit `sha` that haven't passed or got a fix order since: what the status says is being re-run. */

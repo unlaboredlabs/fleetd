@@ -786,6 +786,9 @@ export class FakeHost implements TrainHost {
     this.tasks.set(task.taskId, task);
     return task;
   }
+  orderBusy(_projectRef: ProjectRef, id: string): boolean {
+    return [...this.tasks.values()].some(task => task.workstreamId === id && ["queued", "running", "idle"].includes(task.state));
+  }
   workstream(id: string): WorkstreamView | undefined {
     const n = Number(id.slice(1));
     if (n >= 100 && n - 100 < this.orders.length) return { workstreamId: id, projectRef: PROJECT, hasBrief: true, open: true };

@@ -4,6 +4,7 @@
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
 import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
+import { keyOf } from "./projectKey";
 
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
@@ -354,8 +355,9 @@ export type ThreadRow =
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
    * `afterRelay`: the row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly.
    * `relays`: one of two or more texts back to back with the same bot (relayRuns), drawn as one line until opened.
+   * `head`: an incoming bubble whose sender's header (avatar and name) goes over it: the sender changed (headOf).
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun }
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun; readonly head?: boolean }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -369,7 +371,7 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
   if (a.t === "item" && b.t === "item")
-    return a.side === b.side && a.first === b.first && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
+    return a.side === b.side && a.first === b.first && a.head === b.head && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
 };
@@ -496,6 +498,19 @@ const voice = (item: ChatItem): string => {
   return `${item.author}:${item.author === "agent" ? agentName(item.message) : item.author === "human" ? (item.message?.person?.personId ?? "") : ""}`;
 };
 
+/**
+ * Who an incoming bubble's header names, by identity, never by display name: the lead, a teammate by person id, an agent
+ * by the key that wrote it, a visiting bot by its project (each reply still carries its own source link). Undefined
+ * for what draws no header: your own, the centred lines, bot-to-bot texts and the cards a message can be.
+ */
+const headOf = (item: ChatItem, me?: string): string | undefined => {
+  if (sideOf(item, me) !== "them" || isBotRelay(item)) return undefined;
+  const m = item.message;
+  if (m?.item !== undefined || m?.skillSaved !== undefined || m?.setupChanged !== undefined || m?.artifact !== undefined || m?.vaultImport !== undefined || m?.remembered?.hold === "waiting") return undefined;
+  const origin = directReplyOf(item);
+  return origin === undefined ? voice(item) : `direct:${keyOf(origin)}`;
+};
+
 const joins = (a: ChatItem | undefined, b: ChatItem | undefined, me?: string): boolean =>
   a !== undefined && b !== undefined && sideOf(a, me) !== "center" && sideOf(a, me) === sideOf(b, me) && voice(a) === voice(b) && msOf(b.at) - msOf(a.at) < GROUP_MS;
 
@@ -524,6 +539,8 @@ export const threadRows = (
   // How long it worked toward the reply, the cut runs it carried on from included (store.ts turnWorked.ms).
   const stamp = worked === undefined ? undefined : workedFor(worked.ms ?? worked.until - worked.since);
   let prev: ChatItem | undefined;
+  // The header over the bubbles before, to repeat it only where the sender changes: a time line alone doesn't.
+  let prevHead: string | undefined;
   let prevDay = 0;
   let any = false;
   const firstUnread = readSeq === undefined ? -1 : items.findIndex((i) => sideOf(i, me) === "them" && i.kind === "message" && (i.message?.seq ?? 0) > readSeq);
@@ -543,6 +560,9 @@ export const threadRows = (
     const closed = item.message?.closed;
     const worn = closed !== undefined ? workedFor(closed.ms) : i === reply ? stamp : undefined;
     const afterRelay = !timed && i !== firstUnread && prev !== undefined && isBotRelay(prev) && isBotRelay(item);
+    const sender = headOf(item, me);
+    const head = sender !== undefined && sender !== prevHead;
+    prevHead = sender;
     rows.push({
       t: "item",
       id: item.clientRequestId ?? item.id,
@@ -551,6 +571,7 @@ export const threadRows = (
       first,
       ...(worn !== undefined ? { worked: worn } : {}),
       ...(afterRelay ? { afterRelay: true } : {}),
+      ...(head ? { head: true } : {}),
     });
     prev = item;
   }

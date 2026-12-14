@@ -8,7 +8,7 @@ import { bubble, bubbleMax } from "../bubble";
 import { useTheme } from "../theme";
 import { usePaneWidth } from "./pane";
 
-export function Bubble({ side, children, tone, mentioned = false }: { side: "me" | "them" | "direct"; children: ReactNode; tone?: "accent" | "neutral" | "danger"; mentioned?: boolean }) {
+export function Bubble({ side, children, tone, mentioned = false }: { side: "me" | "them"; children: ReactNode; tone?: "accent" | "neutral" | "danger"; mentioned?: boolean }) {
   const t = useTheme();
   const shade = tone ?? (side === "me" ? "accent" : "neutral");
   const fill = shade === "accent" ? t.accentDeep : shade === "danger" ? t.danger : mentioned ? t.lifted : t.bubble;
@@ -17,7 +17,7 @@ export function Bubble({ side, children, tone, mentioned = false }: { side: "me"
   // A bubble that mentions you: a calm hairline ring and a slight neutral tint step (never a coloured stripe).
   const ring = mentioned && shade === "neutral" ? { borderWidth: StyleSheet.hairlineWidth, borderColor: t.separator } : undefined;
   return (
-    <View style={[styles.bubble, { backgroundColor: fill, maxWidth: bubbleMax(width) }, ring, mine ? styles.mine : styles.theirs, side === "direct" && styles.direct]}>
+    <View style={[styles.bubble, { backgroundColor: fill, maxWidth: bubbleMax(width) }, ring, mine ? styles.mine : styles.theirs]}>
       {children}
     </View>
   );
@@ -38,7 +38,6 @@ const styles = StyleSheet.create({
   bubble: { borderRadius: bubble.radius, borderCurve: "continuous", paddingHorizontal: bubble.padX, paddingVertical: bubble.padY },
   mine: { alignSelf: "flex-end" },
   theirs: { alignSelf: "flex-start" },
-  direct: { borderTopLeftRadius: 5 },
   // Laid out as a bubble's words are, with its side padding, so the emoji line up with the bubbles around them.
   jumbo: { paddingHorizontal: bubble.padX },
   jumboOne: { fontSize: bubble.jumbo.one, lineHeight: bubble.jumbo.oneLineHeight },
