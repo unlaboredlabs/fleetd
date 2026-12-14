@@ -1,10 +1,10 @@
 // `timings_report`: the sections an app timed, from open until their data showed, with the calls each waited for;
-// `timings_get`: the slowest sections and calls with what each waited on, for the workspace's admins and its agents.
+// `timings_get`: the slowest sections and calls with what each waited on, for the workspace's admins and agents' keys that are admin on every machine.
 import { SLOW_MS } from "../../shared/timing.ts";
 import { isHuman } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
 import { TOOLS } from "../api/tool_roles.ts";
-import { administrator } from "../people/tools.ts";
+import { administrator, allowsEverywhere } from "../people/tools.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isoMs } from "../store/time.ts";
 import { timings } from "./index.ts";
@@ -40,12 +40,20 @@ export function register(tools: Registry): void {
   });
 
   tools.add("timings_get", (hub, caller, input) => {
-    // A person reads them as Usage is read, an owner or admin of the workspace; an agent with its key, to debug from them.
+    // A person reads them as Usage is read, an owner or admin of the workspace; an agent, to debug from them, on the
+    // same terms: with a key that is admin on every machine, as they are the whole workspace's.
     if (isHuman(caller) && administrator(hub, caller) === undefined) {
       throw new ToolError(
         "forbidden",
         "The slowest sections and calls are for the workspace's owners and admins.",
         "Ask an owner or admin of the workspace: they are on Settings › Usage.",
+      );
+    }
+    if (!isHuman(caller) && !allowsEverywhere(caller, "admin")) {
+      throw new ToolError(
+        "forbidden",
+        "The slowest sections and calls are workspace-wide: an agent's key needs Admin on every machine.",
+        "Use an Admin key for all machines (`--machines '*'`).",
       );
     }
     const ledger = timings(hub);

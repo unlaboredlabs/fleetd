@@ -3,6 +3,7 @@
 // sign-ins come back to), whatever role it has on its machines.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { ShareLinksListOutput, SharePortOutput, SignIns, TailnetState } from "../src/shared/contracts.ts";
+import { people } from "../src/hub/people/store.ts";
 import { refusal, testHub } from "./people-kit.ts";
 import { addMachine, FakeLink } from "./screens_helpers.ts";
 
@@ -61,4 +62,16 @@ test("admin on one machine doesn't change the workspace's Tailscale or sign-in s
   expect((await t.call<TailnetState>(everywhere, "tailnet_get")).status).toBe("connected");
   expect((await t.call<SignIns>(everywhere, "sign_ins_set", { returnPage: false })).returnPage).toBe(false);
   expect((await t.call<TailnetState>(everywhere, "tailnet_disconnect")).status).toBe("off");
+});
+
+test("an agent's key, admin on every machine, doesn't change where sign-ins come back to: an owner's or admin's device does", async () => {
+  const agent = t.agent();
+  const set = await refusal(t.call(agent, "sign_ins_set", { returnPage: false }));
+  expect([set.code, set.message]).toEqual(["forbidden", "Only an owner's or admin's device changes where sign-ins come back to."]);
+  expect((await refusal(t.call(agent, "https_address_add"))).message).toBe("Only an owner's or admin's device changes where sign-ins come back to.");
+  expect((await t.call<SignIns>(agent, "sign_ins_get")).returnPage).toBe(true);
+  // Nor does a member's device, whatever its key says.
+  const member = people(t.hub).create("Bo", "member");
+  expect((await refusal(t.call(t.device(undefined, member.personId), "sign_ins_set", { returnPage: false }))).code).toBe("forbidden");
+  expect((await t.call<SignIns>(t.device(), "sign_ins_set", { returnPage: false })).returnPage).toBe(false);
 });

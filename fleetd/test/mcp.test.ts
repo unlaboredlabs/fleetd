@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
+import { McpClient } from "../src/cli/mcp_client.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
-import { INSTRUCTIONS, sortedJson } from "../src/hub/mcp/endpoint.ts";
+import { INSTRUCTIONS, MAX_SESSIONS_PER_KEY, type McpEndpoint, sortedJson } from "../src/hub/mcp/endpoint.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome, insertKey } from "./helpers.ts";
@@ -118,6 +119,39 @@ test("tools/list: an input schema reaching shared definitions goes out byte for 
     expect(raw).toContain(`"inputSchema":${bytes},"name":"${name}"`);
     expect([name, bytes]).toEqual([name, sortedJson(schema)]);
   }
+});
+
+test("a key keeps a bounded number of sessions: opening one more closes its least recently used, never another key's", async () => {
+  const mine = insertKey(hub.db, [{ role: "read", machines: "*" }], "opens many");
+  const other = await connect(insertKey(hub.db, [{ role: "read", machines: "*" }], "opens one"));
+  const endpoint = hub.area("mcp", (): McpEndpoint => {
+    throw new Error("the first request made the endpoint");
+  });
+  const before = endpoint.sessionCount();
+  const ping = async (session: string, key = mine) => (await post(key, { jsonrpc: "2.0", id: 1, method: "ping" }, { "mcp-session-id": session })).status;
+  const sessions: string[] = [];
+  for (let i = 0; i < MAX_SESSIONS_PER_KEY; i++) sessions.push((await connect(mine)).session);
+  // All of them live, and the oldest just used.
+  expect(await ping(sessions[0]!)).toBe(200);
+  const extra = (await connect(mine)).session;
+  // The one it used longest ago is gone (404: a client starts a new session); the rest carry on.
+  expect(await ping(sessions[1]!)).toBe(404);
+  expect(await Promise.all([sessions[0]!, sessions[2]!, sessions.at(-1)!, extra].map((s) => ping(s)))).toEqual([200, 200, 200, 200]);
+  expect((await other.rpc("ping")).status).toBe(200);
+  // However many it opens, it holds no more than that.
+  for (let i = 0; i < MAX_SESSIONS_PER_KEY * 3; i++) await connect(mine);
+  expect(endpoint.sessionCount()).toBe(before + MAX_SESSIONS_PER_KEY);
+});
+
+// A command that stays open (`fleetd init --step` at a prompt, `steer --wait`) shares its key with every one-shot
+// `fleetd status` run meanwhile, each a session of its own.
+test("the CLI's client carries on in a new session when the workspace has closed its own", async () => {
+  const key = insertKey(hub.db, [{ role: "read", machines: "*" }], "the CLI's");
+  const waiting = await McpClient.connect(`http://127.0.0.1:${server.port}`, key, "fleetd-test", 5_000);
+  expect((await waiting.callTool("hub_info", {}, 5_000)).body).toEqual({ version: "9.9.9" });
+  for (let i = 0; i < MAX_SESSIONS_PER_KEY; i++) await connect(key);
+  expect(await waiting.callTool("hub_info", {}, 5_000)).toEqual({ isError: false, body: { version: "9.9.9" } });
+  expect(await waiting.callTool("hub_info", {}, 5_000)).toEqual({ isError: false, body: { version: "9.9.9" } });
 });
 
 test("tools/call: output, a tool's refusal, the role check and a tool not ported yet, as text and structured", async () => {

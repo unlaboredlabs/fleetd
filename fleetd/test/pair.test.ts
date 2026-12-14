@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { pairCodes, RedeemError, CODE_TTL_MS, MAC_CODE_TTL_MS } from "../src/hub/pair/codes.ts";
 import { Limiter, bucket, macPair, pair } from "../src/hub/pair/http.ts";
+import { clientOf } from "../src/hub/http/client.ts";
 import type { RouteContext } from "../src/hub/http/route.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
 import { eventsOf, refusal, testHub } from "./people-kit.ts";
 
 const ctx = (hub: Hub, ip = "100.64.0.1") => ({ hub, ip, params: {} }) as unknown as RouteContext;
-const post = (path: string, body: unknown, host = "devbox:4790") =>
-  new Request(`http://${host}${path}`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers: { host } });
+const post = (path: string, body: unknown, host = "devbox:4790", headers: Record<string, string> = {}) =>
+  new Request(`http://${host}${path}`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers: { host, ...headers } });
 
 test("a code redeems once, keeps its role, and expires after fifteen minutes", () => {
   const { hub, clock } = testHub();
@@ -43,6 +44,40 @@ test("five failures in a minute block that address, an IPv6 /64 counts together"
   for (let i = 0; i < 5; i++) v6.failed("::ffff:100.64.0.9", 0);
   expect(v6.blocked("100.64.0.9", 0)).toBe(true);
   expect(bucket("::ffff:10.0.0.1")).toBe("10.0.0.1");
+});
+
+test("behind a proxy on the workspace's machine, wrong codes count against the client the proxy names, not against everyone", async () => {
+  // As the install page sets it up: the workspace on loopback, told its address, a proxy in front on the same machine.
+  const { hub } = testHub({ url: "https://fleet.example.com" });
+  const wrong = async (forwarded: string | undefined, peer = "127.0.0.1", h = hub) =>
+    ((await pair(post("/pair", { code: "AAAA-AAAA" }, "fleet.example.com", forwarded === undefined ? {} : { "x-forwarded-for": forwarded }), ctx(h, peer))) as Response).status;
+  for (let i = 0; i < 5; i++) expect(await wrong("203.0.113.5")).toBe(401);
+  expect(await wrong("203.0.113.5")).toBe(429);
+  // Everyone else still pairs: a code of theirs is taken, and their own wrong ones count for them alone.
+  expect(await wrong("198.51.100.7")).toBe(401);
+  const minted = pairCodes(hub).create(undefined, "admin");
+  const paired = (await pair(post("/pair", { code: minted.code }, "fleet.example.com", { "x-forwarded-for": "198.51.100.8" }), ctx(hub, "127.0.0.1"))) as Response;
+  expect(paired.status).toBe(200);
+  // Only the entry the proxy itself wrote counts, the last: what a client put before it names nobody.
+  expect(await wrong("192.0.2.1, 203.0.113.5")).toBe(429);
+  expect(await wrong("203.0.113.5, 192.0.2.44")).toBe(401);
+  // What the header can't say counts as the peer, as before: no header, or something that isn't an address.
+  const req = (forwarded?: string) => post("/pair", {}, "fleet.example.com", forwarded === undefined ? {} : { "x-forwarded-for": forwarded });
+  expect([undefined, "", "unknown", "203.0.113.5:4711", "203.0.113.5, "].map((f) => clientOf(hub, req(f), "127.0.0.1"))).toEqual(Array(5).fill("127.0.0.1"));
+  expect(["::1", "::ffff:127.0.0.1"].map((peer) => clientOf(hub, req("2001:db8::7"), peer))).toEqual(["2001:db8::7", "2001:db8::7"]);
+  expect(clientOf(hub, req("203.0.113.5"), undefined)).toBeUndefined();
+  // The Mac's code counts the same way.
+  const mac = async (forwarded: string) =>
+    ((await macPair(post("/pair/mac", { code: "000000" }, "fleet.example.com", { "x-forwarded-for": forwarded }), ctx(hub, "127.0.0.1"))) as Response).status;
+  expect([await mac("203.0.113.5"), await mac("198.51.100.99")]).toEqual([429, 401]);
+  // A request that didn't come through the proxy (its peer isn't this machine) counts as its peer, whatever it says.
+  for (let i = 0; i < 5; i++) expect(await wrong(`192.0.2.${i}`, "100.64.0.9")).toBe(401);
+  expect(await wrong("192.0.2.200", "100.64.0.9")).toBe(429);
+  // So does every request to a workspace that isn't behind one: listening beyond this machine, or told no address.
+  for (const direct of [testHub({ url: "http://devbox:4790", host: "0.0.0.0" }).hub, testHub().hub]) {
+    for (let i = 0; i < 5; i++) expect(await wrong(`192.0.2.${i}`, "127.0.0.1", direct)).toBe(401);
+    expect(await wrong("192.0.2.200", "127.0.0.1", direct)).toBe(429);
+  }
 });
 
 test("POST /pair trades a code for a human key of the owner, says where the workspace is, and logs key.paired", async () => {

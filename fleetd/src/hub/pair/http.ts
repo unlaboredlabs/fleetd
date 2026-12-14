@@ -1,5 +1,6 @@
 // POST /pair and POST /pair/mac (mac.rs `handle`). No auth header: the
-// code is the credential, so failed attempts are rate limited per remote address.
+// code is the credential, so failed attempts are rate limited per remote address: the peer's, or behind a proxy on the
+// workspace's machine the client's the proxy names (http/client.ts).
 import { isIP } from "node:net";
 import { VERSION } from "../../shared/version.ts";
 import type { Hub } from "../api/hub.ts";
@@ -8,6 +9,7 @@ import { announce, change } from "../people/events.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import { clientOf } from "../http/client.ts";
 import { json, type Route } from "../http/route.ts";
 import { FIRST_MAC, pairCodes, RedeemError } from "./codes.ts";
 import { expand6, isUnspecified } from "./urls.ts";
@@ -112,7 +114,8 @@ async function body(req: Request, fields: Record<string, "required" | "optional"
 }
 
 /** `POST /pair`. */
-export const pair: Route = async (req, { hub, ip }) => {
+export const pair: Route = async (req, { hub, ip: peer }) => {
+  const ip = clientOf(hub, req, peer);
   const now = hub.clock.now();
   const limit = limiter(hub);
   if (limit.blocked(ip, now)) {
@@ -177,7 +180,8 @@ export function macMachineId(hub: Hub): string {
 }
 
 /** `POST /pair/mac`: the agents' Mac trades its six digits for a one-time enroll token. */
-export const macPair: Route = async (req, { hub, ip }) => {
+export const macPair: Route = async (req, { hub, ip: peer }) => {
+  const ip = clientOf(hub, req, peer);
   const now = hub.clock.now();
   const limit = limiter(hub);
   if (limit.blocked(ip, now)) {

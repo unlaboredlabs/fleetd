@@ -179,7 +179,7 @@ The app times each part of a screen, from when it opens until its data shows, an
 app makes to it. Whatever takes 300 ms or more is kept with what it waited on: a machine, the database, GitHub or git.
 
 - Workspace admins read the slowest in **Settings › Workspace › Usage & billing**, under *Slowest sections and calls*.
-- The lead and agents read the same with the `timings_get` tool, so you can ask the lead to look into one.
+- An agent whose workspace key is Admin on every machine reads the same with the `timings_get` tool.
 - The workspace's log has a line for each: `slow call` with the call's request id, its time and what it waited on, and
   `slow section` with the calls the part waited for. A call's request id is the same in both, so one leads to the other.
 

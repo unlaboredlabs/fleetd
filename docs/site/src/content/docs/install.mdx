@@ -86,7 +86,10 @@ and phone reach a server's workspace one of these ways:
 
 - **A reverse proxy with HTTPS** (Caddy, nginx) on a name of yours, in front of the workspace on `127.0.0.1:4790`.
   Then tell the workspace its address: `fleetd init --url https://<that name>`. Never serve it over plain HTTP on a
-  public address: device keys would cross the internet unencrypted.
+  public address: device keys would cross the internet unencrypted. Set up this way, the workspace counts wrong
+  pairing codes and started sign-ins by the client address your proxy adds as `X-Forwarded-For`, so one person's
+  mistakes don't lock everyone out. Caddy and Tailscale Serve add it by themselves; nginx needs
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
 
 `fleetd init --url` keeps the workspace's data and restarts its service. `fleetd doctor` says when the address isn't
 HTTPS and that matters.

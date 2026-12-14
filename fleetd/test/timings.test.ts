@@ -1,10 +1,10 @@
 // The workspace's timings (shared/timing.ts, hub/timings): a slow call's breakdown counts overlapping waits once; only
 // calls and sections over the budget are kept, the rest counted, and the kept ones stay bounded; an app's report keeps
-// names and times only; people read them as admins, agents with their keys.
+// names and times only; people read them as admins, agents with a key that is admin on every machine.
 import { expect, spyOn, test } from "bun:test";
 import { inTrace, Ledger, SLOW_MS, step, Trace } from "../src/shared/timing.ts";
 import { timedCall, timings } from "../src/hub/timings/index.ts";
-import type { TimingsGetOutput } from "../src/shared/contracts.ts";
+import type { Grant, TimingsGetOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 
 /** A trace on a clock the test moves. */
@@ -80,7 +80,7 @@ test("under the budget is only counted; at it or over is kept, and the kept stay
   ]);
 });
 
-test("an app's sections: a slow one is kept with the calls it waited for, names only; people read them as admins, agents too", async () => {
+test("an app's sections: a slow one is kept with the calls it waited for, names only; people read them as admins, agents with admin on every machine", async () => {
   const logged: string[] = [];
   const info = spyOn(console, "info").mockImplementation((line: unknown) => void logged.push(String(line)));
   const kit = testHub();
@@ -96,7 +96,7 @@ test("an app's sections: a slow one is kept with the calls it waited for, names 
   // A section's name is a name, never what a person typed.
   await expect(kit.call(laptop, "timings_report", { sections: [{ name: "Fix the login page", ms: 400 }] })).rejects.toThrow();
 
-  const read = await kit.call<TimingsGetOutput>(kit.agent([{ role: "read", machines: "*" }]), "timings_get", { what: "section" });
+  const read = await kit.call<TimingsGetOutput>(kit.agent(), "timings_get", { what: "section" });
   expect(read.slowest).toEqual([
     { what: "section", name: "settings.bot.setup", at: expect.any(String), ms: 2400, calls: [{ tool: "project_settings_get", ms: 2390, rid: "k3j2" }] },
   ]);
@@ -107,6 +107,11 @@ test("an app's sections: a slow one is kept with the calls it waited for, names 
   expect((await kit.call<TimingsGetOutput>(laptop, "timings_get", {})).slowest).toHaveLength(1);
   const member = kit.device([{ role: "operate", machines: "*" }], undefined, "member's laptop");
   expect((await refusal(kit.call(member, "timings_get", {}))).code).toBe("forbidden");
+  // An agent's key reads them on the same terms: admin on every machine, never on one, never less.
+  for (const grants of [[{ role: "admin", machines: ["devbox"] }], [{ role: "operate", machines: "*" }], [{ role: "read", machines: "*" }]] as Grant[][]) {
+    const refused = await refusal(kit.call(kit.agent(grants), "timings_get", {}));
+    expect([refused.code, refused.message]).toEqual(["forbidden", "The slowest sections and calls are workspace-wide: an agent's key needs Admin on every machine."]);
+  }
   info.mockRestore();
   kit.hub.db.close();
 });

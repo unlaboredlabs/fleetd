@@ -1,12 +1,12 @@
 // `mcp_oauth_start`: a person opens the sign-in of a saved server; `sign_ins_get`, `sign_ins_set` and
-// `https_address_add`: where sign-ins come back to (sign_ins.ts), an admin's to change. Only a
-// person: any one for the team's service that takes no key (D592), which a bot's server of that kind becomes as its
-// sign-in opens; for any other, one who may change the server.
+// `https_address_add`: where sign-ins come back to (sign_ins.ts), changed only from an owner's or admin's device.
+// `mcp_oauth_start` is only a person's: any one for the team's service that takes no key (D592), which a bot's server
+// of that kind becomes as its sign-in opens; for any other, one who may change the server.
 import { ToolError } from "../../shared/errors.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { allowsEverywhere } from "../people/tools.ts";
+import { administrator, allowsEverywhere } from "../people/tools.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { checkScope, mayChange, notFound, projectOf, teamOr } from "../mcp_servers/tools.ts";
 import { hubBoxKey, hubBoxPublic, start, teamable, teamScope, urlOf } from "./index.ts";
@@ -16,16 +16,21 @@ import { addHttps, type Return, returnFor, returnPageOn, setSignIns, signIns } f
 /** mcp_oauth_start's refusal when the service takes only an https callback: the app offers the https button. */
 export const NEEDS_HTTPS = "needs_https";
 
-/** Where sign-ins come back to is the whole workspace's: admin on every machine, not on some. */
-function requireAdmin(caller: Caller): void {
-  if (allowsEverywhere(caller, "admin")) return;
-  throw new ToolError("forbidden", "Where sign-ins come back to is workspace-wide: it needs Admin on every machine.", "Ask an owner or admin of the workspace.");
+/** Where sign-ins come back to is the whole workspace's: an owner's or admin's device, with admin on every machine
+ * and not on some. Never an agent's key, whatever it grants. */
+function requireAdmin(hub: Hub, caller: Caller): void {
+  if (!allowsEverywhere(caller, "admin")) {
+    throw new ToolError("forbidden", "Where sign-ins come back to is workspace-wide: it needs Admin on every machine.", "Ask an owner or admin of the workspace.");
+  }
+  if (administrator(hub, caller) === undefined) {
+    throw new ToolError("forbidden", "Only an owner's or admin's device changes where sign-ins come back to.", "Ask an owner or admin of the workspace: it is in the app's Connections.");
+  }
 }
 
 export function register(tools: Registry): void {
   tools.add("sign_ins_get", (hub) => signIns(hub));
-  tools.add("sign_ins_set", (hub, caller, input) => (requireAdmin(caller), setSignIns(hub, input)));
-  tools.add("https_address_add", (hub, caller) => (requireAdmin(caller), addHttps(hub)));
+  tools.add("sign_ins_set", (hub, caller, input) => (requireAdmin(hub, caller), setSignIns(hub, input)));
+  tools.add("https_address_add", (hub, caller) => (requireAdmin(hub, caller), addHttps(hub)));
   tools.add("mcp_oauth_start", async (hub, caller, input) => {
     const scope = checkScope(input.scope);
     const found = teamOr(hub, scope, input.name);

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loginApprove, loginPoll, loginStart, logins, logout } from "../src/hub/login/http.ts";
+import { loginApprove, loginPoll, loginStart, logins, logout, MAX_PENDING_PER_ADDRESS } from "../src/hub/login/http.ts";
 import type { RouteContext } from "../src/hub/http/route.ts";
 import { loginCommand, logoutCommand, readSignIn, signInFile } from "../src/cli/login.ts";
 import { keyAndUrl, Refused } from "../src/cli/steer.ts";
@@ -123,6 +123,33 @@ test("a sign-in is collected once, and Don't allow makes no key", async () => {
   } finally {
     w.server.stop(true);
   }
+});
+
+test("one address keeps a few sign-ins waiting, its oldest making way: it can't fill the workspace's, and others still start", async () => {
+  const t = testHub({ host: "0.0.0.0" });
+  const from = (ip: string) => ({ hub: t.hub, ip, params: {} }) as unknown as RouteContext;
+  const json = (path: string, body: unknown) => new Request(`http://devbox:4790${path}`, { method: "POST", body: JSON.stringify(body), headers: { host: "devbox:4790" } });
+  const start = async (ip: string) => {
+    const res = (await loginStart(json("/login/start", { deviceName: "laptop" }), from(ip))) as Response;
+    return res.status === 200 ? ((await res.json()) as { deviceCode: string }).deviceCode : res.status;
+  };
+  const poll = async (deviceCode: unknown) => ((await loginPoll(json("/login/poll", { deviceCode }), from("100.64.0.1"))) as Response).status;
+  // Ten minutes of one address starting as fast as it may: it never holds more than its few.
+  const mine: (string | number)[] = [];
+  for (let minute = 0; minute < 9; minute++) {
+    for (let i = 0; i < 10; i++) mine.push(await start("100.64.0.1"));
+    t.clock.advance(60_000);
+  }
+  expect(mine.every((code) => typeof code === "string")).toBe(true);
+  expect(logins(t.hub).pendingCount()).toBe(MAX_PENDING_PER_ADDRESS);
+  // The newest wait on; the ones before them ended, as an expired one does.
+  expect(await poll(mine.at(-1))).toBe(200);
+  expect(await poll(mine.at(-MAX_PENDING_PER_ADDRESS))).toBe(200);
+  expect(await poll(mine.at(-MAX_PENDING_PER_ADDRESS - 1))).toBe(410);
+  // Someone else's is untouched by all of it.
+  const theirs = await start("100.64.0.2");
+  for (let i = 0; i < 10; i++) await start("100.64.0.1");
+  expect(await poll(theirs)).toBe(200);
 });
 
 test("--key-file wins over the sign-in, whose key goes to no other workspace", () => {
