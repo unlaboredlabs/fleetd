@@ -2,7 +2,7 @@
 // X25519 key, write the sink under the command roots (mode 0600, atomically) and answer with its fingerprint.
 // Approved commands (`gated_run`) read the values back from those sinks, so a value never crosses the hub in either
 // direction. `<node home>/secret-sinks.json` remembers which sink holds which secret key; it holds no values.
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { confine, runConfined } from "../cmd/index.ts";
 import type { NodeBoxKey } from "../identity.ts";
@@ -59,18 +59,33 @@ export function confineSink(file: string, roots: string[], create = false): stri
 /** Makes `dir`'s missing folders (0700), one at a time below its nearest existing ancestor, once that ancestor is
  * confined to `roots`; why not, else undefined. A sink path has no `.` or `..` part (parseSecretSink), so each folder
  * made is inside that ancestor, and `confine` checks the whole path again after. */
-function makeSinkDirs(dir: string, roots: string[]): string | undefined {
+function makeSinkDirs(dir: string, roots: string[], checkOnly = false): string | undefined {
   const missing: string[] = [];
   let at = dir;
   while (!existsSync(at)) {
+    if (checkOnly) {
+      try {
+        if (lstatSync(at, { throwIfNoEntry: false })) return `${at} is not a usable directory`;
+      } catch (error) {
+        return `cannot check ${at}: ${ioCode(error)}`;
+      }
+    }
     const up = dirname(at);
     if (up === at) return `${dir} does not exist on this machine`;
     missing.unshift(basename(at));
     at = up;
   }
-  if (missing.length === 0) return undefined;
+  if (!checkOnly && missing.length === 0) return undefined;
   const base = confine(at, roots);
   if (typeof base !== "string") return base.refused;
+  if (checkOnly) {
+    try {
+      accessSync(base, constants.W_OK | constants.X_OK);
+      return undefined;
+    } catch (error) {
+      return `cannot write in ${base}: ${ioCode(error)}`;
+    }
+  }
   let made = base;
   for (const part of missing) {
     made = join(made, part);
@@ -81,6 +96,16 @@ function makeSinkDirs(dir: string, roots: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+export function checkSecretSink(text: string, ctx: Pick<SecretsContext, "machineId" | "roots">): string | undefined {
+  const sink = parseSecretSink(text);
+  if (!sink || sink.machineId !== ctx.machineId || (sink.kind !== "env" && sink.kind !== "file")) return "Not a file or env sink on this machine.";
+  const parent = dirname(sink.path);
+  const why = makeSinkDirs(parent, ctx.roots, true);
+  if (why !== undefined || !existsSync(parent)) return why?.replace(" runs commands in ", " writes secrets in ");
+  const target = confineSink(sink.path, ctx.roots);
+  return typeof target === "string" ? undefined : target.refused;
 }
 
 const linePrefix = (line: string, name: string) =>

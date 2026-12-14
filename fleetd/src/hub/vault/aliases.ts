@@ -154,7 +154,7 @@ export async function takeSecret(
       ? saveItem(hub, v, { itemId: have.itemId, fields: { value }, secret: true })
       : saveItem(hub, v, { kind: "env", scope: "order", ...project, workstreamId: sink.path, envName: name, secret: true, fields: { value } });
   } else {
-    const have = sinkItem(hub, { kind: sink.kind, machineId: sink.machineId, path: sink.path, secretKey: secret.key });
+    const have = sinkItem(hub, { kind: sink.kind, machineId: sink.machineId, path: sink.path, secretKey: secret.key }, project);
     row = have
       ? saveItem(hub, v, { itemId: have.itemId, fields: { value }, secret: true })
       : saveItem(hub, v, {

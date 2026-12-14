@@ -14,7 +14,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
-import { notDeliveredLine, requestAttention, undeliveredEvidence } from "./outcome.ts";
+import { notDeliveredLine, requestAttention, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
 import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
 import { answerPrompt, refusePrompt } from "./permissions.ts";
 import {
@@ -280,8 +280,27 @@ export class Approvals {
     }
     let workstreamId = call.workstreamId;
     if (sink.order !== undefined) {
-      await this.orderSink(project, sink.order, sink.machineId, call);
+      const name = await this.orderSink(project, sink.order, sink.machineId, call);
+      const answer = this.listQuiet({ projectRef: project, kind: "secret", states: ["stored"] }).find((request) => request.secret?.key === call.key);
+      if (answer && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name)) {
+        return this.changeFrom(answer.requestId, "stored", (request) => {
+          request.workstreamId = sink.order;
+          request.secret = { ...request.secret!, sink: call.sink, envName: name };
+          request.evidence = `fingerprint ${request.secret.fingerprint}; moved to ${call.sink} as ${name}`;
+        });
+      }
       workstreamId = sink.order;
+    } else {
+      if (call.sink.startsWith("env:") && call.envName === undefined && secretEnvName(call.key) === undefined) {
+        throw refuse("invalid", `${call.key} names no valid variable.`, "Ask again with envName.");
+      }
+      const why = await this.deps.nodes.checkSecretSink(sink.machineId, call.sink).catch((error) => {
+        if (error instanceof NodeCommandError && error.reason === "offline") {
+          throw refuse("machine_offline", `${sink.machineId} is offline, so this path can't be checked: ask again once it's back, or use an order variable.`);
+        }
+        throw refuse("machine_offline", `Could not check the sink on ${sink.machineId}.`, "Try again when its node is online.");
+      });
+      if (why !== undefined) throw refuse("invalid", why, "Use a path the machine can write, or an order sink.");
     }
     const now = this.deps.clock.now();
     // The vault keeps it (W549): the app seals it to the hub's key, and the hub delivers it to the sink.
@@ -303,7 +322,7 @@ export class Approvals {
   }
 
   /** An `order:` sink's checks: the project's machine, an open order of the project, and a name not fleetd's own. */
-  private async orderSink(project: ProjectRef, order: string, machineId: string, call: RequestSecretCall): Promise<void> {
+  private async orderSink(project: ProjectRef, order: string, machineId: string, call: RequestSecretCall): Promise<string> {
     if (machineId !== project.machineId) {
       throw refuse(
         "invalid",
@@ -325,6 +344,7 @@ export class Approvals {
     if (envNameReserved(name)) {
       throw refuse("invalid", `${name} is reserved for fleetd itself: an order can't set it.`, "Ask for it under another envName.");
     }
+    return name;
   }
 
   /**

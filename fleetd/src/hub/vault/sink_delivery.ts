@@ -35,7 +35,7 @@ export async function sinkSettled(hub: Hub, row: ItemRow, outcome: SinkOutcome):
   if (!sink) return;
   const a = approvals(hub);
   const name = `${sink.kind}:${sink.machineId}:${sink.path}`;
-  const r = a.listQuiet({ kind: "secret" }).find((x) => x.secret?.sink === name && x.secret.key === sink.secretKey);
+  const r = a.listQuiet({ kind: "secret", projectRef: { machineId: row.machineId!, projectId: row.projectId! } }).find((x) => x.secret?.sink === name && x.secret.key === sink.secretKey);
   if (r?.state !== "stored") return;
   const evidence = "fingerprint" in outcome ? `fingerprint ${outcome.fingerprint}` : undeliveredEvidence(row.meta.fingerprint ?? "", outcome.why);
   // Delivered as it already said, or refused for the reason it already gave: no news.

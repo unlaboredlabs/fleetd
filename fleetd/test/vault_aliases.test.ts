@@ -3,12 +3,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { leadWakes } from "../src/hub/api/leads.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
+import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
+import { chatItem } from "../src/hub/approvals/outcome.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
+import { nodePort } from "../src/hub/link/node_port.ts";
 import { answer, start as startPurchases } from "../src/hub/project_lead/purchases.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import { seal } from "../src/shared/sealed_box.ts";
-import { M, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
+import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 import { refusal } from "./people-kit.ts";
 
 let k: VaultHub;
@@ -21,6 +25,110 @@ afterEach(() => k.done());
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 const items = () => k.v.store.select("1 = 1", []);
+
+test("request_secret refuses file and env sinks outside the machine's roots before opening a form", async () => {
+  const requests = approvals(k.hub);
+  k.node.caps.add("secret_sink_check");
+  nodePort(k.hub).request = async (machine, frame) => {
+    expect(machine).toBe(M);
+    expect(frame).toMatchObject({ t: "node_action", action: "secret_sink_check" });
+    expect(frame).not.toHaveProperty("sealed");
+    return { ok: false, message: "Outside the directories this node writes secrets in (/home/dev)." };
+  };
+  for (const kind of ["env", "file"]) {
+    const error = await refusal(requests.requestSecret(PROJECT, { key: "service.key", sink: `${kind}:${M}:/home/other/.cache/token`, text: "Key" }));
+    expect(error.code).toBe("invalid");
+    expect(error.message).toContain("/home/dev");
+  }
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+  k.node.caps.delete("secret_sink_check");
+  expect((await requests.requestSecret(PROJECT, { key: "service.key", sink: `file:${M}:/srv/p1/token`, text: "Key" })).state).toBe("open");
+});
+
+test("an offline machine takes no new file or env request until its path can be checked", async () => {
+  const requests = approvals(k.hub);
+  k.node.online = false;
+  for (const kind of ["env", "file"]) {
+    const error = await refusal(requests.requestSecret(PROJECT, { key: "service.key", sink: `${kind}:${M}:/work/token`, text: "Key" }));
+    expect(error.code).toBe("machine_offline");
+    expect(error.message).toBe(`${M} is offline, so this path can't be checked: ask again once it's back, or use an order variable.`);
+  }
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+});
+
+test("an answer kept while offline can move before the first delivery receipt", async () => {
+  const requests = approvals(k.hub);
+  requests.deps.hooks.orderRefusal = async () => undefined;
+  const ask = { key: "service.key", text: "Key" };
+  const original = await requests.requestSecret(PROJECT, { ...ask, sink: `file:${M}:/srv/p1/token` });
+  k.node.online = false;
+  await k.call(k.ownerDevice, "secret_submit", { requestId: original.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-offline"))) });
+  expect(k.hub.db.all("SELECT 1 FROM vault_deliveries")).toHaveLength(0);
+  k.hub.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (8, ?, ?, 'open', ?)")
+    .run(M, PROJECT.projectId, JSON.stringify({ workstreamId: "W8", projectRef: PROJECT, state: "open" }));
+  k.node.online = true;
+  const retry = await requests.requestSecret(PROJECT, { ...ask, sink: `order:${M}:W8` });
+  expect(retry).toMatchObject({ requestId: original.requestId, state: "stored", workstreamId: "W8" });
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W8")?.get("SERVICE_KEY")).toBe("planted-offline");
+  expect(k.node.sinks.size).toBe(0);
+});
+
+test("an agents' Mac takes no file or env sink even without the check capability", async () => {
+  store(k.hub).machineUpsert({ ...store(k.hub).machineGet(M)!, agentsMac: true });
+  const requests = approvals(k.hub);
+  for (const kind of ["env", "file"]) {
+    const error = await refusal(requests.requestSecret(PROJECT, { key: "service.key", sink: `${kind}:${M}:/work/token`, text: "Key" }));
+    expect(error.message).toContain("Mac");
+  }
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+});
+
+test("an env sink whose key cannot name a variable needs an explicit envName before a form opens", async () => {
+  const requests = approvals(k.hub);
+  const ask = { key: "1password.token", sink: `env:${M}:/srv/p1/.env`, text: "Key" };
+  expect((await refusal(requests.requestSecret(PROJECT, ask))).fix).toContain("envName");
+  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
+  expect((await requests.requestSecret(PROJECT, { ...ask, envName: "SERVICE_TOKEN" })).state).toBe("open");
+});
+
+test("only the requesting bot can move a refused answer to its open order without another form", async () => {
+  const requests = approvals(k.hub);
+  requests.deps.hooks.orderRefusal = async () => undefined;
+  const ask = { key: "service.key", text: "Key" };
+  const original = await requests.requestSecret(PROJECT, { ...ask, sink: `file:${M}:/srv/p1/token` });
+  k.node.refuseSinks = "outside cmdRoots";
+  await k.call(k.ownerDevice, "secret_submit", { requestId: original.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reroute"))) });
+  const retry = { ...ask, sink: `order:${M}:W8`, envName: "BUILDS_TOKEN" };
+  expect((await requests.requestSecret(OTHER, retry)).state).toBe("open");
+  expect((await refusal(requests.requestSecret(PROJECT, { ...retry, envName: "BASH_ENV" }))).code).toBe("invalid");
+  k.hub.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (8, ?, ?, 'open', ?)")
+    .run(M, PROJECT.projectId, JSON.stringify({ workstreamId: "W8", projectRef: PROJECT, state: "open" }));
+  registerLeadCalls(k.hub);
+  const lead: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/p1", agent: { kind: "lead" }, threadId: "t", via: M };
+  const result = await leadCalls(k.hub).handler("request_secret")!(lead, { op: "request_secret", ...retry });
+  expect(result).toEqual({ requestId: original.requestId, state: "stored", next: expect.stringContaining("no new entry") });
+  expect(requests.listQuiet({ kind: "secret", projectRef: PROJECT })).toHaveLength(1);
+  const moved = requests.get(original.requestId)!;
+  expect(moved).toMatchObject({ workstreamId: "W8", secret: { sink: retry.sink, envName: retry.envName } });
+  expect(chatItem(moved)).not.toHaveProperty("note");
+  let command;
+  requests.deps.nodes.runGated = async (_machine, input) => {
+    command = input;
+    return { exitCode: 0, outputTail: "", timedOut: false };
+  };
+  const gated = await requests.gatedRun(PROJECT, { argv: ["true"], workstreamId: "W8", class: "credential", reason: "check", timeoutSec: 5, secretEnv: [{ name: "K", secretKey: ask.key }] });
+  await requests.runApproved(requests.changeFrom(gated.requestId, "open", (request) => { request.state = "approved"; request.answeredBy = "human:Ada"; }));
+  expect(command).toMatchObject({ secretEnv: [{ name: "K", secretKey: ask.key, envName: retry.envName }] });
+  k.node.refuseSinks = undefined;
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W8")?.get("BUILDS_TOKEN")).toBe("planted-reroute");
+  expect(k.node.sinks.size).toBe(0);
+  expect(items()).toMatchObject([{ scope: "order", workstreamId: "W8", envName: "BUILDS_TOKEN" }]);
+  const log = k.hub.db.all("SELECT data FROM vault_audit WHERE action = 'move' AND workstream_id = 'W8'");
+  expect(log).toMatchObject([{ data: expect.stringContaining("request_secret") }]);
+  expect(JSON.stringify([log, result])).not.toContain("planted-reroute");
+});
 
 test("project_env_set: plain values and secrets sealed to the hub become vault variables and reach the node", async () => {
   const sealedToHub = b64(seal(k.hubPub(), Buffer.from("planted-alias-1")));
@@ -58,6 +166,8 @@ test("request_secret names the hub's key; a value sealed to it is kept in the va
   const row = items()[0]!;
   expect(row.meta.sink).toMatchObject({ kind: "env", machineId: M, path: "/srv/p1/.env", secretKey: "stripe.key" });
   expect(a.get(env.requestId)?.state).toBe("stored");
+  a.deps.hooks.orderRefusal = async () => undefined;
+  expect((await a.requestSecret(PROJECT, { key: "stripe.key", sink: `order:${M}:W8`, text: "New key" })).state).toBe("open");
 });
 
 test("a sink delivery the node refuses: the lead hears why, never 'stored'; it is retried, and the lead hears when it lands", async () => {

@@ -25,6 +25,7 @@ export type Obj = Record<string, unknown>;
 
 /** The capabilities a node lists beyond the base set (src/shared/node_link.ts's CAP_*), by their Rust names. */
 export const CAP = {
+  SECRET_SINK_CHECK: link.CAP_SECRET_SINK_CHECK,
   REPOS: link.CAP_REPOS, DETACHED: link.CAP_DETACHED, LANDED_LOG: link.CAP_LANDED_LOG, PROJECT_SETTINGS: link.CAP_PROJECT_SETTINGS,
   PROJECT_ENV_COPY: link.CAP_PROJECT_ENV_COPY, MCP_SERVERS: link.CAP_MCP_SERVERS, SKILLS: link.CAP_SKILLS, HAS_FILE: link.CAP_HAS_FILE,
   ORDER_ENV: link.CAP_ORDER_ENV, WORKTREE_SETUP: link.CAP_WORKTREE_SETUP, COMPUTER_IMAGE: link.CAP_COMPUTER_IMAGE, ALLOWED_ONLY: link.CAP_ALLOWED_ONLY, ISOLATED: link.CAP_ISOLATED,
