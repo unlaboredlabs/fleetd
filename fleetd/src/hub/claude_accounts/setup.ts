@@ -122,7 +122,9 @@ export class Setup {
    */
   runsOn(whose: Whose, machine?: string): ClaudeRunsOn {
     if ("removed" in whose) return { kind: "refused", message: "This order's starter is no longer on this workspace.", fix: "Tell an admin the order is waiting." };
-    if (!this.configured()) return { kind: "machine_login" };
+    // Nothing set up: the machines' own login is the owner's, so it runs only the owner's and the hub's work; a member's
+    // waits for their own sign-in.
+    if (!this.configured() && ("hub" in whose || whose.person === this.owner)) return { kind: "machine_login" };
     const hub: Way = { account: { kind: "hub" }, held: this.hubHeld() };
     let ways: Way[];
     if ("hub" in whose) {
