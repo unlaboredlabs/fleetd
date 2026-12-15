@@ -18,7 +18,6 @@ import { SIMS_DEFAULT, SIMS_MAX, simBudget } from "../../mac_tool/protocol.ts";
 import { Queue } from "../../mac_tool/queue.ts";
 import type { SimScreen as SimScreenKey } from "../../../shared/screens_wire.ts";
 import { controlPath, release, sessionDir } from "../agent_device.ts";
-import { blocksSimulators } from "../../agents_mac/checks.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { simWaiting, type Simulators } from "./index.ts";
 import { cloneHome, Lent } from "./pool.ts";
@@ -162,20 +161,19 @@ export class MacSims {
    * step, when it made one.
    */
   async start(agent: { name: string; project: string }, device?: string, wait = false, screen?: SimScreenKey, as: StartFor = {}): Promise<Started | Queued> {
-    // Developer Mode off: the clone's XCTest runner would wait on a password prompt at the Mac's screen.
-    const blocked = blocksSimulators(this.home);
+    const mine = this.held.get(agent.name);
+    if (mine) {
+      this.queue.leave(agent.name);
+      return heldAgain(mine, device);
+    }
+    const blocked = this.simulators.blocked;
     if (blocked) {
       this.queue.leave(agent.name);
       throw new ToolError(
         "failed",
         `The agents' Mac can't run iOS simulators yet: ${blocked.message}`,
-        `do without a simulator and tell your lead: an admin runs \`${blocked.command ?? ""}\` in Terminal at the Mac, then mac sim start works`,
+        "Check the Mac in Settings › Machines. Simulator warmup resumes automatically when the checks pass.",
       );
-    }
-    const mine = this.held.get(agent.name);
-    if (mine) {
-      this.queue.leave(agent.name);
-      return heldAgain(mine, device);
     }
     // Its start before is still booting its simulator (its `mac` gave up waiting for the answer): no second one.
     if (this.starting.has(agent.name)) {

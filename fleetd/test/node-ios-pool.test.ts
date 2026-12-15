@@ -4,6 +4,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { agentsMac } from "../src/node/agents_mac/index.ts";
+import { developer } from "../src/node/agents_mac/checks.ts";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
@@ -192,7 +194,7 @@ class Gate {
 
 /** The agents' Mac's simulators on a stand-in: `budget` at once, macOS's memory pressure as `pressure` says. */
 async function mac(
-  opts: { budget?: number; warm?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void> } = {},
+  opts: { budget?: number; warm?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void>; checking?: boolean } = {},
 ) {
   let home = opts.home;
   if (!home) {
@@ -223,9 +225,11 @@ async function mac(
     const { node } = testNode("devbox", { agentsMac: true }, home);
     const h = host(node, new Host(join(home, "work"), { open: () => null }));
     h.freeBytes = opts.freeBytes;
+    const setup = agentsMac(node)!;
+    if (!opts.checking) setup.publish(ready);
     const sims = startSims(node, h, simulators, opts.budget);
     cleanups.push(() => stop(node));
-    return { home, stand, simulators, sims, runners };
+    return { home, stand, simulators, sims, runners, setup };
   }
   const sims = new MacSims(home, simulators, opts.budget ?? 4, () => 64 * 2 ** 30, opts.pressure ?? (() => 1));
   await simulators.start();
@@ -233,6 +237,48 @@ async function mac(
 }
 
 const agent = (name: string) => ({ name, project: "p1" });
+const ready = { user: "lab", checks: ["developer", "xcode", "ios_runtime"].map((id) => ({ id, state: "ok" as const, message: "Ready" })) };
+
+test("a fresh Mac defers its first simulator build until setup is ready", async () => {
+  const { dir: home, done } = tempHome();
+  cleanups.push(done);
+  let builds = 0;
+  const simulators = new Simulators(home, { enabled: true, warm: 0 }, {
+    prepare: async () => {
+      builds++;
+      return writeGolden(home);
+    },
+  });
+  simulators.setBlock({ id: "xcode", state: "warn", message: "First launch required" });
+  await simulators.start();
+  expect(builds).toBe(0);
+  simulators.setBlock(undefined);
+  simulators.setBlock(undefined);
+  await until(() => simulators.usable());
+  expect(builds).toBe(1);
+});
+
+test("the managed pool waits for fresh Developer Tools access and Xcode before warming, then resumes", async () => {
+  const { setup, simulators, sims, runners } = await mac({ warm: 1, checking: true, freeBytes: () => LOW_FREE + 1 });
+  await until(() => simulators.usable());
+  expect(simulators.startable()).toBe(false);
+  expect(simulators.pooled()).toBe(0);
+  const denied = developer("lab", { out: "yes" }, { out: "disabled" });
+  setup!.publish({ user: "lab", checks: [denied] });
+  await expect(sims.start(agent("new"))).rejects.toThrow(/Developer Mode is off/);
+  setup!.publish({ user: "lab", checks: [{ ...denied, state: "unknown" }] });
+  expect(simulators.startable()).toBe(false);
+  setup!.publish({ user: "lab", checks: ready.checks.slice(0, 1) });
+  expect(simulators.health()?.state).toBe("unavailable");
+  expect(runners).toHaveLength(0);
+  setup!.publish(ready);
+  await until(() => simulators.warm() === 1);
+  expect(simulators.startable()).toBe(true);
+  await sims.start(agent("held"));
+  setup!.publish({ user: "lab", checks: [denied] });
+  await expect(sims.start(agent("held"))).resolves.toBeDefined();
+  await expect(sims.start(agent("other"))).rejects.toThrow(/Developer Mode is off/);
+});
 
 test("a full Mac retires shutdown secondary templates but keeps the golden and a held clone", async () => {
   const { dir: home, done } = tempHome();
