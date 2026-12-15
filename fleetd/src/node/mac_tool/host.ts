@@ -1348,7 +1348,9 @@ export class Host {
         let mine = this.jobs.get(name);
         if (!mine) this.jobs.set(name, (mine = { project: record.project, next: 0, jobs: new Map() }));
         mine.next = Math.max(mine.next, Number(n));
-        const entry: Job = { command: record.command, cleanup: record.cleanup, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
+        const cleanup = record.cleanup ?? (typeof record.command !== "string" || record.command.includes("***") ||
+          (!inspection(splitSimpleCommand(record.command)) && isCleanupCommand([record.command], this.cacheHome)));
+        const entry: Job = { command: record.command, cleanup, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.

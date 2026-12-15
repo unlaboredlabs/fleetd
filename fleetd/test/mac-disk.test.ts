@@ -134,6 +134,25 @@ test("an adopted background job keeps its folder when a Monitor times out and th
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
 });
 
+test("an upgraded node keeps an older cache cleaner exclusive but still admits inspection", async () => {
+  const { host, root } = mac();
+  const cleaner = host.agent(caller("T1"));
+  writeFileSync(join(cleaner.dir, "bin/pod"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  await host.step(cleaner, { step: "run", args: ["pod cache clean --all"], env: [], background: true });
+  host.stop();
+  const file = join(cleaner.dir, "jobs/1.json");
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  delete record.cleanup;
+  writeFileSync(file, JSON.stringify(record));
+  const next = new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
+  cleanups.push(() => { next.endJobs(); next.stop(); });
+  next.adoptJobs();
+  next.freeBytes = () => FLOOR * 3;
+  const consumer = next.agent(caller("T2"));
+  await expect(next.step(consumer, { step: "run", args: ["true"], env: [], background: true })).rejects.toThrow("cleanup");
+  expect((await next.step(consumer, { step: "run", args: ["df -k ."], env: [], background: true }))[0]).toMatchObject({ step: "run" });
+});
+
 test("at the node's start the job logs an older node left without their records go; the agents' work stays", () => {
   const { host, root } = mac();
   const dir = folder(root, "T1");
