@@ -593,7 +593,10 @@ function PersonalPlan({ company, me }: { company: Company; me: PersonalAccount }
       panelOpen={row.panel !== undefined}
     >
       <AccountList company={company} me={me} row={row} nowMs={nowMs} />
-      {row.panel?.kind === "plan" ? <PlanSignIn provider={company} onDone={close} /> : null}
+      {row.panel?.kind === "plan" ? (
+        <PlanSignIn provider={company} onDone={close} onToken={company === "claude" ? () => row.setPanel({ kind: "token" }) : undefined} />
+      ) : null}
+      {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={close} /> : null}
       {row.removing ? <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} /> : null}
     </CompanyRow>
   );

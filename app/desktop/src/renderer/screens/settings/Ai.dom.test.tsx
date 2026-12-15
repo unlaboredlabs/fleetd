@@ -320,15 +320,26 @@ const code = async (company: string, value: string) => {
   for (let i = 0; i < 3; i++) await settle();
 };
 
-it("explains why Claude needs credits inline and offers Claude Code instead of a retry", async () => {
+it.each(["AI & models", "Account"])("explains why Claude needs credits in %s and offers Claude Code instead of a retry", async (page) => {
   noCredits = true;
-  await render();
+  await render([], page === "Account" ? <PersonalPlans /> : <AiPage />);
   await click(buttonIn(row("claude"), "Sign in"));
   await settle();
   expect(shown("claude")).toContain("This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.");
   expect(shown("claude")).not.toMatch(/Couldn't start|Try again|Details/);
   await click(buttonIn(row("claude"), "Sign in with Claude Code instead"));
   expect(shown("claude")).toContain("claude setup-token");
+});
+
+it("points an extra Claude account to Billing without offering to replace the first account", async () => {
+  noCredits = true;
+  twoAccounts();
+  await render();
+  await click(buttonIn(row("claude"), "Add another account"));
+  await settle();
+  expect(shown("claude")).toContain("no plan or credits");
+  expect(shown("claude")).toContain("Billing");
+  expect(shown("claude")).not.toMatch(/Claude Code|Try again/);
 });
 
 it("signs a member in with Claude in place, retries cleanly after a wrong code, and adds another account", async () => {
