@@ -94,6 +94,7 @@ export function scan(text: string): { imports: Import[]; uses: Use[] } {
 export type Read = (path: string) => string | undefined;
 
 type Options = {
+  scans?: Map<string, ReturnType<typeof scan>>;
   /** Taints this entry may have: a fake is a client, so it opens sockets. */
   allow?: Taint[];
   /** Follow only what loads at run time, leaving `import type` out: what `nearly` asks. */
@@ -123,7 +124,12 @@ export function findings(entry: string, read: Read, options: Options = {}): Find
       continue;
     }
     if (!/\.ts$/.test(path)) continue;
-    const { imports, uses } = scan(text);
+    let scanned = options.scans?.get(text);
+    if (!scanned) {
+      scanned = scan(text);
+      options.scans?.set(text, scanned);
+    }
+    const { imports, uses } = scanned;
     for (const use of uses) out.push({ ...use, in: path, via: via(path) });
     for (const imp of imports) {
       const to = located(read, posix.normalize(posix.join(posix.dirname(path), imp.spec)));
