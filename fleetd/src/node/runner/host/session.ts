@@ -18,6 +18,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { sendToNode } from "../../../cli/agent_mcp/socket.ts";
+import { followJob } from "../../../cli/mac_tool.ts";
 import { newCallId } from "../../../shared/lead_once.ts";
 import { nowIso } from "../../util.ts";
 import { dedupe, signal, type Proc } from "../procs.ts";
@@ -261,6 +262,9 @@ export async function startSession(program: string, given: string[], sessionId: 
     marker,
     cwd,
     onWake: (text) => live?.wakeFromMonitor(text),
+    macLogs: env.FLEETD_THREAD_ID === sessionId && env.FLEETD_NODE_SOCK
+      ? (job, output) => followJob(job, true, undefined, undefined, output)
+      : undefined,
     onAllEnded: () => live?.monitorsEnded(),
   });
   const driver = codex
