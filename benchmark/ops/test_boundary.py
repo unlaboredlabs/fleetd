@@ -58,6 +58,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("User=fleetd-bench", units["node.service"])
         self.assertIn("ProtectHome=tmpfs", units["node.service"])
         self.assertIn("TemporaryFileSystem=/run:ro", units["node.service"])
+        self.assertIn("\nCPUQuota=800%\nMemoryMax=12G\n", units["node.service"])
         self.assertIn("NetworkNamespacePath=/run/netns/fleetd-bench", units["relay.socket"])
         self.assertNotIn("NetworkNamespacePath", units["relay.service"])
         with tempfile.TemporaryDirectory() as temp:
@@ -67,6 +68,30 @@ class SetupTests(unittest.TestCase):
                 path.write_text(text.replace(boundary.NODE, "/bin/true node"))
                 paths.append(path)
             subprocess.run(["systemd-analyze", "verify", *paths], check=True)
+
+    def test_check_requires_lane_limits_in_unit_and_live(self):
+        model = {"gateway": CONFIG["gateway"], "aliases": CONFIG["aliases"]}
+        live = "CPUQuotaPerSecUSec=8s\nMemoryMax=12884901888\n"
+        with tempfile.TemporaryDirectory() as temp, patch("builtins.print") as shown:
+            cgroup = Path(temp)
+            (cgroup / "cgroup.controllers").write_text("cpuset cpu io memory pids\n")
+            with patch.object(boundary, "CGROUP", cgroup), \
+                    patch.object(boundary, "run", return_value=subprocess.CompletedProcess([], 0, live)) as calls:
+                boundary.check_limits(model, False)
+                calls.assert_not_called()
+                boundary.check_limits(model, True)
+                self.assertEqual(calls.call_args.args[:3], ("systemctl", "show", "fleetd-bench-node.service"))
+                self.assertIn("OK lane limits CPUQuota=800% MemoryMax=12G enforced", str(shown.call_args))
+                calls.return_value = subprocess.CompletedProcess([], 0, "CPUQuotaPerSecUSec=infinity\nMemoryMax=infinity\n")
+                with self.assertRaises(SystemExit):
+                    boundary.check_limits(model, True)
+                boundary.check_limits(model, False)
+                unlimited = {"node.service": "[Service]\nUser=fleetd-bench\nCPUQuota=800%\n"}
+                with patch.object(boundary, "units", return_value=unlimited), self.assertRaises(SystemExit):
+                    boundary.check_limits(model, False)
+                (cgroup / "cgroup.controllers").write_text("cpuset io pids\n")
+                with self.assertRaises(SystemExit):
+                    boundary.check_limits(model, False)
 
     def test_refuses_a_network_with_an_external_interface(self):
         with patch.object(boundary, "run", return_value=subprocess.CompletedProcess([], 0, '[{"ifname":"eth0"}]')) as calls:
@@ -78,9 +103,11 @@ class SetupTests(unittest.TestCase):
 
     def test_check_does_not_install_and_rerun_preserves_trial_and_enrollment(self):
         with patch.object(boundary, "preflight", return_value=({}, False)), patch.object(boundary, "apply") as apply, \
+                patch.object(boundary, "check_limits") as limits, \
                 patch.object(boundary.sys, "argv", ["boundary.py", "--check"]), patch.dict(boundary.os.environ):
             boundary.main()
             apply.assert_not_called()
+            limits.assert_called_once_with({}, False)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "enrolled").touch()
@@ -93,10 +120,15 @@ class SetupTests(unittest.TestCase):
                     patch.object(boundary.os, "geteuid", return_value=0), patch.object(boundary, "install"), \
                     patch("builtins.print"), \
                     patch.object(boundary, "account_exists", return_value=True), patch.object(boundary, "enroll") as enroll, \
+                    patch.object(boundary, "live_limits", return_value=True) as live, \
                     patch.object(boundary.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
                 boundary.apply(CONFIG, True, "1 acme/first")
                 enroll.assert_not_called()
                 trial.write_text.assert_not_called()
+                live.assert_called_once_with()
+                live.return_value = False
+                with self.assertRaises(SystemExit):
+                    boundary.apply(CONFIG, True, "1 acme/first")
 
 
 class ExportTests(unittest.TestCase):

@@ -9,10 +9,10 @@ import { developer, xcodeReady } from "../src/node/agents_mac/checks.ts";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
+import { cloneHome, findGolden, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
 import { DeviceTemps, Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
-import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
+import { findWrapper, installWrapper, runnerDir, setDir } from "../src/node/device/ios/wrapper.ts";
 import { reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
@@ -309,7 +309,55 @@ test("the managed pool waits for fresh Developer Tools access and Xcode before w
   await expect(sims.start(agent("other"))).rejects.toThrow(/Developer Mode is off/);
 });
 
+test("an Xcode update lets agent-device rebuild and repoints the golden and wrapper to its new SDK runner", () => {
+  const { dir, done } = tempHome();
+  cleanups.push(done);
+  fakeAgentDevice(dir);
+  const products = join(runnerDir(dir), "Build/Products");
+  mkdirSync(products, { recursive: true });
+  const old = join(products, "AgentDeviceRunner_iphonesimulator27.2-arm64.xctestrun");
+  const current = join(products, "AgentDeviceRunner_iphonesimulator27.3-arm64.xctestrun");
+  const golden = { ...writeGolden(dir), xctestrun: old };
+  writeFileSync(goldenPath(dir), JSON.stringify(golden));
+  const wrapper = installWrapper(dir, old);
+  writeFileSync(join(dir, "xcrun"), '#!/bin/sh\necho "$SDK_VERSION"\n', { mode: 0o755 });
+  writeFileSync(entry(dir), 'console.log(process.env.AGENT_DEVICE_IOS_XCTESTRUN_FILE ?? "build")');
+  const invoke = (sdk: string) => Bun.spawnSync([wrapper], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, SDK_VERSION: sdk },
+  }).stdout.toString().trim();
+  expect(invoke("27.2")).toBe("build");
+  expect(findGolden(dir)).toEqual(golden);
+  writeFileSync(old, "");
+  expect(invoke("27.2")).toBe(old);
+  expect(invoke("27.3")).toBe("build");
+  writeFileSync(current, "");
+  writeFileSync(join(runnerDir(dir), ".agent-device-runner-cache.json"), JSON.stringify({
+    sdkName: "iphonesimulator", sdkVersion: "27.3", artifacts: { xctestrunPath: current },
+  }));
+  expect(findGolden(dir)).toEqual({ ...golden, xctestrun: current });
+  expect(JSON.parse(readFileSync(goldenPath(dir), "utf8")).xctestrun).toBe(current);
+  expect(findWrapper(dir, current)).toBe(wrapper);
+  expect(invoke("27.3")).toBe(current);
+});
+
 const deviceTemp = (root: string, id: string) => join(root, `com.apple.CoreSimulator.SimDevice.${id}`);
+
+test("simctl times out even when a grandchild holds its pipes after xcrun exits", async () => {
+  const { dir, done } = tempHome();
+  cleanups.push(done);
+  const xcrun = join(dir, "xcrun");
+  writeFileSync(xcrun, `#!/bin/sh
+sleep 4 &
+echo $! > "$3/pid"
+`, { mode: 0o755 });
+  const simctl = new Simctl(dir, xcrun, 0);
+  const started = Date.now();
+  await expect(simctl.run(["list"], 500)).rejects.toThrow("simctl list did not finish in 1 s");
+  expect(Date.now() - started).toBeLessThan(3000);
+  const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+  const state = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim();
+  expect(state === "" || state.startsWith("Z")).toBe(true);
+});
 
 test("simctl reclaims only the deleted clone's temp folder, and only on success", async () => {
   const { dir, done } = tempHome();

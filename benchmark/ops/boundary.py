@@ -48,6 +48,10 @@ CUSTODY = ("qa-bench", ".bench-keys", ".cpa-console/console.json", ".cpa-console
 BINARIES = (".fleetd/bin/fleetd", ".local/bin/claude", ".local/bin/node", ".bun/bin/bun")
 PYTHON = f"/usr/bin/python3 -I {SCRIPT}"
 NODE = f"{BASE}/fleetd node"
+# QA runs dev trials three at a time; each lane, this node included, gets 8 CPUs and 12 GiB.
+LIMITS = {"CPUQuota": "800%", "MemoryMax": "12G"}
+LIVE_LIMITS = {"CPUQuotaPerSecUSec": "8s", "MemoryMax": str(12 * 1024 ** 3)}
+CGROUP = Path("/sys/fs/cgroup")
 
 
 def require(condition, reason):
@@ -424,6 +428,7 @@ def export():
 def units(config):
     listeners = "\n".join(f"ListenStream={ip}:{port}" for ip, port in destinations(config))
     settings = "\n".join(restrictions())
+    limits = "\n".join(f"{key}={value}" for key, value in LIMITS.items())
     return {
         "export.path": f"""[Path]
 PathChanged={REQUEST}
@@ -493,6 +498,7 @@ After={USER}-relay.socket network-online.target
 Wants=network-online.target
 [Service]
 {settings}
+{limits}
 ExecStartPre={PYTHON} --probe
 ExecStart={NODE} run --home {HOME}/.fleetd/node
 Restart=on-failure
@@ -501,6 +507,22 @@ RestartSec=10
 WantedBy=multi-user.target
 """,
     }
+
+
+def live_limits():
+    shown = run("systemctl", "show", f"{USER}-node.service", *(f"--property={key}" for key in LIVE_LIMITS),
+                capture_output=True, text=True).stdout
+    return dict(line.split("=", 1) for line in shown.splitlines() if "=" in line) == LIVE_LIMITS
+
+
+def check_limits(model, installed):
+    controllers = set((CGROUP / "cgroup.controllers").read_text().split())
+    require({"cpu", "memory"} <= controllers, "lane limits need the cgroup v2 cpu and memory controllers")
+    node = units({**model, "workspace": "https://check.invalid"})["node.service"].splitlines()
+    require(all(f"{key}={value}" in node for key, value in LIMITS.items()), "node unit lacks lane limits")
+    require(not installed or live_limits(), "installed node lacks lane limits; run --apply again")
+    print(f"OK lane limits {' '.join(f'{key}={value}' for key, value in LIMITS.items())}"
+          f"{' enforced' if installed else ' in node unit'}")
 
 
 def probe(config):
@@ -623,6 +645,7 @@ def apply(model, installed, initial_trial):
         joined.touch()
     run("systemctl", "enable", "--now", f"{USER}-node.service")
     run("systemctl", "is-active", "--quiet", f"{USER}-node.service")
+    require(live_limits(), "node started without lane limits")
     print(f"STARTED {MACHINE} as {USER} ({UID}); confirm online in Machines")
 
 
@@ -638,6 +661,8 @@ def main():
         os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
         os.umask(0o022)
         model, installed = preflight()
+        if args.check:
+            check_limits(model, installed and (UNITS / f"{USER}-node.service").exists())
         if args.apply:
             apply(model, installed, args.apply)
     elif args.proof:

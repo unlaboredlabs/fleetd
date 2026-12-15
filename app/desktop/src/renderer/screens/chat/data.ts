@@ -51,7 +51,8 @@ export function useChatData(project: ProjectRef): ChatData {
   const loadError = useData((s) => (s.chats[key]?.loaded === true ? undefined : s.chats[key]?.error));
   const status = useToolQuery("status_get", ALL);
   const row = status.data?.rows?.find((r) => r.projectRef.machineId === project.machineId && r.projectRef.projectId === project.projectId);
-  const state = projectRow === undefined ? undefined : projectStateWord(projectRow.needsYou, projectRow.working, row?.state);
+  const statusState = leadWorking === true && row?.blockedFix === "connect_model" ? undefined : row?.state;
+  const state = projectRow === undefined ? undefined : projectStateWord(projectRow.needsYou, projectRow.working, statusState);
   const blocked = state === "blocked" ? (row?.blockedReason ?? "") : undefined;
   const usagePausedOn = state === "blocked" ? row?.usagePausedOn : undefined;
   const machines = useData((s) => s.machines);

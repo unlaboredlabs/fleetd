@@ -159,7 +159,7 @@ export const companyStepOf = (f: CompanyFacts): CompanyStep =>
         : { at: "open" };
 
 export type GithubStep =
-  | { readonly at: "todo"; readonly error?: string }
+  | { readonly at: "todo"; readonly error?: string; readonly signedIn?: true }
   /** On the way to GitHub: this tab leaves for its page. */
   | { readonly at: "waiting" }
   /** A member of an organization asked one of its owners on GitHub to install the App. */
@@ -302,14 +302,15 @@ const stepPassed = (view: StartView, step: StepId): boolean => stepDone(view, st
  * The steps the page shows, in order: the same three on both paths. A teammate's workspace has its bots already:
  * theirs open first, and their own GitHub is one row under them.
  */
-export const stepsOf = (view: StartView): readonly StepId[] => (view.who === "owner" ? ["repo", "model", "start"] : ["project", "github"]);
+export const stepsOf = (view: StartView): readonly StepId[] =>
+  view.who === "owner" ? ["repo", "model", "start"] : view.github.at === "skipped" ? ["project"] : ["project", "github"];
 
 /** The one step open now: the first not done; for a teammate, always the workspace's bots. */
 export const currentStep = (view: StartView): StepId => (view.who === "teammate" ? "project" : (stepsOf(view).find((s) => !stepPassed(view, s)) ?? "start"));
 
 /** How many steps are left, for the quiet Finish setting up row once the person has gone on to the app. */
 export const stepsLeft = (view: StartView): number => {
-  if (view.who === "teammate") return view.github.at === "done" || view.github.at === "requested" ? 0 : 1;
+  if (view.who === "teammate") return view.github.at === "skipped" || stepDone(view, "github") ? 0 : 1;
   return stepsOf(view).filter((s) => !stepDone(view, s)).length;
 };
 

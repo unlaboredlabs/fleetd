@@ -20,6 +20,24 @@ const rows = (items: ChatItem[], over: Partial<Parameters<typeof chatRows>[0]> =
   chatRows({ items, hasOlder: false, loadingOlder: false, nowMs: NOW, timeZone: "UTC", ...over });
 
 describe("the chat's rows", () => {
+  it.each(["separate messages", "one message"])("marks only the addressed one of two identical asks in %s answered", (placement) => {
+    const block = { v: 1, kind: "ask" as const, question: "Which?", options: ["Red", "Blue"] };
+    const ask = (id: string, count: number) => {
+      const size = block.question.length;
+      const parts = Array.from({ length: count }, (_, index) => ({ start: index * size, end: (index + 1) * size, block }));
+      return item(id, "lead", at(19, 9), { text: block.question.repeat(count), message: { messageId: id, parts } as ChatMessage });
+    };
+    const separate = placement === "separate messages";
+    const asks = separate ? [ask("a", 1), ask("b", 1)] : [ask("b", 2)];
+    const replyTo = { messageId: "b", part: separate ? 0 : 1 };
+    const untargeted = rows([...asks, item("c", "human", at(19, 10), { text: "Red" })]);
+    expect(untargeted.some((row) => row.kind === "message" && row.answered)).toBe(false);
+    for (const reply of [{ replyTo }, { message: { replyTo } as ChatMessage }]) {
+      const result = rows([...asks, item("c", "human", at(19, 10), { text: "Red", ...reply })]);
+      const answered = result.flatMap((row) => row.kind === "message" && row.answered ? [[row.item.id, row.answered]] : []);
+      expect(answered).toEqual([["b", { [replyTo.part]: "Red" }]]);
+    }
+  });
 
   it("never show a held chat as current: offline, or connected before it is read again", () => {
     expect(rows([], { hasOlder: true, held: true, offline: true })[0]).toMatchObject({ state: "held" });

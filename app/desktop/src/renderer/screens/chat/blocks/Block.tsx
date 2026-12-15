@@ -21,7 +21,9 @@ const Chart = preloadable(() => import("./Chart").then((m) => m.Chart));
 if (onWeb()) preloadWhenIdle(AgentCard, PrCard, Diff, Chart);
 else for (const card of [AgentCard, PrCard, Diff, Chart]) card.preload().catch(() => undefined);
 
-function Body({ block, answer }: { block: ChatBlock; answer: string | undefined }) {
+type BlockProps = { block: ChatBlock; answer?: string | undefined; messageId?: string; part?: number };
+
+function Body({ block, answer, messageId, part }: BlockProps) {
   switch (block.kind) {
     case "chart":
       return <Chart chart={block} />;
@@ -42,7 +44,7 @@ function Body({ block, answer }: { block: ChatBlock; answer: string | undefined 
     case "file":
       return <BlockFile block={block} />;
     case "ask":
-      return <Ask ask={block} answer={answer} />;
+      return <Ask ask={block} answer={answer} replyTo={messageId !== undefined && part !== undefined ? { messageId, part } : undefined} />;
     case "preview":
       return <PreviewCard preview={block} />;
   }
@@ -54,11 +56,11 @@ function BlockFile({ block }: { block: AttachmentBlock }) {
   return <FileCard project={project} file={file} caption={block.caption} />;
 }
 
-export const Block = memo(function Block({ block, answer }: { block: ChatBlock; answer?: string | undefined }) {
+export const Block = memo(function Block(props: BlockProps) {
   return (
     <Boundary part="this part of the message">
       <Suspense fallback={<div aria-busy="true" />}>
-        <Body block={block} answer={answer} />
+        <Body {...props} />
       </Suspense>
     </Boundary>
   );

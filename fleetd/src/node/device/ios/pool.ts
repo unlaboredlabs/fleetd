@@ -15,7 +15,7 @@ import { writeAtomic } from "../../secrets/files.ts";
 import { daemonPid, findAgentDevice, install as installAgentDevice, VERSION } from "../agent_device.ts";
 import { Demand, gaps, type Kind, kindKey, kindName, plan } from "./demand.ts";
 import { cloneName, defaultSet, isPlainIphone, ownClone, pick, scale, Simctl, type Device } from "./simctl.ts";
-import { binDir, builtXctestrun, findWrapper, installWrapper, iosDir, SET_ENV, setDir, writeDevice } from "./wrapper.ts";
+import { binDir, builtXctestrun, cachedXctestrun, findWrapper, installWrapper, iosDir, runnerSdk, SET_ENV, setDir, writeDevice } from "./wrapper.ts";
 
 /** How long an agent's own agent-device gives its XCTest runner to start (session.rs `RUNNER_START`). */
 export const RUNNER_START = 300_000;
@@ -107,13 +107,17 @@ export function findGolden(home: string, wanted?: string): Golden | undefined {
     return undefined;
   }
   const itsType = wanted !== undefined ? golden.deviceTypeName === wanted || golden.deviceType === wanted : isPlainIphone(golden.deviceTypeName ?? "");
-  if (golden.agentDevice !== VERSION || !findAgentDevice(home) || !isFile(golden.xctestrun) || !itsType) return undefined;
-  if (!findWrapper(home, golden.xctestrun)) {
-    try {
-      installWrapper(home, golden.xctestrun);
-    } catch {
-      return undefined;
+  if (golden.agentDevice !== VERSION || !findAgentDevice(home) || !itsType || typeof golden.xctestrun !== "string") return undefined;
+  try {
+    const cached = cachedXctestrun(home);
+    if (cached && cached !== golden.xctestrun) {
+      golden.xctestrun = cached;
+      writeAtomic(goldenPath(home), JSON.stringify(golden, null, 2));
     }
+    if (!isFile(golden.xctestrun) && !runnerSdk(home, golden.xctestrun)) return undefined;
+    if (!findWrapper(home, golden.xctestrun)) installWrapper(home, golden.xctestrun);
+  } catch {
+    return undefined;
   }
   return golden;
 }
