@@ -178,14 +178,17 @@ export type BrokerHost = {
 };
 
 /** The keys `browserTiming` sends: milliseconds unless named a count. At the start: its whole time, the browser's
- * launch, its page check, the parallel restore (sign-ins, policy, recording), following its page, setting up the
- * driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, the DOM captures'
+ * launch, its page check, the parallel restore (sign-ins, policy, recording) and each of its three parts, following its
+ * page, setting up the driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, the DOM captures'
  * flush, the sign-ins' save, the browser's close, the recording's end, and the driver's counts. */
 export type BrowserTiming = {
   startMs: number;
   launchMs: number;
   pageCheckMs: number;
   restoreMs: number;
+  signinsMs: number;
+  policyMs: number;
+  recordingOpenMs: number;
   followMs: number;
   fastPathMs: number;
   fastPath: number;
@@ -473,7 +476,7 @@ export class BrowserBroker {
       let browser: Launched;
       let egress: EgressAuth | undefined;
       const sessionId = newId();
-      const timing = { launchMs: 0, pageCheckMs: 0, restoreMs: 0, followMs: 0, fastPathMs: 0, fastPath: 0 };
+      const timing = { launchMs: 0, pageCheckMs: 0, restoreMs: 0, signinsMs: 0, policyMs: 0, recordingOpenMs: 0, followMs: 0, fastPathMs: 0, fastPath: 0 };
       const since = (t: number) => Math.round(performance.now() - t);
       try {
         try {
@@ -545,6 +548,11 @@ export class BrowserBroker {
         : Promise.resolve().then(() => {
             entry.signinsOff = notFetched;
           });
+      const restoreAt = performance.now();
+      const timed = <T>(p: Promise<T>, key: "signinsMs" | "policyMs" | "recordingOpenMs"): Promise<T> =>
+        p.finally(() => {
+          timing[key] = since(restoreAt);
+        });
       // The agent's driver in its box starts alongside: its port reaches the proxy here until it does.
       const restoredAt = performance.now();
       const inBox = inside
@@ -558,13 +566,16 @@ export class BrowserBroker {
       let recording: Recording;
       try {
         const [, rec] = await Promise.all([
-          this.policy(thread, false),
-          Promise.resolve()
-            .then(() => this.host.recordings.open(this.meta(session, purpose)))
-            .catch((e: unknown) => {
-              throw new ToolError("failed", `The browser's recording didn't start: ${(e as Error).message}`, "try session_start again in a moment");
-            }),
-          restorePromise,
+          timed(this.policy(thread, false), "policyMs"),
+          timed(
+            Promise.resolve()
+              .then(() => this.host.recordings.open(this.meta(session, purpose)))
+              .catch((e: unknown) => {
+                throw new ToolError("failed", `The browser's recording didn't start: ${(e as Error).message}`, "try session_start again in a moment");
+              }),
+            "recordingOpenMs",
+          ),
+          timed(restorePromise, "signinsMs"),
         ]);
         recording = rec;
         timing.restoreMs = since(restoredAt);
