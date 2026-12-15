@@ -248,6 +248,7 @@ export {
   chatWake,
   lineKey,
   wakeOf,
+  needsModel,
   wakePose,
   wakeShown,
   wakeWords,

@@ -21,7 +21,7 @@ import { Icon, type IconName } from "../ui/Icon";
 import { MenuButton } from "../ui/MenuButton";
 
 
-export function BesideTop({ initial, label, picture, word, onMe, onNew }: { initial: string; label: string; picture: Pictured | undefined; word: ReactNode; onMe: () => void; onNew: () => void }) {
+export function BesideTop({ initial, label, picture, word, onMe, onNew }: { initial: string; label: string; picture: Pictured | undefined; word: ReactNode; onMe: () => void; onNew: (() => void) | undefined }) {
   const t = useTheme();
   const { top } = useSafeAreaInsets();
   return (
@@ -30,7 +30,7 @@ export function BesideTop({ initial, label, picture, word, onMe, onNew }: { init
         <Avatar person name={initial} size={BAR_BUTTON} picture={picture} />
       </Pressable>
       <View style={styles.word}>{word}</View>
-      <Glass interactive style={styles.button}>
+      {onNew === undefined ? null : <Glass interactive style={styles.button}>
         <Pressable
           onPress={() => {
             haptics.tap();
@@ -42,7 +42,7 @@ export function BesideTop({ initial, label, picture, word, onMe, onNew }: { init
         >
           <Icon name="plus" size={20} color={t.label} weight="medium" />
         </Pressable>
-      </Glass>
+      </Glass>}
     </View>
   );
 }

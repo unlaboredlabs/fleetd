@@ -6,6 +6,11 @@ import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type 
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
+export const chatStarters = (repos: readonly { readonly repoKey?: string }[] | undefined): readonly string[] =>
+  repos?.some((repo) => repo.repoKey !== undefined)
+    ? ["What are you working on?", "Show me the open pull requests", "What failed in CI?"]
+    : ["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"];
+
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
  * another's ("Lead to Shop"), or the agent that wrote it.

@@ -39,7 +39,7 @@ import { builtCloudConfig } from "./src/cloud/config";
 import { cloudDomain, isPhoneLink, parsePhoneLink, WORKSPACE_DELETED } from "./src/desktop";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
-import { HubMetaContext, HubStoreContext, SessionContext, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
+import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
 import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
@@ -690,7 +690,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       <HubMetaContext.Provider value={meta}>
         <HubStoreContext.Provider value={store}>
           {screens}
-          <NotifyAsk />
+          <NotifyAsk nav={nav} />
         </HubStoreContext.Provider>
       </HubMetaContext.Provider>
     </SessionContext.Provider>
@@ -729,7 +729,7 @@ function Root() {
       setAsked(undefined);
     };
   }, [wide]);
-  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: false }), newChat: () => nav.navigate("NewProject"), openKey, asked } : null), [wide, openKey, asked]);
+  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), newChat: () => nav.navigate("NewProject"), openKey, asked } : null), [wide, openKey, asked]);
   return (
     <BesideContext.Provider value={beside}>
       <View style={styles.panes}>
@@ -854,6 +854,7 @@ const SettingsStack = createNativeStackNavigator<SettingsParams>();
  */
 function ChatsHome({ beside = false }: { beside?: boolean }) {
   const t = useTheme();
+  const empty = useHubSelect((state) => state.projects !== undefined && Object.keys(state.projects).length === 0);
   const swiped = useSwipeGroup();
   return (
     <SwipeGroup swipes={swiped}>
@@ -861,7 +862,7 @@ function ChatsHome({ beside = false }: { beside?: boolean }) {
           +, filters button and search field, which only a view around the navigator hears. */}
       <View style={styles.fill} onTouchStart={swiped.touched}>
         <ChatsStack.Navigator screenLayout={stripRoom} screenOptions={{ headerTintColor: t.label, headerShadowVisible: false, contentStyle: { backgroundColor: t.bg }, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.bg } }) }}>
-          <ChatsStack.Screen name="Chats" component={Chats} options={beside && Platform.OS === "ios" ? { headerShown: false } : { headerSearchBarOptions: searchBar, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
+          <ChatsStack.Screen name="Chats" navigationKey={empty ? "empty" : "list"} component={Chats} options={beside && Platform.OS === "ios" ? { headerShown: false } : empty ? {} : { headerSearchBarOptions: searchBar, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
         </ChatsStack.Navigator>
       </View>
     </SwipeGroup>
@@ -893,6 +894,7 @@ function SettingsScreens() {
       <SettingsStack.Screen name="Billing" getComponent={() => (require("./src/screens/Billing") as typeof import("./src/screens/Billing")).Billing} options={large("Billing")} />
       <SettingsStack.Screen name="AgentConnector" getComponent={() => (require("./src/screens/AgentConnector") as typeof import("./src/screens/AgentConnector")).AgentConnector} options={large("Agent connector")} />
       <SettingsStack.Screen name="ConnectorConnection" getComponent={() => (require("./src/screens/AgentConnector") as typeof import("./src/screens/AgentConnector")).ConnectorConnection} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
+      <SettingsStack.Screen name="ConnectModel" getComponent={() => (require("./src/screens/FirstRun") as typeof import("./src/screens/FirstRun")).ConnectModel} options={({ navigation }) => ({ ...pushed(t, "Connect a model"), headerLargeTitleEnabled: false, ...(navigation.getState().index === 0 ? backTo(t, () => root.goBack()) : {}) })} />
       <SettingsStack.Screen name="Claude" getComponent={() => (require("./src/screens/Claude") as typeof import("./src/screens/Claude")).Claude} options={{ ...pushed(t, "Anthropic"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Google" getComponent={() => (require("./src/screens/Google") as typeof import("./src/screens/Google")).Google} options={{ ...pushed(t, "Google"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="OpenAI" getComponent={() => (require("./src/screens/OpenAI") as typeof import("./src/screens/OpenAI")).OpenAI} options={{ ...pushed(t, "OpenAI"), headerLargeTitleEnabled: false }} />

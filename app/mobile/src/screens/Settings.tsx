@@ -10,9 +10,6 @@
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
 // - A foot line: this app's version (a newer build waiting, in blue: TestFlight, appBuild.ts) and About (fleetd.sh's
 //   Privacy Policy, Terms of Service and Support, App Store 5.1.1(i), and the Open Source Licences).
-// Everything else (connections, machines, providers, usage, memory, share links, a restart, workspace setup) is the
-// desktop's and the web's; Devices is a new sign-in notification's, and Billing and the providers' pages the chats list's
-// first run's.
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useState } from "react";
@@ -193,8 +190,9 @@ export function Settings() {
           />
         ))}
       </ListSection>
-      {vaultShown(hub) || paired.cloud === true ? (
+      {vaultShown(hub) || paired.cloud === true || state.admin === true ? (
         <ListSection plain>
+          {state.admin === true ? <ListRow title="Connect a model" onPress={() => navigation.navigate("ConnectModel")} /> : null}
           {vaultShown(hub) ? <ListRow title="Vault" onPress={() => navigation.navigate("Vault")} /> : null}
           {paired.cloud === true ? <ListRow title="Agent connector" onPress={() => navigation.navigate("AgentConnector")} /> : null}
         </ListSection>

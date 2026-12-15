@@ -19,6 +19,18 @@ const msg = (seq: number, author: ChatMessage["author"], text: string, extra: Pa
 });
 
 describe("mobile chat keeps only messages and open waits, and shows transient status", () => {
+  test("a saved no-model notice gives way as soon as the lead starts", () => {
+    const reason = "Connect a model to start.";
+    const state = {
+      ...initial({ phase: "live", hub: "http://127.0.0.1:4790", protocol: 1, version: "0.1.0" }),
+      chats: { [KEY]: { ...emptyChat, messages: [msg(1, "human", "Hello")], leadWaiting: { m1: reason } } },
+      chatStates: { [KEY]: { projectRef: REF, needsYou: false, leadWorking: false, lastSeq: 1, lastMessageAt: new Date(T0 + 1_000).toISOString() } },
+    };
+    expect(chatWakeIn(state, KEY, false, T0 + 2_000)).toEqual({ phase: "held", reason });
+    state.chatStates[KEY]!.leadWorking = true;
+    expect(chatWakeIn(state, KEY, false, T0 + 3_000)?.phase).toBe("thinking");
+  });
+
   test("another person's reply leaves an earlier payer wait visible until that message goes through", () => {
     const payerWait = "Waiting for Bo's Google account: at its limit until Wed 15:55 UTC.";
     const messages = [msg(1, "human", "Bo's question", { delivery: "queued", payerWait }), msg(2, "human", "Ada's question", { delivery: "turn" })];

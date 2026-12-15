@@ -8,6 +8,7 @@ import { ActivityIndicator, Linking, RefreshControl, ScrollView, StyleSheet, Tex
 import type { ClaudeAccountsGetOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, endpointShown, endpointToSave, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
 import { useHub } from "../hubContext";
+import { useModelSetup } from "./useModelSetup";
 import { CONNECT_WAIT_MS, tailnetWaiting } from "../machines";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -18,6 +19,7 @@ import { confirmDestructive, errorWords, Problem, useRead } from "./manage/parts
 const TEST_MS = 120_000;
 
 export function Claude() {
+  const { fromSettings, connected } = useModelSetup();
   const t = useTheme();
   const { session, state } = useHub();
   const accounts = useRead(() => session.call("claude_accounts_get", {}), [session]);
@@ -71,8 +73,10 @@ export function Claude() {
     setEndpoint(null);
     accounts.reload();
     setBusy("test");
-    if (await test()) haptics.success();
-    else haptics.warning();
+    if (await test()) {
+      haptics.success();
+      connected();
+    } else haptics.warning();
     setBusy(null);
   };
   const remove = () =>
@@ -135,7 +139,7 @@ export function Claude() {
       refreshControl={<RefreshControl refreshing={false} onRefresh={() => (accounts.reload(), tailnet.reload())} tintColor={t.secondary} />}
     >
       <ListSection header="Workspace API Key" {...(words.footer === undefined ? {} : { footer: words.footer })}>
-        {field({ value: shown, onChangeText: setEndpoint, placeholder: "Endpoint", label: "Endpoint" })}
+        {fromSettings || api?.endpoint ? field({ value: shown, onChangeText: setEndpoint, placeholder: "Endpoint", label: "Endpoint" }) : null}
         {field({ value: key, onChangeText: setKey, placeholder: api === undefined ? "API Key" : "New API Key", label: "API key", secure: true })}
         <ListRow
           title={busy === "save" ? "Saving…" : busy === "test" ? "Testing…" : "Save and Test"}

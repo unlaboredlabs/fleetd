@@ -27,7 +27,7 @@ import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
 import { shallowEqual, useHubMeta, useHubSelect, type ChatsParams, type RootParams } from "../hubContext";
-import { chatList, rowLine, sameChatRow, type ChatRow, type Filter } from "../lists";
+import { chatList, chatsState, rowLine, sameChatRow, type ChatRow, type Filter } from "../lists";
 import { pinnedSplit } from "../pinnedGrid";
 import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
@@ -122,7 +122,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     () => ({
       settings: beside?.settings ?? (() => own.navigate("Settings")),
       // One of its screens over it: the first run's Billing and Anthropic.
-      settingsAt: beside?.settingsAt ?? ((screen: SettingsAt) => own.navigate("Settings", { screen, initial: false })),
+      settingsAt: beside?.settingsAt ?? ((screen: SettingsAt) => own.navigate("Settings", { screen, initial: screen === "ConnectModel" })),
       newChat: beside?.newChat ?? (() => own.navigate("NewProject")),
     }),
     [beside, own],
@@ -133,48 +133,13 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const [filter, setFilter] = useState<Filter>("all");
   const query = queryOf(typed);
   // Narrow subscription: Chats ignores leadActivity, orders, screens, messagePins, turnSince, turnWorked, and chatActivity.
-  const slice = useHubSelect(
-    (s) => ({
-      hub: s.hub,
-      hubUpdate: s.hubUpdate,
-      restart: s.restart,
-      projects: s.projects,
-      chatStates: s.chatStates,
-      machines: s.machines,
-      requests: s.requests,
-      chats: s.chats,
-      sends: s.sends,
-      latest: s.latest,
-      corpus: query === "" ? undefined : s.corpus,
-      running: s.running,
-      me: s.me,
-      meName: s.meName,
-      meAvatar: s.meAvatar,
-    }),
-    shallowEqual,
-  );
-  const state = slice ?? {
-    hub: session.state.hub,
-    hubUpdate: session.state.hubUpdate,
-    restart: session.state.restart,
-    projects: session.state.projects,
-    chatStates: session.state.chatStates,
-    machines: session.state.machines,
-    requests: session.state.requests,
-    chats: session.state.chats,
-    sends: session.state.sends,
-    latest: session.state.latest,
-    corpus: undefined,
-    running: session.state.running,
-    me: session.state.me,
-    meName: session.state.meName,
-    meAvatar: session.state.meAvatar,
-  };
+  const state = useHubSelect((store) => chatsState(store, query !== ""), shallowEqual) ?? chatsState(session.state, query !== "");
+  const noBots = state.projects !== undefined && Object.keys(state.projects).length === 0;
   // A link's filter (Open Approvals: Needs You), each time it's opened.
   const asked = beside === null ? route.params : beside.asked;
   useEffect(() => {
-    if (asked?.filter !== undefined) setFilter(asked.filter);
-  }, [asked?.filter, asked?.at]);
+    if (!noBots && asked?.filter !== undefined) setFilter(asked.filter);
+  }, [asked?.filter, asked?.at, noBots]);
   const refreshing = useRefreshing(state.projects, state.hub.phase);
   // The list's stack holds the open row (App.tsx ChatsHome), so a touch on its bars closes it too. Leaving the list
   // (Settings, a chat opened from a notification) closes it as well.
@@ -285,7 +250,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   }, [navigation, root, swiped, titleWord?.text, titleWord?.tone, titleWord?.busy, t.danger, t.secondary, buildTitle, onBuild, ownBars]);
 
   useLayoutEffect(() => {
-    if (ownBars) return;
+    if (ownBars || noBots) return;
     navigation.setOptions({
       headerSearchBarOptions: {
         ...searchBar,
@@ -298,7 +263,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         tintColor: t.accent,
       },
     });
-  }, [navigation, t.accent, session, swiped, ownBars]);
+  }, [navigation, t.accent, session, swiped, ownBars, noBots]);
 
   // Chats seen for the first time count as read up to what they hold: a new phone doesn't open on a wall of counts.
   const lastSeqs = useMemo(() => Object.fromEntries(Object.entries(state.chatStates).map(([k, c]) => [k, c.lastSeq])), [state.chatStates]);
@@ -435,12 +400,12 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       Platform.OS === "ios"
         ? {
             unstable_headerLeftItems: () => [left],
-            unstable_headerRightItems: () => (bottomBar ? [add] : [add, filters]),
+            unstable_headerRightItems: () => (noBots ? [] : bottomBar ? [add] : [add, filters]),
           }
         : { headerLeft: () => avatar };
     navigation.setOptions(options);
     // The choices by their value, as they're made again each render; `pick` changes with the filter.
-  }, [navigation, root, swiped, me.initial, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t, ownBars]);
+  }, [navigation, root, swiped, me.initial, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t, ownBars, noBots]);
 
   // In the strip the bar has nothing left in it: iOS folds it to no height 24 pt down, yet still paints its opaque
   // background in the 10 pt over that, so the list scrolled under a hard band across its top row (F4620, measured
@@ -488,7 +453,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     ) : needsComputer(paired, state) ? (
       <ConnectComputer />
     ) : (
-      <EmptyState icon="bubble" title="No Chats Yet" body="Tap + to start a bot, and its chat shows up here." />
+      <EmptyState icon="bubble" title="No Chats Yet" action={{ label: "Start a bot", onPress: root.newChat }} />
     );
 
   const openSettings = () => {
@@ -600,10 +565,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
               ) : null
             }
             onMe={openSettings}
-            onNew={root.newChat}
+            onNew={noBots ? undefined : root.newChat}
           />
           {list}
-          <BesideBottom
+          {noBots ? null : <BesideBottom
             filters={filterItems(choices, filter)}
             filtered={filter !== "all"}
             filterLabel={filterLabel(filter)}
@@ -613,7 +578,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
               swiped.close();
               void session.readCorpus();
             }}
-          />
+          />}
         </View>
       ) : (
         list
@@ -624,7 +589,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       )}
       {strip === undefined || passing === undefined ? null : <WordCapsule words={passing} color={wordColor} strip={strip} onPress={() => root.settings()} />}
       {!buildCapsule || build === undefined ? null : <BuildCapsule words={build} left={strip?.left ?? space.lg} right={strip?.right ?? space.lg} above={capsuleAbove} onPress={onBuild} onHeight={setCapsuleHeight} />}
-      {ownBars ? null : <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />}
+      {ownBars || noBots ? null : <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />}
       {sectionMenus.asking}
     </>
   );

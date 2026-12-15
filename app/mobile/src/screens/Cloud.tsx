@@ -39,8 +39,8 @@ export const cloud: CloudConfig | null = builtCloudConfig();
 
 /** The two ways in, and what each means in a line: the desktop's words (onboarding/SignIn.tsx WAYS). */
 export const WAYS = {
-  signIn: { name: "Sign In", line: "fleetd hosts your workspace. Agents run on fleetd's computers or your own." },
-  own: { name: "Use Your Own Workspace", line: "A workspace you run yourself. No fleetd account." },
+  signIn: { name: "Sign in or create an account", line: "fleetd hosts your workspace. Agents run on fleetd's computers or your own." },
+  own: { name: "Connect a self-hosted workspace", line: "A workspace you run yourself. No fleetd account." },
 } as const;
 
 /** fleetd's terms are for adults: the first screen says so above them. */
@@ -204,8 +204,8 @@ export function Ways({ onOwn, onReview, onScan, onSignedIn, grant, onGrantTaken 
       {note === null ? null : <Failure failure={note} />}
       <View style={styles.way}>
         <Button label={busy ? "Signing In…" : note === null ? WAYS.signIn.name : "Sign In Again"} size="large" busy={busy} onPress={() => start()} />
-        <Button label="Scan QR Code" icon="scan" kind="plain" disabled={busy} onPress={onScan} />
         <Text style={[type.footnote, styles.center, { color: t.secondary }]}>{WAYS.signIn.line}</Text>
+        <Button label="Scan QR Code" icon="scan" kind="plain" disabled={busy} onPress={onScan} />
       </View>
       <View style={styles.way}>
         <Button label={WAYS.own.name} kind="tinted" size="large" disabled={busy} onPress={onOwn} />
