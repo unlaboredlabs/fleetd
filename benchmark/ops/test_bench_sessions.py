@@ -1,0 +1,286 @@
+"""Stand-in node homes for bench_sessions. Run: cd benchmark/ops && python3 -m unittest test_bench_sessions"""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+import bench_sessions
+
+HERE = Path(__file__).resolve().parent
+PROJECT = "proj-1"
+
+
+def line(at, text):
+    return (json.dumps({"timestamp": at, "type": "assistant", "message": text}) + "\n").encode()
+
+
+class NodeHome:
+    """A node home laid out as fleetd/src/node keeps it, with a Claude config dir beside it."""
+
+    def __init__(self, base):
+        self.base = Path(base)
+        self.home = self.base / "node"
+        self.claude = self.base / "claude"
+        (self.home / "sessions").mkdir(parents=True)
+        (self.claude / "projects").mkdir(parents=True)
+        self.db = sqlite3.connect(self.home / "sessions.sqlite")
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, summary TEXT NOT NULL, local TEXT NOT NULL)")
+
+    def session(self, sid, *, project=PROJECT, title="", model="claude-opus-5-5", role="worker", order=None,
+                created="2026-12-15T10:00:00.000Z", updated="2026-12-15T11:00:00.000Z", mcp=None, started=True, **local):
+        summary = dict(sessionId=sid, projectId=project, title=title, status="idle", model=model, effort="high",
+                       runtimeMode="full-access", createdAt=created, updatedAt=updated)
+        local = dict(cwd=f"/work/{sid}", addDirs=[], configDir=str(self.claude), workspaceRoot="/work", started=started,
+                     role=role, profile="high", **({"orderId": order} if order else {}), **local)
+        self.db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", (sid, project, json.dumps(summary), json.dumps(local)))
+        self.db.commit()
+        folder = self.home / "sessions" / sid
+        folder.mkdir()
+        if mcp:
+            (folder / "mcp-servers.json").write_text(json.dumps({"role": mcp, "config": {}}))
+        return folder
+
+    def claude_file(self, sid, data, cwd=None):
+        folder = self.claude / "projects" / (cwd or f"-work-{sid}")
+        folder.mkdir(exist_ok=True)
+        (folder / f"{sid}.jsonl").write_bytes(data)
+        return folder / f"{sid}.jsonl"
+
+    def codex_file(self, sid, thread, data):
+        folder = self.home / "sessions" / sid / "codex" / "sessions" / "2026" / "12" / "15"
+        folder.mkdir(parents=True)
+        (self.home / "sessions" / sid / "codex-thread").write_text(thread + "\n")
+        path = folder / f"rollout-2026-12-15T10-00-00-{thread}.jsonl"
+        path.write_bytes(data)
+        return path
+
+
+WRITER = line("2026-12-15T10:01:00Z", "writes ünïcode\ttabs  ") + b'{"no newline at end": true}'
+SUBAGENT = line("2026-12-15T10:02:00Z", "subagent")
+REVIEW = line("2026-12-15T10:30:00.123Z", "codex review") + line("2026-12-15T10:31:00Z", "fetched https://example.com/x")
+SCREENS = line("2026-12-15T10:40:00Z", "screenshot")
+LEAD_BEFORE = line("2026-12-15T09:00:00Z", "earlier order")
+LEAD_IN = line("2026-12-15T10:15:00Z", "dispatch T10") + b'{"untimed": "follows the line before"}\n'
+LEAD_AFTER = line("2026-12-15T12:00:00Z", "later order")
+LEAD = LEAD_BEFORE + LEAD_IN + LEAD_AFTER
+
+
+def standard(node):
+    node.session("writer-1", title="T10: Build it", order="W7", mcp="writer")
+    node.claude_file("writer-1", WRITER)
+    (node.claude / "projects" / "-work-writer-1" / "writer-1" / "subagents").mkdir(parents=True)
+    (node.claude / "projects" / "-work-writer-1" / "writer-1" / "subagents" / "agent-a.jsonl").write_bytes(SUBAGENT)
+    node.session("review-1", title="T11: Review #5", model="gpt-6.3-astra", order="W7", mcp="reviewer",
+                 created="2026-12-15T10:20:00.000Z")
+    node.codex_file("review-1", "0199-thread", REVIEW)
+    node.session("screens-1", title="T12: Check screens", order="W7", desktopStart="app", mcp="reviewer")
+    node.claude_file("screens-1", SCREENS)
+    node.session("other-order", title="T13: Elsewhere", order="W8", mcp="writer")
+    node.claude_file("other-order", b"{}\n")
+    node.session("lead-1", title="Lead", role="lead", mcp="lead", created="2026-12-14T00:00:00.000Z",
+                 updated="2026-12-15T12:00:00.000Z")
+    node.claude_file("lead-1", LEAD)
+    node.session("lead-old", role="lead", mcp="lead", created="2026-12-01T00:00:00.000Z", updated="2026-12-02T00:00:00.000Z")
+    node.claude_file("lead-old", b"{}\n")
+
+
+class CollectTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.node = NodeHome(self.tmp.name)
+        self.out = Path(self.tmp.name) / "out"
+
+    def tearDown(self):
+        self.node.db.close()
+        self.tmp.cleanup()
+
+    def files(self, manifest):
+        return {(s["sessionId"], f["kind"]): f for s in manifest["sessions"] for f in s["files"]}
+
+    def test_copies_every_session_of_the_order_verbatim_with_a_manifest(self):
+        standard(self.node)
+        self.node.session("never", title="T14: Queued", order="W7", mcp="writer", started=False)
+        manifest = bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertTrue(manifest["complete"])
+        self.assertEqual(manifest["gaps"], [])
+        self.assertEqual(json.loads((self.out / "manifest.json").read_text()), manifest)
+        by = {s["sessionId"]: s for s in manifest["sessions"]}
+        self.assertEqual(set(by), {"writer-1", "review-1", "screens-1", "never", "lead-1"})
+        self.assertEqual({k: (by[k]["role"], by[k]["taskId"], by[k]["scope"]) for k in by}, {
+            "writer-1": ("writer", "T10", "order"), "review-1": ("reviewer", "T11", "order"),
+            "screens-1": ("screens", "T12", "order"), "never": ("writer", "T14", "order"),
+            "lead-1": ("lead", None, "bot-wide-lead")})
+        self.assertEqual(by["review-1"]["model"], "gpt-6.3-astra")
+        self.assertEqual(by["review-1"]["runner"], "codex")
+        self.assertEqual(by["review-1"]["codexThread"], "0199-thread")
+        self.assertEqual(by["never"]["files"], [])
+        self.assertIn("never started", by["never"]["note"])
+        files = self.files(manifest)
+        expected = {("writer-1", "claude"): WRITER, ("writer-1", "claude-subagent"): SUBAGENT,
+                    ("review-1", "codex-rollout"): REVIEW, ("screens-1", "claude"): SCREENS, ("lead-1", "claude"): LEAD,
+                    ("lead-1", "lead-window"): LEAD_IN}
+        self.assertEqual(set(files), set(expected))
+        for key, data in expected.items():
+            entry = files[key]
+            path = self.out / entry["file"]
+            self.assertEqual(path.read_bytes(), data, key)
+            self.assertEqual(entry["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(entry["bytes"], len(data))
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(files[("review-1", "codex-rollout")]["source"],
+                         str(self.node.home / "sessions/review-1/codex/sessions/2026/12/15/rollout-2026-12-15T10-00-00-0199-thread.jsonl"))
+        self.assertTrue(files[("review-1", "codex-rollout")]["primary"])
+        self.assertEqual(files[("lead-1", "lead-window")]["of"], files[("lead-1", "claude")]["file"])
+        self.assertEqual(manifest["window"], {"start": "2026-12-15T10:00:00.000Z", "end": "2026-12-15T11:00:00.000Z"})
+        self.assertIn("bot-wide", manifest["lead"])
+        names = sorted(p.name for p in self.out.iterdir())
+        self.assertEqual(names, [f"{n:06d}.jsonl" for n in range(1, 7)] + ["manifest.json"])
+        self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.out / "manifest.json").stat().st_mode), 0o600)
+
+    def test_a_missing_transcript_is_a_gap_and_a_nonzero_exit(self):
+        standard(self.node)
+        self.node.session("writer-2", title="T15: Lost", order="W7", mcp="writer")
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        gaps = json.loads((self.out / "manifest.json").read_text())["gaps"]
+        self.assertEqual(gaps, caught.exception.manifest["gaps"])
+        self.assertEqual([(g["sessionId"], g["reason"]) for g in gaps], [("writer-2", "claude transcript not found")])
+        self.assertFalse(caught.exception.manifest["complete"])
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = bench_sessions.main([str(self.node.home), "W7", str(self.out) + "-cli"])
+        self.assertEqual(code, 3)
+        self.assertIn("1 gaps", err.getvalue())
+
+    def test_a_codex_thread_without_its_rollout_is_a_gap(self):
+        standard(self.node)
+        self.node.session("review-2", title="T16: Review", model="gpt-6.3-astra", order="W7", mcp="reviewer")
+        (self.node.home / "sessions" / "review-2" / "codex").mkdir()
+        (self.node.home / "sessions" / "review-2" / "codex-thread").write_text("gone")
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual({g["reason"] for g in caught.exception.manifest["gaps"]},
+                         {"codex thread named in codex-thread has no rollout file", "codex home holds no rollout file"})
+
+    def test_no_lead_in_the_window_is_a_gap(self):
+        self.node.session("writer-1", title="T10: Build it", order="W7", mcp="writer")
+        self.node.claude_file("writer-1", WRITER)
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual([g["sessionId"] for g in caught.exception.manifest["gaps"]], [None])
+        self.assertIn("no lead", caught.exception.manifest["gaps"][0]["reason"])
+
+    def test_hosted_sessions_are_gaps(self):
+        standard(self.node)
+        self.node.session("hosted-1", title="T17: Boxed", order="W7", mcp="writer", hosted="cloud")
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual([g["sessionId"] for g in caught.exception.manifest["gaps"]], ["hosted-1"])
+
+    def test_never_follows_symlinks_out(self):
+        standard(self.node)
+        secret = Path(self.tmp.name) / "secret.jsonl"
+        secret.write_bytes(b'{"secret": true}\n')
+        # The transcript itself a symlink, a project dir a symlink, a codex dir a symlink.
+        self.node.session("link-file", title="T20: x", order="W7", mcp="writer")
+        (self.node.claude / "projects" / "-work-link-file").mkdir()
+        (self.node.claude / "projects" / "-work-link-file" / "link-file.jsonl").symlink_to(secret)
+        self.node.session("link-dir", title="T21: x", order="W7", mcp="writer")
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "link-dir.jsonl").write_bytes(b'{"secret": true}\n')
+        (self.node.claude / "projects" / "-work-link-dir").symlink_to(elsewhere)
+        self.node.session("link-codex", title="T22: x", model="gpt-6.3-astra", order="W7", mcp="writer")
+        codex = Path(self.tmp.name) / "codex"
+        (codex / "sessions").mkdir(parents=True)
+        (codex / "sessions" / "rollout-x-t.jsonl").write_bytes(b'{"secret": true}\n')
+        (self.node.home / "sessions" / "link-codex" / "codex").symlink_to(codex)
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual(sorted(g["sessionId"] for g in caught.exception.manifest["gaps"]), ["link-codex", "link-dir", "link-file"])
+        for path in self.out.iterdir():
+            self.assertNotIn(b"secret", path.read_bytes(), path.name)
+
+    def test_a_config_dir_that_is_a_symlink_is_refused(self):
+        real = Path(self.tmp.name) / "real-claude"
+        self.node.claude.rename(real)
+        self.node.claude.symlink_to(real)
+        standard(self.node)
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        reasons = {g["reason"] for g in caught.exception.manifest["gaps"]}
+        self.assertIn("claude transcript not found (config dir missing, symlinked or not the node owner's)", reasons)
+
+    def test_never_overwrites(self):
+        standard(self.node)
+        self.out.mkdir()
+        (self.out / "keep").write_text("mine")
+        with self.assertRaises(FileExistsError):
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual([p.name for p in self.out.iterdir()], ["keep"])
+
+    def test_refuses_a_bad_order_id_before_creating_anything(self):
+        for order in ("W0", "w7", "W7 ", "W7/..", "T7", 7):
+            with self.assertRaises(ValueError):
+                bench_sessions.collect(self.node.home, order, self.out)
+            self.assertFalse(self.out.exists())
+
+    def test_project_is_only_a_filter(self):
+        standard(self.node)
+        self.node.session("writer-p2", project="proj-2", title="T30: Other checkout", order="W7", mcp="writer")
+        self.node.claude_file("writer-p2", WRITER)
+        everything, _, _ = bench_sessions.plan(self.node.home, "W7")
+        self.assertIn("writer-p2", {s["sessionId"] for s in everything})
+        only, gaps, _ = bench_sessions.plan(self.node.home, "W7", PROJECT)
+        self.assertNotIn("writer-p2", {s["sessionId"] for s in only})
+        self.assertEqual(gaps, [])
+
+    def test_plan_lists_sources_without_writing(self):
+        standard(self.node)
+        before = sorted(str(p) for p in Path(self.tmp.name).rglob("*"))
+        sessions, gaps, meta = bench_sessions.plan(self.node.home, "W7")
+        self.assertEqual(gaps, [])
+        self.assertEqual(meta["orderId"], "W7")
+        self.assertTrue(all(os.path.isabs(f["source"]) for s in sessions for f in s["files"]))
+        self.assertEqual(sorted(str(p) for p in Path(self.tmp.name).rglob("*")), before)
+
+    def test_reads_a_store_it_cannot_open_in_place_from_a_private_copy(self):
+        standard(self.node)
+        real = sqlite3.connect
+
+        def refuse_in_place(target, *args, **kwargs):
+            if str(target).endswith("?mode=ro"):
+                raise sqlite3.OperationalError("unable to open database file")
+            return real(target, *args, **kwargs)
+
+        with patch.object(bench_sessions.sqlite3, "connect", side_effect=refuse_in_place):
+            manifest = bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertTrue(manifest["complete"])
+        self.assertFalse((self.out / ".store").exists())
+
+    def test_cli_and_import_print_nothing_secret(self):
+        standard(self.node)
+        imported = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import bench_sessions",
+                                   str(HERE)], capture_output=True, text=True, check=True)
+        self.assertEqual((imported.stdout, imported.stderr), ("", ""))
+        run = subprocess.run([sys.executable, "-I", str(HERE / "bench_sessions.py"), str(self.node.home), "W7", str(self.out)],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, "copied 6 files of 4 sessions\n")
+        self.assertNotIn("dispatch", run.stdout + run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
