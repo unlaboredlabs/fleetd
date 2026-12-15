@@ -1,7 +1,6 @@
 // An order's agents on GitHub (D187). On a repository the hub's App
 // reaches, an order's sessions get `GH_TOKEN`: its starter's own token (people.ts), so the PRs its agents open are that
-// person's, or, for work nobody started, the App's own installation token; either one limited to the bot's own
-// repositories (`botRepos`), so no other repository the App or the person reaches is open to them. It travels as one of the order's variables
+// person's, or, for work nobody started, the App's own installation token. It travels as one of the order's variables
 // (an `order:` sink) at each repo's checkout: sealed to the checkout machine's box key, masked in what the agents
 // report, read again at each command, and dropped with the order's other variables when it closes. The hub delivers it
 // at each task launch (`deliver`) and checks every order's on each sweep (`renew`), from what it keeps in
@@ -25,7 +24,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { GITHUB_CONNECT_REFUSAL, GITHUB_TOKEN_ENV, githubApps } from "./index.ts";
-import { account, disconnect, scopedUserToken, SESSION_MARGIN_MS, userToken } from "./people.ts";
+import { account, disconnect, SESSION_MARGIN_MS, userToken } from "./people.ts";
 import { type Block, BLOCKED_TOKEN, blockedLine, CAP_ORDER_ENV, TOKEN_PENDING, UNRENEWED_TOKEN } from "./session_rules.ts";
 
 export { type Block, BLOCKED_TOKEN, blockedLine, CAP_ORDER_ENV, TOKEN_PENDING, UNRENEWED_TOKEN } from "./session_rules.ts";
@@ -157,20 +156,6 @@ export function repoAt(hub: Hub, r: ProjectRef, repoId?: RepoId): { repo: string
 export const repoOf = (hub: Hub, r: ProjectRef, repoId?: RepoId) => repoAt(hub, r, repoId)?.repo;
 
 /**
- * The bot's repositories on GitHub (`owner/name`) of `repo`'s owner, `repo` first: all a token handed to its agents for
- * `repo` reaches, never another repository the App or the person can.
- */
-export function botRepos(hub: Hub, r: ProjectRef, repo: string): string[] {
-  const owner = repo.split("/")[0]!.toLowerCase();
-  let keys: string[] = [];
-  try {
-    keys = seams.reposOf(hub.db.conn, r).flatMap((x) => (x.repoKey?.startsWith("github.com/") ? [x.repoKey.slice("github.com/".length)] : []));
-  } catch {}
-  const same = keys.filter((k) => k.split("/")[0]!.toLowerCase() === owner && k.toLowerCase() !== repo.toLowerCase());
-  return [repo, ...new Set(same)];
-}
-
-/**
  * Whose work a task of `order` is (claude_accounts `whose_for_task`): the person who started the order (while on the
  * hub), else nobody's: the hub's.
  */
@@ -287,8 +272,6 @@ async function hand(
   if (person !== undefined) pending.person = person;
   const apps = githubApps(hub);
   let token: { token: string; expiresMs: number };
-  /** The person's own token the one handed was narrowed from. */
-  let raw: string | undefined;
   if (github.kind === "person") {
     let got: { token: string; expiresMs: number } | undefined;
     let failed: string | undefined;
@@ -303,14 +286,7 @@ async function hand(
       lapsed = account(apps, github.person)?.lapsed === true;
     } catch {}
     if (got) {
-      raw = got.token;
-      try {
-        token = await scopedUserToken(apps, github.person, got, botRepos(hub, r, at.repo));
-      } catch (error) {
-        const e = (error as Error).message;
-        if (wait) return waitForToken(hub, pending, e);
-        throw error;
-      }
+      token = got;
     } else if (failed !== undefined && !lapsed && wait) {
       return waitForToken(hub, pending, failed);
     } else if (failed !== undefined && !lapsed) {
@@ -324,7 +300,7 @@ async function hand(
       return true;
     }
   } else {
-    const got = await apps.installationToken(at.repo, APP_MARGIN_MS, botRepos(hub, r, at.repo));
+    const got = await apps.installationToken(at.repo, APP_MARGIN_MS);
     if (!got) {
       const e = `GitHub gave the workspace's App no token for ${at.repo}`;
       if (wait) return waitForToken(hub, pending, e);
@@ -338,10 +314,9 @@ async function hand(
     // A refresh while this was handed over ended this token, and handed the new one to the records it read, maybe
     // before this one was kept: this checkout gets it too.
     const now = await personToken(hub, person).catch(() => undefined);
-    const narrowed = now && now.token !== raw ? await scopedUserToken(apps, person, now, botRepos(hub, r, at.repo)).catch(() => undefined) : undefined;
-    if (narrowed) {
-      await put(hub, checkout, order, narrowed.token);
-      keep(hub, { ...pending, expiresMs: narrowed.expiresMs, blocked: false });
+    if (now && now.token !== token.token) {
+      await put(hub, checkout, order, now.token);
+      keep(hub, { ...pending, expiresMs: now.expiresMs, blocked: false });
     }
   }
   return true;
@@ -374,11 +349,8 @@ async function spread(hub: Hub, person: PersonId, token: string, expiresMs: numb
   const holders = kept(hub).filter((k) => k.person === person && isOpen(hub, k.order) && apps.reaches(repoAt(hub, k.r, k.repoId)?.repo ?? ""));
   let handed = 0;
   for (const k of holders) {
-    let narrowed: { token: string; expiresMs: number };
     try {
-      const repo = repoAt(hub, k.r, k.repoId)?.repo ?? "";
-      narrowed = await scopedUserToken(apps, person, { token, expiresMs }, botRepos(hub, k.r, repo));
-      await put(hub, k.checkout, k.order, narrowed.token);
+      await put(hub, k.checkout, k.order, token);
     } catch (error) {
       warnOnce(hub, k.checkout, k.order, "the refreshed token not handed over yet", (error as Error).message);
       continue;
@@ -386,7 +358,7 @@ async function spread(hub: Hub, person: PersonId, token: string, expiresMs: numb
     warnOnce(hub, k.checkout, k.order, "the refreshed token not handed over yet", undefined);
     handed++;
     try {
-      keep(hub, { ...k, expiresMs: narrowed.expiresMs, blocked: false });
+      keep(hub, { ...k, expiresMs, blocked: false });
     } catch (error) {
       console.warn(`github: the refreshed token's record not kept: ${error} (order ${k.order})`);
     }
