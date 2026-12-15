@@ -50,9 +50,9 @@ export const machineStatus = (reply: MachineResult) =>
 
 export function machineOutput(reply: MachineResult, timeoutSec: number) {
   const { stdout, stderr, exitCode, timedOut, truncated, error } = reply;
-  const message = [error, timedOut && `Timed out after ${timeoutSec} s.`, truncated && "Output truncated to the first 16 KiB per stream."].filter(Boolean).join(" ");
+  const notice = [error, timedOut && `Timed out after ${timeoutSec} s.`, truncated && "Output truncated to the first 16 KiB per stream."].filter(Boolean).join(" ");
   return {
     stdout: stdout.replaceAll("\0", "�"), stderr: stderr.replaceAll("\0", "�"), exitCode, timedOut, truncated,
-    ...(message ? { message: message.replaceAll("\0", "�") } : {}),
+    ...(notice ? { notice: notice.replaceAll("\0", "�") } : {}),
   };
 }

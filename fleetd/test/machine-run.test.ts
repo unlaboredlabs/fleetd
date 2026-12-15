@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { callOf } from "../src/cli/agent_mcp/index.ts";
+import { callOf, handle } from "../src/cli/agent_mcp/index.ts";
+import type { ToolResult } from "../src/cli/agent_mcp/results.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
@@ -122,20 +123,32 @@ test("the agents' Mac accepts lead commands only when its tool is available", as
   hub.db.close();
 });
 
-test("timeout stops the command and reports the deadline without waiting for a timer", async () => {
+async function throughMcp(args: Record<string, unknown>, output: Record<string, unknown>) {
+  const params = { name: "machine_run", arguments: { machine, ...args } };
+  const response = await handle("lead", { jsonrpc: "2.0", id: 1, method: "tools/call", params }, {
+    cwd: "/work", pwd: undefined, sock: "/node.sock", thread: "lead",
+    send: async () => ({ t: "lead_result", result: { op: "machine_run", ...output } }),
+  });
+  return JSON.parse(String((response?.result as ToolResult).content[0]?.text));
+}
+
+test("timeout stops the command and preserves partial output on a background MCP read", async () => {
   const run = { id: "test", command: "while :; do :; done", timeoutSec: 5 };
   const reply = await machineCommand(run, fleetd, new AbortController().signal, (ms) => {
     expect(ms).toBe(5000);
     return AbortSignal.abort();
   });
-  expect(machineOutput(reply, run.timeoutSec)).toMatchObject({ exitCode: null, timedOut: true, message: "Timed out after 5 s." });
+  const output = machineOutput({ ...reply, stdout: "partial" }, run.timeoutSec);
+  const read = await throughMcp({ handle: "job" }, { handle: "job", running: false, ...output });
+  expect(read).toMatchObject({ handle: "job", running: false, stdout: "partial", exitCode: null, timedOut: true, notice: "Timed out after 5 s." });
 });
 
 test("oversized output is drained but capped separately on both streams", async () => {
-  const run = { id: "test", command: "printf '%090000d' 1; printf '%090000d' 2 >&2", timeoutSec: 5 };
+  const run = { id: "test", command: "printf '%090000d' 1; printf '%090000d' 2 >&2; exit 7", timeoutSec: 5 };
   const reply = await machineCommand(run, fleetd, new AbortController().signal);
-  expect(machineOutput(reply, run.timeoutSec)).toMatchObject({ stdout: "0".repeat(MACHINE_OUTPUT_BYTES), stderr: "0".repeat(MACHINE_OUTPUT_BYTES),
-    truncated: true, exitCode: 0, message: expect.stringContaining("truncated") });
+  const result = await throughMcp({ command: run.command }, machineOutput(reply, run.timeoutSec));
+  expect(result).toMatchObject({ stdout: "0".repeat(MACHINE_OUTPUT_BYTES), stderr: "0".repeat(MACHINE_OUTPUT_BYTES),
+    truncated: true, exitCode: 7, notice: expect.stringContaining("truncated") });
 });
 
 test("a background handle is scoped to its bot and machine, reads without rerunning, and expires", async () => {
