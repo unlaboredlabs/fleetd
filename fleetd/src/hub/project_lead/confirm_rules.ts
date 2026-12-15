@@ -1,7 +1,7 @@
 // `confirm_step`'s rules, without the hub (confirm.ts): reading the call, refusing one that pays, orders or trades,
 // and the card a prompt for it shows.
 import type { ToolPreview } from "../../shared/contracts.ts";
-import { clipUtf16, never, sortedValue, words } from "../integrations/policy.ts";
+import { clipUtf16, never, neverWhy, sortedValue, words } from "../integrations/policy.ts";
 
 /** The tool as a project's session asks for it. */
 export const TOOL = "mcp__fleetd__confirm_step";
@@ -40,7 +40,15 @@ const PLACING = [
   "submit order", "confirm order", "complete order",
 ];
 
-/** Why a `confirm_step` is refused: it pays, orders or trades (by its button or what it does), or it can't be read. */
+function registersResource(call: ConfirmStepCall): boolean {
+  if (!/^register$/i.test(call.button.trim())) return false;
+  const action = words(call.does).join(" ");
+  if (/\b(?:accounts?|users?|members?|profiles?|login|sign(?:s|ing)? ?up|charges?|fees?)\b/.test(action)) return false;
+  const [object] = action.split(/\b(?:for|to|on|as|with|using|via|and|by)\b/, 1);
+  return /^(?:registers?|adds?|creates?) (?:\w+ ){0,6}(?:app group|(?:app|bundle) id|identifier|device)\b/.test(object!);
+}
+
+/** Why a `confirm_step` is refused: it pays, orders, trades or signs up, or it can't be read. */
 export function refused(input: unknown): string | undefined {
   const call = decodeCall(input);
   if (!call) return "Blocked by fleetd: this confirm_step can't be read. Give site, button and does.";
@@ -56,12 +64,13 @@ export function refused(input: unknown): string | undefined {
   const undoes = button.some((x) => UNDO.includes(x)) && !placing;
   const ordered = has(["order", "orders", "ordering"]) && !undoes;
   const n = never(text);
-  const forbidden = n !== undefined && (!undoes || n === "money") ? n : undefined;
+  if (n === "accounts" && !undoes && !registersResource(call)) return neverWhy(n);
+  const forbidden = n === "money" || (!undoes && n !== undefined && (n !== "accounts" || placing));
   const money =
     w.some((x) => PAYS.includes(x) && x !== "send") ||
     ordered ||
     w.some((x, i) => x === "send" && ["money", "payment"].includes(w[i + 1] ?? "")) ||
-    forbidden !== undefined;
+    forbidden;
   return money
     ? "Blocked by fleetd: this step pays, orders or trades, which confirm_step never does. Hand the final click to " +
         "the person with request_takeover."
