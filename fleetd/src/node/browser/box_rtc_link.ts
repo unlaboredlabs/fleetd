@@ -17,7 +17,7 @@ export type BrowserRtcEvents = {
 
 /** The in-box driver's word to the holder: the session was used, the agent took control back, which target each of
  * the driver's sessions is on (null: detached). */
-export type DriverReport = { used?: boolean; take?: boolean; driverTargets?: [string, string | null][] };
+export type DriverReport = { used?: boolean; take?: boolean; driverTargets?: [string, string | null][]; sealed?: boolean };
 
 /** What the holder tells the in-box driver as it starts (./box_driver.ts `DriverOptions`). */
 export type DriverStart = {
@@ -25,6 +25,8 @@ export type DriverStart = {
   own: { sessions: string[]; targets: string[] };
   routed: boolean;
   control: BrowserControl;
+  /** The holder's connection generation to this Chrome: the driver's ids (./box_driver.ts `driverFirstId`). */
+  gen: number;
 };
 
 /** How long the holder waits for the in-box driver to say it listens: a bridge before it never answers. */
@@ -125,13 +127,14 @@ export async function startAndDialBrowserRtc(
             rtc?: BrowserRtcReport;
             input?: BrowserInput;
             driver?: { port?: number; counts?: Record<string, number> };
-          } & DriverReport;
+          } & DriverReport & { driverSealed?: boolean };
           if (msg.ready) ready.resolve();
           if (msg.rtc) events.rtc(msg.rtc);
           if (msg.input) events.input(msg.input);
           if (msg.driver) driverAnswer?.(msg.driver);
-          if (msg.used || msg.take || msg.driverTargets) {
+          if (msg.used || msg.take || msg.driverTargets || msg.driverSealed) {
             events.driver?.({
+              ...(msg.driverSealed ? { sealed: true } : {}),
               ...(msg.used ? { used: true } : {}),
               ...(msg.take ? { take: true } : {}),
               ...(Array.isArray(msg.driverTargets) ? { driverTargets: msg.driverTargets } : {}),

@@ -190,9 +190,11 @@ for (const c of [
     expect(thread).toBe("boxed");
     expect(Object.keys(begun).sort()).toEqual(["fastPath", "fastPathMs", "followMs", "launchMs", "pageCheckMs", "restoreMs", "startMs"]);
     expect(begun.fastPath).toBe(c.fastPath);
-    const asked = said.find((m) => typeof m === "object" && m !== null && "driver" in m) as { driver: { path: string; control: string } };
+    const asked = said.find((m) => typeof m === "object" && m !== null && "driver" in m) as { driver: { path: string; control: string; gen: number } };
     expect(asked.driver.path).toStartWith("/devtools/browser/");
     expect(asked.driver.control).toBe("agent");
+    // Its ids are its connection generation's own (box_driver.ts `driverFirstId`).
+    expect(asked.driver.gen).toBeNumber();
     if (c.fastPath) {
       expect(redirects).toEqual([[9333, 41234]]);
       expect(said).toContainEqual({ driverUpstream: 45678 });

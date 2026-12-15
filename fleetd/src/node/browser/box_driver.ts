@@ -7,10 +7,10 @@
 // hidden from every message (guard.ts `scrubCookies`), the broker's own sessions and targets hidden from the driver as
 // the holder's connection hides them (cdp.ts), and a person's control (session.ts `PAUSED`). What the broker keeps:
 // every fill, and with it a sealed session's scrubbing and write checks (credentials.ts), the saved sign-ins, the
-// egress token, the recording, takeover. A session that filled a value (`sealed`) is never driven here again: its
-// local sockets close as the holder's word arrives, before any of the fill's own commands (they come after it on the
-// same stream), and every connection after that goes to the holder's proxy, as one on any other path does: the guest's
-// own port that goes over the link (../sandbox/guest.ts `redirect`).
+// egress token, the recording, takeover. A session that filled a value (`sealed`) is never driven here again: as the
+// holder's word arrives, before any of the fill's own commands (they come after it on the same stream), its local
+// sockets go on to the holder's proxy, as every later connection and one on any other path does: the guest's own port
+// that goes over the link (../sandbox/guest.ts `redirect`). What they had in flight is answered as interrupted.
 //
 // What the broker needs to know of the driver goes to it in the background, on the bridge's own stream: that the
 // session is in use (its idle end), which target each of the driver's sessions is on (for a sealed session's checks
@@ -20,9 +20,15 @@ import { PAUSED } from "./session.ts";
 import type { BrowserControl } from "../../shared/contracts.ts";
 
 /** Ids of the driver's commands on Chrome's connection: past the holder's (`firstIdFor`, below 2e9) and the bridge's
- * own few (from 2e9), under Chrome's 2^31. */
+ * own few (from 2e9), under Chrome's 2^31. Each connection generation has its own tenth of them, as the holder's own
+ * ids do (`firstIdFor`): a late answer to the bridge before it never matches a command of the next one's driver. */
 export const DRIVER_ID_START = 2_050_000_000;
 const DRIVER_ID_END = 2_147_000_000;
+const DRIVER_ID_SPAN = (DRIVER_ID_END - DRIVER_ID_START) / 10;
+/** The first id of the driver of connection generation `gen`. */
+export const driverFirstId = (gen: number) => DRIVER_ID_START + (Math.abs(Math.trunc(gen)) % 10) * DRIVER_ID_SPAN;
+/** What a command in flight at a seal is answered: never Chrome's answer, which could come after the fill. */
+export const SEALED_IN_FLIGHT = "interrupted: the session went to the broker for a sign-in fill before this command's answer came, so whether it took effect is unknown; check the page before going on";
 /** How often at most the holder hears the session is in use: its idle limit is in minutes. */
 const USED_EVERY_MS = 5_000;
 /** How long the driver's targets wait to go to the holder together. */
@@ -47,6 +53,8 @@ export type DriverOptions = {
   control?: BrowserControl;
   /** Its port on the box's loopback: a test's; 0 picks one. */
   port?: number;
+  /** The holder's connection generation to this Chrome (broker.ts `Open.gen`): which ids the driver's commands take. */
+  gen?: number;
 };
 
 /** A connection: run here (`local`), or carried to the holder's proxy (`piped`); a local one turns piped at a seal. */
@@ -67,7 +75,9 @@ export class BoxDriver {
   private readonly holderAttach = new Map<number, string>();
   private readonly held = new Map<string, Buffer[]>();
   private readonly pending = new Map<number, { ws: Socket<Data>; theirs: unknown }>();
-  private next = DRIVER_ID_START;
+  private readonly firstId: number;
+  private readonly lastId: number;
+  private next: number;
   private readonly locals = new Set<Socket<Data>>();
   /** The newest local socket: the one the events go to (cdp.ts `proxyEvents`, one at a time). */
   private events: Socket<Data> | undefined;
@@ -83,6 +93,9 @@ export class BoxDriver {
     this.routed = o.routed ?? false;
     for (const s of o.own?.sessions ?? []) this.ownSessions.add(s);
     for (const t of o.own?.targets ?? []) this.ownTargets.add(t);
+    this.firstId = driverFirstId(o.gen ?? 0);
+    this.lastId = this.firstId + DRIVER_ID_SPAN - 1;
+    this.next = this.firstId;
   }
 
   /** Listens on the box's loopback: its port. */
@@ -114,12 +127,18 @@ export class BoxDriver {
   }
 
   /** The session filled a value: nothing more is driven here. Its connections go on to the holder's proxy from now
-   * on, with the same sessions in the same Chrome; what they had in flight is answered by nobody (an answer could come
-   * after the fill), and so is every later connection. */
+   * on, with the same sessions in the same Chrome, and so does every later connection. What they had in flight is
+   * answered as interrupted, never with Chrome's answer (it could come after the fill). The holder hears of it first
+   * on the bridge's stream, before any event after it: it keeps those for the agent's connection until it reaches its
+   * proxy (cdp.ts `holdProxyEvents`), so the agent misses none. */
   seal(): void {
     if (this.sealedNow) return;
     this.sealedNow = true;
     this.flushTargets();
+    this.o.holder({ driverSealed: true });
+    for (const [, p] of this.pending) {
+      if (!p.ws.data.closed) p.ws.send(JSON.stringify(refused(p.theirs, SEALED_IN_FLIGHT)));
+    }
     for (const ws of [...this.locals]) {
       ws.data.kind = "piped";
       void this.pipe(ws, ws.data);
@@ -312,7 +331,7 @@ export class BoxDriver {
       return;
     }
     const id = this.next;
-    this.next = this.next >= DRIVER_ID_END ? DRIVER_ID_START : this.next + 1;
+    this.next = this.next >= this.lastId ? this.firstId : this.next + 1;
     this.pending.set(id, { ws, theirs: command.id ?? null });
     if (!this.o.chrome(JSON.stringify({ ...command, id }))) {
       this.pending.delete(id);

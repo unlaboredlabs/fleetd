@@ -246,6 +246,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         own: { sessions: own.sessions.filter((x) => typeof x === "string"), targets: own.targets.filter((x) => typeof x === "string") },
         routed: o.routed === true,
         control: typeof o.control === "string" ? o.control : control,
+        gen: typeof o.gen === "number" && Number.isFinite(o.gen) ? o.gen : 0,
       });
       try {
         driverPort = d.listen();

@@ -2,8 +2,11 @@
 // holder's own refusals, the holder's sessions stay hidden, a fill (seal) ends local driving, and every other path, or
 // any connection after a seal, goes to the holder's proxy through the guest's upstream port.
 import { afterEach, expect, test } from "bun:test";
-import { BoxDriver, DRIVER_ID_START, peek, withId } from "../../src/node/browser/box_driver.ts";
-import { PAUSED } from "../../src/node/browser/session.ts";
+import { BoxDriver, DRIVER_ID_START, driverFirstId, peek, SEALED_IN_FLIGHT, withId } from "../../src/node/browser/box_driver.ts";
+import { Cdp } from "../../src/node/browser/cdp.ts";
+import { Proxy } from "../../src/node/browser/cdp_proxy.ts";
+import { outgoing } from "../../src/node/browser/credentials.ts";
+import { PAUSED, Session } from "../../src/node/browser/session.ts";
 
 const PATH = "/devtools/browser/t1.sig";
 const stops: (() => void)[] = [];
@@ -158,18 +161,25 @@ test("at a seal the agent's connection goes on through the holder's proxy, as ev
   const r = rig();
   const a = await agent(r.port);
   r.driver.setUpstream(upstream.port!);
-  // A command in flight at the seal: its answer (which could come after the fill) reaches nobody.
+  // A command in flight at the seal is answered as interrupted, never with Chrome's answer (it could come after the
+  // fill), and the holder hears of the seal first.
   a.ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "x" }, sessionId: "S1" }));
   await settle(() => r.toChrome.length === 1);
+  const interrupted = a.next();
   r.driver.seal();
   expect(r.driver.sealed()).toBe(true);
+  expect(r.toHolder).toContainEqual({ driverSealed: true });
+  expect(await interrupted).toEqual({ id: 1, error: { code: -32000, message: SEALED_IN_FLIGHT } });
   expect(r.chrome({ id: r.toChrome[0]!.id, result: { result: { value: "after" } }, sessionId: "S1" })).toBe(true);
   // Events no longer reach it from here (the holder's proxy scrubs them now).
   r.chrome({ method: "Page.loadEventFired", params: {}, sessionId: "S1" });
   const onSame = a.next();
   a.ws.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression: "y" }, sessionId: "S1" }));
   expect(await onSame).toEqual({ id: 2, result: { from: "proxy" } });
-  expect(a.got).toEqual([{ id: 2, result: { from: "proxy" } }]);
+  expect(a.got).toEqual([
+    { id: 1, error: { code: -32000, message: SEALED_IN_FLIGHT } },
+    { id: 2, result: { from: "proxy" } },
+  ]);
   const b = await agent(r.port);
   const answer = b.next();
   b.ws.send(JSON.stringify({ id: 5, method: "Browser.getVersion" }));
@@ -212,4 +222,65 @@ test("peek reads ids, methods and sessions from a message's ends, and parses one
   expect(peek(b("not json"))).toEqual({});
   expect(JSON.parse(withId(b('{"id":2050000001,"result":{"a":1}}'), 4))).toEqual({ id: 4, result: { a: 1 } });
   expect(JSON.parse(withId(b('{"result":{"a":1},"id":2050000001}'), "x"))).toEqual({ id: "x", result: { a: 1 } });
+});
+
+test("a seal through the holder's real proxy: the command in flight is interrupted and no event is lost on the way", async () => {
+  // Chrome as the holder's connection sees it: every message the bridge passes on.
+  let receive: (text: string) => void = () => {};
+  const cdp = new Cdp({
+    onMessage: (fn) => void (receive = fn),
+    onClose: () => {},
+    close: () => {},
+    send: (text) => (receive(JSON.stringify({ id: (JSON.parse(text) as { id: number }).id, result: {} })), true),
+  });
+  const session = new Session("s1", "t1", cdp);
+  session.outgoingHook = outgoing;
+  const proxy = Proxy.serve("a".repeat(64), { live: () => session });
+  stops.push(() => proxy.stop());
+  const r = rig({
+    path: new URL(proxy.url("t1")).pathname,
+    // As the broker does on the bridge's word (broker.ts `rtcFor`).
+    holder: (m) => void (m.driverSealed && session.holdForProxy()),
+  });
+  r.driver.setUpstream(proxy.port);
+  const a = await agent(r.port, new URL(proxy.url("t1")).pathname);
+  a.ws.send(JSON.stringify({ id: 1, method: "Page.navigate", params: { url: "https://example.test/" }, sessionId: "page" }));
+  await settle(() => r.toChrome.length === 1);
+  session.credentialsFilled = 1;
+  r.driver.seal();
+  const fromChrome = (m: unknown) => {
+    const raw = JSON.stringify(m);
+    if (!r.driver.fromChrome(Buffer.from(raw))) receive(raw);
+  };
+  fromChrome({ id: r.toChrome[0]!.id, result: { frameId: "page" }, sessionId: "page" });
+  fromChrome({ method: "Page.loadEventFired", params: { timestamp: 1 }, sessionId: "page" });
+  a.ws.send(JSON.stringify({ id: 2, method: "Browser.getVersion" }));
+  await settle(() => a.got.some((f) => f.id === 2));
+  expect(a.got).toEqual([
+    { id: 1, error: { code: -32000, message: SEALED_IN_FLIGHT } },
+    { method: "Page.loadEventFired", params: { timestamp: 1 }, sessionId: "page" },
+    { id: 2, result: {} },
+  ]);
+  expect(a.ws.readyState).toBe(WebSocket.OPEN);
+});
+
+test("each connection generation's driver takes ids of its own: a late answer to the one before matches none", async () => {
+  expect(driverFirstId(0)).toBe(DRIVER_ID_START);
+  expect(new Set(Array.from({ length: 10 }, (_, g) => driverFirstId(g))).size).toBe(10);
+  expect(driverFirstId(9)).toBeLessThan(2 ** 31 - 1);
+  const before = rig({ gen: 3 });
+  const b = await agent(before.port);
+  b.ws.send(JSON.stringify({ id: 11, method: "Page.captureScreenshot", sessionId: "page" }));
+  await settle(() => before.toChrome.length === 1);
+  before.driver.stop();
+  const now = rig({ gen: 4 });
+  const a = await agent(now.port);
+  a.ws.send(JSON.stringify({ id: 12, method: "Page.getFrameTree", sessionId: "page" }));
+  await settle(() => now.toChrome.length === 1);
+  expect(now.toChrome[0]!.id).not.toBe(before.toChrome[0]!.id);
+  const answer = a.next();
+  // The old command's late answer: the driver's range, so the holder never sees it, but it reaches no one.
+  expect(now.chrome({ id: before.toChrome[0]!.id, result: { data: "old screenshot" }, sessionId: "page" })).toBe(true);
+  now.chrome({ id: now.toChrome[0]!.id, result: { frameTree: {} }, sessionId: "page" });
+  expect(await answer).toEqual({ id: 12, result: { frameTree: {} }, sessionId: "page" });
 });

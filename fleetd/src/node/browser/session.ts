@@ -144,6 +144,12 @@ export class Session implements GuardSession {
   /** Closes the driver's socket: at the session's end, so its next command connects again and hears why. */
   private dropDriver: (() => void) | undefined;
 
+  /** The in-box driver sealed (box_driver.ts `seal`): the events from now on wait for the agent's connection, on its
+   * way here, unless one is here already. */
+  holdForProxy(): void {
+    if (!this.driver) this.cdp.holdProxyEvents();
+  }
+
   /** The driver's listener of its answers and the events it may see, and its socket's close: one at a time. */
   proxyTo(fn: ((message: Record<string, unknown>) => void) | undefined, close?: () => void): void {
     this.driver = fn;

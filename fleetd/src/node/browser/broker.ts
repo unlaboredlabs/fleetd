@@ -167,7 +167,8 @@ export type BrokerHost = {
    * The box's port where the agent's AGENT_BROWSER_CDP points (`driver`), relayed to this broker's proxy: given, a
    * hosted session's agent-browser commands run next to its Chrome in the box (box_driver.ts), the guest sending that
    * port's connections to the driver there (../sandbox/guest.ts `redirect`). None, or a guest or bridge that can't:
-   * every command comes through the proxy here, as before.
+   * every command comes through the proxy here, as before. The cloud's host gives it (its boxes relay 9333 here); the
+   * node's own (./index.ts) gives none, so its sessions keep the proxy here.
    */
   boxDriverPort?: { driver: number };
   /** A session's phase times and counts (`BrowserTiming`), at its start and at its end: numbers only, never a page,
@@ -335,6 +336,8 @@ export class BrowserBroker {
       driver: (r) => {
         const session = this.entryById(sessionId)?.session;
         if (!session) return;
+        // Before any event after the driver's seal: kept for the agent's connection on its way to the proxy here.
+        if (r.sealed) session.holdForProxy();
         if (r.used) session.used();
         if (r.take) session.takeBack();
         if (r.driverTargets) session.driverTargetsSeen(r.driverTargets);
@@ -365,6 +368,7 @@ export class BrowserBroker {
       own: entry.session.cdp.owned(),
       routed: entry.session.routed,
       control: entry.session.control(),
+      gen: entry.gen,
     });
     if (at === undefined) return off();
     let upstream: number | null;
