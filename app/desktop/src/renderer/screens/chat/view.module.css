@@ -45,6 +45,15 @@
   contain: layout;
   container-type: inline-size;
 }
+.screen[data-under] .log::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0 10px auto 0;
+  height: var(--top-bar-height);
+  background: linear-gradient(to bottom, var(--bg) var(--space-2), 65%, transparent);
+  pointer-events: none;
+}
 /* With no island to hold it (ChatList's latestSlot), over the conversation's end. */
 .latest {
   position: fixed;

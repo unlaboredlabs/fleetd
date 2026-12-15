@@ -7,5 +7,6 @@
     "!**/*.test.tsx"
   ],
   "build": "scripts/screen-check.sh build",
-  "start": "scripts/screen-check.sh start"
+  "start": "scripts/screen-check.sh start",
+  "startFresh": "scripts/screen-check.sh start --fresh"
 }

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { LEAVE_MS, useLeavers } from "./leaving";
+import { LEAVE_MS, leavers, useLeavers, withLeavers } from "./leaving";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -11,6 +11,17 @@ function Rows({ items }: { items: { id: string; activity: number }[] }) {
     <div key={item.id} data-leaving={leaving || undefined}>{item.id}:{item.activity}</div>
   ));
 }
+
+it("does not hold open gaps above live rows when another batch finishes", () => {
+  const key = (id: string) => id;
+  const remaining = ["live", "last"];
+  const first = leavers(["one", "two", ...remaining], remaining, key);
+  const second = leavers(remaining, ["live"], key, first);
+  expect(withLeavers(["live"], second)).toEqual([
+    { item: "live", leaving: false },
+    { item: "last", leaving: true },
+  ]);
+});
 
 it("drops faded rows on time while the remaining agents keep updating", () => {
   vi.useFakeTimers();

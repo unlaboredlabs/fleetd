@@ -55,6 +55,19 @@ for (const op of ["decide", "ask_lead", "remember", "forget", "task_spawn", "bro
 }
 const DECIDE = { op: "decide" as const, key: "a.b", value: "v" };
 const SPAWN = { op: "task_spawn", workstreamId: "W1", title: "t", prompt: "p" };
+
+test("the node never forwards a hosted spawn to a hub that would drop placement", async () => {
+  const relay = new LeadRelay();
+  const frame = { id: "spawn", cwd: "/work/app", call: SPAWN };
+  const hosted = { ...frame, call: { ...SPAWN, placement: "hosted" } };
+  const connect = (caps: string[]) => relay.attach((sent) => relay.resolve({ id: String(sent.id), result: sent.call }), caps);
+  const disconnect = connect([]);
+  expect((await relay.call(hosted)).error?.message).toContain("hosted placement");
+  expect((await relay.call(frame)).result).toEqual(SPAWN);
+  disconnect();
+  connect(["task_placement"]);
+  expect((await relay.call(hosted)).result).toEqual(hosted.call);
+});
 const answer = (cwd: string, call: Record<string, unknown>, threadId?: string, machineId = "devbox") =>
   calls.answer(machineId, { id: "c1", cwd, call: call as never, ...(threadId === undefined ? {} : { threadId }) });
 const error = (frame: LeadResultFrame) => ("error" in frame ? frame.error : undefined);

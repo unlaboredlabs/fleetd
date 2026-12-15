@@ -56,7 +56,10 @@ const file = (entry: Msg) => {
 // The recorded initialize answer, logged in with an API key so the node takes this claude as ready.
 const initializeAnswer = (requestId: string): Msg => {
   const probe = recorded("claude-2.1.302-initialize-probe.jsonl").find((l) => l.dir === "out")!.msg;
-  const response = { ...probe.response.response, account: { apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" }, pid: process.pid };
+  const fresh = process.env.FLEETD_LAB_DIR && fs.existsSync(path.join(process.env.FLEETD_LAB_DIR, "fresh"));
+  const loggedOut = fresh && !process.env.ANTHROPIC_API_KEY && !process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  const account = loggedOut ? {} : { apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" };
+  const response = { ...probe.response.response, account, pid: process.pid };
   return { type: "control_response", response: { subtype: "success", request_id: requestId, response } };
 };
 // The recorded `system/init`, for this session and cwd, without the tools fleetd denied (as claude leaves them out).

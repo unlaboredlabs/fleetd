@@ -187,7 +187,13 @@ export async function startHub(dir: string, host = "127.0.0.1"): Promise<Factory
  * `body` ends. `host` is the address the hub listens on (default 127.0.0.1; the phone lab gives the tailnet's).
  * `hub`: run on that hub instead of starting one, the node joining it as `machine` (default MACHINE).
  */
-export async function withFactory(dir: string, body: (f: Factory) => Promise<void>, opts: { readonly host?: string; readonly hub?: FactoryHub; readonly machine?: string; readonly sampleMac?: boolean } = {}) {
+export async function withFactory(dir: string, body: (f: Factory) => Promise<void>, opts: {
+  readonly host?: string;
+  readonly hub?: FactoryHub;
+  readonly machine?: string;
+  readonly sampleMac?: boolean;
+  readonly fresh?: (workspace: Pick<Factory, "dir" | "hubUrl" | "nodePid">) => Promise<void>;
+} = {}) {
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
   const procs: Array<Proc> = [];
   /** Processes the node started (sessions, their tools), recorded before each stop so none outlives the run. */
@@ -196,13 +202,14 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
   const { PATH, env } = labEnv(dir);
   const machine = opts.machine ?? MACHINE;
 
-  const project = createProject(dir);
   // The machine user's HOME holds their checkout (the node's default command root) and their git identity.
-  const machineHome = path.dirname(project.root);
+  const machineHome = path.join(dir, "machine");
   const nodeHome = path.join(machineHome, ".fleetd/node");
   fs.mkdirSync(path.join(machineHome, ".claude"), { recursive: true });
   fs.writeFileSync(path.join(machineHome, ".gitconfig"), "[user]\n\tname = lab agent\n\temail = agent@lab.invalid\n[init]\n\tdefaultBranch = main\n");
-  const nodeEnv = { ...env(machineHome), ...sharedCaches(), ANTHROPIC_API_KEY: "lab-offline" };
+  const nodeEnv: Record<string, string> = { ...env(machineHome), ...sharedCaches() };
+  if (opts.fresh) fs.writeFileSync(path.join(dir, "fresh"), "");
+  else nodeEnv.ANTHROPIC_API_KEY = "lab-offline";
 
   const hubUser = path.join(dir, "hub-user");
   fs.mkdirSync(hubUser, { recursive: true });
@@ -230,15 +237,18 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
 
     /** Online, and once it has the project, with a live session link (the project's reads aren't stale). */
     let projectId: string | undefined;
+    const nodePid = () => live(`node-${machine}`)?.child.pid;
     const waitLive = () =>
-      until(`${machine} online`, 120_000, async () => {
+      until(`${machine} linked`, 120_000, async () => {
         const s = (await callTool("fleetd_status")).body;
-        const online = (s.machines as Array<Body>).some((m) => m.machineId === machine && m.status === "online");
-        if (online && (projectId === undefined || (await callTool("project_get", { machineId: machine, projectId })).body.stale === false)) return true;
+        const linked = (s.machines as Array<Body>).some((m) => m.machineId === machine && (opts.fresh ? m.degradedCause === "claude_login" : m.status === "online"));
+        if (linked && (projectId === undefined || (await callTool("project_get", { machineId: machine, projectId })).body.stale === false)) return true;
         await callTool("events_wait", { cursor: s.cursor, timeoutSec: 2 });
         return undefined;
       });
     await waitLive();
+    if (opts.fresh) return await opts.fresh({ dir, hubUrl, nodePid });
+    const project = createProject(dir);
     const added = await until("project_add", 60_000, async () => {
       const out = await callTool("project_add", { machineId: machine, path: project.root, title: "inventory" });
       return out.isError ? (await sleep(500), undefined) : out.body;
@@ -253,7 +263,6 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
     ok(`project ${ref.projectId}: ${project.root}, origin ${execFileSync("git", ["remote", "get-url", "origin"], { cwd: project.root, encoding: "utf8" }).trim()}`);
 
     const nodeSock = path.join(nodeHome, "node.sock");
-    const nodePid = () => live(`node-${machine}`)?.child.pid;
     const stopNode = async (signal: "SIGTERM" | "SIGKILL") => {
       const node = live(`node-${machine}`);
       if (node !== undefined) await stop(node, signal);

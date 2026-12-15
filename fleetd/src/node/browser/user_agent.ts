@@ -58,6 +58,9 @@ export type UserAgentOverride = {
 export type UserAgentHandle = {
   /** The broker's own session on the browser target, kept across snapshots so a new holder can detach and replace it. */
   session: string;
+  /** The header values its documents' requests are given (`rewriteToExpected`): the bridge in a hosted box rewrites them
+   * next to its Chrome (./box_rtc.ts `pages`). Nothing secret: what every page of it is told anyway. */
+  expected: Record<string, string>;
   /** Stops listening on this connection (the session is ending or reconnecting). */
   stop(): void;
 };
@@ -219,6 +222,11 @@ export function rewriteHintHeaders(
   override: UserAgentOverride,
   expected = expectedHintHeaders(override),
 ): { name: string; value: string }[] | undefined {
+  return rewriteToExpected(headers, expected);
+}
+
+/** As `rewriteHintHeaders`, from the `expected` values themselves (`UserAgentHandle.expected`). */
+export function rewriteToExpected(headers: Record<string, string>, expected: Record<string, string>): { name: string; value: string }[] | undefined {
   let dirty = false;
   for (const [name, value] of Object.entries(headers)) {
     const want = expected[name.toLowerCase()];
@@ -345,5 +353,5 @@ export async function applyUserAgentOverride(
     return undefined;
   }
 
-  return { session: browserSession, stop };
+  return { session: browserSession, expected, stop };
 }

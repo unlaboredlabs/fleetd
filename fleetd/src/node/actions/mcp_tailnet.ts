@@ -16,7 +16,6 @@ let read: () => Promise<LocalTailscale> = localTailscale;
  * Mac's app runs its command no more often than this half-minute reading does. */
 export const lastTailscale = (): LocalTailscale | undefined => seen;
 
-/** A test's own reading of this machine's Tailscale. */
 export function setLocalTailscale(f: () => Promise<LocalTailscale>): void {
   read = f;
 }
