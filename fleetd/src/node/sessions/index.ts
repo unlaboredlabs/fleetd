@@ -47,14 +47,14 @@ import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, Hos
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
-import { addToPath, briefLine, slotsHere } from "../build_slots.ts";
+import { addToPath, briefLine, slotsHere, writeWrapper } from "../build_slots.ts";
 import * as bunCopies from "../bun_copies.ts";
 import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
 import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
-import { writeAtomic } from "../secrets/files.ts";
+import { shellQuote, writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
@@ -638,11 +638,10 @@ export class SessionService {
         const place = placeAt(dir);
         try {
           const link = await place.adopt(dir);
-          // A Codex host from before agents had homes of their own is not run on: its shell policy, read once, gives
-          // its commands the person's home. It stops here as one the restart took, and its next start has the home.
-          const homeless = !!link && service.#codexWithoutHome(id, row);
-          if (homeless) console.log(`${nowIso()} INFO a session's Codex host from before agents had homes of their own is stopped, not re-adopted {"sessionId":"${id}"}`);
-          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !homeless) {
+          const needsMask = link && !link.registration.liveOrderMask && row.local.orderId && hostedOf(row.local.hosted) === undefined && !offClaudeModel(row.summary.model);
+          const outdated = needsMask || (link && service.#codexNeedsShellPolicy(id, row));
+          if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
+          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated) {
             service.#adopt(row, link);
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
@@ -755,7 +754,7 @@ export class SessionService {
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
     // Its `env.sh` is as this node writes it from its next command on: one a node from before agents had homes of their
-    // own wrote names the person's (../agent_home.ts). A Codex host, which reads none, was not adopted (`start`).
+    // own wrote names the person's (../agent_home.ts).
     try {
       this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
     } catch {}
@@ -880,6 +879,15 @@ export class SessionService {
   secretsFor(sessionId: string): [string, string][] {
     const row = this.store.session(sessionId);
     return row ? this.#secrets(row) : [];
+  }
+
+  orderDelivered(projectId: string, orderId: string, name: string): void {
+    const value = orderVar(this.home, projectId, orderId, name);
+    if (!value) return;
+    for (const [id, live] of this.#live) {
+      const row = this.store.session(id);
+      if (row?.summary.projectId === projectId && row.local.orderId === orderId) live.secrets = [...live.secrets, [name, value]];
+    }
   }
 
   /** A bot's variables as its image's build gets them (setup's, with no order's), and its secrets' values. */
@@ -2574,6 +2582,13 @@ export class SessionService {
     const home = join(dir, "codex");
     mkdirPrivate(home);
     const shellHome = this.#agentHome(row);
+    const startup = join(dir, ".zshenv");
+    writeAtomic(startup, [
+      "unset BASH_ENV ZDOTDIR",
+      'if [ -n "${ZSH_VERSION:-}" ] && [ -r "$HOME/.zshenv" ]; then . "$HOME/.zshenv"; fi',
+      `. ${shellQuote(spec.env[claude.ORDER_ENV_FILE_ENV]!)}`,
+      "",
+    ].join("\n"));
     const stateFile = join(dir, "codex-thread");
     const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
     const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
@@ -2596,18 +2611,21 @@ export class SessionService {
       ...(signinDir ? { signinDir } : {}),
       ...(speed ? { speed } : {}),
       ...(history ? { history } : {}),
-      // Its commands' home: Codex sources no env.sh, so its shell policy sets it.
-      ...(shellHome ? { shellEnv: homeVars(shellHome) } : {}),
+      shellEnv: { ...(shellHome ? homeVars(shellHome) : {}), BASH_ENV: startup, ZDOTDIR: dir },
     });
     const config = join(dir, "codex.json");
     writeAtomic(config, JSON.stringify(launch));
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const project = projectVars(this.home, row.summary.projectId);
-    const env = codex.spawnEnv(spec.env, auth, home, [...project, ...order]);
+    const env = codex.spawnEnv(spec.env, auth, home);
+    const shellBin = join(dir, "shell");
+    writeWrapper(this.home, "sh", `#!/bin/sh
+if [ "\${BASH_ENV:-}" = ${shellQuote(startup)} ]; then . "$BASH_ENV"; fi
+exec /bin/sh "$@"
+`, shellBin);
+    env.PATH = `${shellBin}:${env.PATH ?? "/usr/bin:/bin"}`;
     // The local host opens the credential itself on each request. No key even in the host's starting environment.
     delete env[codex.AUTH_ENV];
-    delete env[claude.ORDER_ENV_FILE_ENV];
-    // Codex's commands inherit its environment: no XDG folder a bot's variable or the machine's file names stays in it.
+    delete env.BASH_ENV;
+    // Codex's commands inherit its environment: no XDG folder the machine's file names stays in it.
     if (shellHome) for (const k of NO_XDG) delete env[k];
     if (shellHome) env[SHELL_HOME_ENV] = shellHome;
     env[claude.SESSION_MARKER] = mark;
@@ -2649,9 +2667,9 @@ export class SessionService {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
     }
-    // Bot and order variables go to shell commands only (through `env.sh` via CLAUDE_ENV_FILE / BASH_ENV, or Codex's
-    // shell env), never into Claude's own process env, so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can
-    // never hijack the harness's model login. Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
+    // Bot and order variables go to shell commands only (through `env.sh`), never into the harness's process env,
+    // so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can never hijack the harness's model login.
+    // Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
     const { project, secretNames } = this.#projectEnv(row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
@@ -2745,8 +2763,7 @@ export class SessionService {
     for (const [k, v] of jobsEnv(env, buildJobsHere())) env[k] = v;
     addToPath(this.home, selfArgv(), env);
     bunCopies.addToPath(this.home, env, row.local.hosted ? undefined : row.local.cwd);
-    // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them: Codex's shell
-    // keeps the environment of its spawn, where a token renewed since never reaches.
+    // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them.
     const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
     if (orderToken) orderTokens.addToPath(this.home, env, orderToken, selfArgv());
     try {
@@ -3398,13 +3415,14 @@ export class SessionService {
     const tools = toolsRole(row.local.role ?? "plain");
     const openai = codex.codexModel(row.summary.model) !== undefined;
     // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
-    // before delivering the next message. Its runner's conversation ID is never a Codex thread ID.
-    const upgrade = openai && !existsSync(join(this.home, "sessions", id, "codex.json"));
+    // before delivering the next message, including a Codex host from before shells read the live variables.
+    const dir = join(this.home, "sessions", id);
+    const upgrade = openai && (!existsSync(join(dir, "codex.json")) || !existsSync(join(dir, ".zshenv")));
     if (!tools && !upgrade) return;
     // None: started by a node from before the marks, with tools unknown, so it starts again once.
     let started: Record<string, string> | undefined;
     try {
-      started = JSON.parse(readFileSync(join(this.home, "sessions", id, TOOLS_FILE), "utf8")) as Record<string, string>;
+      started = JSON.parse(readFileSync(join(dir, TOOLS_FILE), "utf8")) as Record<string, string>;
     } catch {}
     if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
     if ([...live.watching.values()].some((until) => until > this.#now())) return;
@@ -3438,13 +3456,13 @@ export class SessionService {
     live.link.send(shutdown(REAP_GRACE_MS));
   }
 
-  /** Whether the session's Codex host was started with no home of its own for its commands on a machine where it gets
-   * one (../agent_home.ts): by a node from before that. Its next start writes the policy with it. */
-  #codexWithoutHome(id: string, row: SessionRow): boolean {
+  /** Codex reads its shell policy only at launch. Its next start gets an agent home and live order variables. */
+  #codexNeedsShellPolicy(id: string, row: SessionRow): boolean {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined || codex.codexModel(row.summary.model) === undefined) return false;
     try {
       const spec = JSON.parse(readFileSync(join(this.home, "sessions", id, "codex.json"), "utf8")) as { config?: { shell_environment_policy?: { set?: Record<string, string> } } };
-      return spec.config?.shell_environment_policy?.set?.HOME === undefined;
+      const shell = spec.config?.shell_environment_policy?.set;
+      return !shell?.HOME || (!!row.local.orderId && (!shell.BASH_ENV || !shell.ZDOTDIR));
     } catch {
       return false;
     }

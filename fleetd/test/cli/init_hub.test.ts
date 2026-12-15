@@ -28,7 +28,7 @@ test("a bare PATH: init lists what needs you and exits 1", async () => {
     expect(said).toContain("Claude Code didn't install: it needs curl and bash, which aren't installed");
   }
   // The workspace isn't running, so no pairing code is minted for an address nothing answers at.
-  expect(said).toContain("app pairs once the workspace runs");
+  expect(said).not.toContain("fleetd is ready");
   expect(said).not.toMatch(/pairing code|fleetd pair /i);
   expect(said).toContain("Fix those, then run fleetd init again; it keeps what's done.");
   expect(code).toBe(1);

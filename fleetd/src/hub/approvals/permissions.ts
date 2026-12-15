@@ -1,5 +1,5 @@
-// A session's permission prompt as an approval (W97). Every lead runs
-// in `manual` mode (D310) and asks before any tool off its allow-list. The ask reaches the hub as `thread.waiting`
+// A session's permission prompt as an approval (W97). A lead running
+// in `manual` mode (D310) asks before any tool off its allow-list. The ask reaches the hub as `thread.waiting`
 // carrying `data.permission`, and the tool's input is read off the thread. The hub's rules decide first
 // (`hooks.promptVerdict`: the integrations policy, a project's confirm step and bridge, automation confirm), then the
 // site gate for a fetch or browser visit, then the project's approval mode: a card the person answers, the checker's
@@ -35,6 +35,25 @@ const blocked = (p: ToolPermission) => p.checker?.verdict === "block";
 const deny = (why: string): PermissionDecision => ({ behavior: "deny", message: clip(why, 2000) });
 const ALLOW: PermissionDecision = { behavior: "allow" };
 const sameProject = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+
+const PROPOSAL_PREFIX = "hub:project_propose:";
+export const isDirectProposal = (permission: ToolPermission) =>
+  permission.toolName === PROJECT_PROPOSE_TOOL && permission.requestId.startsWith(PROPOSAL_PREFIX);
+
+export function directProposal(projectRef: ProjectRef, threadId: string, preview: ToolPreview) {
+  return {
+    projectRef,
+    kind: "approval" as const,
+    text: preview.title,
+    permission: { threadId, requestId: PROPOSAL_PREFIX + crypto.randomUUID(), toolName: PROJECT_PROPOSE_TOOL, summary: preview.title, preview },
+  };
+}
+
+export const proposalPending = (requestId: string) => ({
+  pending: true,
+  requestId,
+  next: "The person has the proposal card. Nothing was created. Wait for their answer; you will be woken with the result.",
+});
 
 function pendingOf(data: unknown): PendingPermission | undefined {
   const p = (data as { permission?: unknown } | undefined)?.permission as Partial<PendingPermission> | undefined;
@@ -426,7 +445,7 @@ async function file(
 
 /** Open tool-prompt requests; a blocked prompt's card was refused on its node already. */
 function openPrompts(a: Approvals): HumanRequest[] {
-  return a.listQuiet({ states: ["open"], kind: "approval" }).filter((r) => r.permission && !blocked(r.permission));
+  return a.listQuiet({ states: ["open"], kind: "approval" }).filter((r) => r.permission && !blocked(r.permission) && !isDirectProposal(r.permission));
 }
 
 /** Closes a prompt's open request nobody needs to answer any more: denied, with why. */
@@ -465,13 +484,17 @@ export async function refusePrompt(a: Approvals, r: HumanRequest, why: string): 
   const p = r.permission;
   if (!p) return;
   const at = a.now();
-  a.quietly(() =>
+  const failed = a.quietly(() =>
     a.changeFrom(r.requestId, "approved", (r) => {
       r.state = "failed";
       r.evidence = clip(why, 2000);
       r.finishedAt = at;
     }),
   );
+  if (isDirectProposal(p)) {
+    if (failed) await a.deps.hub.wakeRequest(failed);
+    return;
+  }
   const by = r.answeredBy ?? "a person";
   const project = projectOf(r);
   const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
@@ -486,6 +509,10 @@ export async function refusePrompt(a: Approvals, r: HumanRequest, why: string): 
 export async function answerPrompt(a: Approvals, r: HumanRequest, said: string | undefined): Promise<void> {
   const p = r.permission;
   if (!p) return;
+  if (isDirectProposal(p)) {
+    if (r.state === "denied") await a.deps.hub.wakeRequest(r);
+    return;
+  }
   const project = projectOf(r);
   const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
   const by = r.answeredBy ?? "a person";

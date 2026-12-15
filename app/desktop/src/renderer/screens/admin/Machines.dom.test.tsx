@@ -13,6 +13,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { MachinePage } from "./MachinePage";
+import { MacChecklist } from "./MacChecklist";
 import { resetServes } from "./role";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -89,6 +90,7 @@ beforeEach(() => {
     platform: "linux",
     fixture: null,
     copy: () => Promise.resolve(),
+    hub: { input: vi.fn().mockResolvedValue(undefined) },
     openExternal: (url: string) => (opened.push(url), Promise.resolve({ ok: true })),
     // Repair opens in Add machine, which asks what this computer is.
     system: { hostName: () => Promise.resolve("desk") },
@@ -114,6 +116,8 @@ const render = async (ui: React.ReactNode, projects: ProjectSummary[] = []) => {
     call: (tool, input, options) => {
       calls.push({ tool, input, timeoutMs: options?.timeoutMs });
       const code = (input as { code?: string }).code;
+      if (tool === "browser_sessions") return Promise.resolve({ ok: true, output: { sessions: [] } });
+      if (tool === "screen_open") return Promise.resolve({ ok: true, output: { session: { machineId: "laptop", sessionId: "screen1", kind: "mac", control: "human", state: "live" } } });
       if (tool === "machine_remove" && (input as { machineId: string }).machineId === "devbox" && (input as { force?: boolean }).force !== true) {
         return Promise.resolve({
           ok: false,
@@ -200,6 +204,65 @@ const click = async (b: HTMLElement) => {
   });
   await settle();
 };
+
+it("only shows the Mac’s conditional login notice while offline, then replaces it with fresh checks", async () => {
+  const notice = "laptop is offline. If it restarted, unlock FileVault with Remote Login (SSH), then sign in through Screen Sharing. Work resumes automatically.";
+  machines = [{ ...machine("laptop", "offline"), agentsMac: true }];
+  checks = [check("mac_login", "fail", notice), check("mac_developer", "fail", "Stale")];
+  await render(<MachinePage machineId="laptop" />);
+  expect(host.textContent).toContain(notice);
+  expect(host.textContent).not.toContain("Copy SSH command");
+  act(() => frame({ t: "live", frame: { at: AT, full: true, lanes: [], machines: [{
+    machineId: "laptop", name: "laptop", asOf: AT, running: 0, status: "online",
+    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: [{ id: "developer", message: "Enabled", state: "ok" }] } },
+  }] } }));
+  await settle();
+  expect(host.textContent).not.toContain(notice);
+  expect(host.textContent).toContain("All checks passed");
+  expect(host.textContent).toContain("After a restart, unlock FileVault");
+  expect(host.textContent).toContain("Work resumes automatically.");
+});
+
+it("updates the Mac checklist from the heartbeat without a doctor rerun, and keeps the remote grant command scoped", async () => {
+  const copied: string[] = [];
+  vi.spyOn(window.fleetd, "copy").mockImplementation((value) => { copied.push(value); return Promise.resolve(); });
+  machines = [{ ...machine("laptop"), agentsMac: true }];
+  checks = [check("mac_accessibility", "fail", "Denied"), check("mac_screen_recording", "ok", "Allowed"), check("mac_screen_lock", "warn", "Legacy warning")];
+  await render(<MachinePage machineId="laptop" />);
+  await click(button("Copy SSH command"));
+  expect(copied).toEqual(["fleetd node grants --ask accessibility"]);
+  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(3);
+  expect(host.textContent).not.toContain("Legacy warning");
+  act(() => frame({ t: "live", frame: { at: AT, full: true, lanes: [], machines: [{
+    machineId: "laptop", name: "laptop", asOf: AT, running: 0, status: "online",
+    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: [
+      ...["accessibility", "screen_recording"].map((id) => ({ id, message: "Allowed", state: "ok" })),
+      { id: "screen_lock", state: "fail", message: "Locked", fix: "Set Require password to Never" },
+    ] } },
+  }] } }));
+  await settle();
+  expect(host.textContent).not.toContain("Copy SSH command");
+  expect(host.textContent).toContain("All checks passed");
+  await click(button("Show 3 ready"));
+  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(3);
+  expect(host.textContent).not.toContain("Never");
+  expect(calls.filter((call) => call.tool === "doctor_list")).toHaveLength(1);
+});
+
+it("opens a person’s Mac screen at the exact notifications pane without running a machine-supplied command", async () => {
+  const input = vi.spyOn(window.fleetd.hub, "input");
+  const projectRef = { machineId: "devbox", projectId: "storefront" };
+  await render(<MacChecklist machineId="laptop" screen checks={[{ id: "notifications", state: "warn", message: "Denied", command: "untrusted input" }]} />, [
+    { ...projectRef, title: "storefront", workspaceRoot: "/srv/storefront", lastActivityAt: AT, threads: { running: 0, waiting: 0, idle: 0, failed: 0 } },
+  ]);
+  act(() => frame({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1, features: ["screen_open"] } }));
+  await settle();
+  expect(host.textContent).toContain("recorded view");
+  await click(button("Open on Mac"));
+  expect(calls.find((call) => call.tool === "screen_open")?.input).toEqual({ projectRef, machineId: "laptop", kind: "mac", wait: false });
+  expect(input).toHaveBeenCalledWith(expect.anything(), "screen1", { kind: "navigate", url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=sh.fleetd.app" });
+  expect(window.location.hash).toContain("screen1");
+});
 
 it("asks before it removes a machine, then says it is removed and goes back to the list once the hub has dropped it", async () => {
   await render(<MachinePage machineId="laptop" />);

@@ -353,6 +353,49 @@ test.skipIf(process.platform !== "linux")("a relay reaches a host elsewhere thro
   box.close();
 }, 30_000);
 
+test("a redirected relay goes to the box's own port first, over the link when nothing answers there, and the guest's upstream port always over the link", async () => {
+  const node = createServer((s) => s.end("from the node"));
+  servers.push(node);
+  await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
+  // The browser driver's stand-in, on the box's 127.0.0.1 (the stand-in guest listens on 127.0.0.2).
+  const inBox = createServer((s) => s.end("from the box"));
+  await new Promise<void>((r) => inBox.listen(0, "127.0.0.1", r));
+  const spare = createServer();
+  await new Promise<void>((r) => spare.listen(0, "127.0.0.2", r));
+  const port = (spare.address() as { port: number }).port;
+  await new Promise((r) => spare.close(r));
+  const b = await standIn();
+  const box = await Box.open({ session: "s-redirect", dial: b.dial, nodeSock: b.nodeSock, tcp: [], lead: channels(leadHooks()) });
+  try {
+    await box.relay({ port, to: { host: "127.0.0.1", port: (node.address() as { port: number }).port } });
+    const read = (at: number) =>
+      new Promise<string>((resolve) => {
+        const s = connect({ host: "127.0.0.2", port: at });
+        let got = "";
+        s.on("data", (c: Buffer) => (got += c.toString()));
+        s.on("close", () => resolve(got));
+        s.on("error", () => resolve("refused"));
+      });
+    // Only where the guest listens already.
+    await expect(box.redirect(port + 1 === 65536 ? port - 1 : port + 1, 1234)).rejects.toThrow();
+    const upstream = await box.redirect(port, (inBox.address() as { port: number }).port);
+    expect(upstream).toBeNumber();
+    expect(await within(read(port), 5_000, "the redirected relay")).toBe("from the box");
+    expect(await within(read(upstream!), 5_000, "the upstream port")).toBe("from the node");
+    // Asked again (a second driver), the same upstream port.
+    expect(await box.redirect(port, (inBox.address() as { port: number }).port)).toBe(upstream);
+    // The driver went: over the link, as before.
+    await new Promise((r) => inBox.close(r));
+    expect(await within(read(port), 5_000, "the relay with nothing in the box")).toBe("from the node");
+    // Back to the link alone: the upstream port is gone.
+    expect(await box.redirect(port, null)).toBeNull();
+    expect(await within(read(port), 5_000, "the relay again")).toBe("from the node");
+    expect(await within(read(upstream!), 5_000, "the closed upstream")).toBe("refused");
+  } finally {
+    box.close();
+  }
+}, 30_000);
+
 test("a box whose VMM is gone ends its link at once, without dialling for the guest", async () => {
   const b = await standIn();
   let alive = true;

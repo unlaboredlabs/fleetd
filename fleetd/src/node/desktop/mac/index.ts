@@ -17,8 +17,7 @@
 //
 // The node reads and drives the screen (screen.ts) under its own grants, and runs a pinned agent-desktop for the agent
 // (agent_desktop.ts) as its child under those same grants. macOS gives a session frames and input only while it is the
-// one on the screen, unlocked (console.ts), so every start, every take of the lease and every new claim checks that
-// first.
+// one on the screen, unlocked (console.ts). Headless commands don't require a physical display.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -30,6 +29,7 @@ import type { App, Launched, Lent } from "../screen.ts";
 import type { DesktopCall } from "../session.ts";
 import { answer, command, launchedPid, listedApp, type Needs, run, snapshotApp, type Target } from "./agent_desktop.ts";
 import { type Console, consoleBlocked, read as readConsole, state } from "./console.ts";
+import { hasDisplay } from "./screen.ts";
 
 /** A Mac screen session no action touched for this long ends, and gives its lease and claims back; the lease alone
  * goes back after this long without an action that needs it. */
@@ -46,10 +46,8 @@ export const macEnabled = (config: MacConfig | undefined) => config?.enabled ===
 /** What stands in the way of a Mac screen now, in plain words, and the command that clears it where one does. */
 export type Blocked = { message: string; fix?: string };
 
-/** Why the node's user can't lend its screen, from what macOS says about it: its session must be on the screen,
- * unlocked, and the node needs Screen Recording and Accessibility. Any account may lend it (D309). */
-export function blockedBy(user: string, console: Console, screenRecording: boolean, accessibility: boolean): Blocked | undefined {
-  const why = consoleBlocked(console, user);
+export function blockedBy(user: string, console: Console, screenRecording: boolean, accessibility: boolean, physical = false): Blocked | undefined {
+  const why = !physical && console.kind === "locked" ? undefined : consoleBlocked(console, user);
   if (why) return { message: why };
   const grant = (what: string, pane: string): Blocked => ({
     message: `fleetd needs ${what} in ${user}'s session: at the Mac, in System Settings › Privacy & Security › ${what}, turn fleetd on; the node restarts itself within a minute to take it up`,
@@ -61,7 +59,7 @@ export function blockedBy(user: string, console: Console, screenRecording: boole
 }
 
 /** What stands in the way of a Mac screen on this machine now. */
-export function blocked(): Blocked | undefined {
+export function blocked(physical = false): Blocked | undefined {
   if (!macSupported()) return { message: "the Mac screen is a Mac's own" };
   const uid = process.getuid?.() ?? -1;
   let user = String(uid);
@@ -79,7 +77,9 @@ export function blocked(): Blocked | undefined {
   if (screenRecording === undefined || accessibility === undefined) {
     return { message: "this Mac lacks what its screen needs: macOS can't be asked about its grants" };
   }
-  return blockedBy(user, console, screenRecording, accessibility);
+  const reason = blockedBy(user, console, screenRecording, accessibility, physical);
+  if (!reason && physical && !hasDisplay()) return { message: "no display is attached. Use agent_desktop with snapshot --app <app> -i and actions on its refs" };
+  return reason;
 }
 
 /** What a `desktop` action needs on the Mac's screen (agent_desktop.ts `Needs`), and the app it names. */

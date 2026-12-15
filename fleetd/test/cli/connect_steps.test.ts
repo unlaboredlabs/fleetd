@@ -6,6 +6,91 @@ import { Checklist } from "../../src/cli/setup/checklist.ts";
 import type { Ui } from "../../src/cli/setup/wizard.ts";
 import type { McpClient } from "../../src/cli/mcp_client.ts";
 import { openSealed, publicKeyOf } from "../../src/shared/sealed_box.ts";
+import { walk } from "../../src/cli/setup/wizard.ts";
+import { sentLine } from "../../src/cli/chat.ts";
+import { Fleet } from "./fleet.ts";
+import { cloneRepo, finish } from "../../src/cli/setup/hub_wizard.ts";
+
+const model = { id: "claude", title: "Connect a model", status: "todo", need: { kind: "required" }, test: "Read the last Test" };
+const options = (home: string) => ({ home, yes: false, withService: true, rejoin: false, mac: false });
+
+test("the terminal shows how to release a held question only when it needs a model", () => {
+  expect(sentLine({ leadWaiting: "Connect a model to start. Sign in in Settings." })).toContain("fleetd init --step claude");
+  expect(sentLine({ leadWaiting: "No machine is online." })).not.toContain("--step claude");
+});
+
+test("a redirected workspace key isn't described as shown above", async () => {
+  const fleet = new Fleet("redirect-key");
+  try {
+    await fleet.startHub();
+    const result = await fleet.run(["workspace", "key", "create", "--human", "--name", "terminal"]);
+    expect(result.code).toBe(0);
+    expect(result.stderr).not.toContain("shown only once");
+  } finally {
+    await fleet.stop();
+  }
+}, 30_000);
+
+test("Later is one model choice, with no second guide, sign-in or test", async () => {
+  const fleet = new Fleet("model-later");
+  try {
+    const { client, calls } = hub({});
+    const list = new Checklist();
+    const prompts: string[][] = [];
+    const terminal = ui({});
+    terminal.select = async <Choice>(_list: Checklist, _prompt: string, choices: [Choice, string, string][]) => {
+      prompts.push(choices.map(([, label]) => label));
+      return choices.at(-1)![0];
+    };
+    expect(await walk(options(fleet.hubHome), terminal, list, client, model)).toBe("todo");
+    expect(prompts).toEqual([["Sign in", "Use a Claude API key", "Later"]]);
+    expect(calls).toEqual([]);
+  } finally {
+    await fleet.stop();
+  }
+});
+
+test("without a working model the finish offers the terminal command instead of claiming readiness", () => {
+  const list = new Checklist();
+  const lines: string[] = [];
+  list.rich = true;
+  list.boxed = (title) => { lines.push(title); };
+  list.outro = (_, next) => { lines.push(next); };
+  const chat = 'fleetd chat devbox/hello "What should I look at first?" --wait --key-file /tmp/terminal.key';
+  const summary = { hub: "http://127.0.0.1:4790", workers: ["devbox"], project: { title: "hello", machineId: "devbox" }, chat };
+  finish(list, { ...summary, connected: false });
+  expect(lines).toEqual(["Workspace running", `Connect a model to start hello: fleetd init --step claude\n   Then: ${chat}`]);
+  lines.length = 0;
+  finish(list, { ...summary, connected: true });
+  expect(lines).toEqual(["fleetd is ready", chat]);
+});
+
+test("an unsuccessful clone offers Retry or another repo, logging in only on Retry", async () => {
+  for (const retry of [false, true]) {
+    const list = new Checklist();
+    let signedIn = false;
+    const commands: string[] = [];
+    const terminal = ui({});
+    terminal.select = async <Choice>(_list: Checklist, _prompt: string, choices: [Choice, string, string][]) => {
+      expect(choices.map(([, label]) => label)).toEqual(["Retry", "Choose another repo"]);
+      return choices[retry ? 0 : 1]![0];
+    };
+    const cloned = await cloneRepo(terminal, list, "org/private", "/src/private", {
+      find: () => ({ bin: "gh", printed: "" }),
+      install: async () => ({ bin: "gh" }),
+      status: () => ({ ok: signedIn }),
+      login: () => (signedIn = true),
+    }, async (command) => {
+      commands.push(command);
+      return { ok: signedIn, said: "" };
+    });
+    expect(signedIn).toBe(retry);
+    expect(cloned).toBe(retry);
+    expect(commands[0]).toContain("git clone https://github.com/org/private");
+    if (retry) expect(commands[1]).toBe("gh repo clone org/private /src/private");
+    expect(list.failures()).toHaveLength(0);
+  }
+});
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 const secretA = new Uint8Array(32).fill(7);
@@ -39,6 +124,27 @@ const ui = (answers: { endpoint?: string; key?: string; confirm?: boolean }): Ui
     confirm: async () => answers.confirm ?? false,
   }) as unknown as Ui;
 
+test("key and sign-in choices test the connection without another prompt and return the test status", async () => {
+  for (const choice of ["key", "login"]) {
+    const status = choice === "key" ? "look" : "done";
+    const { client, calls } = hub({
+      fleetd_status: [{ machines }],
+      claude_hub_api_set: [{}],
+      machine_claude_login: [{ loginUrl: "https://example.com/login" }, { loggedIn: true }],
+      setup_test: [{ step: { ...model, status } }],
+    });
+    const terminal = ui({ key: "test-input" });
+    terminal.select = async <Choice>(_list: Checklist, _prompt: string, choices: [Choice, string, string][]) => choices.find(([value]) => value === choice)![0];
+    const list = new Checklist();
+    const opts = { ...options("/unused"), previous: { listen: "", url: "", machines: { devbox: { local: true, platform: "linux" as const, home: "", configHome: "", sshHost: "", uid: 1 } } } };
+    expect(await walk(opts, terminal, list, client, model, (use) => use(client))).toBe(status);
+    expect(calls.map(([tool]) => tool)).toEqual(choice === "key"
+      ? ["fleetd_status", "claude_hub_api_set", "setup_test"]
+      : ["machine_claude_login", "machine_claude_login", "setup_test"]);
+    expect(calls.at(-1)?.[1]).toEqual({ step: "claude" });
+  }
+});
+
 test("the key is sealed to each machine's box key, the agents' Mac never; a pasted line is trimmed", () => {
   const boxes = boxesOf(machines);
   expect(boxes.map((b) => b.machineId)).toEqual(["devbox", "hosted"]);
@@ -65,7 +171,6 @@ test("Anthropic's own endpoint, as prefilled, is saved as none", async () => {
 });
 
 test("the save speaks for the workspace's owner, as only a person who administers it may, through a key revoked after", async () => {
-  const { Fleet } = await import("./fleet.ts");
   const { connect } = await import("../../src/cli/setup/doctor.ts");
   const { asOwner } = await import("../../src/cli/setup/connect_steps.ts");
   const { callFor } = await import("../../src/cli/setup/steps.ts");

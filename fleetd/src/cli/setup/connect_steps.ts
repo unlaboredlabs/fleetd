@@ -89,6 +89,25 @@ export const NO_MACHINE: Failure = {
   fix: "add this machine first: fleetd machine add --local (it says if claude needs installing), then fleetd init --step claude",
 };
 
+export async function signIn(ui: Ui, list: Checklist, machineId: string, admin: AsAdmin): Promise<boolean> {
+  list.start("Starting Claude's sign-in");
+  try {
+    return await admin(async (owner) => {
+      const start = await callFor(owner, "machine_claude_login", { machineId }, 60_000);
+      list.note(`Open this link and sign in to Claude:\n${start.loginUrl}`);
+      const code = await ui.secret(list, "Code the page shows (Enter to skip): ");
+      if (!code.trim()) return false;
+      list.start("Signing in to Claude");
+      await callFor(owner, "machine_claude_login", { machineId, code }, 60_000);
+      return true;
+    });
+  } catch (failure) {
+    if (!isFailure(failure)) throw failure;
+    list.failed("Claude sign-in", failure.message, failure.fix);
+    return false;
+  }
+}
+
 /**
  * The hub's API key: its endpoint (Anthropic's own prefilled) and the key, typed hidden, sealed to each machine here,
  * saved as an administrator (`admin`: in `fleetd init`, the owner's key made for it). The machines come first: with

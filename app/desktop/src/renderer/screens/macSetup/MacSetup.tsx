@@ -5,7 +5,7 @@
 // A version difference is one line and one fix: an app too old for the hub gets its Update button; a hub older than
 // the build this Mac got gets Update right there for an admin signed in here, and where to press it for anyone else.
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import type { MacSetupFailure } from "../../../shared/macSetup";
+import { PANE_LABEL, type MacSetupFailure } from "../../../shared/macSetup";
 import { Check } from "lucide-react";
 import { Button, Field, Input, StateGlyph, Text } from "../../ui";
 import { Mark } from "../onboarding/Mark";
@@ -89,7 +89,7 @@ export function MacSetup() {
     void window.fleetd.macSetup.restart().then((outcome) => dispatch({ type: "restarted", outcome, at: Date.now() }));
   }, [restarting]);
 
-  const current = stepOf(state, now);
+  const current = stepOf(state);
   return (
     <div className={s.window} data-screen="mac-setup" data-step={state.step}>
       <div className={s.titlebar} />
@@ -354,8 +354,6 @@ const ROW_GLYPH: Readonly<Record<RowState, "done" | "failed" | "working" | "queu
   failed: "failed",
 };
 
-const OPEN_LABEL = { app_store: "Open the App Store", energy: "Open Energy settings", lock_screen: "Open Lock Screen settings" } as const;
-
 const ROW_WORD: Readonly<Record<RowState, string>> = { waiting: "Waiting", running: "Running", done: "Done", needs_you: "Needs you", failed: "Failed" };
 
 /** A row's one way forward. */
@@ -377,7 +375,7 @@ function RowButton({ action, state, dispatch }: { action: RowAction; state: Extr
       </Button>
     ) : action.kind === "open" ? (
       <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(() => window.fleetd.macSetup.openPane(action.pane))}>
-        {OPEN_LABEL[action.pane]}
+        {busy ? "Working…" : PANE_LABEL[action.pane]}
       </Button>
     ) : action.kind === "newCode" ? (
       <Button size="sm" variant="primary" onClick={() => dispatch({ type: "startOver" })}>
@@ -404,14 +402,14 @@ function RowButton({ action, state, dispatch }: { action: RowAction; state: Extr
 
 function CheckStep({ state, now, dispatch }: { state: Extract<State, { step: "check" }>; now: number; dispatch: Dispatch }) {
   const rows = setupRows(state, now);
-  const green = rows.at(-1)?.state === "done";
+  const green = rows.every((row) => row.state === "done");
   const needs = rows.filter((r) => r.state === "needs_you" || r.state === "failed").length;
   return (
     <>
       <Head
         face={green ? "ready" : undefined}
         title={green ? "This Mac is ready" : `Setting up ${state.found.machineId}`}
-        line={green ? undefined : needs > 0 ? `${String(needs)} ${needs === 1 ? "step needs" : "steps need"} you` : undefined}
+        line={green ? undefined : needs > 0 ? `${String(needs)} ${needs === 1 ? "step needs" : "steps need"} you. This list updates automatically.` : "Checking this Mac…"}
       />
       <ol className={s.rows} aria-label="Checks">
         {rows.map((row) => (
@@ -429,9 +427,9 @@ function CheckStep({ state, now, dispatch }: { state: Extract<State, { step: "ch
               <Text size="sm" strong={row.state === "needs_you" || row.state === "failed"}>
                 {row.title}
               </Text>
-              <Text size="xs" tone={row.state === "failed" ? "danger" : "quiet"} className={s.clamp}>
+              {row.state === "done" ? null : <Text size="xs" tone={row.state === "failed" ? "danger" : "quiet"}>
                 {row.line}
-              </Text>
+              </Text>}
             </span>
             <span className={s.rowAction}>{row.action === undefined ? null : <RowButton action={row.action} state={state} dispatch={dispatch} />}</span>
           </li>

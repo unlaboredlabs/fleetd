@@ -86,7 +86,7 @@ export type Action = { tool: string; summary: string; input: unknown; preview?: 
 export type Checked = { publicRead: true } | { note: CheckerNote };
 
 /** The person who approved a proposed project, whose it becomes: their key's name and person. */
-export type ProposalApprover = { name: string; person?: PersonRef };
+export type ProposalApprover = { name: string; person?: PersonRef; direct?: boolean };
 
 /** The hub policy's first word on a prompt (integrations policy, a project's confirm step, its bridge, automation confirm). */
 export type PromptVerdict = { allow: true } | { deny: string } | { ask: ToolPreview };

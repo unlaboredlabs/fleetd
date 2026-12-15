@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Masker } from "../../mask.ts";
+import type { RequestMasker } from "../../mask_output.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
 type Credentials = { token: string; account?: string };
@@ -60,7 +60,7 @@ function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text: strin
   }));
 }
 
-export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: Masker, spec?: CodexSpec): Relay {
+export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec): Relay {
   const base = target.replace(/\/+$/, "");
   const prefix = `/${randomBytes(24).toString("hex")}`;
   const server = Bun.serve({
@@ -95,7 +95,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       // A custom provider doesn't inherit the account catalog's service tiers. Preserve the workspace's pick.
       if (spec?.serviceTier) body.service_tier = spec.serviceTier;
       if (credentials.account || spec?.apiKey === false) body.store = false;
-      const text = JSON.stringify(masker && !masker.empty ? masker.jsonValue(body) : body);
+      const current = typeof masker === "function" ? masker() : masker;
+      const text = JSON.stringify(current && !current.empty ? current.jsonValue(body) : body);
       const post = () => fetch(`${base}/responses`, {
         method: "POST", headers, body: text, redirect: "manual", signal: request.signal,
         ...(spec?.hostedRelay ? { timeout: 35 * 60_000 } : {}),
@@ -141,7 +142,7 @@ export function subscriptionSource(dir: string): () => Credentials | undefined {
   return () => subscription(dir, account);
 }
 
-export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: Masker, currentKey?: () => string | undefined): Relay {
+export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: RequestMasker, currentKey?: () => string | undefined): Relay {
   const key = env[AUTH_ENV];
   delete env[AUTH_ENV];
   if (spec.apiKey && !currentKey && !key) throw new Error(KEY_MISSING_TEXT);
