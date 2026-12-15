@@ -36,7 +36,7 @@ export const copyElectronLicences = (context: ExtractContext): void => {
 
 export const afterExtract = (context: ExtractContext): void => {
   copyElectronLicences(context);
-  if (context.electronPlatformName !== "darwin") return;
+  if (context.electronPlatformName !== "darwin" || process.platform !== "darwin") return;
   execFileSync("/usr/bin/clang", [
     "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-bundle", "-undefined", "dynamic_lookup",
     "-fobjc-arc", "-framework", "UserNotifications", "-framework", "Foundation", "-I", join(process.execPath, "../../include/node"),
