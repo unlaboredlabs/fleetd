@@ -10,6 +10,7 @@ import type { LeadCaller } from "../lead_calls/types.ts";
 import { requireOrderAccount } from "../leads/order_account.ts";
 import { leadOrigin } from "../leads/inputs.ts";
 import { LeadRecords, readWorkstream, threadOf } from "../leads/records.ts";
+import { NodeCommandError } from "../link/commands.ts";
 import { nodePort } from "../link/node_port.ts";
 import { getOn } from "../people/store.ts";
 import { archived } from "../project_lead/store.ts";
@@ -20,7 +21,7 @@ import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
-const unavailable = () => new ToolError("invalid", "This agent no longer has a verified folder on a linked computer.",
+const unavailable = (message = "This agent no longer has a verified folder on a linked computer.") => new ToolError("invalid", message,
   "Check the agent and its order, then ask for a new approval. Nothing was sent to run.");
 
 export function enrolledIdentity(hub: Hub, machineId: string) {
@@ -47,10 +48,12 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string) 
   const machine = store(hub).machineGet(machineId);
   const enrollment = enrolledIdentity(hub, machineId);
   const expectedPlace = finished ? undefined : LOCAL;
-  if (!enrollment || !machine || machine.runner || machine.agentsMac || machine.status !== "online" || slots(hub).placeOf(taskId) !== expectedPlace || slots(hub).placeOfThread(task.threadRef) !== expectedPlace ||
-      !nodePort(hub).linked(machineId) || !nodePort(hub).can(machineId, CAP_GATED_TASK_RUN)) throw unavailable();
+  if (!enrollment || !machine || machine.runner || machine.agentsMac || slots(hub).placeOf(taskId) !== expectedPlace || slots(hub).placeOfThread(task.threadRef) !== expectedPlace) throw unavailable();
+  if (machine.status !== "online" || !nodePort(hub).linked(machineId)) throw unavailable(`${machineId} isn't connected. Try again when it's online.`);
+  if (!nodePort(hub).can(machineId, CAP_GATED_TASK_RUN)) throw unavailable(`Update fleetd on ${machineId} to run a command in this agent's folder.`);
   const thread = executors(hub).synchronizedThread(task.threadRef)?.summary;
-  if (!thread || thread.machineId !== machineId || thread.threadId !== threadId || thread.status !== (finished ? "completed" : "running") || TaskRecords.byThread(db, task.threadRef)?.task.taskId !== taskId) throw unavailable();
+  if (!thread || thread.machineId !== machineId || thread.threadId !== threadId || TaskRecords.byThread(db, task.threadRef)?.task.taskId !== taskId) throw unavailable();
+  if (thread.status !== "completed" && (finished || thread.status !== "running")) throw unavailable(`The agent's session on ${machineId} doesn't match its task state.`);
   const found = task.repoId ? repos.get(db, task.repoId) : undefined;
   if (task.repoId && (!found || !same(found.project, bot))) throw unavailable();
   const repo = found?.repo;
@@ -89,10 +92,15 @@ export async function resolveTask(hub: Hub, caller: LeadCaller, order: string, t
   const route = resolve();
   const { machineId, projectId, threadId, orderId } = route;
   const result = await nodePort(hub).request(machineId, { t: "gated_task_target", machineId, projectId, threadId, orderId })
-    .catch(() => { throw unavailable(); });
+    .catch((error) => {
+      if (error instanceof NodeCommandError && error.reason === "no_reply") throw unavailable(`${machineId} didn't answer the folder check in time.`);
+      throw unavailable(`Couldn't reach ${machineId} to verify the agent's folder.`);
+    });
   const { cwd, binding } = result;
-  if (result.error !== undefined || result.unknown !== undefined || typeof cwd !== "string" || typeof binding !== "string" || !binding ||
-      JSON.stringify(route) !== JSON.stringify(resolve())) throw unavailable();
+  if (result.error !== undefined || result.unknown !== undefined || typeof cwd !== "string" || typeof binding !== "string" || !binding) {
+    throw unavailable(`${machineId} couldn't verify the agent's working folder.`);
+  }
+  if (JSON.stringify(route) !== JSON.stringify(resolve())) throw unavailable();
   return { cwd, route: { ...route, binding } };
 }
 

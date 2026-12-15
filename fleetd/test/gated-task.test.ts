@@ -14,6 +14,7 @@ import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { NodeCommandError } from "../src/hub/link/commands.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { approvalNotice } from "../src/hub/push/payload.ts";
 import { slots } from "../src/hub/slots/index.ts";
@@ -39,16 +40,20 @@ const cmd = { argv: ["echo", "example"], class: "credential", reason: "Check the
 let cleanup: () => Promise<void>;
 afterEach(() => cleanup());
 
-function setup() {
+function setup(leadMachine = bot.machineId) {
   const k = kit();
   const { hub } = k;
   const home = tempHome();
   let follower: Promise<void> | undefined;
   cleanup = async () => { hub.shutdown.abort(); await follower; hub.db.close(); home.done(); };
   const root = realpathSync(home.dir);
-  const cwd = join(root, "writer");
-  mkdirSync(cwd);
+  const cwd = join(root, ".fleetd", "node", "worktrees", ".cow", bot.projectId, writer.threadId);
+  mkdirSync(cwd, { recursive: true });
   const { workspaceRoot } = project(hub, bot);
+  if (leadMachine !== bot.machineId) {
+    new LeadRecords(hub.db).leadPut({ projectRef: bot, threadId: "th-lead", threadMachine: leadMachine, sessionGeneration: 1, startedAt: AT });
+    store(hub).checkoutUpsert(bot, leadMachine, "hosted-shop", "/hosted/shop");
+  }
   store(hub).machineUpsert({ machineId: writer.machineId, name: "Build computer", nodeVersion: "1", status: "online", lastSeenAt: AT });
   hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES (?, ?)").run(writer.machineId, "test-node");
   store(hub).checkoutUpsert(bot, writer.machineId, "shop", root);
@@ -72,14 +77,18 @@ function setup() {
   } as SessionRow;
   const ran: GatedRun[] = [];
   const delivered: string[] = [];
-  const link = { online: true, capable: true, drop: false, unknown: false };
+  const link = { online: true, capable: true, drop: false, unknown: false, probeTimeout: false };
   hub.area("node_port", () => fakeNodePort({
     can: () => link.capable,
     linkId: () => link.online ? "live" : undefined,
     async request(machineId, frame) {
       delivered.push(`${machineId}:${String(frame.t)}`);
+      if (link.probeTimeout && frame.t === "gated_task_target") throw new NodeCommandError(machineId, "no_reply", "timeout");
       if (frame.t === "gated_resume") return link.unknown ? { unknown: "lost" } : { exitCode: 0, outputTail: "recovered" };
-      if (frame.t === "gated_run") return { exitCode: 0, outputTail: "default" };
+      if (frame.t === "gated_run") {
+        ran.push(frame as GatedRun);
+        return { exitCode: 0, outputTail: "default" };
+      }
       const result = await taskCommand({ ...frame, id: "pending" } as TaskFrame, { machineId, roots: [root], hubId: "workspace" },
         { session: () => session, project: () => ({ workspaceRoot: root }) }, async (command) => {
           ran.push(command);
@@ -94,7 +103,7 @@ function setup() {
   const wakeRequest = a.deps.hub.wakeRequest;
   const woke = Promise.withResolvers<HumanRequest>();
   a.deps.hub.wakeRequest = async (r) => { woke.resolve(r); };
-  const ask = (extra = {}) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, threadId: "th-lead",
+  const ask = (extra = {}) => leadCalls(hub).answer(leadMachine, { id: "test", cwd: leadMachine === bot.machineId ? workspaceRoot : "/hosted/shop", threadId: "th-lead",
     call: { op: "gated_task_run", ...cmd, taskId: task.taskId, workstreamId, ...extra } });
   const pending = async () => {
     const result = await ask();
@@ -126,7 +135,7 @@ function setup() {
     await until(() => tasks.get(task.taskId)?.state === "done");
     return ports.idleStops;
   };
-  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, finish, complete, wakeRequest, wake: woke.promise };
+  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, endSession, finish, complete, wakeRequest, wake: woke.promise };
 }
 
 test("the starter's admin device can approve after completion on the self-hosted hub, and the result wakes the writer", async () => {
@@ -245,6 +254,17 @@ test.each(["order", "folder"])("a linked card closes when its %s is gone", async
   expect(line?.text).toContain("Nothing ran.");
   expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
   expect(k.ran).toHaveLength(0);
+});
+
+test("the lead hears whether the writer was offline or its folder probe timed out", async () => {
+  const k = setup("hosted");
+  k.link.online = false;
+  expect(await k.ask()).toMatchObject({ error: { message: expect.stringContaining("devbox isn't connected") } });
+  k.link.online = true;
+  k.link.probeTimeout = true;
+  expect(await k.ask()).toMatchObject({ error: { message: expect.stringContaining("devbox didn't answer") } });
+  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
+  expect(k.a.list({ kind: "approval", limit: 1 })).toEqual([]);
 });
 
 test("denial is final, even when the writer is offline", async () => {
@@ -408,10 +428,43 @@ test("lost reply only asks the same computer for its result; reopening invalidat
   expect(k.ran).toHaveLength(1);
 });
 
-test("plain commands still run on the lead computer", async () => {
-  const k = setup();
+test("a hosted lead's plain command runs on the bot's own computer", async () => {
+  const k = setup("hosted");
   const r = await k.a.gatedRun(bot, { ...cmd, timeoutSec: 60 });
   await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
   expect((await k.wake).state).toBe("ran");
   expect(k.delivered).toEqual(["home:gated_run"]);
+  expect(r.text).toContain("on home in /home/me/shop");
+  expect(k.ran).toMatchObject([{ cwd: "/home/me/shop", projectId: "shop" }]);
+});
+
+test("the target survives a clipped summary and a change of lead computer", async () => {
+  const k = setup("hosted");
+  const r = await k.a.gatedRun(bot, { ...cmd, argv: ["echo", "x".repeat(500)], timeoutSec: 60 });
+  expect(r.text).not.toContain("on home");
+  const records = new LeadRecords(k.hub.db);
+  records.leadPut({ ...records.leadGet(bot)!, threadMachine: "other" });
+  await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
+  expect((await k.wake).state).toBe("ran");
+  expect(k.delivered).toEqual(["home:gated_run"]);
+});
+
+test("an older approval naming the hosted lead's computer cannot be redirected to the bot's", async () => {
+  const k = setup("hosted");
+  const r = await k.a.gatedRun(bot, { ...cmd, timeoutSec: 60 });
+  k.hub.db.conn.run("UPDATE requests SET data = json_set(json_remove(data, '$.gatedMachine'), '$.text', ?)", [r.text.replace("on home in", "on hosted in")]);
+  await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
+  expect(await k.wake).toMatchObject({ state: "failed", evidence: expect.stringContaining("home") });
+  expect(k.delivered).toEqual([]);
+});
+
+test.each(["running", "between turns", "finished"])("a hosted lead can target a linked writer (%s) in its managed worktree", async (state) => {
+  const k = setup("hosted");
+  if (state === "between turns") k.endSession();
+  if (state === "finished") k.finish();
+  const { input } = await k.pending();
+  await k.ok(human, "approval_answer", input);
+  expect((await k.wake).state).toBe("ran");
+  expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
+  expect(k.ran[0]?.cwd).toBe(k.cwd);
 });
