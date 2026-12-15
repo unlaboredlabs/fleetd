@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link, NodeCommands } from "../src/hub/link/index.ts";
@@ -16,6 +16,33 @@ import { CAP_AGENTS_MAC } from "../src/shared/screens_wire.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
+
+test("only a confirmed ended folder can shed read-only DotSlash directories, without following links", async () => {
+  const mac = testNode();
+  const managed = host(mac.node);
+  const owner = join(managed.root, "T1");
+  const cache = join(owner, "scratch/home/Library/Caches/dotslash");
+  const app = join(cache, "React Native DevTools.app");
+  const live = join(managed.root, "T2");
+  try {
+    mkdirSync(app, { recursive: true });
+    mkdirSync(live);
+    writeFileSync(join(app, "binary"), "tool");
+    writeFileSync(join(live, "build"), "live");
+    symlinkSync(live, join(app, "link"));
+    for (const dir of [app, cache, live]) chmodSync(dir, 0o555);
+    utimesSync(owner, 1, 1);
+    expect(await managed.prepareEnded(["T1"])).toEqual(["T1"]);
+    expect(statSync(app).mode & 0o777).toBe(0o555);
+    await managed.ended("T1");
+    expect(existsSync(owner)).toBe(false);
+    expect(statSync(live).mode & 0o777).toBe(0o555);
+    expect(existsSync(join(live, "build"))).toBe(true);
+  } finally {
+    for (const dir of [cache, app, live]) if (existsSync(dir)) chmodSync(dir, 0o755);
+    mac.done();
+  }
+});
 
 test("the Mac checks ended folders on link without waiting for a periodic sweep", async () => {
   const { hub, clock, link, done } = testHub();
