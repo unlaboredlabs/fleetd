@@ -104,7 +104,7 @@ const mount = async (
 
 const line = () => host.querySelector("[data-attention]")?.textContent ?? null;
 
-it("dismisses an ask without sending an option and replaces its buttons on the hub update", async () => {
+it.each([false, true])("only offers Dismiss for a live ask (imported history: %s)", async (history) => {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 500));
@@ -112,8 +112,13 @@ it("dismisses an ask without sending an option and replaces its buttons on the h
   const text = `\`\`\`fleetd-block\n${JSON.stringify(block)}\n\`\`\``;
   const part = { start: 0, end: text.length, block };
   const ask = { messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text, createdAt: AT, parts: [part] };
-  const push = await mount({}, undefined, { messages: [ask], open: true });
+  const push = await mount({}, undefined, { messages: [history ? { ...ask, history: "lead_message" } : ask], open: true });
   const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[data-block="ask"] button')];
+  if (history) {
+    expect(host.querySelector('[data-block="ask"]')?.textContent).toContain(block.question);
+    expect(buttons().map((button) => button.textContent)).not.toContain("Dismiss");
+    return;
+  }
   expect(buttons().map((button) => button.textContent)).toEqual(["Lean", "Full", "Dismiss"]);
   await act(async () => {
     buttons()[2]?.click();

@@ -363,6 +363,25 @@ describe("Session", () => {
     session.stop();
   });
 
+  it("updates a far-back question after reading its compact dismissal event", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", { ...page([message(153, "Latest")]), moreBefore: true });
+    await flush();
+    const part = { start: 0, end: 4, block: { v: 1, kind: "ask" as const, question: "How big?" } };
+    const ask = message(3, "Ask?", { parts: [part] });
+    const opened = session.openAround(KEY, ask.messageId);
+    hub.answer("chat_history", { ...page([ask]), moreAfter: true });
+    await opened;
+    hub.link.frame({ t: "event", seq: 2, type: "chat.message", at: AT, data: { projectRef: REF, messageId: ask.messageId, seq: 3, author: "lead", state: "final" } });
+    hub.answer("chat_history", page([{ ...ask, updatedAt: "2026-10-28T10:01:00Z", parts: [{ ...part, dismissed: true }] }]));
+    await flush();
+    expect(session.state.windows[KEY]?.window?.messages[0]?.parts?.[0]?.dismissed).toBe(true);
+    expect(session.state.chats[KEY]?.messages.map((item) => item.seq)).toEqual([153]);
+    expect(session.state.chats[KEY]?.missing).toEqual([]);
+    session.stop();
+  });
+
   it("fetches large background messages (missing seqs) when switching back to a warm chat", async () => {
     const { hub, session } = setup();
     session.openChat(KEY);

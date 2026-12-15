@@ -863,17 +863,6 @@ export const farPageFrom = (f: FarWindow, end: "older" | "newer"): number | unde
 /** Whether the window has met the chat's own loaded messages, and joins them (desktop.ts windowJoins). */
 export const farJoins = (f: FarWindow, chat: Chat): boolean => f.window !== undefined && f.window.messages.length > 0 && chat.loaded && windowJoins(f.window, chat);
 
-/**
- * A live message that is also in the window (an edit, a stream's end): the window's copy follows, so the
- * thread shows it as it is now.
- */
-export const followLive = (f: FarWindow, message: ChatMessage): FarWindow => {
-  const w = f.window;
-  const at = w?.messages.findIndex((m) => m.messageId === message.messageId) ?? -1;
-  if (w === undefined || at < 0) return f;
-  return { ...f, window: { ...w, messages: w.messages.map((m, i) => (i === at ? message : m)) } };
-};
-
 /** The window the thread draws: one with messages in it. One still reading its first page, or whose page failed, isn't. */
 export const shownWindow = (f: FarWindow | undefined): ChatWindow | undefined => (f?.window !== undefined && f.window.messages.length > 0 ? f.window : undefined);
 

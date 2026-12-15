@@ -7,7 +7,6 @@ import {
   afterCall,
   applyHistory,
   CHAT_PAGE,
-  mergeLive,
   mergeOwn,
   queued,
   settleSends,
@@ -19,13 +18,12 @@ import {
   pageWindow,
   windowJoins,
   type CallResult,
-  type Chat,
   type ChatSend,
   type ChatWindow,
 } from "./chat";
 import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
 import { lacksTool } from "./errors";
-import { chatOf, type DataState, type DataStore, type ProjectKey } from "./store";
+import { chatOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
 
 /** "sent": the hub has it. "pending": queued or cut off, it goes when the link is back. "failed": the hub refused
  *  it, its row says why. */
@@ -159,15 +157,9 @@ export const createChatActions = (
     const r = await call("chat_history", { projectRef: refOf(key), after: seq - 1, limit: 1 });
     if (store.getState().generation !== generation || !r.ok) return;
     update((s) => {
-      const sends = s.chatSends[key];
       const chat = chatOf(s, key);
-      return {
-        chats: {
-          ...s.chats,
-          [key]: r.output.messages.reduce<Chat>((c, m) => mergeLive(c, m), { ...chat, missing: chat.missing.filter((x) => x !== seq) }),
-        },
-        chatSends: sends === undefined ? s.chatSends : { ...s.chatSends, [key]: settleSends(sends, r.output.messages) },
-      };
+      const read = { ...s, chats: { ...s.chats, [key]: { ...chat, missing: chat.missing.filter((x) => x !== seq) } } };
+      return r.output.messages.reduce<DataState>((state, message) => withChatMessage(state, key, message), read);
     });
   };
 

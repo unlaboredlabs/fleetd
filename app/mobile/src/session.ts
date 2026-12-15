@@ -4,7 +4,7 @@
 // person's pinned chats and their sections sync with the hub on each snapshot (pins.ts, sections.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { loadRun, mergeMessages, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatMention, type ChatMentionInput, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatMention, type ChatMentionInput, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -1073,20 +1073,13 @@ export class Session {
           const r = await this.#client.call("chat_history", { projectRef: refOf(key), after: seq - 1, limit: 1 });
           if (this.#stopped || !r.ok) return;
           if (r.output.messages.some((m) => m.seq === seq)) fetched = true;
-          this.#setChat(key, (chat) => mergeMessages(chat, r.output.messages));
+          for (const message of r.output.messages) this.#dispatch({ t: "missing_read", key, message });
         }
         if (!fetched) return;
       }
     } finally {
       this.#readingMissing.delete(key);
     }
-  }
-
-  #setChat(key: Key, update: (chat: NonNullable<State["chats"][Key]>) => NonNullable<State["chats"][Key]>): void {
-    const chat = this.#state.chats[key];
-    if (chat === undefined) return;
-    this.#state = { ...this.#state, chats: { ...this.#state.chats, [key]: update(chat) } };
-    this.#notify();
   }
 
   #onFrame(frame: HubFrame): void {
