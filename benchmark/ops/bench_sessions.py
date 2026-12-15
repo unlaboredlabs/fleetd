@@ -20,8 +20,10 @@ Where the node keeps what (fleetd/src/node):
 
 Reads node_home only, never follows a symlink below it (or below a session's Claude config dir, which must
 be a symlink-free directory of node_home's owner), needs no network and writes only inside DESTINATION,
-which must not exist yet. A session whose transcript is missing is a gap: the manifest records it and the
-CLI exits 3 (collect raises Gaps). No import side effects and nothing printed but counts.
+which must not exist yet. Writes 000001.jsonl… (verbatim copies), manifest.json (every file's source, sha256
+and bytes) and sessions.json (the request roster: each session's role, model, effort and request count from its
+transcript; COUNTING says exactly how). A session whose transcript is missing is a gap: both files record it
+and the CLI exits 3 (collect raises Gaps). No import side effects and nothing printed but counts.
 """
 
 import datetime
@@ -37,7 +39,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 FORMAT = "fleetd-bench-sessions/1"
-ORDER = re.compile(r"W[1-9][0-9]*")
+ORDER = re.compile(r"W[1-9][0-9]{0,18}")
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 TASK = re.compile(r"(T[1-9][0-9]*): ")
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -169,17 +171,31 @@ def _config_root(path, owner):
     return Root(os.path.normpath(path))
 
 
+ROLES = {
+    "lead": "the bot's lead thread: node role `lead` (no order id; matched by project and time window)",
+    "writer": "node role `worker`, mcp-servers.json role `writer`",
+    "reviewer": "node role `worker`, mcp-servers.json role `reviewer` (independent and train reviews)",
+    "screen": "node role `worker` with `desktopStart` set (a check on screens)",
+    "auxiliary": "node role `worker` limited to its allowed tools without a desktop (a cheap helper), or with no "
+                 "writer/reviewer mcp role",
+    "assistant": "node role `assistant`",
+    "plain": "node role `plain` or none",
+}
+
+
 def _kind(home, sid, local):
     role = local.get("role") or "plain"
     if role != "worker":
-        return role
+        return role if role in ROLES else "plain"
     if local.get("desktopStart"):
-        return "screens"
+        return "screen"
+    if local.get("allowedOnly"):
+        return "auxiliary"
     try:
         mcp_role = json.loads(home.text("sessions", sid, "mcp-servers.json") or "{}").get("role")
     except ValueError:
         mcp_role = None
-    return mcp_role if mcp_role in ("writer", "reviewer") else "worker"
+    return mcp_role if mcp_role in ("writer", "reviewer") else "auxiliary"
 
 
 def _claude_files(root, sid):
@@ -222,7 +238,7 @@ def plan(node_home, order_id, project_id=None, *, _destination=None):
     """What collect would copy, without copying: (sessions, gaps, meta). Each session's `files` hold
     `source` paths; each is opened again by collect without following symlinks."""
     if not isinstance(order_id, str) or not ORDER.fullmatch(order_id):
-        raise ValueError("order_id must match W[1-9][0-9]*")
+        raise ValueError("order_id must match W[1-9][0-9]{0,18}")
     home = Root(os.path.realpath(node_home))
     roots = {}
     try:
@@ -333,30 +349,132 @@ def _in_window(line, window, last):
     return at is not None and _instant(window["start"]) <= at <= _instant(window["end"])
 
 
+ROSTER = "fleetd-bench-roster/1"
+COUNTING = (
+    "requests = model API requests counted from the copied raw transcripts of a session (its main file and any "
+    "subagent or earlier-thread files), each request once. Claude Code: one per `type: \"api-request\"` line "
+    "(distinct `id`); Claude Code writes one for each request it sends, so a retried or failed request it logged "
+    "counts each time. A transcript with no api-request lines (an older Claude Code) counts distinct `message.id` "
+    "of `type: \"assistant\"` lines whose model isn't `<synthetic>`, plus `type: \"system\", subtype: \"api_error\"` "
+    "lines (failed attempts), plus `subtype: \"compact_boundary\"` lines (compaction calls). Codex: distinct "
+    "`payload.response_id` of `type: \"token_usage_record\"` lines (one per completed response; a rollout without "
+    "them counts `event_msg` `token_count` events with non-null `info` whose `total_token_usage` changed), plus "
+    "`event_msg` lines of type `error` or `stream_error` (failed and retried attempts), plus `type: \"compacted\"` "
+    "lines (compactions). requestsInWindow counts only those whose line `timestamp` falls inside the order's "
+    "window (the figure to reconcile for a bot-wide lead). requestsByModel splits requests by the model each "
+    "request line names (Claude `params.model`, Codex `payload.model`) where it names one. Calls a harness makes "
+    "without writing them to its transcript are not seen. requests is null for a session with a gap: missing "
+    "evidence is not zero."
+)
+
+
+class Tally:
+    """Counts one session's requests over its files' lines, as COUNTING says."""
+
+    def __init__(self, window):
+        self.start, self.end = _instant(window["start"]), _instant(window["end"])
+        self.api = {}
+        self.responses = {}
+        self.codex = {}
+        self.codex_totals = []
+        self.extra = dict(apiErrors=[], compactions=[], codexErrors=[], codexCompactions=[])
+        self._last_total = None
+
+    def _inside(self, at):
+        at = _instant(at) if isinstance(at, str) else None
+        return at is not None and self.start <= at <= self.end
+
+    def add(self, kind, line):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(d, dict):
+            return
+        t, at = d.get("type"), d.get("timestamp")
+        payload = d.get("payload") if isinstance(d.get("payload"), dict) else {}
+        if kind.startswith("claude"):
+            if t == "api-request" and isinstance(d.get("id"), str):
+                params = d.get("params") if isinstance(d.get("params"), dict) else {}
+                self.api.setdefault(d["id"], (at, params.get("model")))
+            elif t == "assistant" and isinstance(d.get("message"), dict):
+                m = d["message"]
+                if isinstance(m.get("id"), str) and m.get("model") != "<synthetic>":
+                    self.responses.setdefault(m["id"], (at, m.get("model")))
+            elif t == "system" and d.get("subtype") == "api_error":
+                self.extra["apiErrors"].append((at, None))
+            elif t == "system" and d.get("subtype") == "compact_boundary":
+                self.extra["compactions"].append((at, None))
+        elif kind == "codex-rollout":
+            if t == "token_usage_record" and isinstance(payload.get("response_id"), str):
+                self.codex.setdefault(payload["response_id"], (at, payload.get("model")))
+            elif t == "event_msg" and payload.get("type") == "token_count" and payload.get("info"):
+                total = json.dumps((payload["info"] or {}).get("total_token_usage"), sort_keys=True)
+                if total != self._last_total:
+                    self.codex_totals.append((at, None))
+                self._last_total = total
+            elif t == "event_msg" and payload.get("type") in ("error", "stream_error"):
+                self.extra["codexErrors"].append((at, None))
+            elif t == "compacted":
+                self.extra["codexCompactions"].append((at, None))
+
+    def result(self):
+        parts = {}
+        if self.api:
+            parts["claudeApiRequests"] = list(self.api.values())
+        elif self.responses or self.extra["apiErrors"] or self.extra["compactions"]:
+            parts.update(claudeResponses=list(self.responses.values()), claudeApiErrors=self.extra["apiErrors"],
+                         claudeCompactions=self.extra["compactions"])
+        if self.codex:
+            parts["codexResponses"] = list(self.codex.values())
+        elif self.codex_totals:
+            parts["codexTokenCounts"] = self.codex_totals
+        if self.codex or self.codex_totals or self.extra["codexErrors"] or self.extra["codexCompactions"]:
+            parts.update(codexErrors=self.extra["codexErrors"], codexCompactions=self.extra["codexCompactions"])
+        events = [e for v in parts.values() for e in v]
+        by_model = {}
+        for _, model in events:
+            if model:
+                by_model[model] = by_model.get(model, 0) + 1
+        return dict(requests=len(events), requestsInWindow=sum(self._inside(at) for at, _ in events),
+                    requestsByModel=dict(sorted(by_model.items())), components={k: len(v) for k, v in parts.items()})
+
+
 def _instant(text):
     try:
         at = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return None
     return at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)
 
 
+def _write_json(dest_fd, name, value):
+    data = json.dumps(value, indent=2, ensure_ascii=False).encode("utf-8") + b"\n"
+    with _create(dest_fd, name) as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def collect(node_home, order_id, destination, project_id=None):
     """Copy every transcript of order_id's sessions (and its bot-wide lead's) into destination, a new 0700
-    directory: 000001.jsonl… (0600) and manifest.json. Returns the manifest; raises Gaps after writing it
-    when any session's transcript is missing."""
+    directory: 000001.jsonl… (0600), manifest.json and the request roster sessions.json. Returns the manifest;
+    raises Gaps after writing both when any session's transcript is missing."""
     if not isinstance(order_id, str) or not ORDER.fullmatch(order_id):
-        raise ValueError("order_id must match W[1-9][0-9]*")
+        raise ValueError("order_id must match W[1-9][0-9]{0,18}")
     destination = os.path.abspath(destination)
     os.mkdir(destination, 0o700)
     os.chmod(destination, 0o700)
     dest_fd = os.open(destination, DIR_FLAGS)
     try:
         sessions, gaps, meta = plan(node_home, order_id, project_id, _destination=destination)
+        window = meta["window"]
+        tallies = {}
         number = 0
         for record in sessions:
             files = record.pop("files")
             record["files"] = []
+            tally = tallies[record["sessionId"]] = Tally(window) if window else None
             for f in files:
                 fd = _open_source(f, node_home)
                 if fd is None:
@@ -373,8 +491,9 @@ def collect(node_home, order_id, destination, project_id=None):
                         dst.write(line)
                         digest.update(line)
                         size += len(line)
+                        tally.add(f["kind"], line)
                         if keep:
-                            last = _in_window(line, meta["window"], last)
+                            last = _in_window(line, window, last)
                             if last:
                                 window_lines.append(line)
                     dst.flush()
@@ -391,14 +510,25 @@ def collect(node_home, order_id, destination, project_id=None):
                         dst.flush()
                         os.fsync(dst.fileno())
                     joined = b"".join(window_lines)
-                    record["files"].append(dict(file=excerpt, kind="lead-window", of=name, window=meta["window"],
+                    record["files"].append(dict(file=excerpt, kind="lead-window", of=name, window=window,
                                                 sha256=hashlib.sha256(joined).hexdigest(), bytes=len(joined)))
-        manifest = dict(format=FORMAT, **meta, collectedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        manifest = dict(format=FORMAT, **meta, roles=ROLES, counting=COUNTING, collectedAt=at,
                         complete=not gaps, sessions=sessions, gaps=gaps)
-        with _create(dest_fd, "manifest.json") as out:
-            out.write(json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8") + b"\n")
-            out.flush()
-            os.fsync(out.fileno())
+        gapped = {g["sessionId"] for g in gaps}
+        roster = []
+        for record in sessions:
+            counts = tallies[record["sessionId"]].result()
+            if record["sessionId"] in gapped:
+                counts.update(requests=None, requestsInWindow=None)
+            roster.append(dict(sessionId=record["sessionId"], usageTag="fleetd-session/" + quote(record["sessionId"], safe=""),
+                               role=record["role"], scope=record["scope"], taskId=record["taskId"],
+                               model=record["model"], effort=record["effort"], runner=record.get("runner"),
+                               **({"codexThread": record["codexThread"]} if record.get("codexThread") else {}),
+                               **counts, files=[f["file"] for f in record["files"] if f["kind"] != "lead-window"]))
+        _write_json(dest_fd, "manifest.json", manifest)
+        _write_json(dest_fd, "sessions.json", dict(format=ROSTER, orderId=order_id, window=window, counting=COUNTING,
+                                                   collectedAt=at, complete=not gaps, sessions=roster))
         os.fsync(dest_fd)
     finally:
         os.close(dest_fd)

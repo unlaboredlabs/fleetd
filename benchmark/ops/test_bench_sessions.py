@@ -24,6 +24,26 @@ def line(at, text):
     return (json.dumps({"timestamp": at, "type": "assistant", "message": text}) + "\n").encode()
 
 
+def api(rid, at, model):
+    return (json.dumps({"type": "api-request", "id": rid, "timestamp": at, "params": {"model": model}}) + "\n").encode()
+
+
+def assistant(mid, at, model="claude-opus-5-5"):
+    return (json.dumps({"type": "assistant", "timestamp": at, "message": {"id": mid, "model": model}}) + "\n").encode()
+
+
+def system(subtype, at):
+    return (json.dumps({"type": "system", "subtype": subtype, "timestamp": at}) + "\n").encode()
+
+
+def codex_usage(rid, at, model="gpt-6.3-astra"):
+    return (json.dumps({"timestamp": at, "type": "token_usage_record", "payload": {"response_id": rid, "model": model}}) + "\n").encode()
+
+
+def codex_event(kind, at, **payload):
+    return (json.dumps({"timestamp": at, "type": "event_msg", "payload": {"type": kind, **payload}}) + "\n").encode()
+
+
 class NodeHome:
     """A node home laid out as fleetd/src/node keeps it, with a Claude config dir beside it."""
 
@@ -119,7 +139,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(set(by), {"writer-1", "review-1", "screens-1", "never", "lead-1"})
         self.assertEqual({k: (by[k]["role"], by[k]["taskId"], by[k]["scope"]) for k in by}, {
             "writer-1": ("writer", "T10", "order"), "review-1": ("reviewer", "T11", "order"),
-            "screens-1": ("screens", "T12", "order"), "never": ("writer", "T14", "order"),
+            "screens-1": ("screen", "T12", "order"), "never": ("writer", "T14", "order"),
             "lead-1": ("lead", None, "bot-wide-lead")})
         self.assertEqual(by["review-1"]["model"], "gpt-6.3-astra")
         self.assertEqual(by["review-1"]["runner"], "codex")
@@ -145,9 +165,10 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(manifest["window"], {"start": "2026-12-15T10:00:00.000Z", "end": "2026-12-15T11:00:00.000Z"})
         self.assertIn("bot-wide", manifest["lead"])
         names = sorted(p.name for p in self.out.iterdir())
-        self.assertEqual(names, [f"{n:06d}.jsonl" for n in range(1, 7)] + ["manifest.json"])
+        self.assertEqual(names, [f"{n:06d}.jsonl" for n in range(1, 7)] + ["manifest.json", "sessions.json"])
         self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((self.out / "manifest.json").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.out / "sessions.json").stat().st_mode), 0o600)
 
     def test_a_missing_transcript_is_a_gap_and_a_nonzero_exit(self):
         standard(self.node)
@@ -232,7 +253,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.out.iterdir()], ["keep"])
 
     def test_refuses_a_bad_order_id_before_creating_anything(self):
-        for order in ("W0", "w7", "W7 ", "W7/..", "T7", 7):
+        for order in ("W0", "w7", "W7 ", "W7/..", "T7", 7, "W1" + "0" * 19):
             with self.assertRaises(ValueError):
                 bench_sessions.collect(self.node.home, order, self.out)
             self.assertFalse(self.out.exists())
@@ -269,6 +290,70 @@ class CollectTests(unittest.TestCase):
             manifest = bench_sessions.collect(self.node.home, "W7", self.out)
         self.assertTrue(manifest["complete"])
         self.assertFalse((self.out / ".store").exists())
+
+    def test_the_roster_counts_each_sessions_requests_from_its_transcript(self):
+        writer = (api("r1", "2026-12-15T10:01:00Z", "claude-opus-5-5") + assistant("msg_1", "2026-12-15T10:01:05Z")
+                  + assistant("msg_1", "2026-12-15T10:01:06Z") + api("r2", "2026-12-15T10:02:00Z", "claude-opus-5-5")
+                  + api("r2", "2026-12-15T10:02:00Z", "claude-opus-5-5") + api("r3", "2026-12-15T10:03:00Z", "claude-opus-5-5")
+                  + system("api_error", "2026-12-15T10:03:01Z"))
+        self.node.session("writer-1", title="T10: Build it", order="W7", mcp="writer")
+        self.node.claude_file("writer-1", writer)
+        sub = self.node.claude / "projects" / "-work-writer-1" / "writer-1" / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-a.jsonl").write_bytes(api("s1", "2026-12-15T10:04:00Z", "claude-haiku-5-5"))
+        # An older Claude Code: assistant message ids, api errors and compactions.
+        old = (assistant("msg_a", "2026-12-15T10:05:00Z") + assistant("msg_a", "2026-12-15T10:05:01Z")
+               + assistant("msg_b", "2026-12-15T10:06:00Z") + assistant("syn", "2026-12-15T10:06:30Z", "<synthetic>")
+               + system("api_error", "2026-12-15T10:06:10Z") + system("compact_boundary", "2026-12-15T10:07:00Z"))
+        self.node.session("helper-1", title="T18: Look", order="W7", mcp="reviewer", allowedOnly=True)
+        self.node.claude_file("helper-1", old)
+        review = (codex_usage("resp_1", "2026-12-15T10:30:00Z") + codex_event("token_count", "2026-12-15T10:30:00Z", info={"total_token_usage": {"x": 1}})
+                  + codex_usage("resp_1", "2026-12-15T10:30:01Z") + codex_usage("resp_2", "2026-12-15T10:31:00Z")
+                  + codex_event("stream_error", "2026-12-15T10:31:30Z") + codex_event("error", "2026-12-15T10:32:00Z")
+                  + (json.dumps({"timestamp": "2026-12-15T10:33:00Z", "type": "compacted", "payload": {}}) + "\n").encode())
+        self.node.session("review-1", title="T11: Review", model="gpt-6.3-astra", order="W7", mcp="reviewer")
+        self.node.codex_file("review-1", "0199-thread", review)
+        old_codex = b"".join(codex_event("token_count", f"2026-12-15T10:4{n}:00Z", info=info) for n, info in
+                             enumerate([None, {"total_token_usage": {"x": 1}}, {"total_token_usage": {"x": 1}}, {"total_token_usage": {"x": 2}}]))
+        self.node.session("review-2", title="T19: Review", model="gpt-6.3-astra", order="W7", mcp="reviewer")
+        self.node.codex_file("review-2", "0200-thread", old_codex)
+        lead = (api("l0", "2026-12-15T09:00:00Z", "claude-opus-5-5") + api("l1", "2026-12-15T10:15:00Z", "claude-opus-5-5")
+                + api("l2", "2026-12-15T12:00:00Z", "claude-opus-5-5"))
+        self.node.session("lead-1", role="lead", mcp="lead", created="2026-12-14T00:00:00.000Z", updated="2026-12-15T12:00:00.000Z")
+        self.node.claude_file("lead-1", lead)
+        bench_sessions.collect(self.node.home, "W7", self.out)
+        roster = json.loads((self.out / "sessions.json").read_text())
+        self.assertEqual(roster["format"], "fleetd-bench-roster/1")
+        self.assertTrue(roster["complete"])
+        self.assertIn("api-request", roster["counting"])
+        by = {s["sessionId"]: s for s in roster["sessions"]}
+        self.assertEqual({k: (v["role"], v["requests"], v["requestsInWindow"]) for k, v in by.items()}, {
+            "writer-1": ("writer", 4, 4), "helper-1": ("auxiliary", 4, 4), "review-1": ("reviewer", 5, 5),
+            "review-2": ("reviewer", 2, 2), "lead-1": ("lead", 3, 1)})
+        self.assertEqual(by["writer-1"]["requestsByModel"], {"claude-haiku-5-5": 1, "claude-opus-5-5": 3})
+        self.assertEqual(by["writer-1"]["components"], {"claudeApiRequests": 4})
+        self.assertEqual(by["helper-1"]["components"], {"claudeResponses": 2, "claudeApiErrors": 1, "claudeCompactions": 1})
+        self.assertEqual(by["review-1"]["components"], {"codexResponses": 2, "codexErrors": 2, "codexCompactions": 1})
+        self.assertEqual(by["review-1"]["requestsByModel"], {"gpt-6.3-astra": 2})
+        self.assertEqual(by["review-2"]["components"], {"codexTokenCounts": 2, "codexErrors": 0, "codexCompactions": 0})
+        self.assertEqual(by["review-1"]["usageTag"], "fleetd-session/review-1")
+        self.assertEqual(by["review-1"]["codexThread"], "0199-thread")
+        self.assertEqual((by["review-1"]["model"], by["review-1"]["effort"]), ("gpt-6.3-astra", "high"))
+        manifest = json.loads((self.out / "manifest.json").read_text())
+        self.assertEqual(manifest["counting"], roster["counting"])
+        self.assertEqual(set(manifest["roles"]), {"lead", "writer", "reviewer", "screen", "auxiliary", "assistant", "plain"})
+
+    def test_the_roster_is_written_on_gaps_with_no_count_for_a_gapped_session(self):
+        standard(self.node)
+        self.node.session("writer-2", title="T15: Lost", order="W7", mcp="writer")
+        with self.assertRaises(bench_sessions.Gaps):
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        roster = json.loads((self.out / "sessions.json").read_text())
+        self.assertFalse(roster["complete"])
+        by = {s["sessionId"]: s for s in roster["sessions"]}
+        self.assertIsNone(by["writer-2"]["requests"])
+        self.assertIsNone(by["writer-2"]["requestsInWindow"])
+        self.assertEqual(by["writer-1"]["requests"], 0)
 
     def test_cli_and_import_print_nothing_secret(self):
         standard(self.node)
