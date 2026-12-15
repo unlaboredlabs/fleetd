@@ -89,7 +89,8 @@ and the variable that wins.
 ## Save a login from a sign-in form {#sign-in-form}
 
 When an agent reaches a sign-in the vault has no login for, the chat shows a secure sign-in form instead (see
-[Sign in with a secure form](/docs/payments-and-sign-ins#sign-in-form)). **Securely save to Vault** is ticked by
+[Sign in with a secure form](/docs/payments-and-sign-ins#sign-in-form)). **Pick from 1Password** imports the login
+you choose into the team vault and fills the page. For a login typed by hand, **Securely save to Vault** is ticked by
 default: once fleetd fills the page, it saves the login to the workspace vault for that site, as yours. The next
 sign-in there fills by itself, with no form. A one-time code is never saved. To have codes filled too, add the
 login's authenticator secret in the form (see below).
@@ -101,7 +102,7 @@ site's one-time codes itself (RFC 6238, the same codes your authenticator app sh
 You aren't asked.
 
 - **Add it:** in a login's **Authenticator secret** in Settings › Vault, a bot's Vault or the phone's Vault. Or in a
-  sign-in form, under **Authenticator secret (optional)**: it is saved with the login. A code's form takes it instead
+  sign-in form that asks for a code, under **Authenticator secret (optional)**. The form takes it instead
   of the code, and saves it to the site's login.
 - **What to paste:** when you turn on two-factor sign-in, the site shows a QR code and a link, often "Can't scan it?",
   to show the setup key. Paste that key (letters and digits, spaces are fine), or the `otpauth://totp/…` link the QR

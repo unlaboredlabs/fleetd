@@ -10,6 +10,7 @@
 // deletes the project.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { discard, storageAt } from "../storage.ts";
 import type { Subprocess } from "bun";
 import { Cdp, type Transport } from "./cdp.ts";
 import { args, type KeptLease, KEPT_PREFS, type Launched, merge, NOT_KEPT } from "./launch_args.ts";
@@ -200,7 +201,7 @@ export class Browser {
       await this.child.exited;
     }
     this.cdp.shut();
-    if (this.throwaway) rmSync(this.profile, { recursive: true, force: true });
+    if (this.throwaway) discard(this.profile);
     else pruneKept(this.profile);
     this.lease?.release();
     this.lease = undefined;
@@ -217,6 +218,7 @@ export async function launch(chrome: string, profiles: string, sandboxed: boolea
   } else {
     mkdirSync(profiles, { recursive: true, mode: 0o700 });
     profile = mkdtempSync(join(profiles, "profile-"));
+    storageAt(profile)?.claim(profile, "profile", `chrome:${profile}`);
   }
   const host = localHostPlatform();
   const version = localChromeVersion(chrome);
@@ -234,7 +236,7 @@ export async function launch(chrome: string, profiles: string, sandboxed: boolea
       detached: true,
     });
   } catch (e) {
-    if (!kept) rmSync(profile, { recursive: true, force: true });
+    if (!kept) discard(profile);
     throw new Error(`cannot start ${chrome}: ${(e as Error).message}`);
   }
   // Keep draining stderr, or Chrome blocks once the pipe fills; its first lines say why a launch failed.

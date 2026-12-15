@@ -4,7 +4,7 @@
 import { ioMessage } from "../cli/common.ts";
 import { refreshOwnUnit } from "../cli/setup/units.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { runNodeAction } from "./actions/index.ts";
@@ -26,7 +26,9 @@ import { boxOf, inBox, runnerProvider, useRunner } from "./place/index.ts";
 import { Images, useImages } from "./place/image.ts";
 import { Boxes, boxes, setBoxes } from "./sandbox/remote/boxes.ts";
 import { NodeTailnet, nodeTailnet, setNodeTailnet } from "./sandbox/tailnet.ts";
-import { start as startMcpTailnet } from "./actions/mcp_tailnet.ts";
+import { setLocalTailscale, start as startMcpTailnet } from "./actions/mcp_tailnet.ts";
+import { macTailscale } from "./agents_mac/tailscale.ts";
+import { TAILSCALE_APP } from "./mac_tool/host.ts";
 import { BOX_CLAUDE, boxWork, hasBox, HOSTED_NO_MAC, hostedBackend } from "./place/hosted.ts";
 import { runNode, type LinkContext } from "./link/index.ts";
 import { read as readLoad } from "./load/index.ts";
@@ -58,6 +60,8 @@ import { protect } from "./oom.ts";
 import { moveKeptProfiles } from "./own_homes.ts";
 import { uploads } from "./uploads.ts";
 import { settingsPath } from "../shared/settings_path.ts";
+import { machineCommand, machineFailure } from "./cmd/machine.ts";
+import type { MachineRun } from "../shared/node_link.ts";
 
 export const NODE_USAGE = `  node join --workspace <url> (--token <token> | --token-file <file|->) --machine <id>
             [--home <dir>] [--enroll-only] [--claude-config-dir <dir>]
@@ -75,11 +79,11 @@ const runnerNoCommands = (): string =>
 
 /** What the hub's runner leaves out of the core's capabilities: installing, signing in to or updating a Claude Code or
  * fleetd of its machine's (its boxes have their own, and it updates with the hub that starts it). */
-const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN];
+const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN, CAP.MACHINE_RUN];
 
 /** Every capability the Bun node lists in its hello: what its modules take. */
 export const CAPABILITIES = [
-  CAP.SECRET_SINK_CHECK,
+  CAP.SECRET_SINK_CHECK, CAP.MACHINE_RUN,
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.EXACT_MODEL, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
@@ -124,101 +128,22 @@ const execve: Exec = (file, args, env) => (process as unknown as { execve: Exec 
  * A node started without TMPDIR (a systemd unit, a lab's scrubbed environment) would leave its temp files and those
  * of everything it starts in /tmp, which may be held in memory: on Nov 8 throwaway lab nodes, each killed while it
  * downloaded Chrome, left 107 zips (4.2 GB) there. Such a node runs itself again at once (execve: the same pid, its
- * stdin unread) with TMPDIR on disk under its home, after pruning what earlier nodes left there (pruneOwnTmp). Setting
+ * stdin unread) with its own TMPDIR on disk under its home. Setting
  * process.env would not do: Bun's spawns without an `env` take the environment the process started with. Returns when
  * TMPDIR is set, or when the exec failed (the node then runs on as it is).
  */
 export function ownTmpOrExec(home: string = defaultNodeHome(), env: NodeJS.ProcessEnv = process.env, exec: Exec = execve): void {
   if (env.TMPDIR) return;
-  const dir = ownTmp(home);
+  const dir = join(ownTmp(home), crypto.randomUUID());
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
-    pruneOwnTmp(dir);
     const self = selfArgv();
     const vars = Object.fromEntries(Object.entries(env).flatMap(([k, v]) => (v === undefined ? [] : [[k, v]])));
     exec(self[0]!, [...self, ...process.argv.slice(2)], { ...vars, TMPDIR: dir, TMP: dir, TEMP: dir });
   } catch (error) {
     console.warn(`${new Date().toISOString()} WARN no temp dir of the node's own, so /tmp: ${(error as Error).message}`);
   }
-}
-
-/** How long an entry of the node's own temp dir stays after its last change, unless a live process holds it. */
-export const OWN_TMP_KEEP_MS = 6 * 3_600_000;
-
-/**
- * Removes what earlier nodes and their children left in the node's own temp dir: each entry nothing has changed for
- * OWN_TMP_KEEP_MS and no live process holds (an open file or its cwd under it; Linux only, elsewhere age alone). Never
- * the whole dir: what the node started (session hosts, builds, Monitors) runs on through its restarts, and automatic
- * updates restart it often. How many it removed.
- */
-export function pruneOwnTmp(dir: string, now = Date.now()): number {
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return 0;
-  }
-  const old = names.filter((name) => now - newestChange(join(dir, name)) > OWN_TMP_KEEP_MS);
-  if (!old.length) return 0;
-  const held = heldUnder(dir);
-  let removed = 0;
-  for (const name of old) {
-    if (held.has(name)) continue;
-    try {
-      rmSync(join(dir, name), { recursive: true, force: true });
-      removed++;
-    } catch {}
-  }
-  return removed;
-}
-
-/** The latest write to `path` or anything below it (mtime), in ms. */
-function newestChange(path: string): number {
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch {
-    return 0;
-  }
-  let newest = stat.mtimeMs;
-  if (stat.isDirectory()) {
-    let children: string[] = [];
-    try {
-      children = readdirSync(path);
-    } catch {}
-    for (const child of children) newest = Math.max(newest, newestChange(join(path, child)));
-  }
-  return newest;
-}
-
-/** The entries of `dir` a live process has an open file or its cwd under (Linux's /proc; elsewhere none). */
-function heldUnder(dir: string): Set<string> {
-  const held = new Set<string>();
-  if (process.platform !== "linux") return held;
-  const prefix = `${dir}/`;
-  const note = (target: string) => {
-    if (target.startsWith(prefix)) held.add(target.slice(prefix.length).split("/")[0]!);
-  };
-  let pids: string[] = [];
-  try {
-    pids = readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));
-  } catch {}
-  for (const pid of pids) {
-    try {
-      note(readlinkSync(`/proc/${pid}/cwd`));
-    } catch {}
-    let fds: string[] = [];
-    try {
-      fds = readdirSync(`/proc/${pid}/fd`);
-    } catch {}
-    for (const fd of fds) {
-      try {
-        note(readlinkSync(`/proc/${pid}/fd/${fd}`));
-      } catch {}
-    }
-  }
-  return held;
 }
 
 export function machineFingerprint(): string | undefined {
@@ -551,6 +476,7 @@ export async function startNode(
   // The team's tailnet, through the hub's Tailscale route, for those boxes and for a tailnet MCP server when this
   // machine isn't on the tailnet itself (actions/mcp_tailnet.ts): off until the hub says it is on.
   setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
+  if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
   await startMcpTailnet();
   // Before the sessions' sweeps of what a node before this one left: a dev server a share link keeps stays (share/keep.ts).
   keepIn(join(home, "hosts"));
@@ -637,7 +563,7 @@ export async function startNode(
   const wakes = new Wakes();
   runPower({ running: () => sessions.running(), wakes, onWake: () => sessions.woke(), signal: shutdown.signal });
   const roots = config.cmdRoots ?? [homeDir()];
-  const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey };
+  const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey, orderDelivered: sessions.orderDelivered.bind(sessions) };
   const gated = new GatedRuns(home, config.machineId);
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((r) => (resolveDone = r));
@@ -669,6 +595,10 @@ export async function startNode(
     switch (frame.t) {
       case "lead_result":
         return relay.resolve(frame as unknown as LeadResultFrame);
+      case "machine_run":
+        if (config.runner) return ctx.send({ t: "machine_result", ...machineFailure(String(frame.id), runnerNoCommands()) });
+        void machineCommand(frame as unknown as MachineRun, fleetd, ctx.signal).then((result) => ctx.send({ t: "machine_result", ...result }), logFailed("machine_run"));
+        return;
       case "cmd_check":
         // The hub's runner runs nothing on the machine it is on: commands go to a computer of the team's.
         if (config.runner) return ctx.send({ t: "cmd_result", ...notRunResult(String(frame.id ?? ""), `${REFUSED}${runnerNoCommands()}`) });
@@ -840,7 +770,8 @@ export async function startNode(
     heartbeat: async () => {
       const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: uploads(home), hosted: 0 } };
       await hb.fill(parts);
-      return { ...(parts.load ? { load: parts.load } : {}), ...(parts.steps.length ? { steps: parts.steps } : {}), busy: parts.busy };
+      const storage = sessions.storageOwners();
+      return { ...(storage.length ? { storage } : {}), ...(parts.load ? { load: parts.load } : {}), ...(parts.steps.length ? { steps: parts.steps } : {}), busy: parts.busy };
     },
     attach: (ctx) => {
       link.linked(ctx);

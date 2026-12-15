@@ -1,18 +1,15 @@
-// A lead proposes a new project (`project_propose`, W614, D448). A lead never creates one. Its call is a permission
-// prompt in every lead's session (LEAD_ASK_WHY), which the hub answers with a card that says exactly what would be
-// made (`proposal`), in every approval mode. Only a person's Approve on the card makes it (`make`), as `project_add`
-// from their own device does: on the proposing project's machine, and theirs. Then the lead's call goes through and
-// returns what was made (`answer`), or that a clone started, whose end or failure wakes the lead. Denied or
-// unanswered, nothing is made, and the call itself makes nothing.
+// A lead's project_propose opens a card through its session's permission prompt or directly if the runner didn't
+// ask. Only a person's Approve makes the project. Its result goes to the waiting call or wakes the proposing lead.
 import type { GitHubRepo, MachineId, ProjectProblem, ProjectRef, ToolPreview } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals } from "../approvals/index.ts";
-import type { PromptVerdict, ProposalApprover } from "../approvals/ports.ts";
+import { directProposal, proposalPending } from "../approvals/permissions.ts";
+import type { ProposalApprover } from "../approvals/ports.ts";
 import { executors } from "../executor/index.ts";
 import { clipUtf16, sortedValue } from "../integrations/policy.ts";
-import { type LeadCall, leadWakes } from "../leads/seams.ts";
+import { type LeadCall, type LeadCaller, leadWakes } from "../leads/seams.ts";
 import { add, type CloneEnd } from "./add.ts";
 import { repoOf } from "./discover.ts";
 
@@ -75,7 +72,7 @@ function preview(shown: Shown): ToolPreview {
  * The card for a proposal: its title, its repo and the folder, checked as `project_add`'s dry run
  * checks them and making nothing. What could not be made is refused here, before a person is asked.
  */
-export async function proposal(hub: Hub, _project: ProjectRef, input: unknown): Promise<PromptVerdict> {
+export async function proposal(hub: Hub, _project: ProjectRef, input: unknown): Promise<{ ask: ToolPreview } | { deny: string }> {
   try {
     const { title, repo } = asked(input);
     const out = await add(hub, keyFor(), { ...(repo === null ? { create: true } : { url: repo }), title, dryRun: true });
@@ -127,8 +124,9 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
   const keepMachine = executors(hub).isConnected(card.machineId);
   const who = by.person?.name ?? by.name;
   const LEAD = "its own lead starts with their first message there";
-  const done = (result: Record<string, unknown>) => {
+  const done = (result: Record<string, unknown> & { next: string }) => {
     state.made.add(requestId);
+    if (by.direct) return tell(hub, project, `project_propose: ${result.next}`);
     state.outcomes.push({ key: keyOf(project, title, repo), result });
     // What no call came back for (a turn that ended first) is not kept for ever.
     if (state.outcomes.length > 50) state.outcomes.shift();
@@ -174,22 +172,18 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
   }
 }
 
-/**
- * The lead's call itself, which runs only once its prompt was allowed: what the person's approval made. With no
- * approval behind it, it makes nothing and says so.
- */
-export function answer(hub: Hub, project: ProjectRef, call: LeadCall): Record<string, unknown> {
+export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
+  const { projectRef: project, threadId } = caller;
   const { title, repo } = asked(call);
   const { outcomes } = proposals(hub);
   const at = outcomes.findIndex((o) => o.key === keyOf(project, title, repo));
-  if (at < 0) {
-    throw new ToolError(
-      "forbidden",
-      `Nothing was created: no approval of a bot named ${title} is waiting here. Only a person's Approve on the card project_propose shows them makes one.`,
-      "If they approved it a moment ago, project_list shows it. Otherwise call project_propose as your own tool and wait for their answer",
-    );
-  }
-  return (outcomes.splice(at, 1)[0] as Outcome).result;
+  if (at >= 0) return (outcomes.splice(at, 1)[0] as Outcome).result;
+  if (!threadId) throw new ToolError("forbidden", "Only a lead's own session can propose a bot.");
+  const card = await proposal(hub, project, call);
+  if ("deny" in card) throw new ToolError("invalid", card.deny);
+  const requests = approvals(hub);
+  const opened = requests.create({ ...directProposal(project, threadId, card.ask), at: requests.now(), atMs: requests.deps.clock.now() });
+  return proposalPending(opened.requestId);
 }
 
 /** Fills the approvals' hooks for a proposal's card and its approval. */

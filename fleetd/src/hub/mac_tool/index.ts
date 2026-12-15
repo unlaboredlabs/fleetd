@@ -42,7 +42,9 @@ export function registerLeadCalls(hub: Hub): void {
   // A Mac hears how many simulators it runs at once as it links, before any agent asks it for one.
   link(hub).onLinked(({ machineId }) => {
     if (link(hub).can(machineId, CAP_OWN_MAC) || link(hub).can(machineId, CAP_AGENTS_MAC)) tellSims(hub, machineId);
-    void settleRemoval(hub, machineId);
+    if (link(hub).can(machineId, CAP_AGENTS_MAC)) {
+      void tellEnded(hub, machineId).catch((error) => console.warn(`Mac cleanup on link failed: ${String(error)}`));
+    } else void settleRemoval(hub, machineId);
   });
 }
 
@@ -72,8 +74,8 @@ async function settleRemoval(hub: Hub, machine: string): Promise<void> {
  * (node/mac_tool `ended`), so a finished task's checkout and build output don't sit on the Mac's disk for days. Sent
  * again each time, so a Mac that was offline, restarted or just used by a task that went on catches up at the next.
  */
-export async function tellEnded(hub: Hub): Promise<void> {
-  const macs = store(hub)
+export async function tellEnded(hub: Hub, linked?: string): Promise<void> {
+  const macs = linked ? [linked] : store(hub)
     .machinesList()
     .filter((m) => m.status !== "offline" && (m.agentsMac === true || link(hub).can(m.machineId, CAP_OWN_MAC)))
     .map((m) => m.machineId);

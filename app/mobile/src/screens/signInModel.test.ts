@@ -1,7 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { signInReady, signInSend } from "./signInModel";
+import { loginPicker, type SignInPicker } from "../desktop";
+import { signInAsks, signInReady, signInSend } from "./signInModel";
 
 describe("a sign-in form", () => {
+  it("only asks for a code with its selector, including on the later page", () => {
+    expect(signInAsks(["password"])).toEqual(["username", "password"]);
+    expect(signInAsks(["username", "password", "otp"])).toEqual(["username", "password", "otp"]);
+    expect(signInAsks(["otp"])).toEqual(["otp"]);
+  });
+
+  it("continues the search after connecting and waits for a requested code not in the imported login", async () => {
+    let connected = false;
+    const steps: (SignInPicker | undefined)[] = [];
+    const item = { kind: "login", title: "Shop", sites: ["shop.example"], vault: "Fleet", ref: "op://Fleet/Shop" };
+    const actions = loginPicker({
+      domain: "shop.example",
+      asksCode: true,
+      call: (tool) => {
+        const output = tool === "onepassword_get" ? (connected ? { token: {} } : {}) : tool === "vault_import_search" ? { items: [item] }
+          : { items: [{ itemId: "V1", kind: "login", label: "Shop", meta: { fields: ["password"] } }] };
+        return Promise.resolve({ ok: true, output } as never);
+      },
+      connect: (value) => Promise.resolve(connected = value === "ops_devbox"),
+      update: (next) => steps.push(next),
+      submit: () => { throw new Error("submitted without the code"); },
+    });
+    await actions.search();
+    expect(steps.at(-1)).toEqual({ step: "connect" });
+    await actions.connect("ops_devbox");
+    expect(steps.at(-1)).toEqual({ step: "choose", items: [item] });
+    await actions.pick(item.ref);
+    expect(steps.at(-1)).toEqual({ step: "code", itemId: "V1", title: "Shop" });
+  });
+
   it("lets an authenticator secret stand in for a code, never a password, and saves a code's form only for its secret", () => {
     const KEY = "JBSWY3DPEHPK3PXP";
     expect(signInReady(["otp"], {})).toBe(false);

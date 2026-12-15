@@ -697,6 +697,10 @@ export class Session {
         }
       } catch (e) {
         if (this.closed) return;
+        if (this.kind === "mac") {
+          await Bun.sleep(2_000);
+          continue;
+        }
         console.warn(`desktop ${this.id}: the screen is not read: ${(e as Error).message}`);
         this.setNote(`the screen stopped being read: ${(e as Error).message}`);
         return;
@@ -982,6 +986,8 @@ export async function act(x: Screen, call: DesktopCall, picture?: Pick<PictureRu
 /** A person's input from the live view, in the frame's pixels, which are the screen's. */
 export async function personInput(x: Screen, input: BrowserInput): Promise<void> {
   switch (input.kind) {
+    case "navigate":
+      return x.openPane?.(input.url);
     case "mouse": {
       const [px, py] = [Math.round(input.x), Math.round(input.y)];
       const button = { left: 1, middle: 2, right: 3, none: 0 }[input.button ?? "none"] ?? 0;

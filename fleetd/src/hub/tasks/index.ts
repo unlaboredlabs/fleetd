@@ -116,6 +116,7 @@ export type SpawnInput = {
   workstreamId: WorkstreamId;
   title: string;
   kind: Task["kind"];
+  placement?: Task["placement"];
   prompt: string;
   /** A lead's pick of model and level (under the bot's Auto); absent, the bot's Agents pick. */
   model?: string;
@@ -273,6 +274,7 @@ export class Tasks {
   /** Tasks a run's end ended whose claude the node is still stopping. */
   private readonly stopping = new Set<TaskId>();
   private readonly removing = new Set<TaskId>();
+  private readonly storageQueue = new Map<MachineId, Set<string>>();
   private readonly macRemovals = new Map<MachineId, () => void>();
   /** Projects whose repo and base a spawn is reading from their root. */
   private readonly binding = new Set<string>();
@@ -1682,6 +1684,11 @@ export class Tasks {
     return row?.seq ?? 0;
   }
 
+  private resumedLimit(seq: number): boolean {
+    return this.db.query(`SELECT 1 FROM events, json_each(events.data, '$.data.threads') AS sent
+      WHERE events.type = 'usage.resumed' AND events.seq > ?1 AND json_extract(sent.value, '$.limitSeq') = ?1 LIMIT 1`).get(seq) !== null;
+  }
+
   /** The death that cut the task's thread off last; 0 when none did. */
   private cutOffAt(task: Task): number {
     const thread = task.threadRef;
@@ -1856,6 +1863,7 @@ export class Tasks {
     if (launchInput !== undefined) delete stored.pendingMessage;
     if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
       await usage(this.hub).drain();
+      if (event.type === "thread.usage_limited" && event.seq > 0 && this.resumedLimit(event.seq)) return;
       const current = profiles(this.hub).byName(task.profile);
       const next = current && !TaskRecords.modelChip(this.db, task.taskId) && alternative(this.hub, task.projectRef, machineId, current, task);
       if (current && next) {
@@ -2122,6 +2130,9 @@ export class Tasks {
    * repeats work in flight is refused.
    */
   async spawnNoted(caller: TaskCaller, input: SpawnInput): Promise<Spawned> {
+    if (input.placement === "hosted") {
+      throw leadError("invalid", "This self-hosted hub can't use fleetd's computers.", "Omit placement to use the workspace's own machines.");
+    }
     const r = caller.projectRef;
     // An archived project (W79) starts nothing: its directory is another project's repo now.
     let holder: { project: ProjectRef; repo: ProjectRepo } | undefined;
@@ -2785,13 +2796,42 @@ export class Tasks {
   private stopIdle(task: Task): void {
     const thread = task.threadRef;
     if (!thread) return;
-    if (task.kind === "write" && task.state === "done" && this.db.query(
-      "SELECT 1 FROM requests WHERE state IN ('open', 'approved') AND json_extract(data, '$.taskGated.taskId') = ? LIMIT 1",
-    ).get(task.taskId)) return;
+    if (!this.canRelease(task.taskId)) return;
     spawnInBackground(
       "closing an ended task's agent",
       this.ports.stopIdle(thread).catch((error) => console.warn(`ended task's agent not closed (${task.taskId}):`, portError(error).message)),
     );
+  }
+
+  canRelease(taskId: TaskId): boolean {
+    return !this.wakeDue(taskId) && TaskRecords.endedSince(this.db, "", this.nowIso(), taskId).length === 1 && !this.db.query(
+      "SELECT 1 FROM requests WHERE state IN ('open', 'approved') AND json_extract(data, '$.taskGated.taskId') = ? LIMIT 1",
+    ).get(taskId);
+  }
+
+  async reconcileStorage(machineId: MachineId, owners: unknown[]): Promise<void> {
+    const pending = this.storageQueue.get(machineId);
+    const queue = pending ?? new Set<string>();
+    for (const id of owners.slice(0, 32)) {
+      if (typeof id === "string" && TaskRecords.byThread(this.db, { machineId, threadId: id })) queue.add(id);
+    }
+    if (pending) return;
+    this.storageQueue.set(machineId, queue);
+    try {
+      for (const threadId of queue) {
+        const thread = { machineId, threadId };
+        try {
+          const task = TaskRecords.byThread(this.db, thread)?.task;
+          if (task) await this.removeEndedWorktree(task, thread);
+        } catch (error) {
+          console.info(`Storage kept ${threadId}: ${portError(error).message}`);
+        } finally {
+          queue.delete(threadId);
+        }
+      }
+    } finally {
+      this.storageQueue.delete(machineId);
+    }
   }
 
   /** Has the node stop a task's agent and delete its worktree, off the lock; one it can't is left for the nightly sweep. */
@@ -2830,14 +2870,20 @@ export class Tasks {
     return release;
   }
 
-  async removeEndedWorktree(task: Task): Promise<boolean> {
+  async removeEndedWorktree(task: Task, thread = task.threadRef): Promise<boolean> {
     const { taskId } = task;
     const current = this.get(taskId);
-    if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
+    if (!current?.threadRef || !thread || !this.canRelease(taskId)) return false;
+    const previous = !sameThread(current.threadRef, thread);
+    if (previous && !current.previousThreads?.some((old) => sameThread(old, thread))) return false;
     if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
     const release = this.reserveRemoval(taskId);
     if (!release) return false;
     try {
+      if (previous) {
+        await this.ports.removeWorktree(thread, true);
+        return true;
+      }
       slots(this.hub).release(taskId);
       await this.ports.removeWorktree(current.threadRef);
       try {
@@ -2848,7 +2894,7 @@ export class Tasks {
       }
       return true;
     } finally {
-      slots(this.hub).invalidateCheckout(current.threadRef);
+      slots(this.hub).invalidateCheckout(thread);
       release();
     }
   }

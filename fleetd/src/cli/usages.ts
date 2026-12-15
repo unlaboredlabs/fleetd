@@ -387,6 +387,8 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    your folder, not the Mac's person's: their developer tools' folders (Xcode, the
                                    keychain, toolchains) are linked into it, and what a program keeps under ~ is yours
   mac logs <job> [-f]              a job's output so far (-f: follow it to its end)
+                                   In fleetd's Monitor use exactly mac logs <job> -f with no shell wrapper:
+                                   the session reports the exit code and output tail once, when the job ends.
   mac ps                           your jobs
   mac kill <job>                   ends a job
   mac pull <path> [to]             a file or folder from your folder on the Mac into your worktree

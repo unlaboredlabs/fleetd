@@ -72,10 +72,10 @@ run() {
     build >>"$LOG" 2>&1 || fail "the build failed: $(tail -n 1 "$LOG")"
   fi
 
-  say "Starting a throwaway hub with sample data (2 of 3)..."
+  say "Starting a throwaway hub (2 of 3)..."
   # Its own process group, so the session's end can't kill it outright: the watchdog below stops it by SIGTERM.
   env ${FAKETIME_ENV[@]+"${FAKETIME_ENV[@]}"} FLEETD_BIN="$REPO/fleetd/dist/fleetd" FLEETD_LAB="$DIR/lab-root" \
-    setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR/lab" 127.0.0.1 --screen-check >>"$LOG" 2>&1 </dev/null &
+    setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR/lab" 127.0.0.1 --screen-check "$@" >>"$LOG" 2>&1 </dev/null &
   local lab=$!
   echo "$lab" >"$DIR/lab.pid"
   watchdog "$lab" "$$"
@@ -114,12 +114,12 @@ watchdog() {
 
 start() {
   # The window that says how it goes; `run` keeps it open as long as the app runs.
-  exec xterm -geometry 100x12+0+0 -title "Starting the app" -e "$0" run
+  exec xterm -geometry 100x12+0+0 -title "Starting the app" -e "$0" run "$@"
 }
 
 case ${1:-} in
   build) build ;;
-  start) start ;;
-  run) run ;;
-  *) echo "usage: scripts/screen-check.sh build|start" >&2; exit 2 ;;
+  start) start "${@:2}" ;;
+  run) run "${@:2}" ;;
+  *) echo "usage: scripts/screen-check.sh build|start [--fresh]" >&2; exit 2 ;;
 esac

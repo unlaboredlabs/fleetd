@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MacJoin } from "../shared/macSetup";
 import type { CallOutcome } from "../shared/hub";
+import { appChecks, repair } from "./macPermissions";
 import { APP_BEHIND, joinMac, MacSetup, redeemMac, signedInPorts, type MacSetupPorts } from "./macSetup";
 
 const BUILD = new TextEncoder().encode("#!/bin/sh\necho fleetd\n");
@@ -19,6 +20,22 @@ const TAILSCALE = JSON.stringify({
 });
 
 const homes: string[] = [];
+
+it("checks notification authorization separately from LAN reachability and never asks for unnecessary grants", () => {
+  expect(appChecks(ANSWER.hubUrl, true, 2).map((row) => row.id)).toEqual(["automation", "notifications"]);
+  expect(appChecks("http://192.168.1.1", false, 1).map((row) => row.state)).toEqual(["ok", "warn", "warn"]);
+  expect(appChecks("http://devbox.local", true, 2).every((row) => row.state === "ok")).toBe(true);
+  expect(appChecks("https://10.example.com", false, 2).some((row) => row.id === "local_network")).toBe(false);
+});
+
+it("opens fixed system panes and returns cancelled native repairs as failures", async () => {
+  const { p, ran, opened } = ports({ exit: 1, output: "Cancelled" });
+  await repair(p, "local_network");
+  expect(opened).toEqual(["x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"]);
+  expect(await repair(p, "developer")).toEqual({ ok: false, failure: { message: "Cancelled" } });
+  expect(ran[0]?.file).toBe("/usr/bin/osascript");
+  expect(ran[0]?.args.join(" ")).toContain("quoted form of account");
+});
 afterEach(() => {
   for (const h of homes.splice(0)) fs.rmSync(h, { recursive: true, force: true });
 });

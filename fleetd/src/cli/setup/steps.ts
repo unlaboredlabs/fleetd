@@ -130,6 +130,5 @@ export function guide(step: any): string {
   });
   const after = step.fieldsNote ?? (step.place ? `In the app: ${placeWords(step.place)}.` : undefined);
   if (after) out.push("", after);
-  if (step.test) out.push("", `Test: ${String(step.test).replace(/\.+$/, "")}.`);
   return out.join("\n");
 }

@@ -165,7 +165,7 @@ export interface TaskPorts {
   /** Ends the thread's claude process; resolves only once the node saw it exit. `superseded`: the task moved to a newer threadRef, so the node refuses to run this one again. */
   stop(thread: ThreadRef, opts?: { superseded?: boolean }): Promise<void>;
   /** The node deletes the thread's worktree and the build output in it; fine too when it has no such session. */
-  removeWorktree(thread: ThreadRef): Promise<void>;
+  removeWorktree(thread: ThreadRef, superseded?: boolean): Promise<void>;
   /** The task ended: its agent's claude (and a VM's box) goes, unless the node sees it may still go on by itself. */
   stopIdle(thread: ThreadRef): Promise<void>;
   /** Why the disk guard or the usage brake holds new agents on the machine. */
@@ -390,9 +390,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       ),
     stopIdle: (thread) =>
       call(async () => void (await ex().call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, idle: true }, STOP_TIMEOUT_MS))),
-    removeWorktree: async (thread) => {
+    removeWorktree: async (thread, superseded) => {
       try {
-        await ex().call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, removeWorktree: true }, STOP_TIMEOUT_MS);
+        await ex().call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, removeWorktree: true, ...(superseded ? { superseded } : {}) }, STOP_TIMEOUT_MS);
       } catch (error) {
         if (error instanceof ExecutorError && error.kind === "thread_not_found") return;
         throw portError(error);

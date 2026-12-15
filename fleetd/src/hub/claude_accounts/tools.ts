@@ -15,6 +15,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import type { RunnerInfo } from "../../shared/sessions.ts";
 import { claudeAccountOverride } from "../doctor/checks.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
+import type { Link } from "../link/server.ts";
 import { resumeAllIntros } from "../projects/intro.ts";
 import { invalidateServed } from "../projects/served.ts";
 import { store } from "../store/hub_store.ts";
@@ -108,25 +109,30 @@ export function register(tools: Registry): void {
     }
     // A key Claude refuses is never saved: no machine gets it, and the one before it stays (S3 of the Nov 26 sweep).
     if (seals.length > 0 && (await keyRefused(hub, seals, endpoint))) throw new ToolError("invalid", KEY_REFUSED, KEY_REFUSED_FIX);
-    const [held, problems] = await relay(hub, { kind: "hub" }, seals, endpoint, before?.sealedOn ?? []);
-    if (held.length === 0) throw noneTook(problems);
-    // A new key or endpoint was never tried.
-    const api = {
-      ...(endpoint !== undefined ? { endpoint } : {}),
-      sealedOn: held,
-      updatedAt: isoMs(hub.clock.now()),
-      updatedBy: refOf(by),
-    };
-    s.putHubApi(api);
-    // A lead Claude refused for its sign-in carries on with this one.
-    signedInAgain(hub);
-    // A machine the app didn't seal to (one joined since its list was read) gets it from one that holds it.
-    void spread(hub);
-    return {
-      hubApi: api,
-      missingOn: missingOn(hub, api.sealedOn),
-      next: withProblems(`${STARTED_NEXT} Press Test to try it with one tiny claude call.`, problems),
-    };
+    const release = hub.peek<Link>("link")?.deferReadyUntilAccountSaved(seals.map((seal) => seal.machineId));
+    try {
+      const [held, problems] = await relay(hub, { kind: "hub" }, seals, endpoint, before?.sealedOn ?? []);
+      if (held.length === 0) throw noneTook(problems);
+      // A new key or endpoint was never tried.
+      const api = {
+        ...(endpoint !== undefined ? { endpoint } : {}),
+        sealedOn: held,
+        updatedAt: isoMs(hub.clock.now()),
+        updatedBy: refOf(by),
+      };
+      s.putHubApi(api);
+      // A lead Claude refused for its sign-in carries on with this one.
+      signedInAgain(hub);
+      // A machine the app didn't seal to (one joined since its list was read) gets it from one that holds it.
+      void spread(hub);
+      return {
+        hubApi: api,
+        missingOn: missingOn(hub, api.sealedOn),
+        next: withProblems(`${STARTED_NEXT} Press Test to try it with one tiny claude call.`, problems),
+      };
+    } finally {
+      release?.();
+    }
   });
 
   tools.add("claude_hub_api_remove", async (hub, caller) => {

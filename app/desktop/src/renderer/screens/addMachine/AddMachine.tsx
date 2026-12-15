@@ -10,7 +10,7 @@
 //   - A Mac for agents (D298, D309): a 6-digit code the fleetd app on the Mac takes (MacCode.tsx), which sets it up
 //     with no terminal; Use Terminal instead shows the same line with --mac, between the hub's own guide for it (setup step "mac"): the
 //     admin block the person pastes in their own account first, and the two permission clicks at the Mac after. A
-//     machine of that name already moves into the agents' user (--rejoin). Its checks are on #/setup/mac.
+//     machine of that name already moves into the agents' user (--rejoin).
 // Repair on a machine's page opens the plan of a machine the hub reaches, or a line that enrolls it again (the agents'
 // Mac's with --mac, so it stays the agents' Mac).
 // A run goes on in the hub when the page closes; opening it again shows the run still going or the last one that
@@ -59,7 +59,7 @@ import { onWeb } from "../../src/web";
 
 const MAC_LINE = "For iOS builds and simulators.";
 
-const MAC_HEAD = "Paste both parts in Terminal on the Mac, in the account logged in at its screen.";
+const MAC_HEAD = "Use Terminal or SSH as the Mac’s signed-in user. For the first two permissions, connect with Apple Screen Sharing.";
 
 export type View =
   | { readonly kind: "choose" }
@@ -765,7 +765,7 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
           </div>
           <Text size="sm" tone="quiet">
             {mac
-              ? `${untilLine(made.join.expiresAt)} Paste it in Terminal on the Mac, logged in at its screen (su and ssh won't do). It opens Privacy & Security and waits for each grant.`
+              ? `${untilLine(made.join.expiresAt)} Paste it in Terminal or SSH. Keep Screen Sharing open for macOS prompts.`
               : `${untilLine(made.join.expiresAt)} It joins as ${made.join.machineId}${made.join.gitIdentity === undefined ? "" : `, committing as ${made.join.gitIdentity}`}.`}
           </Text>
           {onlyHereLine(made.join.hubUrl) === undefined ? null : (
@@ -809,13 +809,12 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
       )}
       {state === "joined" && !mac && !props.rejoin ? <OwnMachineOffer machineId={made?.join.machineId ?? machineId} /> : null}
       <div className={s.actions}>
-        {state === "joined" && mac && guided ? (
-          <Button variant="primary" onClick={() => (window.location.hash = "#/setup/mac")}>
-            {"Open the Mac's checks"}
-          </Button>
-        ) : state === "joined" ? (
-          <Button variant="primary" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.machines", machine: machineId }))}>
-            {`Open ${machineId}`}
+        {state === "joined" ? (
+          <Button variant="primary" onClick={() => {
+            props.onDone();
+            window.location.hash = toHash({ id: "settings", tab: "hub.machines", machine: machineId });
+          }}>
+            {mac ? "Open Mac setup" : `Open ${machineId}`}
           </Button>
         ) : null}
         {props.rejoin && state === "expired" ? (

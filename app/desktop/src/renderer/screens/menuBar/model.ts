@@ -8,7 +8,8 @@
 import type { MacCheck } from "../../../shared/contracts";
 import type { MacMenuBarRead } from "../../../shared/macMenuBar";
 import { HUB_UPDATE_WHERE, type MacPane } from "../../../shared/macSetup";
-import { checkTitle, FRESH_MS, STALL_MS } from "../macSetup/model";
+import { FRESH_MS, STALL_MS } from "../macSetup/model";
+import { checkLine, checkTitle, paneFor, setupCheck } from "../macSetup/checks";
 import type { SessionState } from "../sessions/model";
 
 export type Tone = "ok" | "warn" | "fail" | "quiet";
@@ -16,8 +17,7 @@ export type Tone = "ok" | "warn" | "fail" | "quiet";
 /** What a row's fix does: a button of the app's, or words with the exact command to paste. */
 export type Fix =
   | { readonly kind: "restart" }
-  | { readonly kind: "grant"; readonly pane: "accessibility" | "screen_recording" | "screen_capture" }
-  | { readonly kind: "open"; readonly pane: Extract<MacPane, "app_store" | "energy" | "lock_screen"> }
+  | { readonly kind: "open"; readonly pane: MacPane }
   | { readonly kind: "command"; readonly where: string; readonly command: string }
   | { readonly kind: "say"; readonly text: string };
 
@@ -115,9 +115,6 @@ export const DISK_FULL = 20e9;
 /** What the disk row says to run: simulators no installed Xcode can run any more take the most room. */
 export const DISK_COMMAND = "xcrun simctl delete unavailable";
 
-/** The checks the rows stand for; any other shows only while it isn't green. */
-const ROWED = new Set(["accessibility", "screen_recording", "screen_capture", "xcode", "ios_runtime", "tools", "keep_awake", "screen_lock"]);
-
 const toneOf = (check: MacCheck | undefined): Tone => {
   const state: string | undefined = check?.state;
   return state === "ok" ? "ok" : state === "warn" ? "warn" : state === "fail" ? "fail" : "quiet";
@@ -125,26 +122,9 @@ const toneOf = (check: MacCheck | undefined): Tone => {
 
 const WORD: Readonly<Record<Tone, string>> = { ok: "Ready", warn: "Not ready", fail: "Needs you", quiet: "Checking…" };
 
-/** A check's own fix: the App Store's button for Xcode's page, else its words and command, else its words. */
-const fixOf = (check: MacCheck): Fix | undefined => {
-  if (check.command?.startsWith('open "macappstore:') === true) return { kind: "open", pane: "app_store" };
-  if (check.command?.startsWith('open "x-apple.systempreferences:com.apple.Energy') === true) return { kind: "open", pane: "energy" };
-  if (check.command?.startsWith('open "x-apple.systempreferences:com.apple.Lock-Screen') === true) return { kind: "open", pane: "lock_screen" };
-  if (check.command !== undefined && check.command !== "") return { kind: "command", where: check.fix ?? "In Terminal at the Mac", command: check.command };
-  return check.fix === undefined || check.fix === "" ? undefined : { kind: "say", text: check.fix };
-};
-
-const checkRow = (id: string, title: string, check: MacCheck | undefined, word?: string): HealthRow => {
-  const tone = toneOf(check);
-  if (check === undefined || tone === "ok") return { id, title, tone, word: word ?? WORD[tone] };
-  const fix = fixOf(check);
-  return { id, title, tone, word: WORD[tone], detail: check.message, ...(fix === undefined ? {} : { fix }) };
-};
-
 export function healthRows(read: MacMenuBarRead, now: number): HealthRow[] {
   const h = read.health;
-  const checks = h.health?.checks ?? [];
-  const find = (id: string) => checks.find((c) => c.id === id);
+  const checks = h.health?.checks.map(setupCheck) ?? [];
   const hub = read.found.hubName;
   const rows: HealthRow[] = [];
 
@@ -168,50 +148,15 @@ export function healthRows(read: MacMenuBarRead, now: number): HealthRow[] {
     rows.push({ id: "node", title: "fleetd", tone: "ok", word: "Running" });
   }
 
-  // The permissions: one row, the first that is off with its own fix (the node asks macOS, then its pane opens). The
-  // screen capture prompt counts once a node asks it (an older node doesn't).
-  const grants = (["accessibility", "screen_recording", "screen_capture"] as const).flatMap((id) => (id === "screen_capture" && find(id) === undefined ? [] : [{ id, check: find(id) }]));
-  const off = grants.find((g) => g.check !== undefined && toneOf(g.check) !== "ok");
-  if (off?.check !== undefined) {
-    const both = grants.every((g) => g.check !== undefined && toneOf(g.check) !== "ok");
-    rows.push({
-      id: "permissions",
-      title: "Permissions",
-      tone: "fail",
-      word: both ? (grants.length === 2 ? "Both are off" : "All are off") : `${checkTitle(off.id)} off`,
-      detail: off.check.message,
-      fix: { kind: "grant", pane: off.id },
-    });
-  } else {
-    rows.push({ id: "permissions", title: "Permissions", tone: grants.some((g) => g.check === undefined) ? "quiet" : "ok", word: grants.some((g) => g.check === undefined) ? WORD.quiet : "Allowed" });
+  for (const check of checks) {
+    const tone = toneOf(check);
+    if (tone === "ok") continue;
+    const pane = paneFor(check);
+    const fix: Fix | undefined = pane !== undefined ? { kind: "open", pane }
+      : check.id === "tools" && tone === "fail" ? { kind: "restart" }
+      : check.fix ? { kind: "say", text: check.fix } : undefined;
+    rows.push({ id: check.id, title: checkTitle(check.id), tone, word: WORD[tone], detail: checkLine(check), ...(fix ? { fix } : {}) });
   }
-
-  // Xcode, and the simulator runtime that waits for it: the runtime's own words once Xcode is green.
-  const xcode = find("xcode");
-  const runtime = find("ios_runtime");
-  rows.push(toneOf(xcode) === "ok" && runtime !== undefined && toneOf(runtime) !== "ok" ? { ...checkRow("xcode", "Xcode", runtime), title: "Xcode" } : checkRow("xcode", "Xcode", xcode));
-
-  // CocoaPods, in the tools check: its version once it runs.
-  const tools = find("tools");
-  const pods = /CocoaPods (\d[\w.]*)/u.exec(tools?.message ?? "")?.[1];
-  const podsRow = checkRow("cocoapods", "CocoaPods", tools, pods?.replace(/\.$/u, ""));
-  rows.push(toneOf(tools) === "quiet" && tools !== undefined ? { ...podsRow, word: "Installing…" } : podsRow);
-
-  // Sleep: an agents' Mac that sleeps drops off its hub. Its node holds it awake, and the Mac's own setting should too.
-  const awake = find("keep_awake");
-  const sleepRow = checkRow("sleep", "Sleep", awake, "Never");
-  const after = /after (\d+) min/u.exec(awake?.message ?? "")?.[1];
-  rows.push(toneOf(awake) === "warn" ? { ...sleepRow, word: after === undefined ? "On" : `After ${after} min` } : sleepRow);
-
-  // The lock screen: while it shows, apps' windows don't and agents' clicks land on it. An older node doesn't say.
-  const lock = find("screen_lock");
-  if (lock !== undefined) {
-    const lockRow = checkRow("screen_lock", "Screen lock", lock, "Never");
-    const lockAfter = /locks (\d+) min after/u.exec(lock.message)?.[1];
-    const lockWord = toneOf(lock) === "fail" ? "Locked" : toneOf(lock) === "warn" ? (lockAfter === undefined ? "At once" : `After ${lockAfter} min`) : lockRow.word;
-    rows.push({ ...lockRow, word: lockWord });
-  }
-
   // The disk this Mac's fleetd is on.
   const disk = read.disk;
   if (disk === null) rows.push({ id: "disk", title: "Disk", tone: "quiet", word: "Unknown" });
@@ -227,16 +172,11 @@ export function healthRows(read: MacMenuBarRead, now: number): HealthRow[] {
             tone,
             word: free,
             detail: `Of ${gb(disk.totalBytes)}. Agents' jobs and simulators are refused below ${gb(DISK_FULL)}; fleetd frees ended tasks' folders, idle ones and old builds by itself.`,
-            fix: { kind: "command", where: "In Terminal at the Mac, delete the simulators no installed Xcode runs", command: DISK_COMMAND },
+            fix: { kind: "command", where: "Over SSH, delete unavailable simulators", command: DISK_COMMAND },
           },
     );
   }
 
-  // Any other setup check, only while it isn't green.
-  for (const check of checks) {
-    if (ROWED.has(check.id) || toneOf(check) === "ok" || toneOf(check) === "quiet") continue;
-    rows.push(checkRow(check.id, checkTitle(check.id), check));
-  }
   return rows;
 }
 

@@ -6,7 +6,8 @@ import { existsSync, statSync } from "node:fs";
 import type { LocalTailscale } from "../../shared/tailnet_local.ts";
 import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
-import { clip, health, type MacCheck, type MacCheckId, type MacHealth, readHealth, user } from "./common.ts";
+import { parse as consoleUsers } from "../desktop/mac/console.ts";
+import { clip, health, type MacCheck, type MacCheckId, type MacHealth, user } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import type { ToolsState } from "./tools.ts";
 import { ACCEPT, APP_STORE, FIRST_LAUNCH, inApplications, type Located, locate, name as xcodeName, switchTo } from "./xcode.ts";
@@ -73,13 +74,15 @@ export function run(probe: Probe): MacHealth {
   return health(who, [
     developer(who, probe.run("dseditgroup", ["-o", "checkmember", "-m", who, "_developer"]), probe.run("DevToolsSecurity", ["-status"])),
     xcode,
+    commandLineTools(probe.run("xcrun", ["--find", "clang"]), xcode),
     xcode.state === "ok" ? iosRuntime(probe.run("xcrun", ["simctl", "list", "runtimes"])) : waitsForXcode(),
     grant("accessibility", probe.accessibility()),
     grant("screen_recording", probe.screenRecording()),
     guiSession(who, probe.consoleUser()),
-    tools(probe.tools(), probe.pods()),
+    tools(probe.tools()),
+    cocoapods(probe.pods()),
     keepAwake(probe.awake(), sleepMinutes(probe.run("pmset", ["-g"]))),
-    screenLock(lockDelay(probe.run("sysadminctl", ["-screenLock", "status"])), consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
+    screenLock(consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
     ...tailscaleChecks(probe.tailscale()),
   ]);
 }
@@ -87,7 +90,7 @@ export function run(probe: Probe): MacHealth {
 /** What the person does at the Mac for Tailscale to come back by itself after a restart: VPN On Demand, which macOS
  * keeps through a shutdown (the app's own Launch at login doesn't stick on its standalone variant, tailscale#18042). */
 export const TAILSCALE_FIX =
-  "At the Mac, connect Tailscale from its menu bar icon, then in Tailscale's Settings turn VPN On Demand on, so it connects by itself after a restart";
+  "Open Tailscale, choose Connect, then turn on VPN On Demand in Tailscale settings to reconnect after a restart";
 
 /**
  * The Mac's Tailscale, where it has one: its simulators reach a server on another machine of the tailnet (a demo on
@@ -99,7 +102,7 @@ export function tailscaleChecks(t: LocalTailscale | undefined): MacCheck[] {
   const cost = "so its simulators can't reach servers on the tailnet, such as a demo server on another machine";
   if (t.running) return [check("tailscale", "ok", `Tailscale is connected${t.device ? ` as ${t.device}` : ""}: simulators reach servers on the tailnet.`)];
   if (t.state === "NeedsLogin" || t.state === "NeedsMachineAuth") {
-    return [check("tailscale", "warn", `Tailscale on this Mac is logged out (${t.state}), ${cost}.`, { label: "At the Mac, log in to Tailscale from its menu bar icon" })];
+    return [check("tailscale", "warn", `Tailscale on this Mac is logged out (${t.state}), ${cost}.`, { label: "Open Tailscale and choose Log In" })];
   }
   const said = t.state === "Stopped" ? "Tailscale is stopped on this Mac" : `Tailscale isn't connected on this Mac${t.state ? ` (it says ${t.state})` : ""}`;
   return [check("tailscale", "warn", `${said}, ${cost}.`, { label: TAILSCALE_FIX })];
@@ -159,10 +162,13 @@ export function developer(who: string, member: Ran, devtools: Ran): MacCheck {
   );
 }
 
-/** The developer check, when it fails: iOS simulators would hang on its password prompt, so `mac sim start` refuses
- * with its fix instead. From the node's last checks at `home`. */
-export function blocksSimulators(home: string): MacCheck | undefined {
-  return readHealth(home)?.health.checks.find((c) => c.id === "developer" && c.state === "fail");
+export function blocksSimulators(current: MacHealth | undefined): MacCheck | undefined {
+  for (const id of ["developer", "xcode", "ios_runtime"] as const) {
+    const row = current?.checks.find((item) => item.id === id);
+    if (!row) return check(id, "unknown", "Checking Developer Tools access, Xcode and the iOS runtime. Try again shortly.");
+    if (row.state !== "ok") return row;
+  }
+  return undefined;
 }
 
 /** Xcode isn't usable yet: not installed, or not the one selected. Only iOS simulators and builds wait for it, so it
@@ -184,6 +190,9 @@ export function noXcode(located: Located): MacCheck {
 
 /** A full Xcode selected at `path`: its licence, then its first launch. */
 export function xcodeReady(path: string, license: Ran, firstLaunch: Ran, version: Ran): MacCheck {
+  if (license.code === undefined || (ok(license) && firstLaunch.code === undefined)) {
+    return check("xcode", "unknown", "Xcode did not finish its setup check. fleetd will check again automatically.");
+  }
   if (!ok(license)) {
     return check("xcode", "warn", "Xcode's licence isn't accepted, so xcodebuild and simctl refuse to run. iOS simulators wait for it.", yours(ACCEPT));
   }
@@ -199,16 +208,24 @@ export function xcodeReady(path: string, license: Ran, firstLaunch: Ran, version
   return check("xcode", "ok", `${name} at ${path}, licence accepted.`);
 }
 
+export function commandLineTools(clang: Ran, xcode: MacCheck): MacCheck {
+  if (ok(clang) && clang.out.trim()) return check("command_line_tools", "ok", "Xcode command line tools are ready.");
+  if (xcode.state !== "ok") return check("command_line_tools", "unknown", "Finish Xcode setup to check the command line tools.");
+  if (clang.code === undefined) return check("command_line_tools", "unknown", "Waiting for xcrun to locate clang.");
+  return check("command_line_tools", "warn", "xcrun could not find clang.", yours("xcode-select --install"));
+}
+
 /** The simulator check while Xcode isn't usable: the Xcode check says what to do. */
 export const waitsForXcode = () => check("ios_runtime", "warn", "Waits for Xcode: the Xcode check says what it needs.");
 
 /** `xcrun simctl list runtimes`: a line like "iOS 26.0 (26.0 - 23A343) - com.apple...", without "unavailable". */
 export function iosRuntime(ran: Ran): MacCheck {
+  if (!ok(ran)) return check("ios_runtime", "unknown", "CoreSimulator did not list its runtimes. fleetd will check again automatically.");
   const line = ran.out
     .split("\n")
     .map((l) => l.trim())
     .findLast((l) => l.startsWith("iOS ") && !l.includes("unavailable"));
-  if (line !== undefined && ok(ran)) return check("ios_runtime", "ok", line.split(" - ")[0] ?? line);
+  if (line !== undefined) return check("ios_runtime", "ok", line.split(" - ")[0] ?? line);
   return check("ios_runtime", "fail", "No iOS simulator runtime is installed.", yours("xcodebuild -downloadPlatform iOS"));
 }
 
@@ -272,10 +289,10 @@ export function guiSession(who: string, console: string | undefined): MacCheck {
   );
 }
 
-export function tools(state: ToolsState, pods: Pods): MacCheck {
+export function tools(state: ToolsState): MacCheck {
   switch (state.kind) {
     case "ready":
-      return cocoapods(state.versions, pods);
+      return check("tools", "ok", state.versions);
     case "installing":
       return check("tools", "unknown", "Installing the pinned Node.js, agent-device and agent-desktop.");
     case "failed":
@@ -285,9 +302,7 @@ export function tools(state: ToolsState, pods: Pods): MacCheck {
   }
 }
 
-/** The pinned tools are in, and CocoaPods runs or not. Without it only iOS builds with Pods wait, so it warns with the
- * one command that installs it (Homebrew first where there is none). */
-function cocoapods(versions: string, pods: Pods): MacCheck {
+export function cocoapods(pods: Pods): MacCheck {
   const version =
     pods.pod && ok(pods.pod)
       ? pods.pod.out
@@ -295,7 +310,7 @@ function cocoapods(versions: string, pods: Pods): MacCheck {
           .map((l) => l.trim())
           .findLast((l) => /^[0-9]/.test(l))
       : undefined;
-  if (version !== undefined) return check("tools", "ok", `${versions} CocoaPods ${version}.`);
+  if (version !== undefined) return check("cocoapods", "ok", `CocoaPods ${version}.`);
   const missing = pods.pod
     ? `CocoaPods doesn't run (${pods.pod.out
         .split("\n")
@@ -304,51 +319,25 @@ function cocoapods(versions: string, pods: Pods): MacCheck {
     : "CocoaPods isn't installed";
   const command = pods.brew ? `${pods.brew} install cocoapods` : `${HOMEBREW_INSTALL} && ${pods.brewAt} install cocoapods`;
   return check(
-    "tools",
+    "cocoapods",
     "warn",
-    `${versions} ${missing}, so pod install and expo prebuild --platform ios don't run; everything else works.`,
+    `${missing}, so pod install and expo prebuild --platform ios don't run; everything else works.`,
     yours(command),
   );
 }
 
-/** System Settings › Lock Screen, where "Require password after screen saver begins or display is turned off" is. */
-export const LOCK_PANE = "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension";
-
-/** `sysadminctl -screenLock status`: the seconds before macOS asks for the password once the display is off (0: at
- * once), null when it never does, undefined unread. */
-export function lockDelay(ran: Ran): number | null | undefined {
-  if (/screenLock is off/u.test(ran.out)) return null;
-  const m = /screenLock delay is (\d+) seconds/u.exec(ran.out);
-  if (m) return Number(m[1]);
-  return /screenLock (delay )?is immediate/u.test(ran.out) ? 0 : undefined;
-}
-
 /** Whether the Mac's screen is locked now, from `ioreg -n Root -d1 -a` (IOConsoleLocked); undefined unread. */
 export function consoleLocked(ran: Ran): boolean | undefined {
+  try {
+    const active = consoleUsers(ran.out).find((session) => session.onConsole);
+    if (active) return active.locked;
+  } catch {}
   const m = /<key>IOConsoleLocked<\/key>\s*<(true|false)\/>/u.exec(ran.out);
   return m ? m[1] === "true" : undefined;
 }
 
-/**
- * The lock screen: while it shows, apps' new windows don't, and agents' clicks and keys land on it (Nov 22, the Mac
- * mini locked 5 min after its display went off). Locked now, it fails until someone unlocks it; a password asked
- * after the display goes off warns, with the one switch that stops it.
- */
-export function screenLock(delay: number | null | undefined, locked: boolean | undefined): MacCheck {
-  if (locked === true) {
-    return check("screen_lock", "fail", "The Mac's screen is locked, so apps' windows don't show and agents' clicks land on the lock screen.", {
-      label: "Unlock it at the Mac or over Screen Sharing, then set Require password to Never in System Settings › Lock Screen",
-    });
-  }
-  if (delay !== null && delay !== undefined) {
-    const when = delay === 0 ? "as soon as" : `${String(Math.round(delay / 60))} min after`;
-    return check("screen_lock", "warn", `The screen locks ${when} the display turns off, and agents' windows and clicks stop at the lock screen.`, {
-      label: "Set Require password after screen saver begins or display is turned off to Never in System Settings › Lock Screen",
-      command: `open "${LOCK_PANE}"`,
-    });
-  }
-  if (delay === null) return check("screen_lock", "ok", "The screen never locks by itself.");
-  return check("screen_lock", "unknown", "The node couldn't read the lock screen's setting.");
+export function screenLock(locked: boolean | undefined): MacCheck {
+  return check("screen_lock", "ok", `${locked ? "Locked. " : ""}Builds, simulators and headless app actions can run with the screen locked. Display input waits for unlock.`);
 }
 
 /** System Settings › Energy, where a desktop Mac's "Prevent automatic sleeping" is. */
@@ -457,7 +446,7 @@ export async function readMac(held: string | undefined, tools: ToolsState, tails
   const has = (name: string) => HOMEBREW_BINS.map((bin) => `${bin}/${name}`).find((p) => existsSync(p));
   const pod = has("pod");
   // The Mac's sleep and lock settings and whether it is locked now, read back by their checks from the recorded runs.
-  const settings = Promise.all([go("pmset", ["-g"]), go("sysadminctl", ["-screenLock", "status"]), go("ioreg", ["-n", "Root", "-d1", "-a"])]);
+  const settings = Promise.all([go("pmset", ["-g"]), go("ioreg", ["-n", "Root", "-d1", "-a"])]);
   const [selected, , , console, podRan] = await Promise.all([
     go("xcode-select", ["-p"]),
     go("dseditgroup", ["-o", "checkmember", "-m", who, "_developer"]),
@@ -477,7 +466,9 @@ export async function readMac(held: string | undefined, tools: ToolsState, tails
       go("xcodebuild", ["-checkFirstLaunchStatus"]),
       go("xcodebuild", ["-version"]),
     ]);
-    if (ok(licence) && ok(first)) await go("xcrun", ["simctl", "list", "runtimes"]);
+    if (ok(licence) && ok(first)) await Promise.all([go("xcrun", ["simctl", "list", "runtimes"]), go("xcrun", ["--find", "clang"])]);
+  } else if (path && dirs.has(path)) {
+    await go("xcrun", ["--find", "clang"]);
   }
   return new Recorded(runs, {
     user: who,

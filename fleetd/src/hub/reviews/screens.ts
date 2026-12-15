@@ -18,6 +18,7 @@ import {
   CHECKER_PROMPT,
   checkTitle,
   clipPart,
+  commands,
   CONFIG_PATH,
   type Config,
   forWriter,
@@ -245,7 +246,7 @@ export class Screens {
         prompt: CHECKER_PROMPT,
         pr: change.prUrl,
         ...(model ? { model, reasoning: "medium" as const } : {}),
-        screens: { start: config.start, ...(config.build ? { build: config.build } : {}) },
+        screens: commands(config, this.steps(change)),
       });
       return task.taskId;
     } catch (error) {

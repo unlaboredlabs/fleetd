@@ -756,7 +756,7 @@ export function registerLeadCalls(hub: Hub): void {
   leadCalls(hub).register("project_setup", (caller, call) => setup(hub, caller, call));
   leadCalls(hub).register("project_propose", (caller, call) => {
     onlyLead(caller, "project_propose", "A person makes a bot themselves with New bot in the app.");
-    return propose.answer(hub, caller.projectRef, call);
+    return propose.answer(hub, caller, call);
   });
   propose.fill(hub);
   tellInterrupted(hub);

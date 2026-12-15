@@ -25,7 +25,7 @@ export const CHECKER_TOOLS = ["mcp__fleetd__session_start", "mcp__fleetd__deskto
 export type Commands = { start: string; build?: string };
 
 /** A repo's `.fleetd/screen-check.json`: the paths a PR must touch to be checked (`!` excludes), and its commands. */
-export type Config = Commands & { paths: string[] };
+export type Config = Commands & { paths: string[]; startFresh?: string };
 
 /** The file's settings; throws what is wrong with it. */
 export function parseConfig(text: string): Config {
@@ -42,7 +42,18 @@ export function parseConfig(text: string): Config {
   }
   if (typeof o.start !== "string" || o.start.trim() === "") throw new Error(`${CONFIG_PATH} needs "start": the command that opens the app`);
   if (o.build !== undefined && (typeof o.build !== "string" || o.build.trim() === "")) throw new Error(`${CONFIG_PATH}'s "build" must be a command`);
-  return { paths: paths as string[], start: o.start, ...(typeof o.build === "string" ? { build: o.build } : {}) };
+  if (o.startFresh !== undefined && (typeof o.startFresh !== "string" || o.startFresh.trim() === "")) throw new Error(`${CONFIG_PATH}'s "startFresh" must be a command`);
+  return {
+    paths: paths as string[],
+    start: o.start,
+    ...(typeof o.build === "string" ? { build: o.build } : {}),
+    ...(typeof o.startFresh === "string" ? { startFresh: o.startFresh } : {}),
+  };
+}
+
+export function commands(config: Config, steps: readonly UserStep[]): Commands {
+  const fresh = steps.some(({ text }) => /\b(?:(?:new|fresh|first) (?:owner|workspace)|first[- ]run|onboarding)\b/i.test(text));
+  return { start: fresh && config.startFresh ? config.startFresh : config.start, ...(config.build ? { build: config.build } : {}) };
 }
 
 /** Whether any of `files` is one the config covers: it matches a path, and no `!` path after it excludes it. */

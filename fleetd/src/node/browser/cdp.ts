@@ -4,6 +4,9 @@
 // asked, under their id. Events go to the broker's listeners, and to the proxy unless they are on a session the
 // broker attached for itself (its sessions are as if they didn't exist to the driver).
 const CALL_TIMEOUT = 30_000;
+/** How long and how many of the events the proxy's next listener is kept (`holdProxyEvents`). */
+const HOLD_EVENTS_MS = 10_000;
+const HOLD_EVENTS_MAX = 10_000;
 
 export type Event = { method: string; params: Record<string, unknown>; sessionId?: string };
 export type Message = { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string; [k: string]: unknown };
@@ -29,6 +32,8 @@ export class Cdp {
   private readonly attaching = new Map<string, Event[]>();
   private readonly listeners = new Set<(e: Event) => void>();
   private proxy: ((message: Message) => void) | undefined;
+  private held: Message[] | undefined;
+  private holdTimer: ReturnType<typeof setTimeout> | undefined;
   private next: number;
   private closed = false;
   /** Told once the connection closed, by itself or by `shut`. */
@@ -64,6 +69,7 @@ export class Cdp {
     for (const w of this.waiting.values()) if (w.kind !== "proxy") w.reject(new Error("the browser closed"));
     this.waiting.clear();
     this.listeners.clear();
+    this.stopHolding();
     this.proxy = undefined;
     for (const fn of this.closes.splice(0)) fn();
   }
@@ -143,9 +149,39 @@ export class Cdp {
     return () => this.listeners.delete(fn);
   }
 
-  /** The proxy's listener: answers to its commands, and the events the driver may see. One at a time. */
+  /** The proxy's listener: answers to its commands, and the events the driver may see. One at a time. A listener
+   * after `holdProxyEvents` gets what was kept first. */
   proxyEvents(fn: ((message: Message) => void) | undefined): void {
+    const held = this.held;
+    this.stopHolding();
     this.proxy = fn;
+    if (fn && held) for (const m of held) fn(m);
+  }
+
+  /**
+   * Keeps the events the driver may see until the proxy's next listener, with none now: the agent's connection that
+   * the in-box driver hands to the proxy at a seal (box_driver.ts) misses none of them on its way. At most
+   * HOLD_EVENTS_MAX of them, for HOLD_EVENTS_MS: the driver gives up on its way here sooner, and closes its socket.
+   */
+  holdProxyEvents(): void {
+    if (this.proxy || this.closed) return;
+    const held: Message[] = [];
+    this.held = held;
+    this.proxy = (m) => {
+      if (held.length < HOLD_EVENTS_MAX) held.push(m);
+    };
+    this.holdTimer = setTimeout(() => {
+      if (this.held !== held) return;
+      this.stopHolding();
+      this.proxy = undefined;
+    }, HOLD_EVENTS_MS);
+    (this.holdTimer as { unref?: () => void }).unref?.();
+  }
+
+  private stopHolding(): void {
+    clearTimeout(this.holdTimer);
+    this.holdTimer = undefined;
+    this.held = undefined;
   }
 
   isOwn(session: string): boolean {

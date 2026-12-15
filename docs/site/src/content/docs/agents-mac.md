@@ -42,6 +42,13 @@ switches the agents' Mac alone.
 
 ## Set it up {#setup}
 
+**No display?** Enable [Screen Sharing](https://support.apple.com/guide/mac-help/turn-screen-sharing-on-or-off-mh11848/mac)
+once in person, or have your [device manager enable remote control](https://support.apple.com/en-us/102024).
+Then sign in with Apple Screen Sharing for the first two grants. If fleetd already has both, skip this step.
+SSH alone doesn't create a desktop login. Starting a service with `launchctl` isn't a supported way to grant control;
+[Apple says](https://support.apple.com/guide/remote-desktop/enable-remote-management-apd8b1c65bd/mac) `kickstart`
+can't enable Screen Sharing on macOS 12.1 or later.
+
 ### From the fleetd app {#app}
 
 1. On your main computer, open **Settings › Workspace › Machines**, click **+**, then **A Mac for agents**. It shows a
@@ -51,21 +58,27 @@ switches the agents' Mac alone.
 3. Type the code. The app finds your workspace, installs fleetd and joins.
 4. Click **Allow** for **Accessibility**, then **Screen Recording**, and turn on **fleetd** in each System Settings
    pane that opens. Then click **Allow** in macOS's screen capture prompt.
-5. Wait for the checks to turn green.
+5. Follow the remaining checks in the same list. **Enable access** lets developers debug without repeated password
+   prompts. Approve only if you want this on the Mac. End any recorded screen before entering a password in Screen Sharing.
+   From any computer, **Mac setup** on the machine page shows what’s left. **Open on Mac** brings up the right
+   pane in the live view. **Copy SSH command** copies a command to run in your own SSH session as the signed-in user.
 
 The code works once, for 10 minutes.
 
 ### In Terminal {#terminal}
 
-Choose **Use Terminal instead** under the code. Then, at the Mac's screen (not over ssh):
+Choose **Use Terminal instead** under the code. In Terminal or over SSH as the signed-in user:
 
 1. Run the Xcode block below once, if Xcode is installed.
-2. Paste the join line it gives you. It installs fleetd, joins as the agents' Mac, and asks for the two permissions.
+2. Paste the join line. Approve the prompts in Screen Sharing. If the installer ran without a terminal, run
+   `fleetd node grants --ask accessibility` and then `fleetd node grants --ask screen_recording` over SSH.
+   The signed-in user's fleetd service requests each grant in their desktop session, not in the SSH terminal.
+   If macOS asks about direct capture, run `fleetd node grants --ask screen_capture` and choose **Allow**.
 
 #### Xcode, once {#xcode}
 
 ```sh
-sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch
+sudo xcodebuild -license && sudo xcodebuild -runFirstLaunch
 sudo DevToolsSecurity -enable
 sudo dseditgroup -o edit -a "$(id -un)" -t user _developer
 ```
@@ -79,24 +92,26 @@ Store, and an iOS runtime with `xcodebuild -downloadPlatform iOS`.
 curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=<code> sh -s -- --join http://devbox.example.ts.net:4790 --machine-id mac --mac --version <workspace version>
 ```
 
-Run it logged in at the Mac's screen, or over Screen Sharing. The code works once, for 15 minutes.
+The code works once, for 15 minutes.
 
 #### CocoaPods {#cocoapods}
 
-`pod install` needs CocoaPods from Homebrew:
+`pod install` needs CocoaPods. Once Xcode and its command line tools are ready, fleetd uses an existing Homebrew
+installation to install missing CocoaPods. It never uses `sudo` or installs Homebrew itself. If installation fails,
+the CocoaPods check shows the command to run:
 
 ```sh
 /opt/homebrew/bin/brew install cocoapods
 ```
 
-### Keep it awake and unlocked {#awake}
+### Working while locked {#awake}
 
-Agents can't see or click a locked screen. In System Settings:
+fleetd keeps the Mac awake, not the display. Builds, simulators and shell jobs don't need an unlocked screen.
+Agents can use `agent_desktop` to read an app's accessibility tree and act on its controls without moving the pointer.
+Physical clicks, keys and screenshots need an unlocked display. Keep your screen lock and FileVault on.
+In **Energy**, turn on **Prevent automatic sleeping when the display is off**.
 
-- **Lock Screen**: set **Require password after screen saver begins or display is turned off** to **Never**.
-- **Energy**: turn on **Prevent automatic sleeping when the display is off**.
-
-After a restart, log in to the Mac again: with FileVault on, fleetd can't start until you do.
+After a restart, follow the sign-in notice on the machine page. A locked disk must be unlocked before fleetd can start.
 
 ### A user of its own {#own-user}
 
@@ -109,7 +124,7 @@ sudo dseditgroup -o edit -a agents -t user _developer
 chmod 700 ~
 ```
 
-Then log in as fleetd agents at the Mac's screen and run setup there.
+Then sign in as fleetd agents through Screen Sharing and run setup as that user.
 
 ## How agents use it {#use}
 
@@ -297,10 +312,19 @@ The Mac's page, the menu bar icon on the Mac and `fleetd doctor` show what's wro
 | Developer tools | The [Xcode block](#xcode) |
 | Xcode | Install it from the App Store, or select it with `sudo xcode-select -s` |
 | iOS runtime | `xcodebuild -downloadPlatform iOS` |
-| Screen lock, sleep | [Keep it awake and unlocked](#awake) |
-| Tools | `brew install cocoapods`; the Mac must reach nodejs.org and npmjs.org |
+| Screen lock, sleep | [Working while locked](#awake) |
+| Notifications | Allow fleetd in System Settings › Notifications |
+| Local Network | For a local workspace, check fleetd in Privacy & Security › Local Network and check the connection |
+| Automation, Full Disk Access | Not required: fleetd uses Accessibility and its own files. Leave these off. |
+| Command Line Tools | `xcode-select --install` |
+| Tools | The Mac must reach nodejs.org and npmjs.org |
+| CocoaPods | [Install with Homebrew](#cocoapods) if automatic installation fails |
 | Disk | [Disk space](#disk) |
-| Tailscale (only on a Mac that has it) | Connect it from its menu bar icon, and turn on **VPN On Demand** in Tailscale's Settings so it reconnects by itself after a restart |
+| Tailscale (only on a Mac that has it) | Choose **Connect** in Tailscale and enable **VPN On Demand** to reconnect after a restart |
+
+If the workspace uses a Tailscale address, the agents’ Mac asks macOS once at node startup to reconnect the
+existing, enabled Tailscale VPN. It skips this if another VPN is connected or connecting. It never signs in, changes
+VPN settings or reconnects after you disconnect a working session.
 
 macOS asks again for Screen Recording from time to time. If a permission still reads off, run `fleetd node restart`
 on the Mac.

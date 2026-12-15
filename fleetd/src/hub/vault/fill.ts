@@ -1,37 +1,14 @@
 // Where and how often a vault item fills (calls.ts runs the fills): the hourly limits, which sites a page's host is on,
 // and which item a fill names.
+import { onSite } from "../../../../app/desktop/src/shared/contracts/vaultSite.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { ItemRow } from "./item.ts";
 
 /** 30 fills an hour per item per project; 300 an hour per browser host. */
 export const FILLS_PER_ITEM_HOUR = 30;
 export const FILLS_PER_HOST_HOUR = 300;
-/** Hosts many strangers share: an item for one matches only that exact host, never a neighbour. */
-export const SHARED_HOSTING = [
-  "github.io",
-  "vercel.app",
-  "netlify.app",
-  "pages.dev",
-  "herokuapp.com",
-  "web.app",
-  "firebaseapp.com",
-  "azurewebsites.net",
-  "cloudfront.net",
-  "appspot.com",
-];
 
-/**
- * Whether a page on `host` is the item's `site`: the same host, or a subdomain of it. A site with no dot never
- * matches, a bare shared-hosting suffix never matches, and a site on shared hosting matches only itself.
- */
-export function onSite(host: string, site: string): boolean {
-  const h = host.toLowerCase();
-  const s = site.toLowerCase();
-  if (!s.includes(".") || SHARED_HOSTING.includes(s)) return false;
-  if (h === s) return true;
-  if (SHARED_HOSTING.some((x) => s === x || s.endsWith(`.${x}`))) return false;
-  return h.endsWith(`.${s}`);
-}
+export { onSite, SHARED_HOSTING } from "../../../../app/desktop/src/shared/contracts/vaultSite.ts";
 
 export const onAny = (host: string, sites: string[] | undefined) => (sites ?? []).some((s) => onSite(host, s));
 

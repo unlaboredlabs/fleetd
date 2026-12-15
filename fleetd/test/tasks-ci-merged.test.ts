@@ -4,11 +4,55 @@ import { expect, test } from "bun:test";
 import { type CiReads, type Merge, mergeOf, pollCiWaits, type Read, type Target, targetUrl } from "../src/hub/tasks/ci_wait.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
 const PR = "https://github.com/acme/shop/pull/7";
 const PR2 = "https://github.com/acme/shop/pull/8";
+
+test("a slow removal coalesces later pages and retires verified earlier threads even on the current machine", async () => {
+  const kit = await ended();
+  const gate = Promise.withResolvers<void>();
+  try {
+    const stored = TaskRecords.get(kit.hub.db.conn, "T1")!;
+    const previous = ["first", "second"].map((threadId) => ({ machineId: "devbox", threadId }));
+    stored.task.previousThreads = [...previous, { machineId: P.machineId, threadId: "earlier" }];
+    TaskRecords.put(kit.hub.db.conn, stored);
+    const remove = kit.ports.removeWorktree;
+    kit.ports.removeWorktree = async (thread) => {
+      await gate.promise;
+      await remove(thread);
+    };
+    const first = kit.t.reconcileStorage("devbox", ["first"]);
+    await kit.t.reconcileStorage("devbox", ["second", "first", "unknown"]);
+    gate.resolve();
+    await first;
+    await kit.t.reconcileStorage(P.machineId, ["earlier", "unknown"]);
+    expect(kit.ports.removed).toEqual(stored.task.previousThreads);
+    expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, "T1")).toBe(false);
+  } finally {
+    gate.resolve();
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a node's ledger corrects a stale removal receipt only after the current task's leases end", async () => {
+  const kit = await ended();
+  try {
+    await kit.waitMerged(PR);
+    kit.hub.db.conn.run("UPDATE tasks SET worktree = 'removed'");
+    await kit.t.reconcileStorage(P.machineId, ["s1"]);
+    expect(kit.ports.removed).toEqual([]);
+    kit.hub.db.conn.run("DELETE FROM ci_waits");
+    await kit.t.reconcileStorage("devbox", ["s1"]);
+    expect(kit.ports.removed).toEqual([]);
+    await kit.t.reconcileStorage(P.machineId, ["s1", "s1"]);
+    expect(kit.ports.removed).toEqual([{ machineId: P.machineId, threadId: "s1" }]);
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
 
 /** GitHub as the test sets it: each target's read, running until set; each PR's way to merging, pending until set. */
 class Reads implements CiReads {

@@ -25,7 +25,7 @@ describe("agent-mcp", () => {
   test("a worker sees only report, ask_lead, its brief, agents, CI, helpers, decisions, reviews, images, artifacts, share links, attachments and browser", () => {
     expect(names("worker")).toEqual([
       "agents", "decisions_search", "report", "ask_lead", "brief_read", "agent_message", "wait_ci", "start_helper", "monitor", "review_read", "chat_file", "publish_artifact",
-      "share_port", "artifact_read", "attachment_read", "session_start", "desktop", "session_end", "request_takeover", "fill_credential", "fill_address",
+      "share_port", "artifact_read", "attachment_read", "session_start", "browser_check", "desktop", "session_end", "request_takeover", "fill_credential", "fill_address",
       "vault_items", "vault_store", "request_sign_in",
     ]);
     const lead = names("lead");
@@ -46,6 +46,13 @@ describe("agent-mcp", () => {
     expect(lead).not.toContain("ask_lead");
     // A worker calling a lead's tool by name gets nothing sent.
     expect(refusal(() => callOf("worker", "spawn_agent", {}))).toBe("No tool spawn_agent here.");
+  });
+
+  test("spawn_agent offers only hosted placement and leaves it unset by default", () => {
+    const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
+    expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("placement");
+    expect(callOf("lead", "spawn_agent", { ...input, placement: "hosted" }).placement).toBe("hosted");
+    expect(refusal(() => callOf("lead", "spawn_agent", { ...input, placement: "devbox" }))).toContain("expected `hosted`");
   });
 
   test("a linked command is a separate, closed, lead-only operation", () => {

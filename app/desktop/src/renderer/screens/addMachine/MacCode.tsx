@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from "react";
 import type { MacCodeCreateOutput } from "../../../shared/contracts";
 import { useData, useDataLayer } from "../../src/data/react";
 import { Button, StateGlyph, Text } from "../../ui";
-import { useServes } from "../admin/role";
 import { errorText, useHubCall } from "../settings/hub";
 import { toHash } from "../shell/routes";
 import { Head } from "./Head";
@@ -35,8 +34,6 @@ export function MacCode(props: { onLine: () => void; onBack: () => void; onDone:
   // wrong codes, or revoked.
   const [hubState, setHubState] = useState<string>();
   const machineId = made?.out.machineId;
-  // The Mac's checks are setup's (#/setup/mac); fleetd cloud has none, so its page is the machine's, as any other.
-  const checks = useServes("setup_list");
   const online = useData((d) => (machineId === undefined ? false : (d.machines[machineId]?.status ?? "offline") !== "offline"));
   const linked = useData((d) => (machineId === undefined ? undefined : d.live.machines[machineId]?.linkedSince));
 
@@ -84,7 +81,7 @@ export function MacCode(props: { onLine: () => void; onBack: () => void; onDone:
       <Head title="A Mac for agents" line="It runs no agents and holds none of your keys. Your own account on it is fine." />
       <ol className={s.macSteps}>
         <li>
-          <Text size="sm">On the Mac, open the fleetd app (download it from fleetd.sh) and choose Set up this Mac for agents.</Text>
+          <Text size="sm">No display? Enable Apple Screen Sharing once, in person or through device management. Connect and choose Set up this Mac for agents in fleetd.</Text>
         </li>
         <li>
           <Text size="sm">Type this code there:</Text>
@@ -114,13 +111,12 @@ export function MacCode(props: { onLine: () => void; onBack: () => void; onDone:
       )}
       {error !== undefined && made !== undefined ? <Text tone="danger">{error}</Text> : null}
       <div className={s.actions}>
-        {state === "joined" && checks ? (
-          <Button variant="primary" onClick={() => (window.location.hash = "#/setup/mac")}>
-            {"Open the Mac's checks"}
-          </Button>
-        ) : state === "joined" ? (
-          <Button variant="primary" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.machines", machine: machineId ?? "mac" }))}>
-            {`Open ${machineId ?? "mac"}`}
+        {state === "joined" ? (
+          <Button variant="primary" onClick={() => {
+            props.onDone();
+            window.location.hash = toHash({ id: "settings", tab: "hub.machines", machine: machineId ?? "mac" });
+          }}>
+            Open Mac setup
           </Button>
         ) : null}
         {(state !== undefined && (macCodeOver(state) || state === "used")) || (made === undefined && error !== undefined) ? (
