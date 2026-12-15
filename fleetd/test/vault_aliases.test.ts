@@ -247,23 +247,73 @@ test("a key answered for one order goes to the bot's next order with no new form
   expect(k.node.orderFiles.get("p1/W9")?.get("CLOUD_BUILDS_TOKEN")).toBe("planted-reuse-1");
 });
 
-test("a kept answer the person deleted is asked for again; an order variable nobody asked for still goes with its order", async () => {
+test("a kept answer the person deleted stays in the trash its 30 days and is asked for again; restored, it is given again; an order variable nobody asked for still goes with its order", async () => {
   const a = approvals(k.hub);
   a.deps.hooks.orderRefusal = async () => undefined;
+  const ask = (n: number) => a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W${n}`, text: "npm" });
+  const trash = () => k.v.store.select("1 = 1", [], true).map((row) => row.itemId);
   openOrder(8);
-  const asked = await a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W8`, text: "npm" });
-  await k.call(k.ownerDevice, "secret_submit", { requestId: asked.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-2"))) });
+  await k.call(k.ownerDevice, "secret_submit", { requestId: (await ask(8)).requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-2"))) });
   await k.call(k.ownerDevice, "vault_save", { kind: "env", scope: "order", ...PROJECT, workstreamId: "W8", envName: "BY_HAND", secret: true, sealed: k.sealToHub({ value: "planted-reuse-3" }) });
   k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n = 8").run();
   dropClosed(k.hub);
   expect(items().map((row) => row.envName)).toEqual(["NPM_TOKEN"]);
-  // The person takes it out of the bot's Vault: the next order's request opens a form.
-  await k.call(k.ownerDevice, "vault_delete", { itemId: items()[0]!.itemId });
+  // The person takes it out of the bot's Vault: it is in the trash past the sweep, and the next order's request opens a form.
+  const { itemId } = items()[0]!;
+  await k.call(k.ownerDevice, "vault_delete", { itemId });
   dropClosed(k.hub);
-  expect(k.hub.db.all("SELECT 1 FROM vault_items")).toHaveLength(0);
+  expect(items()).toHaveLength(0);
+  expect(trash()).toEqual([itemId]);
   openOrder(9);
-  expect((await a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W9`, text: "npm" })).state).toBe("open");
+  expect((await ask(9)).state).toBe("open");
   expect(k.node.orderFiles.get("p1/W9")).toBeUndefined();
+  // Restored within its 30 days it is the bot's answer again: another order gets it with no form.
+  await k.call(k.ownerDevice, "vault_restore", { itemId });
+  dropClosed(k.hub);
+  openOrder(10);
+  expect((await ask(10)).state).toBe("stored");
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W10")?.get("NPM_TOKEN")).toBe("planted-reuse-2");
+});
+
+test("a deleted kept answer stays in its trash when the person then enters a new value for the bot's next order", async () => {
+  const a = approvals(k.hub);
+  a.deps.hooks.orderRefusal = async () => undefined;
+  const ask = (n: number) => a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W${n}`, text: "npm" });
+  const submit = async (n: number, value: string) => k.call(k.ownerDevice, "secret_submit", { requestId: (await ask(n)).requestId, sealed: b64(seal(k.hubPub(), Buffer.from(value))) });
+  openOrder(8);
+  await submit(8, "planted-reuse-15");
+  k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n = 8").run();
+  dropClosed(k.hub);
+  const { itemId } = items()[0]!;
+  await k.call(k.ownerDevice, "vault_delete", { itemId });
+  // The bot's next order asks: a form, and the person enters another value. The old one is no answer any more.
+  openOrder(9);
+  await submit(9, "planted-reuse-16");
+  dropClosed(k.hub);
+  expect(k.v.store.select("1 = 1", [], true).map((row) => row.itemId)).toEqual([itemId]);
+  expect(items().map((row) => [row.workstreamId, row.envName])).toEqual([["W9", "NPM_TOKEN"]]);
+});
+
+test("a kept answer of a closed order can't be changed on the bot's Vault page: a save is refused, not acknowledged and lost at the next sweep", async () => {
+  const a = approvals(k.hub);
+  a.deps.hooks.orderRefusal = async () => undefined;
+  const ask = (n: number) => a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W${n}`, text: "npm" });
+  openOrder(8);
+  const { fingerprint } = await k.call<{ fingerprint: string }>(k.ownerDevice, "secret_submit", { requestId: (await ask(8)).requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-13"))) });
+  k.hub.db.conn.query("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done') WHERE n = 8").run();
+  dropClosed(k.hub);
+  const { itemId } = items()[0]!;
+  const replaced = await refusal(k.call(k.ownerDevice, "vault_save", { itemId, sealed: k.sealToHub({ value: "planted-reuse-14" }) }));
+  expect(replaced).toMatchObject({ code: "invalid", message: expect.stringContaining("order is closed"), fix: expect.stringContaining("Delete it") });
+  expect((await refusal(k.call(k.ownerDevice, "vault_save", { itemId, envName: "NPM_OTHER_TOKEN" }))).code).toBe("invalid");
+  // Nothing changed, so the sweep keeps it and the bot's next order still gets it with no form.
+  dropClosed(k.hub);
+  expect(items()).toMatchObject([{ itemId, envName: "NPM_TOKEN", meta: { fingerprint } }]);
+  openOrder(9);
+  expect((await ask(9)).state).toBe("stored");
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W9")?.get("NPM_TOKEN")).toBe("planted-reuse-13");
 });
 
 test("a kept answer never takes the place of another value under the same name in the order it goes to", async () => {

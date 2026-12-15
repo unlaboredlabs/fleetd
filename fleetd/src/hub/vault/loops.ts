@@ -145,7 +145,8 @@ export function injected(hub: Hub, r: ProjectRef, order: string | undefined, thr
  * Order variables of orders now closed go for good, as their node files do; but for the bot's answer to a key, the
  * value a person last entered for it (`isAnswer`, of `keyAnswers`): the vault keeps that one, delivered nowhere, so
  * the bot's next order that asks for the key gets it and nobody enters it twice (items.ts `reuseSecret`). It goes once
- * a newer answer to its key takes its place, or when a person deletes it on the bot's Vault page.
+ * a newer answer to its key takes its place, or when a person deletes it on the bot's Vault page: a deleted variable
+ * of a closed order stays in the trash its 30 days, as any item.
  */
 export function dropClosed(hub: Hub): void {
   const v = vault(hub);
@@ -158,7 +159,9 @@ export function dropClosed(hub: Hub): void {
   // Each bot's answer per key, read once per bot.
   const answers = new Map<string, HumanRequest[]>();
   const kept = (row: ItemRow | undefined): boolean => {
-    if (!row || row.machineId === undefined || row.projectId === undefined || row.deletedMs !== undefined) return false;
+    if (!row || row.machineId === undefined || row.projectId === undefined) return false;
+    // One in the trash stays there its 30 days, to restore, the bot's answer still or not (`purgeTrash` takes it after).
+    if (row.deletedMs !== undefined) return true;
     const r = { machineId: row.machineId, projectId: row.projectId };
     const key = `${r.machineId}/${r.projectId}`;
     if (!answers.has(key)) answers.set(key, [...approvals(hub).answers(r).values()]);
