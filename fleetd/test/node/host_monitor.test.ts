@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
+import { followJob } from "../../src/cli/mac_tool.ts";
 import * as agy from "../../src/node/runner/antigravity_spec.ts";
 import { marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
@@ -48,6 +49,61 @@ function fakeChild() {
 }
 
 describe("host monitor", () => {
+  test("mac logs follows only the session's job through the host and wakes once with status and tail", async () => {
+    const dir = tempDir();
+    const commands: string[] = [];
+    const requests: Record<string, unknown>[] = [];
+    const wakes: string[] = [];
+    const ended = Promise.withResolvers<void>();
+    const monitors = new HostMonitors({
+      env: {}, marker: "test-monitor", cwd: dir, dir,
+      onWake: (text) => wakes.push(text), onAllEnded: ended.resolve,
+      spawn: ((_: string, args: string[]) => {
+        commands.push(args[1]!);
+        return fakeChild();
+      }) as never,
+      macLogs: (job, output) => followJob(job, true, async (step) => {
+        requests.push(step);
+        const done = step.offset !== 0;
+        const data = Buffer.from(done ? "last line\n" : `first line\n${"a".repeat(5000)}`);
+        return { ok: { step: "logs", dataB64: data.toString("base64"), offset: data.length, done, exitCode: 23 } };
+      }, undefined, output),
+    });
+    cleanups.push(() => monitors.stop());
+    expect(monitors.arm({ command: "mac logs 11 -f", description: "simulator build" }).ok).toBe(true);
+    expect(commands).toEqual([]);
+    await ended.promise;
+    expect(requests).toEqual([{ step: "logs", job: 11, offset: 0 }, { step: "logs", job: 11, offset: 5011 }]);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toContain("exited (code 23)");
+    expect(wakes[0]).toContain("last line");
+    expect(wakes[0]).not.toContain("first line");
+    expect(monitors.hasActive()).toBe(false);
+    for (const command of ["mac logs 11 -f; mac kill 11", "mac run echo hi", "mac logs 11 -f | tail"]) monitors.arm({ command });
+    expect(commands).toHaveLength(3);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("timing out a Mac log monitor stops following without signalling the job or waking twice", async () => {
+    const dir = tempDir();
+    const wakes: string[] = [];
+    const stopped = Promise.withResolvers<void>();
+    const monitors = new HostMonitors({
+      env: {}, marker: "test-monitor", cwd: dir, dir, onWake: (text) => wakes.push(text),
+      macLogs: async (job, output) => {
+        output.signal.addEventListener("abort", () => stopped.resolve());
+        await stopped.promise;
+        return job;
+      },
+    });
+    cleanups.push(() => monitors.stop());
+    monitors.arm({ command: "mac logs 4 --follow", timeout_ms: 1 });
+    await stopped.promise;
+    expect(monitors.hasActive()).toBe(false);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toContain("timed out");
+  });
+
   test("agent-mcp monitor arms a command on HostMonitors and wakes on output and exit", async () => {
     const dir = tempDir();
     const wakes: string[] = [];

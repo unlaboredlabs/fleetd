@@ -21,6 +21,7 @@ import { addCommand, type HubSetup, type MachineSetup, restartCommand } from "./
 import { clip, machineEntry, manual, placed, settingsFile } from "./entry.ts";
 import { guide } from "./guide.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+import { macLoginSummary } from "../outage/rules.ts";
 
 export { claudeAccountOverride, clip } from "./entry.ts";
 
@@ -440,7 +441,7 @@ export function machineOnline(machine: MachineView, setup: MachineSetup | undefi
   const restart = () =>
     manual(setup?.runByHand === undefined ? `Restart fleetd on ${id}` : `Start fleetd on ${id}: it runs there without a service`, restartCommand("node", setup));
   if (machine.status === "offline") {
-    return machineEntry(id, "online", "fail", `${id} is offline (last seen ${machine.lastSeenAt}).`, restart());
+    return machineEntry(id, "online", "fail", `${id} is offline (last seen ${machine.lastSeenAt}).`, machine.agentsMac ? undefined : restart());
   }
   if (machine.status === "degraded") {
     const reason = machine.degradedReason ?? "fleetd there reports a problem";
@@ -900,7 +901,8 @@ export const desktopSessions = (machineId: string, offline: boolean, health?: Sc
 
 /** The agents' Mac's setup checks (`mac_<check>`), as its node ran them last, from its heartbeat. */
 export function macSetup(machineId: string, offline: boolean, health: MacHealth | undefined): DoctorCheck[] {
-  if (!health || offline) return [];
+  if (offline) return [machineEntry(machineId, "mac_login", "fail", macLoginSummary(machineId))];
+  if (!health) return [];
   return health.checks.map((c) => {
     const status: DoctorStatus = c.state === "ok" || c.state === "warn" || c.state === "fail" ? c.state : "unknown";
     const fix = c.fix === undefined ? undefined : manual(`${c.fix}; ${machineId} checks again within a minute`, c.command);

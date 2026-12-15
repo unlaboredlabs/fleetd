@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link, NodeCommands } from "../src/hub/link/index.ts";
-import { tellEnded } from "../src/hub/mac_tool/index.ts";
+import { registerLeadCalls, tellEnded } from "../src/hub/mac_tool/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
@@ -12,9 +12,32 @@ import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
 import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
+import { CAP_AGENTS_MAC } from "../src/shared/screens_wire.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
+
+test("the Mac checks ended folders on link without waiting for a periodic sweep", async () => {
+  const { hub, clock, link, done } = testHub();
+  const mac = testNode();
+  try {
+    registerLeadCalls(hub);
+    addMachine(hub, "devbox", { agentsMac: true });
+    const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
+    const { taskId } = TaskRecords.create(hub.db.conn, {
+      taskId: "", projectRef: P, workstreamId: "W1", kind: "write", state: "done", title: "finished", prompt: "", attempt: 1, createdAt, endedAt: createdAt,
+    });
+    const dir = join(host(mac.node).root, taskId);
+    mkdirSync(dir, { recursive: true });
+    utimesSync(dir, 1, 1);
+    link.answer = async (_, frame) => ended(mac.node, frame as unknown as NodeAction);
+    link.link("devbox", [CAP_AGENTS_MAC]);
+    await until(() => !existsSync(dir) && !hub.db.conn.query("SELECT 1 FROM mac_removals").get());
+  } finally {
+    mac.done();
+    done();
+  }
+});
 
 test("the Mac keeps quiet folders through Monitor, CI, helper and lead waits, then cleans them when the waits are gone", async () => {
   const { hub, clock, link, done } = testHub();

@@ -118,6 +118,7 @@ export class MacSims {
   cap: number | undefined;
   /** Whether the agents' Mac has disk space for speculative boots. An admitted start still gets its clone. */
   diskRoom: () => boolean = () => true;
+  diskFull: () => boolean = () => false;
   /** The agents whose start took its turn and is getting them a simulator, not yet held: each counts in the Mac's at
    * once, since one made from nothing (`--device`) boots for a minute or two before it is held. */
   private readonly starting = new Set<string>();
@@ -334,9 +335,18 @@ export class MacSims {
     // Then those beyond the pool's plan: under memory or disk pressure every one no start waits for.
     for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
     const sets = new Map<string, Simctl>();
+    const shutdown = new Set<string>();
+    const present = new Set<string>();
     try {
-      for (const d of await this.simulators.simctl.devices()) if (d.state !== "Shutdown") sets.set(d.udid, this.simulators.simctl);
-      for (const d of await this.simulators.clones.devices()) if (d.state !== "Shutdown" && this.simulators.mine(d)) sets.set(d.udid, this.simulators.clones);
+      for (const device of await this.simulators.simctl.devices()) {
+        present.add(device.udid);
+        if (device.state === "Shutdown") shutdown.add(device.udid);
+        else sets.set(device.udid, this.simulators.simctl);
+      }
+      for (const device of await this.simulators.clones.devices()) {
+        present.add(device.udid);
+        if (device.state !== "Shutdown" && this.simulators.mine(device)) sets.set(device.udid, this.simulators.clones);
+      }
     } catch {
       return [];
     }
@@ -354,6 +364,15 @@ export class MacSims {
     for (const udid of gone) {
       console.warn(`${new Date().toISOString()} WARN an iOS simulator booted in the node's set that is none of fleetd's was shut down {"udid":${JSON.stringify(udid)}}`);
       await new Lent(udid, cloneHome(this.home, udid), sets.get(udid)!).discard();
+    }
+    if (this.diskFull() && !this.starting.size) {
+      for (const hold of this.held.values()) shutdown.delete(hold.lent.udid);
+      const retired = await this.simulators.retireTemplates(shutdown);
+      if (retired.length) console.info(`the Mac retired idle simulator templates: ${retired.join(", ")}`);
+      gone.push(...retired);
+    }
+    if (!this.diskRoom() && !this.starting.size) {
+      await this.simulators.simctl.temps?.prune(new Set([...present, ...known]));
     }
     this.simulators.refill();
     return gone;

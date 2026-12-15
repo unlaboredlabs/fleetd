@@ -370,6 +370,8 @@ async function runCommand(line: string[], env: object[], background: boolean, sa
  * Mac's node, which leave the job running there (node/mac_tool/job.ts). */
 export const FOLLOW_AGAIN_FOR = 600_000;
 
+export type JobOutput = { signal: AbortSignal; write: (data: string | Buffer) => void };
+
 /** Prints the job's output from the start; following, until it ends, with its exit code. A Mac out of reach (a
  * restart of the hub, this node or the Mac's) is asked again from where the output stopped, for FOLLOW_AGAIN_FOR. */
 export async function followJob(
@@ -377,34 +379,41 @@ export async function followJob(
   follow: boolean,
   ask: (step: Record<string, unknown>) => Promise<Answer> = (step) => call(step, STEP_WAIT_MS),
   pause: (ms: number) => Promise<unknown> = Bun.sleep,
+  output?: JobOutput,
 ): Promise<number> {
+  const report = (text: string) => output ? output.write(text) : process.stderr.write(text);
   let offset = 0;
   let lostAt: number | undefined;
   let wait = 1000;
   for (;;) {
+    if (output?.signal.aborted) return 1;
     const a = await ask({ step: "logs", job, offset });
+    if (output?.signal.aborted) return 1;
     if (!("ok" in a)) {
       if (a.lost && follow && (lostAt === undefined || Date.now() - lostAt < FOLLOW_AGAIN_FOR)) {
         if (lostAt === undefined) {
           lostAt = Date.now();
-          process.stderr.write(`${a.text}mac: job ${job} keeps running on the Mac; following it again once it's back\n`);
+          report(`${a.text}mac: job ${job} keeps running on the Mac; following it again once it's back\n`);
         }
         await pause(wait);
         wait = Math.min(wait * 2, 10_000);
         continue;
       }
-      process.stderr.write(a.text);
-      if (a.lost) process.stderr.write(`mac: job ${job} may still run on the Mac: mac logs ${job} -f follows it\n`);
+      report(a.text);
+      if (a.lost) report(`mac: job ${job} may still run on the Mac: mac logs ${job} -f follows it\n`);
       return a.code;
     }
     if (lostAt !== undefined) {
-      process.stderr.write(`mac: back on the Mac after ${Math.round((Date.now() - lostAt) / 1000)} s; job ${job} goes on\n`);
+      report(`mac: back on the Mac after ${Math.round((Date.now() - lostAt) / 1000)} s; job ${job} goes on\n`);
       lostAt = undefined;
       wait = 1000;
     }
     const result = a.ok;
     const data = Buffer.from(typeof result.dataB64 === "string" ? result.dataB64 : "", "base64");
-    if (data.length > 0) await new Promise<void>((r) => process.stdout.write(data, () => r()));
+    if (data.length > 0) {
+      if (output) output.write(data);
+      else await new Promise<void>((resolve) => process.stdout.write(data, () => resolve()));
+    }
     offset = typeof result.offset === "number" ? result.offset : offset;
     if (result.done === true) {
       const code = typeof result.exitCode === "number" ? result.exitCode : 1;

@@ -405,6 +405,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
     [
       ["request_secret", "Ask you for a secret, such as an API key. It sees only a fingerprint."],
       ["request_withdraw", "Take back a request it no longer needs."],
+      ["machine_run", "Run a shell command on a linked computer without an approval. Activity shows the command and exit. A background command returns a handle to read later."],
       ["gated_run", "Run a risky command on the lead's computer, once you approve it. A folder does not select a computer."],
       ["gated_task_run", "Ask to run a command in a writer's folder on a linked computer. The writer may have finished if the order is open and the folder still exists. Check the computer, folder and command before approving. Denying runs nothing."],
       ["confirm_step", "Click a final Confirm or Submit on a site, by the bot's approval mode."],
@@ -414,6 +415,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
     "Screens",
     [
       ["session_start", "Open a screen: a browser, a phone or a desktop."],
+      ["browser_check", "Check the page reached against an expected heading, URL, field or link without repeating the action."],
       ["desktop", "Click, type and scroll on a desktop screen."],
       ["session_end", "Close its screen."],
       ["request_takeover", "Ask you to take over its screen, for a captcha, a passkey or a device approval."],

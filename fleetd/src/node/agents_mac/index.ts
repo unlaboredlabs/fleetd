@@ -23,6 +23,7 @@ import {
   CAP_BUILD_BUN,
   CAP_BUILD_RUST,
   CAP_LINK_DEFLATE,
+  CAP_MACHINE_RUN,
   CAP_MAC_TOOL,
   CAP_PROJECT_SETTINGS,
   CAP_REJOIN,
@@ -86,6 +87,7 @@ const KEPT = new Set([
   // A person's iPhone and its device controls (../mac_tool start): without it the hub refuses both as "an older fleetd".
   CAP_SCREEN_CONTROL,
   CAP_LINK_DEFLATE,
+  CAP_MACHINE_RUN,
   // Move to the cloud (hub/transfer/move.ts): without it the old hub takes the Mac for an older fleetd, asks it to
   // update, finds it current, and leaves it on the old workspace, offline in the new one.
   CAP_REJOIN,
@@ -95,7 +97,7 @@ const KEPT = new Set([
  * updates, screens it hosts for agents elsewhere, a project's removal, compressed link frames and a move's rejoin;
  * nothing that carries a secret, a claude or a project. `tool`: the Mac's tool is on (macOS), so `mac_tool` too, once. */
 export function toolOnly(caps: Iterable<string>, tool: boolean): string[] {
-  const out = [CAP_AGENTS_MAC, ...[...caps].filter((c) => KEPT.has(c) && c !== CAP_MAC_TOOL)];
+  const out = [CAP_AGENTS_MAC, ...[...caps].filter((c) => KEPT.has(c) && c !== CAP_MAC_TOOL && (tool || c !== CAP_MACHINE_RUN))];
   if (tool) out.push(CAP_MAC_TOOL);
   return out;
 }

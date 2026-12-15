@@ -275,14 +275,13 @@ const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: $
 /**
  * Safely rebuildable, agent-made cache directories under the agents' Mac's home directory, freed automatically when
  * disk space drops below LOW_FREE. Never touches user documents, Xcode itself, Xcode Archives, or simulator runtimes
- * or devices in use. `alwaysSafe` caches can be cleared even while a job is running; package-manager caches wait for
- * idle jobs above FLOOR and still clear below FLOOR so a forgotten background job cannot deadlock the Mac.
+ * or devices in use.
  */
-export const REBUILDABLE_CACHES: readonly { rel: string; label: string; alwaysSafe?: boolean }[] = [
-  { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches", alwaysSafe: true },
-  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs", alwaysSafe: true },
-  { rel: "Library/Caches/Homebrew", label: "Homebrew cache", alwaysSafe: true },
-  { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache", alwaysSafe: true },
+export const REBUILDABLE_CACHES: readonly { rel: string; label: string }[] = [
+  { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches" },
+  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs" },
+  { rel: "Library/Caches/Homebrew", label: "Homebrew cache" },
+  { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache" },
   { rel: "Library/Caches/CocoaPods", label: "CocoaPods cache" },
   { rel: "Library/Caches/pnpm", label: "pnpm cache" },
   { rel: "Library/pnpm/store", label: "pnpm store" },
@@ -375,6 +374,13 @@ function splitSimpleCommand(line: string): string[] | undefined {
   return words.length > 0 ? words : undefined;
 }
 
+function inspection(words: string[] | undefined): boolean {
+  if (!words) return false;
+  const [cmd, tool, action, set, subcommand] = words;
+  return cmd === "df" || cmd === "du" || (cmd === "xcrun" && tool === "simctl" &&
+    (action === "list" || (action === "--set" && !!set && !set.startsWith("-") && subcommand === "list")));
+}
+
 /** Known home-relative prefixes an agent may target with `rm` below FLOOR. */
 const SAFE_RM_PREFIXES = [
   "Library/Developer/Xcode/DerivedData",
@@ -422,9 +428,8 @@ export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
   const words = splitSimpleCommand(args.join(" "));
   if (!words || words.length === 0) return false;
   const [cmd, a1, a2, a3] = words;
-  if (cmd === "df" || cmd === "du") return true;
+  if (inspection(words)) return true;
   if (cmd === "xcrun" && a1 === "simctl") {
-    if (a2 === "list") return true;
     if (a2 === "delete" && a3 === "unavailable" && words.length === 4) return true;
     return false;
   }
@@ -608,9 +613,9 @@ async function git(dir: string, args: string[]): Promise<string> {
 }
 
 /** A job: its relay's pid (its group's id, job.ts), its log and its end file; `exit` once it ended. */
-type Job = { command: string; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
+type Job = { command: string; cleanup?: boolean; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
 /** What a job's `<n>.json` beside its log keeps for the next node (`adoptJobs`). */
-type JobRecord = { command: string; background: boolean; startedMs: number; pid: number; project: string };
+type JobRecord = { command: string; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string };
 
 /**
  * A job's shell: zsh as a login shell where there is one, so the agent's tools are on the PATH. A login shell's
@@ -705,6 +710,7 @@ export class Host {
   private stopped = false;
   /** The upkeep under way, which every caller shares (`housekeep`). */
   private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
+  private readonly cacheTurns = new Map<string, Promise<unknown>>();
 
   constructor(
     /** `~/work`: each agent's folder, and `.mirrors/` of each project's snapshots. */
@@ -846,7 +852,7 @@ export class Host {
         return [done, none];
       }
       case "run":
-        return [this.start(agent, step.args, step.env ?? [], step.background), none];
+        return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background)), none];
       case "logs":
         return [await this.logs(agent.name, step.job, step.offset), none];
       case "ps":
@@ -899,8 +905,22 @@ export class Host {
 
   // ---- jobs (jobs.rs) ----
 
+  private checkCleanup(args: string[]): boolean {
+    if (inspection(splitSimpleCommand(args.join(" ")))) return false;
+    const cleanup = isCleanupCommand(args, this.cacheHome);
+    for (const { jobs } of this.jobs.values()) {
+      for (const job of jobs.values()) {
+        if (job.exit !== undefined) continue;
+        if (cleanup) throw refuse("Cache cleanup must wait for running Mac jobs to finish");
+        if (job.cleanup) throw refuse("A Mac cache cleanup job is running", "try again once it finishes");
+      }
+    }
+    return cleanup;
+  }
+
   private start(agent: Agent, args: string[], named: MacEnv[], background: boolean): Done {
     if (args.every((a) => a.trim() === "")) throw refuse("mac run needs a command", "mac run -- <command line>");
+    const cleanup = this.checkCleanup(args);
     let mine = this.jobs.get(agent.name);
     if (!mine) this.jobs.set(agent.name, (mine = { project: agent.project, next: 0, jobs: new Map() }));
     const running = [...mine.jobs.values()].filter((j) => j.exit === undefined).length;
@@ -954,9 +974,9 @@ export class Host {
     } catch (e) {
       throw failed("the command didn't start on the Mac", e);
     }
-    const entry: Job = { command: masker(named)(args.join(" ")), background, startedMs: this.clock(), pid: child.pid, log, end, exit: undefined, followed: Date.now() };
+    const entry: Job = { command: masker(named)(args.join(" ")), cleanup, background, startedMs: this.clock(), pid: child.pid, log, end, exit: undefined, followed: Date.now() };
     mine.jobs.set(job, entry);
-    const record: JobRecord = { command: entry.command, background, startedMs: entry.startedMs, pid: child.pid, project: agent.project };
+    const record: JobRecord = { command: entry.command, cleanup, background, startedMs: entry.startedMs, pid: child.pid, project: agent.project };
     try {
       writeFileSync(join(agent.dir, "jobs", `${job}.json`), JSON.stringify(record));
     } catch {
@@ -1117,20 +1137,21 @@ export class Host {
     if (tasks.length === 0) return;
     const removing = new Set(tasks);
     const keepDd = this.protectedDerivedData(removing);
+    const idle = this.busyJobs().size === 0;
     const recordedSims: RecordedSim[] = [];
     for (const t of withFolders) {
       const dir = join(this.root, t);
       for (const dd of readRecordedDerivedData(dir)) {
         const norm = dd.replace(/\/+$/, "");
         if (norm.startsWith(`${dir}/`)) continue;
-        if (!keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
+        if (idle && !keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
           await rm(dd, { recursive: true, force: true }).catch(() => undefined);
         }
       }
       recordedSims.push(...readRecordedSims(dir));
     }
     const taskIds = tasks.filter((t) => TASK_ID.test(t));
-    if (this.xcodeData && taskIds.length > 0) {
+    if (idle && this.xcodeData && taskIds.length > 0) {
       const keptTasks = new Set<string>();
       try {
         for (const name of readdirSync(this.root)) {
@@ -1139,7 +1160,7 @@ export class Host {
       } catch {}
       for (const b of await xcodeBuilds(this.xcodeData)) {
         const matchesEnded = taskIds.some((t) => matchesTaskToken(b.name, t));
-        if (!matchesEnded) continue;
+        if (!matchesEnded || keepDd.has(join(this.xcodeData, b.name))) continue;
         // Never remove a folder that also names a still-kept task.
         if ([...keptTasks].some((k) => matchesTaskToken(b.name, k))) continue;
         await rm(join(this.xcodeData, b.name), { recursive: true, force: true }).catch(() => undefined);
@@ -1175,7 +1196,7 @@ export class Host {
     }
     const allEnded = [...names, ...orphanTasks];
     if (allEnded.length > 0) {
-      await this.pruneTasksArtifacts(allEnded, names);
+      await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
@@ -1186,14 +1207,19 @@ export class Host {
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
   async ended(name: string, now = Date.now()): Promise<string[]> {
     if (!this.ready.delete(name) || this.inUse(name)) return [];
-    const dir = join(this.root, name);
-    if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return [];
     const removal = Promise.withResolvers<void>();
     this.removing.set(name, removal);
     try {
-      this.jobs.delete(name);
-      this.sims?.end(name);
-      await rm(dir, { recursive: true, force: true });
+      const removed = await inTurn(this.cacheTurns, "shared", async () => {
+        const dir = join(this.root, name);
+        if (this.busyJobs().size || (usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
+        for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
+        this.jobs.delete(name);
+        this.sims?.end(name);
+        await rm(dir, { recursive: true, force: true });
+        return true;
+      });
+      if (!removed) return [];
       console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
       return await pruneMirrors(this.root, [name]);
     } catch (error) {
@@ -1209,15 +1235,20 @@ export class Host {
    * and idle non-task sessions while the disk is short of LOW_FREE. What went, by name. One runs at a time:
    * a caller while it runs gets its answer. */
   private housekeepWithBytes(now = Date.now()): Promise<{ gone: string[]; freedBytes: number }> {
-    this.keeping ??= (async () => {
+    this.keeping ??= inTurn(this.cacheTurns, "shared", async () => {
       const before = this.free();
       const busy = this.busy();
       const busyJobs = this.busyJobs();
       const old = now - FOLDER_DAYS * 86_400_000;
-      const stale = (await sessionFolders(this.root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
+      const sessions = await sessionFolders(this.root);
+      for (const { name } of sessions) {
+        const dir = join(this.root, name);
+        if (busyJobs.size || [...this.protectedDerivedData(new Set([name]))].some((path) => path.startsWith(`${dir}/`))) busy.add(name);
+      }
+      const stale = sessions.filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
       if (stale.length > 0) await this.pruneTasksArtifacts(stale, stale);
       const gone = await removeFolders(this.root, stale);
-      if (this.xcodeData) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
+      if (this.xcodeData && !busyJobs.size) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
       gone.push(
         ...(await relieve(this.root, this.xcodeData, busy, this.freeBytes, now, {
           cacheHome: this.cacheHome,
@@ -1227,7 +1258,7 @@ export class Host {
       );
       const after = this.free();
       return { gone, freedBytes: Math.max(0, after - before) };
-    })().finally(() => (this.keeping = undefined));
+    }).finally(() => (this.keeping = undefined));
     return this.keeping;
   }
 
@@ -1250,6 +1281,7 @@ export class Host {
    * what fleetd freed, what's left, and what the agent may run.
    */
   async room(step?: Step): Promise<void> {
+    if (step?.step === "run" && inspection(splitSimpleCommand(step.args.join(" ")))) return;
     if (this.free() >= LOW_FREE) return;
     const keeping = this.housekeepWithBytes().catch((e: unknown) => {
       console.warn(`${new Date().toISOString()} WARN the Mac's agent folders were not swept {"error":${JSON.stringify(String(e))}}`);
@@ -1259,7 +1291,7 @@ export class Host {
     const { gone, freedBytes } = await keeping;
     const left = this.free();
     if (left >= FLOOR) return;
-    if (step?.step === "run" && isCleanupCommand(step.args, this.cacheHome)) return;
+    if (step?.step === "run" && this.checkCleanup(step.args)) return;
     const named = gone.length > 8 ? `${gone.slice(0, 8).join(", ")} and ${gone.length - 8} more` : gone.join(", ");
     const freed =
       gone.length === 0
@@ -1316,7 +1348,9 @@ export class Host {
         let mine = this.jobs.get(name);
         if (!mine) this.jobs.set(name, (mine = { project: record.project, next: 0, jobs: new Map() }));
         mine.next = Math.max(mine.next, Number(n));
-        const entry: Job = { command: record.command, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
+        const cleanup = record.cleanup ?? (typeof record.command !== "string" || record.command.includes("***") ||
+          (!inspection(splitSimpleCommand(record.command)) && isCleanupCommand([record.command], this.cacheHome)));
+        const entry: Job = { command: record.command, cleanup, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.
@@ -1538,7 +1572,7 @@ export async function relieve(
   const note = (label: string) => {
     if (!gone.includes(label)) gone.push(label);
   };
-  for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
+  for (const b of xcodeData && !jobsBusy ? await xcodeBuilds(xcodeData) : []) {
     if (free() >= ROOM_FREE) return gone;
     if (b.at >= idle) continue;
     await rm(join(xcodeData!, b.name), { recursive: true, force: true });
@@ -1554,10 +1588,9 @@ export async function relieve(
   if (free() < ROOM_FREE && opts.pruneUnavailableSims) {
     if (await opts.pruneUnavailableSims().catch(() => false)) note("unavailable simulators");
   }
-  if (opts.cacheHome) {
+  if (opts.cacheHome && !jobsBusy) {
     for (const c of REBUILDABLE_CACHES) {
       if (free() >= ROOM_FREE) return gone;
-      if (!c.alwaysSafe && jobsBusy > 0 && free() >= FLOOR) continue;
       if (await emptyDirContents(join(opts.cacheHome, c.rel))) note(c.label);
     }
   }
