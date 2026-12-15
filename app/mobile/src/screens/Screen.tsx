@@ -505,7 +505,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   if (ended) status = "Ended";
   else if (simulator && !connected) status = "Reconnecting…";
   else if (connecting) status = simulator && delayed ? "Waiting for a frame…" : "Connecting…";
-  else if (simulator && mode === "inspect") status = "Inspecting · Touches stay here";
+  else if (simulator && mode === "inspect") status = "Inspecting. Touches stay here";
   useAnnounce(status);
   const ground = t.dark ? "#000000" : t.grouped;
   // The iPhone Duo unfolded has no top inset (its status is a column at the side): the bar stands where iOS stands its
@@ -771,7 +771,7 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
         {hint && !typing ? (
           <View style={[styles.hint, { bottom: insets.bottom + TOOLBAR + space.lg + (strip ? STRIP : 0) }]} pointerEvents="none">
             <Glass appear style={styles.hintGlass}>
-              <Text style={[type.footnote, { color: t.label }]}>Tap to click · drag to scroll · hold to drag</Text>
+              <Text style={[type.footnote, { color: t.label }]}>Tap to click. Drag to scroll. Hold to drag.</Text>
             </Glass>
           </View>
         ) : null}

@@ -84,7 +84,7 @@ export function VaultEdit() {
         key={k}
         value={field(k)}
         onChangeText={set(k)}
-        placeholder={unchanged === undefined ? placeholder : `${placeholder} · ${gone ? "Removed" : unchanged}`}
+        placeholder={unchanged === undefined ? placeholder : `${placeholder}, ${gone ? "Removed" : unchanged}`}
         editable={!busy}
         accessibilityLabel={placeholder}
         {...(clearable && (gone || field(k) === "")
@@ -150,7 +150,7 @@ export function VaultEdit() {
             <Field
               value={field("number")}
               onChangeText={(v) => set("number")(groupNumber(v))}
-              placeholder={unchanged === undefined ? "Card number" : `Card number · ${unchanged}`}
+              placeholder={unchanged === undefined ? "Card number" : `Card number, ${unchanged}`}
               keyboardType="number-pad"
               textContentType="creditCardNumber"
               autoComplete="cc-number"

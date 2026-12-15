@@ -189,7 +189,7 @@ export function Vault() {
                     key={item.itemId}
                     icon
                     item={item}
-                    note={[fromName === undefined ? undefined : `From ${fromName}`, notUsed === undefined ? undefined : "Not used here"].filter(Boolean).join(" · ")}
+                    note={[fromName === undefined ? undefined : `From ${fromName}`, notUsed === undefined ? undefined : "Not used here"].filter(Boolean).join(", ")}
                     {...(mine ? { onDelete: () => remove(item) } : {})}
                     onPress={() => {
                       haptics.tap();
@@ -256,7 +256,7 @@ function ItemRow({
   const t = useTheme();
   const title = titleOf(item);
   // Another bot's variable says where it's from in place of its kind, so the line fits.
-  const line = note !== undefined && note !== "" && note.startsWith("From ") ? note : [rowLine(item), note].filter(Boolean).join(" · ");
+  const line = note !== undefined && note !== "" && note.startsWith("From ") ? note : [rowLine(item), note].filter(Boolean).join(", ");
   const face = (
     <View style={styles.row}>
       <KindTile kind={item.kind} />

@@ -35,11 +35,10 @@ export function SkillHistory({ navigation, route }: ChatInfoProps<"SkillHistory"
       {!r.ok ? (
         <Problem text={`Couldn't read its history: ${errorWords(r.error)}`} />
       ) : (
-        <ListSection footer="Every change is kept, with who made it and why. Tap one to see what it changed.">
+        <ListSection plain>
           {versions.map((v, i) => (
             <VersionRow
               key={v.version}
-              icon
               v={v}
               current={i === 0}
               line={versionLine(v, now, state.meName)}
@@ -55,8 +54,7 @@ export function SkillHistory({ navigation, route }: ChatInfoProps<"SkillHistory"
   );
 }
 
-/** `icon` is ListSection's sign to inset the separator past the mark. */
-function VersionRow({ v, current, line, onPress }: { v: SkillVersion; current: boolean; line: { title: string; detail: string }; icon: true; onPress: () => void }) {
+function VersionRow({ v, current, line, onPress }: { v: SkillVersion; current: boolean; line: { title: string; detail: string }; onPress: () => void }) {
   const t = useTheme();
   const agent = v.author === "agent";
   return (

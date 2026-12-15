@@ -16,7 +16,7 @@ import { CheckRow, errorWords, Note, Problem, useBotLocked, useRead } from "./pa
 import { approvedRows } from "./ApprovedLog";
 import { APPROVED_SHOWN, foldApproved, moreApproved, showAllWord } from "../../desktop";
 
-const HELP = "What it does without asking you: its sends, replies, shares and invites, a site it opens on its own for the first time, and the final Confirm on a site. Its own commands never ask.";
+const HELP = "Applies to messages, shares, invites, new sites and final confirmations. Commands never ask.";
 
 export function Approvals({ navigation, route }: ChatInfoProps<"Approvals">) {
   const t = useTheme();
@@ -50,7 +50,7 @@ export function Approvals({ navigation, route }: ChatInfoProps<"Approvals">) {
       style={{ backgroundColor: t.grouped }}
       refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
     >
-      <ListSection footer={HELP}>
+      <ListSection header="When to ask" footer={HELP}>
         {saved === undefined ? (
           <ListRow title={read.value?.ok === false ? "Couldn't read its approvals" : "Reading…"} />
         ) : (
@@ -62,9 +62,9 @@ export function Approvals({ navigation, route }: ChatInfoProps<"Approvals">) {
       {saved === undefined ? null : <Note>{FLOORS}</Note>}
 
       {view === undefined ? null : (
-        <ListSection header="Ran without asking" footer="Each action the safety check let through, or that ran in YOLO mode, newest first, with the reason.">
+        <ListSection header="Ran without asking" plain>
           {view.log.length === 0
-            ? [<ListRow key="none" title="Nothing yet" valueColor={t.secondary} />]
+            ? [<ListRow key="none" title="Nothing yet" />]
             : [
                 ...approvedRows(foldApproved(view.log).slice(0, APPROVED_SHOWN), now, (messageId) => navigation.navigate("Chat", { key, messageId })),
                 ...(moreApproved(foldApproved(view.log), view.older)

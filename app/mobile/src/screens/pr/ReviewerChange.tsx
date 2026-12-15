@@ -44,7 +44,7 @@ export function ReviewerChange({ got, live, refreshing, reload }: { got: PrGetOu
         <ListSection plain>
           <ListRow
             title="Change reviewers"
-            detail={current.reviewers.map((slot) => `${reviewerName(current, slot)} · ${slot.effort}`).join(", ")}
+            detail={current.reviewers.map((slot) => `${reviewerName(current, slot)} ${slot.effort}`).join(", ")}
             onPress={() => {
               setResult(undefined);
               setOpened(current);

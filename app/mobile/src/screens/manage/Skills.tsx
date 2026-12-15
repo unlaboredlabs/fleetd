@@ -47,7 +47,6 @@ export function Skills({ navigation, route }: ChatInfoProps<"Skills">) {
             {g.rows.map((s) => (
               <SkillRow
                 key={skillKey(s)}
-                icon
                 skill={s}
                 line={rowLine(s, now, state.meName)}
                 onPress={() => {
@@ -100,8 +99,7 @@ export function SkillTile({ kind, size = 29 }: { kind: Kind; size?: number }) {
   );
 }
 
-/** `icon` is ListSection's sign to inset the separator past the tile. */
-function SkillRow({ skill: s, line, onPress }: { skill: Skill; line: string | undefined; icon: true; onPress: () => void }) {
+function SkillRow({ skill: s, line, onPress }: { skill: Skill; line: string | undefined; onPress: () => void }) {
   const t = useTheme();
   const off = isOff(s);
   const label = [s.name, s.description, off ? "Off" : undefined, line].filter((x) => x !== undefined && x !== "").join(", ");

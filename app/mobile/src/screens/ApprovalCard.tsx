@@ -7,12 +7,14 @@
 // answered; once answered, one line says how it went (ApprovalOutcomeLine). A press taps; the success buzz waits for
 // the hub's yes.
 import * as Clipboard from "expo-clipboard";
+import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useHubSelect, type ChatInfoProps, type RootParams } from "../hubContext";
 import { listTime } from "../chatView";
 import { HIDDEN_WARNING, marked, type HubError, type HumanRequest } from "../desktop";
 import { exactRuns, FSI, markRuns, PDI, type Run } from "../exact";
-import { approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField, type ApprovalOutcome, type ApprovalView } from "../lists";
+import { approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField, type ApprovalView } from "../lists";
 import { mono, space, type, useTheme } from "../theme";
 import { useAnnounce, useAnnounceChange } from "../ui/announce";
 import { Avatar, type Pictured } from "../ui/Avatar";
@@ -46,10 +48,10 @@ export function ApprovalCard({
 }) {
   const t = useTheme();
   const now = useNow();
-  const [open, setOpen] = useState(false);
+  const navigation = useNavigation<NavigationProp<RootParams>>();
   const view = approvalView(request, projectTitle);
   const risk = view.risk === undefined ? undefined : RISK[view.risk];
-  const shown = view.fields.filter((f) => open || f.more !== true);
+  const shown = view.fields.filter((f) => f.more !== true);
   const hidden = view.fields.some((f) => f.more === true);
   // What went wrong and what to do: "Not connected to the workspace. Wait for the connection to come back."
   const failed = error === undefined ? undefined : `${error.message} ${error.fix ?? ""}`.trim();
@@ -100,16 +102,15 @@ export function ApprovalCard({
       {!hidden ? null : (
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
           onPress={() => {
             haptics.select();
-            setOpen(!open);
+            navigation.navigate("ChatInfo", { screen: "ApprovalDetails", params: { requestId: request.requestId } });
           }}
           hitSlop={10}
           style={styles.details}
         >
-          <Text style={[type.subhead, { color: t.accent }]}>{moreWords(request, open)}</Text>
-          <Icon name="chevronDown" size={12} color={t.accent} weight="semibold" style={open ? styles.flip : undefined} />
+          <Text style={[type.subhead, { color: t.accent }]}>{moreWords(request, false)}</Text>
+          <Icon name="chevron" size={12} color={t.tertiary} weight="semibold" />
         </Pressable>
       )}
       {failed === undefined ? null : (
@@ -139,12 +140,21 @@ export function ApprovalCard({
   );
 }
 
-const OUTCOME: Record<ApprovalOutcome["tone"], { icon: IconName; ink: "success" | "secondary" | "warning" }> = {
-  approved: { icon: "check", ink: "success" },
-  denied: { icon: "denied", ink: "secondary" },
-  failed: { icon: "error", ink: "warning" },
-  waiting: { icon: "approvals", ink: "secondary" },
-};
+export function ApprovalDetails({ route }: ChatInfoProps<"ApprovalDetails">) {
+  const theme = useTheme();
+  const request = useHubSelect((state) => state.requests?.find((item) => item.requestId === route.params.requestId));
+  const view = request === undefined ? undefined : approvalView(request, undefined);
+  return (
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page}>
+      {view === undefined ? <Text style={[type.body, { color: theme.secondary }]}>No longer awaiting approval</Text> : (
+        <>
+          {view.hidden ? <Text style={[type.subhead, { color: theme.label }]}>{HIDDEN_WARNING}</Text> : null}
+          {view.fields.map((field) => <Field key={field.label} field={field} />)}
+        </>
+      )}
+    </ScrollView>
+  );
+}
 
 /**
  * An approval in its chat once its card is gone: "Approved by ada · 9:41". VoiceOver hears it as it changes while
@@ -163,15 +173,12 @@ export function ApprovalOutcomeLine({
   const t = useTheme();
   const now = useNow();
   const outcome = approvalOutcome(item, decided);
-  const look = OUTCOME[outcome.tone];
-  const text = outcome.at === undefined ? outcome.text : `${outcome.text} · ${listTime(outcome.at, now)}`;
+  const text = outcome.at === undefined ? outcome.text : `${outcome.text}, ${listTime(outcome.at, now)}`;
   useAnnounceChange(outcome.tone === "waiting" ? undefined : outcome.text, justAnswered);
   return (
     <View style={styles.outcome} accessible accessibilityLabel={text}>
-      <View style={styles.outcomeIcon}>
-        <Icon name={look.icon} size={13} color={t[look.ink]} />
-      </View>
-      <Text style={[type.footnote, styles.outcomeText, { color: t.secondary }]}>{text}</Text>
+      {outcome.tone === "failed" ? <Icon name="error" size={13} color={t.warning} /> : null}
+      <Text style={[type.footnote, styles.outcomeText, { color: t.quiet }]} numberOfLines={1}>{text}</Text>
     </View>
   );
 }
@@ -195,7 +202,7 @@ function Field({ field: f }: { field: ApprovalField }) {
   };
   return (
     <Pressable style={styles.field} onLongPress={copy} delayLongPress={300} accessibilityHint="Touch and hold to copy it exactly">
-      <Text style={[type.footnote, { color: t.secondary }]}>{copied ? `${f.label} · Copied` : f.label}</Text>
+      <Text style={[type.footnote, { color: t.secondary }]}>{copied ? `${f.label}, Copied` : f.label}</Text>
       <Text style={[f.mono === true ? styles.mono : type.subhead, { color: t.label }]}>
         <Value field={f} />
       </Text>
@@ -273,10 +280,9 @@ const styles = StyleSheet.create({
   inlineCode: { fontFamily: mono, fontSize: 14 },
   mark: { fontFamily: mono, fontSize: 12, fontWeight: "600" },
   details: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: 28 },
-  flip: { transform: [{ rotate: "180deg" }] },
+  page: { padding: space.lg, gap: space.lg },
   actions: { flexDirection: "row", gap: space.md, marginTop: space.xs },
   // Centered on one line; a longer one wraps beside its symbol, which stays on the first line.
   outcome: { flexDirection: "row", alignItems: "flex-start", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },
-  outcomeIcon: { marginTop: 2.5 },
   outcomeText: { flexShrink: 1 },
 });

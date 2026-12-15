@@ -38,7 +38,7 @@ const FILTER_ICON = { all: "chats", unread: "unread", needsYou: "hand", pinned: 
  * count rides in the title ("Unread · 3 chats") and the filter that's on has a checkmark for its symbol.
  */
 export const filterItems = (choices: readonly FilterChoice[], selected: Filter): ReadonlyArray<{ readonly id: Filter; readonly label: string; readonly icon: (typeof FILTER_ICON)[Filter] | "done" }> =>
-  choices.map((c) => ({ id: c.id, label: c.subtitle === undefined ? c.title : `${c.title} · ${c.subtitle}`, icon: c.id === selected ? "done" : FILTER_ICON[c.id] }));
+  choices.map((c) => ({ id: c.id, label: c.subtitle === undefined ? c.title : `${c.title}, ${c.subtitle}`, icon: c.id === selected ? "done" : FILTER_ICON[c.id] }));
 
 /** The filter button's name for VoiceOver, with the filter that's on once it isn't All. */
 export const filterLabel = (filter: Filter): string => (filter === "all" ? "Filter Chats" : `Filter Chats, ${CHOICES.find((c) => c.id === filter)?.title ?? ""}`);

@@ -77,10 +77,10 @@ export function ImportCard({ card }: { card: VaultImportCard }) {
       </View>
       {card.why.trim() === "" ? null : <Text style={[type.subhead, { color: t.label }]}>{card.why}</Text>}
       <View style={[styles.items, { backgroundColor: t.cell }]}>
-        {card.items.map((i, n) => {
+        {card.items.map((i) => {
           const on = !unticked.has(i.ref);
           const kind = knownKind(i.kind) ? i.kind : undefined;
-          const line = [kind === undefined ? undefined : KIND_WORDS[kind].one, i.site].filter((x) => x !== undefined && x !== "").join(" · ");
+          const line = [kind === undefined ? undefined : KIND_WORDS[kind].one, i.site].filter((x) => x !== undefined && x !== "").join(", ");
           return (
             <Pressable
               key={i.ref}
@@ -89,7 +89,7 @@ export function ImportCard({ card }: { card: VaultImportCard }) {
               accessibilityLabel={`${i.title}, ${line}`}
               disabled={busy !== null}
               onPress={() => toggle(i.ref)}
-              style={({ pressed }) => [styles.item, n > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.separator }, pressed && { backgroundColor: t.fillQuiet }]}
+              style={({ pressed }) => [styles.item, pressed && { backgroundColor: t.fillQuiet }]}
             >
               {kind === undefined ? <Icon name="import" size={22} color={t.secondary} /> : <KindTile kind={kind} size={26} />}
               <View style={styles.grow}>

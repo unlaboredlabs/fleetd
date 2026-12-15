@@ -49,7 +49,7 @@ export function botLines(f: FileShape): BotLine[] {
 export function heldDetail(h: HeldShape, short = false): string {
   const replaces = h.replaced === undefined ? undefined : short ? "rewrites a line" : `in place of “${h.replaced}”`;
   const what = h.forgotten === true ? "would take this out" : replaces;
-  return [`From ${authorWord(h)}`, what, h.topic].filter((w) => w !== undefined).join(" · ");
+  return [`From ${authorWord(h)}`, what, h.topic].filter((w) => w !== undefined).join(", ");
 }
 
 /** Lines a long file shows before Show All, and held changes before Show More: the desktop's. */

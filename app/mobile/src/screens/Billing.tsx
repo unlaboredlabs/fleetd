@@ -141,7 +141,7 @@ export function Billing() {
   const choosePlan = () =>
     pick(
       planLabel,
-      state.plans.map((p) => `${p.name} · ${planChoice(p, state.currency)}`),
+      state.plans.map((p) => `${p.name}, ${planChoice(p, state.currency).replace(/ · /gu, ", ")}`),
       (i) => {
         const p = state.plans[i];
         if (p !== undefined) open({ plan: p.key }, planLabel);
@@ -220,17 +220,17 @@ export function Billing() {
         )}
       </ListSection>
       <ListSection header="Credits">
-        <ListRow title={state.free == null ? "Left" : `Left of Your Free ${money(state.free.grantCents, state.currency)}`} value={money(state.credits.leftCents, state.currency)} {...(state.credits.leftCents <= 0 ? { valueColor: t.danger } : {})} />
+        <ListRow title={state.free == null ? "Left" : `Left of Your Free ${money(state.free.grantCents, state.currency)}`} value={money(state.credits.leftCents, state.currency)} {...(state.credits.leftCents <= 0 ? { issue: "danger" } : {})} />
         {soon === null ? null : <ListRow title={`Expire ${dayWord(soon.at, nowMs)}`} value={money(soon.cents, state.currency)} />}
         {!can ? null : <ListRow title={label("Add Credits")} {...tap(addCredits)} chevron={false} />}
         {!can || !paidBefore ? null : <ListRow title={label("Manage Payment")} {...tap(() => open("portal", "Manage Payment"))} chevron={false} />}
       </ListSection>
-      <ListSection header={`Computer Time · ${periodWord(state, nowMs)}`}>
+      <ListSection header={`Computer Time, ${periodWord(state, nowMs)}`}>
         {rows.length === 0 ? <ListRow title="None used yet" /> : null}
         {rows.map((r) => (
-          <ListRow key={`${String(r.cpu)}/${String(r.memGb)}`} title={sizeWord(r)} value={`${hours(r.seconds)} · ${money(r.cents, state.currency)}`} />
+          <ListRow key={`${String(r.cpu)}/${String(r.memGb)}`} title={sizeWord(r).replace(" · ", ", ")} value={`${hours(r.seconds)}, ${money(r.cents, state.currency)}`} />
         ))}
-        {rows.length > 1 ? <ListRow title="All" value={`${hours(state.usage.seconds)} · ${money(state.usage.cents, state.currency)}`} /> : null}
+        {rows.length > 1 ? <ListRow title="All" value={`${hours(state.usage.seconds)}, ${money(state.usage.cents, state.currency)}`} /> : null}
       </ListSection>
       <ListSection header="Spend Cap">
         <ListRow
@@ -276,7 +276,7 @@ function Limits({ state }: { state: BillingState }) {
           key={key}
           title={row.name}
           value={limitLine(row, state.currency).replace(/ this month$/u, "")}
-          {...(row.stopped ? { detail: stopped, detailColor: t.warning } : {})}
+          {...(row.stopped ? { detail: stopped, issue: "warning" } : {})}
         />
       ))}
     </ListSection>

@@ -85,9 +85,9 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
       ) : (
         <>
           <ListSection plain>
-            {shownState === undefined ? null : <ListRow title="State" value={shownState.word} valueColor={shownState.tone === "needs-you" ? t.warning : undefined} />}
-            {checks === undefined ? null : <ListRow title="Checks" value={checks.text} valueColor={checks.tone === "failed" ? t.danger : undefined} />}
-            {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text} valueColor={review.tone === "needs-you" ? t.warning : review.tone === "failed" ? t.danger : undefined} />}
+            {shownState === undefined ? null : <ListRow title="State" value={shownState.word} issue={shownState.tone === "needs-you" ? "warning" : undefined} />}
+            {checks === undefined ? null : <ListRow title="Checks" value={checks.text.replace(/ · /gu, ", ")} issue={checks.tone === "failed" ? "danger" : undefined} />}
+            {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text.replace(/ · /gu, ", ")} issue={review.tone === "needs-you" ? "warning" : review.tone === "failed" ? "danger" : undefined} />}
           </ListSection>
           {got ? <ReviewerChange key={`${repo}:${number}`} got={got} live={live} refreshing={read.reading || choosing !== null} reload={read.reload} /> : null}
           {council === undefined ? null : (
@@ -103,7 +103,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
           {got && got.reviews.length > 0 ? (
             <ListSection plain header={council === undefined ? "Reviews" : "GitHub reviews"}>
               {got.reviews.map((r, i) => (
-                <ListRow key={`${r.at}:${i}`} title={reviewerWords(r)} detail={[verdictWord(r).text, findingsWord(r), !r.current && "an earlier version"].filter(Boolean).join(" · ")} />
+                <ListRow key={`${r.at}:${i}`} title={reviewerWords(r)} detail={[verdictWord(r).text, findingsWord(r), !r.current && "an earlier version"].filter(Boolean).join(", ")} />
               ))}
             </ListSection>
           ) : null}

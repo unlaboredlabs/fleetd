@@ -243,7 +243,7 @@ export const COLUMN = 440;
 const ios26 = Platform.OS === "ios" && Number.parseInt(String(Platform.Version), 10) >= 26;
 
 /** A grouped list's (and a card's) corner, a row's height, and whether a big button is a capsule. */
-export const shape = { group: ios26 ? 26 : 12, card: ios26 ? 26 : 18, row: ios26 ? 52 : TOUCH, capsule: ios26 } as const;
+export const shape = { group: 12, card: 14, row: ios26 ? 52 : TOUCH, capsule: ios26 } as const;
 
 export const mono = Platform.select({ ios: "Menlo", default: "monospace" });
 

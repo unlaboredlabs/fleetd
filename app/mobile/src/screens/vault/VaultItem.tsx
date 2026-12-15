@@ -207,7 +207,7 @@ export function VaultItem() {
         <Text style={[type.title2, styles.center, { color: t.label }]} numberOfLines={2} selectable={item.kind === "env"}>
           {titleOf(item)}
         </Text>
-        <Text style={[type.subhead, styles.center, { color: t.secondary }]}>{`${rowLine(item)} · Changed ${listTime(new Date(item.updatedMs).toISOString(), now)}`}</Text>
+        <Text style={[type.subhead, styles.center, { color: t.secondary }]}>{`${rowLine(item)}, Changed ${listTime(new Date(item.updatedMs).toISOString(), now)}`}</Text>
       </View>
 
       <ListSection footer={footer}>

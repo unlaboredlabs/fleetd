@@ -51,7 +51,7 @@ function Card({ title, format, line, onPress }: { title: string; format: Artifac
 
 /** A chat line a hub posted when the report was published (before reports showed only where linked). */
 export function ArtifactCard({ published, when, onPress }: { published: ArtifactPublished; when: string; onPress: () => void }) {
-  return <Card title={published.title} format={published.format} line={`${cardLine(published)} · ${when}`} onPress={onPress} />;
+  return <Card title={published.title} format={published.format} line={`${cardLine(published)}, ${when}`} onPress={onPress} />;
 }
 
 /** The chat's reports, as its cards read them (the chat provides it); elsewhere none are known. */

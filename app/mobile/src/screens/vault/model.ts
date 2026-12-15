@@ -514,7 +514,7 @@ export const auditLine = (e: VaultAuditEntry, projectName: (machineId: string, p
   // A refusal or failure says why, in the hub's words.
   const why = e.outcome === "refused" || e.outcome === "failed" ? (str(data.message) ?? e.outcome) : undefined;
   const parts = [where, project, e.taskId, why === undefined ? undefined : sentence(why)];
-  const detail = parts.filter((x) => x !== undefined && x !== "").join(" · ");
+  const detail = parts.filter((x) => x !== undefined && x !== "").join(", ");
   return { title, detail: detail === "" ? undefined : detail };
 };
 

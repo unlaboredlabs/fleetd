@@ -6,7 +6,6 @@ import type { TailnetState } from "../../../desktop/src/shared/contracts";
 import { tailnetCanConnect, tailnetLineOf, TAILSCALE_MACHINES_URL, tailnetWordOf } from "../desktop";
 import { useHub } from "../hubContext";
 import { CONNECT_WAIT_MS } from "../machines";
-import { useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow } from "../ui/List";
 import { confirmDestructive, errorWords, pick } from "./manage/parts";
@@ -36,7 +35,6 @@ function TailscaleMark({ size = 15 }: { size?: number }) {
 
 /** Tailscale: Connect (an admin's), its sign-in or approval while it waits, then the tailnet with Disconnect. */
 export function TailscaleRow({ state, admin, reload }: { state: TailnetState; admin: boolean; reload: () => void }) {
-  const t = useTheme();
   const { session } = useHub();
   const word = tailnetWordOf(state);
   const line = tailnetLineOf(state, admin);
@@ -71,7 +69,6 @@ export function TailscaleRow({ state, admin, reload }: { state: TailnetState; ad
   };
   const acts = admin && (state.status === "connected" || state.status === "login" || state.status === "approve" || tailnetCanConnect(state));
   const value = word?.text ?? (acts ? "Connect" : undefined);
-  const color = word === null ? (acts ? t.accent : t.secondary) : word.tone === "danger" ? t.danger : word.tone === "warning" ? t.warning : t.secondary;
   return (
     <ListRow
       title="Tailscale"
@@ -79,8 +76,7 @@ export function TailscaleRow({ state, admin, reload }: { state: TailnetState; ad
       tint="#242424"
       {...(line === null ? {} : { detail: line.text })}
       {...(value === undefined ? {} : { value })}
-      valueColor={color}
-      {...(state.status === "connected" ? { valueDot: t.success } : {})}
+      issue={word?.tone === "danger" || word?.tone === "warning" ? word.tone : undefined}
       chevron={false}
       {...(acts ? { onPress: press } : {})}
     />

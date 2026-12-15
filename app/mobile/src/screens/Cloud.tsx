@@ -235,13 +235,7 @@ function Legal({ onReview }: { onReview: (() => void) | undefined }) {
   return (
     <View style={styles.legal}>
       {open("terms", "Terms")}
-      <Text style={[type.footnote, { color: t.tertiary }]} accessibilityElementsHidden importantForAccessibility="no">
-        ·
-      </Text>
       {open("privacy", "Privacy")}
-      <Text style={[type.footnote, { color: t.tertiary }]} accessibilityElementsHidden importantForAccessibility="no">
-        ·
-      </Text>
       <Text style={[type.footnote, { color: t.secondary }]} accessibilityRole="link" accessibilityLabel="Sign in with a review code" onPress={onReview} suppressHighlighting={false}>
         Review code
       </Text>
@@ -449,7 +443,7 @@ const styles = StyleSheet.create({
   center: { textAlign: "center", alignSelf: "center", maxWidth: 320 },
   ways: { gap: space.lg, alignItems: "stretch", alignSelf: "center", width: "100%", maxWidth: COLUMN },
   way: { gap: space.sm },
-  legal: { flexDirection: "row", justifyContent: "center", gap: space.sm, paddingVertical: space.xs },
+  legal: { flexDirection: "row", justifyContent: "center", gap: space.lg, paddingVertical: space.xs },
   form: { alignSelf: "center", width: "100%", maxWidth: COLUMN },
   fieldRow: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: space.lg },
   input: { paddingVertical: 11 },

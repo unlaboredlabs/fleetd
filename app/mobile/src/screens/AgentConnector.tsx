@@ -176,14 +176,13 @@ export function AgentConnector() {
 }
 
 function ConnectionRow({ c, onPress }: { c: Connection; onPress: (() => void) | undefined }) {
-  const t = useTheme();
   const trouble = webhookTrouble(c);
-  const tags = [c.via === "key" ? "Key" : null, c.access === "read" ? "Read only" : null].filter((x) => x !== null).join(" · ");
+  const tags = [c.via === "key" ? "Key" : null, c.access === "read" ? "Read only" : null].filter((x) => x !== null).join(", ");
   return (
     <ListRow
       title={c.name}
       value={usedWord(c, Date.now())}
-      {...(trouble !== null ? { detail: trouble.text, detailColor: trouble.tone === "danger" ? t.danger : t.warning } : tags === "" ? {} : { detail: tags })}
+      {...(trouble !== null ? { detail: trouble.text, issue: trouble.tone === "danger" ? "danger" : "warning" } : tags === "" ? {} : { detail: tags })}
       {...(onPress === undefined ? {} : { onPress })}
     />
   );
@@ -313,13 +312,13 @@ export function ConnectorConnection() {
               key="url"
               title={c.webhook.url}
               selectable
-              {...(trouble === null ? {} : { detail: trouble.text, detailColor: trouble.tone === "danger" ? t.danger : t.warning })}
+              {...(trouble === null ? {} : { detail: trouble.text, issue: trouble.tone === "danger" ? "danger" : "warning" })}
               value="Change"
               onPress={() => setUrl(c.webhook?.url ?? "")}
               chevron={false}
             />,
             c.webhook.stopped === undefined ? null : <ListRow key="again" title="Start Again" onPress={() => hook(c.webhook?.url ?? null)} chevron={false} />,
-            <ListRow key="test" title={busy ? "Sending…" : "Test"} {...(tested === null ? {} : { detail: tested.message, detailColor: tested.ok ? t.success : t.danger })} onPress={test} chevron={false} />,
+            <ListRow key="test" title={busy ? "Sending…" : "Test"} {...(tested === null ? {} : { detail: tested.message, issue: tested.ok ? undefined : "danger" })} onPress={test} chevron={false} />,
             <ListRow key="remove" title="Remove Webhook" destructive onPress={() => hook(null)} chevron={false} />,
           ]
         )}

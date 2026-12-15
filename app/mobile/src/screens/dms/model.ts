@@ -77,7 +77,7 @@ export const rowOutcome = (m: Pick<AgentMessage, "to" | "toBot">): string => {
       if (outcome === "held") return `Waiting to reach ${who}`;
       return `${outcomeWord(outcome)} to ${who}`;
     })
-    .join(" · ");
+    .join(", ");
 };
 
 /** The glyph its outcome shows with: a quiet mark, never a badge. */

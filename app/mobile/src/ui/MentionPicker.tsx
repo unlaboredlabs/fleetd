@@ -21,11 +21,11 @@ export function MentionPicker({
   const renderGroup = (heading: string, items: readonly MentionOption[], first: boolean) => {
     if (items.length === 0) return null;
     return (
-      <View key={heading} style={first ? undefined : [styles.groupGap, { borderTopColor: t.separator }]}>
+      <View key={heading} style={first ? undefined : styles.groupGap}>
         <Text style={[type.caption, styles.heading, { color: t.quiet }]} accessibilityRole="header" maxFontSizeMultiplier={1.3}>
           {heading}
         </Text>
-        {items.map((option, i) => (
+        {items.map((option) => (
           <Pressable
             key={option.key}
             accessibilityRole="button"
@@ -36,7 +36,6 @@ export function MentionPicker({
             }}
             style={({ pressed }) => [
               styles.row,
-              i > 0 && [styles.rowRule, { borderTopColor: t.separator }],
               pressed && { backgroundColor: t.accentSoft },
             ]}
           >
@@ -98,7 +97,7 @@ const styles = StyleSheet.create({
   },
   scroll: { maxHeight: 224 },
   content: { paddingVertical: space.xs },
-  groupGap: { marginTop: space.xs, paddingTop: space.xs, borderTopWidth: StyleSheet.hairlineWidth },
+  groupGap: { marginTop: space.sm },
   heading: { fontWeight: "600", paddingHorizontal: space.md, paddingTop: space.xs, paddingBottom: 2 },
   row: {
     flexDirection: "row",
@@ -108,7 +107,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingVertical: space.xs,
   },
-  rowRule: { borderTopWidth: StyleSheet.hairlineWidth },
   words: { flex: 1, minWidth: 0 },
   name: { fontWeight: "600" },
 });

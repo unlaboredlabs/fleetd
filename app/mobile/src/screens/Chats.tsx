@@ -989,7 +989,7 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   // What waits, "Working…", the status line, the newest message, its agents at work, else Idle (shared/rowLine.ts);
   // empty, its place held by `bottom`'s height, only until its newest messages are read.
   const said = rowLine(row);
-  const text = said.text;
+  const text = said.text.replace(/ · /gu, ", ");
   const unread = row.unread > 0;
   // A reply you haven't read: its bot is done.
   const bot = useBot(row.key, unread || row.markedUnread);
