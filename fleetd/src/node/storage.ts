@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { open, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { protectStorage } from "./storage_guard.ts";
+import { dockerBinds, protectStorage } from "./storage_guard.ts";
 
 type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profile" | "held-profile" | "recording" | "downloads";
 type Entry = { path: string; owner: string; kind: Kind; identity: string; trash: string | null };
@@ -54,6 +54,7 @@ export class Storage {
   private readonly draining = new Map<string, Promise<void>>();
   private readonly canonical: string;
   private cursor = "";
+  private pressureOwner?: string;
 
   constructor(readonly home: string, readonly db: Database) {
     db.exec(`
@@ -66,6 +67,9 @@ export class Storage {
       );
       CREATE TABLE IF NOT EXISTS storage_ended (owner TEXT PRIMARY KEY, sessions TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS storage_retry (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS storage_binds (path TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS storage_outputs (root TEXT PRIMARY KEY, files BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS storage_ignored (owner TEXT PRIMARY KEY, ended INTEGER NOT NULL, attempted INTEGER);
     `);
     nodes.set(resolve(home), this);
     this.canonical = realpathSync(home);
@@ -93,6 +97,7 @@ export class Storage {
     const id = identity(path);
     if (!id) return;
     this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
+    this.db.run("DELETE FROM storage_ignored WHERE owner = ?", [owner]);
     const previous = this.entry(path);
     if (previous) {
       if (previous.identity !== id || previous.trash || previous.kind !== kind || previous.owner !== owner)
@@ -119,6 +124,11 @@ export class Storage {
     this.db.run("DELETE FROM storage_leases WHERE holder = ?", [holder]);
   }
 
+  macLogs(root: string): string[] {
+    const rows = this.db.query<{ holder: string }, []>("SELECT DISTINCT holder FROM storage_leases WHERE holder GLOB 'mac:*'").all();
+    return rows.map(({ holder }) => holder.slice(4)).filter((log) => log.startsWith(`${root}/`));
+  }
+
   retire(owner: string, sessions: string[]): void {
     this.db.run("INSERT OR REPLACE INTO storage_ended VALUES (?, ?)", [owner, JSON.stringify(sessions)]);
   }
@@ -128,7 +138,7 @@ export class Storage {
     for (const entry of this.entries(owner)) {
       if (entry.kind !== "scratch" && entry.kind !== "home") continue;
       try {
-        if (!entry.trash) await protectStorage(entry.path);
+        if (!entry.trash) await protectStorage(entry.path, false, this.db);
         await this.erase(entry.path);
       } catch (error) {
         kept.push(error);
@@ -153,7 +163,14 @@ export class Storage {
   }
 
   forget(path: string): void {
+    this.db.run("DELETE FROM storage_outputs WHERE root = ?", [path]);
     this.db.run("DELETE FROM storage_paths WHERE path = ? AND trash IS NULL", [path]);
+  }
+
+  releaseIgnored(owner: string, now = Date.now()): boolean {
+    this.db.run("INSERT OR IGNORE INTO storage_ignored(owner, ended) VALUES (?, ?)", [owner, now]);
+    const held = this.db.query<{ ended: number }, [string]>("SELECT ended FROM storage_ignored WHERE owner = ?").get(owner)!;
+    return !this.held(owner) && (this.pressureOwner === owner || now >= held.ended + 7 * 24 * 60 * 60_000);
   }
 
   deferScan(owner: string, now: number): void {
@@ -161,17 +178,31 @@ export class Storage {
   }
 
   scanned(owner: string): void {
-    if (!this.entries(owner).some((entry) => !entry.trash)) this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
+    if (owner === this.pressureOwner) {
+      this.db.run("UPDATE storage_ignored SET attempted = ? WHERE owner = ?", [Date.now(), owner]);
+      this.pressureOwner = undefined;
+    }
+    if (!this.entries(owner).some((entry) => !entry.trash)) {
+      this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
+      this.db.run("DELETE FROM storage_ignored WHERE owner = ?", [owner]);
+    }
   }
 
-  sessions(limit = 32, now = Date.now()): string[] {
+  sessions(limit = 32, now = Date.now(), pressure = false): string[] {
+    this.pressureOwner = pressure ? this.db.query<{ owner: string }, [number]>(`
+      SELECT owner FROM storage_ignored WHERE owner NOT IN (SELECT owner FROM storage_leases)
+      AND (attempted IS NULL OR attempted <= ?) AND owner IN (SELECT owner FROM storage_paths WHERE trash IS NULL)
+      ORDER BY ended, owner LIMIT 1`).get(now - 24 * 60 * 60_000)?.owner : undefined;
+    const remaining = this.pressureOwner ? limit - 1 : limit;
     const rows = this.db.query<{ owner: string }, [string, number, number]>(`
       SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
       AND owner NOT IN (SELECT owner FROM storage_retry WHERE retry_at > ?)
       AND owner NOT IN (SELECT owner FROM storage_leases)
-      ORDER BY owner LIMIT ?`).all(this.cursor, now, limit);
-    this.cursor = rows.length === limit ? rows.at(-1)!.owner : "";
-    return rows.map(({ owner }) => owner.slice("session:".length));
+      ORDER BY owner LIMIT ?`).all(this.cursor, now, remaining);
+    this.cursor = remaining && rows.length === remaining ? rows.at(-1)!.owner : "";
+    const owners = rows.map(({ owner }) => owner);
+    if (this.pressureOwner) owners.unshift(this.pressureOwner);
+    return [...new Set(owners)].map((owner) => owner.slice("session:".length));
   }
 
   private detach(entry: Entry): string | undefined {
@@ -203,6 +234,7 @@ export class Storage {
     const trash = this.detach(entry);
     if (!trash) return;
     const done = removeTrash(trash, entry.identity).then(() => {
+      console.info(`Storage freed ${path}`);
       this.db.run("DELETE FROM storage_paths WHERE trash = ?", [trash]);
     }).finally(() => this.draining.delete(trash));
     this.draining.set(trash, done);
@@ -210,6 +242,7 @@ export class Storage {
   }
 
   async reconcile(start = false): Promise<void> {
+    await dockerBinds(this.db).catch(console.warn);
     for (const entry of this.entries()) {
       try {
         if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {

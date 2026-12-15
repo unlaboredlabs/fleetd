@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync,
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
+import * as warm from "../../src/node/worktree/warm.ts";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 import { tempHome } from "../helpers.ts";
 import { untilTruthy } from "./session-kit.ts";
@@ -36,7 +37,7 @@ async function nodeKit() {
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
-  writeFileSync(join(repo, ".gitignore"), "/target/\n");
+  writeFileSync(join(repo, ".gitignore"), "/target/\nnode_modules/\n");
   writeFileSync(join(repo, "Cargo.lock"), "lock");
   git(repo, "add", ".gitignore", "Cargo.lock");
   git(repo, "commit", "-q", "-m", "init");
@@ -181,6 +182,54 @@ test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work a
     await kit.reopen();
     expect(kit.service.storageOwners()).not.toContain("writer");
     expect(kit.service.storage.sessions(32, Date.now() + 24 * 60 * 60_000)).toContain("writer");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("setup output goes immediately, while an ignored draft survives restart and ends under pressure", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.call("launch", {
+      sessionId: "writer", projectId: "p1", runtimeMode: "full-access", role: "worker",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" },
+      prompt: "write it", runId: "run", setup: { commands: ["mkdir target && echo build > target/output"] },
+    });
+    await until("the writer", kit.done("writer", "run"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(existsSync(join(path, "target/output"))).toBe(true);
+    writeFileSync(join(path, "target/draft"), "unknown");
+    const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(existsSync(join(path, "target/output"))).toBe(false);
+    await kit.reopen();
+    expect(readFileSync(join(path, "target/draft"), "utf8")).toBe("unknown");
+    expect(kit.service.storageOwners(true)).toContain("writer");
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("a reader returns its verified ignored warm target to the next reader", async () => {
+  const kit = await nodeKit();
+  try {
+    const seed = join(kit.home.dir, "seed");
+    mkdirSync(join(seed, "target"), { recursive: true });
+    writeFileSync(join(seed, "Cargo.lock"), "lock");
+    writeFileSync(join(seed, "target/output"), "build");
+    await warm.give(kit.node, kit.repo, seed, 1);
+    for (const id of ["first", "second"]) {
+      await kit.launch(id, "run", { type: "detached", baseRef: "main" });
+      await until("the reader", kit.done(id, "run"));
+      const path = kit.service.store.session(id)!.summary.worktreePath!;
+      expect(readFileSync(join(path, "target/output"), "utf8")).toBe("build");
+      expect((await kit.call("stop", { sessionId: id, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+      expect(existsSync(path)).toBe(false);
+    }
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -410,6 +459,7 @@ test("only the successor can remove a taken-over worktree and its shared scratch
     await kit.reopen();
     expect((await remove("unknown")).result).toMatchObject({ err: { code: "invalid" } });
     expect((await remove("first")).result).toMatchObject({ err: { code: "invalid" } });
+    expect((await kit.call("stop", { sessionId: "first", superseded: true, removeWorktree: true })).result).toMatchObject({ err: { code: "invalid" } });
     expect(readFileSync(draft, "utf8")).toBe("work");
     expect(kit.service.store.session("next")?.summary.worktreePath).toBe(path);
     expect((await remove("next")).result).toEqual({ ok: { kind: "done" } });

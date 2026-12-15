@@ -84,6 +84,7 @@ import { images, takesImage } from "../place/image.ts";
 import * as hooks from "../worktree/hooks.ts";
 import type { LaunchArea, ScreenHooks } from "../api.ts";
 import * as warm from "../worktree/warm.ts";
+import { beforeSetup, recordOutputs } from "../worktree/outputs.ts";
 import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
@@ -597,8 +598,8 @@ export class SessionService {
   readonly storage: Storage;
   #storageTimer?: ReturnType<typeof setInterval>;
 
-  storageOwners(): string[] {
-    return this.storage.sessions(32, this.#now()).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
+  storageOwners(pressure = false): string[] {
+    return this.storage.sessions(32, this.#now(), pressure).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
   }
 
   #releaseRetired(): Promise<void> {
@@ -3536,7 +3537,6 @@ export class SessionService {
     }
     if (row.local.baseRef && !row.local.branch && !existsSync(row.local.cwd)) {
       await worktree.ensureDetached(row.local.workspaceRoot, row.local.cwd, row.local.baseRef);
-      if (await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
       row.summary.worktreePath = row.local.cwd;
       recreated = true;
     }
@@ -3546,6 +3546,7 @@ export class SessionService {
     if (recreated) {
       this.storage.forget(row.local.cwd);
       this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
+      if (!row.local.branch && await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
       setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }
@@ -3656,6 +3657,7 @@ export class SessionService {
     if (setupHome !== undefined) intoHome(env, setupHome);
     // A box starts from its bot's computer image where one is ready for this setup (place/image.ts): its setup ran there.
     const image = place.kind === "process" || !takesImage(row.local) ? undefined : images()?.use(row.summary.projectId, plan, row.local.cwd, id, hostedOf(row.local.hosted), row.local.baseRef);
+    const before = place.kind === "process" ? await beforeSetup(row.local.cwd).catch(console.warn) : undefined;
     const outcome = await setup.run(
       place,
       plan,
@@ -3676,6 +3678,7 @@ export class SessionService {
       console.log(`${nowIso()} INFO worktree setup stopped: the agent does not start {"sessionId":"${id}"}`);
       return false;
     }
+    if (before && outcome.kind === "done") await recordOutputs(row.local.cwd, before).catch(console.warn);
     this.update(id, (c) => void delete c.row.local.setupPending);
     const said = setup.note(outcome, timeoutSec, !first);
     let message = text;
@@ -4159,7 +4162,7 @@ export class SessionService {
     }
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;
-      await protectStorage(cwd, true);
+      await protectStorage(cwd, true, this.storage.db);
       checkRemoval();
       let deleted = false;
       if (branch) {

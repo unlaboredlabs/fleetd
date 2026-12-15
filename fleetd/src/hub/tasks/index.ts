@@ -2865,7 +2865,7 @@ export class Tasks {
     const current = this.get(taskId);
     if (!current?.threadRef || !thread || !this.canRelease(taskId)) return false;
     const previous = !sameThread(current.threadRef, thread);
-    if (previous && (current.threadRef.machineId === thread.machineId || !current.previousThreads?.some((old) => sameThread(old, thread)))) return false;
+    if (previous && !current.previousThreads?.some((old) => sameThread(old, thread))) return false;
     if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
     const release = this.reserveRemoval(taskId);
     if (!release) return false;

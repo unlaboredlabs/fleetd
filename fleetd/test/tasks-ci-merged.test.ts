@@ -11,13 +11,13 @@ import { P, tasksKit, until } from "./tasks-kit.ts";
 const PR = "https://github.com/acme/shop/pull/7";
 const PR2 = "https://github.com/acme/shop/pull/8";
 
-test("a slow removal coalesces later pages and retires only verified previous machines", async () => {
+test("a slow removal coalesces later pages and retires verified earlier threads even on the current machine", async () => {
   const kit = await ended();
   const gate = Promise.withResolvers<void>();
   try {
     const stored = TaskRecords.get(kit.hub.db.conn, "T1")!;
     const previous = ["first", "second"].map((threadId) => ({ machineId: "devbox", threadId }));
-    stored.task.previousThreads = [...previous, { machineId: P.machineId, threadId: "shared" }];
+    stored.task.previousThreads = [...previous, { machineId: P.machineId, threadId: "earlier" }];
     TaskRecords.put(kit.hub.db.conn, stored);
     const remove = kit.ports.removeWorktree;
     kit.ports.removeWorktree = async (thread) => {
@@ -28,8 +28,8 @@ test("a slow removal coalesces later pages and retires only verified previous ma
     await kit.t.reconcileStorage("devbox", ["second", "first", "unknown"]);
     gate.resolve();
     await first;
-    await kit.t.reconcileStorage(P.machineId, ["shared"]);
-    expect(kit.ports.removed).toEqual(previous);
+    await kit.t.reconcileStorage(P.machineId, ["earlier", "unknown"]);
+    expect(kit.ports.removed).toEqual(stored.task.previousThreads);
     expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, "T1")).toBe(false);
   } finally {
     gate.resolve();

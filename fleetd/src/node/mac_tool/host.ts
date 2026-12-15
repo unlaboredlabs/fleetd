@@ -957,6 +957,8 @@ export class Host {
     const spec: JobSpec = { argv: shellLine(args), cwd, named, logMax: this.logMax };
     let child: Subprocess<"pipe", "ignore", "ignore">;
     const storage = storageAt(cwd);
+    const command = masker(named)(args.join(" "));
+    const startedMs = this.clock();
     storage?.leaseCheckout(cwd, `mac:${log}`);
     try {
       // Its own session, so it outlives the node and `kill` ends its whole group; the values to mask go on stdin.
@@ -971,21 +973,20 @@ export class Host {
         stderr: "ignore",
         detached: true,
       });
-      child.stdin.write(JSON.stringify(spec));
-      void child.stdin.end();
+      try {
+        const record: JobRecord = { cwd, command, cleanup, background, startedMs, pid: child.pid, project: agent.project };
+        writeFileSync(join(agent.dir, "jobs", `${job}.json`), JSON.stringify(record));
+        child.stdin.write(JSON.stringify(spec));
+      } finally {
+        void child.stdin.end();
+      }
       child.unref();
     } catch (e) {
       storage?.release(`mac:${log}`);
       throw failed("the command didn't start on the Mac", e);
     }
-    const entry: Job = { cwd, command: masker(named)(args.join(" ")), cleanup, background, startedMs: this.clock(), pid: child.pid, log, end, exit: undefined, followed: Date.now() };
+    const entry: Job = { cwd, command, cleanup, background, startedMs, pid: child.pid, log, end, exit: undefined, followed: Date.now() };
     mine.jobs.set(job, entry);
-    const record: JobRecord = { cwd, command: entry.command, cleanup, background, startedMs: entry.startedMs, pid: child.pid, project: agent.project };
-    try {
-      writeFileSync(join(agent.dir, "jobs", `${job}.json`), JSON.stringify(record));
-    } catch {
-      // Without it the job runs on, and only a restarted node loses sight of it.
-    }
     void child.exited.then(() => this.finish(agent.name, entry));
     if (!background) void this.endUnfollowed(agent.name, job);
     return { step: "run", job };
@@ -1317,6 +1318,23 @@ export class Host {
    * it) goes.
    */
   adoptJobs(): void {
+    const storage = storageAt(this.root);
+    const leased = storage?.macLogs(this.root) ?? [];
+    const relays = new Map<string, number>();
+    let inspected = false;
+    if (leased.length) {
+      const snapshot = Bun.spawnSync(["ps", "-axww", "-o", "pid=,command="], { stdout: "pipe", stderr: "ignore" });
+      if (snapshot.exitCode === 0) {
+        inspected = true;
+        const lines = snapshot.stdout.toString().split("\n");
+        for (const log of leased) {
+          const suffix = ` ${log} ${log.slice(0, -4)}.end`;
+          const line = lines.find((row) => row.endsWith(suffix));
+          if (line) relays.set(log, parseInt(line, 10));
+          else if (!existsSync(log) || !existsSync(`${log.slice(0, -4)}.json`)) storage?.release(`mac:${log}`);
+        }
+      }
+    }
     let names: string[];
     try {
       names = readdirSync(this.root);
@@ -1338,18 +1356,25 @@ export class Host {
         at = statSync(dir).mtime;
       } catch {}
       const kept = new Set<string>();
-      for (const file of files) {
+      const records = new Set(files.filter((file) => file.endsWith(".json")));
+      for (const log of relays.keys()) if (dirname(log) === jobs) records.add(`${basename(log, ".log")}.json`);
+      for (const file of records) {
         const n = /^([0-9]+)\.json$/.exec(file)?.[1];
         if (!n) continue;
+        const log = join(jobs, `${n}.log`);
+        const end = join(jobs, `${n}.end`);
         let record: JobRecord;
         try {
           record = JSON.parse(readFileSync(join(jobs, file), "utf8")) as JobRecord;
+          if (!Number.isInteger(record.pid) || !existsSync(log)) throw new Error("Incomplete job record");
         } catch {
-          continue;
+          const pid = relays.get(log);
+          if (!pid) {
+            if (inspected) storage?.release(`mac:${log}`);
+            continue;
+          }
+          record = { pid, startedMs: this.clock(), command: "Recovered Mac job", background: true, project: name, cleanup: true, cwd: this.root };
         }
-        const log = join(jobs, `${n}.log`);
-        const end = join(jobs, `${n}.end`);
-        if (!existsSync(log) || !Number.isInteger(record.pid)) continue;
         let mine = this.jobs.get(name);
         if (!mine) this.jobs.set(name, (mine = { project: record.project, next: 0, jobs: new Map() }));
         mine.next = Math.max(mine.next, Number(n));
@@ -1359,7 +1384,7 @@ export class Host {
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.
-        if (!existsSync(end) && relayOf(record.pid, log)) {
+        if (!existsSync(end) && (relays.get(log) === record.pid || relayOf(record.pid, log))) {
           if (record.cwd) storageAt(record.cwd)?.leaseCheckout(record.cwd, `mac:${log}`);
           else if (this.own) {
             const storage = storageAt(this.root);

@@ -3,13 +3,13 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
-import { mountedUnder, runningContainers } from "../../src/node/storage_guard.ts";
+import { dockerBinds, mountedUnder, runningContainers } from "../../src/node/storage_guard.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
 
 test("an unavailable Docker socket does not block unrelated cleanup; failed inspections still do", () => {
   for (const error of ["permission denied while trying to connect to the Docker daemon socket", "Cannot connect to the Docker daemon", "connect: connection refused"]) {
-    expect(runningContainers({ error, stdout: "" })).toEqual([]);
+    expect(runningContainers({ error, stdout: "" })).toBeUndefined();
   }
   expect(runningContainers({ stdout: "first\nsecond\n" })).toEqual(["first", "second"]);
   expect(() => runningContainers({ error: "server error", stdout: "" })).toThrow("verify storage");
@@ -18,6 +18,64 @@ test("an unavailable Docker socket does not block unrelated cleanup; failed insp
 test("a bind mount holds the whole checkout but not a similarly named one", () => {
   expect(mountedUnder("/work/devbox", ["/work/devbox/data"])).toBe(true);
   expect(mountedUnder("/work/devbox", ["/work/devbox-2/data"])).toBe(false);
+});
+
+test("the last successful Docker inventory protects only known mounts across an outage and restart", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const first = new Storage(home.dir, db);
+  const saved = process.env.PATH;
+  const bind = join(home.dir, "worker", "data");
+  try {
+    process.env.PATH = `${home.dir}:${saved}`;
+    const docker = join(home.dir, "docker");
+    writeFileSync(docker, `#!/bin/sh\nif [ "$1" = ps ]; then echo running; else echo '${JSON.stringify([{ Type: "bind", Source: bind }])}'; fi\n`, { mode: 0o755 });
+    expect(await dockerBinds(db, true)).toEqual([bind]);
+    await first.close();
+    const next = new Storage(home.dir, db);
+    writeFileSync(docker, "#!/bin/sh\necho 'connect: connection refused' >&2\nexit 1\n");
+    const held = await dockerBinds(db, true);
+    expect(mountedUnder(join(home.dir, "worker"), held)).toBe(true);
+    expect(mountedUnder(join(home.dir, "other"), held)).toBe(false);
+    expect(await dockerBinds(db, false)).toEqual([bind]);
+    writeFileSync(docker, "#!/bin/sh\nexit 0\n");
+    expect(await dockerBinds(db, true)).toEqual([]);
+    expect(await dockerBinds(db, false)).toEqual([]);
+    await next.close();
+  } finally {
+    process.env.PATH = saved;
+    await first.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("ignored holds expire in seven days or oldest first under pressure, skipping leased owners", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  try {
+    for (const id of ["older", "newer"]) {
+      const path = join(home.dir, id);
+      mkdirSync(path);
+      storage.claim(path, "worktree", `session:${id}`);
+      expect(storage.releaseIgnored(`session:${id}`, id === "older" ? 0 : 1)).toBe(false);
+    }
+    expect(storage.sessions(1, 2, true)).toEqual(["older"]);
+    storage.lease("session:older", "mac:live");
+    expect(storage.sessions(1, 2, true)).toEqual(["newer"]);
+    expect(storage.releaseIgnored("session:older", 2)).toBe(false);
+    expect(storage.releaseIgnored("session:newer", 2)).toBe(true);
+    storage.sessions(1, 3);
+    storage.release("mac:live");
+    const week = 7 * 24 * 60 * 60_000;
+    expect(storage.releaseIgnored("session:older", week - 1)).toBe(false);
+    expect(storage.releaseIgnored("session:older", week)).toBe(true);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
 });
 
 test("an ended task's nested local repository survives independently of its other disposable files", async () => {

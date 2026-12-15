@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { inTurn } from "../util.ts";
 import { withGithubTokens } from "../repos/github.ts";
 import { shareCheckout } from "./clone.ts";
+import { checkOutputs } from "./outputs.ts";
 
 export class GitError extends Error {}
 
@@ -259,10 +260,11 @@ export const removeDetached = (root: string, path: string, head?: string, before
   serial(root, async () => {
     if (!(await removable(root, path, null))) return;
     if (head && await refSha(path, "HEAD") !== head) throw new GitError(`${path} not removed: the detached checkout changed`);
-    await checkDisposable(path);
-    await beforeRemove?.();
+    const outputs = await checkDisposable(path);
+    if (outputs.warm) await beforeRemove?.();
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
+    for (const freed of [path, ...outputs.paths]) console.info(`Storage freed ${freed}`);
   });
 
 export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain", "--untracked-files=normal"])).trim() !== "";
@@ -290,9 +292,12 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
-async function checkDisposable(path: string): Promise<void> {
-  if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"]) || !(await safeIndex(path)))
+async function checkDisposable(path: string) {
+  if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) || !(await safeIndex(path)))
     throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+  const outputs = await checkOutputs(path);
+  if (outputs.held) throw new KeptWork(`${KEPT}${path}: it has unverified ignored files`);
+  return outputs;
 }
 
 async function safeIndex(path: string): Promise<boolean> {
@@ -323,14 +328,15 @@ export const remove = (root: string, path: string, branch: string, baseRef: stri
   serial(root, async () => {
     const actual = await onTaskBranch(path, branch);
     if (!(await removable(root, path, actual))) return false;
-    await checkDisposable(path);
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
     if (unpushed !== "0" && (actual !== pushedBranch || !pushedHead || pushedHead !== await refSha(path, "HEAD")))
       throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
+    const outputs = await checkDisposable(path);
     remember?.(actual);
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
+    for (const freed of [path, ...outputs.paths]) console.info(`Storage freed ${freed}`);
     if (actual !== branch) return false;
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;
     if (merged) await git(root, ["branch", "-D", branch]);
