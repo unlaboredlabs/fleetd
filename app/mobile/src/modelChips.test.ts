@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { outgoing } from "./chatView";
 import { parseDrafts } from "./drafts";
-import { choices, chipRanges, chipRuns, chipText, editChips, opensPicker, shiftSpans, type Catalog, type DraftChip } from "./modelChips";
+import { androidPickerInput, choices, chipCaret, chipRanges, chipRuns, chipText, editChips, opensPicker, shiftSpans, type Catalog, type DraftChip } from "./modelChips";
 
 const catalog: Catalog = {
   models: [
@@ -19,6 +19,32 @@ const first = choices(catalog, { kind: "model" }, "");
 const opus: DraftChip = { model: "opus", start: 0, end: 4 };
 
 describe("model picker", () => {
+  it("pairs Android hardware and batched keyboard slashes with their edit, never a paste alone", () => {
+    const frame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    try {
+      const input = androidPickerInput();
+      const open = vi.fn((...args: Parameters<typeof opensPicker>) => opensPicker(...args));
+      input.slash();
+      input.edit("", "/", 1, open);
+      expect(open).toHaveLastReturnedWith(true);
+      input.edit("with ", "with /", 6, open);
+      expect(open).toHaveLastReturnedWith(false);
+      input.slash();
+      expect(open).toHaveLastReturnedWith(true);
+      input.edit("", "pasted /", 8, open);
+      expect(open).toHaveLastReturnedWith(false);
+      input.edit("", "/", 1, open);
+      frame.mock.calls.at(-1)![0]();
+      input.slash();
+      expect(open).toHaveLastReturnedWith(false);
+      input.edit("a", "a/", 2, open);
+      expect(open).toHaveLastReturnedWith(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("only opens for a typed slash on a word boundary, not a paste or a path", () => {
     for (const text of ["/", "with /", "🙂\n/"]) expect(opensPicker("/", text, text.length)).toBe(true);
     for (const text of ["https://", "/api/", "a/"]) expect(opensPicker("/", text, text.length)).toBe(false);
@@ -64,6 +90,14 @@ describe("model picker", () => {
 });
 
 describe("inline model chips", () => {
+  it("crosses a whole chip on horizontal arrows and snaps interior taps to the closer edge", () => {
+    const chip = { ...opus, start: 5, end: 28 };
+    expect(chipCaret(chip, 28, 27)).toBe(5);
+    expect(chipCaret(chip, 5, 6)).toBe(28);
+    expect(chipCaret(chip, 1, 8)).toBe(5);
+    expect(chipCaret(chip, 1, 21)).toBe(28);
+  });
+
   it("keeps chip words together in the field without changing offsets or the sent text", () => {
     const text = "A-B fast or A-B fast";
     const chips = [{ model: "ab", start: 12, end: 20 }];

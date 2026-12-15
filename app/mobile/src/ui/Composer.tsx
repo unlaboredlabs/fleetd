@@ -13,7 +13,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-na
 import type { AttachmentRef } from "../desktop";
 import { emptyDraft, expired, sendSlot, settled, type DraftFile, type DraftReply, type FileDone } from "../drafts";
 import { changeDraftQuiet, useDraft } from "../draftsStore";
-import { chipRuns, chipText, editChips, shiftSpans, type DraftChip } from "../modelChips";
+import { androidPickerInput, chipCaret, chipRuns, chipText, editChips, shiftSpans, type DraftChip } from "../modelChips";
 import {
   adjustMentions,
   caretAfterEdit,
@@ -119,6 +119,7 @@ export const Composer = memo(function Composer({
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const typed = useRef<string | undefined>(undefined);
+  const [androidKeys] = useState(androidPickerInput);
   const [correction, setCorrection] = useState<string>();
   useLayoutEffect(() => { if (correction !== undefined) setCorrection(undefined); }, [correction]);
 
@@ -170,20 +171,30 @@ export const Composer = memo(function Composer({
     }
   }, [chatKey, draft.text, draft.mentions]);
 
+  const onPickerKey = (key: string) => {
+    if (Platform.OS === "android" && key === "/") androidKeys.slash();
+    else picker.press(key);
+  };
+
   const setText = (next: string) => {
     const prev = textRef.current;
     const key = typed.current;
     typed.current = undefined;
+    const filter = (before: string, caret: number) => {
+      if (Platform.OS === "android") androidKeys.edit(before, next, caret, picker.edit);
+      else picker.edit(key, next, caret);
+    };
     if (modelChips.length) {
-      const edit = editChips(chipText(prev, modelChips, true), next, modelChips, caretRef.current, selectionStart.current);
+      const before = chipText(prev, modelChips, true);
+      const edit = editChips(before, next, modelChips, caretRef.current, selectionStart.current);
       const text = chipText(edit.text, edit.chips, false);
       if (edit.text !== next) picker.close();
-      else if (modelChips.length < 32) picker.edit(key, next, edit.caret);
+      else if (modelChips.length < 32) filter(before, edit.caret);
       write(text, edit.caret, adjustMentions(prev, text, mentions), edit.chips, edit.text !== next);
       return;
     }
     const nextCaret = caretAfterEdit(prev, next, caretRef.current);
-    picker.edit(key, next, nextCaret);
+    filter(prev, nextCaret);
     textRef.current = next;
     caretRef.current = nextCaret;
     const nonEmpty = next.trim() !== "";
@@ -380,7 +391,8 @@ export const Composer = memo(function Composer({
     if (!r.canceled) attach(r.assets.map((a) => ({ uri: a.uri, name: a.name, type: a.mimeType, image: a.mimeType?.startsWith("image/") === true })));
   };
 
-  const styled = !NativeInput && modelChips.length > 0;
+  const outlined = Platform.OS === "ios" && NativeInput !== null;
+  const styled = !outlined && modelChips.length > 0;
   const display = chipText(draft.text, modelChips, true);
   const field = (
     <TextInput
@@ -392,7 +404,7 @@ export const Composer = memo(function Composer({
       onChangeText={setText}
       onKeyPress={({ nativeEvent: { key } }) => {
         typed.current = key;
-        if (!NativeInput && key !== "Enter") picker.press(key);
+        if ((!NativeInput || Platform.OS === "android") && key !== "Enter") onPickerKey(key);
       }}
       onBlur={picker.close}
       submitBehavior={picker.open ? "submit" : "newline"}
@@ -403,7 +415,8 @@ export const Composer = memo(function Composer({
         else picker.selection(end);
         const inside = start === end && modelChips.find((chip) => chip.start < end && end < chip.end);
         if (inside) {
-          const edge = end - inside.start < inside.end - end ? inside.start : inside.end;
+          const edge = chipCaret(inside, caretRef.current, end);
+          caretRef.current = edge;
           input.current?.setSelection(edge, edge);
           return;
         }
@@ -419,9 +432,9 @@ export const Composer = memo(function Composer({
       accessibilityLabel="Message"
       keyboardAppearance={t.dark ? "dark" : "light"}
     >
-      {styled && chipRuns(display, modelChips).map((run, index) => (
+      {styled ? chipRuns(display, modelChips).map((run, index) => (
         <Text key={index} style={run.chip ? { backgroundColor: t.accentSoft, color: t.accent, fontWeight: "600" } : { color: t.label }}>{run.text}</Text>
-      ))}
+      )) : null}
     </TextInput>
   );
 
@@ -481,7 +494,7 @@ export const Composer = memo(function Composer({
               )}
               <View style={styles.inputRow}>
                 {NativeInput ? (
-                  <NativeInput style={styles.grow} ranges={modelChips} accent={t.accent} picking={picker.open} onPickerKey={(event) => picker.press(event.nativeEvent.key)}>
+                  <NativeInput style={styles.grow} {...(outlined ? { ranges: modelChips, accent: t.accent } : {})} picking={picker.open} onPickerKey={(event) => onPickerKey(event.nativeEvent.key)}>
                     {field}
                   </NativeInput>
                 ) : <View style={styles.grow}>{field}</View>}

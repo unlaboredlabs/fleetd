@@ -107,15 +107,15 @@ function ModelPicker({ rows, menu, pick, close }: { rows: Choice[]; menu: Menu; 
 }
 
 interface InputProps {
-  ranges: readonly DraftChip[];
+  ranges?: readonly DraftChip[];
   picking: boolean;
-  accent: string;
+  accent?: string;
   onPickerKey: (event: NativeSyntheticEvent<{ key: string }>) => void;
   children: ReactNode;
   style: { flex: number };
 }
 
-export const NativeInput: ComponentType<InputProps> | null = Platform.OS === "ios" && requireOptionalNativeModule("FleetdComposerInput")
+export const NativeInput: ComponentType<InputProps> | null = Platform.OS !== "web" && requireOptionalNativeModule("FleetdComposerInput")
   ? requireNativeView<InputProps>("FleetdComposerInput") : null;
 
 const styles = StyleSheet.create({

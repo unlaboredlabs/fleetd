@@ -15,6 +15,39 @@ export type Choice = {
 export const opensPicker = (key: string | undefined, text: string, caret: number): boolean =>
   key === "/" && text[caret - 1] === "/" && (caret === 1 || /\s/u.test(text[caret - 2] ?? ""));
 
+export const androidPickerInput = () => {
+  let pending: "key" | (() => void) | undefined;
+  const wait = (event: NonNullable<typeof pending>) => {
+    pending = event;
+    requestAnimationFrame(() => { if (pending === event) pending = undefined; });
+  };
+  return {
+    slash() {
+      if (typeof pending !== "function") return wait("key");
+      const open = pending;
+      pending = undefined;
+      open();
+    },
+    edit(before: string, text: string, caret: number, apply: (key: string | undefined, text: string, caret: number) => void) {
+      const keyed = pending === "key";
+      pending = undefined;
+      const delta = text.length - before.length;
+      if (text[caret - 1] === "/" && delta === 1 && text.slice(0, caret - 1) + text.slice(caret) === before) {
+        if (keyed) return apply("/", text, caret);
+        wait(() => apply("/", text, caret));
+      }
+      const key = delta === -1 ? "Backspace" : delta === 1 && text[caret - 1] !== "/" ? text[caret - 1] : undefined;
+      apply(key, text, caret);
+    },
+  };
+};
+
+export const chipCaret = (chip: DraftChip, previous: number, next: number): number => {
+  if (previous === chip.end && next === previous - 1) return chip.start;
+  if (previous === chip.start && next === previous + 1) return chip.end;
+  return next - chip.start < chip.end - next ? chip.start : chip.end;
+};
+
 const insert = (model: AiChipModel, pick: ModelChip) => ({
   kind: "insert" as const,
   pick,

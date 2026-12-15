@@ -1,5 +1,8 @@
 {
-  "platforms": ["apple"],
+  "platforms": ["apple", "android"],
+  "android": {
+    "modules": ["sh.fleetd.composer.ComposerInputModule"]
+  },
   "apple": {
     "modules": ["ContextMenuModule", "MenuButtonModule", "EdgeEffectModule", "ComposerInputModule"]
   }
