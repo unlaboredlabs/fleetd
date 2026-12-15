@@ -54,8 +54,8 @@
       "type": "array"
      },
      "placement": { "type": "string", "enum": ["hosted"] },
-     "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "CPU/GB on fleetd's computers. Default 2/4; ignored on own machines." },
-     "fresh": { "type": "boolean", "description": "Wait for a clean, single-use fleetd computer. Off by default; ignored on own machines." },
+     "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "Hosted CPU/GB. Default 2/4." },
+     "fresh": { "type": "boolean", "description": "Clean, single-use hosted computer." },
      "pr": {
       "type": "string"
      },
