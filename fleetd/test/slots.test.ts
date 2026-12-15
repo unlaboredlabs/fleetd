@@ -365,6 +365,44 @@ describe("board", () => {
     expect(board.placeOf("screen")).toBe("boat");
   });
 
+  test("own machines only rechecks a hosted grant made before the queued writer retries", () => {
+    const bot = project_("bench", "devbox");
+    const other = project_("other", "devbox");
+    const board = new Board(undefined, [], [{ ...machine("devbox", 1, 3), sandboxes: ["boat"] }], []);
+    board.setHosted([{ provider: "boat", max: 1 }]);
+    board.acquire("local", other, "work", true);
+    board.acquire("remote", other, "work", true);
+    expect(board.acquire("waiting", bot, "work", true).granted).toBe(false);
+    board.release("remote");
+    board.evaluate();
+    expect(board.placeOf("waiting")).toBe("boat");
+    board.setOwnMachinesOnly(bot, true);
+    expect(board.acquire("waiting", bot, "work", true).granted).toBe(false);
+    expect(board.placeOf("waiting")).toBeUndefined();
+    expect(board.hostedState()[0]?.running).toBe(0);
+    board.release("local");
+    board.evaluate();
+    expect(board.placeOf("waiting")).toBe(LOCAL);
+    expect(board.state().perMachine[0]?.diskRoom).toBe(2);
+  });
+
+  test("own machines only waits for a live hosted continuation even with a skewed node clock", () => {
+    const bot = project_("bench", "devbox");
+    const board = new Board(undefined, [], [], []);
+    board.tick(100_000);
+    board.setHosted([{ provider: "boat", max: 1 }]);
+    const beat = (places: Record<string, string>) => board.observeMachine("devbox", "devbox", { cap: 2, why: "test" }, 2, ["boat"], places, [], 50_000);
+    beat({ previous: "boat" });
+    board.setOwnMachinesOnly(bot, true);
+    expect(board.acquire("resume", bot, "work", true, undefined, "previous").granted).toBe(false);
+    board.evaluate();
+    expect(board.placeOf("resume")).toBeUndefined();
+    beat({});
+    board.evaluate();
+    expect(board.placeOf("resume")).toBe(LOCAL);
+    expect(board.state().perMachine[0]?.diskRoom).toBe(1);
+  });
+
   test("own machines only overrides hosted picks, disk spill and live hosted continuations", () => {
     const bot = project_("bench", "devbox");
     const board = new Board(undefined, [], [{ ...machine("devbox", 2, 0), sandboxes: ["boat"] }], []);

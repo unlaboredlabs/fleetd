@@ -832,11 +832,17 @@ export class Board {
     this.uncertainCheckouts.set(machine, threads.add(threadId));
   }
 
+  private hostedContinuation(machineId: MachineId, threadId: string | undefined): boolean {
+    const place = threadId === undefined ? undefined : this.places(machineId)[threadId];
+    return place !== undefined && place !== LOCAL;
+  }
+
   /** A released claim has no binding left. Try a live continuation in place; a dormant thread may need its
    * removed worktree rebuilt. Check again on every evaluation, including when another holder frees a slot. */
   private candidate(c: Claim): Claim {
     const threadId = this.continuing.get(c);
     if (threadId === undefined || c.threadId !== undefined) return c;
+    if (this.ownMachinesOnly(c.projectRef) && this.hostedContinuation(claimMachine(c), threadId)) return { ...c, threadId };
     const m = this.machine(claimMachine(c));
     if (m && this.uncertainCheckouts.get(m)?.has(threadId)) return c;
     return m?.reportedAt !== undefined && this.freshReport(m.reportedAt) && m.places?.[threadId] !== undefined ? { ...c, threadId } : c;
@@ -876,7 +882,15 @@ export class Board {
     const run = runMachine !== undefined && runMachine !== projectRef.machineId ? runMachine : undefined;
     if (i >= 0) {
       const c = this.claims_[i] as Claim;
-      if (c.state === "held") return GRANTED;
+      if (c.state === "held") {
+        if (c.threadId !== undefined || !this.ownMachinesOnly(projectRef)) return GRANTED;
+        const homeGrant = claimMachine(c) === projectRef.machineId && (c.place ?? LOCAL) === LOCAL;
+        if (homeGrant && run === undefined && !this.hostedContinuation(projectRef.machineId, continuingThread)) return GRANTED;
+        this.starts = this.starts.filter(([id]) => id !== holder);
+        c.state = "queued";
+        delete c.place;
+        delete c.size;
+      }
       c.projectRef = { ...projectRef };
       if (run !== undefined) c.runMachine = run;
       else delete c.runMachine;
