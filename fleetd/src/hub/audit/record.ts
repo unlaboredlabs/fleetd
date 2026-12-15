@@ -56,8 +56,6 @@ const BOT_SETTINGS: Record<string, string> = {
   issueOrders: "issues as orders",
   proofByUse: "checks on screens",
   simpleMode: "Simple mode",
-  computer: "computer",
-  computerDefault: "computer",
   repo: "repo",
   setup: "worktree setup",
   mergeRules: "merge rules",

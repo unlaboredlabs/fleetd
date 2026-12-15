@@ -5,7 +5,7 @@
 import { Duplex } from "node:stream";
 import type { Masker } from "../mask.ts";
 import { isCallId, LEAD_CALL_ONCE } from "../../shared/lead_once.ts";
-import { HUB_CAP_TASK_PLACEMENT, type NodeFrame } from "../../shared/node_link.ts";
+import { HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../../shared/node_link.ts";
 import { headUtf16 } from "../text.ts";
 import { BUILT_IN, snapshotHash } from "../../cli/agent_mcp/tools.ts";
 
@@ -120,6 +120,9 @@ export class LeadRelay {
       return unanswered(callerId, "the connection was cut before the answer came, and this workspace can't take the call again safely");
     if (frame.call.op === "task_spawn" && frame.call.placement != null && !this.hubCan(HUB_CAP_TASK_PLACEMENT)) {
       return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor hosted placement. Update the hub first." });
+    }
+    if (frame.call.op === "task_spawn" && frame.call.size != null && !this.hubCan(HUB_CAP_TASK_SIZE)) {
+      return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor the requested computer size. Update the hub first." });
     }
     const id = `lc-${++this.#nextId}`;
     const answered = new Promise<LeadResultFrame>((resolve) => this.#pending.set(id, resolve));

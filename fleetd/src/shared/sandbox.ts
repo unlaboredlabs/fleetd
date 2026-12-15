@@ -2,9 +2,8 @@
 // agents go to them, the limit's bounds, and what a node's check of a key found. The hub keeps the keys (hub/sandbox)
 // and its slot board places agents by count (hub/slots/board.ts); a node checks a key with the provider's client and
 // makes one box per agent there (node/sandbox, node/place/hosted.ts).
-import type { ComputerChoice, ComputerPick, KnownSandboxCheckReason, KnownSandboxProvider, ProviderTrouble, SandboxProviderState, SlotSandbox } from "./contracts.ts";
-import { notOffered, SIZES, sizeText } from "../sandbox/providers/common.ts";
-import { settingsPath } from "./settings_path.ts";
+import type { KnownSandboxCheckReason, KnownSandboxProvider, ProviderTrouble, Task } from "./contracts.ts";
+import type { Size } from "../sandbox/providers/common.ts";
 import { FLEETD_COMPUTERS } from "../../../app/desktop/src/shared/providers.ts";
 
 /** A provider as a person reads it, from its id or the name an older node or cloud put in its words ("boat.dev"). */
@@ -163,36 +162,10 @@ export const troubleLine = (t: Pick<ProviderTrouble, "message" | "fix" | "until"
 /** One connected provider's limit, as the hub sends it to the team's machines (`sandbox_limits`), in ORDER. */
 export type Limit = { provider: KnownSandboxProvider; max: number };
 
-/** A bot's computer as a person reads it: "fleetd's computers · 4 vCPU / 8 GB". */
-export const computerLabel = (p: { kind: string; cpu: number; memGb: number }): string => `${isProvider(p.kind) ? NAMES[p.kind] : p.kind} · ${sizeText(p)}`;
+export function computerSize(size: Task["size"] = "2/4"): Size {
+  const [cpu, memGb] = size.split("/");
+  return { cpu: Number(cpu), memGb: Number(memGb) };
+}
 
 /** Why a bot's agents can't have a hosted sandbox: they'd run on their machine's own Claude login, which never leaves it. */
 export const NO_ACCOUNT_HOSTED = `hosted sandboxes take only agents on a Claude account, and this bot's run on its machine's own login: connect one in Settings › AI`;
-
-/** The bot's machine as fleetd cloud still passes it to `computerChoices` until its W760 pin move: no choice reads it. */
-export type ComputerMachine = { name: string; sandbox?: SlotSandbox; host?: { cpus: number; memGb?: number; vmGb?: number }; cap?: number };
-
-/**
- * What a bot may pick for its agents' computers, each a real machine at an exact size: each connected provider's sizes
- * in ORDER (a key that failed its last test says so). A pick no longer among them (its provider disconnected) stays,
- * saying why, so it is never shown as another. None where no provider is connected: the bot's agents run on its
- * machine, and there is nothing to pick.
- */
-export function computerChoices(o: { providers: readonly SandboxProviderState[]; pick?: ComputerPick; account: boolean; machine?: ComputerMachine }): ComputerChoice[] {
-  const out: ComputerChoice[] = [];
-  for (const p of ORDER) {
-    const st = o.providers.find((x) => x.provider === p);
-    if (!st?.connected) continue;
-    const off =
-      st.check && !st.check.ok ? `the key for ${NAMES[p]} failed its last test: ${st.check.message ?? `test it again in ${settingsPath()} › Machines`}` : o.account ? undefined : NO_ACCOUNT_HOSTED;
-    for (const size of SIZES[p]) out.push({ kind: p, cpu: size.cpu, memGb: size.memGb, label: computerLabel({ kind: p, ...size }), ...(off ? { unavailable: off } : {}) });
-  }
-  const pick = o.pick;
-  if (pick && !out.some((c) => c.kind === pick.kind && c.cpu === pick.cpu && c.memGb === pick.memGb)) {
-    const why = !isProvider(pick.kind)
-      ? `this workspace doesn't know ${pick.kind}`
-      : (notOffered(pick.kind, pick, NAMES[pick.kind]) ?? `${NAMES[pick.kind]} aren't connected: an admin connects them in ${settingsPath()} › Machines`);
-    out.push({ kind: pick.kind, cpu: pick.cpu, memGb: pick.memGb, label: computerLabel(pick), unavailable: why });
-  }
-  return out;
-}

@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { row } from "../src/hub/agents/sort.ts";
 import { apply as checklistApply, read as checklistRead } from "../src/hub/checklist/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
@@ -33,6 +34,29 @@ test("a self-hosted hub refuses hosted placement instead of using an available l
   expect(k.ports.launches).toHaveLength(0);
   const { task } = await leadCall(k.hub, k.t, lead, spawn());
   expect(task).toMatchObject({ taskId: "T1", threadRef: { machineId: P.machineId } });
+});
+
+test("the hub validates size and reports when the agent uses the workspace's own machine", async () => {
+  const kit = tasksKit();
+  const lead = { ...kit.lead, agent: { kind: "lead" as const } };
+  const spawn = (size: string) => decodeFrame({ id: "spawn", cwd: "/work", call: { op: "task_spawn", workstreamId: "W1", title: "Tests", kind: "read", prompt: "Test", size } }).call;
+  expect(() => spawn("3/6")).toThrow("unknown variant");
+  const call = spawn("8/16");
+  expect(call.size).toBe("8/16");
+  const { task, next } = await leadCall(kit.hub, kit.t, lead, call);
+  expect(next).toContain("8/16");
+  expect(next).toContain("ignored");
+  expect(task).not.toHaveProperty("size");
+});
+
+test("the agent row shows only its own task's recorded hosted size", async () => {
+  const kit = tasksKit();
+  const task = await kit.spawn("Tests");
+  const lane = { laneId: task.taskId, role: "reader", title: task.title, status: "working" } as const;
+  expect(row(lane, P, "Shop", task)).not.toHaveProperty("size");
+  TaskRecords.put(kit.hub.db.conn, { task: { ...task, size: "8/16" } });
+  const recorded = TaskRecords.get(kit.hub.db.conn, task.taskId)?.task;
+  expect(row(lane, P, "Shop", recorded).size).toBe("8/16");
 });
 
 test("a spawn is refused for a closed order, an unknown profile, and past the fan-out", async () => {

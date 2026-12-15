@@ -11,17 +11,12 @@
 // What runs where's Linux machine (`setHosted`'s `linux`) narrows that: `ours_first` is the rule above, `ours_only`
 // leaves the providers out, and a provider's id leaves the machines' own slots out and the other providers too.
 //
-// A bot that picked its agents' computer (`setComputer`: one hosted provider, at an exact size) has its
-// agents placed there and nowhere else: while it has no room, or can't be used (its provider disconnected),
-// they wait, saying why, rather than run elsewhere or at another size. Its pick is the bot's own, so it holds whatever
-// the Linux machine says.
-//
 // A new agent's own needs narrow it further (`setFreshEligibility`): its embedder says, per holder and place, whether
 // that place suits it (a review whose tool runs only on some computers). A claim no thread follows yet is placed only
 // where it says yes, and waits while none of those is free; a live or bound one keeps where it runs. Default: anywhere.
 import type { MachineId, ProjectRef, ProviderTrouble, SlotHosted, SlotSandbox, SlotState, SlotStatePerMachine, SlotStatePerProject } from "../../shared/contracts.ts";
 import { HEARTBEAT_TIMEOUT_SECS, type NodeLoad, type SandboxTrouble } from "../../shared/node_link.ts";
-import { computerLabel, isProvider, type Limit, NAMES, ORDER, NO_ACCOUNT_HOSTED, RUNNER_ID, troubleLine, troubleOf } from "../../shared/sandbox.ts";
+import { isProvider, type Limit, NAMES, ORDER, NO_ACCOUNT_HOSTED, RUNNER_ID, troubleLine, troubleOf } from "../../shared/sandbox.ts";
 import type { Size } from "../../sandbox/providers/common.ts";
 import { type Auto, UNMEASURED, UNMEASURED_WHY } from "./sizing.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -74,10 +69,6 @@ const machineCapOf = (m: Machine) => m.maxAgents ?? m.auto.cap;
 /** Where a held slot runs: the machine's own slots, or a hosted provider's box. */
 export const LOCAL = "local";
 
-/** A bot's pick of its agents' computer (shared/contracts.ts ComputerPick): a hosted provider, and the exact size
- * every agent of the bot gets there. */
-export type ComputerPick = { kind: string; cpu: number; memGb: number };
-
 /** Why it fits that many, or "set" for a person's setting. */
 const machineWhy = (m: Machine) => (m.maxAgents !== undefined ? "set" : m.auto.why);
 
@@ -109,10 +100,11 @@ export type Claim = {
   place?: string;
   /** It runs on a Claude account, not its machine's own login: a hosted box may take it. */
   hostable?: boolean;
-  /** The size its computer was started at, its bot's pick where the board placed it; absent: the default there. Kept
-   * while it holds the slot, so a pick changed meanwhile counts it at what it runs. */
+  provider?: string;
   size?: Size;
 };
+
+type Placement = Pick<Claim, "place" | "provider" | "hostable" | "threadId"> & { holder?: string };
 
 /** The machine whose cap a claim counts against: where it runs. */
 export const claimMachine = (c: Claim): MachineId => c.runMachine ?? c.projectRef.machineId;
@@ -196,8 +188,6 @@ export class Board {
   /** What runs where's Linux machine: `ours_first`, `ours_only`, or a provider's id (that provider only). */
   private linux_ = "ours_first";
   private remoteCheckouts = false;
-  /** Each bot's pick of its agents' computer; a bot with none is placed as above. */
-  private computers: [ProjectRef, ComputerPick][] = [];
   private ownOnly: ProjectRef[] = [];
   /** Where each new agent may start; default anywhere. In memory only: its embedder sets it at startup. */
   private fresh: FreshEligibility = anyPlace;
@@ -314,18 +304,6 @@ export class Board {
     return this.hosted_;
   }
 
-  /** A bot's pick of its agents' computer, as its settings keep it; undefined: none. True when it changed. */
-  setComputer(r: ProjectRef, pick: ComputerPick | undefined): boolean {
-    const before = JSON.stringify(this.computerOf(r) ?? null);
-    this.computers = this.computers.filter(([x]) => !same(x, r));
-    if (pick) this.computers.push([{ ...r }, { kind: pick.kind, cpu: pick.cpu, memGb: pick.memGb }]);
-    return JSON.stringify(pick ?? null) !== before;
-  }
-
-  computerOf(r: ProjectRef): ComputerPick | undefined {
-    return this.computers.find(([x]) => same(x, r))?.[1];
-  }
-
   setOwnMachinesOnly(r: ProjectRef, on: boolean): void {
     this.ownOnly = this.ownOnly.filter((ref) => !same(ref, r));
     if (on) this.ownOnly.push({ ...r });
@@ -335,8 +313,6 @@ export class Board {
     return this.ownOnly.some((ref) => same(ref, r));
   }
 
-  /** The size a held claim's computer is started at: its bot's pick, where the claim is placed at it; undefined: the
-   * default there. */
   sizeOf(holder: string): Size | undefined {
     const c = this.claims_[this.idx(holder)];
     return c && c.state === "held" ? this.sizeAt(c) : undefined;
@@ -350,13 +326,6 @@ export class Board {
 
   private sizeAt(c: Claim): Size | undefined {
     return c.size ? { ...c.size } : undefined;
-  }
-
-  /** Claim `c`, just placed: the size its computer starts at, its bot's pick where it is placed there. */
-  private stamp(c: Claim): void {
-    const pick = this.computerOf(c.projectRef);
-    if (pick && pick.kind === c.place) c.size = { cpu: pick.cpu, memGb: pick.memGb };
-    else delete c.size;
   }
 
   /** Machine `m`'s name, where its agents run and its CPUs and memory, as its node last said; undefined: not seen. */
@@ -461,7 +430,7 @@ export class Board {
    * already counts against its provider; on the machine, it needs a free slot. Else where it ran last while that has
    * room, then the machine's own slots, then each hosted provider in order; for a new agent, only places that suit it
    * (`setFreshEligibility`). `any`: every place, as if all suited it. */
-  private freePlace(c: Pick<Claim, "place" | "hostable" | "threadId" | "projectRef"> & { holder?: string }, m: MachineId, any = false): string | undefined {
+  private freePlace(c: Placement & { projectRef: ProjectRef }, m: MachineId, any = false): string | undefined {
     if (!this.runsAgents(m)) return undefined;
     const localFree = this.localRoom(m);
     const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];
@@ -474,9 +443,7 @@ export class Board {
     const suits = (p: string) => any || this.suits(c, p);
     const hostedFree = (p: string) =>
       c.hostable === true && this.canHost(m, p) && this.hostedUse(p) < (this.hosted_.find((l) => l.provider === p)?.max ?? 0) && suits(p);
-    // Its bot's pick: there, or nowhere yet.
-    const pick = this.computerOf(c.projectRef);
-    if (pick) return hostedFree(pick.kind) ? pick.kind : undefined;
+    if (c.provider) return hostedFree(c.provider) ? c.provider : undefined;
     // Else where the Linux machine says: where it ran last while that has room, the machine's own slots, the providers.
     const picked = this.picked();
     if (c.place && c.place !== LOCAL && picked.some((l) => l.provider === c.place) && hostedFree(c.place)) return c.place;
@@ -683,7 +650,7 @@ export class Board {
   }
 
   /** What holds a task of the project back from a slot on machine `m` now. `fresh`: it would start a new agent. */
-  private block(r: ProjectRef, m: MachineId, fresh: boolean, c: Pick<Claim, "place" | "hostable" | "threadId"> & { holder?: string } = {}): Block | undefined {
+  private block(r: ProjectRef, m: MachineId, fresh: boolean, c: Placement = {}): Block | undefined {
     const [used, , running] = this.held(r, m);
     if (this.cap_ !== undefined && used >= this.cap_) return "fleet";
     if (!this.runsAgents(m)) return "no_agents";
@@ -694,25 +661,8 @@ export class Board {
     return undefined;
   }
 
-  /** Why an agent of a bot that picked `pick` can't have that computer on machine `m` now. */
-  private pickBlocker(r: ProjectRef, pick: ComputerPick, m: MachineId, hostable: boolean): string {
-    const picked = `its bot's computer is ${computerLabel(pick)}`;
-    const other = "or pick another on the bot's Computer page";
-    const name = this.machine(m)?.name ?? m;
-    const at = pick.kind;
-    const provider = nameOf(at);
-    const limit = this.hosted_.find((l) => l.provider === at);
-    if (!limit) return `${picked}, and ${provider} aren't connected: an admin connects them in ${settingsPath()} › Machines, ${other}`;
-    if (!hostable) return `${picked}, but ${NO_ACCOUNT_HOSTED}, ${other}`;
-    if (!this.canHost(m, at)) {
-      const t = this.trouble(at);
-      return t ? `${picked}, but ${troubleLine(t)}` : `${picked}, and ${name} can't start ${provider} yet: it gets the key at its next heartbeat`;
-    }
-    return `${picked}: ${provider} are full, ${this.hostedUse(at)} of ${limit.max}`;
-  }
-
   /** Why a task of the project cannot take a slot on machine `m` now, or undefined if it can. */
-  private blocker(r: ProjectRef, m: MachineId, fresh: boolean, c: Pick<Claim, "place" | "hostable" | "threadId"> & { holder?: string } = {}): string | undefined {
+  private blocker(r: ProjectRef, m: MachineId, fresh: boolean, c: Placement = {}): string | undefined {
     const block = this.block(r, m, fresh, c);
     if (block === undefined) return undefined;
     const [used, , running] = this.held(r, m);
@@ -737,7 +687,7 @@ export class Board {
   }
 
   /** Why a task of the project finds no place on machine `m`: its own slots and the hosted ones as they stand. */
-  private machineBlocker(r: ProjectRef, m: MachineId, c: Pick<Claim, "place" | "hostable" | "threadId">): string {
+  private machineBlocker(r: ProjectRef, m: MachineId, c: Placement): string {
     const machine = this.machine(m);
     const name = machine?.name ?? m;
     const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
@@ -748,8 +698,17 @@ export class Board {
       if (m !== r.machineId || (live !== undefined && live !== LOCAL)) return `this bot's agents can run only on ${home}, not on another computer`;
       return `${own}; this bot's agents wait for ${home}`;
     }
-    const pick = this.computerOf(r);
-    if (pick && !(c.threadId !== undefined && this.places(m)[c.threadId] !== undefined)) return this.pickBlocker(r, pick, m, c.hostable === true);
+    if (c.provider && !(c.threadId !== undefined && this.places(m)[c.threadId] !== undefined)) {
+      const provider = c.provider;
+      const limit = this.hosted_.find((entry) => entry.provider === provider);
+      if (!limit) return `${nameOf(provider)} aren't connected`;
+      if (!c.hostable) return NO_ACCOUNT_HOSTED;
+      if (!this.canHost(m, provider)) {
+        const trouble = this.trouble(provider);
+        return trouble ? troubleLine(trouble) : `${name} can't start ${nameOf(provider)} yet`;
+      }
+      return `${nameOf(provider)} are full: ${this.hostedUse(provider)} of ${limit.max}`;
+    }
     const usable = this.picked().filter((l) => this.canHost(m, l.provider));
     if (m === RUNNER_ID)
       return runnerBlocker(this.picked().length > 0, usable.map((l) => `${nameOf(l.provider)} ${this.hostedUse(l.provider)} of ${l.max}`), c.hostable === true, this.linux_, this.troubleLines());
@@ -785,10 +744,9 @@ export class Board {
     const [used, , running] = this.held(r, m);
     const fleet = this.cap_ === undefined ? Infinity : this.cap_ - used;
     const disk = this.diskRoom(m) ?? Infinity;
-    const pick = this.computerOf(r);
     const ownOnly = this.ownMachinesOnly(r);
-    const own = ownOnly || (!pick && this.oursPicked()) ? Math.max(this.ownCap(m) - this.localHeld(m), 0) : 0;
-    const providers = ownOnly ? [] : pick ? this.hosted_.filter((l) => l.provider === pick.kind) : this.picked();
+    const own = ownOnly || this.oursPicked() ? Math.max(this.ownCap(m) - this.localHeld(m), 0) : 0;
+    const providers = ownOnly ? [] : this.picked();
     const hosted = providers.filter((l) => this.canHost(m, l.provider))
       .reduce((n, l) => n + Math.max(l.max - this.hostedUse(l.provider), 0), 0);
     const available = this.remoteCheckouts ? Math.min(own, disk) + hosted : Math.min(own + hosted, disk);
@@ -870,7 +828,7 @@ export class Board {
     this.launched.delete(c);
     c.place = this.freePlace(c, claimMachine(c)) ?? LOCAL;
     c.state = "held";
-    this.stamp(c);
+    if (c.place === LOCAL) delete c.size;
     if (c.threadId === undefined && this.needsDisk(c.place)) this.starts.push([c.holder, claimMachine(c), this.nowMs]);
     this.save(i);
   }
@@ -879,7 +837,7 @@ export class Board {
    * Asking again for a holder that already has a slot returns granted; for one already queued, its current reason.
    * An idle holder joins the back of the queue.
    */
-  acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId, continuingThread?: string): Grant {
+  acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId, continuingThread?: string, computer?: Pick<Claim, "size" | "provider">): Grant {
     let i = this.idx(holder);
     const run = runMachine !== undefined && runMachine !== projectRef.machineId ? runMachine : undefined;
     if (i >= 0) {
@@ -918,6 +876,12 @@ export class Board {
       i = this.claims_.length - 1;
     }
     const c = this.claims_[i] as Claim;
+    if (computer) {
+      if (computer.provider) c.provider = computer.provider;
+      else delete c.provider;
+      if (computer.size) c.size = { ...computer.size };
+      else delete c.size;
+    }
     if (continuingThread !== undefined) this.continuing.set(c, continuingThread);
     else this.continuing.delete(c);
     this.save(i);
@@ -972,7 +936,7 @@ export class Board {
       // else where the board would place it now.
       if (c.state !== "held") {
         c.place = this.liveAt(c) ?? this.freePlace(c, machineId) ?? c.place ?? LOCAL;
-        this.stamp(c);
+        if (c.place === LOCAL) delete c.size;
       }
       c.state = "held";
       this.launched.add(c);

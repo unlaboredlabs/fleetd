@@ -117,6 +117,7 @@ export type SpawnInput = {
   title: string;
   kind: Task["kind"];
   placement?: Task["placement"];
+  size?: Task["size"];
   prompt: string;
   /** A lead's pick of model and level (under the bot's Auto); absent, the bot's Agents pick. */
   model?: string;
@@ -936,7 +937,6 @@ export class Tasks {
     }
   }
 
-  /** The size of the task's computer: its bot's pick where its slot is placed; undefined: the default. */
   private sizeOf(task: Task): { cpu: number; memGb: number } | undefined {
     try {
       return slots(this.hub).sizeOf(task.taskId);

@@ -117,7 +117,8 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       // With several repos, which one it works in.
       const repos = t.reposOf(r);
       const repo = repos.length > 1 ? repos.find((x) => x.repoId === task.repoId) : undefined;
-      const parts = [repo ? `It works in repo ${repo.name}.` : undefined, based, t.queuedNext(task), also, spawned.note].filter(
+      const size = spawn.size ? `Size ${spawn.size} ignored: this workspace runs agents on its own machines.` : undefined;
+      const parts = [size, repo ? `It works in repo ${repo.name}.` : undefined, based, t.queuedNext(task), also, spawned.note].filter(
         (p): p is string => p !== undefined,
       );
       let next = parts.length > 0 ? parts.join(" ") : undefined;

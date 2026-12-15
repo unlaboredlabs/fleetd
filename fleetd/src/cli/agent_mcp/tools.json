@@ -54,6 +54,7 @@
       "type": "array"
      },
      "placement": { "type": "string", "enum": ["hosted"] },
+     "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "CPU/GB on fleetd's computers. Default 2/4; ignored on own machines." },
      "pr": {
       "type": "string"
      },
@@ -3165,6 +3166,7 @@
     "expected": "a string"
    },
    "/placement": { "variants": ["hosted"], "expected": "string or map" },
+   "/size": { "variants": ["2/4", "4/8", "8/16"], "expected": "string or map" },
    "/pr": {
     "expected": "a string",
     "pattern": "expected an absolute http:// or https:// URL, got {got}"

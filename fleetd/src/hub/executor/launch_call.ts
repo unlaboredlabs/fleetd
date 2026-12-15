@@ -63,7 +63,6 @@ export type LaunchOptions = {
   isolated?: boolean;
   /** Where the slot board placed it: its machine's own slots ("local"), or a hosted provider's box. */
   place?: string;
-  /** Its bot's pick of the computer there, exactly (SessionLaunch.size). */
   size?: { cpu: number; memGb: number };
   /** This model and effort in place of the profile's. */
   model?: [string, Effort];

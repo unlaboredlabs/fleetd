@@ -220,16 +220,13 @@ export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; t
   const live = useLive();
   const locked = useBotLocked();
   const call = useHubCall();
-  // What holds it past its max: its machine's cap and the hosted limits it goes on to, or the provider its Runs on
-  // picked, whose limit alone holds its agents (the hub's slot board places them so).
   const settings = useBotSettings(props.projectRef, { enabled: live });
-  const pick = settings.data?.settings.computer;
   const sandboxes = useToolQuery("sandbox_get", NO_INPUT, { enabled: live });
   useSectionShown("settings.bot.agents_at_once", (settings.data !== undefined || settings.failed) && !sandboxes.isPending, HOLD_READS);
   // A cloud team on fleetd's computers has no sandbox_get (the hub answers not found): its plan holds its agents.
   const cloud = useHub().cloud === true;
   const provided = cloud && sandboxes.error instanceof CallError && sandboxes.error.error.code === "not_found";
-  const hold = settings.data?.settings.ownMachinesOnly ? undefined : provided ? providedHold(props.slots) : holdOf(pick, sandboxes.data);
+  const hold = settings.data?.settings.ownMachinesOnly ? undefined : provided ? providedHold(props.slots) : holdOf(sandboxes.data);
   const a = projectAgents(props.slots, props.projectRef, hold);
   const state = useApplySlider(a.max, !a.own, (maxAgents, pauseExtras, follow) =>
     call("cap_set", {

@@ -1,14 +1,13 @@
 import { useCallback, useState } from "react";
-import { Button, Select } from "../../ui";
+import { Button } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
 import { useNow } from "../live";
-import { useData, useHub, useSectionShown } from "../../src/data/react";
+import { useSectionShown } from "../../src/data/react";
 import { useBotSettings } from "./botSettings";
 import { errorText, useHubCall, useRefetch } from "./hub";
-import { CommandLine } from "../onboarding/Prose";
 import { HoldsPlace } from "./HoldsPlace";
 import { SettingsRow, SettingsSection } from "./parts";
-import { AUTO, imageLine, pickOptions, pickValue, runsOnHint, whereOf, type PickOption } from "./computerModel";
+import { imageLine, whereOf } from "./computerModel";
 import s from "./settings.module.css";
 
 /** One of the project's other repos' computer, read with `repo`: in its place at once, filled in once the hub answers. */
@@ -27,96 +26,21 @@ export function Computer(props: {
   title: string;
   repo?: RepoName;
   reveal?: string;
-  sizeOnly?: boolean;
 }) {
   const { project, settings, title, repo, reveal } = props;
   useSectionShown("settings.bot.computer", settings !== undefined, SETTINGS_READ);
-  const cloud = useHub().cloud === true;
-  const options = settings && !settings.ownMachinesOnly && repo === undefined ? pickOptions(settings, cloud) : null;
   const commands = settings?.setup.commands?.length ?? 0;
-  const image = props.sizeOnly ? undefined : settings?.image;
+  const image = settings?.image;
   const showImage = image && (image.state !== "none" || (commands > 0 && image.where !== undefined));
-  if (settings && !options && !showImage) return null;
+  if (settings && !showImage) return null;
   return (
     <HoldsPlace id={`computer:${project.machineId}/${project.projectId}/${repo ?? ""}`} ready={settings !== undefined}>
-      {settings ? (
-        <SettingsSection title={title} reveal={reveal} hint={props.sizeOnly ? undefined : COMPUTER_HINT}>
-          {options ? <RunsOnRow settings={settings} options={options} /> : null}
-          {showImage ? <ImageRow settings={settings} repo={repo} image={image} commands={commands} /> : null}
+      {settings && showImage ? (
+        <SettingsSection title={title} reveal={reveal} hint={COMPUTER_HINT}>
+          <ImageRow settings={settings} repo={repo} image={image} commands={commands} />
         </SettingsSection>
       ) : null}
     </HoldsPlace>
-  );
-}
-
-/**
- * Where the agents the bot's lead starts run (the lead itself stays on the bot's machine, as the hover says): one pick, each choice a real machine, provider and exact size together ("fleetd's computers ·
- * 4 vCPU / 8 GB"), or Automatic (its machine's own slots, then the team's hosted sandboxes). Saved as picked. Choices
- * that can't be used now are greyed, and the list says why once under them, with the command that fixes it; a pick that
- * can't be had now says so under the row, since its agents wait for it. No row when there is nothing to pick.
- */
-function RunsOnRow({ settings, options }: { settings: Settings; options: PickOption[] }) {
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const machineName = useData((d) => d.machines[settings.machineId]?.name ?? settings.machineId);
-  const cloud = useHub().cloud === true;
-  const value = pickValue(settings.computer);
-  const current = options.find((o) => o.value === value);
-  const hint = runsOnHint(settings.machineId, machineName, cloud);
-  const pick = (next: string) => {
-    if (next === value) return;
-    const chosen = options.find((o) => o.value === next);
-    if (!chosen) return;
-    setBusy(true);
-    setProblem(null);
-    const input = chosen.pick ? { computer: chosen.pick } : { computerDefault: true };
-    hubCall("project_settings_set", { machineId: settings.machineId, projectId: settings.projectId, ...input }).then(
-      () => {
-        setBusy(false);
-        refetch(["project_settings_get"]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setProblem(errorText(e));
-      },
-    );
-  };
-  const waiting = value !== AUTO && current?.why !== undefined ? `Its agents wait: ${current.why}.` : null;
-  return (
-    <SettingsRow
-      title="Runs on"
-      hint={hint}
-      line={problem ?? waiting}
-      lineTone={problem !== null || waiting !== null ? "danger" : "quiet"}
-      data={{ "data-computer": value }}
-      control={
-        <Select
-          aria-label="Runs on"
-          value={value}
-          disabled={busy}
-          onValueChange={pick}
-          options={options.map((o) => ({
-            value: o.value,
-            textValue: o.label,
-            ...(o.why !== undefined && o.value !== value ? { disabled: true } : {}),
-            // Each option its label alone; why the ones that can't be used now can't, once under the last of them.
-            label: o.label,
-            ...(o.note === undefined
-              ? {}
-              : {
-                  note: (
-                    <>
-                      <span>{o.note.why}</span>
-                      {o.note.fix === undefined ? null : <CommandLine command={o.note.fix} />}
-                    </>
-                  ),
-                }),
-          }))}
-        />
-      }
-    />
   );
 }
 

@@ -17,8 +17,7 @@ import { NAMES } from "../../shared/sandbox.ts";
 
 export type PlaceKind = "process" | "hosted";
 
-/** The session a place is picked for, and where the hub placed it: `hosted` names the provider, `size` the bot's
- * pick of its box's size. */
+/** The session a place is picked for, and where the hub placed it. */
 export type PlaceFor = { sessionId: string; dir: string; role: SessionRole; account?: boolean; size?: Size; hosted?: ProviderId };
 
 /** Where one agent's session runs. Each session picks one at launch (`pick`); what it left is found by `placeAt`. */

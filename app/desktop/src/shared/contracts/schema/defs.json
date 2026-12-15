@@ -5784,6 +5784,7 @@
           "type": "array"
         },
         "placement": { "type": "string", "enum": ["hosted"] },
+        "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"] },
         "pr": {
           "description": "The PR a review task reviews. Required at spawn for review; absent on older rows (hub-spawned judges).",
           "type": "string"

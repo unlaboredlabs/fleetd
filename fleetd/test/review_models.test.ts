@@ -217,6 +217,9 @@ test("a fresh bot with no instructions can assign its one usable model to an ind
     const model = choices[0]!;
     const lead = renderLeadStart(set, projectRef, "Shop", leadModels(k.hub, projectRef, served), "", "", "", undefined);
     expect(lead.system).toContain(`\`${model.id}\``);
+    expect(lead.system).toContain("`2/4` ($0.06/h, default) for docs and small fixes");
+    expect(lead.system).toContain("`4/8` ($0.12/h) for normal builds and tests");
+    expect(lead.system).toContain("`8/16` ($0.24/h) for full test suites, heavy builds and benchmarks");
     expect(lead.system).toContain("one capable reviewer");
     expect(lead.system).toContain("a second perspective");
     expect(lead.system).toContain("separate session");

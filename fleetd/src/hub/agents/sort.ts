@@ -40,4 +40,4 @@ export function sortRows(rows: AgentRow[]): void {
 }
 
 export const row = (lane: AgentLane, project: ProjectRef, title: string, task: Task | undefined): AgentRow =>
-  ({ ...lane, projectRef: project, projectTitle: jsPrefix(title, 200), ...(task ? { workstreamId: task.workstreamId } : {}) }) as AgentRow;
+  ({ ...lane, projectRef: project, projectTitle: jsPrefix(title, 200), ...(task ? { workstreamId: task.workstreamId } : {}), ...(task?.size ? { size: task.size } : {}) }) as AgentRow;

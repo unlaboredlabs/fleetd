@@ -323,7 +323,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
   [
     "Working with agents",
     [
-      ["spawn_agent", "Start an agent and assign reviewers for a writer’s pull requests. By default, try the workspace’s own machines first. `placement: \"hosted\"` requires fleetd’s computers and uses workspace credits; if unavailable, the request is refused."],
+      ["spawn_agent", "Start an agent and assign reviewers for a writer’s pull requests. By default, try the workspace’s own machines first. `placement: \"hosted\"` requires fleetd’s computers and uses workspace credits. `size` (CPU/GB) is `2/4` by default, `4/8` or `8/16`. Own machines ignore it. If fleetd can’t provide a requested size, the spawn is refused."],
       ["message_agent", "Send an agent a message, while it runs or after it ended."],
       ["stop_agent", "Stop an agent."],
       ["agents", "List the bot's agents, with each one's state, branch and PR."],

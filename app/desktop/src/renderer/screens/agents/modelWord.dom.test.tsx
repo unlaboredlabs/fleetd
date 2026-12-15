@@ -7,7 +7,7 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-util";
-import { ProfilePill } from "./parts";
+import { ComputerSize, ProfilePill } from "./parts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -22,13 +22,14 @@ const answer = (tool: string) => {
   return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
 };
 
-const render = async (props: { role?: "reviewer" | "lead"; profile?: string; modelName?: string; model?: string; effort?: string; threadRef?: { machineId: string; threadId: string } }, calls: Call[] = []) => {
+const render = async (props: { role?: "reviewer" | "lead"; profile?: string; modelName?: string; model?: string; effort?: string; size?: "8/16"; threadRef?: { machineId: string; threadId: string } }, calls: Call[] = []) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(fake.hub)}>
           <ProfilePill role="implementer" {...props} />
+          <ComputerSize size={props.size} />
         </DataProvider>
       </UiProvider>,
     );
@@ -47,6 +48,11 @@ it("shows the model's short name, with no profiles read", async () => {
   await render({ profile: "high", modelName: "Opus 5.5 Fast", effort: "high" }, calls);
   expect(dom.host.textContent).toBe("Opus 5.5 Fast · high");
   expect(calls.some((c) => c.tool === "profiles_list")).toBe(false);
+});
+
+it("shows the recorded hosted computer size", async () => {
+  await render({ modelName: "Opus 5.5", effort: "high", size: "8/16" });
+  expect(dom.host.textContent).toContain("8 CPU · 16 GB");
 });
 
 it("from an older hub, shows its profile", async () => {
