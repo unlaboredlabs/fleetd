@@ -3,7 +3,7 @@
 // - secret (`request_secret`): the desktop app seals the value to the sink machine's box key; the hub relays the
 //   ciphertext to that node without storing it and keeps only the fingerprint the node reports. An `order:` sink
 //   makes it one variable of an open order's agents on the project's machine, until the order closes.
-// - approval of a command: the exact command runs only once a person approves. `gated_run` uses the lead's computer;
+// - approval of a command: the exact command runs only once a person approves. `gated_run` uses the bot's computer;
 //   `gated_task_run` requires the recorded linked writer and its original working folder, or nothing runs.
 // - approval of a project's purchase or secure input (purchases.ts, secure_input.ts), and of a tool prompt
 //   (permissions.ts).
@@ -568,7 +568,7 @@ export class Approvals {
     if (root === undefined) {
       throw refuse(
         "not_found",
-        `The workspace has no record of bot ${project.projectId}.`,
+        `No workspace is recorded for bot ${project.projectId} on ${runMachine}.`,
         "Check fleetd_status, then run it again.",
       );
     }
@@ -576,6 +576,9 @@ export class Approvals {
     const cwd = call.cwd ?? root;
     const why = gatedRefusal(call, cwd);
     if (why) throw refuse("invalid", `The command is not one fleetd can store: ${why}.`);
+    if (!task && !(await this.deps.nodes.isLinked(runMachine))) {
+      throw refuse("machine_offline", `${runMachine} is offline. Ask again once it's connected.`);
+    }
     const now = this.deps.clock.now();
     const spec = { argv: call.argv, cwd, class: call.class as never, reason: call.reason, timeoutSec: call.timeoutSec };
     return this.create({
@@ -586,7 +589,7 @@ export class Approvals {
       ...(task ? {
         taskRoute: task.route,
         taskGated: { ...spec, machineId: runMachine, machineName: task.route.machineName, taskId: task.route.taskId, confirmationId: crypto.randomUUID() },
-      } : { gated: { ...spec, ...(call.secretEnv !== undefined ? { secretEnv: call.secretEnv } : {}) } }),
+      } : { gatedMachine: runMachine, gated: { ...spec, ...(call.secretEnv !== undefined ? { secretEnv: call.secretEnv } : {}) } }),
       at: isoMs(now),
       atMs: now,
     });
@@ -845,21 +848,21 @@ export class Approvals {
     await this.deps.hub.wakeRequest(this.settle(r, outcome));
   }
 
-  /** Runs an approval's stored command on its project's active node after a person approved it. */
+  /** Runs an approval's stored command on its bot's own node after a person approved it. */
   async runApproved(r: HumanRequest): Promise<void> {
     const spec = r.gated;
     if (!spec || r.taskGated) return;
     const project = projectOf(r);
     const id = r.requestId;
     const target = this.deps.hub.runTarget?.(project);
-    const machine = target?.machineId ?? project.machineId;
+    const machine = project.machineId;
     const nodeProjectId = target?.projectId ?? project.projectId;
     const by = r.answeredBy ?? "";
     const cwd = spec.cwd ?? target?.workspaceRoot ?? (await this.deps.hub.workspaceRoot(project));
     // Marks it in flight, so after a hub restart before the result arrives it is asked of the node, never run again.
     this.quietly(() => this.note(id, `${RUNNING} ${machine}, approved by ${by}`));
     let ran: GatedOutcome;
-    if (cwd === undefined) {
+    if (cwd === undefined || (target && (!target.workspaceRoot || target.machineId !== machine))) {
       ran = { outputTail: "", timedOut: false, error: "the bot has no workspace on record" };
     } else {
       const input: Record<string, unknown> = { argv: spec.argv, cwd, timeoutSec: spec.timeoutSec, requestId: id, projectId: nodeProjectId };
@@ -867,7 +870,7 @@ export class Approvals {
       if (r.workstreamId) input.orderId = r.workstreamId;
       if (spec.secretEnv !== undefined) input.secretEnv = this.orderNames(r, spec.secretEnv);
       try {
-        ran = await this.runOnceLinked(machine, input);
+        ran = await this.runOnceLinked(machine, id, input);
         if (ran.error !== undefined && spec.secretEnv !== undefined) ran = await this.undelivered(machine, spec.secretEnv, ran);
       } catch (e) {
         const err = e instanceof NodeCommandError ? e : new NodeCommandError("failed", String(e));
@@ -931,9 +934,16 @@ export class Approvals {
 
   /** Runs an approved command on `machine`'s node. Offline, nothing was sent: a node restarting (an update) gets
    * OFFLINE_WAIT_MS to link again, and past it the offline error is thrown. */
-  private async runOnceLinked(machine: string, input: Record<string, unknown>): Promise<GatedOutcome> {
+  private async runOnceLinked(machine: string, id: string, input: Record<string, unknown>): Promise<GatedOutcome> {
     const deadline = this.deps.clock.now() + OFFLINE_WAIT_MS;
     for (;;) {
+      const saved = this.deps.requests.record(id);
+      const askedOn = saved?.gatedMachine;
+      if (askedOn === null) return { outputTail: "", timedOut: false, error: `${machine} was removed. Ask for a new approval.` };
+      const request = saved?.request;
+      if (!request?.gated || (askedOn === undefined ? !request.text.startsWith(`Run ${shownArgv(request.gated.argv)} on ${machine} in `) : askedOn !== machine)) {
+        return { outputTail: "", timedOut: false, error: `The card didn't confirm ${machine}. Ask for a new approval.` };
+      }
       try {
         return await this.deps.nodes.runGated(machine, input);
       } catch (e) {
