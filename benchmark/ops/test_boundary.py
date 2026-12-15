@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -118,13 +119,17 @@ class ExportTests(unittest.TestCase):
                         boundary.receive_files(reader, stage)
             self.assertEqual(list(stage.iterdir()), [])
 
-    def test_owner_gets_exact_bytes_or_a_separate_gap_report(self):
+    def test_owner_gets_exact_bytes_and_one_terminal_receipt(self):
         class Gaps(Exception):
             pass
 
         def collect(node_home, order, destination):
             destination.mkdir(mode=0o700)
-            (destination / "manifest.json").write_bytes(b"{}\n")
+            if order == "W3":
+                raise ValueError("never log this")
+            gaps = [{"sessionId": "example", "reason": "missing"}] if order == "W1" else []
+            (destination / "manifest.json").write_text(json.dumps(dict(orderId=order, complete=not gaps, gaps=gaps)))
+            (destination / "sessions.json").write_bytes(b"[]\n")
             if order == "W1":
                 raise Gaps()
             (destination / "000001.jsonl").write_bytes(b'{"turn":1}\r\n')
@@ -134,20 +139,34 @@ class ExportTests(unittest.TestCase):
                 patch.object(boundary, "TRIAL", Path(temp) / "trial"), patch.object(boundary, "become"), \
                 patch.dict(boundary.sys.modules, bench_sessions=mapper), patch("builtins.print"), \
                 patch.object(boundary.os, "getuid", return_value=boundary.UID):
+            for repo, order, code in ((39, "bad", "refused"), (40, "W3", "error"), (41, "W1", "gaps")):
+                boundary.TRIAL.write_text(f"{repo} acme/current\n")
+                with patch.object(boundary.sys, "stdin", io.StringIO(f"{repo} {order}\n")), self.assertRaisesRegex(SystemExit, code):
+                    boundary.export()
+                failed = boundary.LOGS / f"{repo}.FAILED.json"
+                self.assertEqual(failed.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(json.loads(failed.read_bytes())["code"], code)
+                self.assertNotIn("never log this", failed.read_text())
+                self.assertFalse((boundary.LOGS / f"{repo}.DONE").exists())
+            self.assertTrue((boundary.LOGS / "41.transcripts/manifest.json").exists())
+            self.assertTrue((boundary.LOGS / "41.sessions.json").exists())
+            self.assertEqual(json.loads(failed.read_bytes())["missing"][0]["sessionId"], "example")
             boundary.TRIAL.write_text("42 acme/current\n")
             output = boundary.LOGS / "42.transcripts"
-            with patch.object(boundary.sys, "stdin", io.StringIO("42 W1\n")), self.assertRaisesRegex(SystemExit, "incomplete"):
-                boundary.export()
-            self.assertFalse(output.exists())
-            self.assertEqual(len(list(boundary.LOGS.glob("42.transcripts.gaps*/manifest.json"))), 1)
             with patch.object(boundary.sys, "stdin", io.StringIO("42 W2\n")):
                 boundary.export()
             self.assertEqual(output.stat().st_mode & 0o777, 0o700)
             self.assertEqual((output / "000001.jsonl").read_bytes(), b'{"turn":1}\r\n')
-            for path in output.iterdir():
+            done = boundary.LOGS / "42.DONE"
+            roster = boundary.LOGS / "42.sessions.json"
+            manifest_hash = hashlib.sha256((output / "manifest.json").read_bytes()).hexdigest()
+            roster_hash = hashlib.sha256(roster.read_bytes()).hexdigest()
+            self.assertEqual(done.read_text(), f"sha256 {manifest_hash} sessions {roster_hash}\n")
+            for path in (*output.iterdir(), done, roster):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             with patch.object(boundary.sys, "stdin", io.StringIO("42 W2\n")), self.assertRaisesRegex(SystemExit, "already"):
                 boundary.export()
+            self.assertFalse((boundary.LOGS / "42.FAILED.json").exists())
 
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
