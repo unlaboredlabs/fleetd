@@ -24,7 +24,7 @@ const EXCLUDED = new Set([
 ]);
 
 /** Whether a top-level entry in site/ belongs in site/dist/, given the showcase media names R2 already serves. */
-function includeEntry(name, r2Media) {
+export function includeEntry(name, r2Media) {
   if (EXCLUDED.has(name)) return false;
   if (name.startsWith(".") && name !== ".well-known") return false;
   if (name.endsWith(".mjs")) return false;

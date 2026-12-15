@@ -13,7 +13,7 @@ export const MACHINE = "devbox";
 
 export type SeedPerson = { id: string; name: string; role: "owner" | "admin" | "member"; joinedDaysAgo: number; removedDaysAgo?: number; perDay: number; bots: string[] };
 
-export const PEOPLE: SeedPerson[] = [
+const PEOPLE: SeedPerson[] = [
   { id: "p_maya", name: "Maya Chen", role: "owner", joinedDaysAgo: 380, perDay: 3.2, bots: ["storefront", "payments", "data-pipeline"] },
   { id: "p_tom", name: "Tom Okafor", role: "admin", joinedDaysAgo: 360, perDay: 2.4, bots: ["payments", "storefront"] },
   { id: "p_priya", name: "Priya Raman", role: "member", joinedDaysAgo: 300, perDay: 2.8, bots: ["mobile-app", "storefront"] },

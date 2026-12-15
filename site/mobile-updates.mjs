@@ -38,7 +38,7 @@ const ASSET_TYPES = {
 };
 
 /** Content-Type for a file under assets/. */
-function assetContentType(relPath) {
+export function assetContentType(relPath) {
   const ext = path.extname(relPath).slice(1).toLowerCase();
   return ASSET_TYPES[ext] ?? "application/octet-stream";
 }
