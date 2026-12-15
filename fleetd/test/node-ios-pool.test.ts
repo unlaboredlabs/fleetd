@@ -253,6 +253,12 @@ test("a full Mac retires shutdown secondary templates but keeps the golden and a
   const held = await startWaiting(managed, "T1");
   if (held.step !== "sim_start") throw new Error("no simulator");
   free = FLOOR - 1;
+  const remove = simulators.simctl.delete.bind(simulators.simctl);
+  simulators.simctl.delete = async () => { throw new Error("simctl timed out"); };
+  await sims.enforce();
+  expect(simulators.own()?.has(udid)).toBe(true);
+  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([{ udid, kind: IPAD }]);
+  simulators.simctl.delete = remove;
   await sims.enforce();
   expect(stand.all().map((device) => device.udid).sort()).toEqual([GOLDEN, held.udid].sort());
   expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([]);

@@ -76,10 +76,14 @@ test("an ended list spares a quiet running job and the next mac command still fi
   folder(root, "T4", 60_000, now);
   // The agents' shared cache, which the job made.
   expect(existsSync(join(root, ".cache"))).toBe(true);
-  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual(["T1", "T3"]);
-  expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
+  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual([]);
+  expect(existsSync(join(root, "T1/DerivedData/Build/app.o"))).toBe(true);
   const [status] = await host.step(host.agent(caller("T2")), { step: "ps" });
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
+  await host.step(host.agent(caller("T2")), { step: "kill", job: 1 });
+  await host.step(host.agent(caller("T2")), { step: "logs", job: 1, offset: Number.MAX_SAFE_INTEGER });
+  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4"], now)).toEqual(["T1", "T3"]);
+  expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
   expect(ended).toEqual(["T1", "T3"]);
   // T4's goes at the hub's next word, once nothing used it for ENDED_QUIET.
   expect(await confirmEnded(host, ["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
@@ -293,6 +297,33 @@ test("even emergency cleanup leaves shared builds and package caches alone durin
   expect(await host.housekeep(Date.now() + 10 * DAY)).toEqual([]);
   expect(paths.every((path) => existsSync(join(home, path)))).toBe(true);
   await expect(host.room({ step: "run", args: ["xcodebuild"], env: [], background: false })).rejects.toThrow("floor");
+  const cleaner = host.agent(caller("T2"));
+  for (const command of ["pod cache clean --all", "rm -f $FLEETD_MAC_CACHE/input"]) {
+    const cleanup = { step: "run" as const, args: [command], env: [], background: true };
+    await expect(host.room(cleanup)).rejects.toThrow("job");
+    await expect(host.step(cleaner, cleanup)).rejects.toThrow("job");
+  }
+  await expect(host.room({ step: "run", args: ["df -k"], env: [], background: false })).resolves.toBeUndefined();
+});
+
+test("a cache cleaner stays exclusive after its launch, even if the disk recovers", async () => {
+  const { host } = mac();
+  const cleaner = host.agent(caller("T1"));
+  await host.step(cleaner, { step: "run", args: ["rm -f $FLEETD_MAC_CACHE/input"], env: [], background: true });
+  await expect(host.step(host.agent(caller("T2")), { step: "run", args: ["true"], env: [], background: true })).rejects.toThrow("cleanup");
+});
+
+test("a recorded session build survives emergency, idle and stale cleanup", async () => {
+  const { host, root } = mac();
+  const now = Date.now();
+  const session = folder(root, crypto.randomUUID(), 0, now);
+  const consumer = host.agent(caller("T1"));
+  writeFileSync(join(consumer.dir, ".derived-data"), `${session}/DerivedData\n`);
+  host.freeBytes = () => FLOOR - 1;
+  for (const age of [0, 2 * 3600_000, 10 * DAY]) {
+    await host.housekeep(now + age);
+    expect(existsSync(join(session, "DerivedData/Build/app.o"))).toBe(true);
+  }
 });
 
 test("a build recorded by another task keeps its ended owner's folder through confirmation", async () => {

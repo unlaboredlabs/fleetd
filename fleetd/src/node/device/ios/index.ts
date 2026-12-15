@@ -442,12 +442,12 @@ export class Simulators {
   }
 
   async retireTemplates(shutdown: Set<string>): Promise<string[]> {
-    if (this.prep.at !== "ready" || this.prep.pool.booting()) return [];
+    if (this.prep.at !== "ready" || this.prep.pool.booting() || this.templates.retiring.size) return [];
     const saved = this.templates.udids();
     const golden = this.prep.pool.golden.udid;
     const retired = saved.filter((udid) => shutdown.has(udid) && udid !== golden);
     if (!retired.length) return [];
-    this.templates.keepOnly(new Set(saved.filter((udid) => !retired.includes(udid))));
+    for (const udid of retired) this.templates.retiring.add(udid);
     const gone: string[] = [];
     for (const udid of retired) {
       try {
@@ -457,6 +457,8 @@ export class Simulators {
         console.warn(`could not retire iOS simulator template ${udid}: ${String(error)}`);
       }
     }
+    if (gone.length) this.templates.keepOnly(new Set(this.templates.udids().filter((udid) => !gone.includes(udid))));
+    this.templates.retiring.clear();
     return gone;
   }
 

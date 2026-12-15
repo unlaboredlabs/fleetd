@@ -613,9 +613,9 @@ async function git(dir: string, args: string[]): Promise<string> {
 }
 
 /** A job: its relay's pid (its group's id, job.ts), its log and its end file; `exit` once it ended. */
-type Job = { command: string; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
+type Job = { command: string; cleanup?: boolean; background: boolean; startedMs: number; pid: number; log: string; end: string; exit: number | undefined; followed: number; signaled?: number };
 /** What a job's `<n>.json` beside its log keeps for the next node (`adoptJobs`). */
-type JobRecord = { command: string; background: boolean; startedMs: number; pid: number; project: string };
+type JobRecord = { command: string; cleanup?: boolean; background: boolean; startedMs: number; pid: number; project: string };
 
 /**
  * A job's shell: zsh as a login shell where there is one, so the agent's tools are on the PATH. A login shell's
@@ -905,8 +905,22 @@ export class Host {
 
   // ---- jobs (jobs.rs) ----
 
+  private checkCleanup(args: string[]): boolean {
+    if (inspection(splitSimpleCommand(args.join(" ")))) return false;
+    const cleanup = isCleanupCommand(args, this.cacheHome);
+    for (const { jobs } of this.jobs.values()) {
+      for (const job of jobs.values()) {
+        if (job.exit !== undefined) continue;
+        if (cleanup) throw refuse("Cache cleanup must wait for running Mac jobs to finish");
+        if (job.cleanup) throw refuse("A Mac cache cleanup job is running", "try again once it finishes");
+      }
+    }
+    return cleanup;
+  }
+
   private start(agent: Agent, args: string[], named: MacEnv[], background: boolean): Done {
     if (args.every((a) => a.trim() === "")) throw refuse("mac run needs a command", "mac run -- <command line>");
+    const cleanup = this.checkCleanup(args);
     let mine = this.jobs.get(agent.name);
     if (!mine) this.jobs.set(agent.name, (mine = { project: agent.project, next: 0, jobs: new Map() }));
     const running = [...mine.jobs.values()].filter((j) => j.exit === undefined).length;
@@ -960,9 +974,9 @@ export class Host {
     } catch (e) {
       throw failed("the command didn't start on the Mac", e);
     }
-    const entry: Job = { command: masker(named)(args.join(" ")), background, startedMs: this.clock(), pid: child.pid, log, end, exit: undefined, followed: Date.now() };
+    const entry: Job = { command: masker(named)(args.join(" ")), cleanup, background, startedMs: this.clock(), pid: child.pid, log, end, exit: undefined, followed: Date.now() };
     mine.jobs.set(job, entry);
-    const record: JobRecord = { command: entry.command, background, startedMs: entry.startedMs, pid: child.pid, project: agent.project };
+    const record: JobRecord = { command: entry.command, cleanup, background, startedMs: entry.startedMs, pid: child.pid, project: agent.project };
     try {
       writeFileSync(join(agent.dir, "jobs", `${job}.json`), JSON.stringify(record));
     } catch {
@@ -1193,15 +1207,19 @@ export class Host {
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
   async ended(name: string, now = Date.now()): Promise<string[]> {
     if (!this.ready.delete(name) || this.inUse(name)) return [];
-    const dir = join(this.root, name);
-    if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return [];
-    for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return [];
     const removal = Promise.withResolvers<void>();
     this.removing.set(name, removal);
     try {
-      this.jobs.delete(name);
-      this.sims?.end(name);
-      await rm(dir, { recursive: true, force: true });
+      const removed = await inTurn(this.cacheTurns, "shared", async () => {
+        const dir = join(this.root, name);
+        if (this.busyJobs().size || (usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
+        for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
+        this.jobs.delete(name);
+        this.sims?.end(name);
+        await rm(dir, { recursive: true, force: true });
+        return true;
+      });
+      if (!removed) return [];
       console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
       return await pruneMirrors(this.root, [name]);
     } catch (error) {
@@ -1222,7 +1240,12 @@ export class Host {
       const busy = this.busy();
       const busyJobs = this.busyJobs();
       const old = now - FOLDER_DAYS * 86_400_000;
-      const stale = (await sessionFolders(this.root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
+      const sessions = await sessionFolders(this.root);
+      for (const { name } of sessions) {
+        const dir = join(this.root, name);
+        if (busyJobs.size || [...this.protectedDerivedData(new Set([name]))].some((path) => path.startsWith(`${dir}/`))) busy.add(name);
+      }
+      const stale = sessions.filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
       if (stale.length > 0) await this.pruneTasksArtifacts(stale, stale);
       const gone = await removeFolders(this.root, stale);
       if (this.xcodeData && !busyJobs.size) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
@@ -1268,7 +1291,7 @@ export class Host {
     const { gone, freedBytes } = await keeping;
     const left = this.free();
     if (left >= FLOOR) return;
-    if (step?.step === "run" && isCleanupCommand(step.args, this.cacheHome)) return;
+    if (step?.step === "run" && this.checkCleanup(step.args)) return;
     const named = gone.length > 8 ? `${gone.slice(0, 8).join(", ")} and ${gone.length - 8} more` : gone.join(", ");
     const freed =
       gone.length === 0
@@ -1325,7 +1348,7 @@ export class Host {
         let mine = this.jobs.get(name);
         if (!mine) this.jobs.set(name, (mine = { project: record.project, next: 0, jobs: new Map() }));
         mine.next = Math.max(mine.next, Number(n));
-        const entry: Job = { command: record.command, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
+        const entry: Job = { command: record.command, cleanup: record.cleanup, background: record.background, startedMs: record.startedMs, pid: record.pid, log, end, exit: undefined, followed: Date.now() };
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.
