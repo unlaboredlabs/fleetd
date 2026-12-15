@@ -30,7 +30,7 @@ const observe = String.raw`({field, link}) => {
   const signs = [title, heading, alert, intro];
   let wall = '';
   if (signs.some(line => /\b(?:(?:verify|prove) (?:that )?you(?: are|['’]re) (?:a )?human|i(?: am|['’]m) not a robot|(?:complete|solve) (?:the |this |a )?captcha)\b|^(?:captcha|human verification)(?:$| required\b| challenge\b)/i.test(line)) ||
-      first('iframe[title*="captcha" i]:not([title*="badge" i]),iframe[title*="security challenge" i]')) wall = 'human check';
+      first('iframe[title*="captcha" i]:not([title*="badge" i],.grecaptcha-badge iframe),iframe[title*="security challenge" i]')) wall = 'human check';
   else if (signs.some(line => /^(?:403\b|forbidden\b|access (?:denied|refused|blocked)\b|(?:sorry, )?you (?:have been blocked|don.t have permission to access)\b)/i.test(line))) wall = 'access refused';
   else if (signs.some(line => /^(?:(?:please )?(?:sign in|log in|sign up|login)(?:$| [|–—-] | to continue\b| required\b)|authentication required\b)/i.test(line)) ||
            first('input[type="password"]') && /\b(?:sign in|log in|login)\b/i.test(intro)) wall = 'login wall';

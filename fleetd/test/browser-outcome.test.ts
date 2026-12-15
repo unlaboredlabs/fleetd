@@ -74,12 +74,18 @@ test.skipIf(!chrome)("a matching URL is not completion behind a wall or during r
     await client.until(page, "document.title", "Shop");
     await client.evaluate(page, `document.querySelector('main').innerHTML='<h1>CAPTCHA examples</h1><p hidden>Verify you are human</p><a>Sign in</a>'`);
     expect((await browser.call("browser_check", { kind: "heading", expected: "CAPTCHA examples" })).result?.message).toContain("Verified");
+    const badge = '<div class="grecaptcha-badge"><iframe title="reCAPTCHA" width="256" height="60" role="presentation"></iframe></div>';
+    await client.evaluate(page, `document.querySelector('main').innerHTML='<h1>Contact us</h1><input id="email">${badge}'`);
+    expect((await browser.call("browser_check", { kind: "heading", expected: "Contact us" })).result?.message).toContain("Verified");
+    expect((await browser.call("browser_check", { kind: "field", expected: "email" })).result?.message).toContain("Verified");
+    expect((await browser.call("browser_check", { kind: "url", expected: url })).result?.message).toContain("Verified");
     expect(offers).toEqual([]);
     for (const [html, reason, next] of [
       ["Loading…", "still rendering", "Recheck the page"],
       ["<h1>Sign in to continue</h1>", "login wall", "request_sign_in"],
       ["<h1>Access denied</h1>", "access refused", "Stop"],
       ["<h1>Verify you are human</h1>", "human check", "wait for hand-back"],
+      [badge + '<iframe title="recaptcha challenge"></iframe>', "human check", "wait for hand-back"],
       ["<h1>Receipt</h1><dialog open>Complete the CAPTCHA</dialog>", "human check", "wait for hand-back"],
     ] as const) {
       await client.evaluate(page, `document.querySelector('main').innerHTML=${JSON.stringify(html)}`);
@@ -87,7 +93,7 @@ test.skipIf(!chrome)("a matching URL is not completion behind a wall or during r
       expect(answer.error?.message).toStartWith(`not done: ${reason}.`);
       expect(answer.error?.message).toContain(next);
     }
-    expect(offers).toEqual(Array(2).fill("Complete the site's human check, then hand the browser back."));
+    expect(offers).toEqual(Array(3).fill("Complete the site's human check, then hand the browser back."));
     browser.answers.set("browser_takeover", () => { throw new Error("offline"); });
     expect((await browser.call("browser_check", { kind: "heading", expected: "Receipt" })).error?.message).toContain("call request_takeover");
     await client.evaluate(page, `document.querySelector('main').innerHTML='<h1>Receipt</h1>'`);
