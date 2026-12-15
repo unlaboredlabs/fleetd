@@ -25,6 +25,7 @@ let claude: ClaudeAccountsGetOutput;
 let google: AntigravityStatusOutput;
 let openai: OpenaiStatusOutput;
 let openaiPlan: string | undefined;
+let noCredits: boolean;
 /** Whether Google takes the key `gemini_key_test` checks. */
 let geminiWorks: boolean;
 /** What the page handed main to seal. */
@@ -39,6 +40,7 @@ const dom = domRoot({
     google = { machines: [{ machineId: "devbox", checked: true }], keyIn: [] };
     openai = { keyIn: [] };
     openaiPlan = undefined;
+    noCredits = false;
     geminiWorks = false;
     sealed = [];
     refuseToken = null;
@@ -106,6 +108,9 @@ const answer = (tool: string, input: unknown) => {
       return ok({ ok: true });
     }
     case "claude_signin": {
+      if (noCredits) return Promise.resolve({ ok: false as const, error: {
+        code: "failed", reason: "claude_signin_needs_credits", message: "This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.",
+      } });
       const code = (input as { code?: string }).code;
       if (code === undefined) return ok({ loginUrl: "https://claude.ai/oauth/authorize?state=c1" });
       // A wrong code: Claude refuses it, and the sign-in waits on for the right one.
@@ -314,6 +319,17 @@ const code = async (company: string, value: string) => {
   await click(buttonIn(form, "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
 };
+
+it("explains why Claude needs credits inline and offers Claude Code instead of a retry", async () => {
+  noCredits = true;
+  await render();
+  await click(buttonIn(row("claude"), "Sign in"));
+  await settle();
+  expect(shown("claude")).toContain("This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.");
+  expect(shown("claude")).not.toMatch(/Couldn't start|Try again|Details/);
+  await click(buttonIn(row("claude"), "Sign in with Claude Code instead"));
+  expect(shown("claude")).toContain("claude setup-token");
+});
 
 it("signs a member in with Claude in place, retries cleanly after a wrong code, and adds another account", async () => {
   role = "member";

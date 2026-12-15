@@ -6,7 +6,7 @@
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { claudeTokenProblem } from "../../../shared/claudeToken";
-import type { KnownModelProvider } from "../../../shared/contracts";
+import { CLAUDE_SIGNIN_NEEDS_CREDITS, type KnownModelProvider } from "../../../shared/contracts";
 import type { SignInPlace } from "../../../shared/signInWait";
 import { RUNNER_ID } from "../../../shared/providers";
 import { useData, useHub } from "../../src/data/react";
@@ -48,7 +48,7 @@ const PAGES: Record<PlanProvider, { company: string; page: string; say: string; 
 type Step =
   | { readonly step: "starting" }
   | { readonly step: "url" | "finishing"; readonly url: string }
-  | { readonly step: "failed"; readonly reason: string; readonly detail?: string };
+  | { readonly step: "failed"; readonly reason: string; readonly detail?: string; readonly needsCredits?: boolean };
 
 /**
  * A person's own Claude, Google or ChatGPT sign-in, started as it mounts (on `machineId`, else where the hub sends it),
@@ -127,12 +127,12 @@ export function PlanSignIn({
       {sign?.step === "failed" ? (
         <>
           <Notice
-            tone="danger"
-            action={
+            tone={sign.needsCredits ? "warning" : "danger"}
+            action={sign.needsCredits ? undefined : (
               <Button size="sm" onClick={start}>
                 Try again
               </Button>
-            }
+            )}
           >
             {sign.reason}
             {sign.detail === undefined ? null : (
@@ -163,8 +163,13 @@ export function PlanSignIn({
  * A sign-in that ended: one plain line, and what the machine or the company said behind Details. A wait that ran out
  * says so itself (signInFailed), with nothing behind it.
  */
-const failed = (reason: string, said: string, e: unknown): Step =>
-  e instanceof CallError && e.error.code === "timeout" ? { step: "failed", reason: said } : { step: "failed", reason, detail: said };
+const failed = (reason: string, said: string, e: unknown): Step => {
+  if (e instanceof CallError) {
+    if (e.error.reason === CLAUDE_SIGNIN_NEEDS_CREDITS) return { step: "failed", reason: said, needsCredits: true };
+    if (e.error.code === "timeout") return { step: "failed", reason: said };
+  }
+  return { step: "failed", reason, detail: said };
+};
 
 /** The page to open (or its link to copy, for another device), and the code it ends on. */
 function CodeForm(props: { url: string; page: (typeof PAGES)[PlanProvider]; code: string; onCode: (code: string) => void; finishing: boolean; onSubmit: () => void }) {
