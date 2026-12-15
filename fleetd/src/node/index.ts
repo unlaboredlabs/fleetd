@@ -26,7 +26,9 @@ import { boxOf, inBox, runnerProvider, useRunner } from "./place/index.ts";
 import { Images, useImages } from "./place/image.ts";
 import { Boxes, boxes, setBoxes } from "./sandbox/remote/boxes.ts";
 import { NodeTailnet, nodeTailnet, setNodeTailnet } from "./sandbox/tailnet.ts";
-import { start as startMcpTailnet } from "./actions/mcp_tailnet.ts";
+import { setLocalTailscale, start as startMcpTailnet } from "./actions/mcp_tailnet.ts";
+import { macTailscale } from "./agents_mac/tailscale.ts";
+import { TAILSCALE_APP } from "./mac_tool/host.ts";
 import { BOX_CLAUDE, boxWork, hasBox, HOSTED_NO_MAC, hostedBackend } from "./place/hosted.ts";
 import { runNode, type LinkContext } from "./link/index.ts";
 import { read as readLoad } from "./load/index.ts";
@@ -553,6 +555,7 @@ export async function startNode(
   // The team's tailnet, through the hub's Tailscale route, for those boxes and for a tailnet MCP server when this
   // machine isn't on the tailnet itself (actions/mcp_tailnet.ts): off until the hub says it is on.
   setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
+  if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
   await startMcpTailnet();
   // Before the sessions' sweeps of what a node before this one left: a dev server a share link keeps stays (share/keep.ts).
   keepIn(join(home, "hosts"));

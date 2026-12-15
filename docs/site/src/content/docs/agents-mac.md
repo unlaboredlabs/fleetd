@@ -300,7 +300,11 @@ The Mac's page, the menu bar icon on the Mac and `fleetd doctor` show what's wro
 | Screen lock, sleep | [Keep it awake and unlocked](#awake) |
 | Tools | `brew install cocoapods`; the Mac must reach nodejs.org and npmjs.org |
 | Disk | [Disk space](#disk) |
-| Tailscale (only on a Mac that has it) | Connect it from its menu bar icon, and turn on **VPN On Demand** in Tailscale's Settings so it reconnects by itself after a restart |
+| Tailscale (only on a Mac that has it) | Choose **Connect** in Tailscale and enable **VPN On Demand** to reconnect after a restart |
+
+If the workspace uses a Tailscale address, the agents’ Mac asks macOS once at node startup to reconnect the
+existing, enabled Tailscale VPN. It skips this if another VPN is connected or connecting. It never signs in, changes
+VPN settings or reconnects after you disconnect a working session.
 
 macOS asks again for Screen Recording from time to time. If a permission still reads off, run `fleetd node restart`
 on the Mac.
