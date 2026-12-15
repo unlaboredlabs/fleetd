@@ -212,8 +212,8 @@ export const needsYou = (messages: ChatMessage[]): boolean => waitsOn(messages, 
 export type WaitsOn = { needsYou: boolean; for?: PersonId[] };
 
 /**
- * The needs-you rule, per person (threads-design): an open item waits on its `for`; a lead question with a `for` waits
- * until that person writes after it or anyone replies to it; one without waits until anyone writes, as before.
+ * An open item waits on its `for`. A targeted reply answers only its question or choice. An untargeted message
+ * answers earlier questions for its author and questions for anyone.
  * `messages` are the chat's lead and human messages oldest first, `open` its open items; a `for` no longer on the hub
  * (`onHub` false) counts as anyone's. History and a reply still streaming don't count.
  */
@@ -254,8 +254,10 @@ function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage
     if (!asksQuestion(m.text, m.parts)) return;
     const later = remaining.slice(i + 1).filter((h) => h.author === "human" && h.history === undefined);
     const who = m.for?.personId;
-    const answered = who === undefined ? later.length > 0 : later.some((h) => h.person?.personId === who || h.replyTo?.messageId === m.messageId);
     const pending = choices.get(m.messageId)?.pending;
+    const answered = later.some((reply) => reply.replyTo
+      ? pending === undefined && reply.replyTo.messageId === m.messageId
+      : who === undefined || reply.person?.personId === who);
     if (answered || pending?.size === 0) return;
     if (maskAnswered && pending && m.parts) {
       const parts = m.parts.map((part, index) => part.block?.kind === "ask" && !pending.has(index)
