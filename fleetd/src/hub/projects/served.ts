@@ -1,8 +1,10 @@
 // What models each company's workspace API key actually serves (Claude, Google Gemini, OpenAI): asked through a linked
 // machine holding the key (`claude_models`), cached per hub for SERVED_FRESH_MS (SERVED_RETRY_MS after an error),
 // invalidated immediately when the key or its endpoint changes, and bounded by SERVED_WAIT_MS so a slow endpoint never
-// blocks reads. When no workspace key exists, no capable node is online, or the endpoint lists nothing, that company
-// stays unchecked (`undefined`) and falls back to fleetd's catalog.
+// blocks reads. When no workspace key exists, or no list was ever had for it, that company stays unchecked
+// (`undefined`) and falls back to fleetd's catalog. A failed or empty ask keeps the last list the endpoint gave, and a
+// model that drops out of an answer stays served until it has been missing for SERVED_GONE_MS: a proxy such as
+// CLIProxyAPI hides every model of an account it is briefly cooling down, and one such answer must not refuse spawns.
 import type { AiCompany } from "../../shared/contracts.ts";
 import { COMPANIES, type ServedModels } from "../../shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
@@ -14,6 +16,8 @@ import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 export const SERVED_FRESH_MS = 10 * 60_000;
 /** How long fleetd waits after an endpoint failed to list its models before asking again. */
 export const SERVED_RETRY_MS = 60_000;
+/** How long a model the last list had must stay missing from the endpoint's answers before it counts as not served. */
+export const SERVED_GONE_MS = 10 * 60_000;
 /** How long a UI or prompt read waits on the endpoint before answering with the last list and letting the ask finish. */
 export const SERVED_WAIT_MS = 1_000;
 /** How long `spawn_agent` waits on a cold cache so a slightly slow proxy still gets checked up front. */
@@ -38,7 +42,18 @@ const CAPABILITY: Record<AiCompany, string> = {
 };
 
 // `chat`: the IDs the list itself says answer a chat turn (`ApiModel.chat`), which Add a model ID adds with no test call.
-type Cache = { key: string; at?: number; models?: Set<string>; chat?: Set<string>; asking?: Promise<Listed | undefined>; logged?: string };
+// `models`/`chat`: the last list the endpoint gave, with the models still in their grace; `gone`: those models, each with
+// when it first went missing; `failed`: the last ask listed nothing, so it is asked again sooner.
+type Cache = {
+  key: string;
+  at?: number;
+  models?: Set<string>;
+  chat?: Set<string>;
+  gone?: Map<string, number>;
+  failed?: boolean;
+  asking?: Promise<Listed | undefined>;
+  logged?: string;
+};
 type Listed = { models: Set<string>; chat: Set<string> };
 const caches = new WeakMap<Hub, Map<AiCompany, Cache>>();
 
@@ -160,6 +175,27 @@ export function invalidateServed(hub: Hub, provider?: AiCompany): void {
   else map.delete(provider);
 }
 
+/**
+ * Takes `got`, the endpoint's answer at `now`, into `cache`. Nothing listed keeps the last list. A model the last list
+ * had and `got` lacks stays in it, with its chat mark, until it has been missing SERVED_GONE_MS.
+ */
+function take(cache: Cache, got: Listed | undefined, now: number): void {
+  cache.at = now;
+  cache.failed = got === undefined;
+  if (got === undefined) return;
+  const gone = new Map<string, number>();
+  for (const id of cache.models ?? []) {
+    if (got.models.has(id)) continue;
+    const since = cache.gone?.get(id) ?? now;
+    if (now - since < SERVED_GONE_MS) gone.set(id, since);
+  }
+  const chat = new Set(got.chat);
+  for (const id of gone.keys()) if (cache.chat?.has(id)) chat.add(id);
+  cache.models = new Set([...got.models, ...gone.keys()]);
+  cache.chat = chat;
+  cache.gone = gone.size > 0 ? gone : undefined;
+}
+
 async function refreshOne(hub: Hub, provider: AiCompany, waitMs: number): Promise<Set<string> | undefined> {
   const map = hubCache(hub);
   const info = keyInfo(hub, provider);
@@ -172,7 +208,9 @@ async function refreshOne(hub: Hub, provider: AiCompany, waitMs: number): Promis
   const cache = c;
   if (info.machine === undefined) return cache.models;
   const age = hub.clock.now() - (cache.at ?? Number.NaN);
-  if (cache.at !== undefined && age >= 0 && age < (cache.models ? SERVED_FRESH_MS : SERVED_RETRY_MS)) return cache.models;
+  // A failed ask, or a model in its grace, asks again soon: the model comes back or its grace runs out on time.
+  const fresh = cache.models !== undefined && cache.failed !== true && cache.gone === undefined ? SERVED_FRESH_MS : SERVED_RETRY_MS;
+  if (cache.at !== undefined && age >= 0 && age < fresh) return cache.models;
   const machine = info.machine;
   cache.asking ??= ask(hub, provider, machine, hostOf(provider, info.endpoint), cache)
     .catch((error: unknown) => {
@@ -180,9 +218,7 @@ async function refreshOne(hub: Hub, provider: AiCompany, waitMs: number): Promis
       return undefined;
     })
     .then((got) => {
-      cache.at = hub.clock.now();
-      cache.models = got?.models;
-      cache.chat = got?.chat;
+      take(cache, got, hub.clock.now());
       cache.asking = undefined;
       return got;
     });
@@ -190,7 +226,7 @@ async function refreshOne(hub: Hub, provider: AiCompany, waitMs: number): Promis
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
   const answered = await Promise.race([cache.asking, late]);
   clearTimeout(timer);
-  return answered === "late" ? cache.models : answered?.models;
+  return cache.models;
 }
 
 /** Refreshes the served model lists for `providers` (default: all companies with a workspace key) and returns all known served sets. */
