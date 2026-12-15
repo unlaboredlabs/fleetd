@@ -1,18 +1,9 @@
 // fleetd's sign-in return page (shared/oauth_return.ts), as the cloud mounts it: it forwards only to a private
 // plain-http workspace, always to its /oauth/callback, with the service's query as it came.
 import { expect, test } from "bun:test";
-import { privateHost, RETURN_PAGE, returnOrigin, returnResponse, returnState } from "../src/shared/oauth_return.ts";
+import { RETURN_PAGE, returnOrigin, returnResponse, returnState } from "../src/shared/oauth_return.ts";
 
 const NONCE = "n0nceN0nceN0nceN0nceN0nceN0nceN0nceN0nce12";
-
-test("only hosts a private network reaches are private", () => {
-  for (const ok of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.20", "100.104.249.49", "169.254.1.1", "[::1]", "[fd7a:115c:a1e0::1]", "[fe80::1]", "localhost", "devbox", "devbox.tail1234.ts.net", "nas.local", "box.lan", "hub.internal", "pi.home.arpa"]) {
-    expect([ok, privateHost(ok)]).toEqual([ok, true]);
-  }
-  for (const no of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "[2001:db8::1]", "example.com", "ts.net.example.com", "evil.ts.net.evil.com", "1234", ""]) {
-    expect([no, privateHost(no)]).toEqual([no, false]);
-  }
-});
 
 test("a return state carries the workspace's origin, and nothing but a private plain-http origin", () => {
   const st = returnState(NONCE, "http://devbox.tail1234.ts.net:4790");

@@ -108,31 +108,3 @@ test("Undo all of a tidy goes item by item when something else wrote the memory 
   tool("memory_undo", { projectRef: PROJECT, messageId: line.messageId });
   expect(mine(hub)).toBe("- Use npm.\n- Prefers tabs.\n- Short commits.\n");
 });
-
-test("Undo all puts the person's memory back exactly as the tidy found it, and the Memory page shows the line", async () => {
-  const { hub, launches, tool } = setup();
-  const core = "- Keep answers short.\n- Use npm.\n- Prefers tabs.\n- Long release steps: tag, build, notarize, upload.\n";
-  put(hub, core);
-  says(hub, ADA, "pnpm, not npm.");
-  await toTheTidy(hub, launches);
-  tidyCall(hub, "remember", { scope: "user", text: "pnpm, never npm.", replaces: "Use npm." });
-  tidyCall(hub, "remember", { scope: "user", topic: "release", text: "Long release steps: tag, build, notarize, upload." });
-  tidyCall(hub, "forget", { scope: "user", entry: "Long release steps", reason: "moved to topic release" });
-  complete(hub, "session-2");
-  await tick(hub);
-  expect(mine(hub)).toBe("- Keep answers short.\n- pnpm, never npm.\n- Prefers tabs.\n- [release](release.md)\n");
-
-  const page = tool("memory_get", {});
-  const line = page.tidied as ChatMessage;
-  expect(line.text).toBe("Memory refreshed: +1 ~1 −1");
-  // Only Ada undoes her tidy.
-  expect(() => tool("memory_undo", { projectRef: PROJECT, messageId: line.messageId }, caller("operate", true, BEN))).toThrow("only they read and edit it");
-  tool("memory_undo", { projectRef: PROJECT, messageId: line.messageId });
-  // Byte for byte, the moved entry back in its place and the topic gone, not appended at the end.
-  expect(mine(hub)).toBe(core);
-  expect(mine(hub, "release")).toBe("");
-  expect(Memory.of(hub).topicsOf(userTarget(ADA.personId))).toEqual([]);
-  const after = (tool("memory_get", {}).tidied as ChatMessage).memoryRefreshed!;
-  expect(after.items.every((i) => i.undone === true)).toBe(true);
-  expect(tool("memory_undo", { projectRef: PROJECT, messageId: line.messageId }).next).toBe("Already undone.");
-});

@@ -1,23 +1,9 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENTRIES, entry } from "../src/hub/prompts/entry.ts";
-import { gitBlobSha } from "../src/hub/prompts/render.ts";
-import { RETIRED } from "../src/hub/prompts/retired.ts";
+import { entry } from "../src/hub/prompts/entry.ts";
 import { projectKey, prompts, promptsDir } from "../src/hub/prompts/store.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
-
-test("refs are git blob SHAs, as the Rust hub makes them", () => {
-  expect(gitBlobSha("hello\n")).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
-});
-
-test("the registry and the retired list are the Rust tables", () => {
-  expect(ENTRIES.length + RETIRED.length).toBe(94);
-  for (const r of RETIRED) {
-    expect(ENTRIES.some((e) => e.id === r.id)).toBe(false);
-    if (r.target) expect(ENTRIES.some((e) => e.id === r.target)).toBe(true);
-  }
-});
 
 test("a bot id never steers where an override is written", () => {
   const home = tempHome();

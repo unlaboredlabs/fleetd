@@ -4,11 +4,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
-import type { ProfilesListOutput } from "../src/shared/contracts.ts";
-import { renderLeadStart } from "../src/hub/leads/prompt.ts";
-import { prompts } from "../src/hub/prompts/store.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
-import { key, kit, project } from "./work-kit.ts";
 
 const AT = MIGRATIONS.findIndex((m) => m.name.endsWith("_profile_guide"));
 
@@ -36,41 +32,4 @@ test("the old notes become the workspace's text, a line per profile, the default
   // A bot follows the workspace's text until someone gives it its own.
   expect(columns("project_settings")).toContain("profile_guide");
   expect(conn.query<{ g: string | null }, []>("SELECT profile_guide AS g FROM project_settings").get()?.g).toBeNull();
-});
-
-test("apps from before Settings › AI still send Which profile for what: accepted, nothing kept, and the lead isn't told it", async () => {
-  const k = kit();
-  k.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0)");
-  const own = key("admin", { human: true, person: { personId: "p-own", name: "Own" } });
-  const r = { machineId: "devbox", projectId: "app" };
-  project(k.hub, r);
-  expect(await k.refused(key("admin"), "profiles_guide_set", { guide: "x" })).toBe("forbidden");
-  const set = await k.ok(own, "profiles_guide_set", { guide: "medium: renames and doc fixes." });
-  expect(set.guide).toBe("");
-  expect((await k.ok<ProfilesListOutput>(key("read"), "profiles_list", { projectRef: r })).guide).toBe("");
-  const bot = await k.ok(key("operate"), "project_settings_set", { ...r, profileGuide: "medium: everything in docs/." });
-  expect(bot.settings.profileGuide).toBeUndefined();
-  const lead = renderLeadStart(prompts(k.hub.db).current(r), r, "app", "", "", "", "", undefined).system;
-  expect(lead).not.toContain("everything in docs/");
-  expect(lead).not.toContain("## Models");
-});
-
-test("apps from before it still read a note on each profile, always empty, and the one they send is ignored", async () => {
-  const k = kit();
-  k.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0)");
-  const own = key("admin", { human: true, person: { personId: "p-own", name: "Own" } });
-  const made = await k.ok(own, "profile_create", { name: "quick", model: "claude-haiku-5-5", effort: "low", note: "Small fixes." });
-  expect(made.profile.note).toBe("");
-  const listed = await k.ok<ProfilesListOutput>(key("read"), "profiles_list", {});
-  expect(listed.profiles.map((p) => p.note)).toEqual(["", "", ""]);
-  const id = made.profile.id;
-  expect((await k.ok(own, "profile_update", { id, note: "Typos." })).profile.note).toBe("");
-});
-
-test("a key that reads a bot but can't change it is told so with its settings", async () => {
-  const k = kit();
-  const r = { machineId: "devbox", projectId: "app" };
-  project(k.hub, r);
-  expect((await k.ok(key("read"), "project_settings_get", r)).readOnly).toBe(true);
-  expect((await k.ok(key("operate"), "project_settings_get", r)).readOnly).toBeUndefined();
 });

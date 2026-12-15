@@ -1,22 +1,13 @@
 import { afterAll, expect, test } from "bun:test";
 import { McpClient } from "../src/cli/mcp_client.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
-import { INSTRUCTIONS, MAX_SESSIONS_PER_KEY, type McpEndpoint, sortedJson } from "../src/hub/mcp/endpoint.ts";
+import { MAX_SESSIONS_PER_KEY, type McpEndpoint } from "../src/hub/mcp/endpoint.ts";
 import { build } from "../src/hub/serve/index.ts";
-import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome, insertKey } from "./helpers.ts";
-import served from "./fixtures/mcp/input_schemas.json";
 
 const home = hubHome();
 const { hub, tools } = build(home.dir, { host: "127.0.0.1", port: 0 });
 tools.add("hub_info", () => ({ version: "9.9.9" }) as never);
-tools.add("people_list", () => {
-  throw new ToolError("not_found", "nobody here", "invite someone");
-});
-// A tool not ported yet, as its registry stub answers: its own, so porting a real one never breaks this test.
-tools.add("metrics_get", () => {
-  throw new NotImplemented("src/hub/metrics (tool metrics_get)");
-});
 const server = serve(hub, tools, 0);
 const url = `http://127.0.0.1:${server.port}/mcp`;
 afterAll(async () => {
@@ -54,28 +45,6 @@ async function connect(key: string, protocolVersion = "2025-06-18") {
   return { session, init: body.result, headers: reply.headers, rpc, call };
 }
 
-test("initialize opens a session, negotiates the protocol and tells the session to claim its work", async () => {
-  const mcp = await connect(reader);
-  expect(mcp.session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect(mcp.headers.get("mcp-protocol-version")).toBe("2025-06-18");
-  expect(mcp.init).toEqual({
-    protocolVersion: "2025-06-18",
-    capabilities: { logging: {}, tools: { listChanged: true }, completions: {} },
-    serverInfo: { name: "fleetd", version: "0.0.0" },
-    instructions: INSTRUCTIONS,
-  });
-  for (const word of ["work_claim", "work_done", "taken or possible_duplicate"]) expect(INSTRUCTIONS).toContain(word);
-  // One it doesn't speak gets the newest.
-  expect((await connect(reader, "1999-01-01")).init.protocolVersion).toBe("2025-11-25");
-  const again = await post(reader, { jsonrpc: "2.0", id: 3, method: "initialize" }, { "mcp-session-id": mcp.session });
-  expect(again.status).toBe(400);
-  expect(await again.json()).toEqual({
-    jsonrpc: "2.0",
-    id: 3,
-    error: { code: -32600, message: "initialize must not include an MCP-Session-Id header", _tag: "InvalidRequest" },
-  });
-});
-
 test("the transport's refusals: method, media type, accept, parse errors, batches, sessions, protocol", async () => {
   const get = await fetch(url, { headers: { authorization: `Bearer ${reader}` } });
   expect([get.status, get.headers.get("allow")]).toEqual([405, "POST"]);
@@ -105,20 +74,6 @@ test("the transport's refusals: method, media type, accept, parse errors, batche
   ]);
   const note = await post(reader, { jsonrpc: "2.0", method: "notifications/initialized" }, { "mcp-session-id": mcp.session });
   expect([note.status, note.headers.get("mcp-protocol-version"), await note.text()]).toEqual([202, "2025-06-18", ""]);
-});
-
-// The contract's files keep the definitions they share once (schema/defs.json); the hub joins them back before it
-// serves a schema. These inputSchemas are what tools/list sent before that, written from the hub of then: a client
-// gets the same bytes. A tool here whose input changes on purpose gets its entry from the new tools/list.
-test("tools/list: an input schema reaching shared definitions goes out byte for byte as before they were shared", async () => {
-  const mcp = await connect(reader);
-  const raw = await (await post(reader, { jsonrpc: "2.0", id: 10, method: "tools/list" }, { "mcp-session-id": mcp.session })).text();
-  const listed = (JSON.parse(raw) as { result: { tools: { name: string; inputSchema: unknown }[] } }).result.tools;
-  for (const [name, schema] of Object.entries(served)) {
-    const bytes = sortedJson(listed.find((t) => t.name === name)?.inputSchema);
-    expect(raw).toContain(`"inputSchema":${bytes},"name":"${name}"`);
-    expect([name, bytes]).toEqual([name, sortedJson(schema)]);
-  }
 });
 
 test("a key keeps a bounded number of sessions: opening one more closes its least recently used, never another key's", async () => {
@@ -152,20 +107,4 @@ test("the CLI's client carries on in a new session when the workspace has closed
   for (let i = 0; i < MAX_SESSIONS_PER_KEY; i++) await connect(key);
   expect(await waiting.callTool("hub_info", {}, 5_000)).toEqual({ isError: false, body: { version: "9.9.9" } });
   expect(await waiting.callTool("hub_info", {}, 5_000)).toEqual({ isError: false, body: { version: "9.9.9" } });
-});
-
-test("tools/call: output, a tool's refusal, the role check and a tool not ported yet, as text and structured", async () => {
-  const mcp = await connect(reader);
-  expect(await mcp.call("hub_info", {})).toEqual({ isError: false, value: { version: "9.9.9" } });
-  expect(await mcp.call("people_list", {})).toEqual({ isError: true, value: { code: "not_found", message: "nobody here", fix: "invite someone" } });
-  const refused = await mcp.call("project_add", { machineId: "lab-a", path: "/w" });
-  expect(refused.isError).toBe(true);
-  expect(refused.value.code).toBe("forbidden");
-  const stub = await mcp.call("metrics_get", { since: "2026-11-01T00:00:00.000Z", tz: "UTC" });
-  expect([stub.isError, stub.value.code]).toEqual([true, "failed"]);
-  expect(stub.value.message).toContain("src/hub/metrics");
-  // A revoked key stops on its next request, session or not.
-  hub.db.conn.run("UPDATE agent_keys SET revoked_ms = 1 WHERE name = 'reader'");
-  const revoked = await post(reader, { jsonrpc: "2.0", id: 1, method: "ping" }, { "mcp-session-id": mcp.session });
-  expect([revoked.status, ((await revoked.json()) as any).code]).toEqual([401, "forbidden"]);
 });

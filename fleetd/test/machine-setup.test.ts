@@ -88,7 +88,7 @@ const builds: Builds = {
 
 const ports: SetupPorts = {
   runner: () => machine,
-  exe: () => process.execPath,
+  exe: () => import.meta.path,
   builds: () => builds,
   hosts: async () => [
     ["builder-1", "lab"],
@@ -154,23 +154,20 @@ async function call(name: string, input: unknown, as: Caller = admin): Promise<R
   return r.output as Record<string, any>;
 }
 
-async function finished(runId: string): Promise<Record<string, any>> {
-  for (let i = 0; i < 200; i++) {
-    const run = (await call("machine_add_status", { runId })).runs[0];
-    if (run.state !== "running") return run;
-    await Bun.sleep(25);
-  }
-  throw new Error(`run ${runId} never finished`);
-}
-
 const setupJson = () => JSON.parse(readFileSync(join(t.home, "setup.json"), "utf8"));
 
 test("adds a machine step by step with events", async () => {
+  const finished = Promise.withResolvers<void>();
+  const unsubscribe = events(t.hub).subscribe((event) => {
+    if (event.type === "machine_add.step" && (event.data as { state: string }).state !== "running") finished.resolve();
+  });
   const out = await call("machine_add", { host: "builder-1" });
   expect(out.run.state).toBe("running");
   const runId = out.run.runId as string;
   expect(runId).toMatch(/^M[0-9a-f]{32}$/);
-  const run = await finished(runId);
+  await finished.promise;
+  unsubscribe();
+  const run = (await call("machine_add_status", { runId })).runs[0];
   expect(run.state).toBe("done");
   expect(run.loggedIn).toBe(true);
   const steps = run.steps as { title: string; state: string }[];

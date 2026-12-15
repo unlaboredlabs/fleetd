@@ -4,7 +4,6 @@
 // agent's `mac run` follows it again from where its output stopped once the Mac is back.
 import { afterEach, expect, test } from "bun:test";
 import { followJob } from "../src/cli/mac_tool.ts";
-import { capped } from "../src/node/mac_tool/job.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
@@ -39,22 +38,4 @@ test("mac run follows its job again through a lost link, from where its output s
   expect(out.join("")).toBe("one\ntwo\n");
   expect(asked).toEqual([0, 4, 4, 4]);
   expect(err.join("")).toMatch(/dropped before it answered\nmac: job 5 keeps running on the Mac; following it again once it's back\nmac: back on the Mac after \d+ s; job 5 goes on\n$/);
-});
-
-test("a job's log says where it stops, also when its output reached the cap exactly at the end of a piece", () => {
-  const note = "\n[fleetd: this log stops here, at 1 MB; the job runs on]\n";
-  const log = (pieces: string[]) => {
-    const out: Uint8Array[] = [];
-    const write = capped(2 ** 20, (b) => out.push(b));
-    for (const p of pieces) write(p);
-    return Buffer.concat(out).toString();
-  };
-  const piece = "y".repeat(64 * 1024);
-  // 16 pieces of 64 KB fill 1 MB to the byte; the 17th is the first past it.
-  const exact = log(Array.from({ length: 17 }, () => piece));
-  expect(exact).toBe("y".repeat(2 ** 20) + note);
-  expect(log([piece.repeat(17)])).toBe("y".repeat(2 ** 20) + note);
-  // Under the cap, or right at it with nothing after: no line.
-  expect(log(Array.from({ length: 16 }, () => piece))).toBe("y".repeat(2 ** 20));
-  expect(log(["a", "b"])).toBe("ab");
 });

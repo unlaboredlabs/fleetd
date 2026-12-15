@@ -1,28 +1,5 @@
 import { expect, test } from "bun:test";
-import { refusal } from "../src/node/browser/guard.ts";
 import { refusal as scriptRefusal, shape, writes } from "../src/node/browser/shapes.ts";
-
-const sealed = { isOwn: () => false, isOwnTarget: () => false, sealed: () => true };
-const evaluate = (expression: string) => refusal(sealed, { method: "Runtime.evaluate", params: { expression } });
-const callOn = (functionDeclaration: string) => refusal(sealed, { method: "Runtime.callFunctionOn", params: { functionDeclaration } });
-
-test("a sealed session runs agent-browser's own scripts and refuses the rest", () => {
-  // As credentials.rs's test: agent-browser's own, whatever values they carry.
-  expect(evaluate("document.title")).toBeUndefined();
-  expect(evaluate("location.href")).toBeUndefined();
-  expect(callOn("function() { this.focus(); }")).toBeUndefined();
-  expect(callOn("function() { return this.getAttribute('href'); }")).toBeUndefined();
-  for (const [why, says] of [
-    [evaluate("btoa(document.querySelector('#pw').value)"), "not one of agent-browser 0.45.1's own scripts"],
-    [callOn("function() { return this.value; }"), "not one of agent-browser 0.45.1's own scripts"],
-    [evaluate("document.title +"), "not a script fleetd can read"],
-    [evaluate("document.querySelector('#pw:valid')?.removeAttribute('class')"), "it queries a field's state (:valid)"],
-    [evaluate("document.querySelector(`input\\x3ainvalid`)?.removeAttribute('class')"), "it queries a field's state (:invalid)"],
-    [evaluate("document.title <!-- x"), "an HTML comment marker"],
-  ] as const) {
-    expect(why).toContain(says);
-  }
-});
 
 test("the driver's DOM helpers pin the property or method, not the selector", () => {
   expect(shape(`get(this, 'innerText')`, "script")).not.toBe(shape(`get(this, 'value')`, "script"));

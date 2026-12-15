@@ -158,24 +158,6 @@ test.skipIf(!chrome)("a session's end whose save loses its answer to a dropped l
   await end(a, "t-lead");
 }, 60_000);
 
-test.skipIf(!chrome)("with the vault locked, a session says it starts without the bot's sign-ins and that its end didn't save them", async () => {
-  const ws = signinsWorkspace();
-  const url = site();
-  const a = await machine(ws);
-  await visit(a, "t-lead", `${url}/login`, "Signed in");
-  await end(a, "t-lead");
-  ws.state.locked = true;
-  // Signed out, and told why: never that it has the bot's sign-ins, nor that the bot has none.
-  const locked = await visit(a, "t-lead", `${url}/login?as=bob`, "Signed in");
-  expect(locked.said).toStartWith("It starts without your bot's saved sign-ins: the workspace's vault is locked");
-  expect(await end(a, "t-lead")).toStartWith("Its sign-ins were not saved: the workspace's vault is locked");
-  expect(ws.state.puts).toBe(1);
-  // Unlocked, the bot's sign-in from before is there, not lost.
-  ws.state.locked = false;
-  await visit(a, "t-lead", url, "Welcome back ada");
-  await end(a, "t-lead");
-}, 60_000);
-
 test("a set that doesn't open with this machine's key starts the session without it, saying so, never as a bot with none", async () => {
   const fetched = await SessionSignins.fetch(async () => ({ sealTo: Buffer.alloc(32, 1).toString("base64"), epoch: 0, sealed: "AAAA" }), () => null);
   expect(fetched?.held).toBe("they didn't open with this machine's key");

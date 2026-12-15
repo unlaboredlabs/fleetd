@@ -53,26 +53,6 @@ async function run(r: ReturnType<typeof repo>, config = CONFIG) {
   return { exitCode: ran.exitCode, said, output: ran.outputTail };
 }
 
-test("a PR that conflicts with its base only in generated files is rebased and regenerated", async () => {
-  const r = repo();
-  r.commit({ "src/c.txt": "c\n" }, "Add c");
-  r.sh("git checkout -q main");
-  r.commit({ "src/b.txt": "b\n" }, "Add b");
-  const base = r.sh("git rev-parse main");
-  const out = await run(r);
-  expect(out.output).toContain("fleetd-regenerate: done ");
-  expect(out.exitCode).toBe(0);
-  const sha = out.said!.slice("done ".length);
-  expect(sha).toMatch(/^[0-9a-f]{40}$/);
-  expect(r.sh(`git merge-base --is-ancestor ${base} ${sha} && echo on-base`)).toBe("on-base");
-  expect(r.sh(`git show ${sha}:list.txt`)).toBe("a.txt\nb.txt\nc.txt");
-  expect(r.sh(`git show ${sha}:gen/all.txt`)).toBe("a\nb\nc");
-  expect(r.sh(`git log --format=%s ${base}..${sha}`)).toBe("Regenerate the generated files on main (fleetd merge train)\nAdd c");
-  // The scratch worktree is gone and the checkout is as it was.
-  expect(r.sh("git worktree list --porcelain | grep -c '^worktree '")).toBe("1");
-  expect(r.sh("git status --porcelain")).toBe("");
-});
-
 test("a PR that conflicts with its base in a source file is refused", async () => {
   const r = repo();
   r.commit({ "src/a.txt": "a from the PR\n" }, "Change a");

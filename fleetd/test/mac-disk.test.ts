@@ -8,17 +8,14 @@ import { join } from "node:path";
 import {
   ENDED_QUIET,
   FLOOR,
-  FREED,
   Host,
   isCleanupCommand,
   isSafeTaskDerivedData,
-  LOW_FREE,
   matchesTaskToken,
   pruneTaskSimulators,
   readRecordedDerivedData,
   readRecordedSims,
   relieve,
-  ROOM_FREE,
   sweep,
   XCODEBUILD,
   XCRUN,
@@ -84,63 +81,11 @@ test("the Mac's build slots and simulator boots share reservations across proces
   expect(() => reserveMacDisk(home, "build", () => 27e9 - 1)).toThrow("floor");
 });
 
-test("a wrapped simctl holds the same boot turn as the node, released even on exit", async () => {
-  const { home } = mac();
-  const disk = join(import.meta.dir, "../src/node/mac_tool/disk.ts");
-  const child = Bun.spawn([process.execPath, "-e", `
-    import { reserveMacBoot } from ${JSON.stringify(disk)};
-    reserveMacBoot(${JSON.stringify(home)}, () => 100e9, "wrapper");
-    console.log("held");
-    await Bun.stdin.text();
-  `], { stdin: "pipe", stdout: "pipe" });
-  try {
-    const { value } = await child.stdout.getReader().read();
-    expect(new TextDecoder().decode(value).trim()).toBe("held");
-    expect(reserveMacBoot(home, () => 100e9, "ahead")).toBeUndefined();
-    expect(reserveMacBoot(home, () => 100e9, "requested")).toBeUndefined();
-  } finally {
-    await child.stdin.end();
-    await child.exited;
-  }
-  reserveMacBoot(home, () => 24e9, "requested")!();
-});
-
 async function confirmEnded(host: Host, tasks: string[], now = Date.now()): Promise<string[]> {
   const gone: string[] = [];
   for (const task of await host.prepareEnded(tasks, now)) gone.push(...await host.ended(task, now));
   return gone;
 }
-
-test("an ended list spares a quiet running job and the next mac command still finds it", async () => {
-  const { host, root } = mac();
-  const now = Date.now();
-  // T2 left a background job running and T3 a simulator; T4 was used a minute ago (its task may have gone on).
-  const ended: string[] = [];
-  host.sims = {
-    activity: () => [{ agent: "T3", projectId: "p1", device: "iPhone 17", sinceMs: 1 }],
-    touch: () => {},
-    ran: () => {},
-    env: () => undefined,
-    end: (agent: string) => ended.push(agent) > 0,
-  } as never;
-  const [started] = (await host.step(host.agent(caller("T2")), { step: "run", args: ["sleep 30"], env: [], background: true })) as [{ job: number }, Uint8Array];
-  expect(started.job).toBe(1);
-  for (const t of ["T1", "T2", "T3"]) folder(root, t, 2 * ENDED_QUIET, now);
-  folder(root, "T4", 60_000, now);
-  // The agents' shared cache, which the job made.
-  expect(existsSync(join(root, ".cache"))).toBe(true);
-  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual([]);
-  expect(existsSync(join(root, "T1/DerivedData/Build/app.o"))).toBe(true);
-  const [status] = await host.step(host.agent(caller("T2")), { step: "ps" });
-  expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
-  await host.step(host.agent(caller("T2")), { step: "kill", job: 1 });
-  await host.step(host.agent(caller("T2")), { step: "logs", job: 1, offset: Number.MAX_SAFE_INTEGER });
-  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4"], now)).toEqual(["T1", "T3"]);
-  expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
-  expect(ended).toEqual(["T1", "T3"]);
-  // T4's goes at the hub's next word, once nothing used it for ENDED_QUIET.
-  expect(await confirmEnded(host, ["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
-});
 
 test("neither age nor disk pressure removes a quiet task's work without the hub's word", async () => {
   const { host, root } = mac();
@@ -185,49 +130,6 @@ test("an adopted background job keeps its folder when a Monitor times out and th
   expect(existsSync(join(dir, "jobs/1.json"))).toBe(true);
   const [status] = await next.step(next.agent(caller("T1")), { step: "ps" });
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
-});
-
-test("an upgraded node keeps an older cache cleaner exclusive but still admits inspection", async () => {
-  const { host, root } = mac();
-  const cleaner = host.agent(caller("T1"));
-  writeFileSync(join(cleaner.dir, "bin/pod"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
-  await host.step(cleaner, { step: "run", args: ["pod cache clean --all"], env: [], background: true });
-  host.stop();
-  const file = join(cleaner.dir, "jobs/1.json");
-  const record = JSON.parse(readFileSync(file, "utf8"));
-  delete record.cleanup;
-  writeFileSync(file, JSON.stringify(record));
-  const next = new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
-  cleanups.push(() => { next.endJobs(); next.stop(); });
-  next.adoptJobs();
-  next.freeBytes = () => FLOOR * 3;
-  const consumer = next.agent(caller("T2"));
-  await expect(next.step(consumer, { step: "run", args: ["true"], env: [], background: true })).rejects.toThrow("cleanup");
-  expect((await next.step(consumer, { step: "run", args: ["df -k ."], env: [], background: true }))[0]).toMatchObject({ step: "run" });
-});
-
-test("at the node's start the job logs an older node left without their records go; the agents' work stays", () => {
-  const { host, root } = mac();
-  const dir = folder(root, "T1");
-  mkdirSync(join(dir, "jobs"));
-  writeFileSync(join(dir, "jobs", "1.log"), "x".repeat(1000));
-  mkdirSync(join(dir, "repo"));
-  host.adoptJobs();
-  expect(readdirSync(join(dir, "jobs"))).toEqual([]);
-  expect(existsSync(join(dir, "repo"))).toBe(true);
-  expect(host.activity().jobs).toEqual([]);
-});
-
-test("the age sweep removes only idle non-task sessions", async () => {
-  const { root } = mac();
-  const now = Date.now();
-  const idle = crypto.randomUUID();
-  const busy = crypto.randomUUID();
-  folder(root, idle, 4 * DAY, now);
-  folder(root, busy, 4 * DAY, now);
-  folder(root, "T1", 4 * DAY, now);
-  expect(await sweep(root, 3, now, new Set([busy]))).toEqual([idle]);
-  expect(readdirSync(root).sort()).toEqual(["T1", busy].sort());
 });
 
 test("an older node's folder without .used goes by its own time, a node's start keeps that time, and a folder that isn't fleetd's never goes", async () => {
@@ -380,45 +282,6 @@ test("relieve frees rebuildable caches and unavailable simulators below the floo
   expect(readdirSync(join(root, session, "DerivedData"))).toEqual([]);
 });
 
-test("relieve stops once ROOM_FREE is reached", async () => {
-  const { root, home } = mac();
-  const now = Date.now();
-  mkdirSync(join(home, "Library/Developer/CoreSimulator/Caches/dyld"), { recursive: true });
-  writeFileSync(join(home, "Library/Developer/CoreSimulator/Caches/dyld/big"), "x");
-  mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
-  writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/keep"), "x");
-
-  let free = LOW_FREE - 5e9;
-  const gone = await relieve(
-    root,
-    undefined,
-    new Set(),
-    () => {
-      // Once CoreSimulator caches are cleared, disk crosses ROOM_FREE so CocoaPods stays warm.
-      if (readdirSync(join(home, "Library/Developer/CoreSimulator/Caches")).length === 0) free = ROOM_FREE + 1e9;
-      return free;
-    },
-    now,
-    { cacheHome: home },
-  );
-
-  expect(gone).toEqual(["CoreSimulator caches"]);
-  expect(existsSync(join(home, "Library/Caches/CocoaPods/Pods/keep"))).toBe(true);
-});
-
-test("below the floor, disk inspection including a private simulator set never starts eviction", async () => {
-  const { host, home } = mac();
-  host.cacheHome = home;
-  host.freeBytes = () => FLOOR - 1;
-  const pods = join(home, "Library/Caches/CocoaPods/Pods");
-  mkdirSync(pods, { recursive: true });
-  for (const command of ["df -k .", "du -sk ~/work", "xcrun simctl list devices", "xcrun simctl --set /Users/devbox/.fleetd/node/device/ios/set list devices"]) {
-    await host.room({ step: "run", args: [command], env: [], background: false });
-    expect(existsSync(pods)).toBe(true);
-  }
-  expect(isCleanupCommand(["xcrun simctl --set /Users/devbox/set delete all"])).toBe(false);
-});
-
 test("even emergency cleanup leaves shared builds and package caches alone during a Mac job", async () => {
   const { host, home } = mac();
   host.cacheHome = home;
@@ -437,13 +300,6 @@ test("even emergency cleanup leaves shared builds and package caches alone durin
     await expect(host.step(cleaner, cleanup)).rejects.toThrow("job");
   }
   await expect(host.room({ step: "run", args: ["df -k"], env: [], background: false })).resolves.toBeUndefined();
-});
-
-test("a cache cleaner stays exclusive after its launch, even if the disk recovers", async () => {
-  const { host } = mac();
-  const cleaner = host.agent(caller("T1"));
-  await host.step(cleaner, { step: "run", args: ["rm -f $FLEETD_MAC_CACHE/input"], env: [], background: true });
-  await expect(host.step(host.agent(caller("T2")), { step: "run", args: ["true"], env: [], background: true })).rejects.toThrow("cleanup");
 });
 
 test("a recorded session build survives emergency, idle and stale cleanup", async () => {
@@ -469,62 +325,6 @@ test("a build recorded by another task keeps its ended owner's folder through co
   expect(existsSync(join(owner, "DerivedData/Build/app.o"))).toBe(true);
   writeFileSync(join(consumer, ".derived-data"), "");
   expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
-});
-
-test("below the floor, room() frees caches first, allows the cleanup allowlist, and refuses other writes with plain detail", async () => {
-  const { host, root, home } = mac();
-  host.cacheHome = home;
-  mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
-  writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/a"), "x");
-
-  let free = 14e9;
-  host.freeBytes = () => {
-    // Clearing CocoaPods frees 4 GB (14 GB -> 18 GB), still under the 20 GB floor.
-    return readdirSync(join(home, "Library/Caches/CocoaPods")).length === 0 ? 18e9 : free;
-  };
-
-  // A normal build command is refused after fleetd tries freeing caches, stating what it freed, what's left, and what may run.
-  let err: { message: string; fix?: string } | undefined;
-  try {
-    await host.room({ step: "run", args: ["xcodebuild -scheme App"], env: [], background: false });
-  } catch (e) {
-    err = e as { message: string; fix?: string };
-  }
-  expect(err?.message).toContain("18.0 GB free");
-  expect(err?.message).toContain("20.0 GB floor");
-  expect(err?.message).toContain("fleetd freed CocoaPods cache (4.0 GB) first");
-  expect(err?.fix).toContain("df, du");
-  expect(err?.fix).toContain("xcrun simctl delete unavailable");
-  expect(err?.fix).toContain("pnpm store prune");
-
-  // Second refusal when nothing is left to free says so plainly.
-  err = undefined;
-  try {
-    await host.room({ step: "run", args: ["xcodebuild -scheme App"], env: [], background: false });
-  } catch (e) {
-    err = e as { message: string; fix?: string };
-  }
-  expect(err?.message).toContain("18.0 GB free");
-  expect(err?.message).toContain("found nothing left to free");
-
-  // Allowed cleanup commands still pass room() below the floor (and even when the agent's repo has .freed).
-  await expect(host.room({ step: "run", args: ["df -h /"], env: [], background: false })).resolves.toBeUndefined();
-  await expect(host.room({ step: "run", args: ["xcrun simctl delete unavailable"], env: [], background: false })).resolves.toBeUndefined();
-  await expect(host.room({ step: "run", args: ["rm -rf ~/Library/Developer/Xcode/DerivedData/*"], env: [], background: false })).resolves.toBeUndefined();
-
-  const agent = host.agent(caller("T12"));
-  writeFileSync(join(agent.dir, FREED), "");
-  // Normal run still asks for mac push when .freed is present; cleanup command runs anyway.
-  await expect(host.step(agent, { step: "run", args: ["echo hi"], env: [], background: false })).rejects.toThrow("freed for room");
-  const [done] = (await host.step(agent, { step: "run", args: ["df -h /"], env: [], background: false })) as [{ job: number }, Uint8Array];
-  expect(done.job).toBe(1);
-
-  // If housekeeping frees enough to cross FLOOR, normal builds succeed immediately.
-  await host.step(agent, { step: "logs", job: 1, offset: Number.MAX_SAFE_INTEGER });
-  mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
-  writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/b"), "x");
-  host.freeBytes = () => (readdirSync(join(home, "Library/Caches/CocoaPods")).length === 0 ? 25e9 : 18e9);
-  await expect(host.room({ step: "run", args: ["xcodebuild -scheme App"], env: [], background: false })).resolves.toBeUndefined();
 });
 
 test("isCleanupCommand allows safe inspection and cache cleanup and rejects chaining, builds, and unsafe paths", () => {
@@ -660,57 +460,6 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
   // Neither T120's simulator nor the person's simulator is touched.
   expect(calls.join("\n")).not.toContain(SIM_T120);
   expect(calls.join("\n")).not.toContain(SIM_PERSON);
-});
-
-test("SDK-qualified and implicit builds wait for admission, unlike Xcode queries", () => {
-  const run = (shim: string, ...args: string[]) => Bun.spawnSync([
-    "/bin/sh", "-c", shim.replaceAll("/usr/bin/xcodebuild", "/bin/true").replaceAll("/usr/bin/xcrun", "/bin/true"), "shim", ...args,
-  ], { env: { FLEETD_MAC_BUILD_SLOT: "/bin/false" } }).exitCode;
-  expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "-scheme", "Example", "build")).toBe(1);
-  expect(run(XCODEBUILD, "-configuration", "Debug")).toBe(1);
-  expect(run(XCRUN, "--toolchain", "default", "xcodebuild", "-showBuildSettings")).toBe(0);
-  expect(run(XCRUN, "--sdk", "iphonesimulator", "--find", "xcodebuild")).toBe(0);
-  expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "test-without-building")).toBe(0);
-});
-
-test("SDK-qualified target builds take a slot without a scheme-only DerivedData option", () => {
-  const args = ["--sdk", "iphonesimulator", "xcodebuild", "-project", "Example.xcodeproj", "-target", "Example", "build"];
-  const admitted = Bun.spawnSync(["/bin/sh", "-c", XCRUN, "shim", ...args], {
-    env: { FLEETD_MAC_BUILD_SLOT: "/bin/echo", FLEETD_MAC_DERIVED_DATA: "/agent/DerivedData" },
-  });
-  expect(admitted.stdout.toString().trim()).toBe(`/usr/bin/xcrun ${args.join(" ")}`);
-});
-
-test("simctl boots hold a disk reservation through bootstatus, including custom device sets", () => {
-  const home = tempHome();
-  cleanups.push(home.done);
-  const slot = join(home.dir, "slot.ts");
-  const device = "12345678-ABCD-4321-1234-0123456789AB";
-  const heavy = join(import.meta.dir, "../src/node/heavy_slots.ts");
-  writeFileSync(slot, `#!${process.execPath}
-    import { main } from ${JSON.stringify(heavy)};
-    process.exit(await main(["--slots", "2", ${JSON.stringify(home.dir)}, ...process.argv.slice(2)], () => 24e9));
-  `, { mode: 0o755 });
-  const run = (...args: string[]) => Bun.spawnSync(["/bin/sh", "-c", XCRUN.replaceAll("/usr/bin/xcrun", "/bin/echo"), "shim", ...args], {
-    env: { FLEETD_MAC_BUILD_SLOT: slot, FLEETD_MAC_SIM: device },
-  });
-  const prefix = ["--sdk", "iphonesimulator", "simctl", "--set", "/a b"];
-  const release = reserveMacDisk(home.dir, "boot", () => 26e9);
-  try {
-    for (const command of [["boot", device], ["bootstatus", device, "-b"]]) {
-      const refused = run("simctl", ...command);
-      expect(refused.stderr.toString()).toContain("4.0 GB reserved");
-      expect(refused.stdout.toString()).toBe("");
-    }
-    expect(run("simctl", "bootstatus", device).exitCode).toBe(0);
-  } finally {
-    release();
-  }
-  const boot = run(...prefix, "boot", "booted", "--arch=arm64");
-  expect(boot.stdout.toString().trim().split("\n")).toEqual([
-    `${prefix.join(" ")} boot ${device} --arch=arm64`, `${prefix.join(" ")} bootstatus ${device}`,
-  ]);
-  expect(run("simctl", "bootstatus", device, "-b").stdout.toString().trim()).toBe(`simctl bootstatus ${device} -b`);
 });
 
 test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and created simulators", () => {

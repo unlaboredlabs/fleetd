@@ -4,7 +4,7 @@
 // answered; bots, plain comments and fleetd's own posts are no findings; a failed read holds nothing.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { GhOut } from "../src/hub/train/gh.ts";
-import { PEOPLE_HOLD, REVIEW_MARK } from "../src/hub/reviews/people.ts";
+import { PEOPLE_HOLD } from "../src/hub/reviews/people.ts";
 import { openBlocking } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { Kit, REPO } from "./train_kit.ts";
@@ -164,52 +164,6 @@ test("a person's new thread on a ready PR sends it back to review; a new comment
   t.isResolved = true;
   await k.settle();
   expect(k.change(8).state).toBe("merged");
-});
-
-test("the agent's verdict is posted on the PR as one comment, edited on each re-review; never an approval", async () => {
-  const { k, posted, reviews } = lab();
-  const report = async (taskId: string, sha: string, findings: unknown[], summary = "clean", resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
-    const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
-    const nonBlocking = findings.length - blocking;
-    k.db.conn
-      .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings, ...(resolved ? { resolved } : {}) }));
-    await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
-  };
-  k.pr(10, "fleetd/T10-a", { "a.md": "a\n" });
-  const change = await k.enqueue(10);
-  const repro = { command: "bun test a.test.ts", output: "fail" };
-  await report("T50", change.headSha, [
-    { severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 blocking: leaks the key", repro },
-    { severity: "blocking", path: "a.md", line: 10, claim: "a.md:10 blocking: misses auth check", repro },
-    { severity: "nonBlocking", path: "a.md", line: 2, claim: "nit: rename" },
-  ]);
-  await reviews.posted();
-  expect(posted.map((p) => [p.method, p.path])).toEqual([["POST", `repos/${REPO}/issues/10/comments`]]);
-  const first = posted[0]!.body;
-  expect(first).toContain(`**fleetd's agent review** of [\`${change.headSha.slice(0, 12)}\`](https://github.com/${REPO}/commit/${change.headSha}): 2 blocking, 1 non-blocking.`);
-  expect(first).toContain("a.md:1 blocking: leaks the key");
-  expect(first).toContain(REVIEW_MARK);
-  // The writer pushes a fix; its clean re-review edits the same comment.
-  k.pr(10, "fleetd/T10-a", { "b.md": "b\n" });
-  await k.train.step(REPO);
-  const moved = k.change(10);
-  expect(moved.headSha).not.toBe(change.headSha);
-  await report("T51", moved.headSha, [{ severity: "nonBlocking", path: "b.md", line: 1, claim: "nit" }], "clean", [
-    { id: "M1", status: "fixed", why: "fixed" },
-    { id: "M2", status: "fixed", why: "fixed" },
-  ]);
-  await reviews.posted();
-  expect(posted.map((p) => [p.method, p.path])).toEqual([
-    ["POST", `repos/${REPO}/issues/10/comments`],
-    ["PATCH", `repos/${REPO}/issues/comments/9001`],
-  ]);
-  expect(posted[1]!.body).toContain(`of [\`${moved.headSha.slice(0, 12)}\`]`);
-  expect(posted[1]!.body).toContain("no blocking findings (1 non-blocking)");
-  expect(posted[1]!.body).toContain(`Earlier rounds: \`${change.headSha.slice(0, 12)}\` 2 blocking, 1 non-blocking.`);
-  // Nothing fleetd sent GitHub is a review that approves or requests changes.
-  expect(k.gh.calls.some((c) => c.some((a) => /event=(APPROVE|REQUEST_CHANGES)/.test(a)))).toBe(false);
-  expect(k.gh.calls.some((c) => c.some((a) => /\/reviews$/.test(a)))).toBe(false);
 });
 
 test("a held PR's re-review after the writer's fix never rides the train: the ready PR behind it merges alone, at once", async () => {

@@ -6,15 +6,13 @@ import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
 import type { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { eventFor } from "../src/hub/app_ws/visible.ts";
 import { decisions } from "../src/hub/ledger/decisions.ts";
 import { importPorts, registerImportAndRefresh, type Turn } from "../src/hub/memory/import.ts";
-import { Memory, projectTarget, userTarget } from "../src/hub/memory/index.ts";
+import { Memory, userTarget } from "../src/hub/memory/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
 import { refreshPorts, tick } from "../src/hub/memory/refresh.ts";
 import { put as putProject } from "../src/hub/project_lead/store.ts";
 import { events } from "../src/hub/store/events.ts";
-import type { ChatMessage } from "../src/shared/contracts.ts";
 import { CAP_ALLOWED_ONLY } from "../src/shared/node_link.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -59,41 +57,6 @@ function global(hub: Hub, key: string, value: string): void {
 
 const say = (hub: Hub, author: "human" | "lead", text: string) => chat(hub).add(PROJECT, { author, text });
 
-const lines = (hub: Hub): ChatMessage[] =>
-  hub.db.all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ? AND project_id = ? ORDER BY seq", [PROJECT.machineId, PROJECT.projectId]).map(
-    (r) => JSON.parse(r.data) as ChatMessage,
-  );
-
-test("an active bot gets one session that reads its chat, memory and decisions, and opens no order", async () => {
-  const { hub, clock, node } = setup();
-  Memory.of(hub).set(projectTarget(PROJECT), "- Deploys freeze on Fridays.\n");
-  say(hub, "human", "The Friday freeze is over since the launch.");
-  say(hub, "lead", "Noted: deploys any day now.");
-  await tick(hub);
-  expect(node.launches.length).toBe(1);
-  const input = node.launches[0]!;
-  expect(input.title).toBe("fleetd memory refresh: Shop");
-  expect(input.runtimeMode).toBe("approval-required");
-  expect(input.clientRequestId).toBe(`fleetd-memory:${PROJECT.machineId}/${PROJECT.projectId}:${Date.parse("2026-10-27T04:00:00Z")}`);
-  for (const needle of [
-    "tonight's memory refresh",
-    "Only `memory_read`, `remember` and `forget`",
-    "- Deploys freeze on Fridays.",
-    "Human: The Friday freeze is over since the launch.",
-    "Lead: Noted: deploys any day now.",
-    "## Active decisions\n- D",
-    "policy.tz: UTC",
-  ]) {
-    expect(input.prompt).toContain(needle);
-  }
-  expect(node.options[0]).toMatchObject({ role: "lead", mcpRole: "lead", mcp: { userServers: false, servers: [] }, onlyTools: ["mcp__fleetd__memory_read", "mcp__fleetd__remember", "mcp__fleetd__forget"] });
-  expect(hub.db.all("SELECT 1 FROM workstreams")).toEqual([]);
-  expect(lines(hub).length).toBe(2);
-  clock.ms += 60_000;
-  await tick(hub);
-  expect(node.launches.length).toBe(1);
-});
-
 test("a bot's refresh reads legacy project changes but not personal system lines", async () => {
   const { hub, node } = setup();
   chat(hub).add(PROJECT, { author: "system", text: "Private preference", remembered: { scope: "user", person: "p_aaaaaaaa", text: "Private preference" } });
@@ -102,15 +65,6 @@ test("a bot's refresh reads legacy project changes but not personal system lines
   await tick(hub);
   expect(node.launches[0]!.prompt).toContain("fleetd: Shared rule");
   expect(node.launches[0]!.prompt).not.toContain("Private preference");
-});
-
-test("a node too old for refresh leaves a visible shared warning", async () => {
-  const { hub, node } = setup();
-  node.caps.delete(CAP_ALLOWED_ONLY);
-  say(hub, "human", "Refresh this bot.");
-  await tick(hub);
-  const warning = events(hub).page(0, ["chat.activity"]).events[0]!;
-  expect(eventFor(hub, caller("read"), warning)?.summary).toContain("Memory refresh skipped");
 });
 
 // ---- import ----

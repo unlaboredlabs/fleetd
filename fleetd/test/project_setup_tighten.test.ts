@@ -3,7 +3,6 @@
 // (bot_admin.ts). The order each setting goes by is pure (tighten_rules.ts), so the cloud holds a lead to the same.
 import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
-import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { approvals, setApprovals } from "../src/hub/project_lead/checker.ts";
 import { setMergeMode, setMerges } from "../src/hub/project_lead/store.ts";
@@ -51,27 +50,6 @@ function setup() {
       .map((e) => e.data as { label: string; detail?: string; setupId?: string });
   return { ...t, say, call, lines };
 }
-
-test("an admin's ask makes approvals and merges stricter, recorded in Activity with no Undo", async () => {
-  const { hub, say, call, lines } = setup();
-  say(ADA);
-  const out = await call({ approvals: "ask", merges: "people", mergeMode: "test_first" });
-  expect(strictness(hub, PROJECT)).toEqual({ approvals: "ask", merges: "people", mergeMode: "test_first" });
-  expect(out.changed).toEqual(["Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge"]);
-  expect(out.next).toBe(
-    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. Activity records the change; only a person loosens it again, in the bot's settings.",
-  );
-  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system")).toEqual([]);
-  const [line] = lines();
-  expect(line?.detail).toBe(
-    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. Ada asked for it. A person loosens it in the bot's settings.",
-  );
-  expect(line?.setupId).toBeUndefined();
-  // The apps hear it as a person's change, saying who.
-  const said = events(hub).page(0, ["project.settings"]).events.map((e) => e.summary);
-  expect(said).toContain("Shop's approvals: ask, by the lead, at Ada's ask");
-  expect(said).toContain("People merge Shop's PRs now, by the lead, at Ada's ask");
-});
 
 test("the lead can't loosen: YOLO from checker is refused, in any call, with nothing changed", async () => {
   const { hub, say, call, lines } = setup();

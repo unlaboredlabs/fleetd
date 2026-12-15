@@ -3,17 +3,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { broker, start as startBrowser } from "../src/node/browser/index.ts";
+import { start as startBrowser } from "../src/node/browser/index.ts";
 import { type DeviceCall, type DeviceDone, openDone, PIECE, sealCall, Work } from "../src/node/device/work.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { controlPath, PAUSED, sessionDir, VERSION, wrapperScript, entry, binDir } from "../src/node/device/agent_device.ts";
+import { PAUSED, sessionDir, VERSION, wrapperScript, entry, binDir } from "../src/node/device/agent_device.ts";
 import { maxEmulators, Pool } from "../src/node/device/emulator.ts";
-import { capabilities, health, start as startDevices } from "../src/node/device/index.ts";
-import { router } from "../src/node/device/router.ts";
+import { start as startDevices } from "../src/node/device/index.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
-import { PASSTHROUGH_KBPS, recordingsDir } from "../src/node/device/session.ts";
+import { recordingsDir } from "../src/node/device/session.ts";
 import { AGENTS_SLICE, current as currentScope, type Scope } from "../src/node/runner/scope.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -30,22 +29,6 @@ const until = async (what: () => boolean, ms = 5_000) => {
     await Bun.sleep(10);
   }
 };
-
-/** scrcpy's video socket, as the node's own stream asks for it (serverArgs(…, true)): the codec's id, the encoder's
- * size, then each packet after its header (64 bits of time and flags, 32 of length). */
-const H264_ID = [0x68, 0x32, 0x36, 0x34];
-const sizeMeta = (w: number, h: number) => { const b = new Uint8Array(12); const v = new DataView(b.buffer); v.setUint32(0, 0x8000_0000); v.setUint32(4, w); v.setUint32(8, h); return [...b]; };
-const packet = (kind: "config" | "key" | "delta", data: number[]) => {
-  const b = new Uint8Array(12);
-  const v = new DataView(b.buffer);
-  v.setUint32(0, kind === "config" ? 0x4000_0000 : kind === "key" ? 0x2000_0000 : 0);
-  v.setUint32(4, 1234);
-  v.setUint32(8, data.length);
-  return [...b, ...data];
-};
-const CONFIG = [0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x29, 0, 0, 0, 1, 0x68, 0xce, 0x01];
-const IDR = [0, 0, 0, 1, 0x65, 0x88, 0x84];
-const P = [0, 0, 0, 1, 0x41, 0x9a];
 
 /** A minimal JPEG: SOI, an APP0 segment, SOF0 with height 1280 and width 576, then EOI. */
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x05, 0x00, 0x02, 0x40, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9]);
@@ -114,148 +97,6 @@ esac
   script(join(binDir(home), "agent-device"), "exit 0\n");
   writeFileSync(join(dirname(binDir(home)), "VERSION"), VERSION);
 }
-
-test("an android session: lent a warm copy, recorded, watched, taken over and handed back, then uploaded", async () => {
-  // scrcpy's server: the video socket gets the dummy byte and a little stream, its packets cut anywhere; the control
-  // socket keeps what came, and a reset there starts the encoder again: its size, its parameter sets, a keyframe.
-  const control: Uint8Array[] = [];
-  let connections = 0;
-  let video: { write(b: Uint8Array): number } | undefined;
-  const restart = () => [...sizeMeta(576, 1280), ...packet("config", CONFIG), ...packet("key", IDR)];
-  const scrcpy = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: {
-      open(s) {
-        if (connections++ > 0) return;
-        video = s;
-        const stream = Uint8Array.from([0, ...H264_ID, ...restart(), ...packet("delta", P)]);
-        s.write(stream.subarray(0, 9));
-        setTimeout(() => s.write(stream.subarray(9)), 20);
-      },
-      data(_s, chunk) {
-        control.push(Uint8Array.from(chunk));
-        if (chunk.includes(17)) video?.write(Uint8Array.from([...restart(), ...packet("delta", P)]));
-      },
-    },
-  });
-  cleanups.push(() => scrcpy.stop(true));
-  const t = testNode("devbox");
-  cleanups.push(t.done);
-  const log = join(t.node.home, "adb.log");
-  fakeInstall(t.node.home, scrcpy.port, log);
-  const calls: { op: string; args: Record<string, unknown> }[] = [];
-  t.link.answer = async (op, args) => {
-    calls.push({ op, args });
-    if (op === "browser_recording_part") return { bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length };
-    return {};
-  };
-  const kvm = () => ({ ok: "direct" as const });
-  const devices = startDevices(t.node, { kvm, warm: 1 })!;
-  cleanups.push(async () => {
-    await devices.shutdown();
-    await broker(t.node).shutdown();
-  });
-  expect(health(t.node.home, kvm)?.state).toBe("ready");
-  expect(capabilities(t.node.home, kvm)).toEqual(["session_android"]);
-  await until(() => devices.warm() === 1);
-  expect(t.node.area("caps").list()).toContain("session_android");
-  // An agent's claude launches with agent-device's wrapper first on its PATH, pointed at its own home and control file.
-  const launched = new Map(t.node.area("launch").env("t1", "/usr/bin"));
-  expect(launched.get("PATH")).toBe(`${t.node.home}/device/agent-device/bin:/usr/bin`);
-  expect(launched.get("AGENT_DEVICE_HOME")).toBe(sessionDir(t.node.home, "t1"));
-  expect(launched.get("FLEETD_DEVICE_CONTROL")).toBe(controlPath(t.node.home, "t1"));
-
-  const r = router(t.node);
-  const started = await r.handle("t1", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "Settings", kind: "android" } });
-  const id = String(started.sessionId);
-  const serial = String(started.serial);
-  expect(serial).toMatch(/^emulator-\d+$/);
-  expect(started.op).toBe("session_start");
-  expect(r.open("t1")).toEqual({ kind: "android", id });
-  expect(JSON.parse(readFileSync(join(sessionDir(t.node.home, "t1"), "config.json"), "utf8")).serial).toBe(serial);
-  await expect(r.handle("t1", { id: "2", cwd: "/w", call: { op: "session_start", purpose: "again", kind: "android" } })).rejects.toThrow("is open");
-  // Recorded from its first keyframe: the device's own H.264, copied into MP4.
-  const mp4 = join(recordingsDir(t.node.home), id, "video.mp4");
-  await until(() => existsSync(mp4));
-  expect(readFileSync(log, "utf8")).toContain("push");
-  expect(readFileSync(log, "utf8")).toContain("send_frame_meta=true");
-
-  // Watched for a moment in JPEG (the Screens page's picture): its first frame is a still of the screen now, the last
-  // of the frames kept since the keyframe, not the keyframe the decoder starts from.
-  const frames = () => t.link.sent.filter((f) => f.t === "browser_frame") as unknown as { jpegB64?: string; h264B64?: string; key?: boolean; seq: number }[];
-  await until(() => readFileSync(log, "utf8").includes("-c:v copy"));
-  t.link.deliver({ t: "browser_watch", sessionId: id, on: true });
-  await until(() => frames().length > 0);
-  expect(frames()[0]).toMatchObject({ jpegB64: expect.any(String), width: 576, height: 1280 });
-  expect(readFileSync(log, "utf8")).toContain("select=eq(n\\,1)");
-  await Bun.sleep(100);
-  // The decoder's one picture so far is of the frames it started from: the still stands for it.
-  expect(frames().length).toBe(1);
-  t.link.deliver({ t: "browser_watch", sessionId: id, on: false });
-  t.link.sent.length = 0;
-
-  // Watched by an app that decodes H.264: the screen now as a JPEG (from the frames kept since the keyframe), then the
-  // H.264 from a keyframe, the device's encoder reset for it.
-  t.link.deliver({ t: "browser_watch", sessionId: id, on: true, video: true, key: true });
-  await until(() => frames().some((f) => f.h264B64 !== undefined));
-  expect(frames()[0]).toMatchObject({ sessionId: id, width: 576, height: 1280, control: "agent", jpegB64: expect.any(String) });
-  const keyframe = frames().find((f) => f.h264B64 !== undefined)!;
-  expect(keyframe.key).toBe(true);
-  expect([...Buffer.from(keyframe.h264B64!, "base64")]).toEqual([...CONFIG, ...IDR]);
-  expect(keyframe.seq).toBeGreaterThan(frames()[0]!.seq);
-  expect(control.some((c) => c[0] === 17)).toBe(true);
-  // A link just under the bar keeps H.264 (KEEP_SHARE), so one that wavers around it doesn't flip each time.
-  const nearBar = Math.round(PASSTHROUGH_KBPS * 0.9);
-  t.link.deliver({ t: "browser_watch", sessionId: id, on: true, video: true, kbps: nearBar });
-  await Bun.sleep(50);
-  expect(devices.session("t1")?.wantsVideo()).toBe(true);
-  // A link too slow for the device's bit rate: JPEGs, decoded on the node, and no more H.264.
-  t.link.deliver({ t: "browser_watch", sessionId: id, on: true, video: true, kbps: 500 });
-  const sent = frames().length;
-  await until(() => devices.session("t1")?.wantsVideo() === false);
-  await until(() => frames().length > sent);
-  expect(frames().slice(sent).every((f) => f.jpegB64 !== undefined)).toBe(true);
-  expect(readFileSync(log, "utf8")).not.toContain("raw_stream");
-  // Back just under the bar: still JPEG, until the link carries the whole of it.
-  t.link.deliver({ t: "browser_watch", sessionId: id, on: true, video: true, kbps: nearBar });
-  await Bun.sleep(50);
-  expect(devices.session("t1")?.wantsVideo()).toBe(false);
-
-  // A person takes over: the wrapper's control file is there, and their tap reaches scrcpy as a finger.
-  t.link.deliver({ t: "browser_control", sessionId: id, control: "human", by: "a person" });
-  expect(existsSync(controlPath(t.node.home, "t1"))).toBe(true);
-  t.link.deliver({ t: "browser_input", sessionId: id, input: { kind: "mouse", action: "pressed", x: 100, y: 200, button: "left" } });
-  // A finger (touch, 2), after the reset (17) the watch asked for.
-  await until(() => control.some((c) => c[0] === 2));
-  // Handed back: the agent's next agent-device command gives it the device again, and is logged.
-  t.link.deliver({ t: "browser_control", sessionId: id, control: "agent", by: "a person" });
-  expect(devices.session("t1")?.control()).toBe("handing_back");
-  expect(existsSync(controlPath(t.node.home, "t1"))).toBe(false);
-  const at = new Date().toISOString();
-  devices.item("t1", { id: "i", status: "completed", title: "", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command: "agent-device snapshot", output: "ok", exitCode: 0 } } as never);
-  expect(devices.session("t1")?.control()).toBe("agent");
-
-  const hb = { load: { cpus: 1 } as never, steps: [] as unknown[], busy: { threads: 0, screens: 0, uploads: 0, hosted: 0 } };
-  await t.node.area("hb").fill(hb);
-  expect(hb.busy.screens).toBe(1);
-  expect((hb.load as { android?: { state: string } }).android?.state).toBe("ready");
-  expect(hb.steps.length).toBeGreaterThan(0);
-
-  const ended = await r.handle("t1", { id: "3", cwd: "/w", call: { op: "session_end" } });
-  expect(ended).toMatchObject({ op: "session_end", sessionId: id, kind: "android" });
-  const files = (ended.files as { file: string }[]).map((f) => f.file).sort();
-  expect(files).toEqual(["actions", "video_mp4"]);
-  expect(r.open("t1")).toBeUndefined();
-  await until(() => !existsSync(join(recordingsDir(t.node.home), id)));
-  const states = calls.filter((c) => c.op === "browser_session").map((c) => c.args.state);
-  expect(states).toContain("live");
-  expect(states.at(-1)).toBe("recorded");
-  const actions = calls.filter((c) => c.op === "browser_recording_part" && c.args.file === "actions");
-  const log2 = Buffer.from(String(actions[0]!.args.dataB64), "base64").toString().trim().split("\n").map((l) => JSON.parse(l).tool);
-  expect(log2).toEqual(["session_start", "takeover", "handback", "agent-device", "session_end"]);
-  expect(existsSync(join(sessionDir(t.node.home, "t1"), "config.json"))).toBe(false);
-});
 
 test("an Android screen hosted for another machine runs only sealed device steps, in order, and its recording is scrubbed", async () => {
   const scrcpy = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });

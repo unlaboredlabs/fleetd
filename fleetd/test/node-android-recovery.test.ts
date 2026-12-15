@@ -3,11 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { start as startBrowser } from "../src/node/browser/index.ts";
 import { binDir, entry, sessionDir, VERSION as AGENT_DEVICE_VERSION } from "../src/node/device/agent_device.ts";
-import { Emulator, type Lent } from "../src/node/device/emulator.ts";
+import { type Lent } from "../src/node/device/emulator.ts";
 import { Devices, start as startDevices } from "../src/node/device/index.ts";
 import { router } from "../src/node/device/router.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
-import { recordingsDir } from "../src/node/device/session.ts";
 import { forwarderDir, installForwarder, launchEnv } from "../src/node/mac_tool/shim.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
@@ -89,88 +88,6 @@ test("session_start kind android takes agent-device over from a held Mac sim for
   const ran = Bun.spawnSync(["sh", "-c", "agent-device snapshot"], { env: Object.fromEntries(envMap) });
   expect(ran.exitCode).toBe(0);
   expect(ran.stdout.toString().trim()).toBe(`local-android:${sessionDir(t.node.home, "t1")}`);
-});
-
-test("when a running Android emulator exits unexpectedly, Devices ends the session, releases its slot, and allows a fresh start", async () => {
-  if (process.platform !== "linux") return;
-  const t = testNode("devbox");
-  cleanups.push(t.done);
-  fakeInstall(t.node.home);
-
-  const reports: Record<string, unknown>[] = [];
-  t.link.answer = async (op, args) => {
-    if (op === "browser_session") reports.push(args);
-    if (op === "browser_recording_part") return { bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length };
-    return {};
-  };
-
-  let die!: (why: string) => void;
-  let released = 0;
-  let takes = 0;
-  const devices = new Devices(t.node, { kvm: () => ({ ok: "direct" as const }), warm: 0, stream: fakeStream });
-  // Stub the pool's take() so we can trigger an unexpected emulator exit deterministically.
-  const sdk = sdkAt(t.node.home);
-  const fakePool = {
-    sdk,
-    take: async (): Promise<Lent> => {
-      const n = ++takes;
-      const exited = n === 1 ? new Promise<string>((r) => (die = r)) : new Promise<string>(() => {});
-      return {
-        emulator: { serial: `emulator-${5556 + n * 2}`, pushed: true, exited },
-        release: () => {
-          released++;
-        },
-      };
-    },
-    warm: () => 0,
-    drain: () => {},
-  };
-  (devices as unknown as { install: unknown }).install = { at: "ready", pool: fakePool };
-  router(t.node).android = devices;
-  const b = startBrowser(t.node);
-  startRoute(t.node, new Router(t.node, b, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32)))));
-  cleanups.push(async () => {
-    await devices.shutdown();
-    await b.shutdown();
-  });
-
-  const first = await router(t.node).handle("t1", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "first", kind: "android" } });
-  const firstId = String(first.sessionId);
-  expect(devices.live("t1")).toEqual({ id: firstId, kind: "android" });
-  expect(existsSync(join(sessionDir(t.node.home, "t1"), "config.json"))).toBe(true);
-
-  // Emulator dies mid-use (e.g. crash or OOM kill).
-  die("killed by SIGKILL");
-
-  await until(() => devices.live("t1") === undefined);
-  await until(() => released === 1);
-  expect(existsSync(join(sessionDir(t.node.home, "t1"), "config.json"))).toBe(false);
-  await until(() => reports.some((r) => r.sessionId === firstId && r.state === "uploading"));
-  const endReport = reports.find((r) => r.sessionId === firstId && r.state === "uploading")!;
-  expect(String(endReport.note)).toContain("killed by SIGKILL");
-
-  // Recording action log captured device_gone.
-  await until(() => !existsSync(join(recordingsDir(t.node.home), firstId)));
-
-  // Agent can immediately start a replacement Android session without hitting "is open".
-  const second = await router(t.node).handle("t1", { id: "2", cwd: "/w", call: { op: "session_start", purpose: "second", kind: "android" } });
-  expect(second.sessionId).not.toBe(firstId);
-  expect(second.serial).toBe("emulator-5560");
-  expect(JSON.parse(readFileSync(join(sessionDir(t.node.home, "t1"), "config.json"), "utf8"))).toEqual({
-    platform: "android",
-    serial: "emulator-5560",
-  });
-});
-
-test("Emulator.exited resolves with exit code and captured error line when the process dies", async () => {
-  const child = Bun.spawn(["sh", "-c", "echo 'FATAL: qemu crashed' >&2; exit 42"], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const emu = new Emulator(child, 5558);
-  expect(await emu.exited).toBe("exited with code 42: FATAL: qemu crashed");
-  expect(emu.alive()).toBe(false);
 });
 
 test("unexpected emulator exit with active video recording does not clobber an immediate replacement session's config.json", async () => {

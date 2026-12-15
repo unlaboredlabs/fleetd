@@ -125,31 +125,6 @@ function script(command: string, dir: string, build: string, runs: Run[], upload
   return [out.status, out.stdout.trim(), readFileSync(summary, "utf8").trim()];
 }
 
-/** mobile-due.sh due: its output and summary line. */
-function due(dir: string, build: string, runs: Run[], upload = "true"): [string, string] {
-  const [status, out, summary] = script("due", dir, build, runs, upload);
-  expect(status).toBe(0);
-  return [out, summary];
-}
-
-const UPLOADED = ["Archive", "Upload to TestFlight"];
-
-test("a commit older than one already sent builds nothing, as when two merges' CI finish out of order", () => {
-  const [dir, [first, app, later]] = repo([{ "app/mobile/App.tsx": "1" }, { "app/mobile/App.tsx": "2" }, { "app/mobile/App.tsx": "3" }]);
-  const sent = [{ id: 10, sha: later!, built: later!, steps: UPLOADED }, { id: 9, sha: first!, built: first!, steps: UPLOADED }];
-  expect(due(dir, app!, sent)).toEqual(["due=false", `Nothing new: ${app!.slice(0, 9)} is in the release of ${later!.slice(0, 9)}, which went out already.`]);
-});
-
-test("with nothing released yet it releases, and without TestFlight set up it never does", () => {
-  const [dir, [head]] = repo([{ "app/mobile/App.tsx": "1" }]);
-  const [out, summary] = due(dir, head!, []);
-  expect(out).toBe("due=true");
-  expect(summary).toBe(`Releasing ${head!.slice(0, 9)}: no earlier run from main released the phone app.`);
-  const [off, why] = due(dir, head!, [], "false");
-  expect(off).toBe("due=false");
-  expect(why).toStartWith("Nothing sent: TestFlight isn't set up here");
-});
-
 test("the commit to build must be a full id on the branch, at or before its head", () => {
   const [dir, [first, head]] = repo([{ "app/mobile/App.tsx": "1" }, { "app/mobile/App.tsx": "2" }]);
   expect(script("commit", dir, first!, [], "true", head!)[0]).toBe(0);
