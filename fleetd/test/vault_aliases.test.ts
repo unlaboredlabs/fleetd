@@ -276,20 +276,26 @@ test("a kept answer the person deleted stays in the trash its 30 days and is ask
   expect(k.node.orderFiles.get("p1/W10")?.get("NPM_TOKEN")).toBe("planted-reuse-2");
 });
 
-test("a deleted kept answer stays in its trash when the person then enters a new value for the bot's next order", async () => {
+test("a deleted kept answer stays in its trash when the person then enters a new value for the bot's next order, and can't be restored as no answer", async () => {
   const a = approvals(k.hub);
   a.deps.hooks.orderRefusal = async () => undefined;
   const ask = (n: number) => a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W${n}`, text: "npm" });
   const submit = async (n: number, value: string) => k.call(k.ownerDevice, "secret_submit", { requestId: (await ask(n)).requestId, sealed: b64(seal(k.hubPub(), Buffer.from(value))) });
   openOrder(8);
   await submit(8, "planted-reuse-15");
-  k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n = 8").run();
+  k.hub.db.conn.query("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done') WHERE n = 8").run();
   dropClosed(k.hub);
   const { itemId } = items()[0]!;
   await k.call(k.ownerDevice, "vault_delete", { itemId });
   // The bot's next order asks: a form, and the person enters another value. The old one is no answer any more.
   openOrder(9);
   await submit(9, "planted-reuse-16");
+  dropClosed(k.hub);
+  expect(k.v.store.select("1 = 1", [], true).map((row) => row.itemId)).toEqual([itemId]);
+  expect(items().map((row) => [row.workstreamId, row.envName])).toEqual([["W9", "NPM_TOKEN"]]);
+  // Restored it would be a closed order's variable that is no answer, and go with the next sweep: refused, it stays.
+  const restore = await refusal(k.call(k.ownerDevice, "vault_restore", { itemId }));
+  expect(restore).toMatchObject({ code: "invalid", message: expect.stringContaining("can't be restored"), fix: expect.stringContaining("stays in the trash") });
   dropClosed(k.hub);
   expect(k.v.store.select("1 = 1", [], true).map((row) => row.itemId)).toEqual([itemId]);
   expect(items().map((row) => [row.workstreamId, row.envName])).toEqual([["W9", "NPM_TOKEN"]]);

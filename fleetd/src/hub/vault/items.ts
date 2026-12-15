@@ -5,6 +5,7 @@ import type { HumanRequest, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
+import { approvals } from "../approvals/index.ts";
 import { parseContractSink } from "../approvals/sink.ts";
 import { unknownProject } from "../api/refusals.ts";
 import { allows } from "../auth/index.ts";
@@ -15,7 +16,7 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { deliveries, mirrorProjectRow } from "./deliver.ts";
 import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, metaOf, type Secret, type VaultKind } from "./fields.ts";
 import { type ItemRow, type Viewer, vault } from "./index.ts";
-import { answerVar, orderFromAnswer, orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
+import { answerVar, isAnswer, orderFromAnswer, orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
 import { sinkHeld } from "./sink_delivery.ts";
 import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
@@ -349,6 +350,15 @@ export function restoreItem(hub: Hub, v: Viewer, itemId: string): ItemRow {
   const vt = vault(hub);
   const row = vt.visible(v, itemId, true);
   if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't restore ${row.label}.`, "Ask its creator or an admin.");
+  // A closed order's variable is kept only as the bot's answer to a key (./loops.ts `dropClosed`): restored as anything
+  // else it would go with the next sweep, so the restore is refused and it stays in the trash.
+  if (row.scope === "order" && workstreamGet(hub.db.conn, row.workstreamId ?? "")?.state !== "open") {
+    const { deletedMs: _, ...live } = row;
+    const answers = row.machineId !== undefined && row.projectId !== undefined ? [...approvals(hub).answers({ machineId: row.machineId, projectId: row.projectId }).values()] : [];
+    if (!answers.some((answer) => isAnswer(answer, live))) {
+      throw new ToolError("invalid", `${row.label} can't be restored: its order is closed, and it isn't the value the bot's next order would get.`, "It stays in the trash for its 30 days. Enter the value again when the bot asks for it.");
+    }
+  }
   const now = hub.clock.now();
   try {
     vt.store.setDeleted(itemId, null, by(v), now);
