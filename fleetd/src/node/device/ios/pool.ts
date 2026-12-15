@@ -561,7 +561,7 @@ class Job {
  * fresh clone, so nothing of one agent's (its apps, data, keychain, sign-ins) reaches another's.
  */
 export class Pool {
-  reserveBoot: (() => () => void) | undefined;
+  reserveBoot?: (ahead: boolean) => (() => void) | undefined;
   private readonly warmClones: Lent[] = [];
   /** The boots under way, BOOTS_AT_ONCE at most (and those shed until their simulators are down), beside a template a
    * start's boot: a drain throws them away too, daemon and all. */
@@ -623,9 +623,11 @@ export class Pool {
    */
   plan(now = Date.now()): Kind[] {
     const asked = this.waitedFor(now);
-    if (!this.room(0, true)) return asked;
+    let slots = 0;
+    while (slots < this.slots && this.room(asked.length + slots + 1, true)) slots++;
+    if (!slots) return asked;
     const weights = this.demand.weights(now).filter((w) => (this.broken.get(kindKey(w.kind))?.until ?? 0) <= now);
-    return [...asked, ...plan(weights, this.slots, this.goldenKind)];
+    return [...asked, ...plan(weights, slots, this.goldenKind)];
   }
 
   /** The kinds starts wait for now: those that asked within ASKED_FOR. */
@@ -771,7 +773,7 @@ export class Pool {
       return { lent: warm };
     }
     if (key !== kindKey(this.goldenKind)) return undefined;
-    if (![...this.jobs].some((job) => job.key === key && !job.cancelled)) this.reserveBoot?.()();
+    if (![...this.jobs].some((job) => job.key === key && !job.cancelled)) this.reserveBoot?.(false)?.();
     const asked = this.asked.find((a) => kindKey(a.kind) === key);
     if (asked) asked.at = Date.now();
     else this.asked.push({ kind, at: Date.now() });
@@ -840,7 +842,8 @@ export class Pool {
       }
       const key = kindKey(next);
       const source = this.source(key);
-      const release = this.reserveBoot?.();
+      const release = this.reserveBoot?.(ahead);
+      if (this.reserveBoot && !release) return;
       const job = new Job(next, key, this.refills.started(now), source === undefined);
       this.jobs.add(job);
       void this.run(job, source, release);

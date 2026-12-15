@@ -139,7 +139,13 @@ export class MacSims {
     this.helpers = new Helpers(home);
     // The warm clones are of the Mac's simulators at once: they boot only while there is room for them beside those
     // held and those being lent, and none boots ahead of a start while the Mac is short of memory or disk.
-    simulators.room = (pooled, ahead) => this.inUse() + pooled <= this.budget() && (!ahead || (this.diskRoom() && this.pressure() < PRESSURE_SHED));
+    const warmBudget = simBudget(this.mem());
+    simulators.room = (pooled, ahead) => {
+      const used = this.inUse();
+      if (used + pooled > this.budget()) return false;
+      if (!ahead) return true;
+      return used + pooled <= warmBudget && this.diskRoom() && this.pressure() < PRESSURE_SHED;
+    };
   }
 
   /** The Mac's simulators agents have: held, or being lent now. */
@@ -258,6 +264,7 @@ export class MacSims {
       dev,
       ...(as.person !== undefined ? { label: as.person } : {}),
     });
+    if (wait) this.simulators.refill();
     // A foldable must be put in its pose before anyone sees it; a standard device's appearance/text size are read
     // off the critical path so `mac sim start` returns immediately once the clone is ready.
     const openScreen = () => {
