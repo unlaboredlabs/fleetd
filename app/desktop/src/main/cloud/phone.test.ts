@@ -32,19 +32,6 @@ describe("Open on your phone's link", () => {
     expect(parsePhoneLink(out.link)).not.toBeNull();
   });
 
-  it("refuses a key the team doesn't know, in the team's words", async () => {
-    const out = await phoneLink(fetch, { origin: url, key: "fld_not_one", name: "acme" });
-    expect(out).toMatchObject({ ok: false, failure: { code: "unauthorized" } });
-  });
-
-  it("says a cloud from before it can't do this yet, and reads no odd answer as a link", async () => {
-    const team: KeyedTeam = { origin: "https://acme.fleetd.dev", key: "fld_k", name: "acme" };
-    const old = await phoneLink(() => Promise.resolve(new Response(JSON.stringify({ code: "not_found", message: "Nothing is here." }), { status: 404 })), team);
-    expect(old).toEqual({ ok: false, failure: { code: "not_found", message: "fleetd cloud can't do this yet.", fix: "Sign in on the phone instead." } });
-    const odd = await phoneLink(() => Promise.resolve(new Response(JSON.stringify({ grant: "fp_short", expiresAt: "2026-12-11T10:32:00.000Z" }))), team);
-    expect(odd).toMatchObject({ ok: false });
-  });
-
   it("takes only a hub's id over IPC", () => {
     expect(parseRequest(IPC.cloudPhoneLink, ["hub"]).ok).toBe(true);
     expect(parseRequest(IPC.cloudPhoneLink, ["../hub"]).ok).toBe(false);

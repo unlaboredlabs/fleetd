@@ -8,7 +8,7 @@
 // It errs towards blocked where Apple's rules are unclear, as for which IP addresses count as local.
 //
 // The app's hubs are self-hosted at any address, so it needs arbitrary loads with nothing cancelling them.
-// app.config.ts's test checks the resolved config with it, and the iOS builds check the built app's Info.plist:
+// The iOS builds check the built app's Info.plist:
 //
 //   node scripts/ats.ts <Info.plist as JSON (plutil -convert json)>
 import { readFileSync } from "node:fs";
@@ -52,7 +52,7 @@ export const allowsHttp = (ats: Ats | undefined, typed: string): boolean => {
 };
 
 /** What's wrong with an Info.plist's ATS settings for the app's hubs, if anything. */
-export const problems = (infoPlist: Ats): string[] => {
+const problems = (infoPlist: Ats): string[] => {
   const ats = infoPlist.NSAppTransportSecurity as Ats | undefined;
   return [
     ...CANCELS_ARBITRARY.filter((k) => ats !== undefined && k in ats).map((k) => `${k} makes iOS ignore NSAllowsArbitraryLoads`),

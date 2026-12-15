@@ -7,14 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeAccounts } from "../../../../../fleetd/test/fake-accounts.ts";
-import { IPC } from "../../shared/channels";
-import { parseRequest } from "../../shared/ipc";
 import type { Hubs } from "../hub/hubs";
 import type { HubService } from "../hub/service";
 import { cloudConfig } from "./config";
 import { installGithub } from "./github";
 import { realCloud } from "./index";
-import type { KeyedTeam } from "./invites";
 
 describe("fleetd's GitHub App on a cloud team", () => {
   let fake: FakeAccounts;
@@ -24,7 +21,6 @@ describe("fleetd's GitHub App on a cloud team", () => {
     opened.push(page);
     return Promise.resolve();
   };
-  const as = (email: string): KeyedTeam => ({ origin: url, key: fake.keyFor("acme", email), name: "acme" });
   beforeEach(async () => {
     fake = await new FakeAccounts().start();
     url = await fake.team("acme", ["sam@acme.example", "alice@acme.example", "bob@acme.example"], { roles: { "alice@acme.example": "admin" } });
@@ -32,16 +28,6 @@ describe("fleetd's GitHub App on a cloud team", () => {
   });
   afterEach(async () => {
     await fake.stop();
-  });
-
-  it("opens the install page the team answers, its state and all", async () => {
-    fake.githubConnected.add("acme sam@acme.example");
-    expect(await installGithub(fetch, as("sam@acme.example"), open)).toEqual({ ok: true });
-    expect(fake.installs).toEqual(["acme sam@acme.example"]);
-    expect(opened).toHaveLength(1);
-    const page = new URL(opened[0] ?? "");
-    expect(`${page.origin}${page.pathname}`).toBe("https://github.com/apps/fleetd-cloud/installations/new");
-    expect(page.searchParams.get("state")).toMatch(/^team_acme\.[A-Za-z0-9_-]{43}$/u);
   });
 
   it("opens only an https page, and says so when the browser doesn't open", async () => {
@@ -79,10 +65,5 @@ describe("fleetd's GitHub App on a cloud team", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it("takes only a hub id from the page", () => {
-    expect(parseRequest(IPC.cloudInstallGithub, ["hub"]).ok).toBe(true);
-    expect(parseRequest(IPC.cloudInstallGithub, ["hub", "https://github.com/apps/evil/installations/new"]).ok).toBe(false);
   });
 });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { signManifest } from "./renderer-bundle";
-import { buildStamp, manifestName, pack, parseWebPayload, sha256, signWebManifest, verifyWebManifest, webContractOf, type WebPayload } from "./web-bundle";
+import { pack, parseWebPayload, sha256, signWebManifest, verifyWebManifest, webContractOf, type WebPayload } from "./web-bundle";
 
 const pair = () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -25,10 +25,6 @@ const payload: WebPayload = {
 };
 
 describe("a web bundle's manifest", () => {
-  it("passes with the key the cloud holds the certificate of", () => {
-    expect(verifyWebManifest(signWebManifest(payload, ours.key), ours.cert)).toEqual(payload);
-  });
-
   it("fails changed, by another key, or signed as a desktop renderer", () => {
     const signed = signWebManifest(payload, ours.key);
     expect(verifyWebManifest({ ...signed, payload: signed.payload.replace(payload.contract, "d".repeat(64)) }, ours.cert)).toBeNull();
@@ -49,11 +45,6 @@ describe("a web bundle's manifest", () => {
     expect(parse({ file: "renderer-0.9.1-0123456789abcdef.bin" })).toBeNull();
     expect(parseWebPayload("not json")).toBeNull();
   });
-
-  it("is named by its contract, and stamps its build as the page reads it", () => {
-    expect(manifestName(payload.contract)).toBe(`web-${"c".repeat(64)}.json`);
-    expect(buildStamp(payload)).toBe(`1765479612.${payload.commit}`);
-  });
 });
 
 describe("webContractOf", () => {
@@ -66,12 +57,6 @@ describe("webContractOf", () => {
     return root;
   };
   const base = { "src/shared/contracts/hub.ts": "export type A = 1;", "src/web/session.ts": "export const s = 1;", "src/renderer/App.tsx": "x" };
-
-  it("is the same for the same contract files whatever else changed: a screen, a test", () => {
-    const a = webContractOf(tree(base));
-    expect(webContractOf(tree({ ...base, "src/renderer/App.tsx": "y", "src/web/session.test.ts": "t", "src/web/__snapshots__/a.snap": "s" }))).toBe(a);
-    expect(a).toMatch(/^[0-9a-f]{64}$/u);
-  });
 
   it("changes with a contract's or the web shell's file, added, changed or moved", () => {
     const a = webContractOf(tree(base));

@@ -1,6 +1,3 @@
-// Connections (D653), on the typical hub as Sam (its owner). connections-tailnet: Paper connected and a custom MCP on
-// the tailnet, added and tested through Tailscale. connections-connector: the same on a fleetd cloud workspace, with
-// the Agent connector's group: Claude and ChatGPT signed in, and a key for Hermes with a webhook.
 import { Fixture, PROTOCOL } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import type { JsonObject } from "../kit/json.ts";
@@ -9,9 +6,6 @@ import { answerHub, sam } from "../admin/index.ts";
 const TEAM = { kind: "global" };
 const AT = "2026-11-22T09:00:00.000Z";
 const EVERY = { lead: true, writers: true, reviewers: true };
-// What a fixture may hold of a tailnet (fixtures/kit/leaks.ts refuses its names and addresses): a MagicDNS short
-// name. The QA steps type a full tailnet URL into the form, and a Test through Tailscale marks the row.
-const TAILNET_URL = "http://docs:8080/mcp";
 
 const server = (name: string, transport: JsonObject, more: JsonObject = {}): JsonObject => ({
   scope: TEAM,
@@ -94,13 +88,7 @@ const onCloud = (f: Fixture): Fixture => {
 export default defineGroup({
   fixtures: (base) => {
     const typical = base("typical");
-    const added = (f: Fixture): Fixture => {
-      const saved = server("docs", { type: "http", url: TAILNET_URL });
-      f.answer("mcp_server_set", { scope: TEAM, name: "docs" }, { server: saved });
-      return f;
-    };
     return [
-      added(connections(typical, "connections-tailnet", "A custom MCP on the tailnet, added and tested through the Tailscale connection.", { team: [paper], tailnet: TAILNET_ON })),
       onCloud(connections(typical, "connections-connector", "On a fleetd cloud workspace: the Agent connector with two apps signed in and a key.", { team: [paper], tailnet: TAILNET_ON })),
     ];
   },

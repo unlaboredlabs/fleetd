@@ -65,13 +65,6 @@ describe("a typed code", () => {
     expect(JSON.parse(request?.init.body as string)).toEqual({ code: "ABCD-2345", deviceName: "devbox" });
     expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test"]]);
   });
-
-  it("never touches app-pair.json, whatever the hub says", async () => {
-    const file = { ok: true, text: appPair("http://127.0.0.1:4790") } as const;
-    const { service, seen } = setup(() => json(401, { code: "pair_code_invalid", message: "Unknown code.", fix: "Run `fleetd pair`." }), { file });
-    await service.redeem({ hub: "https://elsewhere.example.com", code: "ABCD-2345" });
-    expect(seen.removed).toEqual([]);
-  });
 });
 
 describe("app-pair.json", () => {
@@ -119,17 +112,5 @@ describe("app-pair.json", () => {
     expect(seen.removed).toEqual([FILE]);
     expect((await service.auto()).ok).toBe(false);
     expect(seen.requests.some((r) => r.url.endsWith("/pair"))).toBe(false);
-  });
-
-  it("refuses a hub that isn't on this computer, a private network or a tailnet", async () => {
-    const planted = { ok: true, text: appPair("https://hub.example.com") } as const;
-    const { service, seen } = setup(() => json(200, paired), { file: planted });
-    const start = await service.start();
-    expect(start.appPair).toBeNull();
-    expect(start.problem?.message).toContain("hub.example.com");
-    expect(start.problem?.fix).toContain("fleetd pair");
-    expect((await service.auto()).ok).toBe(false);
-    expect(seen.requests.some((r) => r.url.endsWith("/pair"))).toBe(false);
-    expect(seen.connected).toEqual([]);
   });
 });

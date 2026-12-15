@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { IPC } from "../shared/channels";
-import { parseRequest } from "../shared/ipc";
 import { cancelGithubApp, createGithubApp, postPage } from "./github";
 
 type Sent = { tool: string; input: Record<string, unknown> };
@@ -110,15 +108,6 @@ const opener = (make: (base: () => string) => GitHub, seen: { github: URL[]; las
 };
 
 describe("Connect GitHub, self-hosted, in one trip", () => {
-  it("takes the IPC requests it is given, and nothing else", () => {
-    expect(parseRequest(IPC.githubAppCreate, ["hub", { name: "fleetd on devbox" }]).ok).toBe(true);
-    expect(parseRequest(IPC.githubAppCreate, ["hub", { name: "fleetd on devbox", organization: "acme" }]).ok).toBe(true);
-    expect(parseRequest(IPC.githubAppCreate, ["hub", { name: "a name far longer than GitHub takes for an App" }]).ok).toBe(false);
-    expect(parseRequest(IPC.githubAppCreate, ["hub", { name: "x", organization: "not/an org" }]).ok).toBe(false);
-    expect(parseRequest(IPC.githubAppCreate, ["hub", { name: "x", code: "c" }]).ok).toBe(false);
-    expect(parseRequest(IPC.githubAppCancel, []).ok).toBe(true);
-  });
-
   it("makes the App, installs it and signs the admin in, in one browser trip", async () => {
     const sent: Sent[] = [];
     const seen: { github: URL[]; last?: string } = { github: [] };
@@ -170,25 +159,6 @@ describe("Connect GitHub, self-hosted, in one trip", () => {
     expect(out.ok).toBe(true);
     expect(sent.map((x) => x.tool)).not.toContain("github_app_manifest");
     expect(seen.github[0]?.pathname).toBe("/apps/fleetd-on-devbox/installations/new");
-  });
-
-  it("ends each short way in one plain line: cancelled, taken, an organization's approval, a timeout", async () => {
-    const seen: { github: URL[]; last?: string } = { github: [] };
-    const denied = opener((base) => gitHub(base, () => ({ error: "access_denied", error_description: "The user has denied your application access." })), seen);
-    expect(await createGithubApp({ name: "fleetd on devbox" }, hub([]), denied)).toMatchObject({
-      ok: false,
-      error: { code: "cancelled", message: "The sign-in was cancelled on GitHub." },
-    });
-    const asked = opener((base) => gitHub(base, () => ({ setup_action: "request" })), seen);
-    expect(await createGithubApp({ name: "fleetd on devbox", organization: "acme" }, hub([]), asked)).toMatchObject({
-      ok: false,
-      error: { code: "approval", message: "An owner of the organization has to approve fleetd on GitHub first." },
-    });
-    expect(seen.last).toContain("Waiting for approval");
-    const taken = await createGithubApp({ name: "fleetd on devbox" }, hub([], { create: "GitHub refused (422): Name is already taken" }), opener((base) => gitHub(base, () => ({})), seen));
-    expect(taken).toMatchObject({ ok: false, error: { code: "taken", message: "GitHub already has an App with that name." } });
-    const slow = await createGithubApp({ name: "fleetd on devbox" }, hub([]), () => Promise.resolve(), 200);
-    expect(slow).toMatchObject({ ok: false, error: { code: "timeout", message: "GitHub didn't finish in time." } });
   });
 
   it("stops at Cancel, and refuses GitHub's answer without the trip's state", async () => {

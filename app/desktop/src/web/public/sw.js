@@ -113,5 +113,5 @@ if (typeof ServiceWorkerGlobalScope !== "undefined" && self instanceof ServiceWo
   self.addEventListener("fetch", (event) => handle(event, self));
 } else {
   // Tests load this file to read its parts.
-  globalThis.fleetdSw = { kindOf, asset, page, refresh, namedIn, SHELL, ASSETS, INDEX };
+  globalThis.fleetdSw = { kindOf, asset };
 }

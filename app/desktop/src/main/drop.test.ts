@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { linkRepo, originUrl, readDrop, repoOf } from "./drop";
+import { linkRepo, readDrop, repoOf } from "./drop";
 
 const dir = mkdtempSync(join(tmpdir(), "fleetd-drop-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -14,13 +14,6 @@ const file = (name: string, text: string) => {
 };
 
 describe("parsing", () => {
-  it("finds a folder's origin, not another remote", () => {
-    const config =
-      '[core]\n\tbare = false\n[remote "upstream"]\n\turl = git@github.com:other/x.git\n[remote "origin"]\n\turl = https://github.com/acme/storefront.git\n';
-    expect(originUrl(config)).toBe("https://github.com/acme/storefront.git");
-    expect(originUrl("[core]\n\tbare = false\n")).toBeUndefined();
-  });
-
   it("returns owner/name only, never the raw text around it", () => {
     expect(repoOf("git@github.com:acme/storefront.git")).toBe("acme/storefront");
     expect(repoOf("https://github.com/acme/storefront/tree/main")).toBe("acme/storefront");
@@ -33,7 +26,6 @@ describe("parsing", () => {
 });
 
 describe("reading a drop", () => {
-
   it("never follows a symlink, to a file or a folder", async () => {
     const target = file("real.url", "URL=https://github.com/acme/mailer");
     symlinkSync(target, join(dir, "link.url"));

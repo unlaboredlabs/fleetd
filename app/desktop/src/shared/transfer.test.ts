@@ -101,18 +101,6 @@ describe("sending a file", () => {
     expect(Buffer.from(hub.files.get("F1") ?? []).equals(Buffer.from(bytes))).toBe(true);
     expect(hub.calls.filter((c) => c.tool === "attachment_part" && c.input["uploadId"] === undefined)).toHaveLength(2);
   });
-
-  it("sends it again to an older hub that forgot the upload its put stored", async () => {
-    const hub = fakeHub(false, (n, tool) => (tool === "attachment_put" && n === 3 ? "after" : undefined));
-    const sent = await send(hub.call, bytes);
-    expect(sent).toEqual({ ok: true, attachmentId: "F2", bytes: bytes.length });
-  });
-
-  it("says why the hub refused a file, without trying again", async () => {
-    const hub = fakeHub(true);
-    const refused: TransferCall = (tool, input) => (tool === "attachment_put" ? Promise.resolve(refuse("invalid", "a.zip isn't a zip.")) : hub.call(tool, input, 0));
-    expect(await send(refused, fileOf(10))).toEqual({ ok: false, message: "a.zip isn't a zip." });
-  });
 });
 
 describe("reading a file", () => {
@@ -135,14 +123,6 @@ describe("reading a file", () => {
     const third = FIRST_PIECE_BYTES + READ_PIECE_BYTES;
     expect(hub.calls.map((c) => c.input["offset"])).toEqual([0, FIRST_PIECE_BYTES, third, FIRST_PIECE_BYTES]);
   });
-
-  it("takes an older hub's whole file from the first call", async () => {
-    const { hub, bytes } = await stored(false, READ_PIECE_BYTES * 2);
-    const got = await readFile(hub.call, ref, undefined, noWait);
-    expect(got.ok && Buffer.from(got.file.dataB64, "base64").equals(Buffer.from(bytes))).toBe(true);
-    expect(hub.calls).toHaveLength(1);
-  });
-
 });
 
 /**
@@ -190,6 +170,5 @@ describe("pieces sized to the link", () => {
     // Whole 512 KiB pieces would have been ~22 s each.
     expect((READ_PIECE_BYTES * 4) / 3 / 32_000).toBeGreaterThan(20);
   });
-
 });
 

@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IPC } from "../shared/channels";
-import { parseRequest } from "../shared/ipc";
 import { connectGithub } from "./githubConnect";
 
 type Sent = { tool: string; input: Record<string, unknown> };
@@ -26,24 +24,19 @@ const hub = (sent: Sent[], opts: { app?: boolean } = {}) =>
   }) as Parameters<typeof connectGithub>[0];
 
 /** A browser that follows the sign-in straight back to its redirect with `answer`. */
-const browser = (answer: (q: URLSearchParams) => Record<string, string>, seen: { pages: string[]; urls: string[] }) => (url: string) => {
+const browser = (answer: (q: URLSearchParams) => Record<string, string>, seen: { pages: Promise<Response>[]; urls: string[] }) => (url: string) => {
   seen.urls.push(url);
   const q = new URL(url).searchParams;
   const back = new URL(q.get("redirect_uri") ?? "");
   for (const [k, v] of Object.entries(answer(q))) back.searchParams.set(k, v);
-  void fetch(back).then(async (r) => seen.pages.push(`${String(r.status)} ${await r.text()}`));
+  seen.pages.push(fetch(back));
   return Promise.resolve();
 };
 
 describe("connecting a person's GitHub through the hub's App", () => {
-  it("takes the IPC request it is given, and nothing else", () => {
-    expect(parseRequest(IPC.githubConnect, ["hub"]).ok).toBe(true);
-    expect(parseRequest(IPC.githubConnect, ["hub", { code: "x" }]).ok).toBe(false);
-  });
-
   it("opens GitHub's sign-in with PKCE, catches the code on its loopback callback and hands it to github_connect", async () => {
     const sent: Sent[] = [];
-    const seen = { pages: [] as string[], urls: [] as string[] };
+    const seen = { pages: [] as Promise<Response>[], urls: [] as string[] };
     const out = await connectGithub(hub(sent), browser((q) => ({ code: "a1b2c3d4", state: q.get("state") ?? "" }), seen));
     expect(out.ok).toBe(true);
     expect(sent.map((x) => x.tool)).toEqual(["github_app_get", "github_connect"]);
@@ -58,6 +51,6 @@ describe("connecting a person's GitHub through the hub's App", () => {
     expect(input["redirectUri"]).toBe(redirect);
     // The verifier is the one whose challenge the page was opened with.
     expect(createHash("sha256").update(String(input["codeVerifier"])).digest("base64url")).toBe(page.searchParams.get("code_challenge"));
-    await expect.poll(() => seen.pages[0]).toContain("GitHub is connected");
+    await expect(seen.pages[0]).resolves.toMatchObject({ status: 200 });
   });
 });

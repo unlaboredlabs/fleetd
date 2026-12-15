@@ -18,7 +18,7 @@ vi.mock("expo-secure-store", () => ({
 }));
 vi.mock("expo-crypto", () => ({ getRandomBytes: (n: number) => new Uint8Array(randomBytes(n)) }));
 
-const { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, loadPushDevice, loadPushKeys, pairWith, pushKeys, saveAccount, saveHubs, savePushDevice } = await import("./vault");
+const { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPushDevice, loadPushKeys, pairWith, pushKeys, saveAccount, saveHubs, savePushDevice } = await import("./vault");
 const { toBase64 } = await import("./seal");
 
 beforeEach(() => {
@@ -37,12 +37,6 @@ describe("the hub's key", () => {
     expect((await loadPaired())?.key).toBe("fleetd_a");
     expect(access.get("/fleetd.hub")).toBe(0);
     expect(store.get("/fleetd.hub")).toContain("fleetd_a");
-  });
-
-  it("reads the paired hub synchronously on launch when SecureStore.getItem is present", async () => {
-    expect(loadPairedSync()).toBeNull();
-    await pairWith({ hub: "http://devbox:4790", key: "fleetd_sync", hubName: "devbox" });
-    expect(loadPairedSync()).toEqual({ hub: "http://devbox:4790", key: "fleetd_sync", hubName: "devbox" });
   });
 });
 

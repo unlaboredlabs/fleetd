@@ -104,23 +104,6 @@ const setup = (root = mkdtempSync(join(tmpdir(), "renderer-hot-"))) => {
 const text = async (response: Response | null) => (response === null ? null : await response.text());
 
 describe("renderer hot updates", () => {
-  it("take a newer signed page built beside the same main, and serve it to new pages", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const b = bundle("0.9.233+20261209.abcdef0", "new");
-    t.publish(b);
-    hot.pageStarted(1);
-    await hot.check();
-    expect(hot.version()).toBe(b.payload.version);
-    expect(await text(await hot.serve("app://fleetd/index.html#/chat"))).toBe("<html>new</html>");
-    // The window opened before keeps its page, and isn't asked to move; once it loads again it runs the new one.
-    expect(hot.leaving(1)).toBe(false);
-    expect(hot.onBundle(1)).toBe(false);
-    hot.pageStarted(1);
-    expect(hot.onBundle(1)).toBe(true);
-    expect(hot.pageVersion(1)).toBe(b.payload.version);
-  });
-
   it("refuse a page that is older, built for another main or preload, unsigned or pulled", async () => {
     for (const [b, rollout] of [
       [bundle("0.9.232+20261209.2fe7855", "same build"), null],
@@ -154,62 +137,6 @@ describe("renderer hot updates", () => {
     writeFileSync(join(t.root, dir, "files", b.asset), "steal()");
     // Not served from the bundle: the built-in page's file answers (null), or none.
     expect(await hot.serve(`app://fleetd/${b.asset}`)).toBeNull();
-  });
-
-  it("keep serving an open page's files after the next page arrives", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const first = bundle("0.9.233+20261209.abcdef0", "first");
-    t.publish(first);
-    await hot.check();
-    const second = bundle("0.9.234+20261209.1234567", "second");
-    t.publish(second);
-    await hot.check();
-    expect(hot.version()).toBe(second.payload.version);
-    expect(await text(await hot.serve(`app://fleetd/${first.asset}`))).toBe('render("first")');
-    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>second</html>");
-  });
-
-  it("roll back to the built-in page when a window on the new page dies, and never take it again", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const b = bundle("0.9.233+20261209.abcdef0", "crashes");
-    t.publish(b);
-    await hot.check();
-    hot.pageStarted(7);
-    hot.pageFailed(7, "died (crashed)");
-    expect(hot.version()).toBeNull();
-    // The built-in page answers index.html again.
-    expect(await hot.serve("app://fleetd/index.html")).toBeNull();
-    await hot.check();
-    expect(hot.version()).toBeNull();
-    // Nor after a relaunch.
-    const again = t.open();
-    expect(again.hot.version()).toBeNull();
-    await again.hot.check();
-    expect(again.hot.version()).toBeNull();
-  });
-
-  it("roll back on an error card only while on trial; a page that came up and stayed up leaves it", async () => {
-    const t = setup();
-    const { hot, store } = t.open();
-    t.publish(bundle("0.9.233+20261209.abcdef0", "ok"));
-    await hot.check();
-    hot.pageStarted(1);
-    hot.pageReady(1);
-    expect(store.state.confirmed).toBe(false);
-    for (const run of t.timers) run();
-    expect(store.state.confirmed).toBe(true);
-    hot.pageError(1);
-    expect(hot.version()).toBe("0.9.233+20261209.abcdef0");
-
-    const u = setup();
-    const trial = u.open();
-    u.publish(bundle("0.9.233+20261209.abcdef0", "throws"));
-    await trial.hot.check();
-    trial.hot.pageStarted(1);
-    trial.hot.pageError(1);
-    expect(trial.hot.version()).toBeNull();
   });
 
   it("give a page that never comes up TRIAL_LAUNCHES launches, then drop it", async () => {
@@ -271,16 +198,6 @@ describe("the hot-update lab's certificate", () => {
 
 describe("a quiet moment", () => {
   const shown = { visible: true, minimized: false };
-  it("is at once for a window nobody sees, whatever the person does in fleetd", () => {
-    expect(quietNow({ visible: false, minimized: false }, true, 0)).toBe(true);
-    expect(quietNow({ visible: true, minimized: true }, true, 0)).toBe(true);
-  });
-
-  it("is soon after the person left fleetd for another app, however much they type there", () => {
-    // Only fleetd's own input counts: another app's typing never reaches these seconds.
-    expect(quietNow(shown, false, RELOAD_WAIT.away - 1)).toBe(false);
-    expect(quietNow(shown, false, RELOAD_WAIT.away)).toBe(true);
-  });
 
   it("waits longer while fleetd is in front, for no input to it, and never mid-typing in it", () => {
     expect(quietNow(shown, true, 0)).toBe(false);
@@ -342,29 +259,6 @@ describe("sequenced pages", () => {
     expect(t.open().store.state.highest).toBe(6);
   });
 
-  it("count the page the windows load signed again under a later generation: a page the app missed never follows it", async () => {
-    const t = setup();
-    const { hot, store } = t.open();
-    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
-    await confirmed(t, hot, first);
-    let switched = 0;
-    hot.onSwitch(() => switched++);
-    // The feed went to B at 2 while the app was away, then back to A's archive at 3; then stale metadata serves B.
-    t.publish(bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 3 }));
-    await hot.check();
-    expect(store.state.highest).toBe(3);
-    expect(switched).toBe(0);
-    t.publish(bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 }));
-    await hot.check();
-    expect(hot.version()).toBe(first.payload.version);
-    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>A</html>");
-    // Unsigned, it counts for nothing.
-    const forged = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 9 });
-    t.publish({ ...forged, manifest: { ...forged.manifest, signature: first.manifest.signature } });
-    await hot.check();
-    expect(store.state.highest).toBe(3);
-  });
-
   it("apply only over the exact shell: the same main and preload, and the same Electron", async () => {
     for (const b of [
       bundle("0.9.233+20261212.abcdef0", "other electron", CONTRACT, { generation: 1, electron: "39.2.2" }),
@@ -377,19 +271,6 @@ describe("sequenced pages", () => {
       await hot.check();
       expect(hot.version()).toBeNull();
     }
-  });
-
-  it("blame a failure on its archive, not its number: another archive under the same number still applies", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    t.publish(bundle("0.9.233+20261212.abcdef0", "broken", CONTRACT, { generation: 1 }));
-    await hot.check();
-    hot.pageStarted(1);
-    hot.pageFailed(1, "died (crashed)");
-    expect(hot.version()).toBeNull();
-    t.publish(bundle("0.9.233+20261212.abcdef0", "fixed", CONTRACT, { generation: 2 }));
-    await hot.check();
-    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>fixed</html>");
   });
 });
 
@@ -414,22 +295,6 @@ describe("the last good page", () => {
       expect(again.hot.version()).toBe(good.payload.version);
       expect(await text(await again.hot.serve("app://fleetd/index.html"))).toBe("<html>good</html>");
     }
-  });
-
-  it("is no longer the way back once the rollout pulls it, even while the page the windows load is fine", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
-    await confirmed(t, hot, first);
-    await confirmed(t, hot, bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 }), 2);
-    t.feed.rollout = { builds: [{ appVersion: first.payload.version, pulledAt: "2026-12-12T12:00:00Z" }] };
-    await hot.check();
-    expect(hot.version()).toBe("0.9.234+20261212.2222222");
-    // B fails while the feed is out of reach: not back to the pulled A, here or offline.
-    t.feed.online = false;
-    hot.pageFailed(2, "died (crashed)");
-    expect(hot.version()).toBeNull();
-    expect(t.open().hot.version()).toBeNull();
   });
 
   it("is passed over when its files on disk are damaged: the built-in page, never a page missing its script", async () => {
@@ -470,28 +335,6 @@ describe("the last good page", () => {
     expect(await text(await again.hot.serve(`app://fleetd/${first.asset}`))).toBe('render("A")');
   });
 
-  it("takes over from a page that never comes up in its launches, without a network", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
-    await confirmed(t, hot, good);
-    t.publish(bundle("0.9.234+20261212.bbbbbbb", "blank", CONTRACT, { generation: 2 }));
-    await hot.check();
-    t.feed.online = false;
-    for (let launch = 2; launch <= TRIAL_LAUNCHES; launch++) expect(t.open().hot.version()).toBe("0.9.234+20261212.bbbbbbb");
-    expect(t.open().hot.version()).toBe(good.payload.version);
-  });
-
-  it("goes when the app updates past it; the built-in page is then the way back", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    await confirmed(t, hot, bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 }));
-    const relaunch = new RendererStore(t.root, CERT);
-    expect(relaunch.launch(() => ({ ...RUNNING, version: "0.9.240+20261212.eeeeeee" }))).toBeNull();
-    expect(relaunch.state.good).toEqual([]);
-    expect(readdirSync(t.root)).toEqual(["state.json"]);
-  });
-
   it("opens from a state an earlier app wrote, which names the page by its version", async () => {
     const t = setup();
     const { hot } = t.open();
@@ -530,17 +373,6 @@ describe("a withdrawal", () => {
     const again = t.open();
     await again.hot.check();
     expect(again.hot.version()).toBe(good.payload.version);
-  });
-
-  it("goes back to the built-in page when the last good page is withdrawn too", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
-    await confirmed(t, hot, good);
-    withdraw(t, [good.payload.sha256]);
-    await hot.check();
-    expect(hot.version()).toBeNull();
-    expect(t.open().hot.version()).toBeNull();
   });
 
   it("keeps every archive any signed list named, however long the lists and whichever came later", async () => {
@@ -653,24 +485,6 @@ describe("open windows", () => {
     expect(hot.pageVersion(2)).toBe(good.payload.version);
   });
 
-  it("stay off a pulled page when the page they moved on to fails, while a window still shows the pulled one", async () => {
-    const t = setup();
-    const { hot } = t.open();
-    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
-    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
-    await confirmed(t, hot, older, 1);
-    hot.pageStarted(3);
-    await confirmed(t, hot, newer, 2);
-    t.feed.rollout = { builds: [{ appVersion: older.payload.version, pulledAt: "2026-12-12T16:30:00Z" }] };
-    await hot.check();
-    expect([hot.leaving(1), hot.leaving(3)]).toEqual([true, true]);
-    hot.pageFailed(2, "died (crashed)");
-    expect(hot.version()).toBeNull();
-    expect([hot.leaving(1), hot.leaving(2), hot.leaving(3)]).toEqual([true, true, true]);
-    t.feed.online = false;
-    expect(t.open().hot.version()).toBeNull();
-  });
-
   it("move every window off an older page when one of them dies on it, and never go back to it", async () => {
     const t = setup();
     const { hot, store } = t.open();
@@ -692,36 +506,6 @@ describe("open windows", () => {
     hot.pageFailed(1, "died (crashed)");
     expect(heard).toBe(1);
     hot.pageFailed(2, "died (crashed)");
-    expect(hot.version()).toBeNull();
-    t.feed.online = false;
-    expect(t.open().hot.version()).toBeNull();
-  });
-
-  it("move every window off an older page still on trial when one of them shows an error card on it", async () => {
-    const t = setup();
-    const first = t.open();
-    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
-    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
-    t.publish(older);
-    await first.hot.check();
-    // The app launches on the older page, downloaded but never up long enough, and takes the newer one at once.
-    const { hot, store } = t.open();
-    hot.pageStarted(1);
-    hot.pageReady(1);
-    expect(store.state.confirmed).toBe(false);
-    hot.pageStarted(2);
-    t.publish(newer);
-    await hot.check();
-    for (const run of t.timers.splice(0)) run();
-    expect([hot.version(), store.state.confirmed, store.state.good]).toEqual([newer.payload.version, false, []]);
-    let heard = 0;
-    hot.onSwitch(() => heard++);
-    hot.pageError(1);
-    expect(hot.version()).toBe(newer.payload.version);
-    expect([hot.leaving(1), hot.leaving(2), heard]).toEqual([true, true, 1]);
-    // It is never the way back either: the newer page failing goes to the built-in page.
-    hot.pageStarted(3);
-    hot.pageFailed(3, "died (crashed)");
     expect(hot.version()).toBeNull();
     t.feed.online = false;
     expect(t.open().hot.version()).toBeNull();

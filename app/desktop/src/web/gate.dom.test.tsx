@@ -39,7 +39,7 @@ const show = async (view: GateView) => {
 const press = async (name: string) =>
   act(async () => {
     [...host.querySelectorAll("button")].find((b) => b.textContent === name)?.click();
-    await new Promise((r) => setTimeout(r, 0));
+    await Promise.resolve();
   });
 
 beforeEach(() => {

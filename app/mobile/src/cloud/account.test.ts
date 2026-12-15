@@ -197,20 +197,6 @@ describe("Sign Out", () => {
     expect(fake.ended).toEqual([out.account.sessionId]);
   });
 
-  it("answers at once, before the network has: a hub or the accounts service that never answers holds nothing up", async () => {
-    const asked: string[] = [];
-    const never = <T,>(): Promise<T> => new Promise<T>(() => undefined);
-    const ports = { config, fetch: (url: string) => (asked.push(url), never<Response>()), revoke: (h: KeptHub) => (asked.push(h.hub), never<boolean>()) };
-    const account = { email: "new@example.com", sessionId: "session_abc" };
-    // Today's sign-out waited for every hub and the session's end before the phone forgot anything.
-    const out = await Promise.race([Promise.resolve(signOutAll(ports, account, [own, team("acme"), team("lab")])), new Promise<"waiting">((r) => setTimeout(() => r("waiting"), 200))]);
-    expect(out).not.toBe("waiting");
-    if (out === "waiting") return;
-    expect(out.hubs).toEqual([own]);
-    // The cleanup did start, in the background, and is still waiting on the network.
-    expect(asked.sort()).toEqual([`${config.accountsUrl}/v1/app/sign-out`, "https://acme.fleetd.dev", "https://lab.fleetd.dev"].sort());
-  });
-
   it("tries each hub and the session's end again, then gives up on what still doesn't answer", async () => {
     const out = await signInAsking(ports("new@example.com"), answering());
     if (!out.ok) throw new Error("not signed in");

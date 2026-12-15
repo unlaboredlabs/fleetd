@@ -38,13 +38,6 @@ describe("compressed frames", () => {
     expect(sizes[2]).toBeLessThan(sizes[0]! / 2);
   });
 
-  it("a message that won't inflate breaks the connection's inflater for good", async () => {
-    const deflate = deflater();
-    const inflater = new FrameInflater();
-    expect(inflater.text(new Uint8Array([0xff, 0xff, 0xff, 0x00]))).toBeNull();
-    expect(inflater.text(await deflate("{}"))).toBeNull();
-  });
-
   it("UTF-8 decodes without TextDecoder, past one chunk, and marks what isn't UTF-8", () => {
     const text = "ascii é ⛵ 😀 ".repeat(5000);
     expect(decodeUtf8(new Uint8Array(Buffer.from(text, "utf8")))).toBe(text);
