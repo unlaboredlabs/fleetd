@@ -5,7 +5,7 @@
 // recording, for members only. A step that fails twice sends the PR back to its writer as red CI does; a flake and
 // "couldn't run it" show on the PR and hold nothing. A PR its review passed waits for a check at work HOLD_MS at most.
 //
-// Each Change's check is a train wait (`train_waits`, kind "screens") at its patch: a new patch starts over.
+// Each Change's check is a train wait (`train_waits`, kind "screens") at its patch and the steps it checks.
 import type { Database } from "bun:sqlite";
 import type { Change, UserStep } from "../../shared/contracts.ts";
 import { tellWriter } from "../train/back.ts";
@@ -49,7 +49,10 @@ export const SCREENS_HOLD = `${BLOCKED_PREFIX}checked on screens: `;
 
 /** One run of the check: its task ("" for one that didn't start), when it started, and what it found once it ended. */
 type Run = { task: string; atMs?: number; seen?: Seen };
+const stepsKey = (steps: UserStep[]) =>
+  new Bun.CryptoHasher("sha256").update(JSON.stringify(steps.map((step) => [step.text, !!step.hidden]))).digest("hex");
 type State = {
+  stepsKey?: string;
   /** The versions of the PR checked so far, this one counted. */
   patches: number;
   runs: Run[];
@@ -85,13 +88,8 @@ export class Screens {
     private readonly db: Database,
   ) {}
 
-  private steps(change: Change): UserStep[] | null {
-    try {
-      return this.host.proofSteps?.(change.workstreamId) ?? null;
-    } catch (error) {
-      console.warn(`screens: steps of ${change.workstreamId} not read: ${(error as Error).message}`);
-      return null;
-    }
+  private steps(change: Change): UserStep[] {
+    return this.host.proofSteps?.(change.workstreamId) ?? [];
   }
 
   private state(changeId: string): [string, State] | undefined {
@@ -130,7 +128,9 @@ export class Screens {
    */
   async start(change: Change, patchId: string): Promise<void> {
     const before = this.state(change.changeId);
-    if (before?.[0] === patchId) {
+    const steps = this.steps(change);
+    const key = stepsKey(steps);
+    if (before?.[0] === patchId && before[1].stepsKey === key) {
       await this.overdue(change, before[1]);
       // A rerun GitHub kept from starting: tried again on each look.
       if (this.host.moved?.() === undefined && rerunWaits(before[1])) await this.next(change, patchId, before[1]);
@@ -138,10 +138,16 @@ export class Screens {
     }
     if (this.host.moved?.() !== undefined) return;
     if (before) await this.drop(change, before[1]);
-    const steps = this.steps(change);
-    if (!steps || steps.length === 0) return;
-    const patches = before?.[1].patches ?? 0;
-    const begin = (s: State) => this.train.records.startWait(change, KIND, patchId, this.train.nowMs(), JSON.stringify(s));
+    if (steps.length === 0) {
+      if (before) this.train.records.endWait(change.changeId, KIND);
+      return;
+    }
+    const rechecking = before?.[0] === patchId && before[1].runs.length > 0;
+    const patches = (before?.[1].patches ?? 0) - (rechecking ? 1 : 0);
+    const begin = (s: State) => {
+      if (before?.[0] === patchId) this.train.records.endWait(change.changeId, KIND);
+      this.train.records.startWait(change, KIND, patchId, this.train.nowMs(), JSON.stringify({ ...s, stepsKey: key }));
+    };
     let pull;
     try {
       pull = await this.train.github.pull(change.repo, change.prNumber);
@@ -315,7 +321,8 @@ export class Screens {
    * run: beside a step that failed once, that would call a real break a flake and let it merge.
    */
   private async next(change: Change, patch: string, s: State): Promise<void> {
-    const steps = this.steps(change) ?? [];
+    const steps = this.steps(change);
+    if (s.stepsKey !== stepsKey(steps)) return;
     let settled = settle(s.runs.map((r) => r.seen));
     if (settled?.kind === "rerun") {
       const again = await this.again(change);
@@ -361,8 +368,10 @@ export class Screens {
     if (!own || own[0] !== change.patchId) return "go";
     const [patch, s] = own;
     if (s.skip) return "go";
+    const steps = this.steps(change);
+    if (s.stepsKey !== stepsKey(steps)) return steps.length ? "wait" : "go";
     if (s.final?.kind === "failed") {
-      await this.block(change, patch, s, this.steps(change) ?? []);
+      await this.block(change, patch, s, steps);
       return "blocked";
     }
     if (s.final || s.lapsed) return "go";
@@ -382,7 +391,7 @@ export class Screens {
   /** Whether the check of the Change's patch failed: the last look before it merges. */
   failed(change: Change): boolean {
     const own = this.state(change.changeId);
-    return own !== undefined && own[0] === change.patchId && own[1].final?.kind === "failed";
+    return own !== undefined && own[0] === change.patchId && own[1].final?.kind === "failed" && own[1].stepsKey === stepsKey(this.steps(change));
   }
 
   /** The failed check's hold on the Change, and its writer told once, as red CI is. */
