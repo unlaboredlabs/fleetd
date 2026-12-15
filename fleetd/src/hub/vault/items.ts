@@ -15,7 +15,7 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { deliveries, mirrorProjectRow } from "./deliver.ts";
 import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, metaOf, type Secret, type VaultKind } from "./fields.ts";
 import { type ItemRow, type Viewer, vault } from "./index.ts";
-import { orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
+import { answerVar, orderFromAnswer, orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
 import { sinkHeld } from "./sink_delivery.ts";
 import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
@@ -65,6 +65,49 @@ export function moveSecret(hub: Hub, answer: HumanRequest, order: string, name: 
   const secret = vt.store.open(row);
   const moved = vt.store.update(row, draft, secret, "lead", hub.clock.now());
   after(hub, "request_secret", moved, secret, "move");
+  return true;
+}
+
+/**
+ * The value a person already gave for `answer` (its order's variable, the order open or closed since, or its env: or
+ * file: sink's item), kept as variable `name` of the bot's order `order` too and delivered there: nobody enters it
+ * again. False when the vault no longer keeps that value as it was given: the person is asked. Refused when the order
+ * has another value under `name`, and when the vault keeps the value but can't open it now (locked): no form then.
+ */
+export function reuseSecret(hub: Hub, answer: HumanRequest, order: string, name: string): boolean {
+  const vt = vault(hub);
+  const secretKey = answer.secret?.key;
+  if (secretKey === undefined) return false;
+  const { machineId, projectId } = answer.projectRef;
+  const orderVar = (w: string, n: string) =>
+    vt.store.select("kind = 'env' AND scope = 'order' AND machine_id = ? AND project_id = ? AND workstream_id = ? AND env_name = ?", [machineId, projectId, w, n])[0];
+  const at = answerVar(answer);
+  const sink = parseContractSink(answer.secret?.sink ?? "");
+  const row = at ? orderVar(at.order, at.name) : sink?.kind === "env" || sink?.kind === "file" ? sinkItem(hub, { ...sink, kind: sink.kind, secretKey }, answer.projectRef) : undefined;
+  const draft = row && orderFromAnswer(answer, row, order, name);
+  if (!row || !draft) return false;
+  const have = orderVar(order, name);
+  if (have) {
+    // The order has it under this name already: nothing to write. Another value under the name is never written over.
+    if (have.meta.secret === true && have.meta.fingerprint === row.meta.fingerprint) return true;
+    throw new ToolError("invalid", `${order} has a variable ${name} with another value already.`, "Ask again with another envName.");
+  }
+  // Kept, but nothing opens it now: said so, since a form would have the person enter what they gave already.
+  if (vt.keys.mode === "passphrase" && vt.keys.locked && vt.problem === undefined) {
+    throw new ToolError(
+      "failed",
+      `The vault keeps ${secretKey} for this bot, but it is locked.`,
+      "An owner or admin unlocks it in the app: Settings › Vault. Ask again then: nobody enters it again.",
+      "vault_locked",
+    );
+  }
+  vt.requireOpen();
+  checkEnvLimits(hub, draft, draft.meta.bytes ?? 0);
+  if (vt.store.count({ machineId, projectId }) >= ITEMS_MAX) throw new ToolError("invalid", `At most ${ITEMS_MAX} items fit here.`, "Delete some first.");
+  const secret = vt.store.open(row);
+  // The person who entered it made this one too: theirs to change or delete on the bot's Vault page, as the first was.
+  const saved = vt.store.insert(draft, secret, row.createdBy, hub.clock.now());
+  after(hub, "request_secret", saved, secret, "create");
   return true;
 }
 

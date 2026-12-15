@@ -153,6 +153,11 @@ export type ApprovalHooks = {
   vaultSealTo(): string | undefined;
   moveSecret(answer: HumanRequest, order: string, name: string): boolean;
   /**
+   * The value the person gave for `answer`, which the vault still keeps, becomes variable `name` of the bot's order
+   * `order` as well and is delivered there (vault/items.ts `reuseSecret`). False: the vault doesn't keep it.
+   */
+  reuseSecret(answer: HumanRequest, order: string, name: string): boolean;
+  /**
    * A secret sealed to the hub's key, kept in the vault and delivered from there: the node's fingerprint and the size.
    * Undefined for one sealed to the sink machine's key, which goes the old way. `undelivered`: an env: or file: sink's
    * node hasn't taken it (why); the vault's fingerprint stands in until it does.
@@ -213,6 +218,7 @@ export const defaultHooks = (): ApprovalHooks => ({
   alwaysAsks: () => false,
   vaultSealTo: () => undefined,
   moveSecret: () => false,
+  reuseSecret: () => false,
   vaultSecret: async () => undefined,
   undeliveredSecret: async () => undefined,
   vaultTakeIn: async () => {},

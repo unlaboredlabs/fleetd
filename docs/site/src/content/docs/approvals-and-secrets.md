@@ -92,7 +92,9 @@ For a key every agent should have, add it to the bot's Vault yourself.
 
 ### A secret for one piece of work {#order-variables}
 
-An agent can ask for a variable it needs. The card then says it's for that work only. The value reaches only those agents and is deleted when the work ends. The agents already running get it at their next command, in every repo of the bot they work in, and it shows in their variable list.
+An agent can ask for a variable it needs. The card then says it's for that work only. The value reaches only those agents and is deleted from their machine when the work ends. The agents already running get it at their next command, in every repo of the bot they work in, and it shows in their variable list.
+
+You enter a secret once. fleetd keeps it encrypted in the bot's [Vault](/docs/vault), so when later work of the same bot asks for the same secret, those agents get it and you aren't asked again. It's listed there under the work it was last given to. Delete it there and you're asked again the next time. Another bot is always asked, or its variable is [shared](/docs/vault#used-by).
 
 ## Secrets stay hidden {#masking}
 
