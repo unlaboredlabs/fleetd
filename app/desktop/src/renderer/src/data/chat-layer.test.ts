@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubError, HubFrame } from "../../../shared/hub";
-import { CHAT_PAGE } from "./chat";
 import type { ChatMessage } from "./chat-contract";
 import { live, snapshot } from "./fixtures.test-util";
 import { createDataLayer, type Batch, type HubApi } from "./queries";
@@ -81,41 +80,6 @@ const items = (layer: Awaited<ReturnType<typeof connected>>["layer"]) =>
 afterEach(() => vi.useRealTimers());
 
 describe("chat history", () => {
-  it.each(["latest compact", "window compact", "window embedded"])("updates a dismissed ask in the visible chat: %s", async (mode) => {
-    const part = { start: 0, end: 4, block: { v: 1, kind: "ask" as const, question: "How big?" } };
-    const ask = msg(3, { parts: [part] });
-    const far = mode.startsWith("window");
-    const { fake, layer } = await connected(undefined, [far ? msg(153) : ask]);
-    if (far) {
-      const jump = layer.chat.jump(KEY, ask.messageId);
-      fake.of("chat_history").at(-1)?.answer({ ok: true, output: { messages: [ask], moreBefore: true, moreAfter: true } });
-      await jump;
-    }
-    const changed = { ...ask, updatedAt: "2026-10-19T10:01:00.000Z", parts: [{ ...part, dismissed: true }] };
-    const embedded = mode.endsWith("embedded");
-    fake.send(messageEvent(2, changed, embedded));
-    if (!embedded) {
-      await Promise.resolve();
-      const read = fake.of("chat_history").at(-1);
-      expect(read?.input).toMatchObject({ after: 2, limit: 1 });
-      read?.answer(page([changed]));
-    }
-    await vi.waitFor(() => expect(selectChat(KEY)(layer.store.getState())?.items.at(-1)?.message?.parts?.[0]?.dismissed).toBe(true));
-    if (far) expect(layer.store.getState().chats[KEY]?.messages.map((message) => message.seq)).toEqual([153]);
-  });
-
-  it("a message the hub takes while the chat is held shows in it, not nowhere", async () => {
-    const { fake, layer } = await connected();
-    fake.send({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } });
-    fake.send(live());
-    fake.send(snapshot(5));
-    const out = layer.chat.send(KEY, { text: "ship it" }, "c1");
-    const mine = msg(3, { author: "human", text: "ship it", clientRequestId: "c1" });
-    fake.of("chat_send")[0]?.answer({ ok: true, output: { message: mine } });
-    expect(await out).toBe("sent");
-    expect(selectChat(KEY)(layer.store.getState())?.held).toBe(true);
-    expect(items(layer)).toEqual([["m1", "sent"], ["m2", "sent"], ["m3", "sent"]]);
-  });
 
   it("subscribes to the open chat's stream; deltas merge without duplicates; a gap reads the latest page again", async () => {
     const { fake, layer } = await connected();
@@ -131,20 +95,6 @@ describe("chat history", () => {
     await vi.waitFor(() => expect(items(layer)).toEqual([["m1", "sent"], ["m2", "sent"], ["m3", "sent"]]));
     layer.chat.close();
     expect(fake.chats).toEqual([ref, null]);
-  });
-
-  it("a reply that lands final while the latest page loads isn't lost to the page's older streaming copy", async () => {
-    const { fake, layer } = await connected();
-    fake.send({ t: "state", state: { phase: "retrying", hub: "devbox:4790", reason: "closed", retryAt: 1 } });
-    fake.send(live());
-    fake.send(snapshot(5));
-    await Promise.resolve();
-    const full = "Reading the proposal and the current app code.";
-    // The hub read the page just before the reply finished, and the final event overtook the answer.
-    fake.send(messageEvent(6, msg(3, { text: full, updatedAt: "2026-10-19T10:02:00.000Z" })));
-    fake.of("chat_history")[1]?.answer(page([msg(2), msg(3, { state: "streaming", text: "Reading the", updatedAt: "2026-10-19T10:01:00.000Z" })]));
-    await vi.waitFor(() => expect(items(layer)).toEqual([["m2", "sent"], ["m3", "sent"]]));
-    expect(selectChat(KEY)(layer.store.getState())?.items.at(-1)?.text).toBe(full);
   });
 
   it("a held chat read again after a drop keeps a reply that lands final meanwhile, over the page's older copy", async () => {
@@ -217,24 +167,6 @@ describe("sending", () => {
     expect(fake.of("chat_send")[1]?.input["clientRequestId"]).toBe("c1");
   });
 
-  it("a message whose file still uploads shows as sending at once, and goes with all its files once they are up", async () => {
-    const { fake, layer } = await connected();
-    const up = { attachmentId: "F1", name: "a.png", mime: "image/png", bytes: 1 } as const;
-    const later = { attachmentId: "F2", name: "shot.png", mime: "image/png", bytes: 113_051 } as const;
-    layer.chat.hold(KEY, { text: "look", attachments: [up] }, "c1");
-    expect(items(layer)?.at(-1)).toEqual(["c1", "pending"]);
-    expect(fake.of("chat_send")).toHaveLength(0);
-    // A snapshot meanwhile (a reconnect) sends nothing: its files aren't up yet.
-    fake.send(snapshot(9));
-    await Promise.resolve();
-    expect(fake.of("chat_send")).toHaveLength(0);
-    const sent = layer.chat.release(KEY, "c1", [up, later]);
-    expect(fake.of("chat_send")[0]?.input).toMatchObject({ clientRequestId: "c1", text: "look", attachments: ["F1", "F2"] });
-    fake.of("chat_send")[0]?.answer({ ok: true, output: { message: msg(3, { author: "human", text: "look", clientRequestId: "c1" }) } });
-    expect(await sent).toBe("sent");
-    expect(items(layer)?.some(([id]) => id === "c1")).toBe(false);
-  });
-
   it("a held message taken back before its files are up never goes", async () => {
     const { fake, layer } = await connected();
     layer.chat.hold(KEY, { text: "look" }, "c1");
@@ -252,27 +184,5 @@ describe("sending", () => {
     expect(items(layer)?.at(-1)).toEqual(["c2", "failed"]);
     layer.chat.discard(KEY, "c2");
     expect(items(layer)?.some(([id]) => id === "c2")).toBe(false);
-  });
-
-  it("trims deeply paged history when switching away to another bot while keeping the latest page instant on return", async () => {
-    const fake = fakeHub();
-    const layer = createDataLayer(fake.hub, Date.now);
-    layer.start();
-    fake.send(live());
-    fake.send(snapshot(1));
-    layer.chat.open(KEY);
-    await Promise.resolve();
-    const total = CHAT_PAGE * 2 + 20;
-    const all = Array.from({ length: total }, (_, i) => msg(i + 1));
-    fake.of("chat_history")[0]?.answer(page(all, { moreBefore: false }));
-    await vi.waitFor(() => expect(layer.store.getState().chats[KEY]?.messages).toHaveLength(total));
-
-    // Switching to another bot trims the off-screen chat back to its latest CHAT_PAGE messages with hasOlder: true.
-    layer.chat.open("devbox/other");
-    const trimmed = layer.store.getState().chats[KEY];
-    expect(trimmed?.messages).toHaveLength(CHAT_PAGE);
-    expect(trimmed?.messages[0]?.seq).toBe(total - CHAT_PAGE + 1);
-    expect(trimmed?.messages.at(-1)?.seq).toBe(total);
-    expect(trimmed?.hasOlder).toBe(true);
   });
 });

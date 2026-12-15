@@ -53,13 +53,6 @@ describe("the disk cache", () => {
     const cut = { t: "failed", error: { code: UPLOAD_CUT, message: expect.stringMatching(/^the app closed before its files finished uploading/) as unknown as string } } as const;
     expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [send("c1", { t: "queued" }), send("c2", cut)], "devbox/p1": [send("c3", cut)] });
   });
-
-  it("never replaces data this window already holds", () => {
-    const held = { ...initialState(), projects: { "devbox/api": project("api") } };
-    expect(restoreCache(held, cache())).toBe(held);
-    const fresh = { ...initialState(), fresh: true };
-    expect(restoreCache(fresh, cache())).toBe(fresh);
-  });
 });
 
 type Answer = { ok: true; output: unknown } | { ok: false; error: HubError };

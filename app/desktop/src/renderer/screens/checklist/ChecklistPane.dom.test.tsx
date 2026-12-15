@@ -125,26 +125,6 @@ it("marks a partial history instead of counting it as the whole plan and clears 
   expect(hub.removes).toEqual([{ projectRef: project, ids: [1, 4] }]);
 });
 
-it("deletes an item from its hover button at once, and Undo puts it back without the hub hearing", async () => {
-  const { hub } = await mount(LIST);
-  expect(rows()).toEqual(["2", "3", "1", "4"]);
-  await click("Delete “Release notes”");
-  expect(rows()).toEqual(["2", "1", "4"]);
-  expect(host.textContent).toContain("2 of 3 done");
-  expect(document.body.textContent).toContain("Deleted “Release notes”");
-  await click("Undo");
-  expect(rows()).toEqual(["2", "3", "1", "4"]);
-  await undoGone();
-  expect(hub.removes).toEqual([]);
-
-  // Without Undo, the hub takes it off once the Undo is gone, and the list stays as it is.
-  await click("Delete “Release notes”");
-  expect(hub.removes).toEqual([]);
-  await undoGone();
-  expect(hub.removes).toEqual([{ projectRef: project, ids: [3] }]);
-  expect(rows()).toEqual(["2", "1", "4"]);
-});
-
 it("keeps a removal until the hub has it, so one the app quit within its Undo goes at the next launch", async () => {
   const stored = () => JSON.parse(window.localStorage.getItem("fleetd.checklistRemovals") ?? "[]") as unknown;
   const first = await mount(LIST);

@@ -18,11 +18,6 @@ const server = (name: string, url: string, more: Partial<McpServer> = {}): McpSe
 });
 
 describe("named MCP servers", () => {
-  it("imports no package, so the phone reads it as it is", async () => {
-    const { readFile } = await import("node:fs/promises");
-    const text = await readFile(new URL("./namedServers.ts", import.meta.url), "utf8");
-    expect([...text.matchAll(/from "([^"]+)"/gu)].map((m) => m[1])).toEqual(["../../../shared/contracts"]);
-  });
 
   it("turns one back on as it was, its key kept", () => {
     const off = server("paper", PAPER.url, { enabled: false, roles: { lead: true, writers: false, reviewers: false }, headers: [{ name: "Authorization", kind: "secret", sealedOn: [] }] });

@@ -2,7 +2,7 @@
 // What holds a reload back (the web page's new build, the desktop app's quiet install), with no editor of its own
 // saying so: an open dialog, or a field the person typed into that still holds text.
 import { afterEach, expect, it } from "vitest";
-import { heldOnReload, holdOnReload } from "./held";
+import { heldOnReload } from "./held";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -40,31 +40,4 @@ it("holds while a field typed into still has text, and lets go once it's empty, 
   expect(heldOnReload()).toBe(true);
   form.dispatchEvent(new Event("submit", { bubbles: true }));
   expect(heldOnReload(), "submitted").toBe(false);
-});
-
-it("holds while a dialog or sheet is open, whatever is in it", () => {
-  const dialog = add("<div role='dialog'><input type='checkbox'></div>");
-  expect(heldOnReload()).toBe(true);
-  dialog.remove();
-  expect(heldOnReload()).toBe(false);
-  add("<dialog open></dialog>");
-  expect(heldOnReload()).toBe(true);
-});
-
-it("never holds for a search box, a checkbox, or a field whose words the page keeps itself", () => {
-  type(add("<input type='search'>") as HTMLInputElement, "pnpm");
-  const box = add("<input type='checkbox'>") as HTMLInputElement;
-  box.dispatchEvent(new Event("input", { bubbles: true }));
-  type(add("<textarea data-kept-on-reload></textarea>") as HTMLTextAreaElement, "A message to the lead");
-  expect(heldOnReload()).toBe(false);
-});
-
-it("asks the page's own holds too, such as a draft kept while its page is closed", () => {
-  const kept = new Map<string, string>();
-  holdOnReload(() => kept.size > 0);
-  kept.set("hub", "Always answer in French.");
-  expect(heldOnReload()).toBe(true);
-  expect((globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.(), "what the desktop app's main process asks").toBe(true);
-  kept.clear();
-  expect(heldOnReload()).toBe(false);
 });

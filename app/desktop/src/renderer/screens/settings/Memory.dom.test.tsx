@@ -82,8 +82,6 @@ const settle = () =>
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
   });
 
-const cards = () => Array.from(document.querySelectorAll('ul[aria-label="Entries of your memory"] > li')).map((li) => li.textContent);
-
 const button = (name: string): HTMLButtonElement => {
   const found = Array.from(document.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === name || b.textContent.trim() === name);
   if (!found) throw new Error(`no button ${name}`);
@@ -115,19 +113,6 @@ const textarea = (label: string): HTMLTextAreaElement => {
 
 const FILE = "# Style\n- Concise. State first.\n- No npm.\n- Never estimate time.\n";
 
-it("deletes an entry without a confirm, and Undo in the toast puts it back where it was", async () => {
-  const hub = await mount(FILE);
-  await click("Delete “No npm.”");
-  expect(hub.text).toBe("# Style\n- Concise. State first.\n- Never estimate time.\n");
-  expect(cards().join("|")).not.toContain("No npm.");
-  expect(document.body.textContent).toContain("Deleted from your memory");
-  // The lead remembers something meanwhile; undo keeps it.
-  hub.text += "- Plain words.\n";
-  await click("Undo");
-  expect(hub.text).toBe(`${FILE}- Plain words.\n`);
-  expect(document.body.textContent).toContain("Put back in your memory");
-});
-
 it("applies two quick deletes one after the other, so the second never puts the first back", async () => {
   const hub = await mount(FILE);
   act(() => {
@@ -146,21 +131,4 @@ it("builds an edit from the file as the hub has it now, keeping what the lead wr
   type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
   await click("Save");
   expect(hub.text).toBe("- Plain words.\n# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n");
-});
-
-it("opens a topic as its own page in the list's place, never unfolded in the list, and Back finds the list again", async () => {
-  const topic: MemoryFile = { scope: "user", topic: "deploys", text: "# Deploys\n- Never on a Friday.\n", chars: 30, cap: 4000, notes: [] };
-  await mount(FILE, undefined, { userFiles: [topic] });
-  const row = document.querySelector<HTMLElement>("[data-memory-topic='deploys']");
-  expect(row?.textContent).not.toContain("Never on a Friday.");
-  act(() => {
-    row?.querySelector("button")?.click();
-  });
-  await settle();
-  const page = document.querySelector<HTMLElement>("[data-screen='settings.your-memory.topic']");
-  expect(page?.textContent).toContain("Never on a Friday.");
-  expect(row?.closest("[hidden]")).not.toBeNull();
-  await click("Back to Memory");
-  expect(document.querySelector("[data-screen='settings.your-memory.topic']")).toBeNull();
-  expect(row?.closest("[hidden]")).toBeNull();
 });

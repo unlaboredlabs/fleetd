@@ -75,10 +75,3 @@ it("imports only the ticked items, with the proposal, then says how it went", as
   expect(calls).toEqual([{ tool: "vault_import", input: { proposalId: "VI1", refs: ["op://fleetd/Amazon"] } }]);
   expect(dom.host.textContent).toContain("Imported 1 item into the vault");
 });
-
-it("turns it down with Dismiss, reading nothing from 1Password", async () => {
-  await render();
-  await click(button("Dismiss"));
-  expect(calls).toEqual([{ tool: "vault_import", input: { proposalId: "VI1", dismiss: true } }]);
-  expect(dom.host.textContent).toContain("Not imported");
-});

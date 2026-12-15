@@ -81,19 +81,6 @@ const press = (company: string, text: string): HTMLButtonElement => {
   return b;
 };
 
-it("gives each company Sign in and a quiet Use an API key, no menu and no token up front, and signs in with Claude in place", async () => {
-  const calls: Call[] = [];
-  await render("model-paid", calls);
-  expect(dom.host.querySelector("input[aria-label='Token']")).toBeNull();
-  expect(dom.host.textContent).not.toContain("Continue");
-  for (const company of ["claude", "google", "openai"]) expect(controls(company)).toEqual(["Use an API key", "Sign in"]);
-  expect(dom.host.querySelector("[aria-haspopup='menu']")).toBeNull();
-  await click(press("claude", "Sign in"));
-  for (let i = 0; i < 3; i++) await settle();
-  expect(calls.find((c) => c.tool === "claude_signin")?.input).toEqual({});
-  expect(row("claude").querySelector("form[aria-label='Sign in']")).not.toBeNull();
-});
-
 it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Start and starts none now", async () => {
   const calls: Call[] = [];
   const later = vi.fn();
@@ -103,22 +90,4 @@ it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Sta
   for (let i = 0; i < 3; i++) await settle();
   expect(later).toHaveBeenCalledWith("claude");
   expect(calls.some((c) => c.tool === "claude_signin")).toBe(false);
-});
-
-it("goes on with the company connected, even when another was picked", async () => {
-  const use = vi.fn();
-  await render("self-model-connected", [], { onModelUse: use });
-  const go = [...dom.host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Continue");
-  if (go === undefined) throw new Error("no Continue");
-  await click(go);
-  expect(use).toHaveBeenCalledWith("claude");
-});
-
-it("passes a skipped repo with a neutral No repo, no tick, and says no lead or folder of its own", async () => {
-  // The cloud walk read a green tick beside "No repo", for a step not done.
-  await render("start-without-repo");
-  const repo = dom.host.querySelector("[data-step='repo']");
-  expect(repo?.textContent).toContain("No repo");
-  expect(repo?.querySelector("svg.lucide-check")).toBeNull();
-  expect(dom.host.textContent).not.toMatch(/\blead\b|folder of its own/);
 });

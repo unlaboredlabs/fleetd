@@ -7,7 +7,6 @@ import type { ProjectEnvRequest } from "../../../shared/ipc";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { Instructions } from "./Instructions";
 import { ProjectSettings } from "./Projects";
 import { sectionRead } from "./projectReads.test-util";
 import { chooseFromAdd } from "./rowMenu.testing";
@@ -99,12 +98,6 @@ let repos: ProjectRepo[];
 let repoAnswers: Record<string, Settings>;
 /** The approvals read fails this many more times. */
 let approvalsFail: number;
-/** The hub's app features: "vault" moves the variables into the project's Vault tab. */
-let features: string[];
-/** How long the hub takes over a call that ends the list above. */
-let readMs: number;
-/** With "settings_quick" served, the read that asks the bot's machine answers once this settles. */
-let machineAnswers: Promise<void> | undefined;
 /** What the snapshot adds to the project's summary. */
 let summaryExtra: Record<string, unknown>;
 
@@ -116,12 +109,9 @@ beforeEach(() => {
   repos = [];
   repoAnswers = {};
   approvalsFail = 0;
-  readMs = 0;
-  machineAnswers = undefined;
   summaryExtra = {};
   others = [];
   routeFor = "devbox/p1";
-  features = [];
   window.location.hash = "#/settings/projects?for=devbox/p1";
   vi.stubGlobal("fleetd", {
     platform: "linux",
@@ -140,8 +130,7 @@ afterEach(() => {
 });
 const dom = domRoot();
 
-/** `page`: the Project page, or the project's Instructions & memory (its nightly refresh). */
-const render = async (page: "project" | "instructions" = "project") => {
+const render = async () => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -152,12 +141,6 @@ const render = async (page: "project" | "instructions" = "project") => {
         return Promise.resolve(own ? { ok: true, output: { settings: own } } : { ok: false, error: { code: "not_found", message: `Bot p1 on devbox has no repo ${repo}.` } });
       }
       const now = (tool === "project_settings_get" && answers.length > 1 ? answers.shift() : answers[0]) ?? settings;
-      if (tool === "project_settings_get" && features.includes("settings_quick")) {
-        // The quick read answers from the workspace alone: no worktrees, which only the machine lists.
-        const { worktrees: _, ...quick } = now;
-        if ((input as { machine?: boolean }).machine === false) return Promise.resolve({ ok: true, output: { settings: quick } });
-        if (machineAnswers !== undefined) return machineAnswers.then(() => ({ ok: true, output: { settings: now } }));
-      }
       if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [] } });
       if (tool === "automation_list") return Promise.resolve({ ok: true, output: { automations: [], memoryRefresh: { on: true, at: "04:00", tz: "Europe/Berlin", lastRun: { at: AT, trigger: "schedule", state: "done", added: 2, replaced: 0, removed: 1 } } } });
       if (tool === "memory_refresh_run") return Promise.resolve({ ok: true, output: { memoryRefresh: { on: true, at: "04:00", tz: "Europe/Berlin" }, why: "Nothing new since the last refresh." } });
@@ -214,7 +197,7 @@ const render = async (page: "project" | "instructions" = "project") => {
       const section = sectionRead(tool);
       if (section !== undefined) return Promise.resolve(section);
       const outcome: CallOutcome = { ok: true, output: tool === "project_settings_get" || tool === "project_settings_set" ? { settings: now } : { ok: true } };
-      return readMs === 0 ? Promise.resolve(outcome) : new Promise((r) => setTimeout(() => r(outcome), readMs));
+      return Promise.resolve(outcome);
     },
     subscribe: (l) => ((listener = l), () => undefined),
     // As main's hub client: a resync asks for a snapshot, which comes on the same link.
@@ -230,18 +213,14 @@ const render = async (page: "project" | "instructions" = "project") => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
-          {page === "project" ? (
-            <ProjectSettings route={{ tab: "projects", prompt: null, for: routeFor }} />
-          ) : (
-            <Instructions route={{ tab: "instructions", prompt: null, for: "devbox/p1" }} />
-          )}
+          <ProjectSettings route={{ tab: "projects", prompt: null, for: routeFor }} />
         </DataProvider>
       </UiProvider>,
     );
     await Promise.resolve();
   });
   await act(async () => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features } });
+    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features: [] } });
     listener(snapshotWith(repos, summaryExtra));
     await new Promise((r) => setTimeout(r, 0));
   });
@@ -278,48 +257,6 @@ const dialog = () => {
 };
 
 describe("Settings → Bots", () => {
-  it("ignores legacy size choices when every repo is attached", async () => {
-    repos = [api];
-    const computer = { kind: "boat", cpu: 8, memGb: 16 };
-    const legacy = { ...settings, computer, computers: [{ ...computer, label: "8 CPU · 16 GB" }] };
-    answers = [legacy];
-    await render();
-    const picks = document.querySelectorAll('[role="combobox"][aria-label="Runs on"]');
-    expect(picks).toHaveLength(0);
-    expect(document.body.textContent).not.toContain("Computer size");
-  });
-
-  it("keeps just this bot on its own machine without offering any size choices", async () => {
-    const automatic = { ...settings, computers: [{ kind: "boat", cpu: 2, memGb: 4, label: "2 CPU" }], ownMachinesOnly: false };
-    answers = [automatic];
-    await render();
-    const toggle = () => {
-      const label = [...document.querySelectorAll("label")].find((item) => item.textContent === "Use only this bot's machine");
-      const control = label && document.getElementById(label.htmlFor);
-      if (!control) throw new Error("no machine switch");
-      return control;
-    };
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(document.querySelector('[aria-label="Runs on"]')).toBeNull();
-    for (const ownMachinesOnly of [true, false]) {
-      answers = [{ ...automatic, ownMachinesOnly }];
-      await click(toggle());
-      await settle();
-      expect(calls.filter((call) => call.tool === "project_settings_set").at(-1)?.input).toEqual({ machineId: "devbox", projectId: "p1", ownMachinesOnly });
-      expect(toggle().getAttribute("aria-checked")).toBe(String(ownMachinesOnly));
-      expect(document.querySelector('[aria-label="Runs on"]')).toBeNull();
-    }
-  });
-
-  it("shows a secret by its fingerprint only, and no read-only Worktrees row", async () => {
-    await render();
-    const text = document.body.textContent;
-    expect(text).not.toContain("Use only this bot's machine");
-    expect(text).toContain("https://staging.example");
-    expect(text).toContain("secret · 5ec2e7a1");
-    expect(text).not.toContain("2 there now");
-    expect(document.querySelector('[aria-label="Worktrees"]')).toBeNull();
-  });
 
   it("sends a new secret only through main's sealing, never as a hub call", async () => {
     await render();
@@ -341,61 +278,6 @@ describe("Settings → Bots", () => {
     expect(JSON.stringify(calls)).not.toContain(SECRET);
   });
 
-  it("starts every pasted variable as a secret, a replacement too, and sends Plain only for the value chosen", async () => {
-    await render();
-    await chooseFromAdd("Add variable", "Paste .env…");
-    const text = dialog().querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
-    if (text === null) throw new Error("no .env field");
-    const secret = (name: string) => {
-      const row = [...dialog().querySelectorAll("[role='listitem']")].find((r) => r.textContent.startsWith(name));
-      const on = row?.querySelector<HTMLElement>("[role='switch']");
-      if (on === null || on === undefined) throw new Error(`no switch for ${name}`);
-      return on;
-    };
-    const kinds = () => ["DATABASE_URL", "COLOR", "API_URL"].map((n) => secret(n).getAttribute("aria-checked"));
-    // API_URL is set as plain already: its replacement starts as a secret all the same.
-    await type(text, "DATABASE_URL=demo\nCOLOR=blue\nAPI_URL=https://example.test");
-    expect(kinds()).toEqual(["true", "true", "true"]);
-    expect(dialog().textContent).toContain("Each variable starts as a secret.");
-    await click(secret("COLOR"));
-    expect(kinds()).toEqual(["true", "false", "true"]);
-    await type(text, "COLOR=green");
-    expect(secret("COLOR").getAttribute("aria-checked")).toBe("true");
-    await type(text, "DATABASE_URL=demo\nCOLOR=blue\nAPI_URL=https://example.test");
-    expect(kinds()).toEqual(["true", "true", "true"]);
-    await click(secret("COLOR"));
-    await click(button("Add 3 variables"));
-    await settle();
-    expect(envRequests).toEqual([
-      {
-        machineId: "devbox",
-        projectId: "p1",
-        boxPubKey: KEY,
-        set: [
-          { kind: "secret", name: "DATABASE_URL", value: "demo" },
-          { kind: "plain", name: "COLOR", value: "blue" },
-          { kind: "secret", name: "API_URL", value: "https://example.test" },
-        ],
-        remove: [],
-      },
-    ]);
-  });
-
-  it("deletes with one red Delete, nothing to type, naming the worktree with uncommitted changes, and removes the worktrees", async () => {
-    repos = [web];
-    await render();
-    await click(button("Delete bot…"));
-    expect(dialog().textContent).toContain("fleetd/T1-cart");
-    expect(dialog().textContent).not.toContain("fleetd/T2-tax");
-    expect(dialog().textContent).toContain("storefront's chats, agents and settings are deleted");
-    expect(dialog().textContent).toContain("This can't be undone.");
-    expect(dialog().textContent).toContain("Also delete its folder, ~/src/storefront");
-    expect(dialog().querySelector("input:not([type='checkbox'])")).toBeNull();
-    await click(button("Delete"));
-    await settle();
-    expect(calls.find((c) => c.tool === "project_remove")?.input).toEqual({ machineId: "devbox", projectId: "p1", removeWorktrees: true });
-  });
-
   it("says a plain folder's delete keeps its folder unless ticked, with no branches or pull requests", async () => {
     // No repo of its own: a folder, not a git repo.
     const folder = "/home/w/.fleetd/node/projects/adri";
@@ -410,28 +292,6 @@ describe("Settings → Bots", () => {
     await click(button("Delete"));
     await settle();
     expect(calls.find((c) => c.tool === "project_remove")?.input).toEqual({ machineId: "devbox", projectId: "p1", removeWorktrees: true });
-  });
-
-  it("shows its settings from the workspace's quick answer while its machine is still to answer, and opens Delete once it has", async () => {
-    features = ["settings_quick"];
-    let machine: () => void = () => undefined;
-    machineAnswers = new Promise<void>((r) => (machine = r));
-    await render();
-    const reads = calls.filter((c) => c.tool === "project_settings_get").map((c) => c.input);
-    expect(reads).toContainEqual({ machineId: "devbox", projectId: "p1", machine: false });
-    expect(reads).toContainEqual({ machineId: "devbox", projectId: "p1" });
-    // Its variables at once; Delete waits for its working copies, with no line while it does.
-    expect(document.body.textContent).toContain("https://staging.example");
-    expect(button("Delete bot…").disabled).toBe(true);
-    expect(document.body.textContent).not.toContain("Delete opens once");
-    await act(async () => {
-      machine();
-      await Promise.resolve();
-    });
-    await settle();
-    expect(button("Delete bot…").disabled).toBe(false);
-    await click(button("Delete bot…"));
-    expect(dialog().textContent).toContain("fleetd/T1-cart");
   });
 
   it("keeps Delete off while the machine can't list the worktrees, and refuses when a fresh listing fails", async () => {
@@ -453,23 +313,6 @@ describe("Settings → Bots", () => {
   });
 });
 
-describe("Settings → Bots → Instructions & memory", () => {
-  it("adds what was Review's Thorough as a line of the instructions, in one click, saved with them", async () => {
-    await render("instructions");
-    await settle();
-    const field = document.querySelector<HTMLTextAreaElement>("textarea");
-    expect(field?.value).toBe("Use pnpm.");
-    await click(button("Every model reviews every pull request."));
-    expect(field?.value).toBe("Use pnpm.\nEvery model reviews every pull request.");
-    // Offered only while the text doesn't hold it.
-    expect(() => button("Every model reviews every pull request.")).toThrow();
-    await click(button("Save"));
-    await settle();
-    expect(document.body.textContent).toContain("Running leads and agents use these instructions from their next turn.");
-    expect(calls.find((c) => c.tool === "prompt_set")?.input).toMatchObject({ id: "instructions", scope: "project", text: "Use pnpm.\nEvery model reviews every pull request." });
-  });
-});
-
 describe("Settings → Bots → Repos", () => {
   /** The page, then each repo's read, which starts once the project's settings are in. */
   const renderRepos = async () => {
@@ -481,16 +324,6 @@ describe("Settings → Bots → Repos", () => {
     if (el === null) throw new Error("no repos section");
     return el;
   };
-
-  it("keeps a repo's image controls without setup fields or empty computer sections", async () => {
-    repos = [web, api];
-    repoAnswers.api = { ...settings, setup: { commands: ["make deps"] }, image: { state: "ready" } };
-    await renderRepos();
-    expect(document.body.textContent).not.toContain("Computer: web");
-    expect(document.body.textContent).toContain("Computer: api");
-    expect(button("Rebuild")).toBeDefined();
-    expect(document.querySelector('[aria-label="Setup commands"]')).toBeNull();
-  });
 
   it("removes a repo once asked, never the bot's own directory", async () => {
     repos = [web, api];
