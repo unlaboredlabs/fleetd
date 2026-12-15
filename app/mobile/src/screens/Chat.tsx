@@ -48,6 +48,7 @@ import { changeDraft } from "../draftsStore";
 import { chatScreens } from "../screen";
 import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
+import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
 import { waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
 import { space, type, useTheme, type Palette } from "../theme";
@@ -670,7 +671,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
   // next older bubble can be answered too. The composer's words go as a reply while its banner shows; a quick answer or
   // a starter never does, and leaves the banner for what you type.
-  const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply, pending?: PendingFiles, mentions?: readonly DraftMention[]) => {
+  const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply, pending?: PendingFiles, mentions?: readonly DraftMention[], chips?: readonly DraftChip[]) => {
     const out = outgoing(body, pending?.count ?? files.length, reply);
     if (out === null) return;
     const mentionInputs = mentions !== undefined && mentions.length > 0 ? toMentionInputs(mentions) : undefined;
@@ -681,6 +682,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       const extra = {
         attachments: files,
         replyTo: out.replyTo,
+        ...(chips?.length ? { chips: shiftSpans(chips, out.text.length - body.trimEnd().length) } : {}),
         ...(mentionInputs === undefined || mentionInputs.length === 0 ? {} : { mentions: mentionInputs }),
         ...(optimisticMentions === undefined || optimisticMentions.length === 0 ? {} : { optimisticMentions }),
       };
@@ -899,8 +901,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const bottomFade = useMemo(() => bottomEdgeFade(t.thread, composerHeight), [t.thread, composerHeight]);
   const renderScroll = useCallback((props: Parameters<typeof KeyboardChatScrollView>[0]) => <KeyboardChatScrollView {...props} inverted offset={lift} />, [lift]);
   const onComposerSend = useCallback(
-    (text: string, files: readonly AttachmentRef[], reply: DraftReply | undefined, pending?: PendingFiles, mentions?: readonly DraftMention[]) =>
-      now.current.send(text, files, reply, pending, mentions),
+    (text: string, files: readonly AttachmentRef[], reply: DraftReply | undefined, pending?: PendingFiles, mentions?: readonly DraftMention[], chips?: readonly DraftChip[]) =>
+      now.current.send(text, files, reply, pending, mentions, chips),
     [],
   );
   const onComposerUpload = useCallback(
@@ -1576,7 +1578,7 @@ function ItemView({
                   ) : (
                     <Bubble side="me">
                       {replied === undefined ? null : <Quote who={quotedWho} quote={replied.quote} onAccent onPress={quotedId === undefined ? undefined : () => actions.jumpTo(quotedId)} />}
-                      <Markdown text={words} ink={t.onAccentDeep} onAccent fit holdsBlocks={false} mentions={bubbleMentions} onMentionPress={onMentionPress} />
+                      <Markdown text={words} ink={t.onAccentDeep} onAccent fit holdsBlocks={false} chips={item.chips && chipRanges(words, item.chips, item.text.length - words.length)} mentions={bubbleMentions} onMentionPress={onMentionPress} />
                     </Bubble>
                   )
                 }
@@ -1670,6 +1672,7 @@ function ItemView({
             answers={answers}
             holdsBlocks={item.author !== "human"}
             mentioned={mentioned}
+            chips={item.author === "human" && item.chips && b.kind === "text" && b.text === item.text ? chipRanges(item.text, item.chips) : undefined}
             mentions={bubbleMentions}
             onMentionPress={onMentionPress}
           />
@@ -2137,6 +2140,7 @@ function BubbleView({
   answers,
   holdsBlocks = true,
   mentioned = false,
+  chips,
   mentions,
   onMentionPress,
 }: {
@@ -2154,6 +2158,7 @@ function BubbleView({
   answers?: Answers | undefined;
   holdsBlocks?: boolean;
   mentioned?: boolean;
+  chips?: readonly DraftChip[] | undefined;
   mentions?: readonly BubbleMention[] | undefined;
   onMentionPress?: ((mention: BubbleMention) => void) | undefined;
 }) {
@@ -2175,7 +2180,7 @@ function BubbleView({
             ) : (
               <Bubble side="them" mentioned={mentioned}>
                 {answers === undefined ? null : <Quote who={answers.by} quote={answers.quote} onAccent={false} onPress={() => actions.jumpTo(answers.messageId)} />}
-                <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} holdsBlocks={holdsBlocks} mentions={mentions} onMentionPress={onMentionPress} />
+                <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} holdsBlocks={holdsBlocks} chips={chips} mentions={mentions} onMentionPress={onMentionPress} />
               </Bubble>
             )
           }

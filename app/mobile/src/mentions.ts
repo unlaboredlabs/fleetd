@@ -87,7 +87,7 @@ const canEndAt = (text: string, index: number): boolean => index >= text.length 
 const MAX_QUERY = 48;
 
 /** Computes the minimal `[start, oldEnd) -> [start, newEnd)` edit diff between `prevText` and `nextText`. */
-const textDiff = (prevText: string, nextText: string): { readonly start: number; readonly oldEnd: number; readonly newEnd: number } => {
+export const textDiff = (prevText: string, nextText: string): { readonly start: number; readonly oldEnd: number; readonly newEnd: number } => {
   const minLen = Math.min(prevText.length, nextText.length);
   let start = 0;
   while (start < minLen && prevText[start] === nextText[start]) start += 1;
@@ -241,6 +241,7 @@ export const removeMention = (
   text: string,
   chosen: readonly DraftMention[],
   key: string,
+  onEdit?: (before: string, after: string) => void,
 ): { readonly text: string; readonly mentions: readonly DraftMention[] } => {
   const targets = [...chosen].filter((m) => mentionKey(m) === key).sort((a, b) => b.start - a.start);
   if (targets.length === 0) return { text, mentions: chosen };
@@ -251,6 +252,7 @@ export const removeMention = (
     const after = out.slice(t.end);
     const next = after.startsWith(" ") ? before + after.slice(1) : before.endsWith(" ") ? before.slice(0, -1) + after : before + after;
     current = adjustMentions(out, next, current.filter((m) => m !== t));
+    onEdit?.(out, next);
     out = next;
   }
   return { text: out, mentions: current.filter((m) => mentionKey(m) !== key) };

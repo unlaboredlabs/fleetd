@@ -5,6 +5,7 @@
 // deletes it, 24 h after its upload if no message used it: after that it asks to be attached again (`expired`).
 import type { AttachmentRef } from "./desktop";
 import type { DraftMention } from "./mentions";
+import { chipRanges, type DraftChip } from "./modelChips";
 import type { Key } from "./store";
 
 /** A file on its way into the message: a picture's own uri for its thumbnail, its progress, then the hub's reference. */
@@ -34,6 +35,7 @@ export interface Draft {
   readonly reply: DraftReply | undefined;
   /** Structured `@` mentions chosen in the composer, tracked by their `[start, end)` span in `text`. */
   readonly mentions?: readonly DraftMention[];
+  readonly chips?: readonly DraftChip[];
 }
 
 export type Drafts = Readonly<Record<Key, Draft>>;
@@ -148,12 +150,14 @@ export const parseDrafts = (v: unknown, now: number): Drafts => {
     const d = raw as Record<string, unknown>;
     const text = str(d.text) ? d.text : "";
     const mentions = Array.isArray(d.mentions) ? d.mentions.flatMap((m) => mentionOf(m, text) ?? []) : [];
+    const chips = Array.isArray(d.chips) ? chipRanges(text, d.chips.filter((chip) => chip && str(chip.model))) : [];
     const draft = expired(
       {
         text,
         files: Array.isArray(d.files) ? d.files.flatMap((f) => fileOf(f) ?? []) : [],
         reply: replyOf(d.reply),
         ...(mentions.length > 0 ? { mentions } : {}),
+        ...(chips.length > 0 ? { chips } : {}),
       },
       now,
     );
