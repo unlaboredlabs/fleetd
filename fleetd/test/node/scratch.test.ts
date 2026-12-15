@@ -242,6 +242,33 @@ test.each(["ignored", "tracked", "unpushed"])("a retained %s change loses only p
   }
 });
 
+test.each(["tracked", "unpushed"])("an expired ignored file is freed and logged while the %s work stays", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    const tracked = join(path, "Cargo.lock");
+    writeFileSync(tracked, "edit");
+    if (kind === "unpushed") expect(git(path, "commit", "-qam", "local").status).toBe(0);
+    mkdirSync(join(path, "target"));
+    const draft = join(path, "target/draft");
+    writeFileSync(draft, "unknown");
+    const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(existsSync(draft)).toBe(true);
+    const db = kit.service.storage.db;
+    db.run("UPDATE storage_ignored SET ended = 0");
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(existsSync(draft)).toBe(false);
+    expect(readFileSync(tracked, "utf8")).toBe("edit");
+    expect(db.query("SELECT path FROM storage_freed WHERE owner = 'session:writer' AND kind = 'worktree'").values()).toEqual([[draft]]);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test.each([false, true])("the ledger records freed setup output and holds only an unknown draft (draft: %s)", async (draft) => {
   const kit = await nodeKit();
   try {

@@ -80,9 +80,10 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
   }
   const unknown = paths.filter((path) => !known.has(path));
   const held = unknown.length > 0 && !(entry && storage?.releaseIgnored(entry.owner));
-  if ((held || retained) && known.size && root === ownerPath && entry && storage && !storage.held(entry.owner)) {
+  const disposable = held ? [...known] : paths;
+  if ((held || retained) && disposable.length && root === ownerPath && entry && storage && !storage.held(entry.owner)) {
     invalidate?.();
-    const files = [...known].map((path) => join(root, path));
+    const files = disposable.map((path) => join(root, path));
     for (let offset = 0; offset < files.length; offset += 64) {
       const batch = files.slice(offset, offset + 64);
       const results = await Promise.allSettled(batch.map((file) => unlink(file)));
