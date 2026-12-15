@@ -4,7 +4,7 @@
 // nothing.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { ReviewSpawn, TrainHost } from "../src/hub/train/host.ts";
-import { CHECKER_PROMPT, HOLD_MS, RUN_MAX_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
+import { CHECKER_PROMPT, commands, HOLD_MS, parseConfig, RUN_MAX_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
 import { refusePlaceholder } from "../src/hub/reviews/verdict_input.ts";
 import { SCREENS_HOLD } from "../src/hub/reviews/screens.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -21,7 +21,12 @@ afterEach(() => {
 
 const HIDDEN = "Type Zoë as the name and press Enter";
 const STEPS: UserStep[] = [{ text: "Open Settings, then General" }, { text: HIDDEN, hidden: true }, { text: "Save, and see the name in the sidebar" }];
-const CONFIG = JSON.stringify({ paths: ["app/**", "!**/*.test.ts"], build: "scripts/screen-check.sh build", start: "scripts/screen-check.sh start" });
+const CONFIG = JSON.stringify({
+  paths: ["app/**", "!**/*.test.ts"],
+  build: "scripts/screen-check.sh build",
+  start: "scripts/screen-check.sh start",
+  startFresh: "scripts/screen-check.sh start --fresh",
+});
 
 type Finding = { severity: "blocking" | "nonBlocking"; claim: string };
 
@@ -47,6 +52,23 @@ function lab(steps: UserStep[] | null = STEPS, config = CONFIG) {
   };
   return { k, reviews, checks: () => ids(true), reviewers: () => ids(false), verdict, ended, body: (n: number) => k.gh.pulls.get(n)!.body };
 }
+
+test("first-run checks only switch commands in repos that opt in", () => {
+  const steps = [{ text: "Open the first-run screen" }];
+  expect(commands(parseConfig(CONFIG), steps).start).toBe("scripts/screen-check.sh start --fresh");
+  expect(commands({ paths: ["app/**"], start: "open-app" }, steps).start).toBe("open-app");
+});
+
+test("new owners get the repo's fresh workspace on both attempts without passing step text to the launcher", async () => {
+  const { k, checks, verdict } = lab([{ text: "Open the app as a brand-new owner with no model connected", hidden: true }]);
+  k.pr(7, "fleetd/T7-a", { "app/start.tsx": "x\n" });
+  const change = await k.enqueue(7);
+  await verdict(checks()[0]!, change.headSha, [{ severity: "blocking", claim: "Step 1: the app is blank" }]);
+  expect(k.host.spawns.flatMap((spawn) => spawn.screens ? [spawn.screens.start] : [])).toEqual([
+    "scripts/screen-check.sh start --fresh",
+    "scripts/screen-check.sh start --fresh",
+  ]);
+});
 
 test("a hidden step that fails twice holds the merge and goes to the writer once; its words stay in the hub", async () => {
   const { k, reviews, checks, reviewers, verdict, body } = lab();
