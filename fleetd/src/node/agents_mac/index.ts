@@ -40,7 +40,7 @@ import { CAP_SCREEN_CONTROL } from "../../shared/screens_wire.ts";
 import type { Node } from "../api.ts";
 import type { NodeConfig } from "../config.ts";
 import { grant, readMac, run as runChecks, screenCapture } from "./checks.ts";
-import { checkedFile, health, type MacHealth, type MacLink, user, writeHealth, writeLink } from "./common.ts";
+import { checkedFile, health, type MacHealth, type MacLink, user, withAppChecks, writeHealth, writeLink } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import { hasTailscale } from "../../shared/tailnet_local.ts";
 import { spawnOutside } from "../../update/service.ts";
@@ -172,7 +172,7 @@ export class AgentsMac {
 
   /** Holds `h`, with the grants a fresh process found, for the heartbeat and in the health file for setup. */
   publish(h: MacHealth): void {
-    const granted = this.fresh ? overlay(h, this.fresh) : h;
+    const granted = withAppChecks(this.home, this.fresh ? overlay(h, this.fresh) : h);
     const shown = process.platform === "darwin" || this.captured !== undefined ? withCapture(granted, this.captured) : granted;
     writeHealth(this.home, shown);
     this.last = shown;

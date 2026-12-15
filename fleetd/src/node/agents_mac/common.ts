@@ -10,6 +10,8 @@ export type MacCheck = MacHealth["checks"][number];
 export type MacCheckId =
   | "developer"
   | "xcode"
+  | "command_line_tools"
+  | "cocoapods"
   | "ios_runtime"
   | "accessibility"
   | "screen_recording"
@@ -46,6 +48,27 @@ export const toolsDir = (home: string) => join(home, "mac");
 /** Where the node writes its last checks, after each run and each new read of the grants, for setup to read on the Mac
  * itself: the app's "Set up this Mac for agents" and `fleetd init --mac`. */
 export const healthFile = (home: string) => join(home, "mac-health.json");
+
+const appIds = new Set(["notifications", "automation", "local_network"]);
+
+export function withAppChecks(home: string, current: MacHealth): MacHealth {
+  const checks = current.checks.filter(({ id }) => !appIds.has(id));
+  try {
+    const file = join(home, "mac-app-checks.json");
+    const stat = statSync(file);
+    if (stat.isFile() && stat.size <= 16_384) {
+      const rows = JSON.parse(readFileSync(file, "utf8"));
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (!appIds.has(row?.id) || checks.some(({ id }) => id === row.id)) continue;
+          if (!["ok", "warn", "fail", "unknown"].includes(row.state) || typeof row.message !== "string") continue;
+          checks.push({ id: row.id, state: row.state, message: clip(row.message, 500), ...(typeof row.fix === "string" ? { fix: clip(row.fix, 300) } : {}) });
+        }
+      }
+    }
+  } catch {}
+  return { ...current, checks };
+}
 
 export function writeHealth(home: string, h: MacHealth): void {
   // Whole or not at all, for a reader polling it.
