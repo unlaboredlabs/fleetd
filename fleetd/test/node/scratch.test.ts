@@ -94,9 +94,10 @@ test("a full worktree volume pauses starts despite a roomy host and reports ende
   const worktrees = spyOn(clone, "worktrees").mockImplementation((_, project) => join(volume, project));
   const statfs = fs.statfsSync;
   let free = 1.3e9;
+  let size = 64e9;
   let hostFree = 440e9;
   const space = spyOn(fs, "statfsSync").mockImplementation(((path: string) => ({
-    ...statfs(kit.node), bsize: 1, blocks: path === volume ? 64e9 : 1800e9, bavail: path === volume ? free : hostFree,
+    ...statfs(kit.node), bsize: 1, blocks: path === volume ? size : 1800e9, bavail: path === volume ? free : hostFree,
   })) as typeof fs.statfsSync);
   try {
     for (let index = 0; index < 64; index++) {
@@ -126,9 +127,17 @@ test("a full worktree volume pauses starts despite a roomy host and reports ende
     free = 30e9;
     expect(why(beat(), true)).toBeUndefined();
     expect(diskRoom(beat())).toBe(2);
-    hostFree = 90e9;
+    size = 192 * 2 ** 30;
+    free = 26e9;
+    hostFree = 99e9;
     expect(why(beat(), false)).toContain("node home");
     expect(diskRoom(beat())).toBe(0);
+    hostFree = 108e9;
+    expect(diskRoom(beat())).toBe(1);
+    expect(why(beat(), false)).toBeUndefined();
+    expect(why(beat(), true)).toBe("node home has 108 GB free (resume at 110 GB)");
+    hostFree = 110e9;
+    expect(why(beat(), true)).toBeUndefined();
   } finally {
     space.mockRestore();
     worktrees.mockRestore();

@@ -83,8 +83,8 @@ function limitingDisk(home: string, minFreeGb?: number): NodeDisk | undefined {
     if (!mounted(home)) return scratch;
     const volume = disk(join(home, "worktrees", ".cow"), minFreeGb);
     if (volume && (!scratch || volume.freeBytes - volume.minFreeBytes <= scratch.freeBytes - scratch.minFreeBytes))
-      return { ...volume, volume: "worktrees" };
-    if (scratch) return { ...scratch, volume: "home" };
+      return { ...volume, volume: "worktrees", other: scratch && { ...scratch, volume: "home" } };
+    if (scratch) return { ...scratch, volume: "home", other: volume && { ...volume, volume: "worktrees" } };
   } catch {}
   return scratch;
 }
