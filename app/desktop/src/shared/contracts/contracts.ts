@@ -664,6 +664,54 @@ export type KnownAiSpeed = "fast" | "ultrafast";
 /** KnownAiSpeed, or a value from a newer hub. */
 export type AiSpeed = KnownAiSpeed | (string & {});
 
+export type ModelChip = {
+  model: ModelName;
+  effort?: Effort;
+  speed?: KnownAiSpeed;
+};
+
+export type ChatChip = {
+  model: ModelName;
+  effort?: Effort;
+  speed?: KnownAiSpeed;
+  start?: number;
+  end?: number;
+};
+
+export type AiChipModel = {
+  model: ModelName;
+  name: string;
+  efforts: Effort[];
+  speeds: KnownAiSpeed[];
+};
+
+export type AiChipCatalogInput = { [key: string]: unknown };
+export type AiChipCatalogOutput = {
+  models: AiChipModel[];
+};
+
+export type AiPreset = {
+  model: ModelName;
+  effort?: Effort;
+  speed?: KnownAiSpeed;
+  name: string;
+};
+export type AiPresetsGetInput = { [key: string]: unknown };
+export type AiPresetsGetOutput = {
+  presets: AiPreset[];
+};
+export type AiPresetAddInput = AiPreset;
+export type AiPresetAddOutput = AiPresetsGetOutput;
+export type AiPresetRenameInput = {
+  name: string;
+  newName: string;
+};
+export type AiPresetRenameOutput = AiPresetsGetOutput;
+export type AiPresetDeleteInput = {
+  name: string;
+};
+export type AiPresetDeleteOutput = AiPresetsGetOutput;
+
 /** A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company. */
 export type AiModel = {
   company: AiCompany;
@@ -2744,6 +2792,7 @@ export type ChatMentionEventData = {
 };
 
 export type ChatMessage = {
+  chips?: ChatChip[];
   /**
    * The person's messages a final lead message answers: the ids (`[m12]`) its bubbles of words open with, each once, in
    * order; empty for one that names none (blocks alone, a check-in offer). It answers these alone. One naming none
@@ -3093,6 +3142,7 @@ export type ChatReplyTo = {
 export type ChatRequestId = string;
 
 export type ChatSendInput = {
+  chips?: ChatChip[];
   /** From attachment_put. */
   attachments?: AttachmentId[];
   /** A human key: where it is written. Absent means the app. */
@@ -7783,6 +7833,7 @@ export type ReviewSlot = {
   effort: Effort;
   mandate?: "required" | "exact";
   model: ModelName;
+  speed?: KnownAiSpeed;
 };
 
 export type ReviewAssignment = {
@@ -13273,12 +13324,17 @@ export interface ToolMap {
   agent_messages: { input: AgentMessagesInput; output: AgentMessagesOutput };
   agent_work: { input: AgentWorkInput; output: AgentWorkOutput };
   agents_list: { input: AgentsListInput; output: AgentsListOutput };
+  ai_chip_catalog: { input: AiChipCatalogInput; output: AiChipCatalogOutput };
   ai_model_add: { input: AiModelAddInput; output: AiModelAddOutput };
   ai_model_remove: { input: AiModelRemoveInput; output: AiModelRemoveOutput };
   ai_model_set: { input: AiModelSetInput; output: AiModelSetOutput };
   ai_models_get: { input: AiModelsGetInput; output: AiModelsGetOutput };
   ai_picks_get: { input: AiPicksGetInput; output: AiPicksGetOutput };
   ai_picks_set: { input: AiPicksSetInput; output: AiPicksSetOutput };
+  ai_preset_add: { input: AiPresetAddInput; output: AiPresetAddOutput };
+  ai_preset_delete: { input: AiPresetDeleteInput; output: AiPresetDeleteOutput };
+  ai_preset_rename: { input: AiPresetRenameInput; output: AiPresetRenameOutput };
+  ai_presets_get: { input: AiPresetsGetInput; output: AiPresetsGetOutput };
   antigravity_status: { input: AntigravityStatusInput; output: AntigravityStatusOutput };
   app_build_report: { input: AppBuildReportInput; output: AppBuildReportOutput };
   app_error_report: { input: AppErrorReportInput; output: AppErrorReportOutput };

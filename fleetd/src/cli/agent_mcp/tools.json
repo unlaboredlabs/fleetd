@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: spawn all independent writers this turn; set reviewers per instructions (models and effort). Review needs pr. repo defaults to the PR's or bot's. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. Results wake you.",
+   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: spawn all independent writers this turn; set reviewers per instructions. Match the person's model chips exactly: model, reasoning (reviewer: effort) and speed. Omit speed for Standard. Review needs pr. repo defaults to the PR's or bot's. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. Results wake you.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -64,6 +64,7 @@
      "qa": {
       "type": "boolean"
      },
+     "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
      "reasoning": {
       "enum": [
        "low",
@@ -110,6 +111,7 @@
          ],
          "type": "string"
         },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "mandate": {
          "type": "string",
          "enum": [
@@ -2223,6 +2225,7 @@
          ],
          "type": "string"
         },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "mandate": {
          "type": "string",
          "enum": [
@@ -3167,6 +3170,7 @@
    "/qa": {
     "expected": "a boolean"
    },
+   "/speed": { "variants": ["fast", "ultrafast"], "expected": "string or map" },
    "/reasoning": {
     "variants": [
      "low",
@@ -3195,6 +3199,7 @@
     "fields": [
      "model",
      "effort",
+     "speed",
      "mandate"
     ],
     "expected": "struct Reviewer"
@@ -3202,6 +3207,7 @@
    "/reviewers/*/model": {
     "expected": "a string"
    },
+   "/reviewers/*/speed": { "variants": ["fast", "ultrafast"], "expected": "string or map" },
    "/reviewers/*/effort": {
     "variants": [
      "low",
@@ -4504,6 +4510,7 @@
     "fields": [
      "model",
      "effort",
+     "speed",
      "mandate"
     ],
     "expected": "struct Reviewer"
@@ -4511,6 +4518,7 @@
    "/reviewers/*/model": {
     "expected": "a string"
    },
+   "/reviewers/*/speed": { "variants": ["fast", "ultrafast"], "expected": "string or map" },
    "/reviewers/*/effort": {
     "variants": [
      "low",

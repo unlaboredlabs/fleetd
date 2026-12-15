@@ -1,6 +1,6 @@
 // Task rows: the Task as JSON in `data`, plus the columns queries filter on.
 import type { Database, SQLQueryBindings } from "bun:sqlite";
-import type { ProjectRef, Task, TaskCounts, TaskId, TaskState, ThreadRef, WorkstreamId } from "../../shared/contracts.ts";
+import type { ModelChip, ProjectRef, Task, TaskCounts, TaskId, TaskState, ThreadRef, WorkstreamId } from "../../shared/contracts.ts";
 import type { WorktreeBase } from "../../shared/sessions.ts";
 import * as repos from "../repos/store.ts";
 import type { MonitorWait } from "./render.ts";
@@ -115,6 +115,11 @@ function watchingOf(json: string | null): string[] {
 
 /** Over the hub's one SQLite connection. */
 export const TaskRecords = {
+  modelChip(db: Database, taskId: TaskId): ModelChip | undefined {
+    const row = db.query<{ model_chip: string | null }, [number]>("SELECT model_chip FROM tasks WHERE n = ?").get(numberOf(taskId));
+    return row?.model_chip ? JSON.parse(row.model_chip) : undefined;
+  },
+
   get(db: Database, taskId: TaskId): StoredTask | undefined {
     const row = db.query<Row, [number]>("SELECT data, pending_message FROM tasks WHERE n = ?").get(numberOf(taskId));
     return row ? storedOf(db, row) : undefined;

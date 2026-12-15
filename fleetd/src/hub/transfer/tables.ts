@@ -12,6 +12,7 @@ export const CARRIED = [
   "agent_messages",
   "ai_models",
   "ai_picks",
+  "ai_presets",
   "approval_checks",
   "artifact_versions",
   "attachments",

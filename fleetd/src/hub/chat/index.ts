@@ -316,6 +316,7 @@ export class Chat {
       if (n.person !== undefined) message.person = n.person;
       if (n.lead !== undefined) message.lead = n.lead;
       if (n.mentions !== undefined && n.mentions.length > 0) message.mentions = n.mentions;
+      if (author === "human" && n.chips?.length) message.chips = n.chips;
       if (n.mentionFrom !== undefined) message.mentionFrom = n.mentionFrom;
       if (n.for !== undefined) message.for = n.for;
       if (n.client !== undefined) message.client = n.client;

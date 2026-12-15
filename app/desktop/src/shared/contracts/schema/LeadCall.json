@@ -4331,6 +4331,7 @@
         "qa": {
           "type": "boolean"
         },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "reasoning": {
           "enum": [
             "low",
@@ -4376,6 +4377,7 @@
                 ],
                 "type": "string"
               },
+              "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
               "mandate": {
                 "type": "string",
                 "enum": [
@@ -4902,6 +4904,7 @@
                 ],
                 "type": "string"
               },
+              "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
               "mandate": {
                 "type": "string",
                 "enum": [

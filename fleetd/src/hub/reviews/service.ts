@@ -496,7 +496,7 @@ export class Reviews implements ReviewGate {
       try {
         const task = await this.host.spawnReview({ projectRef: change.projectRef, workstreamId: change.workstreamId,
           by: REVIEWS_BY, title: reviewTitle(pull?.title, change.prNumber), prompt, pr: change.prUrl,
-          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind });
+          model: slot.model, reasoning: slot.effort, ...(slot.speed ? { speed: slot.speed } : {}), company, lane: "reviewer", onReviewCreated: bind });
         if (!slot.taskId) bind(task.taskId);
       } catch (error) {
         slot.failure = redact(oneLine(String(error), 500));
@@ -696,9 +696,9 @@ export class Reviews implements ReviewGate {
         const { change, assignment } = current();
         const issue = reviewerError(input.reviewers, assignment.models);
         if (issue) throw new ToolError("invalid", issue);
-        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort]).sort());
+        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort, slot.speed]).sort());
         if (picks(assignment.reviewers) === picks(input.reviewers)) throw new ToolError("invalid", "Choose a different reviewer list.");
-        const slots: Slot[] = input.reviewers.map(({ model, effort }) => ({ model, effort, mandate: "exact" }));
+        const slots: Slot[] = roster(input.reviewers).map(slot => ({ ...slot, mandate: "exact" }));
         const retained = [...(run.retained ?? []), ...(run.settled?.filter(f => f.bucket === "note") ?? [])];
         const earlier = this.prior(change.changeId, run, retained);
         const retiring = [...(run.retiring ?? [])];

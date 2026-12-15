@@ -9,6 +9,7 @@ import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "../leads/index.ts";
+import { orderChips } from "../leads/chips.ts";
 import { busy } from "../leads/stalled.ts";
 import { orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
 import { orderRefusal as claudeRefusal, taskAccountKey } from "../claude_accounts/index.ts";
@@ -17,7 +18,7 @@ import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
 import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
-import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
+import { companyOf, defaultEffortOf, pinned, type RunsOn, speedFlags } from "../../shared/ai_models.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { roster, type Reviewer, type Slot } from "../reviews/plan.ts";
@@ -242,8 +243,11 @@ export class HubHost implements TrainHost {
 
   async spawnReview(spawn: ReviewSpawn): Promise<TaskView> {
     let reviewProfile = spawn.profile;
-    if (reviewProfile === undefined && spawn.model !== undefined) {
-      const on = pinned({ model: spawn.model, reasoning: spawn.reasoning ?? defaultEffortOf(spawn.model) });
+    const checker = spawn.screens && orderChips(this.hub, spawn.workstreamId)[0];
+    if (checker) {
+      reviewProfile = this.profileFor(pinned({ model: checker.model, reasoning: checker.effort ?? defaultEffortOf(checker.model), ...speedFlags(checker.speed) }, true));
+    } else if (reviewProfile === undefined && spawn.model !== undefined) {
+      const on = pinned({ model: spawn.model, reasoning: spawn.reasoning ?? defaultEffortOf(spawn.model), ...speedFlags(spawn.speed) }, true);
       if (spawn.reasoning && on.effort !== spawn.reasoning) throw new Error("This reviewer does not support the requested effort.");
       reviewProfile = this.profileFor(on);
     }

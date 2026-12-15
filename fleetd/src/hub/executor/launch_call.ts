@@ -2,7 +2,7 @@
 // launch's input and options, a project's tool rules, a profile as an older node reads it, and the call itself.
 import type { Whose } from "../claude_accounts/setup.ts";
 import { companyOf } from "../../shared/ai_models.ts";
-import type { ClaudeAccount, Effort, MachineId, PersonId, ProjectRef, WorktreeSetup } from "../../shared/contracts.ts";
+import type { ClaudeAccount, Effort, MachineId, ModelChip, PersonId, ProjectRef, WorktreeSetup } from "../../shared/contracts.ts";
 import type {
   McpAgentRole,
   McpSessionConfig,
@@ -37,6 +37,7 @@ export type LaunchInput = {
 };
 
 export type LaunchOptions = {
+  chip?: ModelChip;
   /** A lead launch takes its model and speed from the same snapshot as its prompt, even across a profile edit. */
   leadChoice?: Chosen;
   /** The receipt tag for held messages in a fresh worker's prompt. */
@@ -113,7 +114,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
   const effort = options.model?.[1] ?? chosen?.effort;
   // A speed is the pick's: a launch on a model of its own (the approval checker's) runs at Standard, never at a paid
   // speed the bot's pick chose for another model.
-  const speed = options.model === undefined ? chosen : undefined;
+  const speed = options.model === undefined || (options.exactReview && model === chosen?.model && effort === chosen?.effort) ? chosen : undefined;
   // Kept on the wire for older nodes that still read launch.helperModel for ANTHROPIC_DEFAULT_HAIKU_MODEL.
   const helperModel = model !== undefined && companyOf(model) === "claude" ? model : undefined;
   const call: SessionLaunch = {

@@ -224,3 +224,13 @@ export function requester(hub: Hub, r: ProjectRef): PersonRef | undefined {
   const origin = leadOrigin(hub, r);
   return origin.kind === "person" ? origin.person : undefined;
 }
+
+export function turnChipSets(hub: Hub, project: ProjectRef) {
+  const lead = new LeadRecords(hub.db).leadGet(project);
+  if (!lead || lead.removed) return [];
+  const turn = turnMessages(hub, project, threadOf(lead));
+  return (turn?.messageIds ?? []).flatMap(id => {
+    const message = chat(hub).byId(id);
+    return message?.author === "human" && !message.history && !message.turnStopped && same(message.projectRef, project) && message.chips?.length ? [message.chips] : [];
+  });
+}

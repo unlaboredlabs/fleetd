@@ -5,6 +5,7 @@ import type { Caller } from "../api/registry.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
 import { requireChangeOrders } from "../leads/order_account.ts";
+import { orderChips, requireChip } from "../leads/chips.ts";
 import { administrator } from "../people/tools.ts";
 import { trainArea } from "../train/index.ts";
 
@@ -34,9 +35,13 @@ export function ownerAssignment(hub: Hub, caller: Caller, change: Change) {
 
 export async function amendReview(hub: Hub, caller: Caller, input: ReviewAmendInput): Promise<ReviewAmendOutput> {
   owner(hub, caller);
-  await trainArea(hub).reviews.amend(input, change => authorize(hub, caller, change), (change, before, after, supersededChoice) => {
+  await trainArea(hub).reviews.amend(input, change => {
+    authorize(hub, caller, change);
+    const chips = orderChips(hub, change.workstreamId);
+    for (const reviewer of input.reviewers) requireChip(chips, reviewer, "Reviewer");
+  }, (change, before, after, supersededChoice) => {
     const target = `${change.repo}#${change.prNumber}`;
-    const label = (slots: ReviewSlot[]) => slots.map(slot => `${slot.model} (${slot.effort})`).join(", ");
+    const label = (slots: ReviewSlot[]) => slots.map(slot => `${slot.model} (${slot.effort}${slot.speed ? ` ${slot.speed}` : ""})`).join(", ");
     auditLog(hub).write({
       kind: "bot.settings", actor: actorOf(hub, caller), bot: botOf(hub, change.projectRef), target,
       summary: `Changed reviewers on ${target} from ${label(before)} to ${label(after)}`,

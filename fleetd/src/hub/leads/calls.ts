@@ -8,6 +8,8 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { requireOrderAccount } from "./order_account.ts";
 import { briefSteps, proofOn } from "./steps.ts";
 import { workstreams } from "./workstreams.ts";
+import { bindChips } from "./chips.ts";
+import { turnChipSets } from "./inputs.ts";
 
 /** Each open is a new workstream: a fresh key, never deduped. */
 const requestId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
@@ -30,7 +32,9 @@ export function registerLeadCalls(hub: Hub): void {
     if (caller.agent.kind !== "lead") throw new ToolError("forbidden", "Only the lead can brief an order.", "Send your request from the signed-in app.");
     if (c.workstreamId !== undefined) {
       requireOrderAccount(hub, caller.projectRef, c.workstreamId);
-      return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked, c.recurred === true);
+      const result = ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked, c.recurred === true);
+      bindChips(hub, c.workstreamId, turnChipSets(hub, caller.projectRef).flat());
+      return result;
     }
     const { workstreamId } = ws.open(
       {

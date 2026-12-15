@@ -37,7 +37,7 @@ export function replanError(current: readonly Reviewer[], proposed: readonly Rev
   const available = proposed.filter(s => nextExact || s.mandate === "required");
   for (const slot of current) {
     if (!exact && !slot.mandate) continue;
-    const match = available.findIndex(s => s.model === slot.model && s.effort === slot.effort);
+    const match = available.findIndex(s => s.model === slot.model && s.effort === slot.effort && s.speed === slot.speed);
     if (match < 0) return `The person mandated ${slot.model} at ${slot.effort} effort. Restore that choice. Edits to instructions apply only to future assignments.`;
     available.splice(match, 1);
   }
@@ -120,7 +120,9 @@ export type Run = {
   answered?: string;
 };
 
-export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, mandate }) => ({ model, effort, ...(mandate ? { mandate } : {}) }));
+export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, speed, mandate }) => ({
+  model, effort, ...(speed ? { speed } : {}), ...(mandate ? { mandate } : {}),
+}));
 export const openFindings = (run: Run) => (run.settled ?? run.earlier).filter(f => f.bucket === "must");
 
 export function reviewRequestKind(run: Run, input: ReviewDecision, pending = run.pending): Pending["kind"] | undefined {

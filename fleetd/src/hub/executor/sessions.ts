@@ -2,6 +2,7 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
+import { speedOf } from "../../shared/ai_models.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
@@ -211,6 +212,10 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   const skills = skillBundles(hub, r);
   if (chosen && !nodeCan(hub, m, CAP_PROFILE_NAMES)) chosen = oldNodeLaunch(chosen);
+  const chip = options.chip;
+  if (chip && (!chosen || chosen.model !== chip.model || chosen.effort !== chip.effort || speedOf(chosen) !== chip.speed)) {
+    throw ExecutorError.failed(m, "launch", "This agent's assigned model, effort or speed is no longer available. Restore the model chip and retry.");
+  }
   const system = input.systemPrompt?.trimEnd();
   let systemPrompt: string | undefined;
   let prompt = input.prompt;

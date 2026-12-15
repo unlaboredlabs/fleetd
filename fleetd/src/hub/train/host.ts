@@ -1,7 +1,7 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { AiCompany, AiModel, Brief, Change, Effort, Merger, MergeMode, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, Brief, Change, Effort, KnownAiSpeed, Merger, MergeMode, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import type { Slot } from "../reviews/plan.ts";
@@ -61,6 +61,7 @@ export type ReviewSpawn = {
   profile?: string;
   model?: string;
   reasoning?: Effort;
+  speed?: KnownAiSpeed;
   company?: AiCompany;
   lane?: Lane;
   onReviewCreated?: (taskId: string) => void;

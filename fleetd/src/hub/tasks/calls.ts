@@ -5,6 +5,7 @@ import { internalError, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import { type LaunchAt, requireTurnAccount } from "../leads/order_account.ts";
+import { leadChips } from "../leads/chips.ts";
 import { modelOf } from "./ports.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
@@ -104,10 +105,12 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
-      if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
+      const chips = leadChips(hub, r, spawn.workstreamId);
+      if (chips.length) spawn.chipBound = true;
+      else if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
       requireTurnAccount(hub, caller, spawn.workstreamId, undefined, await spawnLaunch(hub, t, r, spawn));
-      const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
-      const spawned = await t.spawnNoted(lead, spawn);
+      const asked = !chips.length && spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
+      const spawned = await t.spawnNoted({ ...lead, chips }, spawn);
       const task = spawned.task;
       const based = task.base ? `Its worktree is ${baseLine(task.base, t.nowIso())}.` : undefined;
       const also = await t.alsoWriting(task, spawned.observed);
@@ -195,14 +198,7 @@ export function registerLeadCalls(hub: Hub): void {
  * lead's, once the bot moved); undefined when that can't be read yet (the spawn then refuses on its own). */
 async function spawnLaunch(hub: Hub, t: Tasks, r: ProjectRef, spawn: SpawnInput): Promise<LaunchAt | undefined> {
   try {
-    const profile = t.ports.spawnProfile(r, {
-      kind: spawn.kind,
-      ...(spawn.model !== undefined ? { model: spawn.model } : {}),
-      ...(spawn.reasoning !== undefined ? { reasoning: spawn.reasoning } : {}),
-      ...(spawn.profile !== undefined ? { profile: spawn.profile } : {}),
-      ...(spawn.reviewProfile !== undefined ? { reviewProfile: spawn.reviewProfile } : {}),
-      ...(spawn.routine === true ? { routine: true } : {}),
-    });
+    const profile = t.ports.spawnProfile(r, spawn);
     const model = modelOf(hub, r, profile);
     return model === undefined ? undefined : { model, machine: await t.spawnMachine(r, spawn) };
   } catch {
