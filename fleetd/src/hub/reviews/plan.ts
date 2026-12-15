@@ -103,6 +103,7 @@ export type Slot = Reviewer & {
   waiting?: string;
   scope?: { reportId: number; notes: number[] };
   substitutedFor?: string;
+  substitutionReason?: "usage limit" | "out of credits";
 };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
@@ -129,8 +130,13 @@ export type Run = {
   answered?: string;
 };
 
-export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, speed, mandate }) => ({
+const reviewer = ({ model, effort, speed, mandate }: Slot): Reviewer => ({
   model, effort, ...(speed ? { speed } : {}), ...(mandate ? { mandate } : {}),
+});
+export const roster = (slots: readonly Slot[]) => slots.map(reviewer);
+export const readRoster = (slots: readonly Slot[]) => slots.map(slot => ({
+  ...reviewer(slot),
+  ...(slot.substitutedFor ? { substitutedFor: slot.substitutedFor, substitutionReason: slot.substitutionReason } : {}),
 }));
 export const openFindings = (run: Run) => (run.settled ?? run.earlier).filter(f => f.bucket === "must");
 

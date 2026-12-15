@@ -24,7 +24,7 @@ import { findingText, where } from "./finding_text.ts";
 import { BLOCKED_WAKE_MS, heldFor, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { WAIT_BLOCKED } from "../train/records.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
-import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replacementModel, replanError, reviewerError, reviewRequestKind, type Pending, type Run, type Slot, openFindings, roster, scopedVerdict, unchangedFindings } from "./plan.ts";
+import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replacementModel, replanError, reviewerError, reviewRequestKind, type Pending, type Run, type Slot, openFindings, readRoster, roster, scopedVerdict, unchangedFindings } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type StoredFinding } from "./council_view.ts";
 import { getCouncil, listFollowups, listRounds, putRound, recordChoice, type RecordedChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
@@ -526,7 +526,8 @@ export class Reviews implements ReviewGate {
       const model = replacementModel(slot, run.slots, fallback.picks, fallback.models, exhausted);
       if (!model) continue;
       if (slot.taskId) retired.push(slot.taskId);
-      const replacement: Slot = { model, effort: slot.effort, slotId: slot.slotId, substitutedFor: slot.substitutedFor ?? slot.model };
+      const replacement: Slot = { model, effort: slot.effort, slotId: slot.slotId, substitutedFor: slot.substitutedFor ?? slot.model,
+        substitutionReason: slot.substitutionReason ?? (slot.waiting ? "usage limit" : "out of credits") };
       run.slots[run.slots.indexOf(slot)] = replacement;
       notices.push(`Review at ${short(run.headSha)}: ${slot.model} ran out of ${slot.waiting ? "usage" : "credit"}. Substituting ${model} at ${slot.effort} effort.`);
     }
@@ -792,7 +793,7 @@ export class Reviews implements ReviewGate {
           next = await this.begin(change, run, undefined, action === "retry" ? undefined : reviewers);
         } else {
           stopped.push(...failed);
-          next.slots = roster(reviewers).map((pick, i) => {
+          next.slots = (action === "retry" ? readRoster(run.slots) : roster(reviewers)).map((pick, i) => {
             const prior = action === "retry" ? run.slots[i] : undefined;
             return prior && !prior.failure ? prior : { ...pick, slotId: prior?.slotId };
           });
