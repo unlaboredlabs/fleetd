@@ -91,7 +91,7 @@ SUBAGENT = line("2026-12-15T10:02:00Z", "subagent")
 REVIEW = line("2026-12-15T10:30:00.123Z", "codex review") + line("2026-12-15T10:31:00Z", "fetched https://example.com/x")
 SCREENS = line("2026-12-15T10:40:00Z", "screenshot")
 LEAD_BEFORE = line("2026-12-15T09:00:00Z", "earlier order")
-LEAD_IN = line("2026-12-15T10:15:00Z", "dispatch T10") + b'{"untimed": "follows the line before"}\n'
+LEAD_IN = line("2026-12-15T10:15:00Z", "W7: dispatch T10") + b'{"untimed": "follows the line before"}\n'
 LEAD_AFTER = line("2026-12-15T12:00:00Z", "later order")
 LEAD = LEAD_BEFORE + LEAD_IN + LEAD_AFTER
 
@@ -185,6 +185,16 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("1 gaps", err.getvalue())
 
+    def test_a_missing_main_claude_transcript_is_a_gap_even_beside_subagent_files(self):
+        standard(self.node)
+        (self.node.claude / "projects" / "-work-writer-1" / "writer-1.jsonl").unlink()
+        with self.assertRaises(bench_sessions.Gaps) as caught:
+            bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual([(g["sessionId"], g["reason"]) for g in caught.exception.manifest["gaps"]],
+                         [("writer-1", "claude transcript not found")])
+        roster = json.loads((self.out / "sessions.json").read_text())
+        self.assertIsNone(next(s for s in roster["sessions"] if s["sessionId"] == "writer-1")["requests"])
+
     def test_a_codex_thread_without_its_rollout_is_a_gap(self):
         standard(self.node)
         self.node.session("review-2", title="T16: Review", model="gpt-6.3-astra", order="W7", mcp="reviewer")
@@ -202,6 +212,37 @@ class CollectTests(unittest.TestCase):
             bench_sessions.collect(self.node.home, "W7", self.out)
         self.assertEqual([g["sessionId"] for g in caught.exception.manifest["gaps"]], [None])
         self.assertIn("no lead", caught.exception.manifest["gaps"][0]["reason"])
+
+    def test_a_lead_overlapping_the_window_without_naming_the_order_is_still_a_gap(self):
+        self.node.session("writer-1", title="T10: Build it", order="W7", mcp="writer")
+        self.node.claude_file("writer-1", WRITER)
+        self.node.session("lead-1", role="lead", mcp="lead", created="2026-12-15T09:00:00.000Z")
+        self.node.claude_file("lead-1", line("2026-12-15T10:15:00Z", "W70: another order"))
+        _, gaps, _ = bench_sessions.plan(self.node.home, "W7")
+        self.assertEqual(gaps, [dict(sessionId=None, reason="no lead transcript of the order's bot names the order")])
+
+    def test_finds_the_bots_lead_when_the_tasks_run_in_an_added_repo(self):
+        self.node.session("writer", project="trial-checkout", order="W7", mcp="writer", usageBotId="bench")
+        self.node.claude_file("writer", WRITER)
+        self.node.session("lead", project="bench", role="lead", mcp="lead", usageBotId="bench")
+        self.node.claude_file("lead", LEAD_IN)
+        self.node.session("other-lead", project="other-bot", role="lead", mcp="lead", usageBotId="other-bot")
+        self.node.claude_file("other-lead", LEAD_IN)
+        for project in (None, "trial-checkout"):
+            sessions, gaps, _ = bench_sessions.plan(self.node.home, "W7", project)
+            self.assertEqual(([r["sessionId"] for r in sessions], gaps), (["writer", "lead"], []), project)
+
+    def test_a_lead_that_queued_the_order_before_any_task_started_is_copied(self):
+        self.node.session("planner", role="lead", mcp="lead", created="2026-12-15T09:00:00.000Z",
+                          updated="2026-12-15T09:03:00.000Z")
+        self.node.claude_file("planner", line("2026-12-15T09:00:30Z", "plan") + line("2026-12-15T09:01:00Z", "W7: queue T10"))
+        self.node.session("writer", order="W7", mcp="writer", title="T10: build it", created="2026-12-15T10:05:00.000Z")
+        self.node.claude_file("writer", line("2026-12-15T10:06:00Z", "T10 started"))
+        self.node.session("successor", role="lead", mcp="lead", created="2026-12-15T10:20:00.000Z")
+        self.node.claude_file("successor", line("2026-12-15T10:21:00Z", "W7: check T10"))
+        result = bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual(([r["sessionId"] for r in result["sessions"]], result["gaps"]), (["writer", "planner", "successor"], []))
+        self.assertEqual(result["window"]["start"], "2026-12-15T09:01:00.000Z")
 
     def test_hosted_sessions_are_gaps(self):
         standard(self.node)
@@ -317,7 +358,8 @@ class CollectTests(unittest.TestCase):
                              enumerate([None, {"total_token_usage": {"x": 1}}, {"total_token_usage": {"x": 1}}, {"total_token_usage": {"x": 2}}]))
         self.node.session("review-2", title="T19: Review", model="gpt-6.3-astra", order="W7", mcp="reviewer")
         self.node.codex_file("review-2", "0200-thread", old_codex)
-        lead = (api("l0", "2026-12-15T09:00:00Z", "claude-opus-5-5") + api("l1", "2026-12-15T10:15:00Z", "claude-opus-5-5")
+        named = b'{"timestamp": "2026-12-15T10:14:00Z", "type": "user", "message": "W7 queued"}\n'
+        lead = (api("l0", "2026-12-15T09:00:00Z", "claude-opus-5-5") + named + api("l1", "2026-12-15T10:15:00Z", "claude-opus-5-5")
                 + api("l2", "2026-12-15T12:00:00Z", "claude-opus-5-5"))
         self.node.session("lead-1", role="lead", mcp="lead", created="2026-12-14T00:00:00.000Z", updated="2026-12-15T12:00:00.000Z")
         self.node.claude_file("lead-1", lead)

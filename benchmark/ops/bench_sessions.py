@@ -234,6 +234,34 @@ def _source(root, parts):
     return os.path.join(root.path, *parts)
 
 
+def _stamp(at):
+    return at.astimezone(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _first_mention(sources, pattern):
+    """The earliest time-stamped line naming the order in any of [(root, parts)]: an instant, None when only
+    lines without a time stamp name it, False when none does."""
+    found = False
+    for root, parts in sources:
+        fd = root.open(*parts)
+        if fd is None:
+            continue
+        with os.fdopen(fd, "rb") as stream:
+            for line in stream:
+                if not pattern.search(line):
+                    continue
+                try:
+                    at = _instant(json.loads(line).get("timestamp"))
+                except (ValueError, AttributeError):
+                    at = None
+                if at is None:
+                    found = found or None
+                    continue
+                found = at if not found or at < found else found
+                break
+    return found
+
+
 def plan(node_home, order_id, project_id=None, *, _destination=None):
     """What collect would copy, without copying: (sessions, gaps, meta). Each session's `files` hold
     `source` paths; each is opened again by collect without following symlinks."""
@@ -243,28 +271,52 @@ def plan(node_home, order_id, project_id=None, *, _destination=None):
     roots = {}
     try:
         owner = os.fstat(home.fd).st_uid
-        rows = []
-        for sid, pid, summary, local in _rows(home, _destination):
-            summary, local = json.loads(summary), json.loads(local)
-            if project_id is not None and pid != project_id:
-                continue
-            rows.append((sid, pid, summary, local))
-        order = [r for r in rows if r[3].get("orderId") == order_id]
+        rows = [(sid, pid, json.loads(summary), json.loads(local))
+                for sid, pid, summary, local in _rows(home, _destination)]
+        order = [r for r in rows if r[3].get("orderId") == order_id and project_id in (None, r[1])]
         gaps = []
         meta = dict(orderId=order_id, projectId=project_id, nodeHome=home.path)
         if not order:
             gaps.append(dict(sessionId=None, reason="no session of this order on this node"))
             return [], gaps, dict(meta, window=None, lead=None)
         window = dict(start=min(r[2]["createdAt"] for r in order), end=max(r[2]["updatedAt"] for r in order))
-        projects = {r[1] for r in order}
-        leads = [r for r in rows if r[3].get("role") == "lead" and r[1] in projects
-                 and r[2]["createdAt"] <= window["end"] and r[2]["updatedAt"] >= window["start"]]
+        # A task in an added repo runs under that checkout's project, its lead under the bot's own project. A
+        # usage-tagged launch records the bot in usageBotId (a lead's is its own project).
+        bots = {r[3].get("usageBotId") or r[1] for r in order} | {r[1] for r in order}
+
+        def bot_lead(r):
+            return r[3].get("role") == "lead" and (r[3].get("usageBotId") or r[1]) in bots
+
+        pattern = re.compile(rb"(?<![A-Za-z0-9])" + order_id.encode() + rb"(?![0-9])")
+        mentions = {}
+        for sid, _, summary, local in rows:
+            if not bot_lead((sid, _, summary, local)) or summary["createdAt"] > window["end"] \
+                    or not SESSION.fullmatch(sid) or local.get("hosted"):
+                continue
+            sources = [(home, f["parts"]) for f in _codex_files(home, sid)[1]]
+            config = local.get("configDir")
+            if config not in roots:
+                roots[config] = _config_root(config, owner)
+            if roots[config] is not None:
+                sources += [(roots[config], f["parts"]) for f in _claude_files(roots[config], sid)]
+            at = _first_mention(sources, pattern)
+            if at is not False:
+                mentions[sid] = at
+        # The lead plans and queues an order before any task session exists: the window starts at its first
+        # line naming the order when that is earlier.
+        named = [at for at in mentions.values() if at is not None]
+        if named and _stamp(min(named)) < window["start"]:
+            window["start"] = _stamp(min(named))
+        leads = [r for r in rows if bot_lead(r) and (
+            r[0] in mentions or r[2]["createdAt"] <= window["end"] and r[2]["updatedAt"] >= window["start"])]
         meta.update(window=window, lead=(
-            "Leads are bot-wide threads with no order id on the node. Each lead session of the order's projects "
-            "that overlaps the window (earliest createdAt to latest updatedAt of the order's sessions) is copied "
-            "whole, plus a lead-window file of its lines time-stamped inside the window."))
-        if not leads:
-            gaps.append(dict(sessionId=None, reason="no lead session of the order's projects overlaps its window"))
+            "Leads are bot-wide threads with no order id on the node. The order's bot is each order session's "
+            "usageBotId (or its project). Each lead session of that bot whose transcript names the order id, or "
+            "whose lifetime overlaps the window, is copied whole, plus a lead-window file of its lines time-stamped "
+            "inside the window. The window runs from the earlier of the first order session's createdAt and the "
+            "first lead line naming the order, to the latest updatedAt of the order's sessions."))
+        if not mentions:
+            gaps.append(dict(sessionId=None, reason="no lead transcript of the order's bot names the order"))
         sessions = []
         for (sid, pid, summary, local), scope in [(r, "order") for r in order] + [(r, "bot-wide-lead") for r in leads]:
             if not SESSION.fullmatch(sid):
@@ -312,7 +364,7 @@ def plan(node_home, order_id, project_id=None, *, _destination=None):
                                  source=_source(home, ("sessions", sid, "codex"))))
             if acp is not None and not codex and not claude:
                 gaps.append(dict(sessionId=sid, reason="ACP runner: no local transcript mapping"))
-            if claude_expected and not claude:
+            if (claude_expected or claude) and not any(f["kind"] == "claude" for f in claude):
                 gaps.append(dict(sessionId=sid, reason="claude transcript not found" + (
                     "" if roots[config] else " (config dir missing, symlinked or not the node owner's)"),
                     source=os.path.join(str(config), "projects", "*", sid + ".jsonl")))
