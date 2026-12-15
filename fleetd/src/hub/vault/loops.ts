@@ -142,10 +142,10 @@ export function injected(hub: Hub, r: ProjectRef, order: string | undefined, thr
 }
 
 /**
- * Order variables of orders now closed go for good, as their node files do; but for the value a person entered for
- * the bot's newest request for a key (`isAnswer`): the vault keeps that one, delivered nowhere, so the bot's next
- * order that asks for the key gets it and nobody enters it twice (items.ts `reuseSecret`). It goes once a newer
- * answer to its key takes its place, or when a person deletes it on the bot's Vault page.
+ * Order variables of orders now closed go for good, as their node files do; but for the bot's answer to a key, the
+ * value a person last entered for it (`isAnswer`, of `keyAnswers`): the vault keeps that one, delivered nowhere, so
+ * the bot's next order that asks for the key gets it and nobody enters it twice (items.ts `reuseSecret`). It goes once
+ * a newer answer to its key takes its place, or when a person deletes it on the bot's Vault page.
  */
 export function dropClosed(hub: Hub): void {
   const v = vault(hub);
@@ -155,19 +155,13 @@ export function dropClosed(hub: Hub): void {
          (SELECT 1 FROM workstreams w WHERE 'W' || w.n = vault_items.workstream_id AND w.state = 'open')`,
     )
     .all();
-  // Each bot's newest stored answer per key, read once per bot.
+  // Each bot's answer per key, read once per bot.
   const answers = new Map<string, HumanRequest[]>();
   const kept = (row: ItemRow | undefined): boolean => {
     if (!row || row.machineId === undefined || row.projectId === undefined || row.deletedMs !== undefined) return false;
     const r = { machineId: row.machineId, projectId: row.projectId };
     const key = `${r.machineId}/${r.projectId}`;
-    if (!answers.has(key)) {
-      const newest = new Map<string, HumanRequest>();
-      for (const q of approvals(hub).listQuiet({ projectRef: r, kind: "secret", states: ["stored"] })) {
-        if (q.secret && !newest.has(q.secret.key)) newest.set(q.secret.key, q);
-      }
-      answers.set(key, [...newest.values()]);
-    }
+    if (!answers.has(key)) answers.set(key, [...approvals(hub).answers(r).values()]);
     return answers.get(key)!.some((answer) => isAnswer(answer, row));
   };
   for (const { item_id } of closed) if (!kept(v.store.get(item_id))) v.store.purge(item_id);

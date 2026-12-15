@@ -14,7 +14,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
-import { notDeliveredLine, requestAttention, reusedEvidence, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
+import { keyAnswers, notDeliveredLine, requestAttention, reusedEvidence, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
 import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
 import { answerPrompt, refusePrompt } from "./permissions.ts";
 import {
@@ -379,9 +379,14 @@ export class Approvals {
     return r;
   }
 
-  /** The newest stored answer to `key` in `project`: the value its bot was last given for it. */
+  /** `project`'s answer to each key: the value a person last entered for it, in its newest record (`keyAnswers`). */
+  answers(project: ProjectRef): Map<string, HumanRequest> {
+    return keyAnswers(this.listQuiet({ projectRef: project, kind: "secret", states: ["stored"] }));
+  }
+
+  /** The answer to `key` in `project`: the value its bot was last given for it. */
   answerFor(project: ProjectRef, key: string): HumanRequest | undefined {
-    return this.listQuiet({ projectRef: project, kind: "secret", states: ["stored"] }).find((request) => request.secret?.key === key);
+    return this.answers(project).get(key);
   }
 
   /** An `order:` sink's checks: the project's machine, an open order of the project, and a name not fleetd's own. */

@@ -2,6 +2,7 @@
 // (usage/wire_approvals.rs `request_outcome`, leads/events.rs `Event::Request`).
 import type { Attention, ChatItem, HumanRequest } from "../../shared/contracts.ts";
 import { signInDismissedLine, signInFilledLine } from "./sign_in_rules.ts";
+import { NO_ASK } from "./rules.ts";
 import { parseSecretSink } from "./sink.ts";
 import { clip, shownArgv } from "./text.ts";
 
@@ -29,6 +30,30 @@ const REUSED = "; given again to ";
 
 /** The evidence of the record of `sink` given a kept answer's value as `name`, with nothing entered again. */
 export const reusedEvidence = (fingerprint: string | undefined, sink: string, name: string) => `fingerprint ${fingerprint ?? ""}${REUSED}${sink} as ${name}`;
+
+/**
+ * A bot's answer to each key, of its stored secret requests `stored`, the newest number first: the value a person
+ * entered last, in the newest record that holds it, the person's own or an order's it was given again since
+ * (`reusedEvidence`). A record of an earlier value given again, made while the form for a new one was still open, is
+ * not it, though its number is higher.
+ */
+export function keyAnswers(stored: HumanRequest[]): Map<string, HumanRequest> {
+  const when = (r: HumanRequest) => Date.parse(r.answeredAt ?? "") || 0;
+  const entered = new Map<string, HumanRequest>();
+  for (const r of stored) {
+    if (r.state !== "stored" || !r.secret || r.answeredBy === NO_ASK) continue;
+    const last = entered.get(r.secret.key);
+    if (!last || when(r) > when(last)) entered.set(r.secret.key, r);
+  }
+  const answers = new Map<string, HumanRequest>();
+  for (const r of stored) {
+    if (r.state !== "stored" || !r.secret || answers.has(r.secret.key)) continue;
+    const last = entered.get(r.secret.key);
+    const again = r.answeredBy === NO_ASK && r.secret.fingerprint !== undefined && r.secret.fingerprint === last?.secret?.fingerprint;
+    if (!last || r === last || again) answers.set(r.secret.key, r);
+  }
+  return answers;
+}
 
 /** What a lead is told when its request was answered from the vault. */
 export const reusedNext = (sink: string) =>

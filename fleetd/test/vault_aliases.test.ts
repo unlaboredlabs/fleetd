@@ -368,6 +368,31 @@ test("a locked vault that keeps the key says so and opens no form; unlocked, the
   expect(k.node.orderFiles.get("p1/W9")?.get("SERVICE_FIRST")).toBe("planted-reuse-9");
 });
 
+test("a new value entered after the old one was given again in between is the bot's answer: kept, and what the next order gets", async () => {
+  const a = approvals(k.hub);
+  a.deps.hooks.orderRefusal = async () => undefined;
+  const ask = (n: number, anyway = false) => a.requestSecret(PROJECT, { key: "service.first", sink: `order:${M}:W${n}`, text: "A token", anyway });
+  const submit = (r: { requestId: string }, value: string) => k.call<{ fingerprint: string }>(k.ownerDevice, "secret_submit", { requestId: r.requestId, sealed: b64(seal(k.hubPub(), Buffer.from(value))) });
+  for (const n of [8, 9, 10, 11, 12]) openOrder(n);
+  await submit(await ask(8), "planted-reuse-11");
+  // A form for a new value is open while the old one is given again, to the form's own order and to another.
+  const renewal = await ask(9, true);
+  expect((await ask(9)).state).toBe("stored");
+  expect((await ask(10)).state).toBe("stored");
+  const { fingerprint } = await submit(renewal, "planted-reuse-12");
+  expect(a.answerFor(PROJECT, "service.first")).toMatchObject({ requestId: renewal.requestId, secret: { fingerprint } });
+  // The next order gets the new value, and it is the one kept once every order that had either closed.
+  expect((await ask(11)).secret?.fingerprint).toBe(fingerprint);
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W11")?.get("SERVICE_FIRST")).toBe("planted-reuse-12");
+  k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n < 12").run();
+  dropClosed(k.hub);
+  expect(items()).toMatchObject([{ workstreamId: "W11", meta: { fingerprint } }]);
+  expect((await ask(12)).state).toBe("stored");
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W12")?.get("SERVICE_FIRST")).toBe("planted-reuse-12");
+});
+
 test("`anyway` asks for a new value even when the kept one never reached its file", async () => {
   const a = approvals(k.hub);
   a.deps.hooks.orderRefusal = async () => undefined;
