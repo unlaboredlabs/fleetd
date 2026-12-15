@@ -62,6 +62,7 @@ export type SessionLocal = {
   disallowedTools?: string[];
   allowedOnly?: boolean;
   role?: SessionRole;
+  usageBotId?: string;
   orderId?: string;
   /** The hosted provider the hub's slot board placed its next start in (node/place/hosted.ts); absent: this machine. */
   hosted?: string;

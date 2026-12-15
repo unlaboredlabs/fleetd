@@ -34,6 +34,7 @@ import { errorWords, Problem, useBotLocked } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
 import { TypedDelete } from "./TypedDelete";
+import { SimpleInfo } from "./SimpleInfo";
 
 /** Each project's screen as last read this launch: it opens on that at once, as chat apps' profiles do, while its reads go again. */
 const lastRead = new Map<string, InfoRead>();
@@ -106,6 +107,8 @@ export function Info({ navigation, route }: ChatInfoProps<"Info">) {
   const { state } = useHub();
   const key = route.params.key;
   const project = state.projects?.[key];
+  const title = project?.simpleMode ? project.title : "Info";
+  useLayoutEffect(() => navigation.setOptions({ title }), [navigation, title]);
   if (project === undefined) {
     return (
       <View style={[styles.fill, { backgroundColor: t.bg }]}>
@@ -130,7 +133,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   // Read again when its machine comes back or goes: what its node holds is as of the read.
   const status = state.machines.find((m) => m.machineId === p.machineId)?.status;
   // Read again once the link is live: one read before it (a launch opening on the cached chats) answers offline.
-  const info = useInfo(key, (part) => readInfo(session, p, Date.now(), { skills: false, dms }, part), [session, key, dms, live, status]);
+  const info = useInfo(key, (part) => p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms }, part), [session, key, dms, live, status, p.simpleMode]);
   // Back from a screen it pushed: read again (the first focus is the mount's read).
   const { reload } = info;
   const shown = useRef(false);
@@ -216,6 +219,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       </>
     );
   }
+  if (p.simpleMode) return <SimpleInfo key={key} project={p} navigation={navigation} />;
   const { attention, active, idle, finished } = agentGroups(v?.agents ?? [], now.nowMs);
   const allWorking = active.length > 0 && active.every((agent) => agent.state === "working");
   const agentRow = (agent: AgentLine) => (

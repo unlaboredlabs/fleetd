@@ -166,6 +166,11 @@ export function Settings() {
         {disconnectShown(paired, cloud !== null && account !== null) ? <ListRow title="Disconnect" destructive onPress={disconnect} chevron={false} /> : null}
       </ListSection>
       <CloudSettings plain />
+      {Object.values(state.projects ?? {}).some((project) => project.simpleMode !== undefined) ? (
+        <ListSection plain>
+          <ListRow title="Bots" onPress={() => navigation.navigate("Bots")} />
+        </ListSection>
+      ) : null}
       <ListSection header="Notifications" plain>
         {allowed === undefined ? null : allowed !== "on" ? (
           <ListRow title={allowed === "ask" ? "Turn On Notifications" : "Notifications"} {...(allowed === "off" ? { value: "Off" } : {})} onPress={onAllow} />

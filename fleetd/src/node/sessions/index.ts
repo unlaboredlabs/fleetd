@@ -1801,6 +1801,7 @@ export class SessionService {
         disallowedTools: launch.disallowedTools ?? [],
         ...(launch.allowedOnly ? { allowedOnly: true } : {}),
         role: launch.role ?? "plain",
+        ...(launch.usageBotId ? { usageBotId: launch.usageBotId } : {}),
         ...(launch.orderId ? { orderId: launch.orderId } : {}),
         profile,
         ...(launch.fast ? { fast: true } : {}),
@@ -2735,6 +2736,8 @@ exec /bin/sh "$@"
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
+    if (row.local.usageBotId) env.FLEETD_USAGE_BOT = row.local.usageBotId;
+    else delete env.FLEETD_USAGE_BOT;
     if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
     env.FLEETD_MASK_PROJECT = row.summary.projectId;
     if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;

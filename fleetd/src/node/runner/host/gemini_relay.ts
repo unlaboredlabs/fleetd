@@ -8,6 +8,7 @@
 import type { AcpSpec } from "./acp.ts";
 import type { Masker } from "../../mask.ts";
 import { ENDPOINT_ENV, KEY_ENV } from "../antigravity_spec.ts";
+import { tagUserAgent } from "../usage_tags.ts";
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -55,7 +56,7 @@ export type Relay = { url: string; stop: () => void };
 
 /** A relay on 127.0.0.1 to the endpoint at `target`, each request's `/models/<id>` renamed by `rename`, with optional
  * `masker` applied to outbound request bodies. */
-export function startRelay(target: string, rename: (model: string) => string, masker?: Masker): Relay {
+export function startRelay(target: string, rename: (model: string) => string, masker?: Masker, tags?: string): Relay {
   const base = target.replace(/\/+$/, "");
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -66,6 +67,7 @@ export function startRelay(target: string, rename: (model: string) => string, ma
       const url = new URL(request.url);
       const path = url.pathname.replace(/(\/models\/)([^/:]+)/, (_, at: string, model: string) => at + encodeURIComponent(rename(decodeURIComponent(model))));
       const headers = new Headers(request.headers);
+      tagUserAgent(headers, tags);
       headers.delete("host");
       // Plain bytes back, so what agy reads is what the endpoint said, its length and encoding as the relay sends it.
       headers.delete("accept-encoding");
@@ -105,7 +107,7 @@ export function startRelay(target: string, rename: (model: string) => string, ma
  */
 const DEFAULT_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
 
-export async function geminiRelay(spec: AcpSpec, env: Record<string, string | undefined>, fetcher?: Fetcher, masker?: Masker): Promise<Relay | undefined> {
+export async function geminiRelay(spec: AcpSpec, env: Record<string, string | undefined>, fetcher?: Fetcher, masker?: Masker, tags?: string): Promise<Relay | undefined> {
   const customEndpoint = env[ENDPOINT_ENV];
   const key = env[KEY_ENV];
   if (spec.authMethod !== "gemini-api-key" || !key || !spec.model) return undefined;
@@ -118,8 +120,8 @@ export async function geminiRelay(spec: AcpSpec, env: Record<string, string | un
   }
   const rename = served && alias ? (model: string) =>
     spec.exactReview ? (model === spec.model ? alias : model) : servedModel(model, spec.effort, served) ?? model : undefined;
-  if (!rename && (!masker || masker.empty)) return undefined;
-  const relay = startRelay(endpoint, rename ?? ((model) => model), masker);
+  if (!tags && !rename && (!masker || masker.empty)) return undefined;
+  const relay = startRelay(endpoint, rename ?? ((model) => model), masker, tags);
   env[ENDPOINT_ENV] = relay.url;
   return relay;
 }

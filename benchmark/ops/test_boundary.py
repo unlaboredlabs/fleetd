@@ -1,0 +1,149 @@
+import asyncio
+import json
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import boundary
+
+
+CONFIG = {"workspace": "https://example.fleetd.dev", "gateway": "100.64.0.10", "aliases": ["devbox.test"]}
+JOIN = "curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=sample sh -s -- --join https://example.fleetd.dev --machine-id devbox-bench"
+
+
+class SetupTests(unittest.TestCase):
+    def test_join_is_data_not_a_command_and_code_only_goes_to_stdin(self):
+        config, code = boundary.join_data(JOIN + " --git-identity 'Example <dev@example.com>'")
+        self.assertNotIn(code, json.dumps(config))
+        with patch.object(boundary.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as calls:
+            boundary.enroll(config, code)
+        for call in calls.call_args_list:
+            self.assertNotIn(code, str(call.args))
+            self.assertIn("--property=NetworkNamespacePath=/run/netns/fleetd-bench", call.args[0])
+        self.assertEqual(calls.call_args.kwargs["input"], b"sample")
+        for line in (JOIN.replace("devbox-bench", "devbox"), JOIN.replace(".dev", ".dev.invalid"),
+                     JOIN.replace("https://example", "https://example@else"), "not a join line"):
+            with self.assertRaises(SystemExit):
+                boundary.join_data(line)
+
+    def test_gateway_requires_a_single_local_tailnet_address(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            node = home / ".fleetd/node"
+            (node / "claude-accounts").mkdir(parents=True)
+            for name, host in (("claude-accounts/hub.json", CONFIG["gateway"]), ("openai-key.json", "devbox.test")):
+                (node / name).write_text(json.dumps({"endpoint": f"http://{host}:8317/v1", "value": "unused"}))
+            local = json.dumps([{"addr_info": [{"local": CONFIG["gateway"]}]}])
+            address = [(None, None, None, None, (CONFIG["gateway"], 8317))]
+            with patch.object(boundary, "run", return_value=subprocess.CompletedProcess([], 0, local)), \
+                    patch.object(socket, "getaddrinfo", return_value=address) as lookup:
+                self.assertEqual(boundary.gateway(home), {"gateway": CONFIG["gateway"], "aliases": ["devbox.test"]})
+                lookup.side_effect = [address, [(None, None, None, None, ("100.64.0.11", 8317))]]
+                with self.assertRaises(SystemExit):
+                    boundary.gateway(home)
+
+    def test_only_fixed_destinations_and_private_mounts(self):
+        targets = boundary.destinations(CONFIG)
+        self.assertEqual([(ip, port) for ip, port in targets if port != 443], [(CONFIG["gateway"], 8317)])
+        self.assertIn("100.64.0.10 devbox.test\n", boundary.hosts_file(CONFIG))
+        self.assertEqual(set(targets.values()), {*boundary.HTTPS, "example.fleetd.dev", CONFIG["gateway"]})
+        units = boundary.units(CONFIG)
+        self.assertIn("User=fleetd-bench", units["node.service"])
+        self.assertIn("ProtectHome=tmpfs", units["node.service"])
+        self.assertIn("TemporaryFileSystem=/run:ro", units["node.service"])
+        self.assertIn("NetworkNamespacePath=/run/netns/fleetd-bench", units["relay.socket"])
+        self.assertNotIn("NetworkNamespacePath", units["relay.service"])
+        with tempfile.TemporaryDirectory() as temp:
+            paths = []
+            for name, text in units.items():
+                path = Path(temp) / f"fleetd-bench-{name}"
+                path.write_text(text.replace(boundary.NODE, "/bin/true node"))
+                paths.append(path)
+            subprocess.run(["systemd-analyze", "verify", *paths], check=True)
+
+    def test_refuses_a_network_with_an_external_interface(self):
+        with patch.object(boundary, "run", return_value=subprocess.CompletedProcess([], 0, '[{"ifname":"eth0"}]')) as calls:
+            with self.assertRaises(SystemExit):
+                boundary.network(CONFIG)
+        rules = calls.call_args_list[0].kwargs["input"]
+        self.assertIn("meta skuid 46177 counter reject", rules)
+        self.assertNotIn("flush ruleset", rules)
+
+    def test_check_does_not_install_and_rerun_preserves_trial_and_enrollment(self):
+        with patch.object(boundary, "preflight", return_value=({}, False)), patch.object(boundary, "apply") as apply, \
+                patch.object(boundary.sys, "argv", ["boundary.py", "--check"]), patch.dict(boundary.os.environ):
+            boundary.main()
+            apply.assert_not_called()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "enrolled").touch()
+            (root / "config").write_text(json.dumps(CONFIG))
+            trial = unittest.mock.Mock()
+            trial.read_text.return_value = "2 acme/next\n"
+            trial.stat.return_value = unittest.mock.Mock(st_uid=1000, st_mode=0o644)
+            with patch.multiple(boundary, BASE=root, UNITS=root, TRIAL=trial, CONFIG=root / "config"), \
+                    patch.object(boundary.os, "geteuid", return_value=0), patch.object(boundary, "install"), \
+                    patch("builtins.print"), \
+                    patch.object(boundary, "account_exists", return_value=True), patch.object(boundary, "enroll") as enroll, \
+                    patch.object(boundary.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+                boundary.apply(CONFIG, True, "1 acme/first")
+                enroll.assert_not_called()
+                trial.write_text.assert_not_called()
+
+
+class RelayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tls_passes_unchanged_only_for_named_host(self):
+        output = ssl.MemoryBIO()
+        client = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), output, server_hostname="github.com")
+        with self.assertRaises(ssl.SSLWantReadError):
+            client.do_handshake()
+        greeting = output.read()
+        for body, host in ((greeting, "github.com"), (greeting, "api.github.com"), (b"not TLS", "github.com")):
+            stream = asyncio.StreamReader()
+            stream.feed_data(body)
+            stream.feed_eof()
+            if body == greeting and host == "github.com":
+                self.assertEqual(await boundary.client_hello(stream, host), greeting)
+            else:
+                with self.assertRaises(ValueError):
+                    await boundary.client_hello(stream, host)
+
+    async def test_connection_receipts_follow_trial_without_recording_payload(self):
+        async def echo(reader, writer):
+            while line := await reader.readline():
+                writer.write(line)
+                await writer.drain()
+            writer.close()
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(boundary, "LOGS", Path(temp)), \
+                patch.object(boundary, "TRIAL", Path(temp) / "trial"):
+            async with await asyncio.start_server(echo, "127.0.0.1", 0) as remote:
+                port = remote.sockets[0].getsockname()[1]
+                targets = {("127.0.0.1", port): "127.0.0.1"}
+                async with await asyncio.start_server(lambda reader, writer: boundary.forward(reader, writer, targets),
+                                                      "127.0.0.2", port) as proxy:
+                    targets[proxy.sockets[0].getsockname()] = "127.0.0.1"
+                    boundary.TRIAL.write_text("1 acme/first\n")
+                    response, client = await asyncio.open_connection("127.0.0.2", port)
+                    for trial in (1, 2):
+                        boundary.TRIAL.write_text(f"{trial} acme/repo\n")
+                        client.write(b"private body\n")
+                        self.assertEqual(await asyncio.wait_for(response.readline(), 2), b"private body\n")
+                        text = (boundary.LOGS / f"{trial}.egress.log").read_text()
+                        self.assertNotIn("private", text)
+                        rows = [json.loads(line) for line in text.splitlines()]
+                        self.assertEqual(sum(row["sent"] for row in rows), 13)
+                        self.assertEqual(sum(row["received"] for row in rows), 13)
+                    boundary.TRIAL.write_text("../bad acme/repo")
+                    client.write(b"must not pass\n")
+                    self.assertEqual(await asyncio.wait_for(response.read(), 2), b"")
+                    client.close()
+                    await client.wait_closed()
+
+
+if __name__ == "__main__":
+    unittest.main()

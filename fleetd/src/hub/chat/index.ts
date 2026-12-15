@@ -61,6 +61,7 @@ import {
   visibleChatSql,
   waiters,
   waitingIn,
+  waitingQuestions,
   waitsFor,
 } from "./rules.ts";
 import { personRemovedWake } from "./lead_text.ts";
@@ -1030,6 +1031,27 @@ export class Chat {
     });
   }
 
+  waitingPage(r: ProjectRef, before: number | undefined, after: number | undefined, limit: number) {
+    const cards = this.many(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND (
+         json_extract(data, '$.item.state') = 'open' OR json_extract(data, '$.vaultImport.state') = 'open'
+         OR json_extract(data, '$.remembered.hold') = 'waiting')`,
+      r.machineId,
+      r.projectId,
+    ).filter(isWaitingChatItem);
+    const questions = waitingQuestions(this.asked(r));
+    const all = [...cards, ...questions].sort((first, second) => first.seq - second.seq);
+    const range = all.filter(({ seq }) => (before === undefined || seq < before) && (after === undefined || seq > after));
+    const messages = after === undefined ? range.slice(-limit) : range.slice(0, limit);
+    const first = messages[0]?.seq;
+    const last = messages.at(-1)?.seq;
+    return {
+      messages,
+      moreBefore: all.some(({ seq }) => first === undefined ? after !== undefined && seq <= after : seq < first),
+      moreAfter: all.some(({ seq }) => last === undefined ? before !== undefined && seq >= before : seq > last),
+    };
+  }
+
   /** A page of the chat's visible messages, oldest first, and whether more lies before and after it. */
   page(r: ProjectRef, before: number | undefined, after: number | undefined, limit: number) {
     const lim = Math.min(Math.max(limit, 1), CHAT_PAGE_MAX);
@@ -1295,7 +1317,7 @@ export class Chat {
   }
 
   /**
-   * What a question may still wait in, oldest first: the lead's and people's messages since a person last wrote, or the
+   * What a question may still wait in, oldest first: the lead's and people's messages since a person last wrote without a reply target, or the
    * last WAIT_WINDOW of them when that is more; history left out.
    */
   private asked(r: ProjectRef): ChatMessage[] {
@@ -1307,8 +1329,20 @@ export class Chat {
       r.projectId,
       WAIT_WINDOW,
     );
-    const first = tail[0]?.seq ?? Number.POSITIVE_INFINITY;
-    return [...this.sinceHuman(r).filter((m) => m.seq < first), ...tail];
+    const first = tail[0]?.seq;
+    if (first === undefined || tail.length < WAIT_WINDOW || tail.some((message) => message.author === "human" && !message.replyTo)) return tail;
+    const earlier = this.many(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+       AND seq > (SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+         AND json_extract(data, '$.replyTo') IS NULL)
+       AND json_extract(data, '$.author') IN ('lead', 'human') AND json_extract(data, '$.history') IS NULL
+       ORDER BY seq`,
+      r.machineId,
+      r.projectId,
+      first,
+    );
+    return [...earlier, ...tail];
   }
 
   /**

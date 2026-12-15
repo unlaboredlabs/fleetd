@@ -316,6 +316,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   // The palette's Agents and Pull requests: the project on screen, else the one `#/` opens on this hub.
   const homeHere = projects === undefined ? null : homeProject(projects.filter((p) => p.hub === route.at), readLast(route.at));
   const panelProject = open ?? (homeHere === null ? null : routeOf(homeHere));
+  const simple = useData((store) => panelProject !== null && store.projects[projectId(panelProject)]?.simpleMode);
   const panel = useProjectPanel(screen);
   // What shows under the Settings sheet isn't a chat you opened: it never becomes the one `#/` opens.
   useEffect(() => {
@@ -421,7 +422,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
           detail: tab.detail,
           group: "go-to",
           keywords: [...tab.keywords],
-          enabled: () => chrome && panelProject !== null && served(tab.id, features),
+          enabled: () => chrome && !simple && panelProject !== null && served(tab.id, features),
           run: () => {
             if (panelProject !== null) go(panelRoute(panelProject, listView(tab.id)));
           },

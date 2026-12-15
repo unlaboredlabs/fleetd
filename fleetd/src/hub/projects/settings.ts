@@ -58,6 +58,7 @@ import {
   setMergeMode,
   setMerges,
   setProofByUse,
+  setSimpleMode,
   setRiskRules,
 } from "../project_lead/store.ts";
 import { leadWakes } from "../leads/seams.ts";
@@ -584,10 +585,15 @@ export function register(tools: Registry): void {
       input.upToDateOff !== undefined;
     // Checked before anything changes, so a refused call changes nothing.
     if (merging) requireBotAdmin(hub, caller, r, "merges");
+    if (input.simpleMode !== undefined && !isHuman(caller)) throw new ToolError("forbidden", "Only a person can change Simple mode.", `Ask the person to change it in ${botSettingsPath(project.title, "Simple")}.`);
     if (input.title !== undefined && input.title !== project.title) await rename(hub, project, input.title);
     // An older app's onlyMe is dropped as the call is decoded: every project is everyone's on the hub (D491).
     if (input.avatarColor !== undefined) setColor(hub, project, input.avatarColor);
     if (input.avatarShape !== undefined) setShape(hub, store(hub).projectGet(r) ?? project, input.avatarShape);
+    if (input.simpleMode !== undefined && input.simpleMode !== project.simpleMode) {
+      setSimpleMode(hub.db.conn, r, input.simpleMode);
+      announce(hub, r, `${project.title}: Simple mode ${input.simpleMode ? "on" : "off"}`, { simpleMode: input.simpleMode });
+    }
     if (input.issueOrders !== undefined && input.issueOrders !== issueOrdersOn(hub.db.conn, r)) {
       // Only a person flips it: an order's text (an issue's, among others) never reaches a bot's settings.
       if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns issues as orders on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, "Start orders from GitHub issues")}.`);

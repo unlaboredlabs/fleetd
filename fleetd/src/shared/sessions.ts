@@ -167,6 +167,7 @@ export type SessionLaunch = {
   leadGroup?: string;
   sessionId: ThreadId;
   projectId: ProjectId;
+  usageBotId?: ProjectId;
   title?: string;
   runner?: RunnerKind;
   profile?: ProfileName;

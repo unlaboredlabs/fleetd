@@ -195,15 +195,17 @@ over in a second or two rather than starting one for half a minute or more.
   about 45 s with two at once. Three ready ones meet a burst of three starts instead, with no boot.
 - An agent's request comes before keeping simulators ready. A start that finds none of its model ready takes the one
   booting if it is that model; otherwise ready ones of other models, or the boot under way, give way to one booted for
-  it. A template being made never gives way: the start's simulator boots beside it. Ready and booting ones count within **iOS simulators at once**, and give way to an agent's start of another model
-  when there's no room.
+  it. On the agents' Mac, template boots, named models and `mac run`'s `xcrun simctl boot` share the same turn.
+  Ready and booting ones count within **iOS simulators at once**.
 - No agent gets a simulator another agent used. `mac sim end` (or 30 idle minutes) shuts the agent's simulator down and
   deletes it with its apps, data, keychain and sign-ins, and the agent-device files that drove it. The next one is a
   fresh clone of a clean, never-lent simulator.
 - The first `--device` start of a model makes the Mac a template of it: a clean simulator booted once and shut down,
   about 3 GB on disk. From then on that model boots as a clone of its template, in a few seconds, rather than from
   nothing in half a minute or more.
-- Each booted simulator takes about 3 GB of memory. While macOS reports it's short of memory, the Mac boots none ahead
+- To start a spare, the Mac budgets 3 GB per simulator, including those agents hold, and keeps 8 GB for other work.
+  On a 16 GB Mac that leaves room for two spares with none held, one with one held, and none with two or more held.
+  Agents can still request up to **iOS simulators at once**. While macOS reports it's short of memory, the Mac boots none ahead
   and shuts ready ones down, the least wanted first, never one an agent holds. A `mac sim start` still gets one, booted for
   it. The Mac boots ready ones again once memory frees up.
 - Set how many it keeps ready in node.json, `"ios": {"warm": N}`. With 0 it keeps none ready, and each `mac sim start`
@@ -339,7 +341,8 @@ is installed and selected.
 Each agent's folder on the Mac holds its pushed work, its own DerivedData and its job logs. It goes once its task
 ends, with any job or simulator the task left running. Each agent keeps its last 20 job logs, each up to 256 MB.
 
-Below 30 GB free, fleetd frees old builds and stops keeping spare simulators warm. If a task on another computer
+Below 30 GB free, fleetd frees old builds and stops keeping spare simulators warm. It starts another spare only when
+at least 30 GB would remain after all reservations, including the spare's own 4 GB. If a task on another computer
 only waits on GitHub checks or a merge, fleetd can free its idle Mac DerivedData without removing its checkout.
 
 Each Xcode build reserves 7 GB and each simulator boot reserves 4 GB until it finishes. If those reservations together
