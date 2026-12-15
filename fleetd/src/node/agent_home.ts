@@ -139,9 +139,9 @@ const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /** What the agent's home has in place of the person's shell setup file `rel`: it reads theirs with their home as HOME,
  * so what that names by `$HOME` or `~` (a file it sources, a toolchain's folder) is found, and gives the agent's back. */
-const setupFile = (userHome: string, rel: string) =>
+const setupFile = (dir: string, userHome: string, rel: string) =>
   `# fleetd: the person's own ${rel}, read with their home as HOME; this home is HOME again after it.\n` +
-  `_fleetd_home=$HOME\nHOME=${quote(userHome)}\n. ${quote(join(userHome, rel))}\nHOME=$_fleetd_home\nunset _fleetd_home ${NO_XDG.join(" ")}\n`;
+  `HOME=${quote(userHome)}\n. ${quote(join(userHome, rel))}\nHOME=${quote(dir)}\nunset ${NO_XDG.join(" ")}\n`;
 
 const there = (path: string) => {
   try {
@@ -173,7 +173,7 @@ export function prepareAgentHome(dir: string, userHome: string): string {
     const to = join(dir, rel);
     if (!existsSync(join(userHome, rel)) || there(to)) continue;
     try {
-      writeFileSync(to, setupFile(userHome, rel), { mode: 0o600 });
+      writeFileSync(to, setupFile(dir, userHome, rel), { mode: 0o600 });
     } catch (error) {
       console.warn(`${nowIso()} WARN an agent's home doesn't read the person's ${rel}: ${(error as Error).message}`);
     }
