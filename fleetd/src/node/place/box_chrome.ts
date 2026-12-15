@@ -34,7 +34,8 @@ import { buildUserAgent, hasUserAgentFlag, parseBoxProbe } from "../browser/user
 import type { Box } from "../sandbox/box.ts";
 
 /** What a screen needs of its box. */
-export type ScreenBox = Pick<Box, "run" | "write" | "dial">;
+/** A box a screen runs in; `redirect` where its guest takes it (the agent's browser driver in the box, ../browser/box_driver.ts). */
+export type ScreenBox = Pick<Box, "run" | "write" | "dial"> & Partial<Pick<Box, "redirect">>;
 /** And a kept profile's, whose preferences it reads where it can. */
 export type KeptBox = ScreenBox & Partial<Pick<Box, "read">>;
 

@@ -77,7 +77,33 @@ function kinds(button: number): [number, number, number, number] {
   return [LEFT_DOWN, LEFT_UP, LEFT_DRAGGED, 0];
 }
 
+export function macPaneArgs(url: string): string[] | undefined {
+  switch (url) {
+    case "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation":
+    case "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork":
+    case "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=sh.fleetd.app":
+    case "x-apple.systempreferences:com.apple.Energy-Settings.extension":
+    case "macappstore://apps.apple.com/app/id497799835":
+    case "https://brew.sh/": return [url];
+    case "https://tailscale.com/download/mac": return ["-a", "Tailscale"];
+    default: return undefined;
+  }
+}
+
+export function hasDisplay(): boolean {
+  const { cg } = open();
+  const display = cg.CGMainDisplayID();
+  return display !== 0 && cg.CGDisplayPixelsWide(display) > 0 && cg.CGDisplayPixelsHigh(display) > 0;
+}
+
 export class MacScreen implements Screen {
+  async openPane(url: string): Promise<void> {
+    const args = macPaneArgs(url);
+    if (!args) return;
+    const open = (target: string[]) => Bun.spawn(["/usr/bin/open", ...target], { stdout: "ignore", stderr: "ignore" }).exited;
+    if ((await open(args)) !== 0 && args[0] === "-a") await open([url]);
+  }
+
   private flags = 0;
   private buttons = 0;
   /** Where the node last put the pointer, where macOS can't say. */

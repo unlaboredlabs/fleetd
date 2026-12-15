@@ -258,7 +258,7 @@ export class Desktops extends DesktopSessions implements Screens {
   /** The clock the lease's idle time is read on (a test's own). */
   clock: () => number = () => performance.now();
   /** What stands in the way of the Mac's screen now (mac/index.ts `blocked`; a test's own). */
-  macGate: () => Blocked | undefined = macBlocked;
+  macGate: (physical?: boolean) => Blocked | undefined = macBlocked;
   /** The Mac's own screen, for a session to read and drive (a test's own). */
   openMacScreen: (scratch: string) => Screen = (scratch) => MacScreen.open(join(scratch, "frames"));
 
@@ -497,6 +497,7 @@ export class Desktops extends DesktopSessions implements Screens {
   /** A session ended: the Mac's lease and its claims go back, its last agent-desktop command stopped; its recording
    * goes to the hub, which has heard of its end. */
   protected override closed(session: Session): void {
+    if (session.kind === "mac" && isAgentsMac(this.node)) macHost(this.node).releaseDesktop(session.id);
     this.release(session);
     this.disk.send(session.id);
   }
@@ -578,9 +579,12 @@ export class Desktops extends DesktopSessions implements Screens {
     // Held while its recording opens: the only way in.
     this.starting.add(thread);
     let recording;
+    const host = isAgentsMac(this.node) ? macHost(this.node) : undefined;
     try {
+      await host?.holdDesktop(id);
       recording = await this.record(this.metaOf(id, thread, cwd, purpose, new Date().toISOString(), "mac"));
     } catch (e) {
+      host?.releaseDesktop(id);
       await lent.drop();
       throw e;
     } finally {
@@ -618,7 +622,10 @@ export class Desktops extends DesktopSessions implements Screens {
    * session, while another session holds what it needs, or while the screen can't be lent. */
   private async macAccess(session: Session, call: DesktopCall): Promise<void> {
     const need = macNeeds(call);
-    if (need.needs === "read") return;
+    if (need.needs === "read") {
+      if (call.action === "screenshot" || call.action === "cursor_position") this.gate(true);
+      return;
+    }
     this.personDriving(session);
     let app: App | undefined;
     if (need.target) {
@@ -666,15 +673,16 @@ export class Desktops extends DesktopSessions implements Screens {
   }
 
   /** Throws what stands in the way of the Mac's screen now, if anything does. */
-  private gate(): void {
-    const gate = this.macGate();
+  private gate(physical = false): void {
+    const gate = this.macGate(physical);
     if (gate) {
-      throw new ToolError("failed", `The Mac's screen can't be lent now: ${gate.message}.`, "say so in your result, with what a person must do at the Mac");
+      throw new ToolError("failed", gate.message, "continue with headless app actions where possible");
     }
   }
 
   /** Before an action of `session` that needs the lease: takes it if nobody holds it, else refuses with who does. */
   private takeLease(session: Session): void {
+    this.gate(true);
     if (this.lease === session) {
       this.leaseUsed = this.clock();
       return;
@@ -686,7 +694,6 @@ export class Desktops extends DesktopSessions implements Screens {
         "carry on with what you can without it and try again later; once it's free, your next action takes it",
       );
     }
-    this.gate();
     this.lease = session;
     this.leaseUsed = this.clock();
     session.logStep("lease_taken", {}, true);

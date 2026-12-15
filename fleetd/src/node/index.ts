@@ -26,7 +26,9 @@ import { boxOf, inBox, runnerProvider, useRunner } from "./place/index.ts";
 import { Images, useImages } from "./place/image.ts";
 import { Boxes, boxes, setBoxes } from "./sandbox/remote/boxes.ts";
 import { NodeTailnet, nodeTailnet, setNodeTailnet } from "./sandbox/tailnet.ts";
-import { start as startMcpTailnet } from "./actions/mcp_tailnet.ts";
+import { setLocalTailscale, start as startMcpTailnet } from "./actions/mcp_tailnet.ts";
+import { macTailscale } from "./agents_mac/tailscale.ts";
+import { TAILSCALE_APP } from "./mac_tool/host.ts";
 import { BOX_CLAUDE, boxWork, hasBox, HOSTED_NO_MAC, hostedBackend } from "./place/hosted.ts";
 import { runNode, type LinkContext } from "./link/index.ts";
 import { read as readLoad } from "./load/index.ts";
@@ -58,6 +60,8 @@ import { protect } from "./oom.ts";
 import { moveKeptProfiles } from "./own_homes.ts";
 import { uploads } from "./uploads.ts";
 import { settingsPath } from "../shared/settings_path.ts";
+import { machineCommand, machineFailure } from "./cmd/machine.ts";
+import type { MachineRun } from "../shared/node_link.ts";
 
 export const NODE_USAGE = `  node join --workspace <url> (--token <token> | --token-file <file|->) --machine <id>
             [--home <dir>] [--enroll-only] [--claude-config-dir <dir>]
@@ -75,11 +79,11 @@ const runnerNoCommands = (): string =>
 
 /** What the hub's runner leaves out of the core's capabilities: installing, signing in to or updating a Claude Code or
  * fleetd of its machine's (its boxes have their own, and it updates with the hub that starts it). */
-const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN];
+const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN, CAP.MACHINE_RUN];
 
 /** Every capability the Bun node lists in its hello: what its modules take. */
 export const CAPABILITIES = [
-  CAP.SECRET_SINK_CHECK,
+  CAP.SECRET_SINK_CHECK, CAP.MACHINE_RUN,
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.EXACT_MODEL, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
@@ -551,6 +555,7 @@ export async function startNode(
   // The team's tailnet, through the hub's Tailscale route, for those boxes and for a tailnet MCP server when this
   // machine isn't on the tailnet itself (actions/mcp_tailnet.ts): off until the hub says it is on.
   setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
+  if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
   await startMcpTailnet();
   // Before the sessions' sweeps of what a node before this one left: a dev server a share link keeps stays (share/keep.ts).
   keepIn(join(home, "hosts"));
@@ -637,7 +642,7 @@ export async function startNode(
   const wakes = new Wakes();
   runPower({ running: () => sessions.running(), wakes, onWake: () => sessions.woke(), signal: shutdown.signal });
   const roots = config.cmdRoots ?? [homeDir()];
-  const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey };
+  const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey, orderDelivered: sessions.orderDelivered.bind(sessions) };
   const gated = new GatedRuns(home, config.machineId);
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((r) => (resolveDone = r));
@@ -669,6 +674,10 @@ export async function startNode(
     switch (frame.t) {
       case "lead_result":
         return relay.resolve(frame as unknown as LeadResultFrame);
+      case "machine_run":
+        if (config.runner) return ctx.send({ t: "machine_result", ...machineFailure(String(frame.id), runnerNoCommands()) });
+        void machineCommand(frame as unknown as MachineRun, fleetd, ctx.signal).then((result) => ctx.send({ t: "machine_result", ...result }), logFailed("machine_run"));
+        return;
       case "cmd_check":
         // The hub's runner runs nothing on the machine it is on: commands go to a computer of the team's.
         if (config.runner) return ctx.send({ t: "cmd_result", ...notRunResult(String(frame.id ?? ""), `${REFUSED}${runnerNoCommands()}`) });

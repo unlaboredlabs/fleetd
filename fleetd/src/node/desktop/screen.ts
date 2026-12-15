@@ -64,6 +64,7 @@ export async function jpeg(bgra: Uint8Array, width: number, height: number): Pro
 /** A screen: its pixels, and input as a person or an agent gives it. Coordinates are the screen's own pixels, as its
  * frames show them. */
 export interface Screen {
+  openPane?(url: string): Promise<void>;
   /** Its size now. */
   size(): [number, number];
   /** Its raw pixels are BGRA in memory, as x264 takes them (an X display's, on a little-endian server). */

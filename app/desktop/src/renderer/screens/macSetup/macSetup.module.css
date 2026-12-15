@@ -167,9 +167,7 @@
   text-align: center;
 }
 
-.steps,
-.grants,
-.checks {
+.steps {
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -210,97 +208,6 @@
   font-size: var(--text-xs);
   white-space: pre-wrap;
   color: var(--quiet);
-}
-
-/* A grant per row: its name and why, and the pane that turns it on, or that it is on. */
-.grant {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--space-4);
-  align-items: center;
-  padding: var(--space-4) 0;
-}
-.grant + .grant {
-  border-top: 1px solid var(--hairline);
-}
-.allowed {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--success);
-  animation: ready-in 320ms var(--ease-out) both;
-}
-
-/* The checks that pass, one short line each, two to a row. */
-.passed {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2) var(--space-4);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.passedRow {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  min-width: 0;
-  color: var(--success);
-}
-.passedRow > svg {
-  flex: none;
-  margin-top: 3px;
-}
-/* Works, short of what's recommended, or the node is still at it: amber, with what it says. */
-.passedRow[data-state="warn"],
-.passedRow[data-state="unknown"] {
-  color: var(--warning);
-}
-.passedText {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.passedText > :first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.checks {
-  gap: var(--space-3);
-}
-
-.command {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  margin-top: 2px;
-  padding: 2px 2px 2px var(--space-2);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-}
-.command > code {
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  white-space: nowrap;
-}
-
-/* A fix that is a page to open (Xcode in the App Store): its button. */
-.opens {
-  margin-top: 2px;
-}
-
-.waiting {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 /* What became of an earlier setup, as the window opened on it; a hub older than this Mac's build. */
@@ -345,6 +252,9 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+.row[data-state="done"] {
+  min-height: 28px;
 }
 /* The state sits on the title's line, not the middle of the row. */
 .rowIcon {
@@ -418,12 +328,6 @@
 .rowFailure {
   max-width: 160px;
   text-align: right;
-}
-.clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 /* Back to Welcome, under the code. */
 .back {

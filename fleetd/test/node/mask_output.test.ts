@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Masker } from "../../src/node/mask.ts";
-import { loadSessionMasker } from "../../src/node/mask_output.ts";
+import { liveSessionMasker, loadSessionMasker } from "../../src/node/mask_output.ts";
+import { deliverOrderVar, orderEnvFile, writeSessionEnv } from "../../src/node/secrets/env.ts";
 import { named } from "../../src/node/sandbox/remote/files.ts";
 import { claudeRelay, startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
 import { startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
@@ -110,6 +111,32 @@ test("scrubSqliteDb scrubs secrets from BLOB columns in a real-shaped agy conver
     expect(scrubSqliteDb(dbPath, masker)).toBe(true);
     expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(false);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Claude's relay masks a late order delivery even when it started with no secrets", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-claude-mask-"));
+  const file = join(dir, "env.sh");
+  writeSessionEnv(file, [], orderEnvFile(dir, "p1", "W7"));
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const masked = (await request.text()).includes("***DEVBOX_LATE_VAR***");
+      return new Response(null, { status: masked ? 204 : 400 });
+    },
+  });
+  const env = { HOME: dir, ANTHROPIC_BASE_URL: upstream.url.href };
+  const relay = claudeRelay(env, liveSessionMasker(dir, "p1", "W7", file));
+  try {
+    const body = JSON.stringify({ text: "devbox-fixture-only" });
+    const post = () => fetch(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body });
+    expect((await post()).status).toBe(400);
+    deliverOrderVar(dir, "p1", "W7", "DEVBOX_LATE_VAR", Buffer.from("devbox-fixture-only"));
+    expect((await post()).status).toBe(204);
+  } finally {
+    relay?.stop();
+    upstream.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
 });

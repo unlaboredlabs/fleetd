@@ -2,13 +2,15 @@
 // clones them from, the wipe between agents, the Mac's budget and its memory. Against a stand-in `xcrun` that keeps
 // each simulator as a file: nothing here starts a real simulator, and none of it needs a Mac.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { agentsMac } from "../src/node/agents_mac/index.ts";
+import { developer } from "../src/node/agents_mac/checks.ts";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { cloneHome, type Golden, goldenPath } from "../src/node/device/ios/pool.ts";
-import { Simctl } from "../src/node/device/ios/simctl.ts";
+import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
+import { DeviceTemps, Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
@@ -192,7 +194,7 @@ class Gate {
 
 /** The agents' Mac's simulators on a stand-in: `budget` at once, macOS's memory pressure as `pressure` says. */
 async function mac(
-  opts: { budget?: number; warm?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void> } = {},
+  opts: { budget?: number; warm?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void>; checking?: boolean } = {},
 ) {
   let home = opts.home;
   if (!home) {
@@ -223,9 +225,11 @@ async function mac(
     const { node } = testNode("devbox", { agentsMac: true }, home);
     const h = host(node, new Host(join(home, "work"), { open: () => null }));
     h.freeBytes = opts.freeBytes;
+    const setup = agentsMac(node)!;
+    if (!opts.checking) setup.publish(ready);
     const sims = startSims(node, h, simulators, opts.budget);
     cleanups.push(() => stop(node));
-    return { home, stand, simulators, sims, runners };
+    return { home, stand, simulators, sims, runners, setup };
   }
   const sims = new MacSims(home, simulators, opts.budget ?? 4, () => 64 * 2 ** 30, opts.pressure ?? (() => 1));
   await simulators.start();
@@ -233,6 +237,128 @@ async function mac(
 }
 
 const agent = (name: string) => ({ name, project: "p1" });
+const ready = { user: "lab", checks: ["developer", "xcode", "ios_runtime"].map((id) => ({ id, state: "ok" as const, message: "Ready" })) };
+
+test("a fresh Mac defers its first simulator build until setup is ready", async () => {
+  const { dir: home, done } = tempHome();
+  cleanups.push(done);
+  let builds = 0;
+  const simulators = new Simulators(home, { enabled: true, warm: 0 }, {
+    prepare: async () => {
+      builds++;
+      return writeGolden(home);
+    },
+  });
+  simulators.setBlock({ id: "xcode", state: "warn", message: "First launch required" });
+  await simulators.start();
+  expect(builds).toBe(0);
+  simulators.setBlock(undefined);
+  simulators.setBlock(undefined);
+  await until(() => simulators.usable());
+  expect(builds).toBe(1);
+});
+
+test("the managed pool waits for fresh Developer Tools access and Xcode before warming, then resumes", async () => {
+  const { setup, simulators, sims, runners } = await mac({ warm: 1, checking: true, freeBytes: () => LOW_FREE + 1 });
+  await until(() => simulators.usable());
+  expect(simulators.startable()).toBe(false);
+  expect(simulators.pooled()).toBe(0);
+  const denied = developer("lab", { out: "yes" }, { out: "disabled" });
+  setup!.publish({ user: "lab", checks: [denied] });
+  await expect(sims.start(agent("new"))).rejects.toThrow(/Developer Mode is off/);
+  setup!.publish({ user: "lab", checks: [{ ...denied, state: "unknown" }] });
+  expect(simulators.startable()).toBe(false);
+  setup!.publish({ user: "lab", checks: ready.checks.slice(0, 1) });
+  expect(simulators.health()?.state).toBe("unavailable");
+  expect(runners).toHaveLength(0);
+  setup!.publish(ready);
+  await until(() => simulators.warm() === 1);
+  expect(simulators.startable()).toBe(true);
+  await sims.start(agent("held"));
+  setup!.publish({ user: "lab", checks: [denied] });
+  await expect(sims.start(agent("held"))).resolves.toBeDefined();
+  await expect(sims.start(agent("other"))).rejects.toThrow(/Developer Mode is off/);
+});
+
+const deviceTemp = (root: string, id: string) => join(root, `com.apple.CoreSimulator.SimDevice.${id}`);
+
+test("simctl reclaims only the deleted clone's temp folder, and only on success", async () => {
+  const { dir, done } = tempHome();
+  cleanups.push(done);
+  const id = crypto.randomUUID().toUpperCase();
+  const path = deviceTemp(dir, id);
+  mkdirSync(path);
+  const simctl = new Simctl(dir, "stand-in");
+  simctl.temps = new DeviceTemps(dir);
+  simctl.run = async () => { throw new Error("delete failed"); };
+  await expect(simctl.delete(id)).rejects.toThrow("delete failed");
+  expect(existsSync(path)).toBe(true);
+  simctl.run = async () => "";
+  await simctl.delete(id);
+  expect(existsSync(path)).toBe(false);
+});
+
+test("below the floor only old, unopened simulator temps absent from both complete device lists go", async () => {
+  const { home, sims, simulators } = await mac({ warm: 0, freeBytes: () => FLOOR - 1 });
+  await until(() => simulators.own() !== undefined);
+  const make = (recent = false) => {
+    const id = crypto.randomUUID().toUpperCase();
+    const path = deviceTemp(home, id);
+    mkdirSync(path);
+    if (!recent) utimesSync(path, 1, 1);
+    return id;
+  };
+  const orphan = make(), busy = make(), personal = make(), secondary = make(), recent = make(true);
+  const link = deviceTemp(home, crypto.randomUUID());
+  symlinkSync(deviceTemp(home, personal), link);
+  let open: string | undefined;
+  simulators.simctl.temps = new DeviceTemps(home, async () => open);
+  const device = (udid: string) => ({ udid, state: "Shutdown", name: "phone" });
+  simulators.simctl.devices = async () => [device(secondary)];
+  simulators.clones.devices = async () => [device(personal.toLowerCase())];
+  await sims.enforce();
+  expect(existsSync(deviceTemp(home, orphan))).toBe(true);
+  open = `p123\0\nn/var/tmp/com.apple.CoreSimulator.SimDevice.${busy}/data/log\0\n`;
+  const list = simulators.clones.devices;
+  simulators.clones.devices = async () => { throw new Error("unavailable"); };
+  await sims.enforce();
+  expect(existsSync(deviceTemp(home, orphan))).toBe(true);
+  simulators.clones.devices = list;
+  await sims.enforce();
+  expect(existsSync(deviceTemp(home, orphan))).toBe(false);
+  for (const id of [busy, personal, secondary, recent]) expect(existsSync(deviceTemp(home, id))).toBe(true);
+  expect(existsSync(link)).toBe(true);
+});
+
+test("a full Mac retires shutdown secondary templates but keeps the golden and a held clone", async () => {
+  const { dir: home, done } = tempHome();
+  cleanups.push(done);
+  fakeAgentDevice(home);
+  writeGolden(home);
+  const udid = crypto.randomUUID();
+  writeFileSync(templatesPath(home), JSON.stringify([{ udid, kind: IPAD }]));
+  const set = join(home, "sims", setDir(home).replaceAll("/", "_"));
+  mkdirSync(set, { recursive: true });
+  writeFileSync(join(set, udid), `Shutdown ${IPAD.deviceType}\n`);
+  let free = FLOOR;
+  const managed = await mac({ home, warm: 1, freeBytes: () => free });
+  const { sims, simulators, stand } = managed;
+  await until(() => simulators.own() !== undefined);
+  await sims.enforce();
+  expect(simulators.own()?.has(udid)).toBe(true);
+  const held = await startWaiting(managed, "T1");
+  if (held.step !== "sim_start") throw new Error("no simulator");
+  free = FLOOR - 1;
+  const remove = simulators.simctl.delete.bind(simulators.simctl);
+  simulators.simctl.delete = async () => { throw new Error("simctl timed out"); };
+  await sims.enforce();
+  expect(simulators.own()?.has(udid)).toBe(true);
+  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([{ udid, kind: IPAD }]);
+  simulators.simctl.delete = remove;
+  await sims.enforce();
+  expect(stand.all().map((device) => device.udid).sort()).toEqual([GOLDEN, held.udid].sort());
+  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([]);
+});
 
 test("disk pressure stops speculative refills but keeps held and requested simulators, then warming resumes", async () => {
   let free = LOW_FREE;

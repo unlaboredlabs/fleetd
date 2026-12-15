@@ -46,6 +46,8 @@ const agents: AgentRow[] = [
   agentRow("checkout", "checkout", "T40", "Move the card form to the payment element"),
   agentRow("checkout", "checkout", "T41", "Review the payment element change", "waiting"),
   agentRow("storefront", "storefront", "T1", "Receipts show the shop's local time"),
+  agentRow("storefront", "storefront", "T2", "Check the receipt totals", "waiting"),
+  agentRow("storefront", "storefront", "T3", "Review the checkout preview", "idle"),
 ];
 
 // storefront's train: #11 in CI, #12 next in line.
@@ -245,6 +247,13 @@ it("never shows Artifacts from a hub that doesn't serve them, whatever the bot h
   artifacts = [{ name: "dependency-sweep", newest: SWEEP }];
   await mount();
   expect(outer().map((tab) => tab.dataset["section"])).toEqual(["agents", "shipping", "plan", "history"]);
+});
+
+it("counts the bot's working, waiting and idle rows, but not the other bots' agents", async () => {
+  await mount();
+  await go(`${CHAT}/agents`);
+  expect(panel()?.querySelectorAll('[data-screen="agents"] a[data-role]')).toHaveLength(3);
+  expect(panel()?.querySelector('[data-section="agents"]')?.textContent).toBe("Agents3");
 });
 
 it("shows Agents with no screens from a hub that doesn't serve browser sessions, and opens Agents for a link to them", async () => {

@@ -1,13 +1,13 @@
 ---
 title: Quick start
-description: Set up a workspace, open a bot in the desktop app and give its lead your first request.
+description: Set up a workspace and ask your first question in the terminal.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
 Set up fleetd on one machine and give a bot its first piece of work.
 
-You need a Mac or Linux machine that stays on, and a GitHub repo to work on.
+You need a Mac or Linux machine that stays on, and a local Git repo or one on GitHub.
 
 <Steps>
 
@@ -19,32 +19,26 @@ You need a Mac or Linux machine that stays on, and a GitHub repo to work on.
    curl -fsSL https://fleetd.sh | sh
    ```
 
-   The wizard, `fleetd init`, starts by itself. On a machine with the desktop app it offers to go on in the app
-   instead. Press Enter to take each default. It sets up:
+   The wizard, `fleetd init`, starts by itself. It runs the workspace and a worker in the background. The workspace
+   listens on your Tailscale network if available, otherwise on this machine only.
 
-   - where the workspace listens: your Tailscale network (tailnet), your home or office network, or this machine only;
-   - the workspace as a background service;
-   - which machines run agents (this one can);
-   - your first bot, from a repo;
-   - a pairing code for the app.
+2. **Connect a model.**
 
-   It ends with a summary like this:
+   If you haven't connected one, choose **Sign in**, **Use a Claude API key** or **Later**. The wizard tests a key
+   automatically. If you choose **Later**, run `fleetd init --step claude` when you're ready. Any waiting message
+   sends automatically once you connect.
 
-   ```text
-   ◇  fleetd is ready ─────────────────────────────────────╮
-   │                                                       │
-   │  workspace http://fleetd.your-tailnet.ts.net:4790     │
-   │  workers   homeserver                                 │
-   │  bot       ~/src/hello on homeserver                  │
-   │  app       code K4QW-7RNP                             │
-   ├───────────────────────────────────────────────────────╯
-   ```
+3. **Pick a repo and ask a question.**
 
-   A line with ✗ ends with the command that fixes it. You can run `fleetd init` again at any time.
+   Pick a local checkout or paste a GitHub URL. A private clone may need `gh auth login` on this machine.
+   At **What would you like to do?**, try “Read only: what does this repo do, and where should I start?”
+   The reply appears in the terminal. The wizard prints a command to [keep chatting](#headless).
 
-2. **Open the desktop app.**
+4. **Use another device (optional).**
 
-   On the workspace's machine, the app pairs by itself. On another computer, install with `--no-init` and open the app:
+   On the workspace's machine, the desktop app pairs by itself. For another device, first make sure it can
+   [reach the workspace](/docs/install/), then run `fleetd pair` on the workspace machine. On another computer,
+   install with `--no-init` and open the app:
 
    ```sh
    curl -fsSL https://fleetd.sh | sh -s -- --no-init
@@ -53,33 +47,12 @@ You need a Mac or Linux machine that stays on, and a GitHub repo to work on.
    Enter the workspace's address and the pairing code. A code works once, for 15 minutes; `fleetd pair` on the workspace prints a
    new one.
 
-3. **Finish setup.**
-
-   The app opens on the setup steps that are left (below). Claude and GitHub are the ones you need before the first
-   pull request.
-
-4. **Write to your bot.**
-
-   Click the bot in the sidebar and tell its lead what you want:
-
-   ```text
-   fix the typo in the README
-   ```
-
-   The lead answers and starts agents. Pull requests and merges show up in the chat as they happen.
-
-5. **Answer its questions.**
-
-   The lead asks only about real choices, as numbered items with a recommendation each. A short reply such as
-   `1 go, 2 rec` is enough.
-
 </Steps>
 
 ## Setup steps {#setup-steps}
 
 The same steps are in the terminal (`fleetd init --step <id>`), in the app's first run, and in **Settings › Workspace ›
-Setup guide**, which shows how many are left and opens the guide again. Each shows what to paste and where, with the
-same control as the page it belongs to, then a **Test** button. `fleetd doctor` lists the ones still open.
+Setup guide**. The terminal runs checks automatically. `fleetd doctor` lists the steps still open.
 
 | Step | Id | Needed |
 |---|---|---|
@@ -97,7 +70,13 @@ same control as the page it belongs to, then a **Test** button. `fleetd doctor` 
 
 ## Without the app {#headless}
 
-On a machine with no screen, you can chat from the terminal:
+`fleetd init` saves a private terminal key when you set up your first bot. Use the command it prints, for example:
+
+```sh
+fleetd chat devbox/hello "What should I look at first?" --wait --key-file ~/.fleetd/hub/terminal.key
+```
+
+If you set up your bot another way and have no terminal key:
 
 1. Create a key for yourself, in a file only you can read:
 

@@ -208,6 +208,16 @@ export class Box {
     }
   }
 
+  /**
+   * Sends what comes to the box's relay at `port` to `to` on the box's loopback first, and over the link only when
+   * nothing answers there (guest.ts `redirect`); `to` null: over the link alone again. Answers the guest's own port in
+   * the box that always goes over the link as `port` does, or null. A guest before redirects refuses it (throws).
+   */
+  async redirect(port: number, to: number | null): Promise<number | null> {
+    const at = await this.#request({ op: "redirect", tcp: port, to });
+    return typeof at === "number" ? at : null;
+  }
+
   /** The box's relays, for its record. */
   get relays(): Relay[] {
     return [...this.#relays.values()];

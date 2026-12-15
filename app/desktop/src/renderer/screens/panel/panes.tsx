@@ -10,7 +10,7 @@ import { projectKey } from "../../src/data/store";
 import { selectLiveAgents } from "../../src/data/selectors";
 import { ActivityPane } from "../activity";
 import { AgentsPane } from "../agents/AgentsPane";
-import { projectAgents } from "../agents/model";
+import { projectList } from "../agents/model";
 import { ArtifactsTabView } from "../artifacts/ArtifactsPane";
 import { ChecklistPane } from "../checklist/ChecklistPane";
 import { DecisionsPane } from "../decisions/DecisionsPane";
@@ -19,7 +19,6 @@ import type { PrTab } from "../prs/PrDetail";
 import { PrsPane, usePrList } from "../prs/PrsPane";
 import { openCount } from "../prs/words";
 import { SessionView } from "../sessions/SessionView";
-import { isWorking } from "../live/words";
 import { preloadable, preloadWhenIdle } from "../../ui";
 import type { CountProps, PaneProps } from "./tabs";
 
@@ -43,16 +42,12 @@ export function AgentsTab({ project, view, onWide }: PaneProps) {
   return <AgentsPane project={project} agent={view.tab === "agents" ? view.agent : null} at={view.tab === "sessions" ? "screens" : null} />;
 }
 
-/**
- * The project's agents at work, the leads not counted, as the sidebar's row and the chat's band count them (one number
- * means one thing everywhere); the list under the tab still has every agent. Nothing until known, or with none at work.
- */
 export function AgentCount({ project }: CountProps) {
   useToolQuery("agents_list", ALL);
   const all = useData(selectLiveAgents);
   const key = projectKey(project);
-  const n = useMemo(() => (all === undefined ? 0 : projectAgents(all, key).filter((a) => isWorking(a.row.status)).length), [all, key]);
-  return n > 0 ? String(n) : null;
+  const count = useMemo(() => (all === undefined ? 0 : projectList(all, key).length), [all, key]);
+  return count > 0 ? String(count) : null;
 }
 
 let lastPrTab: PrTab = "overview";

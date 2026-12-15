@@ -17,6 +17,16 @@ export const phonePanel = (preview: Fixture): Fixture => {
 
   // The agents' Mac beside devbox and buildbox.
   const machines = f.snapshot?.["machines"];
+  f.update("doctor_list", (out) => {
+    if (!isObject(out) || !Array.isArray(out["checks"])) return out;
+    const mac = (id: string, message: string, status = "ok") => ({ id: `mac/mac_${id}`, machineId: "mac", scope: "machine", status, message });
+    return { ...out, checks: [
+      ...out["checks"], mac("accessibility", "Allowed"), mac("screen_recording", "Allowed"), mac("screen_capture", "Allowed"),
+      mac("notifications", "Allow fleetd to tell you when the Mac needs help.", "warn"), mac("automation", "Not needed. fleetd uses Accessibility."),
+      mac("developer", "Developer tools need approval.", "fail"), mac("xcode", "Xcode 26.1"), mac("command_line_tools", "Installed"),
+      mac("ios_runtime", "iOS 26.1"), mac("cocoapods", "CocoaPods 1.16.2"), mac("tailscale", "Connected"),
+    ] };
+  });
   if (!Array.isArray(machines)) throw new Error("sessions-preview has no machines");
   machines.push({ boxPubKey: "Qm9vdHN0cmFwTWFjS2V5UGFkZGVkPT0=", lastSeenAt: iso(4_000), machineId: "mac", name: "mac", nodeVersion: "0.0.0", status: "online", tags: [] });
 

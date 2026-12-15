@@ -16,8 +16,9 @@ import { ensureGh } from "./gh_join.ts";
 import * as antigravity from "../../node/runner/antigravity.ts";
 import { ensureCodex } from "../../node/runner/codex_install.ts";
 import { JOIN_USES_ALL, JOIN_USES_FILE, type JoinUses, joinUsesOf } from "../../shared/node_link.ts";
-import { asOwner, claudeKey } from "./connect_steps.ts";
-import { type Added, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
+import { type AsAdmin, asOwner, claudeKey, signIn } from "./connect_steps.ts";
+import { type Added, candidates, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
+import { keepAnswer } from "./answers.ts";
 import { setupRows } from "../../node/agents_mac/rows.ts";
 import { CLAUDE_INSTALL, CLAUDE_TESTED, loginCommand, loginStatusCommand } from "./machine_plan.ts";
 import { capture, localDirs, release } from "./shared.ts";
@@ -226,7 +227,7 @@ async function steps(opts: InitOptions, ui: Ui, list: Checklist): Promise<number
     list.setSections(2);
     return joinHub(opts, ui, list);
   }
-  list.setSections(5);
+  list.setSections(4);
   list.sectionHeader("This machine");
   // A new machine is the workspace, asked nothing: a worker joins with the line Add machine prints (--join), which
   // never comes here.
@@ -348,7 +349,17 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
   nodeLine(list, added.machineId, added, `joined ${hub.trim()}`);
   notes(list, said);
   if (opts.mac) {
-    // The node's own checks as they stand, the app's setup window's rows: the permissions are allowed there.
+    if (process.platform === "darwin" && !added.runByHand && ui.interactive) {
+      const { grantsCommand } = await import("../../node/agents_mac/grants.ts");
+      const { readHealth } = await import("../../node/agents_mac/common.ts");
+      const home = added.layout.nodeHome;
+      for (const [ask, name] of [["accessibility", "Accessibility"], ["screen_recording", "Screen Recording"], ["screen_capture", "direct screen capture"]] as const) {
+        const check = readHealth(home)?.health.checks.find((row) => row.id === ask);
+        if (check?.state === "ok") continue;
+        if (!(await ui.offerToRun(list, `Ask macOS for ${name}? Approve in Apple Screen Sharing before continuing.`))) break;
+        if (await grantsCommand({ home, ask })) break;
+      }
+    }
     macRows(list, hubNameOf(hub.trim()));
     return workerEnd(list, "This Mac is the agents' Mac now.", true);
   }
@@ -663,28 +674,36 @@ async function inviteStep(opts: InitOptions, ui: Ui, list: Checklist) {
   }
 }
 
-/** One step, open: its guide, then Test until it passes or the person goes on. */
-export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: import("../mcp_client.ts").McpClient, step: any): Promise<string> {
+export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: import("../mcp_client.ts").McpClient, step: any, admin: AsAdmin = (use) => asOwner(opts.home, use)): Promise<string> {
   const steps = await import("./steps.ts");
-  list.heading(`${step.title} · ${steps.needWords(step.need)}`);
-  list.note(steps.guide(step));
-  if (!ui.interactive) return tested(list, client, step.id);
-  for (;;) {
-    const actions: [string, string, string][] = [];
-    if (step.id === "people") actions.push(["invite", "Invite someone now", "a link and a code, for 7 days"]);
-    if (step.id === "claude") actions.push(["key", "Give the workspace an API key", "an address and a key, stored encrypted here"]);
-    if (step.test !== undefined || (step.ways ?? []).length > 0) actions.push(["test", "Test it", "run its checks now"]);
-    actions.push(["next", step.need?.kind === "optional" && step.status !== "done" ? "Skip" : "Go on", ""]);
-    const picked = await ui.select(list, `${step.title}:`, actions, actions[0]![0]);
-    if (picked === "invite") {
-      await inviteStep(opts, ui, list);
-      if ((await tested(list, client, step.id)) === "done") return "done";
-    } else if (picked === "key") {
-      if ((await claudeKey(ui, list, client, (use) => asOwner(opts.home, use))) && (await tested(list, client, step.id)) === "done") return "done";
-    } else if (picked === "test") {
-      if ((await tested(list, client, step.id)) === "done") return "done";
-    } else return step.status;
+  if (ui.interactive && step.id === "claude") {
+    const picked = await ui.select(list, "Connect a model", [
+      ["login", "Sign in", "with Claude"],
+      ["key", "Use a Claude API key", "Anthropic bills your account for workspace use"],
+      ["later", "Later", ""],
+    ], "login");
+    if (picked === "later") {
+      keepAnswer(opts.home, { claudeLogin: "skipped" });
+      return step.status;
+    }
+    const connected = picked === "key"
+      ? await claudeKey(ui, list, client, admin)
+      : await signIn(ui, list, candidates(opts.previous?.machines ?? {}, [], [])[0]!.machineId, admin);
+    if (!connected) return "todo";
+  } else if (ui.interactive && step.id === "github") {
+    const { githubOneTrip } = await import("../github_app.ts");
+    list.note("Connect the workspace's GitHub App for pull requests. Private clones use gh on this machine.");
+    const result = await githubOneTrip(opts.home, { interactive: true, say: (line) => list.note(line) });
+    if (!result.ok) {
+      list.note(result.line);
+      return step.status;
+    }
+  } else {
+    list.heading(`${step.title} · ${steps.needWords(step.need)}`);
+    list.note(steps.guide(step));
+    if (step.id === "people" && (await ui.offerToRun(list, "Invite someone now?"))) await inviteStep(opts, ui, list);
   }
+  return tested(list, client, step.id);
 }
 
 /** `fleetd init --step <id>`: that one step against the hub this machine runs, then the next action. */
@@ -720,6 +739,10 @@ export async function openStep(opts: InitOptions, id: string, interactive: boole
   }
   try {
     const status = await walk(opts, ui, list, client, found);
+    if (id === "claude") {
+      list.outro([], status === "done" ? "Model connected. Waiting messages send automatically." : "Connect a model later: fleetd init --step claude");
+      return status === "done" ? 0 : 1;
+    }
     if (status === "done") {
       list.outro([], `Next: fleetd init lists what's left; the app's ${settingsPath()} › Setup guide has the same steps.`);
       return 0;

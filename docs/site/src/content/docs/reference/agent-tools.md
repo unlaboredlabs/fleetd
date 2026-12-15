@@ -21,7 +21,7 @@ Each tool below says when only one of them gets it.
 
 ### Working with agents
 
-- <span id="spawn_agent"></span>`spawn_agent`: Start an agent and assign reviewers for a writer’s pull requests. Lead only.
+- <span id="spawn_agent"></span>`spawn_agent`: Start an agent and assign reviewers for a writer’s pull requests. By default, try the workspace’s own machines first. `placement: "hosted"` requires fleetd’s computers and uses workspace credits; if unavailable, the request is refused. Lead only.
 - <span id="message_agent"></span>`message_agent`: Send an agent a message, while it runs or after it ended. Lead only.
 - <span id="stop_agent"></span>`stop_agent`: Stop an agent. Lead only.
 - <span id="agents"></span>`agents`: List the bot's agents, with each one's state, branch and PR.
@@ -91,6 +91,7 @@ Each tool below says when only one of them gets it.
 
 - <span id="request_secret"></span>`request_secret`: Ask you for a secret, such as an API key. It sees only a fingerprint. Lead only.
 - <span id="request_withdraw"></span>`request_withdraw`: Take back a request it no longer needs. Lead only.
+- <span id="machine_run"></span>`machine_run`: Run a shell command on a linked computer without an approval. Activity shows the command and exit. A background command returns a handle to read later. Lead only.
 - <span id="gated_run"></span>`gated_run`: Run a risky command on the lead's computer, once you approve it. A folder does not select a computer. Lead only.
 - <span id="gated_task_run"></span>`gated_task_run`: Ask to run a command in a writer's folder on a linked computer. The writer may have finished if the order is open and the folder still exists. Check the computer, folder and command before approving. Denying runs nothing. Lead only.
 - <span id="confirm_step"></span>`confirm_step`: Click a final Confirm or Submit on a site, by the bot's approval mode. Lead only.
@@ -98,6 +99,7 @@ Each tool below says when only one of them gets it.
 ### Screens
 
 - <span id="session_start"></span>`session_start`: Open a screen: a browser, a phone or a desktop.
+- <span id="browser_check"></span>`browser_check`: Check the page reached against an expected heading, URL, field or link without repeating the action.
 - <span id="desktop"></span>`desktop`: Click, type and scroll on a desktop screen.
 - <span id="session_end"></span>`session_end`: Close its screen.
 - <span id="request_takeover"></span>`request_takeover`: Ask you to take over its screen, for a captcha, a passkey or a device approval.

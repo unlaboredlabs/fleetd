@@ -496,6 +496,14 @@ void app.whenReady().then(() => {
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
   macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
+  if (process.platform === "darwin") {
+    setInterval(() => {
+      void macSetup.current?.status().then((status) => {
+        if (status.kind === "joined") return macSetup.current?.health(status.found.hubUrl);
+        return undefined;
+      }).catch(() => undefined);
+    }, 30_000).unref();
+  }
   if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
   // QA opens the popover at once, under a fixture only: it has no menu bar to click.
   if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));

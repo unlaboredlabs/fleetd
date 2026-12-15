@@ -21,6 +21,7 @@ import { MacSims, SIM_IDLE } from "../device/ios/sims.ts";
 import { CHECK_EVERY, MacPhone, PHONE_IDLE, phoneTools } from "../device/ios/phone.ts";
 import { cameraReader, framesDir } from "../device/ios/phone_live.ts";
 import { installNode, nodeBin } from "../agents_mac/tools.ts";
+import { agentsMac, blocksSimulators } from "../agents_mac/index.ts";
 import { SimScreens, simctlTools, type SimTools } from "../device/ios/sim_screen.ts";
 import { iosDir } from "../device/ios/wrapper.ts";
 import { macDir } from "../desktop/mac/agent_desktop.ts";
@@ -28,7 +29,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
+import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
 import { installShim, launchEnv, refreshForwarders } from "./shim.ts";
@@ -65,6 +66,7 @@ export const host = (node: Node, given?: Host) =>
     h.xcodeData = join(homeDir(), "Library", "Developer", "Xcode", "DerivedData");
     h.cacheHome = homeDir();
     if (process.platform === "darwin") {
+      h.managedNode = join(nodeBin(n.home), "node");
       h.pruneUnavailableSims = () => pruneUnavailableSims();
       h.pruneTaskSims = (tasks, recorded, skip) => pruneTaskSimulators(tasks, recorded, skip);
     }
@@ -178,7 +180,13 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   h.sims = sims;
   sims.cap = h.simCap;
   // Don't refill a released simulator with another while the Mac is trying to free disk space.
-  if (isAgentsMac(node)) sims.diskRoom = () => h.free() >= LOW_FREE;
+  if (isAgentsMac(node)) {
+    const setup = agentsMac(node)!;
+    setup.onHealth = (current) => simulators.setBlock(blocksSimulators(current));
+    simulators.setBlock(blocksSimulators(setup.health()));
+    sims.diskRoom = () => h.free() >= LOW_FREE;
+    sims.diskFull = () => h.free() < FLOOR;
+  }
   sims.screens = simScreens(node, simctlTools(simulators.clones, join(iosDir(node.home), "shots")));
   const screens = sims.screens;
   node.area("link").onEnded(() => screens.disconnect());
@@ -386,6 +394,8 @@ export async function stop(node: Node): Promise<void> {
   if (!isAgentsMac(node) && !isOwnMac(node)) return;
   const h = host(node);
   h.stop();
+  const setup = agentsMac(node);
+  if (setup) delete setup.onHealth;
   clearInterval(sweeps.get(h));
   for (const t of housekeeping.get(h) ?? []) clearInterval(t);
   clearInterval(phoneTimers.get(h));

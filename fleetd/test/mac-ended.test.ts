@@ -1,20 +1,112 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link, NodeCommands } from "../src/hub/link/index.ts";
-import { tellEnded } from "../src/hub/mac_tool/index.ts";
+import { registerLeadCalls, tellEnded } from "../src/hub/mac_tool/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET, reapEndedNode } from "../src/node/mac_tool/host.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
+import { CAP_AGENTS_MAC } from "../src/shared/screens_wire.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
+
+test("only a stranded managed Node process still in the confirmed checkout is signaled", async () => {
+  const tool = "/devbox/mac/node/bin/node";
+  const dir = "/devbox/work/T1";
+  const row = (pid: number, parent = 1, binary = tool) => `${pid} ${parent} ${process.getuid?.()} Mon Dec 14 23:40:56 2026 ${binary}`;
+  const processes = [row(100), row(101, 2), row(102, 1, "/usr/local/bin/node"), row(103), row(104), row(105, 1, "node"), row(106, 1, "node"), row(107, 1, "node")];
+  const stopped: number[] = [];
+  let replaced = false;
+  await reapEndedNode(dir, tool, async (argv) => {
+    const pid = Number(argv[argv.indexOf("-p") + 1]);
+    const stdout = argv.includes("-A") ? processes.join("\n") : argv.includes("-d")
+      ? `p${pid}\0\nfcwd\0n${pid === 103 ? dir + "0" : dir}/repo\0\n`
+      : processes[pid - 100]!.replace("23:40:56", pid === 104 ? "23:41:00" : "23:40:56");
+    if (pid === 107 && argv.includes("-d")) replaced = true;
+    return { code: 0, stdout, stderr: "" };
+  }, (pid) => stopped.push(pid), (pid) => pid === 102 || pid === 106 || (pid === 107 && replaced) ? "/usr/local/bin/node" : tool);
+  expect(stopped).toEqual([100, 105]);
+});
+
+test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings", async () => {
+  const mac = testNode();
+  const managed = host(mac.node);
+  const owner = join(managed.root, "T1");
+  const app = join(owner, "scratch", "DevTools.app");
+  const build = join(owner, "DerivedData");
+  try {
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, "binary"), "tool");
+    chmodSync(app, 0);
+    mkdirSync(build);
+    writeFileSync(join(build, "build"), "ended");
+    utimesSync(owner, 1, 1);
+    await managed.prepareEnded(["T1"]);
+    await managed.ended("T1");
+    expect(existsSync(app)).toBe(true);
+    expect(statSync(app).mode & 0o777).toBe(0);
+    expect(existsSync(build)).toBe(false);
+  } finally {
+    if (existsSync(app)) chmodSync(app, 0o755);
+    mac.done();
+  }
+});
+
+test("only a confirmed ended folder can shed read-only DotSlash directories, without following links", async () => {
+  const mac = testNode();
+  const managed = host(mac.node);
+  const owner = join(managed.root, "T1");
+  const cache = join(owner, "scratch/home/Library/Caches/dotslash");
+  const app = join(cache, "React Native DevTools.app");
+  const live = join(managed.root, "T2");
+  try {
+    mkdirSync(app, { recursive: true });
+    mkdirSync(live);
+    writeFileSync(join(app, "binary"), "tool");
+    writeFileSync(join(live, "build"), "live");
+    symlinkSync(live, join(app, "link"));
+    for (const dir of [app, cache, live]) chmodSync(dir, 0o555);
+    utimesSync(owner, 1, 1);
+    expect(await managed.prepareEnded(["T1"])).toEqual(["T1"]);
+    expect(statSync(app).mode & 0o777).toBe(0o555);
+    await managed.ended("T1");
+    expect(existsSync(owner)).toBe(false);
+    expect(statSync(live).mode & 0o777).toBe(0o555);
+    expect(existsSync(join(live, "build"))).toBe(true);
+  } finally {
+    for (const dir of [cache, app, live]) if (existsSync(dir)) chmodSync(dir, 0o755);
+    mac.done();
+  }
+});
+
+test("the Mac checks ended folders on link without waiting for a periodic sweep", async () => {
+  const { hub, clock, link, done } = testHub();
+  const mac = testNode();
+  try {
+    registerLeadCalls(hub);
+    addMachine(hub, "devbox", { agentsMac: true });
+    const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
+    const { taskId } = TaskRecords.create(hub.db.conn, {
+      taskId: "", projectRef: P, workstreamId: "W1", kind: "write", state: "done", title: "finished", prompt: "", attempt: 1, createdAt, endedAt: createdAt,
+    });
+    const dir = join(host(mac.node).root, taskId);
+    mkdirSync(dir, { recursive: true });
+    utimesSync(dir, 1, 1);
+    link.answer = async (_, frame) => ended(mac.node, frame as unknown as NodeAction);
+    link.link("devbox", [CAP_AGENTS_MAC]);
+    await until(() => !existsSync(dir) && !hub.db.conn.query("SELECT 1 FROM mac_removals").get());
+  } finally {
+    mac.done();
+    done();
+  }
+});
 
 test("the Mac keeps quiet folders through Monitor, CI, helper and lead waits, then cleans them when the waits are gone", async () => {
   const { hub, clock, link, done } = testHub();

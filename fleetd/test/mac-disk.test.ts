@@ -24,7 +24,11 @@ import {
   XCRUN,
 } from "../src/node/mac_tool/host.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { Desktops } from "../src/node/desktop/index.ts";
+import type { Screen } from "../src/node/desktop/screen.ts";
+import { host as macHost } from "../src/node/mac_tool/index.ts";
 import { tempHome } from "./helpers.ts";
+import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
@@ -76,10 +80,14 @@ test("an ended list spares a quiet running job and the next mac command still fi
   folder(root, "T4", 60_000, now);
   // The agents' shared cache, which the job made.
   expect(existsSync(join(root, ".cache"))).toBe(true);
-  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual(["T1", "T3"]);
-  expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
+  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual([]);
+  expect(existsSync(join(root, "T1/DerivedData/Build/app.o"))).toBe(true);
   const [status] = await host.step(host.agent(caller("T2")), { step: "ps" });
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
+  await host.step(host.agent(caller("T2")), { step: "kill", job: 1 });
+  await host.step(host.agent(caller("T2")), { step: "logs", job: 1, offset: Number.MAX_SAFE_INTEGER });
+  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4"], now)).toEqual(["T1", "T3"]);
+  expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
   expect(ended).toEqual(["T1", "T3"]);
   // T4's goes at the hub's next word, once nothing used it for ENDED_QUIET.
   expect(await confirmEnded(host, ["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
@@ -130,6 +138,25 @@ test("an adopted background job keeps its folder when a Monitor times out and th
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
 });
 
+test("an upgraded node keeps an older cache cleaner exclusive but still admits inspection", async () => {
+  const { host, root } = mac();
+  const cleaner = host.agent(caller("T1"));
+  writeFileSync(join(cleaner.dir, "bin/pod"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  await host.step(cleaner, { step: "run", args: ["pod cache clean --all"], env: [], background: true });
+  host.stop();
+  const file = join(cleaner.dir, "jobs/1.json");
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  delete record.cleanup;
+  writeFileSync(file, JSON.stringify(record));
+  const next = new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
+  cleanups.push(() => { next.endJobs(); next.stop(); });
+  next.adoptJobs();
+  next.freeBytes = () => FLOOR * 3;
+  const consumer = next.agent(caller("T2"));
+  await expect(next.step(consumer, { step: "run", args: ["true"], env: [], background: true })).rejects.toThrow("cleanup");
+  expect((await next.step(consumer, { step: "run", args: ["df -k ."], env: [], background: true }))[0]).toMatchObject({ step: "run" });
+});
+
 test("at the node's start the job logs an older node left without their records go; the agents' work stays", () => {
   const { host, root } = mac();
   const dir = folder(root, "T1");
@@ -174,6 +201,67 @@ test("an older node's folder without .used goes by its own time, a node's start 
   expect(readdirSync(join(root, "T2970", "jobs"))).toEqual([]);
   expect(await sweep(root, 3, now)).toEqual([session]);
   expect(readdirSync(root).sort()).toEqual(["T2970", "my-project"]);
+});
+
+test("a Mac desktop opening during Gradle inspection waits for eviction and protects later launches until close", async () => {
+  const { host, home } = mac();
+  const { node } = testNode("devbox", { agentsMac: true }, home);
+  macHost(node, host);
+  const desktops = new Desktops(node, { enabled: false });
+  desktops.hooks.secretsFor = () => [];
+  const cache = join(home, ".gradle/caches");
+  const artifact = join(cache, "artifact.jar");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(artifact, "old");
+  host.cacheHome = home;
+  host.freeBytes = () => FLOOR - 1;
+  let opening: Promise<boolean> | undefined;
+  host.inspectGradle = async (argv) => {
+    if (argv[0] !== "/bin/ps") return "p100\0\nfcwd\0n/devbox\0\n";
+    opening ??= desktops.openMac("thread", home, "build", { close() {} } as Screen, new Error("unused")).then(() => !existsSync(artifact));
+    return "/bin/zsh\n";
+  };
+  try {
+    expect(await host.housekeep()).toEqual(["Gradle cache"]);
+    expect(await opening).toBe(true);
+    writeFileSync(artifact, "live");
+    expect(await host.housekeep()).toEqual([]);
+    expect(readFileSync(artifact, "utf8")).toBe("live");
+  } finally {
+    if (opening) await desktops.sessionEnd("thread");
+  }
+  expect(await host.housekeep()).toEqual(["Gradle cache"]);
+});
+
+test("Gradle caches are reclaimed only with no Mac jobs, Java or Android tools, or open Gradle files", async () => {
+  const { root, home } = mac();
+  const cache = join(home, ".gradle/caches");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "data"), "cache");
+  writeFileSync(join(home, ".gradle/gradle.properties"), "keep");
+  let files: string | undefined = "p100\0\nfcwd\0n/devbox\0\n";
+  let tools = "/bin/zsh\n";
+  const sweepGradle = (busy = false) => relieve(root, undefined, new Set(busy ? ["T1"] : []), () => FLOOR - 1, Date.now(), {
+    cacheHome: home,
+    inspectGradle: async (argv: string[]) => argv[0] === "/bin/ps" ? tools : files,
+  });
+  expect(await sweepGradle(true)).toEqual([]);
+  for (const command of ["/opt/jdk/bin/java", "GradleDaemon", "/opt/sdk/aapt2", "adb"]) {
+    tools = command;
+    expect(await sweepGradle()).toEqual([]);
+  }
+  tools = "/bin/zsh";
+  const idle = files;
+  for (const snapshot of [undefined, "", `p101\0\nf3\0n${home}/.gradle/daemon/log\0\n`]) {
+    files = snapshot;
+    expect(await sweepGradle()).toEqual([]);
+  }
+  expect(existsSync(join(cache, "data"))).toBe(true);
+  files = idle;
+  expect(await sweepGradle()).toEqual(["Gradle cache"]);
+  expect(readdirSync(cache)).toEqual([]);
+  expect(existsSync(join(home, ".gradle/gradle.properties"))).toBe(true);
+  expect(isCleanupCommand(["rm -rf ~/.gradle/caches"])).toBe(false);
 });
 
 test("relieve frees rebuildable caches and unavailable simulators below the floor, never user files, Xcode archives, or symlinked caches", async () => {
@@ -269,6 +357,71 @@ test("relieve stops once ROOM_FREE is reached", async () => {
   expect(existsSync(join(home, "Library/Caches/CocoaPods/Pods/keep"))).toBe(true);
 });
 
+test("below the floor, disk inspection including a private simulator set never starts eviction", async () => {
+  const { host, home } = mac();
+  host.cacheHome = home;
+  host.freeBytes = () => FLOOR - 1;
+  const pods = join(home, "Library/Caches/CocoaPods/Pods");
+  mkdirSync(pods, { recursive: true });
+  for (const command of ["df -k .", "du -sk ~/work", "xcrun simctl list devices", "xcrun simctl --set /Users/devbox/.fleetd/node/device/ios/set list devices"]) {
+    await host.room({ step: "run", args: [command], env: [], background: false });
+    expect(existsSync(pods)).toBe(true);
+  }
+  expect(isCleanupCommand(["xcrun simctl --set /Users/devbox/set delete all"])).toBe(false);
+});
+
+test("even emergency cleanup leaves shared builds and package caches alone during a Mac job", async () => {
+  const { host, home } = mac();
+  host.cacheHome = home;
+  host.xcodeData = join(home, "Library/Developer/Xcode/DerivedData");
+  host.freeBytes = () => FLOOR - 1;
+  const paths = ["Library/Caches/CocoaPods/Pods", "Library/Caches/org.swift.swiftpm/pkg", ".bun/install/cache/pkg", ".npm/_cacache/pkg", "Library/Developer/Xcode/DerivedData/App"];
+  for (const path of paths) mkdirSync(join(home, path), { recursive: true });
+  await host.step(host.agent(caller("T1")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  expect(await host.housekeep(Date.now() + 10 * DAY)).toEqual([]);
+  expect(paths.every((path) => existsSync(join(home, path)))).toBe(true);
+  await expect(host.room({ step: "run", args: ["xcodebuild"], env: [], background: false })).rejects.toThrow("floor");
+  const cleaner = host.agent(caller("T2"));
+  for (const command of ["pod cache clean --all", "rm -f $FLEETD_MAC_CACHE/input"]) {
+    const cleanup = { step: "run" as const, args: [command], env: [], background: true };
+    await expect(host.room(cleanup)).rejects.toThrow("job");
+    await expect(host.step(cleaner, cleanup)).rejects.toThrow("job");
+  }
+  await expect(host.room({ step: "run", args: ["df -k"], env: [], background: false })).resolves.toBeUndefined();
+});
+
+test("a cache cleaner stays exclusive after its launch, even if the disk recovers", async () => {
+  const { host } = mac();
+  const cleaner = host.agent(caller("T1"));
+  await host.step(cleaner, { step: "run", args: ["rm -f $FLEETD_MAC_CACHE/input"], env: [], background: true });
+  await expect(host.step(host.agent(caller("T2")), { step: "run", args: ["true"], env: [], background: true })).rejects.toThrow("cleanup");
+});
+
+test("a recorded session build survives emergency, idle and stale cleanup", async () => {
+  const { host, root } = mac();
+  const now = Date.now();
+  const session = folder(root, crypto.randomUUID(), 0, now);
+  const consumer = host.agent(caller("T1"));
+  writeFileSync(join(consumer.dir, ".derived-data"), `${session}/DerivedData\n`);
+  host.freeBytes = () => FLOOR - 1;
+  for (const age of [0, 2 * 3600_000, 10 * DAY]) {
+    await host.housekeep(now + age);
+    expect(existsSync(join(session, "DerivedData/Build/app.o"))).toBe(true);
+  }
+});
+
+test("a build recorded by another task keeps its ended owner's folder through confirmation", async () => {
+  const { host, root } = mac();
+  const owner = folder(root, "T1", 2 * ENDED_QUIET);
+  const consumer = folder(root, "T2");
+  expect(await host.prepareEnded(["T1"])).toEqual(["T1"]);
+  writeFileSync(join(consumer, ".derived-data"), `${owner}/DerivedData\n`);
+  expect(await host.ended("T1")).toEqual([]);
+  expect(existsSync(join(owner, "DerivedData/Build/app.o"))).toBe(true);
+  writeFileSync(join(consumer, ".derived-data"), "");
+  expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
+});
+
 test("below the floor, room() frees caches first, allows the cleanup allowlist, and refuses other writes with plain detail", async () => {
   const { host, root, home } = mac();
   host.cacheHome = home;
@@ -318,6 +471,7 @@ test("below the floor, room() frees caches first, allows the cleanup allowlist, 
   expect(done.job).toBe(1);
 
   // If housekeeping frees enough to cross FLOOR, normal builds succeed immediately.
+  await host.step(agent, { step: "logs", job: 1, offset: Number.MAX_SAFE_INTEGER });
   mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
   writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/b"), "x");
   host.freeBytes = () => (readdirSync(join(home, "Library/Caches/CocoaPods")).length === 0 ? 25e9 : 18e9);

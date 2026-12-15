@@ -477,6 +477,7 @@ type Template = { udid: string; kind: Kind };
  */
 export class Templates {
   private readonly byKey = new Map<string, Template>();
+  readonly retiring = new Set<string>();
 
   constructor(private readonly path: string | undefined) {
     if (!path) return;
@@ -490,7 +491,8 @@ export class Templates {
   }
 
   get(key: string): Template | undefined {
-    return this.byKey.get(key);
+    const template = this.byKey.get(key);
+    return template && !this.retiring.has(template.udid) ? template : undefined;
   }
 
   udids(): string[] {
@@ -800,7 +802,7 @@ export class Pool {
   /** Starts the boots `plan` misses that the Mac has room for; sheds a warm clone wanted less for one wanted more. */
   private async fill(): Promise<void> {
     for (;;) {
-      if (this.closed) return;
+      if (this.closed || this.templates.retiring.size) return;
       const now = Date.now();
       const planned = this.plan(now);
       const have = this.have();
