@@ -6,9 +6,9 @@ import { selfArgv } from "../util.ts";
 
 async function localAddress(): Promise<UnlockReply> {
   if (process.platform !== "darwin" || process.arch !== "arm64" || parseInt(release()) < 25) return { state: "unsupported" };
-  const host = Object.entries(networkInterfaces()).filter(([name]) => /^en\d+$/.test(name))
-    .flatMap(([, addresses]) => addresses ?? []).find((address) => privateHost(address.address))?.address;
-  if (!host) return { state: "unreachable" };
+  const hosts = Object.entries(networkInterfaces()).filter(([name]) => /^en\d+$/.test(name))
+    .flatMap(([, addresses]) => addresses ?? []).map((address) => address.address).filter(privateHost);
+  if (!hosts.length) return { state: "unreachable" };
   const listening = await new Promise<boolean>((resolve) => {
     const socket = connect(22, "127.0.0.1");
     socket.setTimeout(4000);
@@ -18,8 +18,9 @@ async function localAddress(): Promise<UnlockReply> {
   if (!listening) return { state: "setup" };
   try {
     const hostKey = readFileSync("/etc/ssh/ssh_host_ed25519_key.pub", "utf8").split(/\s+/)[1] ?? "";
-    const address = { host, user: userInfo().username, hostKey };
-    if (validAddress(address)) return { state: "address", address };
+    const user = userInfo().username;
+    const addresses = [...new Set(hosts)].map((host) => ({ host, user, hostKey }));
+    if (addresses.every(validAddress)) return { state: "address", addresses };
   } catch {}
   return { state: "setup" };
 }

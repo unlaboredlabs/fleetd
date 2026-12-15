@@ -6,7 +6,7 @@ export type UnlockAction =
   | { act: "answer"; key: string; sealed: string; binding: string };
 
 export type UnlockReply =
-  | { state: "address"; address: MacAddress }
+  | { state: "address"; addresses: MacAddress[] }
   | { state: "locked" | "retry"; key: string }
   | { state: "paired" | "unsupported" | "setup" | "unreachable" | "unverified" | "expired" | "accepted" | "unknown" };
 

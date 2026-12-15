@@ -12,7 +12,7 @@ const input = { machineId: "mac", peerId: "devbox" };
 const address = { host: "192.168.10.2", user: "user", hostKey: "AAAAC3NzaC1lZDI1NTE5AAAAI" + "a".repeat(43) };
 const key = Buffer.from(publicKeyOf(crypto.getRandomValues(new Uint8Array(32)))).toString("base64");
 
-function setup() {
+function setup(addresses = [address]) {
   context = testHub();
   const { hub, tools, link } = context;
   const frames: unknown[] = [];
@@ -24,14 +24,25 @@ function setup() {
   link.answer = async (id, frame) => {
     frames.push({ id, frame });
     if (frame.t !== "node_action") throw new Error("unexpected frame");
-    const act = (frame.unlock as { act: string }).act;
-    const reply = act === "address" ? { state: "address", address } : act === "pair" ? { state: "paired" } : act === "begin" ? { state: "locked", key } : { state: "accepted" };
+    const { act, address: target } = frame.unlock as { act: string; address?: typeof address };
+    const reply = act === "address" ? { state: "address", addresses } : target && target.host !== address.host ? { state: "unreachable" } : act === "pair" ? { state: "paired" } : act === "begin" ? { state: "locked", key } : { state: "accepted" };
     return { ok: true, message: JSON.stringify(reply) };
   };
   const call = (action: Partial<MacUnlockInput>, who = human) => tools.call(hub, who, "mac_unlock", { ...input, ...action });
   const offline = () => store(hub).machineSetStatus("mac", "offline", new Date(5000).toISOString());
   return { hub, call, frames, offline, link };
 }
+
+test("if only the second Mac interface is on the peer's LAN, only that verified address is kept for unlock", async () => {
+  const first = { ...address, host: "10.0.0.2" };
+  const { call, frames, offline } = setup([first, address]);
+  expect(await call({ act: "pair" })).toEqual({ output: { state: "paired", peerId: "devbox" } });
+  expect(frames[1]).toMatchObject({ frame: { unlock: { act: "pair", address: first } } });
+  expect(frames[2]).toMatchObject({ frame: { unlock: { act: "pair", address } } });
+  offline();
+  expect(await call({ act: "begin" })).toEqual({ output: { state: "locked", peerId: "devbox", key } });
+  expect(frames[3]).toMatchObject({ frame: { unlock: { act: "begin", address } } });
+});
 
 test("only human workspace admins can pair an enrolled peer; missing, offline and replaced nodes fail closed", async () => {
   const { call, hub, frames, offline, link } = setup();

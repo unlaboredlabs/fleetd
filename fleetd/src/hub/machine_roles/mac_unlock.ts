@@ -25,8 +25,9 @@ async function ask(hub: Hub, machine: string, unlock: UnlockAction): Promise<Unl
       const reply = JSON.parse(result.message) as UnlockReply;
       switch (reply.state) {
         case "address": {
-          const { host, user, hostKey } = reply.address;
-          if (unlock.act === "address" && validAddress({ host, user, hostKey })) return { state: "address", address: { host, user, hostKey } };
+          if (unlock.act !== "address" || !Array.isArray(reply.addresses) || reply.addresses.length > 8) break;
+          const addresses = reply.addresses.map(({ host, user, hostKey }) => ({ host, user, hostKey }));
+          if (addresses.every(validAddress)) return { state: "address", addresses };
           break;
         }
         case "locked": case "retry":
@@ -72,12 +73,17 @@ export async function macUnlock(hub: Hub, caller: Caller, input: MacUnlockInput)
     const target = await ask(hub, machineId, { act: "address" });
     if (target.state !== "address") return { state: target.state === "setup" || target.state === "unsupported" ? target.state : "unreachable" };
     const pairing = crypto.randomUUID();
-    const result = await ask(hub, peerId, { act, address: target.address, binding: pairing });
-    if (result.state !== "paired") return { state: result.state === "unverified" ? "unverified" : "unreachable" };
-    if (!online() || nodes.nodePubKey(machineId) !== macKey || nodes.nodePubKey(peerId) !== peerKey || paired()?.pairing !== pair?.pairing) return { state: "expired" };
-    database.query(`INSERT OR REPLACE INTO mac_unlock (machine_id, peer_id, mac_key, peer_key, address, pairing) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(machineId, peerId, macKey, peerKey, JSON.stringify(target.address), pairing);
-    return { state: "paired", peerId };
+    let unverified = false;
+    for (const address of target.addresses) {
+      const result = await ask(hub, peerId, { act, address, binding: pairing });
+      if (!online() || nodes.nodePubKey(machineId) !== macKey || nodes.nodePubKey(peerId) !== peerKey || paired()?.pairing !== pair?.pairing) return { state: "expired" };
+      if (result.state === "unverified") unverified = true;
+      if (result.state !== "paired") continue;
+      database.query(`INSERT OR REPLACE INTO mac_unlock (machine_id, peer_id, mac_key, peer_key, address, pairing) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(machineId, peerId, macKey, peerKey, JSON.stringify(address), pairing);
+      return { state: "paired", peerId };
+    }
+    return { state: unverified ? "unverified" : "unreachable" };
   }
   if (!pair || online() || peerId !== pair.peer_id || macKey !== pair.mac_key || peerKey !== pair.peer_key) return { state: "unverified" };
   const binding = JSON.stringify([pair.pairing, caller.keyId, mac.lastSeenAt]);
