@@ -197,6 +197,11 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
     const row = vt.visible(v, s.itemId);
     if (sharing && !shareable(row)) throw notShareable();
     if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't change ${row.label}.`, "Ask its creator or an admin.");
+    // A closed order's variable is here only as the bot's kept answer to a key (loops.ts `dropClosed`): changed, it
+    // would be no answer any more and go with the next sweep, so the change is refused instead of saved and lost.
+    if (!v.system && row.scope === "order" && workstreamGet(hub.db.conn, row.workstreamId ?? "")?.state !== "open") {
+      throw new ToolError("invalid", `${row.label}'s order is closed, so it can't change: it is kept as it was entered, for the bot's next order.`, "Delete it, and enter the new value when the bot asks for it again.");
+    }
     // Making a secret variable plain shows its value in every list: only who may reveal it does.
     const newValue = typeof s.fields === "object" && s.fields !== null && "value" in s.fields;
     if (row.meta.secret === true && s.secret === false && !newValue && !vt.canShow(v, row)) {
