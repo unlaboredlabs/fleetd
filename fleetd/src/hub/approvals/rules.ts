@@ -41,7 +41,15 @@ export type GatedRunInput = {
 };
 
 /** lead-calls `RequestSecretCall`. */
-export type RequestSecretCall = { key: string; sink: string; text: string; envName?: string; workstreamId?: string };
+export type RequestSecretCall = {
+  key: string;
+  sink: string;
+  text: string;
+  envName?: string;
+  workstreamId?: string;
+  /** Ask the person even though the bot was given this key before (for a new value). */
+  anyway?: boolean;
+};
 
 export const GATED_CLASSES = ["irreversible", "money", "credential"];
 

@@ -14,7 +14,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
-import { notDeliveredLine, requestAttention, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
+import { notDeliveredLine, requestAttention, reusedEvidence, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
 import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
 import { answerPrompt, refusePrompt } from "./permissions.ts";
 import {
@@ -269,8 +269,13 @@ export class Approvals {
     }
   }
 
-  /** `request_secret`: a secret the person enters in the project's chat. Returns the open request. */
-  async requestSecret(project: ProjectRef, call: RequestSecretCall): Promise<HumanRequest> {
+  /**
+   * `request_secret`: a secret the person enters in the project's chat. Returns the open request; or, stored, the
+   * answer the bot was given for the key before, whose kept value now goes to the call's order with nothing entered.
+   * `beforeAsking` runs once the call is sound and nothing kept answers it, just before a form opens: it throws to
+   * answer something else (a variable another bot shares, lead_calls.ts).
+   */
+  async requestSecret(project: ProjectRef, call: RequestSecretCall, beforeAsking?: () => void): Promise<HumanRequest> {
     const sink = parseSecretSink(call.sink);
     if (!sink) {
       throw refuse(
@@ -295,12 +300,14 @@ export class Approvals {
     let workstreamId = call.workstreamId;
     if (sink.order !== undefined) {
       const name = await this.orderSink(project, sink.order, sink.machineId, call);
-      const answer = this.listQuiet({ projectRef: project, kind: "secret", states: ["stored"] }).find((request) => request.secret?.key === call.key);
-      if (answer && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name)) {
+      const answer = this.answerFor(project, call.key);
+      const moved = answer !== undefined && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name);
+      // A key the bot was given before, which the vault still keeps: this order gets that value, and nobody enters it again.
+      if (answer && (moved || (call.anyway !== true && this.deps.hooks.reuseSecret(answer, sink.order, name)))) {
         return this.changeFrom(answer.requestId, "stored", (request) => {
           request.workstreamId = sink.order;
           request.secret = { ...request.secret!, sink: call.sink, envName: name };
-          request.evidence = `fingerprint ${request.secret.fingerprint}; moved to ${call.sink} as ${name}`;
+          request.evidence = moved ? `fingerprint ${request.secret.fingerprint}; moved to ${call.sink} as ${name}` : reusedEvidence(request.secret.fingerprint, call.sink, name);
         });
       }
       workstreamId = sink.order;
@@ -316,6 +323,7 @@ export class Approvals {
       });
       if (why !== undefined) throw refuse("invalid", why, "Use a path the machine can write, or an order sink.");
     }
+    beforeAsking?.();
     const now = this.deps.clock.now();
     // The vault keeps it (W549): the app seals it to the hub's key, and the hub delivers it to the sink.
     const sealTo = this.deps.hooks.vaultSealTo();
@@ -333,6 +341,11 @@ export class Approvals {
       at: isoMs(now),
       atMs: now,
     });
+  }
+
+  /** The newest stored answer to `key` in `project`: the value its bot was last given for it. */
+  answerFor(project: ProjectRef, key: string): HumanRequest | undefined {
+    return this.listQuiet({ projectRef: project, kind: "secret", states: ["stored"] }).find((request) => request.secret?.key === key);
   }
 
   /** An `order:` sink's checks: the project's machine, an open order of the project, and a name not fleetd's own. */

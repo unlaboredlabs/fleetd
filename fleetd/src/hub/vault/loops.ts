@@ -3,7 +3,7 @@
 // over what it held once its link is live (the sweep tries again for one it couldn't); an order's variable entered the
 // old way (sealed to its node) moves in at once, so it reaches the order's agents in each of the bot's repo checkouts;
 // every sweep empties a 30-day trash, drops audit rows past a year and an order's variables once it closes.
-import type { ProjectRef } from "../../shared/contracts.ts";
+import type { HumanRequest, ProjectRef } from "../../shared/contracts.ts";
 import { CAP_VAULT } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
@@ -16,8 +16,9 @@ import { registerLeadCalls as registerFills } from "./calls.ts";
 import { deliveries, orderSet, projectSet } from "./deliver.ts";
 import { registerLeadCalls as registerImports } from "./import.ts";
 import { start as startSignIn } from "./sign_in.ts";
-import { vault } from "./index.ts";
-import { moveSecret } from "./items.ts";
+import { type ItemRow, vault } from "./index.ts";
+import { isAnswer } from "./item.ts";
+import { moveSecret, reuseSecret } from "./items.ts";
 import { adopt, copyTeamVars, migrateCards, migratePlain, SYSTEM_ORDER_VARS } from "./migrate.ts";
 
 /** How long a machine that came online waits for its link to go live before the sweep takes its move-in over. */
@@ -140,7 +141,12 @@ export function injected(hub: Hub, r: ProjectRef, order: string | undefined, thr
   });
 }
 
-/** Order variables of orders now closed go for good, as their node files do. */
+/**
+ * Order variables of orders now closed go for good, as their node files do; but for the value a person entered for
+ * the bot's newest request for a key (`isAnswer`): the vault keeps that one, delivered nowhere, so the bot's next
+ * order that asks for the key gets it and nobody enters it twice (items.ts `reuseSecret`). It goes once a newer
+ * answer to its key takes its place, or when a person deletes it on the bot's Vault page.
+ */
 export function dropClosed(hub: Hub): void {
   const v = vault(hub);
   const closed = hub.db.conn
@@ -149,7 +155,22 @@ export function dropClosed(hub: Hub): void {
          (SELECT 1 FROM workstreams w WHERE 'W' || w.n = vault_items.workstream_id AND w.state = 'open')`,
     )
     .all();
-  for (const { item_id } of closed) v.store.purge(item_id);
+  // Each bot's newest stored answer per key, read once per bot.
+  const answers = new Map<string, HumanRequest[]>();
+  const kept = (row: ItemRow | undefined): boolean => {
+    if (!row || row.machineId === undefined || row.projectId === undefined || row.deletedMs !== undefined) return false;
+    const r = { machineId: row.machineId, projectId: row.projectId };
+    const key = `${r.machineId}/${r.projectId}`;
+    if (!answers.has(key)) {
+      const newest = new Map<string, HumanRequest>();
+      for (const q of approvals(hub).listQuiet({ projectRef: r, kind: "secret", states: ["stored"] })) {
+        if (q.secret && !newest.has(q.secret.key)) newest.set(q.secret.key, q);
+      }
+      answers.set(key, [...newest.values()]);
+    }
+    return answers.get(key)!.some((answer) => isAnswer(answer, row));
+  };
+  for (const { item_id } of closed) if (!kept(v.store.get(item_id))) v.store.purge(item_id);
   hub.db.conn.query(
     `DELETE FROM vault_deliveries WHERE target LIKE 'order:%' AND NOT EXISTS
        (SELECT 1 FROM workstreams w WHERE 'W' || w.n = substr(vault_deliveries.target, instr(vault_deliveries.target, '/') + 1) AND w.state = 'open')`,
@@ -163,6 +184,7 @@ export function start(hub: Hub): void {
   const hooks = approvals(hub).deps.hooks;
   hooks.vaultSealTo = () => (vault(hub).keys.locked ? undefined : hubSealTo(hub));
   hooks.moveSecret = (answer, order, name) => moveSecret(hub, answer, order, name);
+  hooks.reuseSecret = (answer, order, name) => reuseSecret(hub, answer, order, name);
   hooks.vaultSecret = (r, sealed, by) => takeSecret(hub, r, sealed, by);
   hooks.undeliveredSecret = (m, secretKey) => undeliveredSecret(hub, m, secretKey);
   hooks.vaultTakeIn = (m) => takeIn(hub, m);

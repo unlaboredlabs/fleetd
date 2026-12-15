@@ -24,6 +24,19 @@ export function undeliveredWhy(r: HumanRequest): string | undefined {
   return at < 0 ? undefined : r.evidence.slice(at + UNDELIVERED.length);
 }
 
+/** How a stored answer's evidence says another order of its bot got the value the person gave before. */
+const REUSED = "; given again to ";
+
+/** A stored answer's evidence once its value went to `sink` as `name` too, with nothing entered again. */
+export const reusedEvidence = (fingerprint: string | undefined, sink: string, name: string) => `fingerprint ${fingerprint ?? ""}${REUSED}${sink} as ${name}`;
+
+/** Whether a stored answer's value was last given again from the vault, not entered. */
+export const wasReused = (r: HumanRequest): boolean => r.state === "stored" && r.evidence?.includes(REUSED) === true;
+
+/** What a lead is told when its request was answered from the vault. */
+export const reusedNext = (sink: string) =>
+  `The person gave this key before: ${sink} gets that value, and nothing is entered again. Delivery is queued. For a new value, ask again with anyway: true.`;
+
 /** What a person and a lead are told about a secret kept in the vault that its sink's machine hasn't taken. */
 export const notDeliveredLine = (machine: string, why: string) => `not delivered to ${machine}: ${why}`;
 

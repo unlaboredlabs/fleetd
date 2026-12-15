@@ -9,6 +9,7 @@ import { store } from "../store/hub_store.ts";
 import { vault } from "../vault/index.ts";
 import { holders, holdersHint } from "../vault/share.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
+import { reusedNext, wasReused } from "./outcome.ts";
 import { resolveTask } from "./task_target.ts";
 import { parseSecretSink, secretEnvName } from "./sink.ts";
 
@@ -82,17 +83,32 @@ export function registerLeadCalls(hub: Hub): void {
       text: str(call.text) ?? "",
       envName: str(call.envName),
       workstreamId: str(call.workstreamId),
+      anyway: call.anyway === true,
     };
     if (!(secret.key.length <= 80 && /^[a-z0-9]+(\.[a-z0-9_-]+)*$/.test(secret.key)) || secret.text.length === 0) {
       throw new ToolError("invalid", "request_secret takes a key (a dotted slug), a sink and a text.");
     }
-    // A variable other bots of the workspace have already: their lead shares it, nobody pastes it again.
+    // A variable other bots of the workspace have already: their lead shares it, nobody pastes it again. An order's
+    // is looked for only once the bot's own kept answer to the key didn't serve: that one needs nobody.
     const name = secret.sink.startsWith("env:") || secret.sink.startsWith("order:") ? (secret.envName ?? secretEnvName(secret.key)) : undefined;
-    if (name !== undefined && call.anyway !== true) {
-      const elsewhere = elsewhereFor(hub, caller.projectRef, name);
-      if (elsewhere.length > 0) return { elsewhere, next: holdersHint(name, elsewhere.map((b) => b.title)) };
-    }
-    const r = await approvals(hub).requestSecret(caller.projectRef, secret);
+    const toOrder = secret.sink.startsWith("order:");
+    const others = () => (name !== undefined && call.anyway !== true ? elsewhereFor(hub, caller.projectRef, name) : []);
+    let elsewhere = toOrder ? [] : others();
+    const shared = new Error("another bot has it");
+    const r =
+      elsewhere.length > 0
+        ? undefined
+        : await approvals(hub)
+            .requestSecret(caller.projectRef, secret, () => {
+              if (toOrder) elsewhere = others();
+              if (elsewhere.length > 0) throw shared;
+            })
+            .catch((e) => {
+              if (e !== shared) throw e;
+              return undefined;
+            });
+    if (!r) return { elsewhere, next: holdersHint(name ?? "", elsewhere.map((b) => b.title)) };
+    if (wasReused(r)) return resultOf(r, reusedNext(secret.sink));
     if (r.state === "stored") return resultOf(r, `Moved the kept answer to ${secret.sink}. Delivery is queued; no new entry is needed.`);
     return resultOf(r, "carry on: the person enters it in chat, and only its fingerprint arrives in a wake.");
   });

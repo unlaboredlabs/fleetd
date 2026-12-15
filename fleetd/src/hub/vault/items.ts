@@ -15,7 +15,7 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { deliveries, mirrorProjectRow } from "./deliver.ts";
 import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, metaOf, type Secret, type VaultKind } from "./fields.ts";
 import { type ItemRow, type Viewer, vault } from "./index.ts";
-import { orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
+import { answerVar, orderFromAnswer, orderFromSink, type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
 import { sinkHeld } from "./sink_delivery.ts";
 import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
@@ -65,6 +65,35 @@ export function moveSecret(hub: Hub, answer: HumanRequest, order: string, name: 
   const secret = vt.store.open(row);
   const moved = vt.store.update(row, draft, secret, "lead", hub.clock.now());
   after(hub, "request_secret", moved, secret, "move");
+  return true;
+}
+
+/**
+ * The value a person already gave for `answer` (its order's variable, the order open or closed since, or its env: or
+ * file: sink's item), kept as variable `name` of the bot's order `order` too and delivered there: nobody enters it
+ * again. False when the vault no longer keeps that value as it was given: the person is asked.
+ */
+export function reuseSecret(hub: Hub, answer: HumanRequest, order: string, name: string): boolean {
+  const vt = vault(hub);
+  const secretKey = answer.secret?.key;
+  if (secretKey === undefined || vt.keys.locked || vt.problem !== undefined) return false;
+  const { machineId, projectId } = answer.projectRef;
+  const orderVar = (w: string, n: string) =>
+    vt.store.select("kind = 'env' AND scope = 'order' AND machine_id = ? AND project_id = ? AND workstream_id = ? AND env_name = ?", [machineId, projectId, w, n])[0];
+  const at = answerVar(answer);
+  const sink = parseContractSink(answer.secret?.sink ?? "");
+  const row = at ? orderVar(at.order, at.name) : sink?.kind === "env" || sink?.kind === "file" ? sinkItem(hub, { ...sink, kind: sink.kind, secretKey }, answer.projectRef) : undefined;
+  const draft = row && orderFromAnswer(answer, row, order, name);
+  if (!row || !draft) return false;
+  const have = orderVar(order, name);
+  // The order has it under this name already: nothing to write.
+  if (have && have.meta.secret === true && have.meta.fingerprint === row.meta.fingerprint) return true;
+  checkEnvLimits(hub, draft, draft.meta.bytes ?? 0, have?.itemId);
+  if (!have && vt.store.count({ machineId, projectId }) >= ITEMS_MAX) throw new ToolError("invalid", `At most ${ITEMS_MAX} items fit here.`, "Delete some first.");
+  const secret = vt.store.open(row);
+  const now = hub.clock.now();
+  const saved = have ? vt.store.update(have, draft, secret, "lead", now) : vt.store.insert(draft, secret, "lead", now);
+  after(hub, "request_secret", saved, secret, have ? "update" : "create");
   return true;
 }
 

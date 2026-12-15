@@ -10,7 +10,7 @@ import { nodePort } from "../src/hub/link/node_port.ts";
 import { answer, start as startPurchases } from "../src/hub/project_lead/purchases.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
-import { start as startVault } from "../src/hub/vault/loops.ts";
+import { dropClosed, start as startVault } from "../src/hub/vault/loops.ts";
 import { seal } from "../src/shared/sealed_box.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 import { refusal } from "./people-kit.ts";
@@ -25,6 +25,9 @@ afterEach(() => k.done());
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 const items = () => k.v.store.select("1 = 1", []);
+const openOrder = (n: number, r = PROJECT) =>
+  k.hub.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (?, ?, ?, 'open', ?)")
+    .run(n, r.machineId, r.projectId, JSON.stringify({ workstreamId: `W${n}`, projectRef: r, state: "open" }));
 
 test("request_secret refuses file and env sinks outside the machine's roots before opening a form", async () => {
   const requests = approvals(k.hub);
@@ -166,8 +169,93 @@ test("request_secret names the hub's key; a value sealed to it is kept in the va
   const row = items()[0]!;
   expect(row.meta.sink).toMatchObject({ kind: "env", machineId: M, path: "/srv/p1/.env", secretKey: "stripe.key" });
   expect(a.get(env.requestId)?.state).toBe("stored");
+  // Asked for an order of the same bot later: the vault gives it the value, and the file keeps its own.
   a.deps.hooks.orderRefusal = async () => undefined;
-  expect((await a.requestSecret(PROJECT, { key: "stripe.key", sink: `order:${M}:W8`, text: "New key" })).state).toBe("open");
+  openOrder(8);
+  const again = await a.requestSecret(PROJECT, { key: "stripe.key", sink: `order:${M}:W8`, text: "The Stripe key" });
+  expect(again).toMatchObject({ requestId: env.requestId, state: "stored", workstreamId: "W8", secret: { sink: `order:${M}:W8`, fingerprint: out.fingerprint } });
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W8")?.get("STRIPE_KEY")).toBe("planted-sink-1");
+  expect(k.node.sinks.get(`env:${M}:/srv/p1/.env`)).toBe("planted-sink-1");
+});
+
+test("a key answered for one order goes to the bot's next order with no new form, after the first closed; another bot is asked", async () => {
+  const a = approvals(k.hub);
+  // An order takes a variable while it is open, as the hub's own check says (projects/order_env.ts `refusal`).
+  a.deps.hooks.orderRefusal = async (_project, order) =>
+    k.hub.db.conn.query("SELECT 1 FROM workstreams WHERE 'W' || n = ? AND state = 'open'").get(order) ? undefined : `${order} is closed: its agents are done.`;
+  registerLeadCalls(k.hub);
+  const lead = (projectRef = PROJECT): LeadCaller => ({ projectRef, by: `lead:${M}/${projectRef.projectId}`, agent: { kind: "lead" }, threadId: "t", via: M });
+  const ask = (caller: LeadCaller, call: Record<string, unknown>) =>
+    leadCalls(k.hub).handler("request_secret")!(caller, { op: "request_secret", key: "cloud.api_token", text: "The builds token", ...call }) as Promise<{ requestId: string; state: string; next: string }>;
+  const secrets = (r = PROJECT) => a.listQuiet({ kind: "secret", projectRef: r });
+  openOrder(8);
+  const first = await ask(lead(), { sink: `order:${M}:W8` });
+  expect(first.state).toBe("open");
+  const { fingerprint } = await k.call<{ fingerprint: string }>(k.ownerDevice, "secret_submit", { requestId: first.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-1"))) });
+  expect(k.node.orderFiles.get("p1/W8")?.get("CLOUD_API_TOKEN")).toBe("planted-reuse-1");
+
+  // The order closes: its node file and its deliveries go, and the vault keeps the answer, delivered nowhere.
+  k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n = 8").run();
+  dropClosed(k.hub);
+  await deliveries(k.hub).reconcile(M);
+  expect(items()).toMatchObject([{ scope: "order", workstreamId: "W8", envName: "CLOUD_API_TOKEN", meta: { fingerprint } }]);
+  expect(k.hub.db.all("SELECT 1 FROM vault_deliveries")).toHaveLength(0);
+  expect((await refusal(ask(lead(), { sink: `order:${M}:W8` }))).message).toContain("W8 is closed");
+
+  // Another bot's lead asks for the same key: it was never given it, so the person is asked.
+  openOrder(7, OTHER);
+  const other = await ask(lead(OTHER), { sink: `order:${M}:W7`, envName: "CLOUD_BUILDS_TOKEN" });
+  expect(other.state).toBe("open");
+  expect(secrets(OTHER)).toMatchObject([{ state: "open", secret: { sink: `order:${M}:W7` } }]);
+  expect(k.node.orderFiles.get("p2/W7")).toBeUndefined();
+
+  // The same bot's next order, under a name of its own: delivered from the vault, no form. The other bot having a
+  // variable of that name changes nothing: the bot's own kept answer comes first, and only a key it was never given
+  // gets the hint to have the other bot share its variable.
+  await k.call(k.ownerDevice, "vault_save", { kind: "env", scope: "project", ...OTHER, envName: "CLOUD_BUILDS_TOKEN", secret: true, sealed: k.sealToHub({ value: "planted-reuse-4" }) });
+  openOrder(9);
+  expect(await ask(lead(), { key: "cloud.other_token", sink: `order:${M}:W9`, envName: "CLOUD_BUILDS_TOKEN" })).toMatchObject({ elsewhere: [OTHER], next: expect.stringContaining("vault_share") });
+  const next = await ask(lead(), { sink: `order:${M}:W9`, envName: "CLOUD_BUILDS_TOKEN" });
+  expect(next).toEqual({ requestId: first.requestId, state: "stored", next: expect.stringContaining("nothing is entered again") });
+  expect(secrets()).toHaveLength(1);
+  expect(secrets()[0]).toMatchObject({ state: "stored", workstreamId: "W9", secret: { sink: `order:${M}:W9`, envName: "CLOUD_BUILDS_TOKEN", fingerprint } });
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W9")?.get("CLOUD_BUILDS_TOKEN")).toBe("planted-reuse-1");
+  const log = k.hub.db.all("SELECT data FROM vault_audit WHERE action = 'create' AND workstream_id = 'W9'");
+  expect(log).toMatchObject([{ data: expect.stringContaining("request_secret") }]);
+  expect(JSON.stringify([log, next, secrets()])).not.toContain("planted-reuse-1");
+
+  // The closed order's copy has done its work: the newest answer is the open order's now.
+  dropClosed(k.hub);
+  expect(items().filter((row) => row.scope === "order").map((row) => [row.workstreamId, row.envName])).toEqual([["W9", "CLOUD_BUILDS_TOKEN"]]);
+
+  // A third order while the second is open gets it too; `anyway` asks the person for a new value instead.
+  openOrder(10);
+  expect((await ask(lead(), { sink: `order:${M}:W10`, anyway: true })).state).toBe("open");
+  expect((await ask(lead(), { sink: `order:${M}:W10` })).state).toBe("stored");
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.orderFiles.get("p1/W10")?.get("CLOUD_API_TOKEN")).toBe("planted-reuse-1");
+  expect(k.node.orderFiles.get("p1/W9")?.get("CLOUD_BUILDS_TOKEN")).toBe("planted-reuse-1");
+});
+
+test("a kept answer the person deleted is asked for again; an order variable nobody asked for still goes with its order", async () => {
+  const a = approvals(k.hub);
+  a.deps.hooks.orderRefusal = async () => undefined;
+  openOrder(8);
+  const asked = await a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W8`, text: "npm" });
+  await k.call(k.ownerDevice, "secret_submit", { requestId: asked.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-2"))) });
+  await k.call(k.ownerDevice, "vault_save", { kind: "env", scope: "order", ...PROJECT, workstreamId: "W8", envName: "BY_HAND", secret: true, sealed: k.sealToHub({ value: "planted-reuse-3" }) });
+  k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n = 8").run();
+  dropClosed(k.hub);
+  expect(items().map((row) => row.envName)).toEqual(["NPM_TOKEN"]);
+  // The person takes it out of the bot's Vault: the next order's request opens a form.
+  await k.call(k.ownerDevice, "vault_delete", { itemId: items()[0]!.itemId });
+  dropClosed(k.hub);
+  expect(k.hub.db.all("SELECT 1 FROM vault_items")).toHaveLength(0);
+  openOrder(9);
+  expect((await a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W9`, text: "npm" })).state).toBe("open");
+  expect(k.node.orderFiles.get("p1/W9")).toBeUndefined();
 });
 
 test("a sink delivery the node refuses: the lead hears why, never 'stored'; it is retried, and the lead hears when it lands", async () => {
