@@ -46,6 +46,25 @@ test("the text-only waiting list and a split message agree on questions beside b
   expect(asksQuestion("Examples:\n\n```text\n1. Keep these columns?\n```")).toBe(false);
 });
 
+test("a lead's ask fence with one choice per line makes one question with buttons", () => {
+  const options = ["Register and retry (recommended)", "Leave unchanged"];
+  const fence = "```ask\n" + options.join("\n") + "\n```";
+  const text = `[reply:ask] Shall I register both?\n\n${fence}`;
+  const bubbles = parts(text);
+  expect(bubbles?.[1]?.block).toEqual({ v: 1, kind: "ask", question: "Choose an option", options });
+  expect(questionParts(text, bubbles)).toEqual([{ part: 1, count: 1 }]);
+  expect(asksQuestion(fence)).toBe(true);
+  expect(unshown(text)).toContain("rendered your ```ask fence as a block");
+});
+
+test("incomplete or unsafe ask options and other code fences stay code", () => {
+  for (const body of ["One", "One\n\nTwo", "1\n2\n3\n4\n5\n6\n7", "One\nhttps://example.org", "One\n<b>Two</b>", `One\n${"a".repeat(81)}`]) {
+    expect(parts("```ask\n" + body + "\n```")).toBeUndefined();
+  }
+  expect(parts("```ask\nOne\nTwo")).toBeUndefined();
+  expect(parts("```text\nOne\nTwo\n```")).toBeUndefined();
+});
+
 const topics = ["Are we shipping faster?", "How much are we shipping?", "What’s slowing us down?"];
 test("an explicit choice is the only target beside quoted examples", () => {
   const text = `> ${topics.join(" ")}\n\n${fence({ v: 1, kind: "ask", question: "Pick a range", options: ["Week", "Month"] })}`;
