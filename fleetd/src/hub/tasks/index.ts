@@ -116,6 +116,7 @@ export type SpawnInput = {
   workstreamId: WorkstreamId;
   title: string;
   kind: Task["kind"];
+  placement?: Task["placement"];
   prompt: string;
   /** A lead's pick of model and level (under the bot's Auto); absent, the bot's Agents pick. */
   model?: string;
@@ -2122,6 +2123,9 @@ export class Tasks {
    * repeats work in flight is refused.
    */
   async spawnNoted(caller: TaskCaller, input: SpawnInput): Promise<Spawned> {
+    if (input.placement === "hosted") {
+      throw leadError("invalid", "This self-hosted hub can't use fleetd's computers.", "Omit placement to use the workspace's own machines.");
+    }
     const r = caller.projectRef;
     // An archived project (W79) starts nothing: its directory is another project's repo now.
     let holder: { project: ProjectRef; repo: ProjectRepo } | undefined;

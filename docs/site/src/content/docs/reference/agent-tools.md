@@ -21,7 +21,7 @@ Each tool below says when only one of them gets it.
 
 ### Working with agents
 
-- <span id="spawn_agent"></span>`spawn_agent`: Start an agent and assign reviewers for a writer’s pull requests. Lead only.
+- <span id="spawn_agent"></span>`spawn_agent`: Start an agent and assign reviewers for a writer’s pull requests. By default, try the workspace’s own machines first. `placement: "hosted"` requires fleetd’s computers and uses workspace credits; if unavailable, the request is refused. Lead only.
 - <span id="message_agent"></span>`message_agent`: Send an agent a message, while it runs or after it ended. Lead only.
 - <span id="stop_agent"></span>`stop_agent`: Stop an agent. Lead only.
 - <span id="agents"></span>`agents`: List the bot's agents, with each one's state, branch and PR.

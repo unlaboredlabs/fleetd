@@ -4337,6 +4337,7 @@
           "minItems": 1,
           "type": "array"
         },
+        "placement": { "type": "string", "enum": ["hosted"] },
         "pr": {
           "type": "string"
         },
