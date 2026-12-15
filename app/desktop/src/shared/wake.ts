@@ -11,7 +11,7 @@
 // reason and a Try again that counts down to the start's own retry.
 // Pure, so both apps draw the same states (app/mobile through its src/desktop.ts).
 import type { BotState } from "./bot";
-import type { Activity, StartStep } from "./contracts";
+import type { Activity, ChatMessage, StartStep } from "./contracts";
 import { clockAt, startsAgain } from "./startsAgain";
 
 export type Wake =
@@ -171,6 +171,9 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
 
 /** The lead is idle after a turn that ended since your message: a quiet one, as that turn had it. */
 const quietEnd = (i: WakeIn): boolean => !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
+
+export const idleWait = (messages: readonly ChatMessage[] | undefined, orderWait: string | undefined): string | undefined =>
+  messages?.findLast((message) => message.author === "human" && message.delivery === "queued" && message.payerWait)?.payerWait ?? orderWait;
 
 /** Your newest message waits on a reply: none has come, no wait-ending activity fired after it, and no turn has ended
  * quietly on it since (or one did and the hub's ask again is still due). */

@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { chatState, sendHeld } from "../src/hub/chat/flow.ts";
+import { chatState, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { sendBrief, sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { bindInput, chatInput, type LeadInput } from "../src/hub/leads/inputs.ts";
@@ -18,7 +18,7 @@ import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CA
 import { writeQueue } from "../src/hub/queue/index.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { leadLogin } from "../src/hub/leads/usage.ts";
-import { PROJECT, testHub } from "./hub-helpers.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns } from "./lead-input.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -96,6 +96,34 @@ function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: bool
 const person = (p: typeof ada) => ({ provider: "openai", account: { kind: "person", personId: p.personId } });
 
 for (const provider of PROVIDERS) {
+  for (const hits of [1, 2]) test(`${provider.name}: a first message keeps its payer's plain wait after ${hits} limit reports`, async () => {
+    const model = provider.name === "google" ? "gemini-4-argon" : MODEL;
+    const { hub } = hubOf({ model });
+    try {
+      hub.db.conn.query("DELETE FROM leads").run();
+      new ModelAccountStore(hub.db, provider).putSubscription(bo.personId, signin);
+      switches(hub).set(model, true);
+      picks(hub).set(bot, "leads", { model, reasoning: "high" });
+      wire(hub);
+      wireUsage(hub);
+      executors(hub).isConnected = () => true;
+      link(hub).can = () => true;
+      link(hub).lacks = () => false;
+      const meter = usage(hub);
+      for (let index = 0; index < hits; index++) {
+        events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId: `elsewhere${index}`, at: AT, summary: "hit limit", data: { model, usageClass: "usage_limit", usageAccount: `${provider.name}:${bo.personId}`, resumeAt: "2026-11-08T11:00:00.000Z" } });
+      }
+      await meter.drain();
+      const { message, leadWaiting } = await send(hub, caller("operate", true, bo), { projectRef: bot, text: "Hello", clientRequestId: "hi" });
+      const payerWait = `Waiting for Bo's ${provider.name === "google" ? "Google" : "ChatGPT"} account: at its limit until Sun 11:00 UTC.`;
+      expect(message.payerWait).toBe(payerWait);
+      expect(chat(hub).held(bot)).toMatchObject([{ messageId: message.messageId, payerWait }]);
+      expect(leadWaiting).toBeUndefined();
+    } finally {
+      writeQueue(hub).stop();
+    }
+  });
+
   test(`${provider.name}: a usage pause moves the next turn to the same member's other sign-in`, async () => {
     const model = provider.name === "google" ? "gemini-4-argon" : MODEL;
     const { hub, turn, said, sends, key, on } = hubOf({ model });

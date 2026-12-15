@@ -19,6 +19,20 @@ const msg = (seq: number, author: ChatMessage["author"], text: string, extra: Pa
 });
 
 describe("mobile chat keeps only messages and open waits, and shows transient status", () => {
+  test("another person's reply leaves an earlier payer wait visible until that message goes through", () => {
+    const payerWait = "Waiting for Bo's Google account: at its limit until Wed 15:55 UTC.";
+    const messages = [msg(1, "human", "Bo's question", { delivery: "queued", payerWait }), msg(2, "human", "Ada's question", { delivery: "turn" })];
+    const state = {
+      ...initial({ phase: "live", hub: "http://127.0.0.1:4790", protocol: 1, version: "0.1.0" }),
+      chats: { [KEY]: { ...emptyChat, messages } },
+    };
+    expect(chatWakeIn(state, KEY, false, T0 + 2_000)).toEqual({ phase: "received" });
+    messages.push(msg(3, "lead", "Hello Ada"));
+    expect(chatWakeIn(state, KEY, false, T0 + 3_000)).toEqual({ phase: "held", reason: payerWait });
+    messages[0] = msg(1, "human", "Bo's question", { delivery: "turn" });
+    expect(chatWakeIn(state, KEY, false, T0 + 4_000)).toBeUndefined();
+  });
+
   test("chatItems keeps messages and open approval/secret/1Password cards while hiding legacy system lines and settled cards", () => {
     const list = [
       msg(1, "human", "Deploy?"),

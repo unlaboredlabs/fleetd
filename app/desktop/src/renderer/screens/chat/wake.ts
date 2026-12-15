@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { activeTransientStatus, latestLeadAt, pickTransientStatus, transientStatusExpiryMs, type TransientStatus } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { resendsOf, retrying } from "../../src/data/chat";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -84,7 +84,7 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const newest = useData((s) => newestOf(s, key));
   const leadWaiting = useData((s) => (newest?.author === "human" ? leadWaitingFor(newest, s.chats[key]?.leadWaiting[newest.messageId]) : undefined));
   const payerWait = newest?.author === "human" ? newest.payerWait : undefined;
-  const orderWait = useData((s) => s.chatStates[key]?.orderWait);
+  const orderWait = useData((s) => idleWait(s.chats[key]?.messages, s.chatStates[key]?.orderWait));
   const skew = useData((s) => s.live.skewMs ?? 0);
   const noMachineOnline = useData((s) => {
     const eligible = Object.values(s.machines).filter((m) => m.agentsMac !== true);
