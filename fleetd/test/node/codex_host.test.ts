@@ -482,3 +482,21 @@ test("a replacement Codex receives the right first retry and keeps the remaining
     expect(s.ends().map((end) => end.run_id)).toEqual(["one", first, first === "person" ? "wake" : "person"]);
   }
 });
+
+test("a blocked request's failure says what it carried, by tool, size and key-like position, never the value", () => {
+  const s = session({ approval: false });
+  s.start();
+  // Answered before: that result went in an earlier request.
+  s.event("item/completed", { item: { type: "commandExecution", id: "old", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "a.ts" } });
+  s.event("thread/tokenUsage/updated", threadUsage(1));
+  const token = `ghp_${"x".repeat(36)}`;
+  const env = `build ok\nGITHUB_TOKEN=${token}\n`;
+  s.event("item/completed", { item: { type: "commandExecution", id: "env", command: `echo ${token}`, status: "completed", exitCode: 0, aggregatedOutput: env } });
+  s.event("item/completed", { item: { type: "mcpToolCall", id: "m", server: "fleetd", tool: "agents", arguments: {}, result: { content: [{ type: "text", text: "none" }] } } });
+  const blocked = JSON.stringify({ error: { message: "Request blocked.", type: "invalid_request_error", code: "invalid_request_error" } });
+  s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: `stream disconnected before completion: ${blocked}` } });
+  s.finish("failed");
+  const failure = s.ends()[0]?.outcome.Failed;
+  expect(failure.message).toEndWith(`\nLast request: 2 tool results: Bash ${env.length} chars, key-like: github_token at ${env.indexOf("ghp_")}; mcp__fleetd__agents 4 chars.`);
+  expect(JSON.stringify(s.events.filter((e) => e.RunEnded || e.Item?.kind?.type === "error"))).not.toContain(token);
+});

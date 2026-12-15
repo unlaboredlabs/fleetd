@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redact } from "../src/shared/redact.ts";
+import { redact, keyLike } from "../src/shared/redact.ts";
 
 test("credentials are replaced by their shape", () => {
   const cases: [string, string][] = [
@@ -29,4 +29,15 @@ test("ordinary code and prose stay", () => {
   ]) {
     expect(redact(text)).toBe(text);
   }
+});
+
+test("keyLike names each credential by kind and where it starts, never its value", () => {
+  const text = `ok ghp_${"a".repeat(30)} then Authorization: Bearer abcdefghijklmnop1234 and API_KEY=zz9zz9zz9zz9 and sk-ant-${"b".repeat(20)}`;
+  const found = keyLike(text);
+  expect(found.map((k) => k.kind)).toEqual(["github_token", "bearer", "assigned", "anthropic_key"]);
+  expect(found[0]?.at).toBe(text.indexOf("ghp_"));
+  expect(found[1]?.at).toBe(text.indexOf("abcdefghijklmnop1234"));
+  expect(found[2]?.at).toBe(text.indexOf("zz9"));
+  expect(JSON.stringify(found)).not.toContain("aaaa");
+  expect(keyLike("nothing secret here, token: short")).toEqual([]);
 });

@@ -5,7 +5,7 @@ import { shortName } from "../../../shared/ai_models.ts";
 import type { ItemKind, PermissionDecision, RunFailure, SendMode } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import { ACP_TURN_PROMPT, CLOSED_TEXT, SUBAGENT_TEXT, type AcpOut as Out } from "./acp.ts";
-import { CodexTools } from "./codex_tools.ts";
+import { CodexTools, lastRequestLine } from "./codex_tools.ts";
 import { CodexUsage, codexFailure, codexLimits, diagnostic } from "./codex_usage.ts";
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
 import { classify, evidence } from "./failure.ts";
@@ -56,6 +56,8 @@ type Turn = {
 const empty = (): Out => ({ events: [], replies: [] });
 const failed = (message: string, cls: RunFailure["class"] = "other"): RunFailure => ({ class: cls, message, retries: 0 });
 const commentary = (phase?: string) => phase === "commentary" || phase === "partial_answer";
+/** The provider refusing a request whole: OpenAI's `invalid_request_error: Request blocked.` (hub/tasks/recovery.ts). */
+const BLOCKED = /\bRequest blocked\b/i;
 
 export class CodexDriver {
   readonly #spans: SpanBuilder;
@@ -384,6 +386,8 @@ export class CodexDriver {
       case "thread/tokenUsage/updated": {
         const update = turn.usage.update(p.tokenUsage ?? {});
         if (!update) break;
+        // The model answered: what ran since goes in its next request.
+        turn.tools.pending = [];
         this.#lastUsage = p.tokenUsage.total;
         this.#message(turn, now);
         this.#spans.stream({ type: "message_delta", usage: { output_tokens: update.output, output_tokens_details: { thinking_tokens: update.reasoning } } }, now.ms);
@@ -514,6 +518,11 @@ export class CodexDriver {
       // Codex keeps even the first user input when the provider flags a request. The hub's one
       // recovery turn should continue from it, not append a second copy of the assignment.
       if (turn?.id && outcome.Failed.class === "content_safety") outcome.Failed.keptTurn = true;
+      // The provider refused the request whole: say what it carried, by kind and size, so the cause can be looked
+      // into without keeping what it sent.
+      if (turn && BLOCKED.test(outcome.Failed.message) && !outcome.Failed.message.includes("\nLast request:")) {
+        outcome.Failed.message = headUtf16(`${outcome.Failed.message}\n${lastRequestLine(turn.tools.pending)}`, 4000);
+      }
       const kind: ItemKind = { type: "error", failure: outcome.Failed };
       out.events.push({ Item: { id: `${runId}:error`, runId, title: headUtf16(outcome.Failed.message, 240), kind, status: "failed", startedAt: now.at, completedAt: now.at, updatedAt: now.at } });
     }
