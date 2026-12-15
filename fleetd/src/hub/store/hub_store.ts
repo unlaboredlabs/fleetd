@@ -165,6 +165,9 @@ function forgetMachine(db: HubDb, m: string): number {
   const { conn } = db;
   let n = 0;
   conn.query("UPDATE leads SET switch_due = 4 WHERE coalesce(thread_machine, machine_id) = ?").run(m);
+  conn.query(`UPDATE requests SET data = json_set(data, '$.gatedMachine', NULL)
+    WHERE kind = 'approval' AND state IN ('open', 'approved') AND json_type(data, '$.gated') = 'object'
+    AND json_extract(data, '$.projectRef.machineId') = ?`).run(m);
   const pending = conn.query<{ write_id: number; thread_id: string; client_request_id: string; steer_id: string | null; sent_ms: number | null; machine_id: string; project_id: string }, [string]>(
     `SELECT q.write_id, q.thread_id, q.client_request_id, q.steer_id, q.sent_ms, l.machine_id, l.project_id FROM queued_writes q
      JOIN leads l ON coalesce(l.thread_machine, l.machine_id) = q.machine_id AND l.thread_id = q.thread_id

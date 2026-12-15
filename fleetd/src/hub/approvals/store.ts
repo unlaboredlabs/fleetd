@@ -12,19 +12,19 @@ import { canonical, kindRule, kindText, type NewRequest as SharedRequest, nOf, p
 
 export { canonical, kindRule, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
 
-export type NewRequest = SharedRequest & { taskRoute?: TaskRoute };
+export type NewRequest = SharedRequest & { taskRoute?: TaskRoute; gatedMachine?: string };
 
 // The node binding is private. On downgrade there is no legacy `gated` payload to run:
 // an older reader drops taskGated and the kind rule refuses its write.
-function encode(request: HumanRequest, route?: TaskRoute): string {
-  if (!route && !request.taskGated) return JSON.stringify(request);
+function encode(request: HumanRequest, route?: TaskRoute, gatedMachine?: string | null): string {
+  if (!route && !request.taskGated) return JSON.stringify(gatedMachine !== undefined ? { ...request, gatedMachine } : request);
   if (!route || !request.taskGated) throw new RequestStoreError("invalid", request.requestId, "missing linked command target");
   return JSON.stringify({ ...request, taskRoute: route });
 }
 
-export function readRequest(data: string): { request: HumanRequest; route?: TaskRoute } {
-  const { taskRoute, ...request } = JSON.parse(data) as HumanRequest & { taskRoute?: TaskRoute };
-  return { request, route: taskRoute };
+export function readRequest(data: string): { request: HumanRequest; route?: TaskRoute; gatedMachine?: string | null } {
+  const { taskRoute, gatedMachine, ...request } = JSON.parse(data) as HumanRequest & { taskRoute?: TaskRoute; gatedMachine?: string | null };
+  return { request, route: taskRoute, gatedMachine };
 }
 
 export class Requests {
@@ -57,7 +57,7 @@ export class Requests {
           .run(projectKey(add.projectRef), kindText(add.kind), add.atMs).lastInsertRowid,
       );
       const request = record(n);
-      c.query("UPDATE requests SET data = ? WHERE n = ?").run(encode(request, add.taskRoute), n);
+      c.query("UPDATE requests SET data = ? WHERE n = ?").run(encode(request, add.taskRoute, add.gatedMachine), n);
       return request;
     });
   }
@@ -119,7 +119,7 @@ export class Requests {
     return this.db.transaction((c: Database) => {
       const row = c.query<{ data: string }, [number]>("SELECT data FROM requests WHERE n = ?").get(n);
       if (!row) throw new RequestStoreError("not_found", id, `no request ${id}`);
-      const { request, route } = readRequest(row.data);
+      const { request, route, gatedMachine } = readRequest(row.data);
       if (from !== undefined && request.state !== from) {
         throw new RequestStoreError("moved", id, settled(id, request.state), request.state);
       }
@@ -131,7 +131,7 @@ export class Requests {
       if (why) throw new RequestStoreError("invalid", id, why);
       const changed = c
         .query("UPDATE requests SET state = ?, data = ? WHERE n = ? AND state = ?")
-        .run(saved.state, encode(saved, route), n, was).changes;
+        .run(saved.state, encode(saved, route, gatedMachine), n, was).changes;
       if (changed !== 1) throw new RequestStoreError("moved", id, settled(id, request.state), request.state);
       return saved;
     });
