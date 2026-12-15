@@ -32,6 +32,7 @@ export type Owner = { kind: ParkedKind; taskId?: string };
 
 export type ParkedThread = {
   thread: ThreadKey;
+  limitSeq: number;
   /** The login it hit the limit on (`loginKey`). */
   login: string;
   kind: ParkedKind;
@@ -393,6 +394,7 @@ export class UsageState {
           const key = keyOf(thread);
           const p: ParkedThread = {
             thread,
+            limitSeq: event.seq,
             login,
             kind: owner.kind,
             parked: { ...parked, ...(checkAt !== undefined ? { checkAt } : {}) },
@@ -651,7 +653,7 @@ export class UsageState {
 }
 
 /** A thread sent "continue", as usage.resumed lists it. */
-export type Resumed = { threadId: string; kind: ParkedKind; taskId?: string };
+export type Resumed = { threadId: string; kind: ParkedKind; taskId?: string; limitSeq?: number };
 
 /** Why a usage.resumed went out, as its `by` says: "reset", "check", "unchecked", "turn", or who ran usage_resume. */
 function resumedWhy(by: string): string {
@@ -694,6 +696,7 @@ export function resumedEvent(
   const threads = sent.slice(0, RESUMED_LISTED).map((r) => ({
     threadId: r.threadId,
     kind: r.kind,
+    ...(r.limitSeq !== undefined ? { limitSeq: r.limitSeq } : {}),
     ...(r.taskId !== undefined ? { taskId: r.taskId } : {}),
   }));
   const data = withAccount({ breakerCleared, by, threads }, login);

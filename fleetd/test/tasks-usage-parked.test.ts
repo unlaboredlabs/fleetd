@@ -17,7 +17,7 @@ import { usage } from "../src/hub/usage/wire.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS } from "../src/shared/node_link.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 
-async function limitedWriter() {
+async function limitedWriter(duringLaunch = false) {
   const { hub, clock, t: tasks, threadRow, thread, ports, spawn, lead } = tasksKit();
   const { projectRef } = lead;
   const { machineId } = projectRef;
@@ -36,13 +36,21 @@ async function limitedWriter() {
   picks(hub).set(projectRef, "agents", { model, reasoning: "high" });
   const profile = pickProfile(hub, projectRef, "agents");
   ports.parkedOf = parkedOf;
-  const task = await spawn("Add a cart", "write", { profile });
-  accounts.setThreadAccountKey(machineId, "s1", first);
-  threadRow("s1", "failed", "", { model });
   const hit = async () => {
+    accounts.setThreadAccountKey(machineId, "s1", first);
+    threadRow("s1", "failed", "", { model });
     thread("thread.usage_limited", "s1", { runId: "limited", model, usageAccount: first, usageClass: "usage_limit", resumeAt: new Date(clock.ms + 3_600_000).toISOString() });
-    await tasks.sweep();
+    await usage(hub).drain();
   };
+  if (duringLaunch) {
+    const launch = ports.launch;
+    ports.launch = async (...args) => {
+      const result = await launch(...args);
+      await hit();
+      return result;
+    };
+  }
+  const task = await spawn("Add a cart", "write", { profile });
   return { hub, machineId, accounts, second, profile, task, tasks, ports, hit };
 }
 
@@ -56,6 +64,7 @@ test("a writer continued on a second subscription does not also restart on anoth
   };
   queuePorts(hub).send = (target, message, id) => sendWith(hub, target, message, id);
   await hit();
+  await tasks.sweep();
   expect(continued).toEqual(["s1"]);
   expect(accounts.threadAccountKey(machineId, "s1")).toBe(second);
   expect(tasks.get(task.taskId)).toMatchObject({ state: "running", profile, threadRef: { threadId: "s1" } });
@@ -67,6 +76,14 @@ test("a refused subscription retry still lets the writer recover on another mode
   const { hub, task, tasks, hit } = await limitedWriter();
   queuePorts(hub).send = async () => { throw new Error("retry refused"); };
   await hit();
+  await tasks.sweep();
+  expect(tasks.get(task.taskId)?.recovery?.signature).toBe("Capacity");
+  hub.shutdown.abort();
+});
+
+test("a writer limited before launch binds its thread still recovers without a subscription retry", async () => {
+  const { hub, task, tasks } = await limitedWriter(true);
+  await tasks.sweep();
   expect(tasks.get(task.taskId)?.recovery?.signature).toBe("Capacity");
   hub.shutdown.abort();
 });

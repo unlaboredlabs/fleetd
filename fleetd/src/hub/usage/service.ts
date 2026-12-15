@@ -258,7 +258,7 @@ export class Usage {
       console.warn(`usage: continue not delivered to ${p.thread.machineId}/${p.thread.threadId}:`, error);
       return undefined;
     }
-    return { threadId: p.thread.threadId, kind: p.kind, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}) };
+    return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}) };
   }
 
   /** Sends "continue" in priority order and reports it in one usage.resumed event. Returns how many went out. */
