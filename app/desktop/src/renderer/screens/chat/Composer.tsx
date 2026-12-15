@@ -243,9 +243,9 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     const el = box.current;
     if (el === null) return;
     let replaced: ReplacedSelection | undefined;
-    const beforeInput = () => {
+    const beforeInput = ({ inputType }: InputEvent) => {
       const { selectionStart: start, selectionEnd: end } = el;
-      replaced = start < end ? { start, end } : undefined;
+      replaced = start < end && inputType !== "historyUndo" && inputType !== "historyRedo" ? { start, end } : undefined;
     };
     const onInput = (event: Event) => {
       onNativeInputRef.current(el, event, event.type === "input" ? replaced : undefined);

@@ -85,6 +85,24 @@ it.each(["Review with Opus high", "Implement with Opus high", "Implement with Op
   expect(sent.chips).toBeUndefined();
 });
 
+it("keeps selected chips when undo or redo edits only the text after them", async () => {
+  const { box, type, key, rows, calls } = await mount();
+  type("Implement with ");
+  type("/");
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  key("Enter");
+  const original = box.value;
+  type("x");
+  box.select();
+  type(original, "historyUndo");
+  expect(dom.host.querySelector("[data-composer-chip]")?.textContent).toBe("Opus high");
+  box.select();
+  type(`${original}x`, "historyRedo");
+  key("Enter");
+  const sent = calls.find(({ tool }) => tool === "chat_send")?.input as ChatSendInput;
+  expect(sent.chips).toEqual([{ model: "opus", effort: "high", start: 15, end: original.length }]);
+});
+
 it("only opens on an inserted slash at a word boundary and closes on Escape or no matches", async () => {
   const { box, type, key, rows, calls } = await mount();
   type("/", "insertFromPaste");
