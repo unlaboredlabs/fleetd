@@ -5965,6 +5965,25 @@ export type PhoneAct =
   /** The holder's lend ends now, whoever holds it. */
   | "end";
 
+export type MacUnlockAct = "status" | "pair" | "unpair" | "begin" | "answer";
+
+export type MacUnlockInput = {
+  act: MacUnlockAct;
+  machineId: MachineId;
+  peerId?: MachineId;
+  key?: string;
+  sealed?: string;
+};
+
+export type MacUnlockState = "unpaired" | "paired" | "unsupported" | "setup" | "unreachable" | "unverified" | "locked" | "retry" | "expired" | "accepted" | "unknown";
+
+export type MacUnlockOutput = {
+  state: MacUnlockState;
+  peerId?: MachineId;
+  peers?: MachineId[];
+  key?: string;
+};
+
 export type PhoneSetInput = {
   act: PhoneAct;
   machineId: MachineId;
@@ -13433,6 +13452,7 @@ export interface ToolMap {
   machine_remove: { input: MachineRemoveInput; output: MachineRemoveOutput };
   machine_roles: { input: MachineRolesInput; output: MachineRolesOutput };
   machine_roles_set: { input: MachineRolesSetInput; output: MachineRolesSetOutput };
+  mac_unlock: { input: MacUnlockInput; output: MacUnlockOutput };
   mcp_oauth_start: { input: McpOauthStartInput; output: McpOauthStartOutput };
   mcp_server_remove: { input: McpServerRemoveInput; output: McpServerRemoveOutput };
   mcp_server_set: { input: McpServerSetInput; output: McpServerSetOutput };

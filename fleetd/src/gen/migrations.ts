@@ -249,6 +249,7 @@ import m245 from "../hub/store/migrations/202612142017_ci_wait_kinds.sql" with {
 import m246 from "../hub/store/migrations/202612142027_order_payer_turn.sql" with { type: "text" };
 import m247 from "../hub/store/migrations/202612150051_mac_removals.sql" with { type: "text" };
 import m248 from "../hub/store/migrations/202612150106_model_chips.sql" with { type: "text" };
+import m249 from "../hub/store/migrations/202612151213_mac_unlock.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -500,4 +501,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612142027_order_payer_turn", sql: m246 },
   { name: "202612150051_mac_removals", sql: m247 },
   { name: "202612150106_model_chips", sql: m248 },
+  { name: "202612151213_mac_unlock", sql: m249 },
 ];

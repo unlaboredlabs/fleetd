@@ -217,6 +217,7 @@ export const LEFT_OUT: Record<string, string> = {
   lead_transcript_copies: "masked lead conversation copies live on disk beside the workspace database",
   mac_removals: "outstanding folder removals belong to the old workspace's Mac connections",
   node_keys: "the machines' keys: each machine joins again",
+  mac_unlock: "the trusted unlock peer belongs to this workspace and must be paired again",
   pair_codes: "open pairing and invite codes",
   project_checkouts: "local checkout paths on the old workspace's machines; rebuilt as machines link or leads move",
   push_devices: "the phones' push tokens, which belong to their sign-ins",

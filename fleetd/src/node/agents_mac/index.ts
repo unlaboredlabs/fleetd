@@ -36,6 +36,7 @@ import {
   CAP_UPDATE_BUILD,
 } from "../../shared/node_link.ts";
 import { CAP_SCREEN_CONTROL } from "../../shared/screens_wire.ts";
+import { MAC_UNLOCK } from "../../shared/mac_unlock.ts";
 import type { Node } from "../api.ts";
 import type { NodeConfig } from "../config.ts";
 import { grant, readMac, run as runChecks, screenCapture } from "./checks.ts";
@@ -85,6 +86,7 @@ const KEPT = new Set([
   CAP_SESSION_IOS,
   // A person's iPhone and its device controls (../mac_tool start): without it the hub refuses both as "an older fleetd".
   CAP_SCREEN_CONTROL,
+  MAC_UNLOCK,
   CAP_LINK_DEFLATE,
   // Move to the cloud (hub/transfer/move.ts): without it the old hub takes the Mac for an older fleetd, asks it to
   // update, finds it current, and leaves it on the old workspace, offline in the new one.
