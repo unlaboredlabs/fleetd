@@ -8,9 +8,9 @@ import { Glass } from "./Glass";
 import { haptics } from "./haptics";
 import { Icon } from "./Icon";
 
-type Menu = { start: number; query: string; step: Step; index: number; catalog?: Catalog };
+type Menu = { start: number; end: number; query: string; step: Step; index: number; catalog?: Catalog };
 
-export const useModelPicker = (replace: (start: number, end: number, next: Choice["next"]) => void) => {
+export const useModelPicker = (replace: (start: number, end: number, next: Extract<Choice["next"], { kind: "insert" }>) => void) => {
   const session = useSession();
   const [menu, setMenu] = useState<Menu | null>(null);
   const start = menu?.start;
@@ -34,20 +34,21 @@ export const useModelPicker = (replace: (start: number, end: number, next: Choic
     if (opensPicker(key, text, caret)) {
       const { hub } = session.state;
       if (hub.phase === "live" && hub.features?.includes("ai_chips")) {
-        setMenu({ start: caret - 1, query: "", step: { kind: "model" }, index: 0 });
+        setMenu({ start: caret - 1, end: caret, query: "", step: { kind: "model" }, index: 0 });
         return;
       }
     }
     if (!menu) return;
-    const query = text.slice(menu.start + 1, caret);
-    if (text[menu.start] !== "/" || caret <= menu.start || /[\s/]/u.test(query)) return close();
-    setMenu({ ...menu, query, index: 0 });
+    if (!key || key === "/" || text[menu.start] !== "/" || caret <= menu.start) return close();
+    const query = caret < menu.end ? menu.query.slice(0, caret - menu.end) : menu.query + text.slice(menu.end, caret);
+    setMenu({ ...menu, end: caret, query, index: 0 });
   };
-  const pick = ({ next }: Choice) => {
+  const pick = ({ next, query = "" }: Choice) => {
     if (!menu) return;
     haptics.tap();
-    replace(menu.start, menu.start + 1 + menu.query.length, next);
-    setMenu(next.kind === "insert" ? null : { ...menu, step: next, query: "", index: 0 });
+    if (next.kind !== "insert") return setMenu({ ...menu, step: next, query, index: 0 });
+    replace(menu.start, menu.end, next);
+    close();
   };
   const press = (key: string) => {
     if (!menu || !open) return;
@@ -57,7 +58,7 @@ export const useModelPicker = (replace: (start: number, end: number, next: Choic
     else if (key === "Tab" || key === "Enter" || key === "\r" || key === "\t") pick(rows[menu.index]!);
   };
   const selection = (caret: number) => {
-    if (menu) setMenu((current) => current && caret === current.start + 1 + current.query.length ? current : null);
+    if (menu) setMenu((current) => current && caret === current.end ? current : null);
   };
   return { edit, open, close, press, selection, picker: open && menu ? <ModelPicker rows={rows} menu={menu} pick={pick} close={close} /> : null };
 };

@@ -48,6 +48,19 @@ describe("model picker", () => {
     expect(choices(catalog, skip, "")[0]!.next).toEqual({ kind: "insert", pick: { model: "astra" }, text: "GPT-6.3 Astra" });
     expect(first[3]!.next).toEqual({ kind: "insert", pick: { model: "other" }, text: "Other" });
   });
+
+  it("carries multiword filters into the next step without forcing a faster speed", () => {
+    const [preset, model] = choices(catalog, { kind: "model" }, "astr hi fa");
+    expect(preset).toEqual(first[0]);
+    if (model?.next.kind !== "effort") throw new Error("Expected effort");
+    const efforts = choices(catalog, model.next, model.query!);
+    expect(efforts.map((row) => row.label)).toEqual(["high"]);
+    const [effort] = efforts;
+    if (effort?.next.kind !== "speed") throw new Error("Expected speed");
+    expect(choices(catalog, effort.next, effort.query!).map((row) => row.next)).toEqual([preset!.next]);
+    expect(choices(catalog, { kind: "model" }, "opus hi fa")).toEqual([]);
+    expect(choices(catalog, { kind: "model" }, "astr standard")[0]?.next.kind).toBe("speed");
+  });
 });
 
 describe("inline model chips", () => {
@@ -68,6 +81,14 @@ describe("inline model chips", () => {
     expect(editChips("Opus", "Opus Opus", [opus], 0).chips).toEqual([{ ...opus, start: 5, end: 9 }]);
     expect(editChips("Opus", "Opus!", [opus], 4).chips).toEqual([opus]);
     expect(editChips("Opus", "Ox", [opus], 4)).toEqual({ text: "x", caret: 1, chips: [] });
+  });
+
+  it("does not bind matching text pasted over a selection", () => {
+    const text = "Opus with Opus";
+    const chips = [opus, { ...opus, start: 10, end: 14 }];
+    const paste = "Opus or Opus";
+    expect(editChips(text, paste, chips, text.length, 0)).toEqual({ text: paste, caret: paste.length, chips: [] });
+    expect(editChips(text, paste, chips, text.length, 5).chips).toEqual([opus]);
   });
 
   it("only styles recorded offsets, and preserves them across draft restore, trimming and quoting", () => {

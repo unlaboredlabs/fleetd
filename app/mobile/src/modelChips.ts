@@ -8,6 +8,7 @@ export type Choice = {
   group: "Presets" | "Models" | "Effort" | "Speed";
   label: string;
   detail?: string;
+  query?: string;
   next: Step | { kind: "insert"; pick: ModelChip; text: string };
 };
 
@@ -23,33 +24,47 @@ const insert = (model: AiChipModel, pick: ModelChip) => ({
 const speedStep = (model: AiChipModel, pick: ModelChip): Choice["next"] =>
   model.speeds.length === 0 ? insert(model, pick) : { kind: "speed", model, pick };
 
+const matches = (label: string, word: string) => label.toLowerCase().includes(word);
+const hasSpeed = (model: AiChipModel, word: string) =>
+  model.speeds.length > 0 && ["Standard", ...model.speeds].some((speed) => matches(speed, word));
+
 export const choices = ({ models, presets }: Catalog, step: Step, query: string): Choice[] => {
   const rows: Choice[] = [];
-  const needle = query.toLowerCase();
-  const matches = (word: string) => word.toLowerCase().includes(needle);
+  const needle = query.trim().toLowerCase();
+  const words = needle.split(/\s+/u);
   if (step.kind === "model") {
     for (const { name, ...pick } of presets) {
       const model = models.find((entry) => entry.model === pick.model);
       if (!model || (pick.effort && !model.efforts.includes(pick.effort)) || (pick.speed && !model.speeds.includes(pick.speed))) continue;
       const next = insert(model, pick);
-      if (matches(name) || matches(next.text)) rows.push({ group: "Presets", label: name, detail: next.text, next });
+      if (words.every((word) => matches(`${name} ${next.text}`, word))) rows.push({ group: "Presets", label: name, detail: next.text, next });
     }
     for (const model of models) {
-      if (!matches(model.name) && !matches(model.model)) continue;
+      const suffix = words.findIndex((word) => !matches(`${model.name} ${model.model}`, word));
+      if (suffix === 0) continue;
+      const rest = suffix < 0 ? [] : words.slice(suffix);
+      const [effort = "", speed] = rest;
+      if (rest.length > 2 || (speed && !hasSpeed(model, speed))) continue;
       const pick = { model: model.model };
-      const next: Choice["next"] = model.efforts.length ? { kind: "effort", model, pick } : speedStep(model, pick);
-      rows.push({ group: "Models", label: model.name, next });
+      const effortMatch = model.efforts.some((level) => matches(level, effort));
+      if (!effortMatch && (speed || (effort && !hasSpeed(model, effort)))) continue;
+      const next: Choice["next"] = effortMatch ? { kind: "effort", model, pick } : speedStep(model, pick);
+      rows.push({ group: "Models", label: model.name, next, query: rest.join(" ") });
     }
   } else {
     const { model, pick } = step;
     if (step.kind === "effort") {
-      for (const effort of model.efforts) rows.push({ group: "Effort", label: effort, next: speedStep(model, { ...pick, effort }) });
-      rows.push({ group: "Effort", label: "Skip", next: speedStep(model, pick) });
+      const [level = "", speed = ""] = words;
+      if (words.length > 2 || (speed && !hasSpeed(model, speed))) return [];
+      for (const effort of [...model.efforts, undefined]) {
+        const label = effort ?? "Skip";
+        if (matches(label, level)) rows.push({ group: "Effort", label, next: speedStep(model, effort ? { ...pick, effort } : pick), query: speed });
+      }
     } else {
       rows.push({ group: "Speed", label: "Standard", next: insert(model, pick) });
       for (const speed of model.speeds) rows.push({ group: "Speed", label: speed, next: insert(model, { ...pick, speed }) });
+      return rows.filter((row) => matches(row.label, needle));
     }
-    return rows.filter((row) => matches(row.label));
   }
   return rows;
 };
@@ -64,10 +79,12 @@ export const chipText = (text: string, chips: readonly DraftChip[], display: boo
     : run.text.replace(/\u00a0/gu, " ").replace(/\u2011/gu, "-")).join("");
 };
 
-export const editChips = (before: string, after: string, chips: readonly DraftChip[], caret: number) => {
+export const editChips = (before: string, after: string, chips: readonly DraftChip[], caret: number, selectionStart = caret) => {
   const delta = after.length - before.length;
   let diff = textDiff(before, after);
-  if (caret > 0 && delta === -1 && before.slice(0, caret - 1) + before.slice(caret) === after) {
+  if (selectionStart < caret && caret + delta >= selectionStart && after.startsWith(before.slice(0, selectionStart)) && after.endsWith(before.slice(caret))) {
+    diff = { start: selectionStart, oldEnd: caret, newEnd: caret + delta };
+  } else if (caret > 0 && delta === -1 && before.slice(0, caret - 1) + before.slice(caret) === after) {
     diff = { start: caret - 1, oldEnd: caret, newEnd: caret - 1 };
   } else if (delta > 0 && after.slice(0, caret) + after.slice(caret + delta) === before) {
     diff = { start: caret, oldEnd: caret, newEnd: caret + delta };

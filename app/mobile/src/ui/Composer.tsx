@@ -109,6 +109,7 @@ export const Composer = memo(function Composer({
   // React re-renders; React updates only on empty<->non-empty send transitions, `@` mentions, or external draft changes.
   const textRef = useRef(draft.text);
   const caretRef = useRef(draft.text.length);
+  const selectionStart = useRef<number | undefined>(undefined);
   const lastDraftText = useRef(draft.text);
   const lastChatKey = useRef(chatKey);
   const [hasText, setHasText] = useState(() => draft.text.trim() !== "");
@@ -124,6 +125,7 @@ export const Composer = memo(function Composer({
   const write = (text: string, caret: number, spans: readonly DraftMention[], models: readonly DraftChip[], native = true) => {
     textRef.current = lastDraftText.current = text;
     caretRef.current = caret;
+    selectionStart.current = undefined;
     setHasText(text.trim() !== "");
     setMentionState(text.includes("@") ? { text, caret } : null);
     onDraft(({ mentions: _, chips: _chips, ...rest }) => ({
@@ -142,14 +144,12 @@ export const Composer = memo(function Composer({
 
   const picker = useModelPicker((start, end, choice) => {
     const before = textRef.current;
-    const token = choice.kind === "insert" ? choice.text : "/";
+    const token = choice.text;
     const text = before.slice(0, start) + token + before.slice(end);
     const caret = start + token.length;
     const models = editChips(before, text, modelChips, caretRef.current).chips;
-    if (choice.kind === "insert") {
-      models.push({ ...choice.pick, start, end: caret });
-      models.sort((left, right) => left.start - right.start);
-    }
+    models.push({ ...choice.pick, start, end: caret });
+    models.sort((left, right) => left.start - right.start);
     write(text, caret, adjustMentions(before, text, mentions), models);
   });
 
@@ -161,6 +161,7 @@ export const Composer = memo(function Composer({
       if (textRef.current !== draft.text) {
         textRef.current = draft.text;
         caretRef.current = draft.text.length;
+        selectionStart.current = undefined;
         if (draft.text === "") input.current?.clear();
         else input.current?.setNativeProps({ text: chipText(draft.text, modelChips, true) });
         setHasText(draft.text.trim() !== "");
@@ -174,7 +175,7 @@ export const Composer = memo(function Composer({
     const key = typed.current;
     typed.current = undefined;
     if (modelChips.length) {
-      const edit = editChips(chipText(prev, modelChips, true), next, modelChips, caretRef.current);
+      const edit = editChips(chipText(prev, modelChips, true), next, modelChips, caretRef.current, selectionStart.current);
       const text = chipText(edit.text, edit.chips, false);
       if (edit.text !== next) picker.close();
       else if (modelChips.length < 32) picker.edit(key, next, edit.caret);
@@ -397,7 +398,9 @@ export const Composer = memo(function Composer({
       submitBehavior={picker.open ? "submit" : "newline"}
       onSubmitEditing={() => picker.press("Enter")}
       onSelectionChange={({ nativeEvent: { selection: { start, end } } }) => {
-        picker.selection(end);
+        selectionStart.current = start === end ? undefined : start;
+        if (start !== end) picker.close();
+        else picker.selection(end);
         const inside = start === end && modelChips.find((chip) => chip.start < end && end < chip.end);
         if (inside) {
           const edge = end - inside.start < inside.end - end ? inside.start : inside.end;
