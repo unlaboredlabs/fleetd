@@ -11,6 +11,7 @@
 // in the mirror, only once the hub says the task ended (`ended`) and its jobs have ended. Only non-task sessions'
 // folders age out or go with the build caches while the disk is short (`relieve`), and a
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
+import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -31,7 +32,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { lstat, open, readdir, rm, stat } from "node:fs/promises";
+import { lstat, open, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, basename, isAbsolute, join } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
@@ -686,6 +687,7 @@ export class Host {
   xcodeData: string | undefined;
   /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
   cacheHome: string | undefined;
+  managedNode?: string;
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -1217,13 +1219,8 @@ export class Host {
         for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
         this.jobs.delete(name);
         this.sims?.end(name);
-        try {
-          await rm(dir, { recursive: true, force: true });
-        } catch (error) {
-          if (errnoName(error) !== "EACCES") throw error;
-          await restoreDirectoryWrite(dir);
-          await rm(dir, { recursive: true, force: true });
-        }
+        if (this.managedNode) await reapEndedNode(dir, this.managedNode);
+        await removeEndedFolder(dir);
         return true;
       });
       if (!removed) return [];
@@ -1401,7 +1398,44 @@ function relayOf(pid: number, log: string): boolean {
   return ps.stdout.toString().includes(log);
 }
 
-async function restoreDirectoryWrite(dir: string): Promise<void> {
+const loadPidPath = () => dlopen("/usr/lib/libproc.dylib", {
+  proc_pidpath: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+}).symbols.proc_pidpath;
+let pidPath: ReturnType<typeof loadPidPath> | undefined;
+
+function darwinExecutable(pid: number): string | undefined {
+  pidPath ??= loadPidPath();
+  const path = Buffer.alloc(4096);
+  const length = pidPath(pid, path, path.length);
+  return length > 0 ? path.toString("utf8", 0, length) : undefined;
+}
+
+export async function reapEndedNode(dir: string, binary: string, inspect = run, terminate: (pid: number) => void = (pid) => process.kill(pid, "SIGTERM"), executable = darwinExecutable): Promise<void> {
+  const columns = "pid=,ppid=,uid=,lstart=,comm=";
+  const rows = await inspect(["/bin/ps", "-A", "-o", columns]);
+  if (rows.code || rows.stderr) return;
+  for (const line of rows.stdout.split("\n")) {
+    const [id, parent, uid] = line.trim().split(/\s+/);
+    const pid = Number(id);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || parent !== "1" || Number(uid) !== process.getuid?.() || executable(pid) !== binary) continue;
+    const cwd = await inspect(["/usr/sbin/lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn0"]);
+    if (cwd.code || cwd.stderr || !cwd.stdout.split("\0").includes(`n${join(dir, "repo")}`)) continue;
+    const current = await inspect(["/bin/ps", "-p", String(pid), "-o", columns]);
+    if (current.code || current.stderr || current.stdout.trim().split(/\s+/).join(" ") !== line.trim().split(/\s+/).join(" ") || executable(pid) !== binary) continue;
+    try {
+      terminate(pid);
+    } catch (error) {
+      if (errnoName(error) !== "ESRCH") throw error;
+    }
+  }
+}
+
+async function removeEndedFolder(dir: string): Promise<void> {
+  try {
+    return await rm(dir, { recursive: true, force: true });
+  } catch (error) {
+    if (!["EACCES", "EPERM"].includes(errnoName(error) ?? "") || !(await lstat(dir)).isDirectory()) throw error;
+  }
   const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const info = await handle.stat();
@@ -1410,9 +1444,16 @@ async function restoreDirectoryWrite(dir: string): Promise<void> {
   } finally {
     await handle.close();
   }
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) await restoreDirectoryWrite(join(dir, entry.name));
+  let blocked: unknown;
+  for (const name of await readdir(dir)) {
+    try {
+      await removeEndedFolder(join(dir, name));
+    } catch (error) {
+      blocked ??= error;
+    }
   }
+  if (blocked) throw blocked;
+  await rmdir(dir);
 }
 
 /** A name fleetd gives an agent's folder: a task's id, or a session's. Only such a folder without `.used` is fleetd's. */

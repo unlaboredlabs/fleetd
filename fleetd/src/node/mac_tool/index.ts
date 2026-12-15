@@ -66,6 +66,7 @@ export const host = (node: Node, given?: Host) =>
     h.xcodeData = join(homeDir(), "Library", "Developer", "Xcode", "DerivedData");
     h.cacheHome = homeDir();
     if (process.platform === "darwin") {
+      h.managedNode = join(nodeBin(n.home), "node");
       h.pruneUnavailableSims = () => pruneUnavailableSims();
       h.pruneTaskSims = (tasks, recorded, skip) => pruneTaskSimulators(tasks, recorded, skip);
     }
