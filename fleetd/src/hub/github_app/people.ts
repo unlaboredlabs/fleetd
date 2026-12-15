@@ -244,7 +244,9 @@ export async function scopedUserToken(
   const names = [...new Set(repos.filter((r) => r.split("/")[0]!.toLowerCase() === owner.toLowerCase()).map((r) => r.split("/")[1]!))].sort();
   const key = `${owner}/${names.join(",")}`.toLowerCase();
   const now = apps.nowMs();
+  // Registered before any wait: another call for this person meanwhile adds to this same map, never replaces it.
   const mine = apps.scopedUsers.get(person) ?? new Map<string, ScopedUser>();
+  apps.scopedUsers.set(person, mine);
   for (const [t, s] of mine) {
     if (s.expiresMs <= now) mine.delete(t);
     else if (s.key === key && s.raw === raw.token && s.expiresMs - now > SESSION_MARGIN_MS) return { token: t, expiresMs: s.expiresMs };
@@ -264,8 +266,10 @@ export async function scopedUserToken(
   const token = typeof body.token === "string" && body.token !== "" ? body.token : fail("GitHub sent no limited token");
   const ends = typeof body.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
   const expiresMs = Number.isFinite(ends) ? Math.min(ends, raw.expiresMs) : raw.expiresMs;
-  mine.set(token, { key, raw: raw.token, expiresMs });
-  apps.scopedUsers.set(person, mine);
+  // Into the person's map as it is now: a disconnect meanwhile dropped theirs, so this one goes in on its own.
+  const live = apps.scopedUsers.get(person) ?? new Map<string, ScopedUser>();
+  live.set(token, { key, raw: raw.token, expiresMs });
+  apps.scopedUsers.set(person, live);
   return { token, expiresMs };
 }
 

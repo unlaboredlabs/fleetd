@@ -465,6 +465,22 @@ test("an order's agents get a token that reaches their bot's repositories alone,
   expect(l.fake.revokedScoped).toEqual([held.token]);
 });
 
+test("a disconnect revokes every narrowed token, those of two bots' first launches at once too", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const web = order(l, "devbox", "acme/web", sam.person!.personId, "W1", "p1");
+  const api = order(l, "devbox", "acme/api", sam.person!.personId, "W2", "p2");
+  await Promise.all([deliver(l.hub, web.r, web.w, undefined, true), deliver(l.hub, api.r, api.w, undefined, true)]);
+  const handed = n1.got.map((g) => g.token);
+  expect(handed.map((t) => l.fake.scoped.get(t)?.repositories)).toEqual(expect.arrayContaining([["web"], ["api"]]));
+  await call(l, sam, "github_disconnect");
+  expect([...l.fake.revokedScoped].sort()).toEqual([...handed].sort());
+});
+
 test("removing the App forgets everyone's connection and takes back what it handed to orders", async () => {
   const l = lab();
   await created(l);
