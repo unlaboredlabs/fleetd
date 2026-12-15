@@ -6,10 +6,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Node as AstNode, parse, tokenizer } from "acorn";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VERSION } from "../src/node/browser/agent_browser.ts";
+import { policyPath, VERSION } from "../src/node/browser/agent_browser.ts";
 import { type Kind, pinned, refusal, shape, writes } from "../src/node/browser/shapes.ts";
-import { chrome, rig } from "./browser_rig.ts";
+import { chrome, fakeVault, rig, testTls, THREAD } from "./browser_rig.ts";
 
 setDefaultTimeout(300_000);
 
@@ -193,6 +194,12 @@ export function placeheld(script: string, kind: Kind): string {
           return;
         }
         break;
+      case "CallExpression":
+        if (n.callee.type === "Identifier" && ["get", "call"].includes(n.callee.name) && typeof n.arguments[1]?.value === "string") {
+          n.arguments.forEach((arg: unknown, index: number) => { if (index !== 1) visit(arg); });
+          return;
+        }
+        break;
     }
     for (const [k, v] of Object.entries(n)) if (k !== "type" && k !== "start" && k !== "end") visit(v);
   };
@@ -230,6 +237,54 @@ test("CI has what the shapes test needs", () => {
   if (!process.env.FLEETD_REQUIRE_AGENT_BROWSER) return;
   expect(BINARY, "FLEETD_TEST_AGENT_BROWSER").toBeTruthy();
   expect(chrome, "a Chrome (FLEETD_TEST_CHROME)").toBeTruthy();
+});
+
+test.skipIf(!BINARY || !chrome)("agent-browser sees and selects a presentational cross-origin frame that renamed its window", async () => {
+  const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } });
+  const widget = Bun.serve({
+    hostname: "127.0.0.1", port: 0, tls: testTls(),
+    fetch: () => html(`<script>window.name='Widget'</script><label>Email or Phone Number<input id=email></label>`),
+  });
+  const login = `https://localhost:${widget.port}/`;
+  const shell = Bun.serve({
+    hostname: "127.0.0.1", port: 0, tls: testTls(),
+    fetch: () => html(`<iframe role=none name=auth id=auth-widget src="${login}"></iframe>`),
+  });
+  const site = `https://127.0.0.1:${shell.port}/`;
+  const ref = "op://Team/Widget/username";
+  const user = "ada@login.devbox.test";
+  const browser = await rig();
+  browser.broker.credentials.vaultFor = fakeVault({ [ref]: user }, [site, login]).vaultFor;
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-widget-"));
+  const started = await browser.call("session_start", { purpose: "Embedded sign-in" });
+  const env = {
+    PATH: "/usr/bin:/bin", HOME: dir, AGENT_BROWSER_CDP: String(started.result!.cdp), AGENT_BROWSER_SOCKET_DIR: join(dir, "sockets"),
+    AGENT_BROWSER_SESSION: "widget", AGENT_BROWSER_ACTION_POLICY: policyPath(browser.home, THREAD),
+  };
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn([BINARY!, ...args], { env, cwd: dir, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { code, text: out + err };
+  };
+  try {
+    expect((await run("open", site)).code).toBe(0);
+    const snapshot = await run("snapshot", "-i");
+    const frame = await run("frame", "#auth-widget");
+    expect(frame.code, frame.text).toBe(0);
+    expect(snapshot.text).toContain('textbox "Email or Phone Number"');
+    expect((await run("snapshot", "-i")).text).toContain('textbox "Email or Phone Number"');
+    expect((await browser.call("fill_credential", { ref, target: "#email", submit: false })).error).toBeUndefined();
+    const sealed = await run("snapshot", "-i");
+    expect(sealed.text).toContain('textbox "Email or Phone Number"');
+    expect(sealed.text).not.toContain(user);
+    expect((await run("get", "value", "#email")).code).not.toBe(0);
+  } finally {
+    await run("close");
+    await browser.done();
+    shell.stop(true);
+    widget.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test.skipIf(!BINARY || !chrome)("agent-browser's scripts are all pinned shapes", async () => {

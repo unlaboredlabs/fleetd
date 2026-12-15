@@ -3,7 +3,7 @@
 // its home (./agent_browser.ts); a service with no node writes the policy where the box's agent-browser reads it.
 
 /** The pinned agent-browser. */
-export const VERSION = "0.39.4";
+export const VERSION = "0.45.1";
 
 /** The actions every session denies: connecting to a browser other than the session's. */
 export const ALWAYS_DENIED = ["connect"];

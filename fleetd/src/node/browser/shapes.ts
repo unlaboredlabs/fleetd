@@ -67,6 +67,14 @@ function canonical(node: unknown, key = ""): Json {
       const property = n.computed && p.type === "Literal" && typeof p.value === "string" ? { type: "Key", name: p.value } : canonical(p);
       return { type: "MemberExpression", computed: !!n.computed, optional: !!n.optional, object: canonical(n.object), property };
     }
+    case "CallExpression": {
+      const callee = n.callee as N;
+      const args = n.arguments as N[];
+      if (callee.type === "Identifier" && (callee.name === "get" || callee.name === "call") && typeof args[1]?.value === "string") {
+        return { type: "CallExpression", callee: canonical(callee), optional: !!n.optional, property: args[1].value, arguments: canonical(args) };
+      }
+      break;
+    }
   }
   const out: Record<string, Json> = {};
   for (const k of Object.keys(n).sort()) if (!SKIP.has(k)) out[k] = canonical(n[k], k);
@@ -184,6 +192,7 @@ export function writes(script: string, kind: Kind): string | undefined {
       case "MemberExpression": {
         const name = !n.computed ? staticName(n) : undefined;
         if (name !== undefined && SINK_NAMES.has(name)) say(`it uses ${name}`);
+        if (name === "value" && (n.object as N).name === "el") say("it reads a field's value");
         break;
       }
       case "AssignmentExpression":

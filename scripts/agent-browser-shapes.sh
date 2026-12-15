@@ -16,20 +16,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 bun_dir="$root/fleetd"
 version="$(sed -n 's/^export const VERSION = "\(.*\)";$/\1/p' "$bun_dir/src/node/browser/agent_browser_policy.ts")"
 [ -n "$version" ] || die "no VERSION in agent_browser_policy.ts"
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) binary=agent-browser-linux-x64 ;;
-  Linux-aarch64) binary=agent-browser-linux-arm64 ;;
-  Darwin-arm64) binary=agent-browser-darwin-arm64 ;;
-  Darwin-x86_64) binary=agent-browser-darwin-x64 ;;
-  *) die "agent-browser has no build for $(uname -s) $(uname -m)" ;;
-esac
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-npm install --ignore-scripts --no-audit --no-fund --prefix "$work" "agent-browser@$version" >/dev/null
-bin="$work/node_modules/agent-browser/bin/$binary"
-chmod +x "$bin"
-
 cd "$bun_dir"
+bin="$(bun -e 'import { install } from "./src/node/browser/agent_browser.ts"; console.log(await install(process.argv[1]))' "$work")"
 FLEETD_TEST_AGENT_BROWSER="$bin" FLEETD_WRITE_SHAPES=1 FLEETD_REQUIRE_AGENT_BROWSER=1 bun test test/agent-browser-shapes.test.ts
 printf 'wrote fleetd/src/node/browser/agent_browser_shapes.json for agent-browser %s\n' "$version"
