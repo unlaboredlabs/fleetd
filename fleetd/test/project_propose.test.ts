@@ -1,6 +1,6 @@
 // A lead proposes a new project (`project_propose`, W614, D448) against a fake node: the card its prompt becomes in
 // every approval mode, what a person's Approve makes and whose it is, Deny, a clone's end and failure, and every
-// refusal: to a task, to a call with no approval behind it, and to what could not be made.
+// refusal: to a task and to what could not be made.
 import { expect, test } from "bun:test";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { approvals, PROJECT_PROPOSE_TOOL } from "../src/hub/approvals/index.ts";
@@ -107,12 +107,6 @@ test("denied, nothing is made, in YOLO as in any mode; and the call itself never
       expect(k.answered(`p-${i}`)?.[0]).toBe("deny");
     }
     expect(k.made()).toEqual([]);
-    // A lead's call with no approval behind it (a prompt it went around) makes nothing and says so.
-    const direct = refusal(await k.send("th-lead", { op: "project_propose", title: "Billing" }));
-    expect([direct?.code, direct?.message]).toEqual([
-      "forbidden",
-      "Nothing was created: no approval of a bot named Billing is waiting here. Only a person's Approve on the card project_propose shows them makes one.",
-    ]);
     // No setup call makes one either: it is refused with the line that names the proposal.
     expect(refusal(await k.send("th-lead", { op: "project_setup", create: true, title: "Billing" }))?.message).toBe(`project_setup has no create. ${PEOPLE_ONLY.create}`);
     expect(PEOPLE_ONLY.create).toContain("project_propose");
@@ -120,6 +114,46 @@ test("denied, nothing is made, in YOLO as in any mode; and the call itself never
     expect(k.n.calls.filter((c) => c.op === "folder_make" && !c.dryRun)).toEqual([]);
   } finally {
     k.hub.shutdown.abort();
+  }
+});
+
+test("a call after an approved runner prompt returns the result without a second card", async () => {
+  const kit = await rig();
+  try {
+    const { card } = await kit.prompt("p-1", { title: "Bench" });
+    await kit.tap(ada, card!.requestId, "approve");
+    expect(kit.answered("p-1")?.[0]).toBe("allow");
+    expect(await kit.send("th-lead", { op: "project_propose", title: "Bench" })).toMatchObject({ result: { created: true, title: "Bench" } });
+    expect(kit.a.listQuiet({ kind: "approval" })).toHaveLength(1);
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("without a runner prompt a lead's call opens a card that outlives the turn and only a person can approve", async () => {
+  const kit = await rig();
+  try {
+    await kit.mode("yolo");
+    gh(kit, { "repos/unlaboredlabs/fleetd-bench": { default_branch: "main" } });
+    const sent = await kit.send("th-lead", { op: "project_propose", title: "Bench", url: "unlaboredlabs/fleetd-bench" });
+    expect(sent).toMatchObject({ result: { pending: true, requestId: expect.any(String) } });
+    const [card] = kit.a.listQuiet({ kind: "approval", states: ["open"] });
+    expect(card?.permission?.preview?.input).toContain('"repo": "unlaboredlabs/fleetd-bench"');
+    await kit.tap(ada, card!.requestId, "deny");
+    expect(kit.n.calls.some((call) => call.op === "repo_clone")).toBe(false);
+    expect(kit.wakes).toContainEqual(expect.objectContaining({ text: expect.stringContaining("denied") }));
+
+    const proposed = await kit.send("th-lead", { op: "project_propose", title: "Bench" });
+    await onThreadEvent(kit.a, { seq: 2, at: AT, type: "thread.completed", machineId: "devbox", projectId: "notes", threadId: "th-lead", summary: "" });
+    const [waiting] = kit.a.listQuiet({ kind: "approval", states: ["open"] });
+    expect(proposed).toMatchObject({ result: { pending: true, requestId: waiting!.requestId } });
+    expect(kit.made()).toEqual([]);
+    await kit.tap(ada, waiting!.requestId, "approve");
+    expect(kit.made()).toEqual([{ title: "Bench", path: `${ROOT}/bench`, onlyMe: false }]);
+    expect(kit.wakes).toContainEqual(expect.objectContaining({ text: expect.stringContaining("Bench is a bot now") }));
+    expect(kit.n.calls.some((call) => call.op === "answer")).toBe(false);
+  } finally {
+    kit.hub.shutdown.abort();
   }
 });
 
