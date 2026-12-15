@@ -2,10 +2,10 @@
 import { act } from "react";
 
 /** The labels of the open menu's items. */
-export const menuItems = () => [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].map((i) => i.textContent.trim());
+const menuItems = () => [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].map((i) => i.textContent.trim());
 
 /** Opens the row's "…" menu, as a mouse press does, and leaves it open. */
-export function openRowMenu(row: string) {
+function openRowMenu(row: string) {
   const trigger = document.querySelector<HTMLElement>(`button[aria-label='${row}: more']`);
   if (trigger === null) throw new Error(`no menu ${row}`);
   act(() => {

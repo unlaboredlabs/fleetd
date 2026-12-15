@@ -591,7 +591,7 @@ const collect = (specs: OrderSpec[], only: string | undefined, dense: number, sh
 };
 
 /** The names the live store would give W8's lanes, PR and the week's orders. */
-export const fixtureNames = (): Names => {
+const fixtureNames = (): Names => {
   const specs = week();
   const d = collect(specs, undefined, 1);
   const threads = new Map<string, NamedLane>();
@@ -735,8 +735,7 @@ const TAIL_FAIL = "FAIL src/pages/pricing.test.tsx\n  ● PricingTable › rende
 const TAIL_PASS = "PASS src/pages/about.test.tsx\nPASS src/pages/pricing.test.tsx\nTests: 142 passed, 142 total\nTime: 128.4 s";
 const TAIL_BUILD = "vite v6.2.0 building for production...\n✓ 412 modules transformed.\ndist/index.html 0.61 kB\n✓ built in 81.20s";
 
-/** W8's spans and path directly, for the model's tests and the frame-budget bench. */
-export const fixtureOrder = (dense = false, long = false): { spans: Span[]; path: CriticalPath } => {
+const fixtureOrder = (dense = false, long = false): { spans: Span[]; path: CriticalPath } => {
   const w8 = week()[0];
   if (w8 === undefined) throw new Error("the fixture week has W8");
   const b = buildOrder(w8, dense ? 10 : 1, long ? { long: true } : {});
