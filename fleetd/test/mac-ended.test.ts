@@ -9,7 +9,8 @@ import { ended, host } from "../src/node/mac_tool/index.ts";
 import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
-import { addMachine, testHub } from "./screens_helpers.ts";
+import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
+import { P, tasksKit, until } from "./tasks-kit.ts";
 
 test("the Mac keeps quiet folders through Monitor, CI, helper and lead waits, then cleans them when the waits are gone", async () => {
   const { hub, clock, link, done } = testHub();
@@ -113,5 +114,60 @@ test("without a checked list and a separate confirmation the Mac keeps even a qu
     expect(existsSync(dir)).toBe(true);
   } finally {
     mac.done();
+  }
+});
+
+test("a writer's start and the Mac's final folder confirmation cannot be in flight together", async () => {
+  const { hub, clock, t: service, ports, lead, w: order } = tasksKit();
+  const mac = testNode();
+  const link = hub.area("link", () => new FakeLink());
+  const sending = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  try {
+    addMachine(hub, "devbox", { agentsMac: true });
+    const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
+    const writer = (threadId: string) => {
+      const { taskId } = TaskRecords.create(hub.db.conn, {
+        taskId: "", projectRef: P, workstreamId: order.workstreamId, kind: "write", state: "done", title: threadId,
+        prompt: "", attempt: 1, createdAt, endedAt: createdAt, threadRef: { machineId: P.machineId, threadId },
+      });
+      const dir = join(host(mac.node).root, taskId);
+      mkdirSync(dir, { recursive: true });
+      utimesSync(dir, 1, 1);
+      return { taskId, dir };
+    };
+    const starting = writer("starting");
+    const removing = writer("removing");
+    const send = ports.send;
+    ports.send = async (thread, message, id) => {
+      if (thread.threadId === "starting") {
+        sending.resolve();
+        await resume.promise;
+      }
+      return send(thread, message, id);
+    };
+    const start = service.message(lead, starting.taskId, "continue");
+    await sending.promise;
+    let during: string | undefined;
+    link.answer = async (_, frame) => {
+      const action = frame as unknown as NodeAction;
+      if (action.confirmed && action.tasks?.includes(removing.taskId)) {
+        during = (await service.message(lead, removing.taskId, "verify the build")).state;
+      }
+      return ended(mac.node, action);
+    };
+    await tellEnded(hub);
+    resume.resolve();
+    await start;
+    expect(during).toBe("queued");
+    expect(existsSync(starting.dir)).toBe(true);
+    expect(existsSync(removing.dir)).toBe(false);
+    await until(() => service.get(removing.taskId)?.state === "running");
+    expect(ports.sends.some((sent) => sent.message === "verify the build")).toBe(true);
+  } finally {
+    resume.resolve();
+    mac.done();
+    hub.shutdown.abort();
+    hub.db.close();
   }
 });

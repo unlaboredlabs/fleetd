@@ -20,6 +20,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { sweep } from "../sweep/index.ts";
+import { tasks as taskService } from "../tasks/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { request } from "../machine_roles/calls.ts";
 import { macFor } from "../machine_roles/mac.ts";
@@ -79,7 +80,7 @@ export async function tellEnded(hub: Hub): Promise<void> {
       if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
       for (const taskId of new Set(reply.readyTasks)) {
         if (!tasks.includes(taskId) || !TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId).length) continue;
-        await request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT);
+        await taskService(hub).withRemoval(taskId, () => request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT));
       }
     } catch (error) {
       console.info(`ended tasks' folders not sent to ${machine}: ${(error as Error).message ?? String(error)}`);

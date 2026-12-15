@@ -2785,28 +2785,38 @@ export class Tasks {
     );
   }
 
-  async removeEndedWorktree(task: Task): Promise<boolean> {
-    const { taskId } = task;
+  async withRemoval(taskId: TaskId, remove: () => Promise<unknown>): Promise<boolean> {
     if (this.starting.has(taskId) || this.removing.has(taskId)) return false;
-    const current = this.get(taskId);
-    if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
-    if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
     this.removing.add(taskId);
     try {
-      slots(this.hub).release(taskId);
-      await this.ports.removeWorktree(current.threadRef);
-      try {
-        TaskRecords.setWorktree(this.db, taskId, "removed");
-        if (current.kind === "write") await approvals(this.hub).closeTaskCommands(current.projectRef, current.workstreamId, taskId);
-      } catch (error) {
-        console.warn(`worktree removal not recorded (${taskId}):`, error);
-      }
+      await remove();
       return true;
     } finally {
-      slots(this.hub).invalidateCheckout(current.threadRef);
       this.removing.delete(taskId);
       if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
     }
+  }
+
+  async removeEndedWorktree(task: Task): Promise<boolean> {
+    const { taskId } = task;
+    const current = this.get(taskId);
+    if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
+    if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
+    const thread = current.threadRef;
+    return this.withRemoval(taskId, async () => {
+      try {
+        slots(this.hub).release(taskId);
+        await this.ports.removeWorktree(thread);
+        try {
+          TaskRecords.setWorktree(this.db, taskId, "removed");
+          if (current.kind === "write") await approvals(this.hub).closeTaskCommands(current.projectRef, current.workstreamId, taskId);
+        } catch (error) {
+          console.warn(`worktree removal not recorded (${taskId}):`, error);
+        }
+      } finally {
+        slots(this.hub).invalidateCheckout(thread);
+      }
+    });
   }
 
   get(taskId: TaskId): Task | undefined {
