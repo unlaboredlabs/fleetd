@@ -46,6 +46,9 @@ export type Kind =
   | "Declined"
   /** OpenAI flagged the turn: it can be a one-off, so resume once. */
   | "Flagged"
+  /** The provider refused its request outright ("Request blocked.", a 400 with no tokens): resuming would send the
+   * same conversation again, so it restarts once in a fresh thread with a handoff, never its transcript. */
+  | "Blocked"
   /** The person's own sign-in it ran on was removed and the workspace's key isn't theirs to go on on (the node's
    * `signed_out`): it waits for a sign-in or the key, then restarts fresh on it, using none of the budget. */
   | "SignedOut"
@@ -89,6 +92,13 @@ function runEndOf(v: unknown): RunEnd | undefined {
 }
 
 type Data = Record<string, unknown> | undefined;
+
+/** The provider's refusal of a whole request: OpenAI's `invalid_request_error: Request blocked.` (codex shows it as
+ * "stream disconnected before completion: …"), a 400 that spent no tokens. */
+const BLOCKED = /\bRequest blocked\b/i;
+
+/** Whether a run's failure message is the provider blocking its request. */
+export const blockedText = (message: string) => BLOCKED.test(message);
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
@@ -186,6 +196,11 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
         }
     }
   }
+  // A failure no class covers (`other`, or `invalid_request` for its 400), by its words, from any node release.
+  if (kind === "Fatal" && blockedText(message)) {
+    kind = "Blocked";
+    text = `${model === undefined ? "the provider" : endpointNameOf(model)} blocked its request ("Request blocked", nothing spent)`;
+  }
   const trimmed = text.trim();
   text = trimmed === "" ? (kind === "Exited" ? "the agent exited" : "it failed without saying why") : oneLine(trimmed, 200);
   const tool = lastTool !== undefined ? ` while: ${oneLine(lastTool, 120)}` : "";
@@ -197,7 +212,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     cause,
     ...(kind === "Flagged" ? { keptTurn: data?.keptTurn === true || (typeof data?.toolCalls === "number" && data.toolCalls > 0) } : {}),
     // The same failure twice, however the box, sign-in or safety filter worded it and whatever tool ran last.
-    signature: kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
+    signature: kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" || kind === "Blocked" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
     text,
   };
 }
@@ -236,9 +251,10 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
   const streak = prior?.signature !== undefined && prior.signature === d.signature ? prior.streak + 1 : 1;
   // A full context is compacted first; full again since (no fresh thread in between), it starts over in a new one.
   const compacted = prior !== undefined && prior.lastCause === "context_full" && modeOf(prior) !== "fresh";
-  // A removed sign-in restarts fresh, as the thread's agent may not go on on the account it runs on now.
-  let mode: RecoveryMode =
-    d.kind === "ContextFull" && !compacted ? "compact" : d.kind === "ContextFull" || d.kind === "Refused" || d.kind === "SignedOut" ? "fresh" : "resume";
+  // A removed sign-in restarts fresh, as the thread's agent may not go on on the account it runs on now; a blocked
+  // request too, as resuming sends the provider the conversation it blocked.
+  const freshKinds: Kind[] = ["ContextFull", "Refused", "SignedOut", "Blocked"];
+  let mode: RecoveryMode = d.kind === "ContextFull" && !compacted ? "compact" : freshKinds.includes(d.kind) ? "fresh" : "resume";
   let delay: number;
   switch (d.kind) {
     case "NodeLost":
@@ -257,6 +273,11 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       break;
     case "Refused":
       if (streak !== 1) return { kind: "escalate", why: `${d.text}, again in a fresh thread` };
+      delay = 0;
+      break;
+    // Once: a request the provider blocks every time can't loop.
+    case "Blocked":
+      if (streak !== 1) return { kind: "escalate", why: `${d.text}, again after its one restart in a fresh thread` };
       delay = 0;
       break;
     // At once: the start waits queued until a sign-in or the key is there for it (index.ts `reserve`). A fresh thread

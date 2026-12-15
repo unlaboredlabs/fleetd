@@ -47,7 +47,7 @@ import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
-import { unreadLines } from "../steer/dm.ts";
+import { recentFor, unreadLines } from "../steer/dm.ts";
 import { guardHandoff } from "../steer/index.ts";
 import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -163,6 +163,8 @@ const THREAD_EVENTS: HubEventType[] = [
 const COMPACT = "/compact";
 /** How much of the earlier thread's last words a fresh thread's handoff carries. */
 const HANDOFF_TAIL = 1500;
+/** How many of the task's latest messages (to it, from it, its notes) a fresh thread's handoff carries. */
+const HANDOFF_MESSAGES = 6;
 /** The most each node read for a handoff may take. */
 const HANDOFF_STEP_TIMEOUT_MS = 20_000;
 /** How long a writer's end waits for its files and commits (readWork): a node that doesn't answer leaves them out. */
@@ -1611,7 +1613,10 @@ export class Tasks {
         : rec.lastCause === "context_full"
           ? "its context filled up again after `/compact`"
           : rec.lastCauseText;
-    const rendered = prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("task.handoff", { why, workspace, tail, commits, uncommitted, pr });
+    const handoff = prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("task.handoff", { why, workspace, tail, commits, uncommitted, pr });
+    // Its messages, not its transcript: a fresh thread never replays what a provider blocked.
+    const messages = this.tryDb(() => recentFor(this.hub.db, task.taskId, HANDOFF_MESSAGES)) ?? [];
+    const rendered = messages.length > 0 ? `${handoff}\n\nIts latest messages (oldest first, UTC):\n${messages.join("\n")}` : handoff;
     return movedMachine
       ? `${rendered}\n\n${recovery.machineMoveNotice(thread.machineId, targetMachine, branch, moveCommitState)}`
       : rendered;

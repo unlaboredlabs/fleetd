@@ -275,6 +275,46 @@ export function onSteer(hub: Hub, steer: Steer): void {
   if (got) emit(hub, "agent.message_updated", got.projectRef, got.message.id, got.message.from.taskId, got.message.to, got.message.text);
 }
 
+/** A delivered message's words in a handoff line: one line, at most this many characters. */
+const RECENT_MAX = 300;
+
+/**
+ * A task's latest messages for a fresh thread's handoff, oldest first, `limit` at most: what its lead, its person and
+ * other agents sent it, and what it sent other agents or noted to the bot. One line each: "14:02 from the lead: …".
+ */
+export function recentFor(db: HubDb, taskId: string, limit: number): string[] {
+  const c = db.conn;
+  const titleOf = c.query<{ from_title: string }, [number]>("SELECT from_title FROM agent_messages WHERE n = ?");
+  const got = c
+    .query<{ data: string; queued_ms: number }, [string, number]>(
+      `SELECT data, queued_ms FROM steers WHERE task_id = ? AND stage IN ('delivered', 'acknowledged', 'unacknowledged')
+       ORDER BY n DESC LIMIT ?`,
+    )
+    .all(taskId, limit)
+    .map((row) => {
+      const s = JSON.parse(row.data) as Steer;
+      const by = s.by;
+      const n = by.kind === "agent" && by.messageId !== undefined ? messageN(by.messageId) : undefined;
+      const who = by.kind === "lead" ? "the lead" : by.kind === "human" ? "the person" : `agent "${(n !== undefined ? titleOf.get(n)?.from_title : undefined) ?? by.taskId}"`;
+      return { ms: row.queued_ms, line: `from ${who}: ${oneLine(s.text, RECENT_MAX)}` };
+    });
+  const toTitles = c.query<{ title: string | null; task_id: string }, [number]>("SELECT title, task_id FROM agent_message_to WHERE message_n = ? ORDER BY pos");
+  const sent = c
+    .query<{ n: number; text: string; sent_ms: number; to_bot: number }, [string, number]>(
+      "SELECT n, text, sent_ms, to_bot FROM agent_messages WHERE from_task = ? ORDER BY n DESC LIMIT ?",
+    )
+    .all(taskId, limit)
+    .map((row) => {
+      const to = row.to_bot === 1 ? "its note to the bot" : `it to ${toTitles.all(row.n).map((t) => `"${t.title ?? t.task_id}"`).join(", ") || "other agents"}`;
+      return { ms: row.sent_ms, line: `${to}: ${oneLine(row.text, RECENT_MAX)}` };
+    });
+  return [...got, ...sent]
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, limit)
+    .reverse()
+    .map((m) => `- ${hhmm(m.ms)} ${m.line}`);
+}
+
 /** The notes to the bot `agents` shows its agents, newest first: "M12 T4153 14:44: moving the cloud pin in #404". Only
  * those whose sender's task is live (queued, running or idle), from the last day, NOTES_SHOWN at most. */
 export function notes(db: HubDb, r: ProjectRef, now: number): string[] {
