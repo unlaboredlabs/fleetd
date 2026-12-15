@@ -289,7 +289,7 @@ const PICK =
   "function(values) { const options = [...this.options]; const o = options.find(o => values.includes(o.value.trim())) || options.find(o => values.includes(o.text.trim())); if (!o) return false; this.value = o.value; this.dispatchEvent(new Event('input', { bubbles: true })); this.dispatchEvent(new Event('change', { bubbles: true })); return true; }";
 
 /** One document a value may fill in: the CDP session it is reached through, the target it is in, and its frame. */
-export type Doc = { session: string; target: string; frame: string };
+export type Doc = { session: string; target: string; frame: string; embedded: boolean };
 
 type FrameTree = { frame?: { id?: string; url?: string }; childFrames?: FrameTree[] };
 
@@ -308,7 +308,7 @@ export async function docs(session: Session, pageTarget: string, pageSession: st
       const id = node.frame?.id;
       if (typeof id === "string") {
         known.add(id);
-        if (allowed(node.frame?.url ?? "")) out.push({ session: via, target: inTarget, frame: id });
+        if (allowed(node.frame?.url ?? "")) out.push({ session: via, target: inTarget, frame: id, embedded: inTarget !== pageTarget || node !== tree });
       }
       stack.push(...[...(node.childFrames ?? [])].reverse());
     }
@@ -336,7 +336,7 @@ export async function docs(session: Session, pageTarget: string, pageSession: st
       attached.add(target);
       let own: string;
       try {
-        own = await session.cdp.attach(target);
+        own = await session.frameSession(target);
       } catch {
         continue;
       }

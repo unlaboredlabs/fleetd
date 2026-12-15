@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, attachmentBubbles, bubbles, directReplyOf, foldPictures, isBotRelay, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, unmarked, withScreens, type ThreadRow } from "./chatView";
+import { answersOf, attachmentBubbles, bubbles, directReplyOf, foldPictures, isBotRelay, openAskParts, outgoing, partBubbles, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, unmarked, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -65,6 +65,22 @@ const said = (id: string, at: string, author: ChatItem["author"] = "lead", extra
   attachments: [],
   state: "sent",
   message: { ...message(id), messageId: id, author, createdAt: at, ...extra },
+});
+
+it("keeps other asks actionable when a choice replies to its original part, not its visible index", () => {
+  const at = "2026-12-07T23:58:00Z";
+  const ask = { start: 0, end: 1, block: { v: 1, kind: "ask" as const, question: "Add milk?", options: ["Yes", "No"] } };
+  const first = said("a", at, "lead", { parts: [ask] });
+  const second = said("b", at, "lead", { parts: [{ start: 0, end: 0 }, ask, ask] });
+  const part = partBubbles(second)[0]!.part;
+  const choice = outgoing("Yes", 0, { id: second.id, part, quote: "" })!;
+  expect(choice).toEqual({ text: "Yes", replyTo: { messageId: second.id, part: 1 } });
+  const reply = said("c", at, "human", { text: choice.text, replyTo: choice.replyTo! });
+  for (const answer of [{ ...reply, message: undefined, ...choice }, reply]) {
+    const open = openAskParts([first, second, answer]);
+    expect(open.get(first.id)).toEqual(new Set([0]));
+    expect(open.get(second.id)).toEqual(new Set([2]));
+  }
 });
 
 describe("time lines", () => {

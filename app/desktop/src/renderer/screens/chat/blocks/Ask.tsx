@@ -1,12 +1,12 @@
 // An ask: the lead's question with its buttons, Approve and Deny or one of its options. A button sends its words as
 // your reply (chat_send, from this device's key), so only you answer it. Once answered, the card says what you
 // chose; an older ask you answered in words stays open.
-import type { AskBlock } from "../../../../shared/contracts";
+import type { AskBlock, ChatReplyTo } from "../../../../shared/contracts";
 import { Button, Text } from "../../../ui";
 import { useBubbleActions } from "../actions";
 import b from "./blocks.module.css";
 
-export function Ask({ ask, answer }: { ask: AskBlock; answer: string | undefined }) {
+export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | undefined; replyTo: ChatReplyTo | undefined }) {
   const actions = useBubbleActions();
   const options = ask.options ?? ["Approve", "Deny"];
   return (
@@ -17,7 +17,7 @@ export function Ask({ ask, answer }: { ask: AskBlock; answer: string | undefined
       ) : (
         <div className={b.actions}>
           {options.map((o, i) => (
-            <Button key={o} variant={ask.options === undefined ? (i === 0 ? "primary" : "secondary") : "secondary"} disabled={actions === undefined} onClick={() => actions?.send(o)}>
+            <Button key={o} variant={ask.options === undefined ? (i === 0 ? "primary" : "secondary") : "secondary"} disabled={!actions || !replyTo} onClick={() => replyTo && actions?.send(o, replyTo)}>
               {o}
             </Button>
           ))}

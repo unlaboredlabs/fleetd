@@ -35,10 +35,10 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   if (fields.length === 0) {
     throw new ToolError("invalid", "Give the selector of at least one field: username, password or otp.", "check them with agent-browser snapshot -i");
   }
-  const off = await onSite(session, domain);
+  const { found: shown, off } = await nextPage(session, domain, fields, targets, false, FIRST_WAIT_MS, undefined);
+  if (session.control() === "human") throw new ToolError("invalid", PAUSED, "ask once they hand it back");
   if (off) throw new ToolError("forbidden", `Not asked: ${off}.`, "open the sign-in page first, then ask with its own domain");
   // The page shows one of them at least; the rest may come on a later page (a password after an email page).
-  const shown = await findFields(session, domain, fields.map((f) => ({ field: f, selector: targets[f] })), false);
   if (Object.keys(shown).length === 0) {
     const names = fields.map((f) => `${targets[f]} (the ${SAID[f]})`);
     throw new ToolError(
@@ -53,8 +53,8 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   const hit = opened.vault as { itemId?: unknown; label?: unknown } | undefined;
   if (hit && typeof hit.itemId === "string") {
     // The vault has it: filled here a page at a time, each page's last field submitting its form; nobody is asked.
-    const did = await steps(session, domain, fields, targets, false, async (f, _found, submit) => {
-      await fillCredential(broker, thread, { item: hit.itemId, field: f, target: targets[f], submit });
+    const did = await steps(session, domain, fields, targets, false, async (f, found, submit) => {
+      await fillCredential(broker, thread, { item: hit.itemId, field: f, target: targets[f], submit }, undefined, found);
     });
     if (did.pages.length === 0) throw new ToolError("invalid", `Nothing was filled: the page no longer shows ${fields.map((f) => targets[f]).join(" or ")}.`, "check the page with agent-browser snapshot -i, then ask again");
     const message = `Filled ${filledWords(did, `the vault's ${String(hit.label ?? "login")}`)}; nobody was asked. This browser session now refuses reading filled values back. Look at the page: if it asks for a one-time code next, call request_sign_in with otp; if the site refused the login, call request_sign_in again: the person is asked, and what they give replaces the saved login.`;
@@ -214,14 +214,14 @@ async function nextPage(
   const start = performance.now();
   let moved: number | undefined;
   for (;;) {
-    const off = await onSite(session, domain);
-    if (!off) {
-      const found = await findFields(session, domain, left.map((f) => ({ field: f, selector: named[f] })), hints);
-      if (Object.keys(found).length > 0) return { found };
-    }
+    const found = await findFields(session, domain, left.map((f) => ({ field: f, selector: named[f] })), hints);
+    if (Object.keys(found).length > 0) return { found };
     const now = performance.now();
     if (from !== undefined && moved === undefined && (await pageUrl(session)) !== from) moved = now;
-    if (now - start >= wait || (moved !== undefined && now - moved >= SETTLED_MS)) return { found: {}, ...(off ? { off } : {}) };
+    if (now - start >= wait || (moved !== undefined && now - moved >= SETTLED_MS)) {
+      const off = await onSite(session, domain);
+      return { found: {}, ...(off ? { off } : {}) };
+    }
     await Bun.sleep(POLL_MS);
   }
 }

@@ -17,6 +17,7 @@ import type { BrowserBroker as Broker } from "./broker.ts";
 import { scrubCookies } from "./guard.ts";
 import { Cache, CredError, type Credential, hostOf, isOtp, originAllowed, overHttps, TOKEN_ENV, type Vault, type VaultFor } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
+import { type Found, locate, locateLogin } from "./secure_input.ts";
 import { maskName, notInVault, onSites, vaultFill, vaultFilled } from "./vault.ts";
 import { isHostKey } from "../secrets/sink.ts";
 
@@ -127,7 +128,7 @@ type Source = { value: string; allowed: (url: string) => boolean; sites: string[
  * else reads 1Password, with the value the agent's machine read (`given`) for a session hosted here, or else read here.
  * Either way only into the item's own sites, and sealed from the driver's reads after it.
  */
-export async function fillCredential(broker: Broker, thread: string, call: FillCredentialCall, given?: Credential): Promise<{ message: string }> {
+export async function fillCredential(broker: Broker, thread: string, call: FillCredentialCall, given?: Credential, found?: Found): Promise<{ message: string }> {
   const started = performance.now();
   const reference = typeof call.ref === "string" ? call.ref : "";
   const item = typeof call.item === "string" && call.item ? call.item : undefined;
@@ -237,7 +238,7 @@ export async function fillCredential(broker: Broker, thread: string, call: FillC
   // reads are refused.
   seal(broker, session, source.mask, source.value);
   try {
-    await fill(session, target, source.value, submit, source.allowed);
+    await fill(session, target, source.value, submit, source.allowed, found);
   } catch (e) {
     const error = e as FillError;
     if (!error.typed) session.credentialsFilled -= 1;
@@ -317,6 +318,26 @@ export const HIDE =
 
 export const FOCUS = "function() { this.focus(); try { this.select(); } catch (e) {} }";
 
+export async function insertField(session: Session, found: Found, value: string): Promise<void> {
+  if (!found.embedded) {
+    await session.cdp.call(found.via, "Input.insertText", { text: value });
+    return;
+  }
+  const answer = await session.cdp.call(found.via, "Runtime.callFunctionOn", {
+    objectId: found.object,
+    functionDeclaration: `function(text) {
+      if (!this.isConnected || this.ownerDocument !== document || this.disabled || this.readOnly) return false;
+      this.value = text;
+      this.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+      this.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }`,
+    arguments: [{ value }],
+    returnByValue: true,
+  });
+  if ((answer.result as { value?: unknown })?.value !== true) throw new Error("the frame no longer accepts text in this field");
+}
+
 /** How long, after typing a value it then submits, the node gives the page's own script to send its form first. */
 const AUTO_SUBMIT_MS = 250;
 
@@ -391,26 +412,23 @@ export function typingRefusal(url: string, action: string, submit: boolean, allo
  * field's document, and its form's address when it submits, must be `allowed`, and both https (typingRefusal): checked
  * here, just before typing, so a page that moved since the caller looked gets nothing. The value never passes the proxy.
  */
-export async function fill(session: Session, target: string, value: string, submit: boolean, allowed: (url: string) => boolean): Promise<void> {
+export async function fill(session: Session, target: string, value: string, submit: boolean, allowed: (url: string) => boolean, matched?: Found): Promise<void> {
   let typed = false;
   const fail = (m: string, t: boolean) => new FillError(m, t);
-  const page = session.page();
-  if (!page) throw fail("the browser has no page", false);
-  const [pageTarget, pageSession] = page;
-  const call = (method: string, params: Record<string, unknown>) => session.cdp.call(pageSession, method, params);
-  let object: unknown;
-  let backend: number | undefined;
+  if (!session.page()) throw fail("the browser has no page", false);
+  const found = matched ?? (await locateLogin(session, target, allowed));
+  if (!found) {
+    if (await locate(session, target, allowed)) throw fail(`${target} is not a text or password field available for input`, false);
+    throw fail(`no field on the page matches ${target}`, false);
+  }
+  const { via, inTarget, object } = found;
+  const call = (method: string, params: Record<string, unknown>) => session.cdp.call(via, method, params);
+  let backend: number;
   try {
-    const doc = await call("DOM.getDocument", { depth: 0 });
-    const root = (doc.root as { nodeId?: unknown } | undefined)?.nodeId;
-    const found = await call("DOM.querySelector", { nodeId: root, selector: target });
-    const node = typeof found.nodeId === "number" ? found.nodeId : 0;
-    if (node === 0) throw fail(`no field on the page matches ${target}`, false);
-    const described = await call("DOM.describeNode", { nodeId: node });
+    const described = await call("DOM.describeNode", { objectId: object });
     const b = (described.node as { backendNodeId?: unknown } | undefined)?.backendNodeId;
-    backend = typeof b === "number" ? b : undefined;
-    const resolved = await call("DOM.resolveNode", { nodeId: node });
-    object = (resolved.object as { objectId?: unknown } | undefined)?.objectId;
+    if (typeof b !== "number") throw fail("the browser could not identify the field", false);
+    backend = b;
   } catch (e) {
     throw e instanceof FillError ? e : fail(message(e), false);
   }
@@ -434,7 +452,7 @@ export async function fill(session: Session, target: string, value: string, subm
     }
   }
   // From here the driver may not write to this field (filledFieldRefusal).
-  if (backend !== undefined) session.filledField(pageTarget, hostOf(url) ?? "", backend);
+  session.filledField(inTarget, hostOf(url) ?? "", backend);
   try {
     await on(FOCUS);
     if (submit) await on(WATCH);
@@ -444,7 +462,7 @@ export async function fill(session: Session, target: string, value: string, subm
   try {
     typed = true;
     // The one copy of the value the node makes for the page.
-    await call("Input.insertText", { text: value });
+    await insertField(session, found, value);
     if (submit && !(await sentItself(session, on))) {
       const submitted = await on(SUBMIT);
       if ((submitted.result as { value?: unknown } | undefined)?.value !== true) {

@@ -2,6 +2,7 @@
 // ask in it or skip its questions, go to the bubble a reply quotes, and say a message you were
 // nudged about was seen.
 import { createContext, useContext } from "react";
+import type { ChatReplyTo } from "../../src/data/chat-contract";
 import type { ShownMark } from "./shown";
 import type { ProjectRef } from "./slots";
 
@@ -20,7 +21,7 @@ export interface BubbleActions {
   /** The person this app acts as (hub_info's me), for highlighting `@You` mention chips. */
   readonly me?: string | undefined;
   /** Sends words to the lead as you (an ask's button). */
-  readonly send: (text: string) => void;
+  readonly send: (text: string, replyTo: ChatReplyTo) => void;
   /** Puts the bubble over the box: what you write next answers it. */
   readonly reply: (target: ReplyTarget) => void;
   /** Brings a message into view. */

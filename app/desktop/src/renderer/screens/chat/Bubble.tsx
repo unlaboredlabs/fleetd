@@ -269,7 +269,7 @@ const BubbleLine = memo(function BubbleLine(props: {
           {props.strip !== undefined && actions !== undefined ? (
             <ImageStrip project={actions.project} shots={props.strip} />
           ) : block ? (
-            <Block block={bubble.block} answer={props.answer} />
+            <Block block={bubble.block} answer={props.answer} messageId={item.id} part={Number(bubble.key)} />
           ) : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} mentions={props.mentions} chipMessage={!blocks && item.chips?.length ? item : undefined} />}
           {/* The reports its words link, each as its card: publishing one posts nothing in the chat by itself. */}
           {!block && !jumbo && !mine && actions !== undefined ? <LinkedReports project={actions.project} text={bubble.text} /> : null}
@@ -409,7 +409,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
                   {strip !== undefined ? (
                     <ImageStrip project={projectRef} shots={strip} />
                   ) : b.kind === "block" ? (
-                    <Block block={b.block} answer={r.answered?.[b.key]} />
+                    <Block block={b.block} answer={r.answered?.[b.key]} messageId={i.id} part={Number(b.key)} />
                   ) : (
                     <>
                       <Message text={b.text} project={projectRef} blocks />

@@ -31,7 +31,7 @@ test("the proxy lets through only the commands agent-browser sends", () => {
   expect(refusal(own, { method: "Runtime.evaluate", sessionId: "mine" })).toBe("No session with given id");
   expect(refusal(own, { method: "Target.detachFromTarget", params: { sessionId: "mine" } })).toBe("No session with given id");
   expect(refusal(own, { method: "Target.detachFromTarget", params: { targetId: "T" } })).toContain("by targetId is refused");
-  expect(AGENT_BROWSER_METHODS.size).toBe(78);
+  expect(AGENT_BROWSER_METHODS.size).toBe(80);
   // The bot's saved sign-ins are in every session: their cookies aren't read back, sealed or not.
   for (const method of ["Network.getCookies", "Network.getAllCookies"]) {
     expect(refusal(plain, { method })).toContain("saved sign-ins");

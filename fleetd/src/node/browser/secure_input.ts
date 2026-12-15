@@ -10,7 +10,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { fingerprintOf, parseSecretSink } from "../secrets/sink.ts";
 import { CardError, docs, FILL_WINDOW_MINUTES, leadSession, notTyped, onDomain, oneLine, WAIT_ON_PERSON_MS } from "./cards.ts";
-import { FOCUS, FORM_ACTION, HIDE, movedOn, pageUrl, scrubbed, seal, sentItself, SUBMIT, WATCH } from "./credentials.ts";
+import { FOCUS, FORM_ACTION, HIDE, insertField, movedOn, pageUrl, scrubbed, seal, sentItself, SUBMIT, WATCH } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf } from "./logins.ts";
 import type { Session } from "./session.ts";
@@ -35,14 +35,15 @@ export async function onSite(session: Session, domain: string): Promise<string |
 }
 
 /** A field found on the page: its document's CDP session, its browser target and the field's object. */
-export type Found = { via: string; inTarget: string; object: string };
+export type Found = { via: string; inTarget: string; object: string; embedded: boolean };
 
 /** Runs `expression` in a world of the node's own in the page and each of its frames on `domain`, in turn, until one
  * answers an object: that document's answer. */
-async function inDocs(session: Session, domain: string, expression: string): Promise<Found | undefined> {
+async function inDocs(session: Session, domain: string | ((url: string) => boolean), expression: string): Promise<Found | undefined> {
   const page = session.page();
   if (!page) return undefined;
   const allowed = (url: string) => {
+    if (typeof domain === "function") return domain(url);
     const h = hostOf(url);
     return h !== undefined && onDomain(h, domain);
   };
@@ -51,16 +52,20 @@ async function inDocs(session: Session, domain: string, expression: string): Pro
       const world = await session.cdp.call(doc.session, "Page.createIsolatedWorld", { frameId: doc.frame, worldName: "fleetd input" });
       const context = world.executionContextId;
       if (typeof context !== "number") continue;
-      const found = await session.cdp.call(doc.session, "Runtime.evaluate", { expression, contextId: context, returnByValue: false });
+      const found = await session.cdp.call(doc.session, "Runtime.evaluate", {
+        expression: `globalThis.origin !== 'null' && globalThis.origin === location.origin ? (${expression}) : null`,
+        contextId: context,
+        returnByValue: false,
+      });
       const object = (found.result as { objectId?: unknown } | undefined)?.objectId;
-      if (typeof object === "string") return { via: doc.session, inTarget: doc.target, object };
+      if (typeof object === "string") return { via: doc.session, inTarget: doc.target, object, embedded: doc.embedded };
     } catch {}
   }
   return undefined;
 }
 
 /** The field `target` matches in the page or one of its frames on `domain`. */
-export const locate = (session: Session, target: string, domain: string): Promise<Found | undefined> =>
+export const locate = (session: Session, target: string, domain: string | ((url: string) => boolean)): Promise<Found | undefined> =>
   inDocs(session, domain, `document.querySelector(${JSON.stringify(target)})`);
 
 /** A login field's kind, and how to find it on a page when no selector names it: by the standard HTML hints sites give
@@ -79,28 +84,36 @@ export const HINTS: Record<LoginField, string[]> = {
  * inert, with a box on the page (Google's sign-in keeps a hidden password field on its email page). Every field found
  * sits in one form, the first found's, so a hint never lands in another form on the page (a newsletter's email). An
  * array, a field's element or null at its index. */
-const FIND_FIELDS = `(want) => {
+const FIND_FIELDS = `(want, requireSelector) => {
   const shown = (el) => {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-    if (el.disabled || (el.type || '').toLowerCase() === 'hidden') return false;
+    if (el.matches(':disabled') || el.readOnly || ['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(el.type)) return false;
     if (el.closest('[aria-hidden="true"], [inert], [hidden]')) return false;
     if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true })) return false;
     const r = el.getBoundingClientRect();
     return r.width >= 1 && r.height >= 1 && r.right + scrollX > 0 && r.bottom + scrollY > 0;
   };
-  const first = (selectors) => {
+  const first = (selectors, anchor) => {
     for (const s of selectors) {
       let all;
       try { all = document.querySelectorAll(s); } catch (e) { continue; }
-      for (const el of all) if (shown(el)) return el;
+      for (const el of all) if (shown(el) && (!anchor || el.form === anchor.form)) return el;
     }
     return null;
   };
   const own = want.map((w) => (w.selector ? first([w.selector]) : null));
-  const found = want.map((w, i) => own[i] || first(w.hints));
-  const anchor = own.find(Boolean) || found.find(Boolean);
-  return found.map((el, i) => (el && found.indexOf(el) === i && (own[i] === el || el.form === anchor.form) ? el : null));
+  let anchor = own.find(Boolean);
+  if (requireSelector && !anchor) return [];
+  const found = want.map((w, i) => {
+    const el = own[i] || first(w.hints, anchor);
+    anchor ||= el;
+    return el;
+  });
+  return found.map((el, i) => found.indexOf(el) === i ? el : null);
 }`;
+
+export const locateLogin = (session: Session, target: string, allowed: (url: string) => boolean): Promise<Found | undefined> =>
+  inDocs(session, allowed, `(${FIND_FIELDS})(${JSON.stringify([{ selector: target, hints: [] }])}, true)[0]`);
 
 /** Which of `want` the page shows now, in the page or the first of its frames on `domain` that shows any: each field
  * found, by its kind. `hints`: whether a field with no selector, or whose selector matches nothing shown, is looked
@@ -114,11 +127,13 @@ export async function findFields(
   const asked = want.map((w) => ({ selector: w.selector ?? "", hints: hints ? HINTS[w.field] : [] }));
   // The document checks its own address too: the frame tree can still name the page a navigation is leaving.
   const site = JSON.stringify(domain.toLowerCase());
-  const array = await inDocs(
+  const search = (requireSelector: boolean) => inDocs(
     session,
     domain,
-    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}); return out.some(Boolean) ? out : null; })()`,
+    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}, ${requireSelector}); return out.some(Boolean) ? out : null; })()`,
   );
+  const named = asked.some((w) => w.selector);
+  const array = (await search(named)) ?? (named && hints ? await search(false) : undefined);
   if (!array) return {};
   const got: Partial<Record<LoginField, Found>> = {};
   try {
@@ -126,7 +141,7 @@ export async function findFields(
     for (const p of (props.result ?? []) as { name?: unknown; value?: { objectId?: unknown } }[]) {
       const i = Number(p.name);
       const object = p.value?.objectId;
-      if (Number.isInteger(i) && want[i] && typeof object === "string") got[want[i]!.field] = { via: array.via, inTarget: array.inTarget, object };
+      if (Number.isInteger(i) && want[i] && typeof object === "string") got[want[i]!.field] = { ...array, object };
     }
   } catch {}
   return got;
@@ -162,9 +177,8 @@ export async function typeAt(session: Session, found: Found, target: string, dom
   try {
     const described = await session.cdp.call(via, "DOM.describeNode", { objectId: object });
     const backend = (described.node as { backendNodeId?: unknown } | undefined)?.backendNodeId;
-    if (typeof backend === "number") session.filledField(inTarget, host, backend);
-  } catch {}
-  try {
+    if (typeof backend !== "number") throw new Error("the browser could not identify the field");
+    session.filledField(inTarget, host, backend);
     await on(HIDE);
     await on(FOCUS);
     if (submit) await on(WATCH);
@@ -172,18 +186,10 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     throw notTyped((e as Error).message);
   }
   // The one copy of the value the node makes for the page.
-  let keys = via;
   try {
-    await session.cdp.call(via, "Input.insertText", { text: value });
+    await insertField(session, found, value);
   } catch (e) {
-    const page = session.page()?.[1];
-    if (page === undefined || page === via) throw new CardError((e as Error).message, true);
-    try {
-      await session.cdp.call(page, "Input.insertText", { text: value });
-      keys = page;
-    } catch (again) {
-      throw new CardError((again as Error).message, true);
-    }
+    throw new CardError((e as Error).message, true);
   }
   if (!submit) return;
   // A page that sends its form by itself once the value is in (GitHub's code field, on its sixth digit) has it: the
@@ -196,7 +202,7 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     const sent = ((await on(SUBMIT)).result as { value?: unknown } | undefined)?.value === true;
     if (!sent) {
       for (const type of ["keyDown", "keyUp"]) {
-        await session.cdp.call(keys, "Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
+        await session.cdp.call(via, "Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
       }
     }
   } catch (e) {

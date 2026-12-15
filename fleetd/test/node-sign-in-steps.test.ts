@@ -7,7 +7,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, forms, formValue, rig, testTls } from "./browser_rig.ts";
+import { chrome, driver, eventually, forms, formValue, rig, testTls } from "./browser_rig.ts";
 
 setDefaultTimeout(45_000);
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -66,7 +66,7 @@ function sites() {
     "POST /o/login": page("Code", `<div id=slot></div><script>setTimeout(() => { slot.innerHTML = '<form method=post action=/o/code><input id=code name=code autocomplete=one-time-code inputmode=numeric><button>Verify</button></form>'; }, 500);</script>`),
     "POST /o/code": SIGNED_IN,
     // A login in a same-site frame: email, then the password page in the frame.
-    "GET /i": page("Account", '<h1>Account</h1><iframe src="/i/frame" style="width:400px;height:300px"></iframe>'),
+    "GET /i": page("Account", '<h1>Account</h1><input hidden id=user><iframe src="/i/frame" style="width:400px;height:300px"></iframe>'),
     "GET /i/frame": page("Frame", "<form method=post action=/i/user><input id=user name=user autocomplete=username><button>Next</button></form>"),
     "POST /i/user": page("Frame password", `<div id=slot></div><script>setTimeout(() => { slot.innerHTML = '<form method=post action=/i/pwd><input type=password name=pw><button>Sign in</button></form>'; }, 800);</script>`),
     "POST /i/pwd": SIGNED_IN,
@@ -181,6 +181,15 @@ function vaultLogin(r: Awaited<ReturnType<typeof signIn>>["r"]) {
   }));
   r.answers.set("vault_filled", (args) => ({ auditId: args.auditId }));
 }
+
+test.skipIf(!chrome)("a vault hit fills the visible widget matched by request_sign_in, not a hidden field with the same selector", async () => {
+  const { r, s } = await signIn("/i", {}, "Account");
+  vaultLogin(r);
+  const result = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, username: "#user", why: "the release" });
+  expect(result.error).toBeUndefined();
+  await eventually(() => s.posted("/i/user").length > 0);
+  expect(s.posted("/i/user")).toEqual([`user=${encodeURIComponent(USER)}`]);
+});
 
 test.skipIf(!chrome)("a form whose address hides behind a button named action still has it checked: a vault login is never sent off the site", async () => {
   const { r, s } = await signIn("/shadow", {}, "Sign in");
