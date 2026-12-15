@@ -84,28 +84,36 @@ export const HINTS: Record<LoginField, string[]> = {
  * inert, with a box on the page (Google's sign-in keeps a hidden password field on its email page). Every field found
  * sits in one form, the first found's, so a hint never lands in another form on the page (a newsletter's email). An
  * array, a field's element or null at its index. */
-const FIND_FIELDS = `(want) => {
+const FIND_FIELDS = `(want, requireSelector) => {
   const shown = (el) => {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-    if (el.disabled || (el.type || '').toLowerCase() === 'hidden') return false;
+    if (el.matches(':disabled') || el.readOnly || ['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(el.type)) return false;
     if (el.closest('[aria-hidden="true"], [inert], [hidden]')) return false;
     if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true })) return false;
     const r = el.getBoundingClientRect();
     return r.width >= 1 && r.height >= 1 && r.right + scrollX > 0 && r.bottom + scrollY > 0;
   };
-  const first = (selectors) => {
+  const first = (selectors, anchor) => {
     for (const s of selectors) {
       let all;
       try { all = document.querySelectorAll(s); } catch (e) { continue; }
-      for (const el of all) if (shown(el)) return el;
+      for (const el of all) if (shown(el) && (!anchor || el.form === anchor.form)) return el;
     }
     return null;
   };
   const own = want.map((w) => (w.selector ? first([w.selector]) : null));
-  const found = want.map((w, i) => own[i] || first(w.hints));
-  const anchor = own.find(Boolean) || found.find(Boolean);
-  return found.map((el, i) => (el && found.indexOf(el) === i && (own[i] === el || el.form === anchor.form) ? el : null));
+  let anchor = own.find(Boolean);
+  if (requireSelector && !anchor) return [];
+  const found = want.map((w, i) => {
+    const el = own[i] || first(w.hints, anchor);
+    anchor ||= el;
+    return el;
+  });
+  return found.map((el, i) => found.indexOf(el) === i ? el : null);
 }`;
+
+export const locateLogin = (session: Session, target: string, allowed: (url: string) => boolean): Promise<Found | undefined> =>
+  inDocs(session, allowed, `(${FIND_FIELDS})(${JSON.stringify([{ selector: target, hints: [] }])}, true)[0]`);
 
 /** Which of `want` the page shows now, in the page or the first of its frames on `domain` that shows any: each field
  * found, by its kind. `hints`: whether a field with no selector, or whose selector matches nothing shown, is looked
@@ -119,11 +127,13 @@ export async function findFields(
   const asked = want.map((w) => ({ selector: w.selector ?? "", hints: hints ? HINTS[w.field] : [] }));
   // The document checks its own address too: the frame tree can still name the page a navigation is leaving.
   const site = JSON.stringify(domain.toLowerCase());
-  const array = await inDocs(
+  const search = (requireSelector: boolean) => inDocs(
     session,
     domain,
-    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}); return out.some(Boolean) ? out : null; })()`,
+    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}, ${requireSelector}); return out.some(Boolean) ? out : null; })()`,
   );
+  const named = asked.some((w) => w.selector);
+  const array = (await search(named)) ?? (named && hints ? await search(false) : undefined);
   if (!array) return {};
   const got: Partial<Record<LoginField, Found>> = {};
   try {

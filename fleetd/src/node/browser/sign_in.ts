@@ -35,7 +35,7 @@ export async function requestSignIn(broker: Broker, thread: string, call: Record
   if (fields.length === 0) {
     throw new ToolError("invalid", "Give the selector of at least one field: username, password or otp.", "check them with agent-browser snapshot -i");
   }
-  const { found: shown, off } = await nextPage(session, domain, fields, targets, false, FIRST_WAIT_MS, undefined, true);
+  const { found: shown, off } = await nextPage(session, domain, fields, targets, false, FIRST_WAIT_MS, undefined);
   if (session.control() === "human") throw new ToolError("invalid", PAUSED, "ask once they hand it back");
   if (off) throw new ToolError("forbidden", `Not asked: ${off}.`, "open the sign-in page first, then ask with its own domain");
   // The page shows one of them at least; the rest may come on a later page (a password after an email page).
@@ -210,20 +210,18 @@ async function nextPage(
   hints: boolean,
   wait: number,
   from: string | undefined,
-  opening = false,
 ): Promise<{ found: Partial<Record<Field, Found>>; off?: string }> {
   const start = performance.now();
   let moved: number | undefined;
   for (;;) {
-    const off = await onSite(session, domain);
-    if (off && opening) return { found: {}, off };
-    if (!off) {
-      const found = await findFields(session, domain, left.map((f) => ({ field: f, selector: named[f] })), hints);
-      if (Object.keys(found).length > 0) return { found };
-    }
+    const found = await findFields(session, domain, left.map((f) => ({ field: f, selector: named[f] })), hints);
+    if (Object.keys(found).length > 0) return { found };
     const now = performance.now();
     if (from !== undefined && moved === undefined && (await pageUrl(session)) !== from) moved = now;
-    if (now - start >= wait || (moved !== undefined && now - moved >= SETTLED_MS)) return { found: {}, ...(off ? { off } : {}) };
+    if (now - start >= wait || (moved !== undefined && now - moved >= SETTLED_MS)) {
+      const off = await onSite(session, domain);
+      return { found: {}, ...(off ? { off } : {}) };
+    }
     await Bun.sleep(POLL_MS);
   }
 }

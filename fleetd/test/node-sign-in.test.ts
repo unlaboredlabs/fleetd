@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, fakeVault, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
+import { chrome, driver, eventually, fakeVault, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
 
 setDefaultTimeout(30_000);
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -57,7 +57,32 @@ async function embeddedLogin() {
     if (${sandbox}) widget.sandbox = '';
     widget.onload = () => document.title = 'Embedded'; document.body.append(widget);
   }, ${delay})`);
-  return { browser, client, page, login, shell, embed };
+  return { browser, client, page, login, shell, embed, sessionId: opened.result!.sessionId };
+}
+
+for (const crossSite of [true, false]) {
+  test.skipIf(!chrome)(crossSite ? "request_sign_in follows a widget on its own site" : "an explicit widget match wins over a newsletter hint in the parent", async () => {
+    const { browser, client, page, login, shell, embed, sessionId } = await embeddedLogin();
+    browser.answers.set("sign_in_open", () => ({ requestId: "Q1", state: "open" }));
+    if (crossSite) {
+      await client.ok("Page.navigate", { url: shell.site.replace("127.0.0.1", "localhost") }, page);
+      await client.until(page, "location.hostname", "localhost");
+    }
+    await embed(login.site);
+    await client.until(page, "document.title", "Embedded");
+    await client.evaluate(page, `document.body.insertAdjacentHTML('afterbegin', '<form method=post action=/newsletter><input type=email name=newsletter><button>Subscribe</button></form>')`);
+    const asked = await browser.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Widget" }, username: "#email", why: "Embedded login" });
+    expect(asked.error).toBeUndefined();
+    expect(asked.result?.requestId).toBe("Q1");
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    const sealed = Buffer.from(seal(publicKeyOf(secret), new TextEncoder().encode(JSON.stringify({ username: USER })))).toString("base64");
+    const frame = { id: "d-Q1", sink: `fill:devbox:${sessionId}`, sealed, requestId: "Q1", secretKey: "browser.sign_in" };
+    const delivered = await browser.broker.deliver(frame as never, new NodeBoxKey(secret), "devbox");
+    expect(delivered.error).toBeUndefined();
+    await eventually(() => login.bodies.length + shell.bodies.length > 0);
+    expect(shell.bodies).toEqual([]);
+    expect(formValue(login.bodies[0]!.body, "email")).toBe(USER);
+  });
 }
 
 test.skipIf(!chrome)("request_sign_in waits for the login widget on another port to mount", async () => {
@@ -100,6 +125,7 @@ test.skipIf(!chrome)("fill_credential checks the embedded login's site and seals
   const refused = await browser.call("fill_credential", { ref: denied, target: "#email" });
   expect(refused.error).toBeDefined();
   expect(login.bodies).toEqual([]);
+  await client.evaluate(page, `document.body.insertAdjacentHTML('afterbegin', '<input hidden id=email>')`);
   const filled = await browser.call("fill_credential", { ref: allowed, target: "#email", submit: false });
   expect(filled.error).toBeUndefined();
   const read = await client.send("Runtime.evaluate", { expression: "document.querySelector('#email').value" }, frame);

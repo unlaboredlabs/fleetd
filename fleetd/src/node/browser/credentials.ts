@@ -17,7 +17,7 @@ import type { BrowserBroker as Broker } from "./broker.ts";
 import { scrubCookies } from "./guard.ts";
 import { Cache, CredError, type Credential, hostOf, isOtp, originAllowed, overHttps, TOKEN_ENV, type Vault, type VaultFor } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
-import { type Found, locate } from "./secure_input.ts";
+import { type Found, locate, locateLogin } from "./secure_input.ts";
 import { maskName, notInVault, onSites, vaultFill, vaultFilled } from "./vault.ts";
 import { isHostKey } from "../secrets/sink.ts";
 
@@ -416,8 +416,11 @@ export async function fill(session: Session, target: string, value: string, subm
   let typed = false;
   const fail = (m: string, t: boolean) => new FillError(m, t);
   if (!session.page()) throw fail("the browser has no page", false);
-  const found = matched ?? (await locate(session, target, allowed));
-  if (!found) throw fail(`no field on the page matches ${target}`, false);
+  const found = matched ?? (await locateLogin(session, target, allowed));
+  if (!found) {
+    if (await locate(session, target, allowed)) throw fail(`${target} is not a text or password field available for input`, false);
+    throw fail(`no field on the page matches ${target}`, false);
+  }
   const { via, inTarget, object } = found;
   const call = (method: string, params: Record<string, unknown>) => session.cdp.call(via, method, params);
   let backend: number;
