@@ -41,6 +41,10 @@
 // `{"op":"hostLines","n":n}`: the session host has taken the node's first n lines, and `{"op":"dial","channel"[,"error"]}`.
 // In a hosted box, `{"id":n,"op":"tailnet","suffix":s|null}` switches the team's tailnet in the box on or off
 // (./tailnet_box.ts), and the node says how each of its connections' dials went with `{"op":"tailnetDialed","channel"[,"error"]}`.
+// `{"id":n,"op":"redirect","tcp":port,"to":local|null}`: connections where the guest listens at `tcp` go to 127.0.0.1's
+// `to` in the box first (a session's browser driver, ../browser/box_driver.ts), and over the link as before when
+// nothing answers there; it answers with a port of its own on the loopback that always goes over the link as `tcp`
+// does (the driver's way to the node for what it doesn't run itself). `to` null: back to the link alone.
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile, chmod, mkdir, open, writeFile } from "node:fs/promises";
@@ -84,6 +88,9 @@ const warn = (message: string) => process.stderr.write(`${new Date().toISOString
 export class Guest {
   #mux: Mux | undefined;
   #listeners = new Map<string, Server>();
+  /** Listeners whose connections go to a port in the box first (`redirect`), by their key: that port, and the
+   * listener on a port of the guest's choosing that goes over the link as the redirected one did. */
+  #redirects = new Map<string, { to: number; upstream: Server; port: number }>();
   #next = 2;
   #host: { dir: string; alive: () => boolean; info: HostInfo; pipe: HostPipe } | undefined;
   #server: Server | undefined;
@@ -180,6 +187,7 @@ export class Guest {
     this.#ws?.stop(true);
     this.#server?.close();
     for (const l of this.#listeners.values()) l.close();
+    for (const r of this.#redirects.values()) r.upstream.close();
     for (const h of this.#held) (clearTimeout(h.timer), h.socket.destroy());
     this.#held.clear();
     this.#mux?.close("the guest stopped");
@@ -257,6 +265,7 @@ export class Guest {
       else if (m.op === "cancel") answer = { ok: this.#runs.get(String(m.run))?.abort() ?? null };
       else if (m.op === "ping") answer = { ok: null };
       else if (m.op === "tailnet") answer = { ok: await this.#setTailnet(m) };
+      else if (m.op === "redirect") answer = { ok: await this.#redirect(m) };
       else throw new Error(`no such op: ${String(m.op)}`);
     } catch (error) {
       answer = { error: (error as Error).message };
@@ -293,7 +302,7 @@ export class Guest {
     if (this.#listeners.has(key)) return target;
     // Never removes what is at the path: in a box whose node home is shared with the host, that file is the node's.
     if ("unix" in target && existsSync(target.unix)) throw new Error(`${target.unix} exists already`);
-    const server = createServer({ allowHalfOpen: true, pauseOnConnect: true, noDelay: true }, (socket) => this.#carry(socket, target));
+    const server = createServer({ allowHalfOpen: true, pauseOnConnect: true, noDelay: true }, (socket) => this.#accept(socket, target, key));
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       if ("unix" in target) server.listen(target.unix, () => resolve());
@@ -301,6 +310,58 @@ export class Guest {
     });
     this.#listeners.set(key, server);
     return target;
+  }
+
+  /** A connection where the guest listens: to the port in the box it is redirected to, when one answers there, else
+   * over the link. Nothing of it is read until it is on its way. */
+  #accept(socket: Socket, target: Target, key: string): void {
+    const to = this.#redirects.get(key)?.to;
+    if (to === undefined) return this.#carry(socket, target);
+    const local = connect({ host: "127.0.0.1", port: to, noDelay: true, allowHalfOpen: true });
+    // Nothing answers there (the driver went): over the link, as before the redirect.
+    const refused = () => this.#carry(socket, target);
+    local.once("error", refused);
+    local.once("connect", () => {
+      local.off("error", refused);
+      const cut = () => (socket.destroy(), local.destroy());
+      local.on("error", cut);
+      socket.on("error", cut);
+      socket.pipe(local);
+      local.pipe(socket);
+      socket.resume();
+    });
+  }
+
+  /** Sends what comes where the guest listens at `tcp` to `to` in the box first, or no more (`to` null): its answer is
+   * the guest's own port that always goes over the link as `tcp` does, or null. */
+  async #redirect(m: Record<string, unknown>): Promise<number | null> {
+    const port = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 && (v as number) < 65536 ? (v as number) : undefined);
+    const tcp = port(m.tcp);
+    if (tcp === undefined) throw new Error("redirect needs a tcp port");
+    const target: Target = { tcp };
+    const key = JSON.stringify(target);
+    if (m.to === null) {
+      const had = this.#redirects.get(key);
+      this.#redirects.delete(key);
+      had?.upstream.close();
+      return null;
+    }
+    const to = port(m.to);
+    if (to === undefined) throw new Error("redirect needs a port to go to, or null");
+    if (!this.#listeners.has(key)) throw new Error(`the guest doesn't listen at ${tcp}`);
+    const had = this.#redirects.get(key);
+    if (had) {
+      had.to = to;
+      return had.port;
+    }
+    const upstream = createServer({ allowHalfOpen: true, pauseOnConnect: true, noDelay: true }, (socket) => this.#carry(socket, target));
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, this.o.loopback, () => resolve());
+    });
+    const at = (upstream.address() as { port: number }).port;
+    this.#redirects.set(key, { to, upstream, port: at });
+    return at;
   }
 
   /** Runs a command for the node, as the node runs a setup command on a plain machine. */

@@ -89,6 +89,8 @@ type Open = {
   egress?: EgressAuth;
   /** Whether the hub still needs frames relayed over the link (`false` when every watcher has a direct peer). */
   relay?: boolean;
+  /** Its agent's commands run next to its Chrome, in its box (box_driver.ts): the box's port the guest sends to it. */
+  driverIn?: number;
   /** Peers that the in-box bridge has answered (`answer` sent) and not yet closed: frames are only suppressed on the
    * hub link while at least one in-box peer is active, so `relay: false` never freezes a screen without cloud routing. */
   rtcPeers?: Set<string>;
@@ -162,6 +164,41 @@ export type BrokerHost = {
   downloads?: (sessionId: string, box?: ScreenBox) => DownloadList | undefined;
   /** Removes the downloads of ended sessions once they are a day old. */
   sweepDownloads?: (live: string[], now: number) => void;
+  /**
+   * The box's port where the agent's AGENT_BROWSER_CDP points (`driver`), relayed to this broker's proxy: given, a
+   * hosted session's agent-browser commands run next to its Chrome in the box (box_driver.ts), the guest sending that
+   * port's connections to the driver there (../sandbox/guest.ts `redirect`). None, or a guest or bridge that can't:
+   * every command comes through the proxy here, as before. The cloud's host gives it (its boxes relay 9333 here); the
+   * node's own (./index.ts) gives none, so its sessions keep the proxy here.
+   */
+  boxDriverPort?: { driver: number };
+  /** A session's phase times and counts (`BrowserTiming`), at its start and at its end: numbers only, never a page,
+   * a value or a site. `thread`: the agent session's. */
+  browserTiming?: (timing: Record<string, number>, thread: string) => void;
+};
+
+/** The keys `browserTiming` sends: milliseconds unless named a count. At the start: its whole time, the browser's
+ * launch, its page check, the parallel restore (sign-ins, policy, recording), following its page, setting up the
+ * driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, the DOM captures'
+ * flush, the sign-ins' save, the browser's close, the recording's end, and the driver's counts. */
+export type BrowserTiming = {
+  startMs: number;
+  launchMs: number;
+  pageCheckMs: number;
+  restoreMs: number;
+  followMs: number;
+  fastPathMs: number;
+  fastPath: number;
+} | {
+  endMs: number;
+  capturesMs: number;
+  saveMs: number;
+  closeMs: number;
+  recordingMs: number;
+  localCommands: number;
+  upstreamCommands: number;
+  localRefusals: number;
+  pageRequests: number;
 };
 
 /** What carries a session to another holder (`BrowserBroker.snapshot`, `adopt`): plain JSON, its filled values in it,
@@ -298,7 +335,69 @@ export class BrowserBroker {
         this.host.send({ t: "browser_rtc", ...r, sessionId });
       },
       input: (input) => this.input({ sessionId, input }),
+      driver: (r) => {
+        const session = this.entryById(sessionId)?.session;
+        if (!session) return;
+        // Before any event after the driver's seal: kept for the agent's connection on its way to the proxy here.
+        if (r.sealed) session.holdForProxy();
+        if (r.used) session.used();
+        if (r.take) session.takeBack();
+        if (r.driverTargets) session.driverTargetsSeen(r.driverTargets);
+      },
     };
+  }
+
+  /**
+   * Runs the agent's commands next to its Chrome in its box, when the host names the box's driver port and the box's
+   * guest and bridge can (box_driver.ts): the driver starts in the bridge, then the guest sends that port's connections
+   * to it, and the driver what it doesn't run itself back over the guest's own port to the proxy here. Anything that
+   * can't leaves every command on the proxy here, as before. A sealed session never runs there.
+   */
+  /**
+   * Hands the bridge in a hosted box the page-request hooks it answers next to Chrome (./box_rtc_link.ts `PageHooks`):
+   * the gate's plain requests and the UA hook's documents go on from there; auth challenges and failed loads still come
+   * here. Opt-in with the in-box driver (`boxDriverPort`); a bridge before it ignores it, and they come here as before.
+   */
+  private pagesInBox(entry: Open): void {
+    const link = entry.browser.rtcLink;
+    if (!this.host.boxDriverPort || !link || entry.here) return;
+    const ua = entry.session.uaHook();
+    link.pages({ ...(entry.egress ? { egress: entry.egress.session } : {}), ...(ua ? { ua } : {}) });
+  }
+
+  private async driveInBox(thread: string, entry: Open): Promise<boolean> {
+    const port = this.host.boxDriverPort?.driver;
+    const box = entry.box;
+    const link = entry.browser.rtcLink;
+    entry.driverIn = undefined;
+    if (!port || !box?.redirect || !link || entry.here) return false;
+    const off = async () => {
+      link.driverOff();
+      await box.redirect?.(port, null).catch(() => {});
+      return false;
+    };
+    if (entry.session.sealed()) return off();
+    const at = await link.driver({
+      path: new URL(this.proxy.url(thread)).pathname,
+      own: entry.session.cdp.owned(),
+      routed: entry.session.routed,
+      control: entry.session.control(),
+      gen: entry.gen,
+    });
+    if (at === undefined) return off();
+    let upstream: number | null;
+    try {
+      upstream = await box.redirect(port, at);
+    } catch {
+      // A guest before redirects: the proxy here, as before.
+      link.driverOff();
+      return false;
+    }
+    // The connection it started on went meanwhile (a redial starts it again on the next).
+    if (upstream === null || entry.browser.rtcLink !== link) return off();
+    link.driverUpstream(upstream);
+    entry.driverIn = port;
+    return true;
   }
 
   byId(id: string): Session | undefined {
@@ -374,13 +473,19 @@ export class BrowserBroker {
       let browser: Launched;
       let egress: EgressAuth | undefined;
       const sessionId = newId();
+      const timing = { launchMs: 0, pageCheckMs: 0, restoreMs: 0, followMs: 0, fastPathMs: 0, fastPath: 0 };
+      const since = (t: number) => Math.round(performance.now() - t);
       try {
         try {
           // A browser that opens no page is let go before anything goes into it, and another taken in its place: the
           // pool's next, or a new one. Handed out, its agent's every command would wait on it in vain.
           for (let tries = 1; ; tries++) {
+            let t = performance.now();
             ({ browser, egress } = await this.launchFor(thread, inside, legacy?.dir, sessionId));
+            timing.launchMs += since(t);
+            t = performance.now();
             const why = await opensPage(browser.cdp, pageCheck.ms);
+            timing.pageCheckMs += since(t);
             if (why === undefined) break;
             console.warn(`${new Date().toISOString()} WARN a browser that opens no page was let go {"try":${tries},"error":${JSON.stringify(why)}}`);
             egress?.end();
@@ -440,6 +545,16 @@ export class BrowserBroker {
         : Promise.resolve().then(() => {
             entry.signinsOff = notFetched;
           });
+      // The agent's driver in its box starts alongside: its port reaches the proxy here until it does.
+      const restoredAt = performance.now();
+      const inBox = inside
+        ? this.driveInBox(thread, entry)
+            .catch(() => false)
+            .then((on) => {
+              timing.fastPathMs = since(restoredAt);
+              timing.fastPath = on ? 1 : 0;
+            })
+        : Promise.resolve();
       let recording: Recording;
       try {
         const [, rec] = await Promise.all([
@@ -452,8 +567,11 @@ export class BrowserBroker {
           restorePromise,
         ]);
         recording = rec;
+        timing.restoreMs = since(restoredAt);
       } catch (e) {
         await restorePromise.catch(() => {});
+        await inBox;
+        if (entry.driverIn !== undefined) await this.driveHere(entry);
         await browser.close?.().catch(() => {});
         legacy?.release();
         throw e;
@@ -466,21 +584,27 @@ export class BrowserBroker {
       // for a hosted one. Run download setup in parallel with following the initial page.
       const downloads = this.host.downloads?.(session.id, inside);
       if (downloads !== undefined) session.onDownload = () => void this.report(session, "live");
+      const followAt = performance.now();
       try {
         await Promise.all([
-          session.start(),
+          inBox,
+          session.start().then(() => this.pagesInBox(entry)),
           downloads !== undefined
             ? session.downloadTo(downloads).catch((e: unknown) => console.warn(`browser ${session.id}: its downloads aren't kept: ${(e as Error).message}`))
             : Promise.resolve(),
         ]);
       } catch (e) {
         this.sessions.delete(thread);
+        if (entry.driverIn !== undefined) await this.driveHere(entry);
         await browser.close?.().catch(() => {});
         legacy?.release();
         throw new ToolError("failed", `The browser didn't start: ${(e as Error).message}`);
       }
+      timing.followMs = since(followAt);
       await this.report(session, "live");
-      return { sessionId: session.id, cdp: this.proxy.url(thread), startMs: Math.round(performance.now() - started), signins: signins.words };
+      const startMs = since(started);
+      this.timing({ startMs, ...timing }, thread);
+      return { sessionId: session.id, cdp: this.proxy.url(thread), startMs, signins: signins.words };
     } finally {
       this.starting.delete(thread);
       // Its Chrome went as it started: it ends now, after its start was answered and reported.
@@ -691,6 +815,9 @@ export class BrowserBroker {
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
+      this.pagesInBox(entry);
+      // Its last bridge went with the connection: the driver starts again in the new one.
+      if (entry.driverIn !== undefined) await this.driveInBox(thread, entry).catch(() => false);
       this.watchDrop(thread, entry);
       entry.session.stepAt("browser_reconnected", {}, true, undefined, 0);
       this.host.changed?.(thread);
@@ -773,8 +900,15 @@ export class BrowserBroker {
 
   private async close(open: Open, why?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; signins: string; note?: string }> {
     const { session } = open;
+    const started = performance.now();
+    const since = (t: number) => Math.round(performance.now() - t);
+    const timing = { capturesMs: 0, saveMs: 0, closeMs: 0, recordingMs: 0, localCommands: 0, upstreamCommands: 0, localRefusals: 0, pageRequests: 0 };
+    // The agent's connections in its box go to the proxy here again, which says the session ended.
+    const counts = open.driverIn !== undefined ? this.driveHere(open) : Promise.resolve(undefined);
     // Every step's DOM capture queued so far lands first, while the page is still there.
     await session.flushCaptures();
+    timing.capturesMs = since(started);
+    let t = performance.now();
     // Its sign-ins go to the workspace while its browser still holds them.
     const outcome = open.signins
       ? await Promise.race([
@@ -783,12 +917,16 @@ export class BrowserBroker {
         ])
       : await this.saveSignins(open, true);
     const saved = outcome.saved;
+    timing.saveMs = since(t);
     const signins = endWords(outcome);
     session.end();
     this.credentials.forget(session.id);
     for (const key of [...this.waiting.keys()]) if (key.startsWith(`${session.id}/`)) this.waiting.delete(key);
     open.egress?.end();
+    Object.assign(timing, (await counts) ?? {});
+    t = performance.now();
     await open.browser.close?.();
+    timing.closeMs = since(t);
     if (open.legacy) {
       if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
       open.legacy.release();
@@ -799,10 +937,32 @@ export class BrowserBroker {
     if (!r) {
       const note = why ?? open.note;
       await this.report(session, "recorded", { endedAt, ...(note ? { note } : {}) }, open.purpose);
+      this.timing({ endMs: since(started), ...timing }, session.threadId);
       return { sessionId: session.id, kind: "browser", files: [], signins, ...(note ? { note } : {}) };
     }
+    t = performance.now();
     const done = await r.to.end({ endedAt, credentialsFilled: session.credentialsFilled, ...(why ? { note: why } : {}) }, session.scrub(), session.offsetMs());
+    timing.recordingMs = since(t);
+    this.timing({ endMs: since(started), ...timing }, session.threadId);
     return { sessionId: session.id, kind: "browser", files: done.files, signins, ...(done.note ? { note: done.note } : {}) };
+  }
+
+  /** Ends the driver in the box of a session that ends: its counts, and the guest's port to the proxy here alone. */
+  private async driveHere(open: Open): Promise<Record<string, number> | undefined> {
+    const port = open.driverIn;
+    open.driverIn = undefined;
+    const link = open.browser.rtcLink;
+    const counts = await link?.driverCounts().catch(() => undefined);
+    link?.driverOff();
+    if (port !== undefined) await open.box?.redirect?.(port, null).catch(() => {});
+    return counts;
+  }
+
+  /** Hands the host a session's timing (`BrowserTiming`); a host's failure is no session's. */
+  private timing(t: BrowserTiming, thread: string): void {
+    try {
+      this.host.browserTiming?.(t as unknown as Record<string, number>, thread);
+    } catch {}
   }
 
   /** A session's meta with how many values it filled, after a fill. */
@@ -1276,6 +1436,9 @@ export class BrowserBroker {
       await this.end(thread, gone((e as Error).message)).catch(() => {});
       return { adopted: false, note: gone((e as Error).message) };
     }
+    // A new holder's bridge: the agent's commands and its page requests run next to its Chrome again, where they can.
+    this.pagesInBox(entry);
+    if (!here) await this.driveInBox(thread, entry).catch(() => false);
     session.stepAt("browser_adopted", {}, true, undefined, 0);
     await this.report(session, "live");
     return { adopted: true, sessionId: session.id };
