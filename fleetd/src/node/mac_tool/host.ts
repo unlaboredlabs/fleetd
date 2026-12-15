@@ -1121,6 +1121,7 @@ export class Host {
       const dir = join(this.root, t);
       for (const dd of readRecordedDerivedData(dir)) {
         const norm = dd.replace(/\/+$/, "");
+        if (norm.startsWith(`${dir}/`)) continue;
         if (!keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
           await rm(dd, { recursive: true, force: true }).catch(() => undefined);
         }

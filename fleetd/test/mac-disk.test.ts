@@ -101,6 +101,7 @@ test("a mac command during the artifact sweep keeps the folder even if the task 
   const { host, root } = mac();
   const now = Date.now();
   const dir = folder(root, "T1", DAY, now);
+  writeFileSync(join(dir, ".derived-data"), `${join(dir, "DerivedData")}\n`);
   host.pruneTaskSims = async () => {
     host.agent(caller("T1"));
     return [];
