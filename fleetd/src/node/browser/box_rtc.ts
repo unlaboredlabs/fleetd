@@ -5,16 +5,26 @@
 // Wire (both ways): binary framing (u32BE length, u8 type, body):
 //   1 UTF-8 CDP JSON message (without NUL; empty body sends a bare NUL to Chrome to flush a cut frame)
 //   2 UTF-8 JSON control/RTC envelope:
-//     holder -> bridge: { watch?, control?, rtc?, record?, url? }
-//     bridge -> holder: { ready?, rtc?, input? }
+//     holder -> bridge: { watch?, control?, rtc?, record?, url?, driver?, driverUpstream?, driverOff?, driverCounts?, pages? }
+//     bridge -> holder: { ready?, rtc?, input?, driver?, used?, take?, driverTargets? }
+//
+// With `driver`, the bridge also serves the agent's own CDP websocket on the box's loopback (./box_driver.ts): the
+// agent's commands then go to Chrome from here, and only the bridge's word on them goes to the holder.
+//
+// With `pages` (./box_rtc_link.ts `PageHooks`), the bridge answers the holder's page-request hooks itself: a request
+// the gate's interception paused goes on from here, and a document the UA hook paused goes on with its headers
+// rewritten, each without a trip to the holder and back. Only what needs the holder still goes to it: the gate's auth
+// challenges (its token never comes here) and a failed load, which may get the gate's reason (egress.ts `failed`).
 import { timingSafeEqual } from "node:crypto";
 import { connect, createServer, type Socket } from "node:net";
 import type { BrowserControl, BrowserFrame, BrowserInput } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import { Peers } from "../rtc/index.ts";
 import { attachBytes } from "../screen/live.ts";
+import { BoxDriver, type DriverOptions } from "./box_driver.ts";
 import { jpegSize } from "./fit.ts";
 import { MkvVideo } from "./recording.ts";
+import { rewriteToExpected } from "./user_agent.ts";
 
 const WAIT_MS = 30_000;
 const BRIDGE_ID_START = 2_000_000_000;
@@ -58,9 +68,12 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
   let holder: Socket | undefined;
   let chrome: Socket | undefined;
   let peers: Peers | undefined;
+  let driver: BoxDriver | undefined;
   const closed = Promise.withResolvers<void>();
 
   const finish = () => {
+    driver?.stop();
+    driver = undefined;
     peers?.closeAll();
     peers = undefined;
     try {
@@ -95,6 +108,9 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
     let seq = 0;
     let bridgeId = BRIDGE_ID_START;
     const pendingBridgeIds = new Set<number>();
+    /** The holder's page-request hooks answered here (`pages`), and how many requests went on from here. */
+    let hooks: { egress?: string; ua?: { session: string; expected: Record<string, string> } } = {};
+    let pageRequests = 0;
 
     const stopLocalVideo = (atMs?: number) => {
       if (localVideoTicker) {
@@ -162,6 +178,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
 
     const onHolderRecord = (type: number, body: Buffer) => {
       if (type === 1) {
+        driver?.fromHolder(body);
         if (chrome && !chrome.destroyed) {
           if (body.length === 0) chrome.write("\0");
           else chrome.write(Buffer.concat([body, Buffer.from([0])]));
@@ -177,6 +194,16 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         }
         if (typeof msg.record === "boolean") recording = msg.record;
         if (typeof msg.sealed === "boolean") sealed = msg.sealed;
+        // Before anything after it on this stream (a fill's own commands): the driver's sockets close here first.
+        if (sealed) driver?.seal();
+        if (typeof msg.driver === "object" && msg.driver !== null) startDriver(msg.driver as Partial<DriverOptions>);
+        if (typeof msg.driverUpstream === "number") driver?.setUpstream(msg.driverUpstream);
+        if (msg.driverOff === true) {
+          driver?.stop();
+          driver = undefined;
+        }
+        if (typeof msg.pages === "object" && msg.pages !== null) hooks = pageHooks(msg.pages as Record<string, unknown>);
+        if (msg.driverCounts === true) sendHolderJson({ driver: { counts: { ...(driver?.counts ?? {}), pageRequests } } });
         if (typeof msg.recordPort === "number" && Number.isInteger(msg.recordPort) && msg.recordPort > 0) {
           recording = false;
           const offsetMs = typeof msg.recordOffsetMs === "number" && Number.isFinite(msg.recordOffsetMs) ? msg.recordOffsetMs : 0;
@@ -198,6 +225,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         if (typeof msg.control === "string") {
           const c = msg.control as BrowserControl;
           control = c;
+          driver?.setControl(c);
           if (c === "human" || c === "agent") {
             peers?.fromHubControl({ sessionId: o.sessionId, control: c === "human" ? "human" : "agent", by: "holder" });
           }
@@ -210,8 +238,79 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
       }
     };
 
+    /** The agent's driver here, once the holder asks for it (never after the session sealed): its port, to the holder. */
+    const startDriver = (o: Partial<DriverOptions>) => {
+      if (driver || sealed || typeof o.path !== "string" || !o.path.startsWith("/devtools/browser/")) {
+        sendHolderJson({ driver: driver ? { port: driverPort } : {} });
+        return;
+      }
+      const own = o.own && Array.isArray(o.own.sessions) && Array.isArray(o.own.targets) ? o.own : { sessions: [], targets: [] };
+      const d = new BoxDriver({
+        path: o.path,
+        chrome: (text) => {
+          if (!chrome || chrome.destroyed) return false;
+          chrome.write(`${text}\0`);
+          return true;
+        },
+        holder: (m) => sendHolderJson(m),
+        own: { sessions: own.sessions.filter((x) => typeof x === "string"), targets: own.targets.filter((x) => typeof x === "string") },
+        routed: o.routed === true,
+        control: typeof o.control === "string" ? o.control : control,
+        gen: typeof o.gen === "number" && Number.isFinite(o.gen) ? o.gen : 0,
+      });
+      try {
+        driverPort = d.listen();
+        driver = d;
+        sendHolderJson({ driver: { port: driverPort } });
+      } catch {
+        sendHolderJson({ driver: {} });
+      }
+    };
+    let driverPort = 0;
+
+    /** Sends a paused request on from here: Chrome's answer is the bridge's alone. */
+    const goOn = (sessionId: string, params: Record<string, unknown>) => {
+      const id = bridgeId++;
+      pendingBridgeIds.add(id);
+      pageRequests += 1;
+      sendChrome(JSON.stringify({ id, method: "Fetch.continueRequest", params, sessionId }));
+    };
+
+    /** A request one of the holder's hooks paused, gone on from here when it needs nothing of the holder's: true if so. */
+    const pausedHere = (text: string): boolean => {
+      if (hooks.egress === undefined && hooks.ua === undefined) return false;
+      if (!text.includes('"Fetch.requestPaused"')) return false;
+      let m: { method?: string; sessionId?: unknown; params?: Record<string, unknown> };
+      try {
+        m = JSON.parse(text) as typeof m;
+      } catch {
+        return false;
+      }
+      const p = m.params;
+      if (m.method !== "Fetch.requestPaused" || typeof m.sessionId !== "string" || typeof p?.requestId !== "string") return false;
+      const requestId = p.requestId;
+      if (m.sessionId === hooks.egress) {
+        // A failed load goes to the holder: it may say the gate's reason in place of Chrome's blank page.
+        if (typeof p.responseErrorReason === "string") return false;
+        // As egress.ts `event`: a page's own load is seen again once it is answered.
+        const page = p.responseStatusCode === undefined && p.resourceType === "Document";
+        goOn(m.sessionId, { requestId, ...(page ? { interceptResponse: true } : {}) });
+        return true;
+      }
+      if (hooks.ua !== undefined && m.sessionId === hooks.ua.session) {
+        const raw = (p.request as { headers?: Record<string, string> } | undefined)?.headers ?? {};
+        const headers = rewriteToExpected(raw, hooks.ua.expected);
+        goOn(m.sessionId, headers ? { requestId, headers } : { requestId });
+        return true;
+      }
+      return false;
+    };
+
     const handleChromeMessage = (rawMsg: Buffer) => {
+      // The driver's own answers go to it alone; the rest goes on as before.
+      if (driver?.fromChrome(rawMsg)) return;
       const text = rawMsg.toString("utf8");
+      if (pausedHere(text)) return;
       if (text.includes('"Page.screencastFrame"')) {
         try {
           const parsed = JSON.parse(text) as {
@@ -339,6 +438,19 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
 }
 
 /** `fleetd box-browser-rtc`: CLI entry point inside a hosted box. */
+/** The holder's `pages` message, taken as far as it is well formed. */
+function pageHooks(m: Record<string, unknown>): { egress?: string; ua?: { session: string; expected: Record<string, string> } } {
+  const out: { egress?: string; ua?: { session: string; expected: Record<string, string> } } = {};
+  if (typeof m.egress === "string" && m.egress) out.egress = m.egress;
+  const ua = m.ua as { session?: unknown; expected?: unknown } | undefined;
+  if (ua && typeof ua.session === "string" && ua.session && typeof ua.expected === "object" && ua.expected !== null) {
+    const expected: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ua.expected)) if (typeof v === "string") expected[k.toLowerCase()] = v;
+    out.ua = { session: ua.session, expected };
+  }
+  return out;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const flag = (name: string): string | undefined => {
     const i = argv.indexOf(name);
