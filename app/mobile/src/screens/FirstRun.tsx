@@ -4,17 +4,17 @@
 // connects), or fleetd's computers (Billing) with Tailscale's Connect, so their agents reach private services on a
 // tailnet (a computer of the team's own dials out to the workspace and needs no Tailscale here). A provider is open
 // right under its row the same way while none is connected: Anthropic, OpenAI and Google side by side, each opening its
-// page; a bot opens +. These pages are the phone's only way to them: Settings leaves them to the desktop. Read again on coming back to the list and to the app, so a
+// page; a bot opens +. Read again on coming back to the list and to the app, so a
 // step done in Settings or on the web shows ticked.
 import { useFocusEffect } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Platform, Share, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, AppState, Platform, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, MachineJoinOutput, ModelAccountsGetOutput, OpenaiStatusOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { readTeamBilling, sells } from "../billing";
 import { tailnetWaits } from "../desktop";
 import { computersChoice, firstRunSteps, nextStep, providersConnected, type ComputersChoice, type ProviderId } from "../firstRun";
-import { useHub } from "../hubContext";
+import { useHub, type SettingsProps } from "../hubContext";
 import { mono, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
@@ -27,7 +27,7 @@ import { errorWords, useRead } from "./manage/parts";
 export type FirstRunOpen = SettingsAt | "bot";
 
 /** The providers as the first run offers them, each with the page it opens. */
-const PROVIDERS: ReadonlyArray<{ readonly id: ProviderId; readonly name: string; readonly page: FirstRunOpen }> = [
+const PROVIDERS: ReadonlyArray<{ readonly id: ProviderId; readonly name: string; readonly page: "Claude" | "OpenAI" | "Google" }> = [
   { id: "anthropic", name: "Anthropic", page: "Claude" },
   { id: "openai", name: "OpenAI", page: "OpenAI" },
   { id: "google", name: "Google", page: "Google" },
@@ -85,55 +85,52 @@ export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
           <Icon name="bubble" size={34} color={t.accent} />
         </View>
         <Text style={[type.title3, styles.center, { color: t.label }]}>Get Started</Text>
-        <Text style={[type.subhead, styles.center, { color: t.secondary }]}>A few steps before your first bot can answer.</Text>
       </View>
       <ListSection>
-        {steps.map((s) => (
+        {steps.filter((step) => !step.done).map((s) => (
           <ListRow
             key={s.id}
             title={s.title}
             detail={s.detail}
-            // A plain mark, no tile: a circle to do, the check once done.
-            // VoiceOver hears the title, which says whether it's done, not the symbol's own name.
             mark={
               <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                <Icon name={s.done ? "check" : "unchecked"} size={24} color={s.done ? t.success : s.id === next ? t.label : t.tertiary} />
+                <Icon name="unchecked" size={24} color={s.id === next ? t.label : t.tertiary} />
               </View>
             }
             tint="transparent"
-            // Where agents run and the providers open right under the steps; done, nothing is left to do there.
-            {...(s.done || s.id !== "bot"
+            {...(s.id === "where"
               ? {}
               : {
                   onPress: () => {
                     haptics.tap();
-                    open("bot");
+                    open(s.id === "provider" ? "ConnectModel" : "bot");
                   },
                 })}
           />
         ))}
       </ListSection>
       {next === "where" ? <Where computers={computersChoice(team, sells(Platform.OS))} onBilling={() => open("Billing")} /> : null}
-      {next === "provider" ? <Providers open={open} /> : null}
     </View>
   );
 }
 
 /** The providers, side by side, while none is connected: each opens its own page. */
-function Providers({ open }: { open: (to: FirstRunOpen) => void }) {
+export function ConnectModel({ navigation }: SettingsProps<"ConnectModel">) {
   return (
-    <ListSection header="Providers">
-      {PROVIDERS.map((p) => (
-        <ListRow
-          key={p.id}
-          title={p.name}
-          onPress={() => {
-            haptics.tap();
-            open(p.page);
-          }}
-        />
-      ))}
-    </ListSection>
+    <ScrollView contentInsetAdjustmentBehavior="automatic">
+      <ListSection header="Providers">
+        {PROVIDERS.map((provider) => (
+          <ListRow
+            key={provider.id}
+            title={provider.name}
+            onPress={() => {
+              haptics.tap();
+              navigation.navigate(provider.page);
+            }}
+          />
+        ))}
+      </ListSection>
+    </ScrollView>
   );
 }
 

@@ -229,6 +229,7 @@ export type ChatInfoProps<T extends keyof ChatInfoParams> = CompositeScreenProps
 /** Settings, a stack of its own from the avatar on Chats (App.tsx SettingsScreens), and what it pushes. */
 export type SettingsParams = {
   Settings: undefined;
+  ConnectModel: undefined;
   /** The person's devices on the workspace, from a new sign-in's notification, to sign one out (tapped.ts devicesStack). */
   Devices: undefined;
   /** The hub's Claude API key and its endpoint, for admins: the chats list's first run › Anthropic. */

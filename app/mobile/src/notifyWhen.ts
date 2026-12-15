@@ -3,6 +3,14 @@
 // right after sign-in or pairing, before anything happened: then the question means nothing yet.
 import type { ChatMessage, HumanRequest } from "./desktop";
 
+export type NotificationPlace = "before" | "chat" | "left";
+
+export const notificationPlace = (previous: NotificationPlace, screen: string | undefined): NotificationPlace => {
+  if (screen === "Chat") return "chat";
+  if (screen === "Home" && previous !== "before") return "left";
+  return previous === "chat" ? "chat" : "before";
+};
+
 export interface Worth {
   readonly requests: readonly HumanRequest[] | undefined;
   readonly latest: Readonly<Record<string, readonly ChatMessage[]>>;

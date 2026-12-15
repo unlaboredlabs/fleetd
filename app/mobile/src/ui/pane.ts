@@ -42,7 +42,7 @@ export const usePaneWidth = (): number => {
 };
 
 /** The Settings screens the chats list's first run opens: Billing and the providers' pages. */
-export type SettingsAt = "Billing" | "Claude" | "OpenAI" | "Google";
+export type SettingsAt = "Billing" | "ConnectModel";
 
 /** The list beside the chat: what the list opens goes into the chat's pane, the open chat's row marked. */
 export interface Beside {

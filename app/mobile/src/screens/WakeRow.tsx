@@ -15,6 +15,7 @@ import {
   activityLabel,
   askedAt,
   atWork,
+  needsModel,
   plainStep,
   restartNote,
   resumeNote,
@@ -72,7 +73,32 @@ export function WakeRow({
     return <ActivityStatusRow status={status} title={title} picture={picture} />;
   }
   if (wake === undefined) return null;
+  if (wake.phase === "held" && needsModel(wake.reason)) return <ModelWait title={title} picture={picture} />;
   return <WokenRow chatKey={chatKey} wake={wake} status={status} title={title} picture={picture} />;
+}
+
+function ModelWait({ title, picture }: { title: string; picture: Pictured | undefined }) {
+  const theme = useTheme();
+  const navigation = useNavigation<NavigationProp<RootParams>>();
+  const admin = useHubSelect((state) => state.admin);
+  const reduce = useReduceMotion();
+  return (
+    <Animated.View style={styles.row} entering={FadeIn.duration(reduce ? 0 : 360)}>
+      <Avatar name={title} size={BOT_SIZE} picture={picture} bot="idle" />
+      <Pressable
+        style={{ flex: 1 }}
+        accessibilityRole={admin ? "button" : "text"}
+        disabled={!admin}
+        onPress={() => {
+          haptics.tap();
+          navigation.navigate("Settings", { screen: "ConnectModel" });
+        }}
+      >
+        <Text style={[type.subhead, { color: admin ? theme.link : theme.label }]}>{admin ? "Connect a model to start." : "Ask a workspace owner or admin to connect a model."}</Text>
+        <Text style={[type.footnote, { color: theme.secondary }]}>Your message will send automatically.</Text>
+      </Pressable>
+    </Animated.View>
+  );
 }
 
 /** Transient `chat.activity` status under the lead's bubble while the lead is idle or after a wait-ending event. */

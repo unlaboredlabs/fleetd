@@ -8,6 +8,27 @@ import { chatItems, emptyChat, hasHidden, isArchived, proposal, requestWhat, row
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, sayable, type Key, type State } from "./store";
 
+export const chatsState = (state: State, searching: boolean) => ({
+  admin: state.admin,
+  meRole: state.meRole,
+  leftOut: state.leftOut,
+  hub: state.hub,
+  hubUpdate: state.hubUpdate,
+  restart: state.restart,
+  projects: state.projects,
+  chatStates: state.chatStates,
+  machines: state.machines,
+  requests: state.requests,
+  chats: state.chats,
+  sends: state.sends,
+  latest: state.latest,
+  corpus: searching ? state.corpus : undefined,
+  running: state.running,
+  me: state.me,
+  meName: state.meName,
+  meAvatar: state.meAvatar,
+});
+
 export interface Row {
   readonly key: Key;
   readonly project: ProjectSummary;
