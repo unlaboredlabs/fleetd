@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import type { AgentKeyInfo, HumanRequest, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { parseContractSink, secretEnvName } from "../approvals/sink.ts";
 import type { Binding } from "./crypto.ts";
 import { BRAND_NAMES, checkStoreName, type Meta, type SinkMeta, type Source, type VaultKind, type VaultScope } from "./fields.ts";
 
@@ -154,6 +155,39 @@ export function orderFromSink(answer: HumanRequest, row: ItemRow, order: string,
   if (answer.secret.sink !== `${sink.kind}:${sink.machineId}:${sink.path}` || answer.secret.key !== sink.secretKey) return undefined;
   checkStoreName(name);
   return { kind: "env", scope: "order", machineId, projectId, workstreamId: order, envName: name, label: name, meta };
+}
+
+/** The order variable a stored `request_secret` answer was kept as: its order and its name. Undefined for another sink. */
+export function answerVar(answer: HumanRequest): { order: string; name: string } | undefined {
+  const secret = answer.state === "stored" ? answer.secret : undefined;
+  const sink = secret ? parseContractSink(secret.sink) : undefined;
+  const name = secret?.envName ?? (secret ? secretEnvName(secret.key) : undefined);
+  if (!sink || sink.kind !== "order" || sink.machineId !== answer.projectRef.machineId || name === undefined) return undefined;
+  return { order: sink.path, name };
+}
+
+/**
+ * Whether `row` is the value a person gave for `answer`, as they gave it: the secret variable of the answer's bot and
+ * order under its name, with the fingerprint the answer recorded. One changed, renamed or deleted since is not.
+ */
+export function isAnswer(answer: HumanRequest, row: ItemRow): boolean {
+  const at = answerVar(answer);
+  const { machineId, projectId } = answer.projectRef;
+  if (!at || row.kind !== "env" || row.scope !== "order" || row.deletedMs !== undefined) return false;
+  if (row.machineId !== machineId || row.projectId !== projectId || row.workstreamId !== at.order || row.envName !== at.name) return false;
+  return row.meta.secret === true && !!row.meta.fingerprint && row.meta.fingerprint === answer.secret?.fingerprint;
+}
+
+/**
+ * The value a person gave for `answer`, as variable `name` of `order`, another order of the same bot: nobody enters
+ * it twice. `row` is where the vault keeps it: the answer's own order variable (its order may have closed since), or
+ * its env: or file: sink's item. Undefined when `row` isn't that value any more.
+ */
+export function orderFromAnswer(answer: HumanRequest, row: ItemRow, order: string, name: string): ItemDraft | undefined {
+  const { machineId, projectId } = answer.projectRef;
+  if (!isAnswer(answer, row)) return orderFromSink(answer, row, order, name);
+  checkStoreName(name);
+  return { kind: "env", scope: "order", machineId, projectId, workstreamId: order, envName: name, label: name, meta: row.meta };
 }
 
 /** One quiet line about an item, for lists and chat: "Visa ••4242", "amazon.com", "Berlin, DE". Never a value. */

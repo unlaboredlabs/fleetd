@@ -3478,10 +3478,10 @@
       "type": "object"
     },
     "RequestSecretCall": {
-      "description": "`request_secret`: the human enters a secret in a masked field in the app; it is sealed to the sink's machine and\nwritten there (0600). The lead only ever sees its fingerprint, in a later wake. A variable another\nbot of the workspace has already asks nobody: the answer's `elsewhere` names those bots, whose lead shares it\n(`vault_share`).",
+      "description": "`request_secret`: the human enters a secret in a masked field in the app; it is sealed to the sink's machine and\nwritten there (0600). The lead only ever sees its fingerprint, in a later wake. A variable another\nbot of the workspace has already asks nobody: the answer's `elsewhere` names those bots, whose lead shares it\n(`vault_share`). A key this bot was given before asks nobody either: an `order:` sink gets the kept value.",
       "properties": {
         "anyway": {
-          "description": "Ask the person even though another bot has the variable (it couldn't be shared).",
+          "description": "Ask the person even though another bot has the variable (it couldn't be shared), or though this bot was given the key before (it needs a new value).",
           "type": "boolean"
         },
         "envName": {
