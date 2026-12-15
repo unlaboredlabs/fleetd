@@ -278,17 +278,18 @@ const dialog = () => {
 };
 
 describe("Settings → Bots", () => {
-  it("shows one bot-level size pick when every repo is attached", async () => {
+  it("ignores legacy size choices when every repo is attached", async () => {
     repos = [api];
     const computer = { kind: "boat", cpu: 8, memGb: 16 };
-    answers = [{ ...settings, computer, computers: [{ ...computer, label: "8 CPU · 16 GB" }] }];
+    const legacy = { ...settings, computer, computers: [{ ...computer, label: "8 CPU · 16 GB" }] };
+    answers = [legacy];
     await render();
     const picks = document.querySelectorAll('[role="combobox"][aria-label="Runs on"]');
-    expect(picks).toHaveLength(1);
-    expect(picks[0]?.textContent).toContain("8 CPU · 16 GB");
+    expect(picks).toHaveLength(0);
+    expect(document.body.textContent).not.toContain("Computer size");
   });
 
-  it("keeps just this bot on its own machine and restores its hosted choices when switched off", async () => {
+  it("keeps just this bot on its own machine without offering any size choices", async () => {
     const automatic = { ...settings, computers: [{ kind: "boat", cpu: 2, memGb: 4, label: "2 CPU" }], ownMachinesOnly: false };
     answers = [automatic];
     await render();
@@ -299,14 +300,14 @@ describe("Settings → Bots", () => {
       return control;
     };
     expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(document.querySelector('[aria-label="Runs on"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Runs on"]')).toBeNull();
     for (const ownMachinesOnly of [true, false]) {
       answers = [{ ...automatic, ownMachinesOnly }];
       await click(toggle());
       await settle();
       expect(calls.filter((call) => call.tool === "project_settings_set").at(-1)?.input).toEqual({ machineId: "devbox", projectId: "p1", ownMachinesOnly });
       expect(toggle().getAttribute("aria-checked")).toBe(String(ownMachinesOnly));
-      expect(document.querySelector('[aria-label="Runs on"]') === null).toBe(ownMachinesOnly);
+      expect(document.querySelector('[aria-label="Runs on"]')).toBeNull();
     }
   });
 

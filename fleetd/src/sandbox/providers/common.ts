@@ -25,12 +25,10 @@ export const DEFAULT_SIZE: Size = { cpu: 2, memGb: 4 };
  * without swapping; desktops and other sessions stay on DEFAULT_SIZE. */
 export const ANDROID_BOX_SIZE: Size = { cpu: 4, memGb: 8 };
 
-/** Where an agent's computer is, when its bot picked one: a box of a hosted provider. */
 export type ComputerKind = ProviderId;
 
 /**
- * The exact sizes each kind of computer comes in, smallest first: what a bot may pick for its agents, and the only
- * sizes a computer is made at (never rounded to a nearest one). boat's are its machine types (docs.boat.dev/machines).
+ * The exact sizes each kind of computer comes in, smallest first, never rounded to a nearest one.
  */
 export const SIZES: Readonly<Record<ComputerKind, readonly Size[]>> = {
   boat: [

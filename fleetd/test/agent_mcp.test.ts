@@ -55,6 +55,24 @@ describe("agent-mcp", () => {
     expect(refusal(() => callOf("lead", "spawn_agent", { ...input, placement: "devbox" }))).toContain("expected `hosted`");
   });
 
+  test("spawn_agent accepts just the three computer sizes without forcing placement", () => {
+    const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
+    expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("size");
+    for (const size of ["2/4", "4/8", "8/16"]) {
+      const call = callOf("lead", "spawn_agent", { ...input, size });
+      expect(call.size).toBe(size);
+      expect(call).not.toHaveProperty("placement");
+    }
+    expect(refusal(() => callOf("lead", "spawn_agent", { ...input, size: "16/32" }))).toContain("8/16");
+  });
+
+  test("spawn_agent requests a fresh computer only on explicit true", () => {
+    const input = { workstreamId: "W1", title: "Clean trial", prompt: "Run the trial" };
+    expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("fresh");
+    for (const fresh of [false, true]) expect(callOf("lead", "spawn_agent", { ...input, fresh }).fresh).toBe(fresh);
+    expect(refusal(() => callOf("lead", "spawn_agent", { ...input, fresh: "true" }))).toContain("boolean");
+  });
+
   test("a linked command is a separate, closed, lead-only operation", () => {
     const input = { argv: ["echo", "example"], class: "irreversible", reason: "Test", taskId: "T4", workstreamId: "W1" };
     expect(callOf("lead", "gated_task_run", input)).toEqual({ op: "gated_task_run", ...input });

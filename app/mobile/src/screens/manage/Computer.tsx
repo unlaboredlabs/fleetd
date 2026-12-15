@@ -1,24 +1,16 @@
-// A bot's Computer, pushed from its screen, as the desktop's Computer section: Runs on, headed "Agents run on", where the
-// agents its lead starts run, the lead itself staying on the bot's machine (Automatic, or one real machine, provider and
-// exact size together, a tap picking it), then for its own directory and each other
-// repo, what its setup installs (its commands, read-only here; the lead edits them), the image its agents' computers
-// start from (Ready, Building…, Failed with its log, Not built yet; when it was built and its size) and Rebuild
-// (project_image_rebuild). The hub's project.settings brings each change, a build's end too.
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { ComputerImage, ProjectSummary } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { mono, shape, space, type, useTheme } from "../../theme";
-import * as Clipboard from "expo-clipboard";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
 import { PRESSED_OPACITY } from "../../ui/motion";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
-import { pickComputer, readComputer, rebuildImage } from "./api";
-import { canRebuild, commandsOf, imageRows, runsOnRows, setupTargets, touchesComputer, type RunsOnRow, type SetupTarget } from "./computerModel";
-import { Icon } from "../../ui/Icon";
+import { readComputer, rebuildImage } from "./api";
+import { canRebuild, commandsOf, imageRows, setupTargets, touchesComputer, type SetupTarget } from "./computerModel";
 import { errorWords, Problem, useRead } from "./parts";
 
 export function Computer({ navigation, route }: ChatInfoProps<"Computer">) {
@@ -49,96 +41,10 @@ export function Computer({ navigation, route }: ChatInfoProps<"Computer">) {
       contentContainerStyle={{ paddingBottom: space.xxl }}
       refreshControl={<RefreshControl refreshing={false} onRefresh={again} tintColor={t.secondary} />}
     >
-      <RunsOn project={p} gen={gen} />
       {setupTargets(p).map((target) => (
         <Setup key={target.repo ?? ""} project={p} target={target} gen={gen} onLog={(log) => navigation.navigate("ComputerLog", { log })} />
       ))}
     </ScrollView>
-  );
-}
-
-/**
- * Runs on: Automatic, then each real machine the bot may have, the pick checked. A tap picks one at once; one that
- * can't be used now says why under it and takes no tap. No section when there is nothing to pick.
- */
-function RunsOn({ project: p, gen }: { project: ProjectSummary; gen: number }) {
-  const t = useTheme();
-  const { state, session } = useHub();
-  const key = `${p.machineId}/${p.projectId}`;
-  const read = useRead(() => readComputer(session, refOf(key)), [session, key, gen]);
-  // The pick just made, checked at once until the next read brings the hub's.
-  const [mine, setMine] = useState<string | undefined>(undefined);
-  const [busy, setBusy] = useState<string | undefined>(undefined);
-  const settings = read.value?.ok === true ? read.value.value : undefined;
-  useEffect(() => setMine(undefined), [settings]);
-  const rows = runsOnRows(settings);
-  if (rows.length === 0) return null;
-  const live = state.hub.phase === "live";
-  const checked = (row: RunsOnRow) => (mine === undefined ? row.selected : row.key === mine);
-  const choose = (row: RunsOnRow) => {
-    if (checked(row) || busy !== undefined) return;
-    haptics.tap();
-    setBusy(row.key);
-    void pickComputer(session, refOf(key), row.pick).then((r) => {
-      setBusy(undefined);
-      if (!r.ok) {
-        haptics.warning();
-        return Alert.alert("Couldn't change it", errorWords(r.error));
-      }
-      haptics.success();
-      setMine(row.key);
-    });
-  };
-  return (
-    <ListSection header="Agents run on">
-      {rows.flatMap((row) => [
-        <ListRow
-          key={row.key}
-          title={row.title}
-          {...(row.why !== undefined && checked(row) ? { detail: "Its agents wait until it's available" } : {})}
-          chevron={false}
-          {...(live && row.why === undefined ? { onPress: () => choose(row) } : {})}
-          {...(busy === row.key
-            ? { accessory: <ActivityIndicator color={t.secondary} /> }
-            : checked(row)
-              ? { accessory: <Icon name="done" size={17} color={t.accent} weight="semibold" /> }
-              : {})}
-        />,
-        ...(row.note === undefined ? [] : [<Note key={`${row.key}:note`} why={row.note.why} {...(row.note.fix === undefined ? {} : { fix: row.note.fix })} />]),
-      ])}
-    </ListSection>
-  );
-}
-
-/** Why the rows above it can't be picked, said once, and the command that fixes it, copied with a tap. */
-function Note({ why, fix }: { why: string; fix?: string }) {
-  const t = useTheme();
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1600);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const copy = () => {
-    if (fix === undefined) return;
-    void Clipboard.setStringAsync(fix);
-    haptics.success();
-    setCopied(true);
-  };
-  return (
-    <View style={styles.note}>
-      <Text style={[type.footnote, { color: t.secondary }]}>{why}</Text>
-      {fix === undefined ? null : (
-        <Pressable onPress={copy} accessibilityRole="button" accessibilityLabel={`Command: ${fix}`} accessibilityHint="Copies the command">
-          {({ pressed }) => (
-            <View style={[styles.fix, { backgroundColor: t.fillQuiet }, pressed && { opacity: PRESSED_OPACITY }]}>
-              <Text style={[styles.code, styles.fill, { color: t.label }]}>{fix}</Text>
-              <Text style={[type.footnote, { color: t.accent }]}>{copied ? "Copied" : "Copy"}</Text>
-            </View>
-          )}
-        </Pressable>
-      )}
-    </View>
   );
 }
 
@@ -258,6 +164,4 @@ const styles = StyleSheet.create({
   code: { fontFamily: mono, fontSize: 13, lineHeight: 18 },
   action: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: 11 },
   log: { paddingHorizontal: space.lg, paddingVertical: space.md },
-  note: { gap: space.sm, paddingHorizontal: space.lg, paddingVertical: 11 },
-  fix: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: 10, borderCurve: "continuous" },
 });

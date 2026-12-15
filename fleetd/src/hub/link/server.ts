@@ -43,6 +43,7 @@ import {
   HUB_CAP_MACHINE_LEAVE,
   HUB_CAP_SESSION_ROUTE,
   HUB_CAP_TASK_PLACEMENT,
+  HUB_CAP_TASK_SIZE,
   LINK_BULK_BYTES,
   type HubFrame,
   type NodeBusy,
@@ -642,7 +643,7 @@ export class Link {
       hubId: this.hubId,
       machineId,
       protocol: PROTOCOL_VERSION,
-      capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_MACHINE_LEAVE, HUB_CAP_BROWSER_GONE, HUB_CAP_TASK_PLACEMENT],
+      capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_MACHINE_LEAVE, HUB_CAP_BROWSER_GONE, HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE],
       // A joining machine sets up only what the workspace uses (fleetd init --join, cli/setup/wizard.ts).
       ...(hello.enrollToken ? { uses: joinUses(this.hub.db) } : {}),
     });

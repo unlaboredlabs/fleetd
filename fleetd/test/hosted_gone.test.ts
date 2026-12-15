@@ -63,7 +63,7 @@ test("a workspace upgrades with its sandbox keys, Tailscale state and hosted nod
   try {
     expect(t.db.drift).toEqual([]);
     for (const gone of ["sandbox_providers", "sandbox_settings", "providers_removed", "tailnet_gateway"]) expect(tables(t.db.conn)).not.toContain(gone);
-    expect(t.db.conn.query("SELECT computer FROM project_settings WHERE computer IS NOT NULL").all()).toEqual([]);
+    expect(t.db.conn.query("SELECT name FROM pragma_table_info('project_settings') WHERE name = 'computer'").get()).toBeNull();
     expect(t.db.conn.query("SELECT machine_id FROM machines").all()).toEqual([{ machine_id: "devbox" }]);
     expect(t.db.conn.query("SELECT machine_id FROM node_keys WHERE machine_id = 'hosted'").all()).toEqual([]);
     // Every bot stays, the hosted sandboxes' one too, and nothing of its files went.

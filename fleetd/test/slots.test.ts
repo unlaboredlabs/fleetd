@@ -11,7 +11,7 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { minFreeBytes } from "../src/node/load/index.ts";
 import type { MachineId, ProjectRef } from "../src/shared/contracts.ts";
-import { RUNNER_ID } from "../src/shared/sandbox.ts";
+import { computerSize, RUNNER_ID } from "../src/shared/sandbox.ts";
 import { key, kit, project } from "./work-kit.ts";
 
 
@@ -434,13 +434,27 @@ describe("board", () => {
     expect(board.state().perMachine[0]?.diskRoom).toBe(1);
   });
 
+  test("hosted sizes follow individual claims through the queue, never a sibling on a local slot", () => {
+    const bot = project_("bench", "devbox");
+    const board = new Board(undefined, [], [{ ...machine("devbox", 3), sandboxes: ["boat"] }], []);
+    board.setHosted([{ provider: "boat", max: 1 }]);
+    expect(board.acquire("large", bot, "work", true, undefined, undefined, { provider: "boat", size: computerSize("8/16") })).toEqual(GRANTED);
+    expect(board.sizeOf("large")).toEqual({ cpu: 8, memGb: 16 });
+    expect(board.acquire("small", bot, "work", true, undefined, undefined, { provider: "boat", size: computerSize() }).granted).toBe(false);
+    expect(board.acquire("local", bot, "work", true, undefined, undefined, { size: computerSize("4/8") })).toEqual(GRANTED);
+    expect(board.placeOf("local")).toBe(LOCAL);
+    expect(board.sizeOf("local")).toBeUndefined();
+    board.release("large");
+    board.evaluate();
+    expect(board.sizeOf("small")).toEqual({ cpu: 2, memGb: 4 });
+  });
+
   test("own machines only overrides hosted picks, disk spill and live hosted continuations", () => {
     const bot = project_("bench", "devbox");
     const board = new Board(undefined, [], [{ ...machine("devbox", 2, 0), sandboxes: ["boat"] }], []);
     board.setRemoteCheckouts(true);
     board.setHosted([{ provider: "boat", max: 4 }], "boat");
-    board.setComputer(bot, { kind: "boat", cpu: 2, memGb: 4 });
-    expect(board.acquire("existing", bot, "work", true)).toEqual(GRANTED);
+    expect(board.acquire("existing", bot, "work", true, undefined, undefined, { provider: "boat", size: computerSize() })).toEqual(GRANTED);
     board.bind("existing", "devbox", "thread");
     board.setOwnMachinesOnly(bot, true);
     expect(board.acquire("existing", bot, "work", true)).toEqual(GRANTED);
@@ -457,7 +471,7 @@ describe("board", () => {
     expect(board.sizeOf("existing")).toBeUndefined();
   });
 
-  test("disk spill respects the Linux pick, the bot's computer, fleet and project limits", () => {
+  test("disk spill respects the Linux pick, the agent's computer, fleet and project limits", () => {
     const r = project_("pa");
     const b = new Board(undefined, [], [{ ...machine(r.machineId, 8, 0), sandboxes: ["boat"] }], []);
     b.setRemoteCheckouts(true);
@@ -467,9 +481,8 @@ describe("board", () => {
     b.setHosted(limits, "boat");
     expect(b.acquire("T1", r, "work", true)).toEqual(GRANTED);
     b.setHosted(limits);
-    b.setComputer(r, { kind: "boat", cpu: 2, memGb: 4 });
     b.setCap(1);
-    expect(b.acquire("T2", r, "work", true)).toEqual(queued("fleet cap: 1 of 1 running"));
+    expect(b.acquire("T2", r, "work", true, undefined, undefined, { size: computerSize() })).toEqual(queued("fleet cap: 1 of 1 running"));
     b.setCap(3, { projectRef: r, maxAgents: 1 });
     expect(b.acquire("T2", r, "work", true)).toEqual(queued("Max agents: 1 of 1 running"));
     b.setCap(3, { projectRef: r, maxAgents: 2 });

@@ -7,7 +7,7 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentRow, BrowserSession, HubError, Task, ThreadRef, WorkStep } from "../../desktop";
-import { changeStat, changeTotals, ranFor } from "../../desktop";
+import { changeStat, changeTotals, computerWord, ranFor } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -126,6 +126,7 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
   const title = row?.title ?? task?.title ?? route.params.title;
   const reviewer = task?.kind === "review" || row?.role === "reviewer" || row?.role === "qa";
   const model = agentModel(reviewer && (ended?.modelName || ended?.model) ? ended : row ?? task ?? {}, reviewer);
+  const size = row?.size ?? task?.size;
   const elapsed = row?.status === "idle" && ended !== undefined ? ranFor(ended) : undefined;
   const line = agentHeadline(row, ended);
   const queueReason = row?.status === "queued" && ended === undefined && line !== "Queued" ? line : undefined;
@@ -151,6 +152,7 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
         </Text>
         {line === undefined ? null : <Text numberOfLines={1} style={[type.subhead, { color: t.quiet }]}>{queueReason === undefined ? line : "Queued"}</Text>}
         {model === "" ? null : <Text style={[type.footnote, { color: t.secondary }]}>{model}</Text>}
+        {size === undefined ? null : <Text style={[type.footnote, { color: t.secondary }]}>{computerWord(size)}</Text>}
         {queueReason === undefined ? null : <Text style={[type.body, { color: t.secondary }]} selectable>{queueReason}</Text>}
       </View>
       {live ? (

@@ -221,9 +221,8 @@ export type SessionLaunch = {
    * the moved lead carries on mid-conversation. Refused when none is staged. Only nodes listing CAP_SESSION_RESTORE
    * get it. */
   restore?: true;
-  /** Its bot's pick of the computer at `place`, exactly: a hosted box's size, or a Local VM's ("local"). Absent: the
-   * default there. A node too old for it starts the default; a size its place doesn't come in is refused. */
   size?: { cpu: number; memGb: number };
+  fresh?: boolean;
   /** A command this machine runs in the session's worktree, on the Linux desktop the session's agent opens, as the
    * desktop opens: the app a screen check tries (hub/reviews/screens.ts), shown to an agent that has no shell. A node
    * before it ignores it, and its agent finds no app there. */
@@ -327,7 +326,6 @@ export type SessionCall =
       skills?: SkillBundle[];
       /** Where the hub's slot board placed the run, for a session whose claude isn't running (SessionLaunch.place). */
       place?: string;
-      /** Its bot's pick of the computer there, exactly (SessionLaunch.size). */
       size?: { cpu: number; memGb: number };
     }
   | { op: "withdraw"; sessionId: ThreadId; runId: string }

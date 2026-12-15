@@ -2,8 +2,8 @@
 // the work is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { reviewModel, runModel } from "../../../shared/finished";
-import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
+import { computerWord, reviewModel, runModel } from "../../../shared/finished";
+import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Text, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
 import { steerNext } from "../live/Steer";
 import { isFinal } from "../live/words";
@@ -60,6 +60,10 @@ export function ProfilePill(props: ModelProps) {
       {name}
     </span>
   );
+}
+
+export function ComputerSize({ size }: { size: AgentRow["size"] }) {
+  return size ? <Text size="xs" tone="quiet">{computerWord(size)}</Text> : null;
 }
 
 /** Its PR with the train's word for it, or its branch in mono (its task id in the tooltip); nothing when it has neither yet. */

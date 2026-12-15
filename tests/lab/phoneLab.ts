@@ -252,6 +252,8 @@ const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstre
     db.exec("BEGIN IMMEDIATE");
     seedReviewExamples(db, f, workstreamId, repo);
     if (process.argv.includes("--screen-check")) {
+      db.prepare("UPDATE tasks SET data = json_set(data, '$.placement', 'hosted', '$.size', '8/16') WHERE machine_id = ? AND project_id = ? AND state = 'running'")
+        .run(f.ref.machineId, f.ref.projectId);
       projects.forEach((ref, index) => seedFactoryOutput(db, ref, PROJECTS[index]!.title));
     }
     db.exec("COMMIT");

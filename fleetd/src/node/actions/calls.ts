@@ -6,6 +6,7 @@ import type { SessionCall, SessionOutput } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
 import { inspect } from "../repos/index.ts";
+import { isGithubToken } from "../repos/github.ts";
 import { readConfig } from "../config.ts";
 import { adopt } from "../secrets/adopt.ts";
 import { exportable, HARNESS_AUTH_VARS, projectSecrets, projectVars } from "../secrets/env.ts";
@@ -140,16 +141,17 @@ function asInvalid<T>(fn: () => T): T {
   }
 }
 
-/** The workspace's GitHub token a `repo_clone` carries, opened; undefined when it carries none or it doesn't open (the
- * clone then goes through this machine's own login, as before). */
+/** The workspace's GitHub token a `repo_clone` carries, opened; undefined only when it carries none. */
 function cloneToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
   if (sealed === undefined) return undefined;
+  let token: string;
   try {
-    return opened(sealed, "the workspace's GitHub token", boxKey);
-  } catch (error) {
-    console.warn(`${new Date().toISOString()} WARN a clone goes without the workspace's GitHub token: ${(error as Error).message}`);
-    return undefined;
+    token = opened(sealed, "the workspace's GitHub token", boxKey);
+  } catch {
+    throw invalid("This machine couldn't open the workspace's GitHub token. Update fleetd, relink this machine and retry.");
   }
+  if (!isGithubToken(token)) throw invalid("This machine didn't recognize the GitHub App token. Update fleetd on this machine and retry.");
+  return token;
 }
 
 /** The 1Password helper's answer with the token masked out of any error: the helper may echo what it was given. */
