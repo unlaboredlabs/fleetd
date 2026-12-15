@@ -295,7 +295,7 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
       return { words: reason === "" ? "Couldn’t start." : `Couldn’t start. ${said}${startsAgain(w.freeAt, timeZone)}.` };
     }
     case "held":
-      return { words: w.reason };
+      return { words: w.reason === `${CONNECT_MODEL_LINE}.` ? `${w.reason} Your message will send automatically.` : w.reason };
     case "unstarted":
       // Only time has passed: a start the hub didn't publish looks the same, so the words don't say it never started.
       return { words: "No word from the lead on this. If it’s stuck, restart it and send your message again." };
@@ -450,7 +450,7 @@ export const leadWaitingFor = (newest: { readonly waitingOn?: string | undefined
   newest.waitingOn !== undefined ? `Waiting for ${newest.waitingOn} to come back online.` : said;
 
 export const heldWords = (why: { readonly leadWaiting?: string | undefined; readonly blocked?: string | undefined }): string | undefined => {
-  if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}. Your message will send automatically.`;
+  if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}.`;
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);
