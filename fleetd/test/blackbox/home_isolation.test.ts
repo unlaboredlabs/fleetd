@@ -1,7 +1,7 @@
 // A second fleet on one machine (`FLEETD_HOME`) never reads or writes the first one's files: the binary, run with a
 // throwaway HOME and XDG_CONFIG_HOME that hold a "real" enrolled node.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempHome } from "../helpers.ts";
 import { BIN, cleanEnv, freePort, run, script } from "./kit.ts";
@@ -23,12 +23,7 @@ function machine() {
   mkdirSync(join(root, "xdg"));
   const fleetd = (args: string[], fleetdHome: string, env: Record<string, string> = {}) =>
     run([BIN!, ...args], cleanEnv({ HOME: join(root, "user"), XDG_CONFIG_HOME: join(root, "xdg"), FLEETD_HOME: fleetdHome, ...env }));
-  /** The user's own fleet and app config are as they were. */
-  const untouched = () => {
-    expect(readdirSync(join(root, "user/.fleetd")), "only the real node is under ~/.fleetd").toEqual(["node"]);
-    expect(readdirSync(join(root, "xdg")), "nothing written under XDG_CONFIG_HOME").toEqual([]);
-  };
-  return { root, fleetd, untouched };
+  return { root, fleetd };
 }
 
 // Services are per user, not per fleet: a second fleet's uninstall and machine remove never stop or delete the first
