@@ -686,7 +686,8 @@ export class Host {
   pruneTaskSims: ((tasks: string[], recorded: RecordedSim[], protectedUdids: Set<string>) => Promise<string[]>) | undefined;
   /** Ended task ids whose name-based DerivedData/simulator prune already ran when no folder remained. */
   private readonly prunedEnded = new Set<string>();
-  private readonly removing = new Set<string>();
+  private readonly ready = new Set<string>();
+  private readonly removing = new Map<string, PromiseWithResolvers<void>>();
   /** The free bytes on the disk that holds `path`. */
   freeBytes: (path: string) => number = (path) => {
     const s = statfsSync(path);
@@ -1156,6 +1157,8 @@ export class Host {
 
   /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
   async prepareEnded(tasks: string[], now = Date.now()): Promise<string[]> {
+    this.ready.clear();
+    await Promise.all([...this.removing.values()].map((removal) => removal.promise));
     const busy = this.busy();
     const names: string[] = [];
     const orphanTasks: string[] = [];
@@ -1176,15 +1179,17 @@ export class Host {
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
+    for (const name of names) this.ready.add(name);
     return names;
   }
 
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
   async ended(name: string, now = Date.now()): Promise<string[]> {
-    if (!TASK_ID.test(name) || this.inUse(name)) return [];
+    if (!this.ready.delete(name) || this.inUse(name)) return [];
     const dir = join(this.root, name);
     if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return [];
-    this.removing.add(name);
+    const removal = Promise.withResolvers<void>();
+    this.removing.set(name, removal);
     try {
       this.jobs.delete(name);
       this.sims?.end(name);
@@ -1196,6 +1201,7 @@ export class Host {
       return [];
     } finally {
       this.removing.delete(name);
+      removal.resolve();
     }
   }
 

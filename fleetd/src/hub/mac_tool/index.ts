@@ -42,6 +42,7 @@ export function registerLeadCalls(hub: Hub): void {
   // A Mac hears how many simulators it runs at once as it links, before any agent asks it for one.
   link(hub).onLinked(({ machineId }) => {
     if (link(hub).can(machineId, CAP_OWN_MAC) || link(hub).can(machineId, CAP_AGENTS_MAC)) tellSims(hub, machineId);
+    void settleRemoval(hub, machineId);
   });
 }
 
@@ -57,6 +58,18 @@ export function tellSims(hub: Hub, m: string): void {
 export const ENDED_DAYS = 7;
 /** How long the Mac may take removing them: a folder with a big build in it takes a while. */
 const ENDED_WAIT = 120_000;
+const action = { t: "node_action", action: "mac_ended", waitsChecked: true } as const;
+const lostRemovals = (hub: Hub) => hub.area("mac_tool.lostRemovals", () => new Map<string, () => void>());
+
+async function settleRemoval(hub: Hub, machine: string): Promise<void> {
+  const pending = lostRemovals(hub);
+  const release = pending.get(machine);
+  if (!release) return;
+  const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks: [] }, ENDED_WAIT).catch(() => undefined);
+  if (!reply?.ok || reply.readyTasks?.length !== 0 || pending.get(machine) !== release) return;
+  pending.delete(machine);
+  release();
+}
 
 /**
  * Tells each online agents' Mac which tasks ended (TaskRecords.endedSince), at every sweep: their folders there go
@@ -72,15 +85,23 @@ export async function tellEnded(hub: Hub): Promise<void> {
   const now = hub.clock.now();
   const since = isoMs(now - ENDED_DAYS * 86_400_000);
   const tasks = TaskRecords.endedSince(hub.db.conn, since, isoMs(now));
-  if (tasks.length === 0) return;
-  const action = { t: "node_action", action: "mac_ended", waitsChecked: true } as const;
   await Promise.all(macs.map(async (machine) => {
     try {
+      if (lostRemovals(hub).has(machine)) return settleRemoval(hub, machine);
+      if (tasks.length === 0) return;
       const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks }, ENDED_WAIT);
       if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
       for (const taskId of new Set(reply.readyTasks)) {
         if (!tasks.includes(taskId) || !TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId).length) continue;
-        await taskService(hub).withRemoval(taskId, () => request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT));
+        const release = taskService(hub).reserveRemoval(taskId);
+        if (!release) continue;
+        try {
+          await request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT);
+        } catch (error) {
+          lostRemovals(hub).set(machine, release);
+          throw error;
+        }
+        release();
       }
     } catch (error) {
       console.info(`ended tasks' folders not sent to ${machine}: ${(error as Error).message ?? String(error)}`);

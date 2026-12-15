@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { link, NodeCommands } from "../src/hub/link/index.ts";
 import { tellEnded } from "../src/hub/mac_tool/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
@@ -171,3 +172,49 @@ test("a writer's start and the Mac's final folder confirmation cannot be in flig
     hub.db.close();
   }
 });
+
+for (const delivery of ["during disconnect", "after reconnect"]) {
+  test(`a Mac confirmation delivered ${delivery} cannot delete a running writer's folder`, async () => {
+    const { hub, clock, t: service, lead, w: order } = tasksKit();
+    const mac = testNode();
+    try {
+      addMachine(hub, "devbox", { agentsMac: true });
+      const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
+      const { taskId } = TaskRecords.create(hub.db.conn, {
+        taskId: "", projectRef: P, workstreamId: order.workstreamId, kind: "write", state: "done", title: "test",
+        prompt: "", attempt: 1, createdAt, endedAt: createdAt, threadRef: { machineId: P.machineId, threadId: "build" },
+      });
+      const dir = join(host(mac.node).root, taskId);
+      mkdirSync(dir, { recursive: true });
+      utimesSync(dir, 1, 1);
+      const commands = new NodeCommands();
+      link(hub).request = commands.request.bind(commands);
+      let buffered: NodeAction | undefined;
+      const deliver = (action: NodeAction) => {
+        void ended(mac.node, action).then((reply) => commands.resolve("devbox", { t: "node_action_result", ...reply }));
+        return true;
+      };
+      const detach = commands.attach("devbox", 1, (frame) => {
+        const action = frame as unknown as NodeAction;
+        if (!action.confirmed) return deliver(action);
+        buffered = action;
+        queueMicrotask(detach);
+        return true;
+      });
+      await tellEnded(hub);
+      expect(buffered).toBeDefined();
+      expect((await service.message(lead, taskId, "verify the build")).state).toBe("queued");
+      const removal = delivery === "during disconnect" ? ended(mac.node, buffered!) : undefined;
+      commands.attach("devbox", 2, (frame) => deliver(frame as unknown as NodeAction));
+      await tellEnded(hub);
+      await until(() => service.get(taskId)?.state === "running");
+      if (removal) await removal;
+      else await ended(mac.node, buffered!);
+      expect(existsSync(dir)).toBe(delivery === "after reconnect");
+    } finally {
+      mac.done();
+      hub.shutdown.abort();
+      hub.db.close();
+    }
+  });
+}
