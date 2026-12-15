@@ -236,6 +236,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   const scrolledWas = useRef<Scrolled | null>(null);
   const virtualizerRefInternal = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const measuredNodes = useRef(new WeakMap<Element, { readonly item: T; readonly width: number }>());
+  const remeasure = useRef(false);
+  const readViewport = useRef<() => void>(undefined);
   const mountedRef = useRef(false);
   const awayRef = useRef(away);
 
@@ -281,6 +283,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         const total = instance.getTotalSize();
         if (total > 0 && rh > 0) checkFarAway.current(instance.scrollOffset ?? 0, Math.max(total, rh), rh);
       };
+      readViewport.current = () => apply(el.clientWidth, el.clientHeight, true);
       const knownRect = rectKey !== "" ? lastViewportRects.get(rectKey) : undefined;
       if (knownRect !== undefined && typeof win.ResizeObserver === "function") {
         apply(knownRect.width, knownRect.height, false);
@@ -526,6 +529,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     }
     const width = widthRef.current;
     const view = heightRef.current > 0 ? heightRef.current : scroller.clientHeight;
+    const force = remeasure.current;
+    remeasure.current = false;
     const resizes: Array<[number, number]> = [];
     const sizes = new Map<number, number>();
     for (const v of rows) sizes.set(v.index, v.size);
@@ -541,10 +546,10 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       sizes.delete(index);
       const item = items[index];
       const prev = measuredNodes.current.get(child);
-      if (prev !== undefined && item !== undefined && prev.item === item && (width <= 0 || prev.width === width)) continue;
+      if (!force && prev !== undefined && item !== undefined && prev.item === item && (width <= 0 || prev.width === width)) continue;
       // Fast path for warm switches & re-scrolling over already-measured rows at the same width and content identity:
       // estimateSize already seeded the exact height; TanStack's ResizeObserver handles any async image/font change.
-      if (item !== undefined && props.heights && meta !== undefined && width > 0) {
+      if (!force && item !== undefined && props.heights && meta !== undefined && width > 0) {
         const key = getKey(item, index);
         const cachedH = props.heights.get(key);
         const cachedMeta = meta.get(key);
@@ -553,7 +558,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
           continue;
         }
       }
-      const measured = Math.round(child.getBoundingClientRect().height);
+      const bounds = child.getBoundingClientRect();
+      if (width <= 0 || Math.round(bounds.width) !== width) continue;
+      const measured = Math.round(bounds.height);
       if (item !== undefined) {
         measuredNodes.current.set(child, { item, width });
         if (props.heights) remember(props.heights, getKey(item, index), measured, width, tokenOf(item));
@@ -599,6 +606,43 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     checkFarAway.current(curOffset, curHeight, view);
     if (resizes.length === 0) scheduleRemark();
   });
+
+  const watchRows = active && startAtEnd === true && items.length > 0;
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const list = rowsRef.current;
+    if (!watchRows || !scroller || !list || typeof IntersectionObserver !== "function") return;
+    let frame = 0;
+    const check = () => {
+      frame = 0;
+      if (document.hidden || !list.isConnected) return;
+      const view = scroller.getBoundingClientRect();
+      if (view.height <= paddingEnd || !view.width) return;
+      const sheet = list.getBoundingClientRect();
+      if (sheet.height > 0 && sheet.bottom > view.top && sheet.top < view.bottom - paddingEnd) return;
+      remeasure.current = true;
+      readViewport.current?.();
+      virtualizer.measure();
+      virtualizer.scrollToEnd();
+      holdScroll(virtualizer);
+    };
+    const schedule = () => {
+      if (!frame && !document.hidden) frame = requestAnimationFrame(check);
+    };
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => !entry.isIntersecting || entry.intersectionRect.height === 0)) schedule();
+      },
+      { root: scroller, rootMargin: `0px 0px -${String(paddingEnd)}px` },
+    );
+    observer.observe(list);
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, [watchRows, virtualizer, paddingEnd]);
 
   // Sync aria-label inside layout effect so hidden cached chats never match label queries.
   const ariaLabel = props["aria-label"];
