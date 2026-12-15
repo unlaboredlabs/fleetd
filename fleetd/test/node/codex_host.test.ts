@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex.ts";
+import { roleAllowed, roleAsk } from "../../src/node/runner/claude_spec.ts";
+import { promptVerdict } from "../../src/hub/project_lead/prompt_rules.ts";
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
 import { actionsOf, applyThreadEvent, newView, toAction } from "../../src/hub/executor/thread_view.ts";
 import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
@@ -253,6 +255,24 @@ test("command and each patch path are fenced, including shell quoting, with no p
   expect(s.requests.at(-1)).toEqual({ id: 3, result: { decision: "accept" } });
   s.event("item/completed", { item: { type: "commandExecution", id: "shell", command: "touch hi", status: "failed", exitCode: 2, aggregatedOutput: "denied" } });
   expect(s.events.at(-1)?.Item).toMatchObject({ status: "completed", kind: { type: "command", exitCode: 2, output: "denied" } });
+});
+
+test("the lead's gated MCP tools reach fleetd and a resource registration waits for the bot's decision", () => {
+  const lead = session({ ask: roleAsk("lead", "approval-required"), allow: roleAllowed("lead", "approval-required") });
+  lead.start();
+  const call = (id: number, tool: string, input: Wire) => {
+    lead.event("item/started", { item: { type: "mcpToolCall", id: tool, server: "fleetd", tool, arguments: input } });
+    return lead.event("mcpServer/elicitation/request", { serverName: "fleetd", mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params: input } }, id);
+  };
+  for (const [id, tool] of ["gated_run", "purchase_request", "fill_credential", "request_takeover"].entries()) {
+    expect(call(id, tool, {})?.replies).toMatchObject([{ id, result: { action: "accept" } }]);
+  }
+  const input = { site: "developer.example", button: "Register", does: "Registers the approved Demo Widgets App Group to share snapshots" };
+  expect(call(89, "confirm_step", input)?.replies).toEqual([]);
+  const request = lead.events.at(-1)?.PermissionRequest;
+  expect(request).toMatchObject({ tool_name: "mcp__fleetd__confirm_step", input });
+  expect(promptVerdict(request.tool_name, request.input, undefined)).toMatchObject({ ask: { action: "confirm" } });
+  expect(lead.driver.answer(request.request_id, { behavior: "allow" }, "human", systemNow())?.replies).toMatchObject([{ id: 89, result: { action: "accept" } }]);
 });
 
 test("MCP asks beat allowed server, cancellation closes prompts; gateway and monitor results keep their real names and inputs", () => {
