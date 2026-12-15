@@ -16,6 +16,7 @@ test.describe.configure({ mode: "parallel" });
 test("sidebar highlights keep equal insets when the bot list starts scrolling", async () => {
   const { page, settled, close } = await launch("status-rows");
   try {
+    await page.setViewportSize({ width: 1024, height: 800 });
     await settled();
     const sidebar = page.getByRole("navigation", { name: "Sidebar" });
     const selected = sidebar.getByRole("button", { name: /^billing/ });
