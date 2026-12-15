@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentsMac } from "../src/node/agents_mac/index.ts";
-import { developer } from "../src/node/agents_mac/checks.ts";
+import { developer, xcodeReady } from "../src/node/agents_mac/checks.ts";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
@@ -293,6 +293,12 @@ test("the managed pool waits for fresh Developer Tools access and Xcode before w
   expect(simulators.startable()).toBe(false);
   setup!.publish({ user: "lab", checks: ready.checks.slice(0, 1) });
   expect(simulators.health()?.state).toBe("unavailable");
+  const good = { code: 0, out: "Xcode 27.3" };
+  const firstLaunch = xcodeReady("/Xcode", good, { code: 69, out: "" }, good);
+  setup!.publish({ user: "lab", checks: [ready.checks[0]!, firstLaunch] });
+  await expect(sims.start(agent("new"))).rejects.toMatchObject({
+    fix: "In your own (admin) account's Terminal: sudo xcodebuild -runFirstLaunch\nSimulator warmup resumes automatically when the checks pass.",
+  });
   expect(runners).toHaveLength(0);
   setup!.publish(ready);
   await until(() => simulators.warm() === 1);
