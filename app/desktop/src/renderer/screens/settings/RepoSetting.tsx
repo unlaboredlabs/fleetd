@@ -8,6 +8,7 @@ import { GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button, Dialog, Input, Text, Truncate } from "../../ui";
 import type { ProjectRepo, ProjectSettings as Settings, ProjectSummary } from "../../../shared/contracts";
+import { FLEETD } from "../../../shared/provided";
 import { repoName } from "../factory/model";
 import { errorText, useHubCall, useLive } from "./hub";
 import { AddButton, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
@@ -72,7 +73,9 @@ export function RepoSection({ project, settings, children }: { project: Project;
       </SettingsSection>
       {own !== undefined || others.length === 0 ? (
         <Computer project={project} settings={settings} title={others.length === 0 ? "Computer" : `Computer: ${own?.name ?? project.title}`} reveal="projects.computer" />
-      ) : null}
+      ) : (
+        <Computer project={project} settings={settings} title={`Computer size for this bot's agents on ${FLEETD}`} reveal="projects.computer" sizeOnly />
+      )}
       {others.map((repo) => (
         <RepoComputer key={repo.repoId} project={project} repo={repo.name} />
       ))}
