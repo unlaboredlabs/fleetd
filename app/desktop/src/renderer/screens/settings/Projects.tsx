@@ -444,7 +444,7 @@ function OwnMachineSetting({ projectRef, on, locked }: { projectRef: Ref; on: bo
       disabled={locked || busy}
       line={problem ? <span role="alert">{problem}</span> : locked ? BOT_ADMIN_ONLY : null}
       lineTone={problem ? "danger" : "quiet"}
-      onCheckedChange={flip}
+      onCheckedChange={(next) => void flip(next)}
     />
   );
 }
