@@ -7,7 +7,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { chrome, driver, forms, rig, type Rig, type SigninsWorkspace, signinsWorkspace, uploaded, wireSignins } from "./browser_rig.ts";
 import { SessionSignins, siteOf, startWords } from "../src/node/browser/signins.ts";
+import { launch } from "../src/node/browser/chrome.ts";
 import { noSharedPlaywright } from "./helpers.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 noSharedPlaywright();
 
@@ -173,3 +177,41 @@ test("a set that doesn't open with this machine's key starts the session without
     "github.com",
   ]);
 });
+
+test.skipIf(!chrome)("every site's storage goes into a browser at once, whatever its values hold, and a site that won't open holds none of the rest up", async () => {
+  const profiles = mkdtempSync(join(tmpdir(), "fleetd-signins-profiles-"));
+  cleanups.push(() => rmSync(profiles, { recursive: true, force: true }));
+  const browser = await launch(chrome!, profiles, false);
+  cleanups.push(() => browser.close());
+  const { cdp } = browser;
+  const tricky: [string, string][] = [
+    ["closes", "</script><script>localStorage.setItem('owned','1')</script>"],
+    ["quotes", `"'\`\\ \u2028\u2029 ü 🙂`],
+  ];
+  const sites = ["a", "b", "c", "d", "e", "f"].map((s) => `https://${s}.signins.test`);
+  // Port 6000 is one Chrome never opens: that site's storage stays out, and the rest go in.
+  const origins = [{ origin: "https://never.signins.test:6000", items: [["k", "v"]] as [string, string][], at: 1 }, ...sites.map((origin) => ({ origin, items: [["site", origin], ...tricky] as [string, string][], at: 1 }))];
+  const pages = async () =>
+    ((await cdp.call(undefined, "Target.getTargets")) as { targetInfos: { targetId: string; type: string }[] }).targetInfos
+      .filter((t) => t.type === "page")
+      .map((t) => t.targetId);
+  const before = await pages();
+  const s = await SessionSignins.restore(cdp, { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
+  expect(s.restored?.problem).toBeUndefined();
+  // Its hidden pages are gone before anyone else has the browser.
+  expect(await pages()).toEqual(before);
+  // Read back through a page of the test's own, every request of it answered here, never sent.
+  const { targetId } = (await cdp.call(undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
+  const page = await cdp.attach(targetId);
+  cdp.events((e) => {
+    if (e.sessionId === page && e.method === "Fetch.requestPaused") {
+      cdp.post(page, "Fetch.fulfillRequest", { requestId: e.params.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/html" }], body: "" });
+    }
+  });
+  await cdp.call(page, "Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  for (const origin of sites) {
+    await cdp.call(page, "Page.navigate", { url: `${origin}/` });
+    const { result } = (await cdp.call(page, "Runtime.evaluate", { expression: "JSON.stringify(Object.entries(localStorage).sort())", returnByValue: true })) as { result: { value: string } };
+    expect(JSON.parse(result.value)).toEqual([["site", origin], ...tricky].sort());
+  }
+}, 60_000);
