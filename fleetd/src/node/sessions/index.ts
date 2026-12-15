@@ -598,7 +598,7 @@ export class SessionService {
   #storageTimer?: ReturnType<typeof setInterval>;
 
   storageOwners(): string[] {
-    return this.storage.sessions().map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
+    return this.storage.sessions(32, this.#now()).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
   }
 
   #releaseRetired(): Promise<void> {
@@ -1726,13 +1726,14 @@ export class SessionService {
     if (taken) {
       const lost = await this.#lostWorktree(taken);
       if (lost && taken.local.branch) {
-        await worktree.restore(taken.local.workspaceRoot, taken.local.cwd, taken.local.branch, lost);
+        const restore = taken.local.restoreBranch ?? taken.local.branch;
+        await worktree.restore(taken.local.workspaceRoot, taken.local.cwd, restore, lost);
         this.storage.forget(taken.local.cwd);
         console.log(`${nowIso()} INFO recreated a lost worktree to take over {"sessionId":"${id}","from":"${lost.kind}"}`);
         recreatedFrom = lost.kind;
         // Rebuilt, it has none of what setup made there before.
         setup.record(taken.local.cwd, undefined);
-        prompt = `${worktree.sourceNote(lost, taken.local.branch)}\n\n${prompt}`;
+        prompt = `${worktree.sourceNote(lost, restore)}\n\n${prompt}`;
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
@@ -3512,7 +3513,7 @@ export class SessionService {
     const { baseRef, branch, cwd, workspaceRoot, orderId } = row.local;
     if (baseRef && clone.onVolume(this.home, cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${cwd}`);
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
-    return worktree.source(workspaceRoot, branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
+    return worktree.source(workspaceRoot, row.local.restoreBranch ?? branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
   }
 
   /** Brings back a session's worktree that is gone, at the same path, so the session still resumes from what is left
@@ -3523,13 +3524,14 @@ export class SessionService {
     let note: string | undefined;
     const from = await this.#lostWorktree(row);
     if (from && row.local.branch) {
-      await worktree.restore(row.local.workspaceRoot, row.local.cwd, row.local.branch, from);
+      const branch = row.local.restoreBranch ?? row.local.branch;
+      await worktree.restore(row.local.workspaceRoot, row.local.cwd, branch, from);
       console.log(`${nowIso()} INFO recreated a lost worktree {"sessionId":"${id}","from":"${from.kind}"}`);
-      note = worktree.sourceNote(from, row.local.branch);
+      note = worktree.sourceNote(from, branch);
       row.summary.recreatedFrom = from.kind;
       row.summary.recreatedAt = nowIso();
       row.summary.worktreePath = row.local.cwd;
-      row.summary.branch = row.local.branch;
+      row.summary.branch = branch;
       recreated = true;
     }
     if (row.local.baseRef && !row.local.branch && !existsSync(row.local.cwd)) {
@@ -4040,10 +4042,15 @@ export class SessionService {
     const owner = scratchOwner(row);
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
     this.#removing.add(owner);
+    if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
     try {
       return await this.#stopSession(id, removeWorktree, why, superseded);
     } finally {
       this.#removing.delete(owner);
+      if (removeWorktree === true) {
+        this.storage.removing.delete(storageOwner(row));
+        this.storage.scanned(storageOwner(row));
+      }
     }
   }
 
@@ -4057,7 +4064,7 @@ export class SessionService {
       if (clone.onVolume(this.home, session.local.cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${session.local.cwd}`);
       if (session.summary.worktreePath && (!session.local.baseRef || session.summary.worktreePath !== session.local.cwd))
         throw invalid(`session ${id} not removed: cannot verify its working folder`);
-      if (session.local.superseded || this.#hasSuccessor(session))
+      if ((session.local.superseded && !superseded) || this.#hasSuccessor(session))
         throw invalid(`session ${id} not removed: a newer session took over its working folder`);
       if (this.#settingUp.has(id) || this.store.runs(id).some((r) => isActive(r.status)))
         throw invalid(`session ${id} not removed: it has an active run`);
@@ -4144,6 +4151,7 @@ export class SessionService {
       return { kind: "done" };
     }
     if (this.#live.has(id) || this.#settingUp.has(id) || this.#spawning.has(id)) throw invalid(`session ${id} is still running`);
+    if (removeWorktree) this.storage.deferScan(storageOwner(row), this.#now());
     if (removeWorktree || !row.local.baseRef) {
       try { await this.storage.dropScratch(storageOwner(row)); } catch (error) {
         console.warn(`Storage kept scratch for ${id}: ${error}`);
@@ -4155,7 +4163,9 @@ export class SessionService {
       checkRemoval();
       let deleted = false;
       if (branch) {
-        deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead, row.local.pushedBranch);
+        deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead, row.local.pushedBranch, (actual) => {
+          this.update(id, (change) => { change.row.local.restoreBranch = actual; });
+        });
       } else {
         // Its build goes on to the next reader of the checkout.
         await worktree.removeDetached(workspaceRoot, cwd, baseRef, () => warm.give(this.home, workspaceRoot, cwd, warm.keep(this.home)));

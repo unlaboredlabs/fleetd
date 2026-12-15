@@ -38,11 +38,8 @@ const sleep = (hub: Hub) => (ms: number) =>
 export function start(hub: Hub): void {
   registerLedger(hub);
   const t = tasks(hub);
-  const reconciling = new Set<string>();
   link(hub).on("hb", (machineId, frame) => {
-    if (!Array.isArray(frame.storage) || reconciling.has(machineId)) return;
-    reconciling.add(machineId);
-    void t.reconcileStorage(machineId, frame.storage).catch(console.warn).finally(() => reconciling.delete(machineId));
+    if (Array.isArray(frame.storage)) void t.reconcileStorage(machineId, frame.storage).catch(console.warn);
   });
   registerLeadCalls(hub);
   // cap_set's "pause the extras" (cap.rs `pause_extras`).

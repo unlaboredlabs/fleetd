@@ -273,6 +273,7 @@ export class Tasks {
   /** Tasks a run's end ended whose claude the node is still stopping. */
   private readonly stopping = new Set<TaskId>();
   private readonly removing = new Set<TaskId>();
+  private readonly storageQueue = new Map<MachineId, Set<string>>();
   private readonly macRemovals = new Map<MachineId, () => void>();
   /** Projects whose repo and base a spawn is reading from their root. */
   private readonly binding = new Set<string>();
@@ -2799,15 +2800,27 @@ export class Tasks {
   }
 
   async reconcileStorage(machineId: MachineId, owners: unknown[]): Promise<void> {
-    for (const id of new Set(owners.slice(0, 32))) {
-      if (typeof id !== "string") continue;
-      const task = TaskRecords.byThreadId(this.db, id)?.task;
-      if (!task || task.threadRef?.machineId !== machineId || task.threadRef.threadId !== id || !this.canRelease(task.taskId)) continue;
-      try {
-        await this.removeEndedWorktree(task);
-      } catch (error) {
-        console.info(`Storage kept ${id}: ${portError(error).message}`);
+    const pending = this.storageQueue.get(machineId);
+    const queue = pending ?? new Set<string>();
+    for (const id of owners.slice(0, 32)) {
+      if (typeof id === "string" && TaskRecords.byThread(this.db, { machineId, threadId: id })) queue.add(id);
+    }
+    if (pending) return;
+    this.storageQueue.set(machineId, queue);
+    try {
+      for (const threadId of queue) {
+        const thread = { machineId, threadId };
+        try {
+          const task = TaskRecords.byThread(this.db, thread)?.task;
+          if (task) await this.removeEndedWorktree(task, thread);
+        } catch (error) {
+          console.info(`Storage kept ${threadId}: ${portError(error).message}`);
+        } finally {
+          queue.delete(threadId);
+        }
       }
+    } finally {
+      this.storageQueue.delete(machineId);
     }
   }
 
@@ -2847,14 +2860,20 @@ export class Tasks {
     return release;
   }
 
-  async removeEndedWorktree(task: Task): Promise<boolean> {
+  async removeEndedWorktree(task: Task, thread = task.threadRef): Promise<boolean> {
     const { taskId } = task;
     const current = this.get(taskId);
-    if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
+    if (!current?.threadRef || !thread || !this.canRelease(taskId)) return false;
+    const previous = !sameThread(current.threadRef, thread);
+    if (previous && (current.threadRef.machineId === thread.machineId || !current.previousThreads?.some((old) => sameThread(old, thread)))) return false;
     if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
     const release = this.reserveRemoval(taskId);
     if (!release) return false;
     try {
+      if (previous) {
+        await this.ports.removeWorktree(thread, true);
+        return true;
+      }
       slots(this.hub).release(taskId);
       await this.ports.removeWorktree(current.threadRef);
       try {
@@ -2865,7 +2884,7 @@ export class Tasks {
       }
       return true;
     } finally {
-      slots(this.hub).invalidateCheckout(current.threadRef);
+      slots(this.hub).invalidateCheckout(thread);
       release();
     }
   }

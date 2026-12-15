@@ -259,7 +259,7 @@ export const removeDetached = (root: string, path: string, head?: string, before
   serial(root, async () => {
     if (!(await removable(root, path, null))) return;
     if (head && await refSha(path, "HEAD") !== head) throw new GitError(`${path} not removed: the detached checkout changed`);
-    if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+    await checkDisposable(path);
     await beforeRemove?.();
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
@@ -290,6 +290,11 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
+async function checkDisposable(path: string): Promise<void> {
+  if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"]) || !(await safeIndex(path)))
+    throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+}
+
 async function safeIndex(path: string): Promise<boolean> {
   const entries = await git(path, ["ls-files", "-vz", "--stage"]);
   if (entries.split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
@@ -314,15 +319,16 @@ export const pushedHead = (root: string, path: string, expected: string): Promis
 
 /** Removes the worktree, and its branch only when `baseRef` contains it; refuses while it holds work found nowhere
  * else. Whether the branch was deleted. */
-export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string, pushedBranch = branch): Promise<boolean> =>
+export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string, pushedBranch = branch, remember?: (actual: string) => void): Promise<boolean> =>
   serial(root, async () => {
     const actual = await onTaskBranch(path, branch);
     if (!(await removable(root, path, actual))) return false;
-    if (await uncommitted(path) || !(await safeIndex(path))) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+    await checkDisposable(path);
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
     if (unpushed !== "0" && (actual !== pushedBranch || !pushedHead || pushedHead !== await refSha(path, "HEAD")))
       throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
+    remember?.(actual);
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
     if (actual !== branch) return false;

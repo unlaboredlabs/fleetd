@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { exec, homeDir } from "./util.ts";
+import { exec, type Exec, homeDir } from "./util.ts";
 
 async function output(argv: string[]): Promise<string> {
   const result = await exec(argv, 30_000);
@@ -10,6 +10,12 @@ async function output(argv: string[]): Promise<string> {
 
 export function mountedUnder(path: string, mounts: string[]): boolean {
   return mounts.some((mount) => mount === path || mount.startsWith(`${path}/`));
+}
+
+export function runningContainers(listing: Exec): string[] {
+  if (!listing.error) return listing.stdout.trim().split(/\s+/).filter(Boolean);
+  if (/permission denied|cannot connect to the docker daemon|connect: (connection refused|no such file or directory)/i.test(listing.error)) return [];
+  throw new Error("Could not verify storage with docker");
 }
 
 async function mounts(): Promise<string[]> {
@@ -26,7 +32,7 @@ async function mounts(): Promise<string[]> {
     }
   }
   if (Bun.which("docker") && (existsSync("/var/run/docker.sock") || existsSync(join(homeDir(), ".docker/run/docker.sock")))) {
-    const ids = (await output(["docker", "ps", "--quiet", "--no-trunc"])).trim().split(/\s+/).filter(Boolean);
+    const ids = runningContainers(await exec(["docker", "ps", "--quiet", "--no-trunc"], 30_000));
     if (ids.length) {
       const lines = await output(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
       for (const line of lines.trim().split("\n")) {
@@ -40,7 +46,7 @@ async function mounts(): Promise<string[]> {
 async function backedUp(root: string): Promise<boolean> {
   const git = (...args: string[]) => output(["git", "-C", root, ...args]);
   if (!lstatSync(join(root, ".git")).isDirectory()) return false;
-  if (await git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) return false;
+  if (await git("status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none")) return false;
   if ((await git("ls-files", "-vz", "--stage")).split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
   if (!(await git("for-each-ref", "--format=%(refname)", "refs/remotes")).trim()) return false;
   if (await git("rev-list", "-1", "HEAD", "--all", "--not", "--remotes")) return false;

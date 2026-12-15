@@ -232,7 +232,9 @@ test.each(["order", "folder"])("a linked card closes when its %s is gone", async
   else {
     const service = tasks(k.hub);
     service.ports.removeWorktree = async () => {};
-    expect(await service.removeEndedWorktree(service.get(k.task.taskId)!)).toBe(true);
+    expect(await service.removeEndedWorktree(service.get(k.task.taskId)!)).toBe(false);
+    TaskRecords.setWorktree(k.hub.db.conn, k.task.taskId, "removed");
+    await k.a.closeTaskCommands(bot, k.task.workstreamId, k.task.taskId);
   }
   const closed = k.a.get(input.requestId)!;
   expect(closed).toMatchObject({ state: "denied", answeredBy: "hub" });
@@ -339,7 +341,9 @@ for (const gone of ["order", "folder"]) test.each(["during", "after"])(`the ${go
   else {
     const service = tasks(sample.hub);
     service.ports.removeWorktree = async () => {};
-    expect(await service.removeEndedWorktree(service.get(sample.task.taskId)!)).toBe(true);
+    expect(await service.removeEndedWorktree(service.get(sample.task.taskId)!)).toBe(false);
+    TaskRecords.setWorktree(sample.hub.db.conn, sample.task.taskId, "removed");
+    await sample.a.closeTaskCommands(bot, sample.task.workstreamId, sample.task.taskId);
   }
   if (timing === "during") {
     expect(sample.a.get(input.requestId)?.state).toBe("approved");
@@ -372,7 +376,10 @@ test.each([true, false])("removing and rebuilding a checkout during recovery nev
   ports.link(bot.machineId);
   const service = new Tasks(sample.hub, ports);
   const { taskId } = sample.task;
-  expect(await service.removeEndedWorktree(service.get(taskId)!)).toBe(true);
+  expect(await service.removeEndedWorktree(service.get(taskId)!)).toBe(false);
+  expect(ports.removed).toEqual([]);
+  TaskRecords.setWorktree(sample.hub.db.conn, taskId, "removed");
+  await sample.a.closeTaskCommands(bot, sample.task.workstreamId, taskId);
   renameSync(sample.cwd, `${sample.cwd}-old`);
   mkdirSync(sample.cwd);
   await service.message({ projectRef: bot, by: "lead:home/shop" }, taskId, "check the merge");

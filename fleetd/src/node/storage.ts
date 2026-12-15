@@ -50,7 +50,9 @@ async function removeTrash(path: string, expected: string): Promise<void> {
 
 export class Storage {
   readonly recording = new Set<string>();
+  readonly removing = new Set<string>();
   private readonly draining = new Map<string, Promise<void>>();
+  private readonly canonical: string;
   private cursor = "";
 
   constructor(readonly home: string, readonly db: Database) {
@@ -63,12 +65,16 @@ export class Storage {
         owner TEXT NOT NULL, holder TEXT NOT NULL, PRIMARY KEY(owner, holder)
       );
       CREATE TABLE IF NOT EXISTS storage_ended (owner TEXT PRIMARY KEY, sessions TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS storage_retry (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL);
     `);
     nodes.set(resolve(home), this);
+    this.canonical = realpathSync(home);
+    nodes.set(this.canonical, this);
   }
 
   async close(): Promise<void> {
     if (nodes.get(resolve(this.home)) === this) nodes.delete(resolve(this.home));
+    if (nodes.get(this.canonical) === this) nodes.delete(this.canonical);
     await Promise.allSettled(this.draining.values());
   }
 
@@ -86,6 +92,7 @@ export class Storage {
       throw new Error(`Not an owned parent: ${path}`);
     const id = identity(path);
     if (!id) return;
+    this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
     const previous = this.entry(path);
     if (previous) {
       if (previous.identity !== id || previous.trash || previous.kind !== kind || previous.owner !== owner)
@@ -96,10 +103,19 @@ export class Storage {
   }
 
   lease(owner: string, holder: string): void {
+    if (this.removing.has(owner)) throw new Error(`Storage removal in progress for ${owner}`);
     this.db.run("INSERT OR IGNORE INTO storage_leases VALUES (?, ?)", [owner, holder]);
   }
 
+  leaseCheckout(cwd: string, holder: string): void {
+    for (let path = resolve(cwd); path !== dirname(path); path = dirname(path)) {
+      const entry = this.entry(path) ?? (path.startsWith(`${this.canonical}/`) ? this.entry(join(this.home, relative(this.canonical, path))) : null);
+      if (entry?.kind === "worktree") return this.lease(entry.owner, holder);
+    }
+  }
+
   release(holder: string): void {
+    this.db.run("DELETE FROM storage_retry WHERE owner IN (SELECT owner FROM storage_leases WHERE holder = ?)", [holder]);
     this.db.run("DELETE FROM storage_leases WHERE holder = ?", [holder]);
   }
 
@@ -140,10 +156,20 @@ export class Storage {
     this.db.run("DELETE FROM storage_paths WHERE path = ? AND trash IS NULL", [path]);
   }
 
-  sessions(limit = 32): string[] {
-    const rows = this.db.query<{ owner: string }, [string, number]>(`
+  deferScan(owner: string, now: number): void {
+    this.db.run("INSERT OR REPLACE INTO storage_retry VALUES (?, ?)", [owner, now + 24 * 60 * 60_000]);
+  }
+
+  scanned(owner: string): void {
+    if (!this.entries(owner).some((entry) => !entry.trash)) this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
+  }
+
+  sessions(limit = 32, now = Date.now()): string[] {
+    const rows = this.db.query<{ owner: string }, [string, number, number]>(`
       SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
-      ORDER BY owner LIMIT ?`).all(this.cursor, limit);
+      AND owner NOT IN (SELECT owner FROM storage_retry WHERE retry_at > ?)
+      AND owner NOT IN (SELECT owner FROM storage_leases)
+      ORDER BY owner LIMIT ?`).all(this.cursor, now, limit);
     this.cursor = rows.length === limit ? rows.at(-1)!.owner : "";
     return rows.map(({ owner }) => owner.slice("session:".length));
   }

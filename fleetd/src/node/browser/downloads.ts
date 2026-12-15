@@ -115,7 +115,13 @@ export function sweepDownloads(home: string, live: readonly string[], now: numbe
     if (open.has(id)) continue;
     const dir = join(root, id);
     try {
-      if (now - statSync(dir).mtimeMs >= DOWNLOADS_KEPT_MS) discard(dir);
+      if (now - statSync(dir).mtimeMs < DOWNLOADS_KEPT_MS) continue;
+      const storage = storageAt(dir);
+      if (storage && !storage.entry(dir)) {
+        if (!/^B(?:[a-f0-9]{32}|[1-9][0-9]*)$/.test(id) || !readdirSync(dir, { withFileTypes: true }).every((file) => file.isFile())) continue;
+        storage.claim(dir, "downloads", `downloads:${id}`);
+      }
+      discard(dir);
     } catch {
       // Gone meanwhile.
     }

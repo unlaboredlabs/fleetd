@@ -4,7 +4,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
@@ -175,6 +175,12 @@ test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work a
     expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(true);
     expect(existsSync(kit.scratch("writer"))).toBe(true);
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toMatchObject({ err: { code: "git" } });
+    if (kind === "ignored") expect(readFileSync(join(path, "target/draft"), "utf8")).toBe("uncommitted");
+    expect(kit.service.storageOwners()).not.toContain("writer");
+    await kit.reopen();
+    expect(kit.service.storageOwners()).not.toContain("writer");
+    expect(kit.service.storage.sessions(32, Date.now() + 24 * 60 * 60_000)).toContain("writer");
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -191,8 +197,6 @@ test.each(["fleetd/T1-feature", "fleetd/T1-feature-2"])("remembers the exact pus
     expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
     expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
     const tip = git(path, "rev-parse", "HEAD").stdout.trim();
-    mkdirSync(join(path, "target"));
-    writeFileSync(join(path, "target/output"), "build");
     await kit.call("stop", { sessionId: "writer", idle: true });
     await kit.reopen();
     expect(kit.service.store.session("writer")!.local.pushedBranch).toBe(branch);
@@ -210,6 +214,11 @@ test.each(["fleetd/T1-feature", "fleetd/T1-feature-2"])("remembers the exact pus
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     expect(git(kit.repo, "rev-parse", `refs/heads/${branch}`).stdout.trim()).toBe(tip);
+    await kit.reopen();
+    expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
+    await until("the resumed writer", kit.done("writer", "next"));
+    expect(git(path, "branch", "--show-current").stdout.trim()).toBe(branch);
+    expect(git(path, "rev-parse", "HEAD").stdout.trim()).toBe(tip);
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -263,6 +272,11 @@ test.each(["writer", "reader"])("an unregistered %s checkout survives until regi
     if (kind === "reader") expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
     else expect(git(kit.repo, "show-ref", "--verify", `refs/heads/${branch}`).status).toBe(0);
     renameSync(saved, admin);
+    if (kind === "reader") {
+      expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+      unlinkSync(join(path, "target/output"));
+      rmdirSync(join(path, "target"));
+    }
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     expect(existsSync(draft)).toBe(false);
@@ -297,6 +311,14 @@ test("a dirty detached checkout keeps staged and hidden untracked drafts and war
     expect(readFileSync(join(path, "draft"), "utf8")).toBe("work");
     expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
     unlinkSync(join(path, "draft"));
+    unlinkSync(join(path, "target/output"));
+    rmdirSync(join(path, "target"));
+    expect(git(path, "update-index", "--skip-worktree", "Cargo.lock").status).toBe(0);
+    writeFileSync(join(path, "Cargo.lock"), "hidden");
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(readFileSync(join(path, "Cargo.lock"), "utf8")).toBe("hidden");
+    expect(git(path, "update-index", "--no-skip-worktree", "Cargo.lock").status).toBe(0);
+    expect(git(path, "restore", "Cargo.lock").status).toBe(0);
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
   } finally {
     await kit.service.stopAll();
@@ -342,6 +364,29 @@ PATH=\${PATH#*:} exec git "$@"
     expect(existsSync(draft)).toBe(false);
   } finally {
     process.env.PATH = search;
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("a verified move retires the superseded worker only after its last local lease ends", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "run");
+    await until("the first run", kit.done("first", "run"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    await kit.call("stop", { sessionId: "first", superseded: true });
+    const remove = () => kit.call("stop", { sessionId: "first", superseded: true, removeWorktree: true });
+    kit.service.storage.leaseCheckout(path, "mac:job");
+    await kit.reopen();
+    expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
+    expect(existsSync(path)).toBe(true);
+    kit.service.storage.release("mac:job");
+    expect(kit.service.storageOwners()).toContain("first");
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(kit.scratch("first"))).toBe(false);
+  } finally {
     await kit.service.stopAll();
     kit.home.done();
   }

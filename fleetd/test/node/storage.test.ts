@@ -3,9 +3,17 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
-import { mountedUnder } from "../../src/node/storage_guard.ts";
+import { mountedUnder, runningContainers } from "../../src/node/storage_guard.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
+
+test("an unavailable Docker socket does not block unrelated cleanup; failed inspections still do", () => {
+  for (const error of ["permission denied while trying to connect to the Docker daemon socket", "Cannot connect to the Docker daemon", "connect: connection refused"]) {
+    expect(runningContainers({ error, stdout: "" })).toEqual([]);
+  }
+  expect(runningContainers({ stdout: "first\nsecond\n" })).toEqual(["first", "second"]);
+  expect(() => runningContainers({ error: "server error", stdout: "" })).toThrow("verify storage");
+});
 
 test("a bind mount holds the whole checkout but not a similarly named one", () => {
   expect(mountedUnder("/work/devbox", ["/work/devbox/data"])).toBe(true);
@@ -111,7 +119,7 @@ test("restart releases the previous node's disposable storage, never a leased fo
   const next = new Storage(home.dir, db);
   try {
     await next.reconcile(true);
-    expect(next.sessions().sort()).toEqual(["held-profile", "scratch", "worktree"]);
+    expect(next.sessions().sort()).toEqual(["held-profile", "worktree"]);
     await expect(next.erase(join(home.dir, "scratch"))).rejects.toThrow("held");
     await expect(next.erase(join(home.dir, "worktree"))).rejects.toThrow("held");
     next.retire("session:scratch", ["first", "successor"]);

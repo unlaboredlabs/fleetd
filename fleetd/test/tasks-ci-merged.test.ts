@@ -4,11 +4,38 @@ import { expect, test } from "bun:test";
 import { type CiReads, type Merge, mergeOf, pollCiWaits, type Read, type Target, targetUrl } from "../src/hub/tasks/ci_wait.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
 const PR = "https://github.com/acme/shop/pull/7";
 const PR2 = "https://github.com/acme/shop/pull/8";
+
+test("a slow removal coalesces later pages and retires only verified previous machines", async () => {
+  const kit = await ended();
+  const gate = Promise.withResolvers<void>();
+  try {
+    const stored = TaskRecords.get(kit.hub.db.conn, "T1")!;
+    const previous = ["first", "second"].map((threadId) => ({ machineId: "devbox", threadId }));
+    stored.task.previousThreads = [...previous, { machineId: P.machineId, threadId: "shared" }];
+    TaskRecords.put(kit.hub.db.conn, stored);
+    const remove = kit.ports.removeWorktree;
+    kit.ports.removeWorktree = async (thread) => {
+      await gate.promise;
+      await remove(thread);
+    };
+    const first = kit.t.reconcileStorage("devbox", ["first"]);
+    await kit.t.reconcileStorage("devbox", ["second", "first", "unknown"]);
+    gate.resolve();
+    await first;
+    await kit.t.reconcileStorage(P.machineId, ["shared"]);
+    expect(kit.ports.removed).toEqual(previous);
+    expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, "T1")).toBe(false);
+  } finally {
+    gate.resolve();
+    kit.hub.shutdown.abort();
+  }
+});
 
 test("a node's ledger corrects a stale removal receipt only after the current task's leases end", async () => {
   const kit = await ended();
