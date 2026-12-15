@@ -39,6 +39,25 @@ const BLOCK_WORDS: Readonly<Record<string, string>> = {
 
 export const bubbles = (item: Pick<ChatItem, "text" | "message">): readonly Bubble[] => partBubbles(item).map((b) => b.bubble);
 
+export function openAskParts(items: readonly ChatItem[]): ReadonlyMap<string, ReadonlySet<number>> {
+  const open = new Map<string, Set<number>>();
+  for (const item of items) {
+    if (item.author === "human" && item.state !== "failed") {
+      const target = item.message?.replyTo ?? item.replyTo;
+      if (target) open.get(target.messageId)?.delete(target.part);
+      else open.clear();
+    } else if (item.author === "lead") {
+      item.message?.parts?.forEach((part, index) => {
+        if (part.block?.kind !== "ask") return;
+        const parts = open.get(item.id) ?? new Set<number>();
+        parts.add(index);
+        open.set(item.id, parts);
+      });
+    }
+  }
+  return open;
+}
+
 /** A message's bubbles, each with the part it came from. */
 export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyArray<{ readonly bubble: Bubble; readonly part: number }> => {
   const parts = item.message?.parts;
@@ -208,8 +227,7 @@ export const replyText = (quote: string, text: string): string => (quote === "" 
 /**
  * What a send carries: the words without blank lines or spaces at their ends (the first line's indent kept in a message
  * of more lines), under the quote of the bubble it replies to, and which bubble that is; null with nothing to send. A
- * photo goes with no words. A quick answer or a starter passes no reply: it never quotes what the composer's Reply
- * banner holds, which stays for the words being typed.
+ * photo goes with no words. A quick answer names its own bubble without quoting it.
  */
 export const outgoing = (
   body: string,
