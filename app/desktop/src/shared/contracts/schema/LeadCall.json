@@ -4331,6 +4331,7 @@
         "qa": {
           "type": "boolean"
         },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "reasoning": {
           "enum": [
             "low",
@@ -4376,6 +4377,7 @@
                 ],
                 "type": "string"
               },
+              "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
               "mandate": {
                 "type": "string",
                 "enum": [
@@ -4853,6 +4855,7 @@
     },
     "ReviewPlanCall": {
       "properties": {
+        "requestedBy": { "type": "string", "pattern": "^(writer|m[1-9][0-9]*)$" },
         "number": {
           "maximum": 9007199254740991,
           "minimum": 1,
@@ -4902,6 +4905,7 @@
                 ],
                 "type": "string"
               },
+              "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
               "mandate": {
                 "type": "string",
                 "enum": [

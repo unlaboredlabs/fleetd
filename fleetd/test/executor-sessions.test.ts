@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { answer, found, interrupt, latestRun, launch, send, startedRun, withdraw } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
-import { CAP_CODEX, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
+import { CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
 import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -184,6 +184,20 @@ test("a node whose release lacks Codex: the tasks port names the update the exec
   // Updated, or not linked to say: no wait.
   link(hub).lacks = () => false;
   expect(ports.missingRuntime?.("devbox", "astra-high", thread)).toBeUndefined();
+});
+
+test("chip-bound launches need a capable node that confirms the assigned model", async () => {
+  const { hub, calls, reply, next } = await node();
+  const { model, effort } = profiles(hub).byName("medium")!;
+  const chip = { model, effort };
+  await expect(launch(hub, "devbox", input("old-node"), { chip })).rejects.toThrow("cannot guarantee");
+  expect(calls.some(frame => frame.call.op === "launch")).toBe(false);
+  link(hub).can = (_machine, cap) => cap === CAP_EXACT_MODEL;
+  const attempt = launch(hub, "devbox", input("wrong-model"), { chip });
+  const call = await next();
+  expect(call.call).toMatchObject({ op: "launch", exactModel: true, model, effort });
+  reply(call, { kind: "launched", summary: summary((call.call as SessionLaunch).sessionId, { model: "other", effort }) });
+  await expect(attempt).rejects.toThrow("did not confirm");
 });
 
 test("assigned reviews require a capable node and confirmation of the exact tuple", async () => {

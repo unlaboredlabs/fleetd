@@ -114,6 +114,7 @@ imported.
 
 | Entry | What |
 |---|---|
+| `fleetd/shared/model_chips` | The composer model catalogue, validation, lead instructions and exact matching of agents and reviewers against message chips. |
 | `fleetd/contracts`, `fleetd/contracts/schema/<Name>.json`, `fleetd/contracts/schema/defs` | the wire contract: `contracts.ts` and its JSON Schemas, with `selfContained`, which joins a schema file to the definitions the files share (`defs.json`) |
 | `fleetd/apps/pairing`, `fleetd/apps/pair_link` | the apps' own reading of a pairing or invite code (`normalizeCode`, `hubOrigin`: `app/desktop/src/shared/pairing.ts`) and of a `fleetd://pair` link (`parsePairLink`, `pastedPair`: `app/mobile/src/hub/pairLink.ts`) |
 | `fleetd/apps/accounts` | the apps' own reading of fleetd cloud's accounts answers (`app/desktop/src/shared/accounts.ts`): the sign-in's (`readSignIn`: teams, and invitations apart) and the accept's (`readAccepted`), whether the person made a team (`madeTeam`), and which team addresses they connect to (`teamOrigin`, `cloudDomain`, `inCloud`) |

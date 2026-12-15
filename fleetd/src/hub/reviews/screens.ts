@@ -232,6 +232,7 @@ export class Screens {
     try {
       const task = await this.host.spawnReview({
         projectRef: change.projectRef,
+        ...(change.taskId ? { taskId: change.taskId } : {}),
         by: SCREENS_BY,
         workstreamId: change.workstreamId,
         title: checkTitle(change.prNumber),

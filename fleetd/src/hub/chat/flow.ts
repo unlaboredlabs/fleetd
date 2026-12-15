@@ -24,7 +24,9 @@ import type {
 import { ToolError } from "../../shared/errors.ts";
 import { type RunInfo, runActive } from "../../shared/sessions.ts";
 import { zone } from "../attention/index.ts";
+import { chipCatalog, chipError } from "../../shared/model_chips.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
+import { offered } from "../projects/picks.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals, openRequests, projectOf } from "../approvals/index.ts";
@@ -439,6 +441,20 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     if (again !== undefined) return sendAgain(hub, r, again, request);
   }
   if (!message) {
+    if (input.chips?.length) {
+      if (writer.author !== "human") throw new ToolError("forbidden", "Only a person can send model chips.");
+      const models = chipCatalog(offered(hub));
+      let previousEnd = 0;
+      for (const chip of input.chips) {
+        const problem = chipError(chip, models);
+        if (problem) throw new ToolError("invalid", problem, "Pick a model, effort and speed from ai_chip_catalog.");
+        if (chip.start === undefined && chip.end === undefined) continue;
+        if (chip.start === undefined || chip.end === undefined || chip.start < previousEnd || chip.start >= chip.end || chip.end > input.text.length) {
+          throw new ToolError("invalid", "Model chips must appear in order inside the message text.");
+        }
+        previousEnd = chip.end;
+      }
+    }
     const resolved = resolveMentions(hub, caller, r, writer.author, writer.person?.personId, input.mentions);
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
       throw new ToolError("invalid", `This key wrote ${AGENT_PER_MINUTE} chat messages in the last minute.`, "Wait a minute, and put what you have in one message.");
@@ -463,6 +479,7 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
       ...(writer.client ? { client: writer.client } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(resolved.mentions ? { mentions: resolved.mentions } : {}),
+      ...(input.chips?.length ? { chips: input.chips } : {}),
       delivery: "queued",
       held: true,
     });
@@ -565,6 +582,7 @@ async function deliverBotMention(
       ...(writer.person ? { person: writer.person } : {}),
       ...(writer.client ? { client: writer.client } : {}),
       ...(origin.mentions && origin.mentions.length > 0 ? { mentions: origin.mentions } : {}),
+      ...(origin.chips?.length ? { chips: origin.chips } : {}),
       mentionFrom: {
         machineId: from.machineId,
         projectId: from.projectId,

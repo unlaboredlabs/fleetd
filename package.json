@@ -86,6 +86,7 @@
     "./fakes/node": "./fleetd/test/fake-node.ts",
     "./gen/migrations": "./fleetd/src/gen/migrations.ts",
     "./shared/ai_models": "./fleetd/src/shared/ai_models.ts",
+    "./shared/model_chips": "./fleetd/src/shared/model_chips.ts",
     "./shared/cap_lines": "./fleetd/src/shared/cap_lines.ts",
     "./shared/clock": "./fleetd/src/shared/clock.ts",
     "./shared/efforts": "./fleetd/src/shared/efforts.ts",

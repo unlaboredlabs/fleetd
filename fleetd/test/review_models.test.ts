@@ -3,10 +3,14 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { profiles } from "../src/hub/projects/profiles.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { bindInput, inputOrigin } from "../src/hub/leads/inputs.ts";
+import { bindChips, bindReviewers, orderChips, reviewChips } from "../src/hub/leads/chips.ts";
+import { registerLeadCalls as registerBrief } from "../src/hub/leads/calls.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -18,7 +22,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { recordDecision } from "../src/hub/ledger/repo.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
-import { openFindings, replacementModel, replanError, type ReviewDecision, unchangedFindings } from "../src/hub/reviews/plan.ts";
+import { openFindings, replacementModel, replanError, reviewerError, type ReviewDecision, unchangedFindings } from "../src/hub/reviews/plan.ts";
 import { latest, openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
 import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -27,15 +31,17 @@ import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { NEEDS_YOU_PREFIX } from "../src/hub/train/notes.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
+import { listModels } from "../src/shared/ai_models.ts";
+import { chipCatalog, chipError, chipInstructions } from "../src/shared/model_chips.ts";
 import { ToolError } from "../src/shared/errors.ts";
-import { assignedReviewer, hubTaskPorts } from "../src/hub/tasks/ports.ts";
+import { assignedReviewer, hubTaskPorts, spawnProfile } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { FakePorts, launchNode, tasksKit, until } from "./tasks-kit.ts";
 import { project, workstream } from "./work-kit.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { UsageState } from "../src/hub/usage/state.ts";
-import { nodeTurn, turnFor } from "./lead-input.ts";
+import { answering, nodeTurn, turnFor } from "./lead-input.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -213,6 +219,93 @@ test("a fresh bot with no instructions can assign its one usable model to an ind
   } finally { k.hub.shutdown.abort(); }
 });
 
+test("a chip message does not restrict spawns on an unrelated existing order or bind it later", async () => {
+  const kit = tasksKit();
+  try {
+    kit.ports.spawnProfile = (project, ask) => spawnProfile(kit.hub, project, ask);
+    const projectRef = kit.lead.projectRef;
+    const chip = { model: "claude-opus-5-5", effort: "high", speed: "fast" } as const;
+    const { message } = chat(kit.hub).add(projectRef, { author: "human", text: "Export", chips: [chip] });
+    answering(kit.hub, projectRef, message);
+    for (const pick of [{ model: "claude-fable-5-2", reasoning: "medium" }, { model: chip.model, reasoning: chip.effort, speed: chip.speed }]) {
+      const call = decodeLeadCall(callOf("lead", "spawn_agent", { workstreamId: kit.w.workstreamId, title: pick.model, prompt: "Check login", kind: "read", ...pick }));
+      await leadCall(kit.hub, kit.t, { ...kit.lead, agent: { kind: "lead" } }, call as never);
+      expect(orderChips(kit.hub, kit.w.workstreamId)).toEqual([]);
+    }
+  } finally { kit.hub.shutdown.abort(); }
+});
+
+test("a writer keeps its chip choices for delayed reviews and replans after a new order steer", async () => {
+  const kit = tasksKit();
+  const { hub, lead, ports } = kit;
+  try {
+    hub.area("tasks", () => kit.t);
+    ports.spawnProfile = (project, ask) => spawnProfile(hub, project, ask);
+    const host = new HubHost(hub);
+    const high = { model: "claude-opus-5-5", effort: "high" } as const;
+    const medium = { ...high, effort: "medium" } as const;
+    const workstreamId = kit.w.workstreamId;
+    const plain = await kit.spawn("First", "write");
+    bindChips(hub, workstreamId, [high]);
+    const writer = await kit.spawn("Export", "write", { model: high.model, reasoning: high.effort, reviewers: [high] });
+    const change = { projectRef: lead.projectRef, workstreamId, taskId: writer.taskId, branch: writer.branch } as Change;
+    bindChips(hub, workstreamId, [medium]);
+    await kit.spawn("Import", "read", { model: medium.model, reasoning: medium.effort });
+    expect(reviewChips(hub, { ...change, taskId: plain.taskId })).toEqual([]);
+    expect(() => bindReviewers(reviewChips(hub, change), [medium])).toThrow("model chips");
+    const [slot] = host.assignedReviewers(change)!;
+    expect(slot).toEqual({ ...high, mandate: "exact" });
+    const review = await host.spawnReview({ projectRef: lead.projectRef, workstreamId, taskId: writer.taskId, by: "train", title: "Review", prompt: "Review export",
+      model: slot!.model, reasoning: slot!.effort, pr: `https://github.com/${REPO}/pull/42` });
+    expect(kit.t.get(review.taskId)?.profile).toBe(writer.profile);
+    expect(orderChips(hub, workstreamId)).toEqual([medium]);
+  } finally { hub.shutdown.abort(); }
+});
+
+test("a model chip without reasoning controls can fill an exact reviewer slot", () => {
+  const model = "claude-haiku-4-5-20251001";
+  const models = listModels(["claude"], new Map(), { claude: new Set([model]) }, new Set([model]), [model]);
+  const chip = { model };
+  expect(chipCatalog(models)[0]?.efforts).toEqual([]);
+  expect(chipError(chip, chipCatalog(models))).toBeUndefined();
+  expect(chipInstructions([chip])).toContain("omit reasoning, use reviewer effort high");
+  const slots = bindReviewers([chip], [{ model, effort: "high" }]);
+  expect(reviewerError(slots, models)).toBeUndefined();
+  expect(reviewerError([{ model, effort: "medium" }], models)).toContain("Unavailable");
+});
+
+test("a chip turn binds a writer and its reviewers as whole picks through MCP, queue and later order spawns", async () => {
+  const k = tasksKit();
+  try {
+    k.ports.spawnProfile = (project, ask) => spawnProfile(k.hub, project, ask);
+    const projectRef = k.lead.projectRef;
+    const writer = { model: "claude-opus-5-5", effort: "high", speed: "fast" } as const;
+    const reviewer = { model: "claude-opus-5-5", effort: "medium" } as const;
+    const { message } = chat(k.hub).add(projectRef, { author: "human", text: "Implement with Opus high fast, review with Opus medium", chips: [writer, reviewer] });
+    answering(k.hub, projectRef, message);
+    bindChips(k.hub, k.w.workstreamId, message.chips!);
+    const input = { workstreamId: k.w.workstreamId, title: "Tax", prompt: "Fix the refund", model: writer.model, reasoning: writer.effort, speed: writer.speed, reviewers: [reviewer] };
+    const run = async (changes: object) => {
+      const call = decodeLeadCall(callOf("lead", "spawn_agent", { ...input, ...changes }));
+      return await leadCall(k.hub, k.t, { ...k.lead, agent: { kind: "lead" } }, call as never) as { task: Task };
+    };
+    await expect(run({ model: "claude-fable-5-2" })).rejects.toThrow("model chips");
+    await expect(run({ reasoning: "medium" })).rejects.toThrow("model chips");
+    await expect(run({ speed: "ultrafast" })).rejects.toThrow("model chips");
+    await expect(run({ reviewers: [{ ...reviewer, model: "claude-fable-5-2" }] })).rejects.toThrow("Reviewer");
+    await expect(run({ reviewers: [{ ...reviewer, speed: "fast" }] })).rejects.toThrow("Reviewer");
+    expect(k.ports.launches).toHaveLength(0);
+    const { task } = await run({ reviewers: [reviewer, writer] });
+    expect(k.ports.launches[0]!.request.chip).toEqual(writer);
+    expect(profiles(k.hub).chosen(task.profile!)).toMatchObject({ model: writer.model, effort: writer.effort, fast: true });
+    const assigned = new HubHost(k.hub).assignedReviewers({ projectRef, taskId: task.taskId, workstreamId: task.workstreamId, branch: task.branch } as Change);
+    expect(assigned).toEqual([reviewer, writer].map(pick => ({ ...pick, mandate: "exact" })));
+    expect(replanError(assigned!, [{ ...reviewer, mandate: "exact" }, { model: writer.model, effort: writer.effort }])).toContain("mandated");
+    answering(k.hub, projectRef);
+    await expect(k.spawn("Other", "read", { model: "claude-fable-5-2" })).rejects.toThrow("model chips");
+  } finally { k.hub.shutdown.abort(); }
+});
+
 test("the lead's exact choices survive MCP, task creation and multiple PRs; neither tool accepts a worker", async () => {
   const k = tasksKit();
   const reviewers = [{ ...pair[0]!, mandate: "required" as const }];
@@ -348,6 +441,45 @@ async function sharedReview() {
   return { ...setup, change };
 }
 
+
+for (const source of ["plain", "high", "unrelated"] as const) {
+  test(`first review plan distinguishes a chip request from the ${source} writer's assignment`, async () => {
+    const { l: fixture, hub, ports, host, tasks, lead, order, decide } = sharedSetup();
+    try {
+      const { workstreamId } = order;
+      const high = pair[0]!;
+      const medium = { ...high, effort: "medium" as const };
+      if (source !== "plain") bindChips(hub, workstreamId, [high]);
+      ports.spawnProfile = (project, ask) => spawnProfile(hub, project, ask);
+      const writer = await tasks.spawn(lead, { workstreamId, title: "Login", kind: "write", prompt: "Fix login", model: high.model, reasoning: high.effort });
+      const { k: kit } = fixture;
+      kit.host.task = id => host.task(id) ?? kit.host.tasks.get(id);
+      kit.host.assignedReviewers = () => undefined;
+      kit.host.offeredModels = () => [{ id: high.model, name: "Opus", company: "claude", efforts: ["medium", "high"], defaultEffort: "high" }];
+      const prUrl = kit.pr(32, writer.branch!, { "a.ts": "export const a = 1;\n" });
+      const change = await kit.train.enqueue(PROJECT, { taskId: writer.taskId, prUrl });
+      const person = { personId: "p-owner", name: "Ola" };
+      turnFor(hub, PROJECT, person);
+      const { message } = chat(hub).add(PROJECT, { author: "human", person, delivery: "turn", chips: [medium],
+        text: source === "unrelated" ? "Write docs with Opus medium" : "Review this PR with Opus medium" });
+      answering(hub, PROJECT, message);
+      registerBrief(hub);
+      await leadCalls(hub).handler("brief_create")!(lead, { op: "brief_create", workstreamId, requestedBy: message.messageId,
+        brief: { goal: "Login", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } });
+      expect(orderChips(hub, workstreamId)).toEqual([medium]);
+      expect(reviewChips(hub, change)).toEqual(source === "plain" ? [] : [high]);
+      await expect(decide(fixture.decide("plan", { reviewers: [high] }))).rejects.toThrow("requestedBy");
+      const requestedBy = source === "unrelated" ? "writer" : message.messageId;
+      const [wanted, wrong] = source === "unrelated" ? [high, medium] : [medium, high];
+      await expect(decide(fixture.decide("plan", { requestedBy, reviewers: [wrong] }))).rejects.toThrow("model chips");
+      await decide(fixture.decide("plan", { requestedBy, reviewers: [wanted] }));
+      const run = fixture.run();
+      expect(run.slots[0]).toMatchObject({ ...wanted, mandate: "exact" });
+      if (source !== "unrelated") expect(run.chips).toEqual([medium]);
+      expect(ports.launches.at(-1)?.request.chip).toEqual(wanted);
+    } finally { hub.shutdown.abort(); }
+  });
+}
 
 test("train reviewers start on a shared order's own account after the writer's completion wake", async () => {
   const { l, hub, ports, host, tasks, lead, order } = sharedSetup();
@@ -645,6 +777,33 @@ test("legacy checker crash cannot refute three open claims; re-planning preserve
   await l.report("T52");
   expect(l.reviews.gateReady(l.change())).toBe(false);
   expect(openFindings(l.run())).toHaveLength(3);
+});
+
+test("a later review plan must still match the order's chips and carries speed into the queued review", async () => {
+  const l = lab();
+  l.k.host.assignedReviewers = () => undefined;
+  const change = await l.start();
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  hub.area("merge_train", () => ({ train: l.k.train, reviews: l.reviews, host: new HubHost(hub) }));
+  registerLeadCalls(hub);
+  const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
+  const { workstream } = new LeadRecords(hub.db).workstreamCreate({
+    projectRef: PROJECT, title: "Refund", text: "Refund", channel: "lead", by: lead.by, at: change.createdAt,
+  });
+  const pick = { ...pair[0]!, speed: "fast" as const };
+  bindChips(hub, workstream.workstreamId, [pick]);
+  const plan = (reviewers: ReviewDecision["reviewers"]) => {
+    const call = decodeLeadCall(callOf("lead", "review_plan", l.decide("plan", { reviewers })));
+    return leadCalls(hub).handler("review_plan")!(lead, call as never);
+  };
+  await expect(plan(pair)).rejects.toThrow("model chips");
+  await plan([pick]);
+  expect(l.k.host.spawns[0]).toMatchObject({ taskId: change.taskId, model: pick.model, reasoning: pick.effort, speed: pick.speed });
+  const profile = new HubHost(hub).profileFor({ ...pair[0]!, fast: true });
+  const request = { profile, reviewTask: l.run().slots[0]!.taskId! };
+  expect(assignedReviewer(hub, request)).toMatchObject(pick);
+  l.k.db.conn.query("UPDATE profiles SET fast = 0 WHERE name = ?").run(profile);
+  expect(() => assignedReviewer(hub, request)).toThrow("stale");
 });
 
 test("a queued train review never follows an edited profile to a different effort", async () => {

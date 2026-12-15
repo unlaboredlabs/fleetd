@@ -1,5 +1,5 @@
 // What a task runs on: the model and reasoning level a lead named in `spawn_agent`, else its bot's Agents pick.
-import type { AiModel, Effort, TaskKind } from "../../shared/contracts.ts";
+import type { AiModel, Effort, KnownAiSpeed, TaskKind } from "../../shared/contracts.ts";
 import { known, pinned, type RunsOn, runsSpeed, type ServedModels, shortName, speedFlags, unservedReason } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 
@@ -11,6 +11,8 @@ export type SpawnAsk = {
   kind: TaskKind;
   model?: string;
   reasoning?: Effort;
+  speed?: KnownAiSpeed;
+  chipBound?: boolean;
   profile?: string;
   reviewProfile?: string;
   /** A routine job (tasks/ladder.ts): on Sonnet while its bot's cheap-helpers switch is on. */
@@ -24,7 +26,7 @@ export type SpawnAsk = {
  * rather than silently falling back to the default. A model the workspace offers (`offered`, or one a runner names
  * itself, `openai/…`) runs at the level asked, the nearest below it the model takes, else its default; a level alone
  * runs the pick's model at it. A model whose workspace endpoint (`served`) does not serve it is refused up front.
- * A lead never picks a fast mode: a person pins one. Throws the refusal's words.
+ * A chip-bound manual review runs on its named model too. Throws the refusal's words.
  */
 export function resolveRunsOn(
   ask: SpawnAsk,
@@ -36,10 +38,10 @@ export function resolveRunsOn(
   const choices = offered.filter((m) => m.refused === undefined && m.fast !== true);
   const names = choices.map((m) => `\`${m.id}\``);
   const offersSuffix = names.length > 0 ? `; it offers ${names.join(", ")}` : "";
-  if (ask.kind === "review") {
+  if (ask.kind === "review" && !ask.chipBound) {
     const whyUnserved = unservedReason(agents.model, served);
     if (whyUnserved !== undefined) throw new Error(`${whyUnserved}${offersSuffix}`);
-    return agents;
+    return ask.speed ? pinned({ model: agents.model, reasoning: agents.effort, ...speedFlags(ask.speed) }, true) : agents;
   }
   if (ask.model === undefined) {
     const trimmed = guide?.trim() ?? "";
@@ -51,7 +53,8 @@ export function resolveRunsOn(
         "Pick the model that fits this task from the guide and call `spawn_agent` again with `model` (and `reasoning` if needed).",
       );
     }
-    const resolved = ask.reasoning === undefined ? agents : pinned({ model: agents.model, ...speedFlags(runsSpeed(agents)), reasoning: ask.reasoning }, true);
+    const resolved = ask.reasoning === undefined && ask.speed === undefined ? agents :
+      pinned({ model: agents.model, ...speedFlags(ask.speed ?? runsSpeed(agents)), reasoning: ask.reasoning ?? agents.effort }, true);
     const whyUnserved = unservedReason(resolved.model, served);
     if (whyUnserved !== undefined) throw new Error(`${whyUnserved}${offersSuffix}`);
     return resolved;
@@ -72,5 +75,5 @@ export function resolveRunsOn(
   if (model?.refused !== undefined) {
     throw new Error(model.company === "claude" ? `Claude refused ${model.name}: ${model.refused}` : `${model.name} is unavailable: ${model.refused}`);
   }
-  return pinned({ model: name, reasoning: ask.reasoning ?? model?.defaultEffort ?? "high" });
+  return pinned({ model: name, reasoning: ask.reasoning ?? model?.defaultEffort ?? "high", ...speedFlags(ask.speed) }, true);
 }

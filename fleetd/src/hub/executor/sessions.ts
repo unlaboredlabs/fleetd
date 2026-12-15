@@ -2,7 +2,8 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { speedOf } from "../../shared/ai_models.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
@@ -211,6 +212,10 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   const skills = skillBundles(hub, r);
   if (chosen && !nodeCan(hub, m, CAP_PROFILE_NAMES)) chosen = oldNodeLaunch(chosen);
+  const chip = options.chip;
+  if (chip && (!chosen || chosen.model !== chip.model || chosen.effort !== chip.effort || speedOf(chosen) !== chip.speed)) {
+    throw ExecutorError.failed(m, "launch", "This agent's assigned model, effort or speed is no longer available. Restore the model chip and retry.");
+  }
   const system = input.systemPrompt?.trimEnd();
   let systemPrompt: string | undefined;
   let prompt = input.prompt;
@@ -238,6 +243,10 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   } catch (error) {
     console.warn(`vault: variables not brought up to date before a launch: ${(error as Error).message}`);
   }
+  if (call.exactModel && !link(hub).can(m, CAP_EXACT_MODEL)) {
+    if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
+    throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned model chip. Update its node and retry.");
+  }
   if (options.exactReview && !link(hub).can(m, CAP_EXACT_REVIEW)) {
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
@@ -246,8 +255,8 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   requireCodex(hub, m, "launch", model);
   const onHanded = input.beforeDispatch?.();
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS, onHanded);
-  if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
-    throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
+  if ((call.exactModel || call.exactReview) && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
+    throw ExecutorError.failed(m, "launch", call.exactModel ? "The machine did not confirm the assigned model chip." : "The machine did not confirm the assigned review model and effort.");
   }
   if (options.leadChoice && (out.kind !== "launched" || out.summary.sessionId !== sessionId || out.summary.model !== model || out.summary.effort !== chosen?.effort)) {
     // Retire only the id we minted, never a different session named by an invalid reply.

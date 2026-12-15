@@ -1,6 +1,8 @@
 // What actually entered the lead's current turn. Dispatch supplies the references, the node says which runs
 // started together. Neither the model's calls nor chat's recipient hints can select a person or an order here.
 import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import { ToolError } from "../../shared/errors.ts";
+import { unambiguousChips } from "../../shared/model_chips.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
@@ -223,4 +225,16 @@ export function turnMessages(hub: Hub, r: ProjectRef, thread: ThreadRef): { turn
 export function requester(hub: Hub, r: ProjectRef): PersonRef | undefined {
   const origin = leadOrigin(hub, r);
   return origin.kind === "person" ? origin.person : undefined;
+}
+
+export function turnChips(hub: Hub, project: ProjectRef) {
+  const lead = new LeadRecords(hub.db).leadGet(project);
+  if (!lead || lead.removed) return [];
+  const turn = turnMessages(hub, project, threadOf(lead));
+  const chips = unambiguousChips((turn?.messageIds ?? []).flatMap(id => {
+    const message = chat(hub).byId(id);
+    return message?.author === "human" && !message.history && !message.turnStopped && same(message.projectRef, project) ? [message.chips ?? []] : [];
+  }));
+  if (!chips) throw new ToolError("invalid", "These messages have different model chips. Give requestedBy: the id of the message this order is for.");
+  return chips;
 }

@@ -415,6 +415,7 @@ export class Reviews implements ReviewGate {
     }
     const sameHead = prior?.headSha === change.headSha && prior.patchId === change.patchId;
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
+      chips: prior?.chips,
       writer: sameHead && prior.writer !== undefined ? prior.writer : change.taskId ?? null,
       delivered: sameHead ? prior.delivered : undefined, deliveryError: sameHead ? prior.deliveryError : undefined,
       amended: prior?.amended, retained, retiring: prior?.retiring,
@@ -500,8 +501,10 @@ export class Reviews implements ReviewGate {
       };
       try {
         const task = await this.host.spawnReview({ projectRef: change.projectRef, workstreamId: change.workstreamId,
+          ...(run.chips ? { chips: run.chips } : {}),
+          ...(change.taskId ? { taskId: change.taskId } : {}),
           by: REVIEWS_BY, title: reviewTitle(pull?.title, change.prNumber), prompt, pr: change.prUrl,
-          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind });
+          model: slot.model, reasoning: slot.effort, ...(slot.speed ? { speed: slot.speed } : {}), company, lane: "reviewer", onReviewCreated: bind });
         if (!slot.taskId) bind(task.taskId);
       } catch (error) {
         slot.failure = redact(oneLine(String(error), 500));
@@ -701,9 +704,9 @@ export class Reviews implements ReviewGate {
         const { change, assignment } = current();
         const issue = reviewerError(input.reviewers, assignment.models);
         if (issue) throw new ToolError("invalid", issue);
-        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort]).sort());
+        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort, slot.speed]).sort());
         if (picks(assignment.reviewers) === picks(input.reviewers)) throw new ToolError("invalid", "Choose a different reviewer list.");
-        const slots: Slot[] = input.reviewers.map(({ model, effort }) => ({ model, effort, mandate: "exact" }));
+        const slots: Slot[] = roster(input.reviewers).map(slot => ({ ...slot, mandate: "exact" }));
         const retained = [...(run.retained ?? []), ...(run.settled?.filter(f => f.bucket === "note") ?? [])];
         const earlier = this.prior(change.changeId, run, retained);
         const retiring = [...(run.retiring ?? [])];
@@ -714,6 +717,7 @@ export class Reviews implements ReviewGate {
           if (retired.changes) retiring.push(slot.taskId);
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
+          chips: run.chips,
           previous: run.settled ? (earlier.length ? run.headSha : undefined) : run.previous,
           slots, earlier, retained, retiring, writer: run.writer, delivered: run.delivered, deliveryError: run.deliveryError };
         const superseded = getCouncil(this.db, change.changeId)?.choice;
@@ -732,7 +736,7 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => void) {
+  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change, run: Run) => void) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.projectRef.projectId !== project.projectId || change.projectRef.machineId !== project.machineId)
@@ -745,7 +749,7 @@ export class Reviews implements ReviewGate {
       const kind = reviewRequestKind(run, input);
       if (!kind || getCouncil(this.db, change.changeId)?.needsYou || this.override(change))
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
-      authorize?.(change);
+      authorize?.(change, run);
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];

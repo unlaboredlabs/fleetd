@@ -1,5 +1,5 @@
 // Shared by the two trains. A slot is a lead assignment, not a provider, a vote or a suggestion.
-import type { AiModel, ReviewSlot } from "../../shared/contracts.ts";
+import type { AiModel, ModelChip, ReviewSlot } from "../../shared/contracts.ts";
 import { companyOf, tierOf } from "../../shared/ai_models.ts";
 import { changedLines } from "../../shared/diff.ts";
 import type { StoredFinding } from "./council_view.ts";
@@ -13,6 +13,7 @@ export type ReviewDecision = {
   number: number;
   headSha: string;
   request: string;
+  requestedBy?: string;
   action: "plan" | "retry" | "fix" | "recheck";
   reviewers?: Reviewer[];
   groups?: { ids: string[] }[];
@@ -24,7 +25,7 @@ export function reviewerError(reviewers: readonly Reviewer[] | undefined, offere
   for (const pick of reviewers) {
     if (pick?.mandate !== undefined && pick.mandate !== "required" && pick.mandate !== "exact") return "Invalid reviewer mandate.";
     const model = offered.find(m => m.id === pick?.model && !m.fast && m.refused === undefined);
-    if (!model || !model.efforts.includes(pick.effort)) return `Unavailable reviewer or effort: ${pick?.model} (${pick?.effort}).`;
+    if (!model || !(model.efforts.length ? model.efforts.includes(pick.effort) : pick.effort === model.defaultEffort)) return `Unavailable reviewer or effort: ${pick?.model} (${pick?.effort}).`;
   }
   return undefined;
 }
@@ -37,7 +38,7 @@ export function replanError(current: readonly Reviewer[], proposed: readonly Rev
   const available = proposed.filter(s => nextExact || s.mandate === "required");
   for (const slot of current) {
     if (!exact && !slot.mandate) continue;
-    const match = available.findIndex(s => s.model === slot.model && s.effort === slot.effort);
+    const match = available.findIndex(s => s.model === slot.model && s.effort === slot.effort && s.speed === slot.speed);
     if (match < 0) return `The person mandated ${slot.model} at ${slot.effort} effort. Restore that choice. Edits to instructions apply only to future assignments.`;
     available.splice(match, 1);
   }
@@ -105,6 +106,7 @@ export type Slot = Reviewer & {
 };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
+  chips?: ModelChip[];
   generation?: string;
   amended?: true;
   retained?: StoredFinding[];
@@ -127,7 +129,9 @@ export type Run = {
   answered?: string;
 };
 
-export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, mandate }) => ({ model, effort, ...(mandate ? { mandate } : {}) }));
+export const roster = (slots: readonly Slot[]): Reviewer[] => slots.map(({ model, effort, speed, mandate }) => ({
+  model, effort, ...(speed ? { speed } : {}), ...(mandate ? { mandate } : {}),
+}));
 export const openFindings = (run: Run) => (run.settled ?? run.earlier).filter(f => f.bucket === "must");
 
 export function reviewRequestKind(run: Run, input: ReviewDecision, pending = run.pending): Pending["kind"] | undefined {

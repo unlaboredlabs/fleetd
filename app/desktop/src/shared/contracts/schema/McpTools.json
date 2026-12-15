@@ -708,6 +708,55 @@
       ],
       "type": "object"
     },
+    "AiChipModel": {
+      "type": "object",
+      "properties": {
+        "model": { "$ref": "#/$defs/ModelName" },
+        "name": { "type": "string" },
+        "efforts": { "type": "array", "items": { "$ref": "#/$defs/Effort" } },
+        "speeds": { "type": "array", "items": { "type": "string", "enum": ["fast", "ultrafast"] } }
+      },
+      "required": ["model", "name", "efforts", "speeds"]
+    },
+    "AiChipCatalogInput": { "type": "object" },
+    "AiChipCatalogOutput": {
+      "type": "object",
+      "properties": { "models": { "type": "array", "items": { "$ref": "#/$defs/AiChipModel" } } },
+      "required": ["models"]
+    },
+    "AiPreset": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "model": { "$ref": "#/$defs/ModelName" },
+        "effort": { "$ref": "#/$defs/Effort" },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] }
+      },
+      "required": ["name", "model"]
+    },
+    "AiPresetsGetInput": { "type": "object" },
+    "AiPresetsGetOutput": {
+      "type": "object",
+      "properties": { "presets": { "type": "array", "items": { "$ref": "#/$defs/AiPreset" } } },
+      "required": ["presets"]
+    },
+    "AiPresetAddInput": { "$ref": "#/$defs/AiPreset" },
+    "AiPresetAddOutput": { "$ref": "#/$defs/AiPresetsGetOutput" },
+    "AiPresetRenameInput": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "newName": { "type": "string", "minLength": 1, "maxLength": 64 }
+      },
+      "required": ["name", "newName"]
+    },
+    "AiPresetRenameOutput": { "$ref": "#/$defs/AiPresetsGetOutput" },
+    "AiPresetDeleteInput": {
+      "type": "object",
+      "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 64 } },
+      "required": ["name"]
+    },
+    "AiPresetDeleteOutput": { "$ref": "#/$defs/AiPresetsGetOutput" },
     "AiModelAddInput": {
       "description": "Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked.",
       "properties": {
@@ -4383,6 +4432,11 @@
     },
     "ChatSendInput": {
       "properties": {
+        "chips": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "defs.json#/$defs/ChatChip" }
+        },
         "attachments": {
           "description": "From attachment_put.",
           "items": {
@@ -10376,6 +10430,8 @@
         "agents_list.output": {
           "$ref": "#/$defs/AgentsListOutput"
         },
+        "ai_chip_catalog.input": { "$ref": "#/$defs/AiChipCatalogInput" },
+        "ai_chip_catalog.output": { "$ref": "#/$defs/AiChipCatalogOutput" },
         "ai_model_add.input": {
           "$ref": "#/$defs/AiModelAddInput"
         },
@@ -10412,6 +10468,14 @@
         "ai_picks_set.output": {
           "$ref": "#/$defs/AiPicksSetOutput"
         },
+        "ai_preset_add.input": { "$ref": "#/$defs/AiPresetAddInput" },
+        "ai_preset_add.output": { "$ref": "#/$defs/AiPresetAddOutput" },
+        "ai_preset_delete.input": { "$ref": "#/$defs/AiPresetDeleteInput" },
+        "ai_preset_delete.output": { "$ref": "#/$defs/AiPresetDeleteOutput" },
+        "ai_preset_rename.input": { "$ref": "#/$defs/AiPresetRenameInput" },
+        "ai_preset_rename.output": { "$ref": "#/$defs/AiPresetRenameOutput" },
+        "ai_presets_get.input": { "$ref": "#/$defs/AiPresetsGetInput" },
+        "ai_presets_get.output": { "$ref": "#/$defs/AiPresetsGetOutput" },
         "antigravity_status.input": {
           "$ref": "#/$defs/AntigravityStatusInput"
         },
@@ -11940,6 +12004,8 @@
         "agent_work.output",
         "agents_list.input",
         "agents_list.output",
+        "ai_chip_catalog.input",
+        "ai_chip_catalog.output",
         "ai_model_add.input",
         "ai_model_add.output",
         "ai_model_remove.input",
@@ -11952,6 +12018,14 @@
         "ai_picks_get.output",
         "ai_picks_set.input",
         "ai_picks_set.output",
+        "ai_preset_add.input",
+        "ai_preset_add.output",
+        "ai_preset_delete.input",
+        "ai_preset_delete.output",
+        "ai_preset_rename.input",
+        "ai_preset_rename.output",
+        "ai_presets_get.input",
+        "ai_presets_get.output",
         "antigravity_status.input",
         "antigravity_status.output",
         "app_build_report.input",
@@ -19691,6 +19765,7 @@
     },
     "ReviewSlot": {
       "properties": {
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "effort": {
           "$ref": "#/$defs/Effort"
         },

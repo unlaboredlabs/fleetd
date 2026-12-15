@@ -5,6 +5,7 @@ import type {
   ArtifactPublished,
   AttachmentRef,
   ChatAuthor,
+  ChatChip,
   ChatClient,
   ChatDelivery,
   ChatHistorySource,
@@ -71,6 +72,7 @@ export type NewMessage = {
   lead?: LeadText;
   /** Structured `@bot` and `@person` mentions carried by a human message. */
   mentions?: ChatMention[];
+  chips?: ChatChip[];
   /** Cross-bot `@mention` copy or mirrored reply: the other bot's chat and message it came from. */
   mentionFrom?: ChatMentionOrigin;
   person?: PersonRef;
@@ -129,6 +131,7 @@ export function serialize(m: ChatMessage): string {
     "by",
     "lead",
     "mentions",
+    "chips",
     "mentionFrom",
     "person",
     "for",

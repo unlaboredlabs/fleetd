@@ -1,9 +1,26 @@
 import { expect, test } from "bun:test";
 import { uuidFrom } from "../src/hub/executor/ids.ts";
 import { launchCall, oldNodeLaunch } from "../src/hub/executor/launch_call.ts";
+import { speedOf, listModels } from "../src/shared/ai_models.ts";
+import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
+import { spec } from "../src/node/runner/codex_spec.ts";
 
 const input = { projectId: "p", prompt: "Do it.", profile: "high", runtimeMode: "full-access", clientRequestId: "r1" } as const;
 const got = { title: "Do it", runner: "claude", rules: { allow: ["Bash"], deny: ["WebFetch"] }, skills: [], prompt: "Do it." } as never;
+
+test("an explicit spawn speed reaches the Codex spec for both agents and exact reviewers", () => {
+  const offered = listModels(["openai", "claude"]);
+  const agents = { model: "gpt-6.3-astra", effort: "high", fast: false } as const;
+  const on = resolveRunsOn({ kind: "write", model: agents.model, reasoning: "high", speed: "fast" }, agents, offered);
+  for (const exactReview of [false, true]) {
+    const launch = launchCall("devbox", input, exactReview ? { exactReview: true, model: [on.model, on.effort] } : {},
+      { ...(got as object), chosen: { ...on, profile: "p" } } as never);
+    const speed = speedOf(launch);
+    expect(spec({ cwd: "/", addDirs: [], model: launch.model!, effort: launch.effort!, approval: false, deny: [], allow: [], ask: [],
+      stateFile: "state", apiKey: true, mcpConfig: "{}", ...(speed ? { speed } : {}) }).serviceTier).toBe("priority");
+  }
+  expect(speedOf(resolveRunsOn({ kind: "read", model: "claude-fable-5-2", speed: "fast" }, agents, offered))).toBeUndefined();
+});
 
 test("a launch's call names its session and run from the request, so a retry is the same session", () => {
   const call = launchCall("m1", input, {}, got);

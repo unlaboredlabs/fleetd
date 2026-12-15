@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: spawn all independent writers this turn; set reviewers per instructions (models and effort). Review needs pr. repo defaults to the PR's or bot's. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. Results wake you.",
+   "description": "Start an agent. title: outcome, no ids. Spawn independent writers together. Set reviewers per instructions. Match model chips exactly. Review needs pr. Full board queues. Results wake you.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -23,7 +23,7 @@
       "type": "string"
      },
      "notDuplicateOf": {
-      "description": "The ids it was refused for (`T12`, `C7`).",
+      "description": "Refused ids (T12, C7).",
       "items": {
        "maxLength": 300,
        "minLength": 1,
@@ -35,14 +35,14 @@
       "type": "array"
      },
      "notDuplicateWhy": {
-      "description": "One line; kept in the hub's log.",
+      "description": "Why distinct, logged.",
       "maxLength": 200,
       "minLength": 1,
       "pattern": "^[^\\r\\n]*$",
       "type": "string"
      },
      "paths": {
-      "description": "Files a writer will change (`app/theme.ts`, `app/settings/**`), matched against work in flight.",
+      "description": "Files a writer will change (app/theme.ts, app/settings/**).",
       "items": {
        "maxLength": 500,
        "minLength": 1,
@@ -64,6 +64,7 @@
      "qa": {
       "type": "boolean"
      },
+     "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
      "reasoning": {
       "enum": [
        "low",
@@ -110,6 +111,7 @@
          ],
          "type": "string"
         },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "mandate": {
          "type": "string",
          "enum": [
@@ -2171,9 +2173,10 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Plan, retry failed slots, fix (group duplicates) or recheck with reason (request may be an open must-fix id). Keep mandates.",
+   "description": "Plan, retry, fix (group duplicates) or recheck with reason (request may be an open must-fix id). Keep mandates.",
    "inputSchema": {
     "properties": {
+     "requestedBy": { "type": "string", "pattern": "^(writer|m[1-9][0-9]*)$" },
      "repo": {
       "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
       "type": "string"
@@ -2224,6 +2227,7 @@
          ],
          "type": "string"
         },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
         "mandate": {
          "type": "string",
          "enum": [
@@ -3168,6 +3172,7 @@
    "/qa": {
     "expected": "a boolean"
    },
+   "/speed": { "variants": ["fast", "ultrafast"], "expected": "string or map" },
    "/reasoning": {
     "variants": [
      "low",
@@ -3196,6 +3201,7 @@
     "fields": [
      "model",
      "effort",
+     "speed",
      "mandate"
     ],
     "expected": "struct Reviewer"
@@ -3203,6 +3209,7 @@
    "/reviewers/*/model": {
     "expected": "a string"
    },
+   "/reviewers/*/speed": { "variants": ["fast", "ultrafast"], "expected": "string or map" },
    "/reviewers/*/effort": {
     "variants": [
      "low",
@@ -4505,6 +4512,7 @@
     "fields": [
      "model",
      "effort",
+     "speed",
      "mandate"
     ],
     "expected": "struct Reviewer"
@@ -4512,6 +4520,7 @@
    "/reviewers/*/model": {
     "expected": "a string"
    },
+   "/reviewers/*/speed": { "variants": ["fast", "ultrafast"], "expected": "string or map" },
    "/reviewers/*/effort": {
     "variants": [
      "low",
