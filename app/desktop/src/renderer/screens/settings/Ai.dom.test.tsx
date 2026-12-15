@@ -10,7 +10,7 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-util";
-import { AiPage } from "./Ai";
+import { AiPage, PersonalPlans } from "./Ai";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
