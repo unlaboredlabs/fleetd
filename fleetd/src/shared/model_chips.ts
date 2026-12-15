@@ -1,5 +1,6 @@
 import type { AiChipModel, AiModel, ModelChip } from "./contracts.ts";
 import { defaultEffortOf, SPEEDS } from "./ai_models.ts";
+import { effortsOf } from "./efforts.ts";
 
 export function chipCatalog(models: readonly AiModel[]): AiChipModel[] {
   return models.filter(model => !model.off && !model.fast && model.refused === undefined).map(model => ({
@@ -15,7 +16,12 @@ export function chipError(chip: ModelChip, models: readonly AiChipModel[]): stri
 }
 
 const level = (chip: ModelChip) => chip.effort ?? defaultEffortOf(chip.model);
-const label = (chip: ModelChip) => `${chip.model} ${level(chip)} ${chip.speed ?? "standard"}`;
+const label = (chip: ModelChip) => `${chip.model} ${effortsOf(chip.model).length ? level(chip) : `(no reasoning control; omit reasoning, use reviewer effort ${defaultEffortOf(chip.model)})`} ${chip.speed ?? "standard"}`;
+
+export function unambiguousChips(sets: ModelChip[][]): ModelChip[] | undefined {
+  const first = sets[0] ?? [];
+  return sets.every(set => set.length === first.length && set.every(chip => !chipMismatch(first, chip)) && first.every(chip => !chipMismatch(set, chip))) ? first : undefined;
+}
 
 export function chipMismatch(chips: readonly ModelChip[], pick: ModelChip): string | undefined {
   if (!chips.length || chips.some(chip => chip.model === pick.model && level(chip) === level(pick) && chip.speed === pick.speed)) return;
@@ -24,5 +30,5 @@ export function chipMismatch(chips: readonly ModelChip[], pick: ModelChip): stri
 
 export function chipInstructions(chips: readonly ModelChip[]): string {
   if (!chips.length) return "";
-  return `Model chips in order: ${chips.map(label).join(", ")}. Follow the sentence to assign them. Every spawn and reviewer must match one exactly: model, reasoning (reviewer: effort) and speed. Omit speed for standard.`;
+  return `Model chips in order: ${chips.map(label).join(", ")}. Follow the sentence to assign them. Set requestedBy to this message id when briefing, including when steering an existing order before spawning. Every spawn and reviewer must match one exactly: model, reasoning (reviewer: effort) and speed. Omit speed for standard.`;
 }

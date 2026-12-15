@@ -495,6 +495,7 @@ export class Reviews implements ReviewGate {
       };
       try {
         const task = await this.host.spawnReview({ projectRef: change.projectRef, workstreamId: change.workstreamId,
+          ...(change.taskId ? { taskId: change.taskId } : {}),
           by: REVIEWS_BY, title: reviewTitle(pull?.title, change.prNumber), prompt, pr: change.prUrl,
           model: slot.model, reasoning: slot.effort, ...(slot.speed ? { speed: slot.speed } : {}), company, lane: "reviewer", onReviewCreated: bind });
         if (!slot.taskId) bind(task.taskId);

@@ -45,7 +45,7 @@ import { started } from "../src/node/sessions/state.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import type { RunInfo, SessionSummary } from "../src/shared/sessions.ts";
-import { nodeRuns, nodeTurn } from "./lead-input.ts";
+import { answering, nodeRuns, nodeTurn } from "./lead-input.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
 const otherBot = { ...bot, projectId: "another" };
@@ -110,6 +110,35 @@ test("only structured chips from a person reach the lead and bind the order open
   nodeTurn(hub, thread, [plain]);
   expect(orderChips(hub, open(plain))).toEqual([]);
   expect(orderChips(hub, workstreams(hub).open({ projectRef: bot, channel: "lead", text: "Report", by: "lead", clientRequestId: "cited", requestedBy: message.messageId }).workstreamId)).toEqual(chips);
+});
+
+test("one person's mixed turn requires requestedBy and never shares chips between asks", async () => {
+  const { hub, open, said } = setup();
+  const ask = (text: string, model?: string) => {
+    const { message } = chat(hub).add(bot, { author: "human", person: member, text, delivery: "turn", ...(model ? { chips: [{ model, effort: "high" }] } : {}) });
+    said.set(text, message.messageId);
+    return message;
+  };
+  const plain = ask("Login bug");
+  const first = ask("Export", "gpt-6.3-astra");
+  const second = ask("Import", "claude-opus-5-5");
+  answering(hub, bot, first, second);
+  expect(() => open()).toThrow("requestedBy");
+  expect(orderChips(hub, open("Export"))).toEqual(first.chips!);
+  expect(orderChips(hub, open("Import"))).toEqual(second.chips!);
+  answering(hub, bot, plain, first);
+  expect(() => open()).toThrow("requestedBy");
+  const old = open("Login bug");
+  expect(orderChips(hub, old)).toEqual([]);
+  registerLeadCalls(hub);
+  const edit = (requestedBy?: string) => leadCalls(hub).handler("brief_create")!(
+    { projectRef: bot, by: "lead", agent: { kind: "lead" } },
+    { op: "brief_create", workstreamId: old, requestedBy, brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } } as never,
+  );
+  await edit();
+  expect(orderChips(hub, old)).toEqual([]);
+  await edit(first.messageId);
+  expect(orderChips(hub, old)).toEqual(first.chips!);
 });
 
 test("an automation draft and the direct request starting the lead have independent turns", async () => {

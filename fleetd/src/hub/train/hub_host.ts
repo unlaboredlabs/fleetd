@@ -9,7 +9,7 @@ import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "../leads/index.ts";
-import { orderChips } from "../leads/chips.ts";
+import { reviewChips } from "../leads/chips.ts";
 import { busy } from "../leads/stalled.ts";
 import { orderRefusal, providerOf, taskKey } from "../model_accounts/index.ts";
 import { orderRefusal as claudeRefusal, taskAccountKey } from "../claude_accounts/index.ts";
@@ -31,7 +31,7 @@ import { Repeats, warnHourly } from "./repeats.ts";
 import { TRAIN_BY, writersBranch } from "./service.ts";
 
 /** The caller a task operation is made as: the project, and `by` on whatever it writes. */
-export type TaskCaller = { projectRef: ProjectRef; by: string };
+export type TaskCaller = { projectRef: ProjectRef; by: string; chips?: ReturnType<typeof reviewChips> };
 
 /** `hub.peek("tasks")`, the tasks area's service (T2343). */
 export type TasksPort = {
@@ -243,7 +243,8 @@ export class HubHost implements TrainHost {
 
   async spawnReview(spawn: ReviewSpawn): Promise<TaskView> {
     let reviewProfile = spawn.profile;
-    const checker = spawn.screens && orderChips(this.hub, spawn.workstreamId)[0];
+    const chips = reviewChips(this.hub, spawn);
+    const checker = spawn.screens && chips[0];
     if (checker) {
       reviewProfile = this.profileFor(pinned({ model: checker.model, reasoning: checker.effort ?? defaultEffortOf(checker.model), ...speedFlags(checker.speed) }, true));
     } else if (reviewProfile === undefined && spawn.model !== undefined) {
@@ -252,7 +253,7 @@ export class HubHost implements TrainHost {
       reviewProfile = this.profileFor(on);
     }
     const task = await this.tasks().spawn(
-      { projectRef: spawn.projectRef, by: spawn.by },
+      { projectRef: spawn.projectRef, by: spawn.by, chips },
       {
         workstreamId: spawn.workstreamId,
         title: spawn.title,

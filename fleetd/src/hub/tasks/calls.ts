@@ -5,7 +5,7 @@ import { internalError, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import { type LaunchAt, requireTurnAccount } from "../leads/order_account.ts";
-import { leadChips } from "../leads/chips.ts";
+import { orderChips } from "../leads/chips.ts";
 import { modelOf } from "./ports.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
@@ -105,7 +105,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
-      const chips = leadChips(hub, r, spawn.workstreamId);
+      const chips = orderChips(hub, spawn.workstreamId);
       if (chips.length) spawn.chipBound = true;
       else if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
       requireTurnAccount(hub, caller, spawn.workstreamId, undefined, await spawnLaunch(hub, t, r, spawn));

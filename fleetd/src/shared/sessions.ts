@@ -174,6 +174,7 @@ export type SessionLaunch = {
   effort?: Effort;
   /** CAP_EXACT_REVIEW: require this model and effort on every start and resume. */
   exactReview?: true;
+  exactModel?: true;
   /** Fast: Claude Code's fast mode, OpenAI's Fast service tier. Also set with `ultrafast`, for nodes from before it. */
   fast?: boolean;
   /** OpenAI's Ultrafast service tier; `fast` is set too. */

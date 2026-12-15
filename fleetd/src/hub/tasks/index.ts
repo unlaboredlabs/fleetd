@@ -29,7 +29,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { shortName, speedOf } from "../../shared/ai_models.ts";
-import { bindChips, bindReviewers, orderChips, requireChip } from "../leads/chips.ts";
+import { bindReviewers, orderChips, requireChip } from "../leads/chips.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
@@ -2169,7 +2169,7 @@ export class Tasks {
       if (ws.state !== "open") {
         throw leadError("invalid", `Workstream ${input.workstreamId} is ${ws.state}; tasks run only for open workstreams.`);
       }
-      const chips = caller.chips?.length ? caller.chips : orderChips(this.hub, input.workstreamId);
+      const chips = caller.chips ?? orderChips(this.hub, input.workstreamId);
       if (chips.length && !input.reviewProfile) {
         requireChip(chips, { model: input.model ?? "", ...(input.reasoning ? { effort: input.reasoning } : {}), ...(input.speed ? { speed: input.speed } : {}) }, "Agent");
       }
@@ -2241,8 +2241,8 @@ export class Tasks {
       try {
         task = this.db.transaction(() => {
           const created = TaskRecords.create(this.db, draft);
-          if (chip) this.db.query("UPDATE tasks SET model_chip = ? WHERE n = ?").run(JSON.stringify(chip), Number(created.taskId.slice(1)));
-          if (caller.chips?.length) bindChips(this.hub, input.workstreamId, caller.chips);
+          if (chip) this.db.query("UPDATE tasks SET model_chip = ?, model_chips = ? WHERE n = ?")
+            .run(JSON.stringify(chip), JSON.stringify(chips), Number(created.taskId.slice(1)));
           if (reviewers) {
             this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(roster(reviewers)), Number(created.taskId.slice(1)));
           }

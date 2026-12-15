@@ -127,6 +127,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(options.exactReview ? { exactReview: true as const } : {}),
+    ...(options.chip && !options.exactReview ? { exactModel: true as const } : {}),
     // An Ultrafast launch carries `fast` too, so a node from before speeds runs it in Fast; on a person's ChatGPT
     // sign-in it runs in Fast (Codex sends Ultrafast only on an OpenAI API key).
     ...(speed?.fast || speed?.ultrafast ? { fast: true } : {}),

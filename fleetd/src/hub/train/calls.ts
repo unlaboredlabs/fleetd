@@ -6,7 +6,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
 import type { ReviewDecision } from "../reviews/plan.ts";
 import { requireChangeOrders, requireOrderAccount } from "../leads/order_account.ts";
-import { bindReviewers, leadChips } from "../leads/chips.ts";
+import { bindReviewers, reviewChips } from "../leads/chips.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
@@ -76,7 +76,7 @@ export function registerLeadCalls(hub: Hub): void {
     const decision = call as unknown as ReviewDecision;
     return trainArea(hub).reviews.decide(caller.projectRef, decision, change => {
       requireChangeOrders(hub, caller.projectRef, change);
-      if (decision.reviewers) decision.reviewers = bindReviewers(leadChips(hub, caller.projectRef, change.workstreamId), decision.reviewers);
+      if (decision.reviewers) decision.reviewers = bindReviewers(reviewChips(hub, change), decision.reviewers);
     });
   });
   calls.register("review_choose", (caller, call) => leadReviewChoose(hub, caller, call));

@@ -24,7 +24,7 @@ export function reviewerError(reviewers: readonly Reviewer[] | undefined, offere
   for (const pick of reviewers) {
     if (pick?.mandate !== undefined && pick.mandate !== "required" && pick.mandate !== "exact") return "Invalid reviewer mandate.";
     const model = offered.find(m => m.id === pick?.model && !m.fast && m.refused === undefined);
-    if (!model || !model.efforts.includes(pick.effort)) return `Unavailable reviewer or effort: ${pick?.model} (${pick?.effort}).`;
+    if (!model || !(model.efforts.length ? model.efforts.includes(pick.effort) : pick.effort === model.defaultEffort)) return `Unavailable reviewer or effort: ${pick?.model} (${pick?.effort}).`;
   }
   return undefined;
 }

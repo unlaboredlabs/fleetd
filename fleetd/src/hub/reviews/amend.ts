@@ -5,7 +5,7 @@ import type { Caller } from "../api/registry.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
 import { requireChangeOrders } from "../leads/order_account.ts";
-import { orderChips, requireChip } from "../leads/chips.ts";
+import { reviewChips, requireChip } from "../leads/chips.ts";
 import { administrator } from "../people/tools.ts";
 import { trainArea } from "../train/index.ts";
 
@@ -37,7 +37,7 @@ export async function amendReview(hub: Hub, caller: Caller, input: ReviewAmendIn
   owner(hub, caller);
   await trainArea(hub).reviews.amend(input, change => {
     authorize(hub, caller, change);
-    const chips = orderChips(hub, change.workstreamId);
+    const chips = reviewChips(hub, change);
     for (const reviewer of input.reviewers) requireChip(chips, reviewer, "Reviewer");
   }, (change, before, after, supersededChoice) => {
     const target = `${change.repo}#${change.prNumber}`;

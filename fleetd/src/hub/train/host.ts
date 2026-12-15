@@ -53,6 +53,7 @@ export type EventView = { seq: number; eventType: string; data: unknown };
 /** A review task as Tasks.spawn takes it; `profile` or `model`+`reasoning` pins an assigned reviewer to its exact profile. */
 export type ReviewSpawn = {
   projectRef: ProjectRef;
+  taskId?: string;
   by: string;
   workstreamId: string;
   title: string;

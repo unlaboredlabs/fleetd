@@ -12,7 +12,7 @@ import { leadWakes } from "./seams.ts";
 import { checkQueued, leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
 import { askedBy } from "./requested_by.ts";
-import { turnAskers, turnChipSets } from "./inputs.ts";
+import { turnAskers, turnChips } from "./inputs.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
@@ -123,7 +123,7 @@ export class Workstreams {
       clientRequestId: input.clientRequestId,
       ...(input.automationRevision ? { automationRevision: input.automationRevision } : {}),
       ...(asker ? { startedBy: asker.person } : {}),
-      ...(input.channel === "lead" ? { chips: asker?.message?.chips ?? turnChipSets(this.hub, input.projectRef).flat() } : {}),
+      ...(input.channel === "lead" ? { chips: asker?.message ? asker.message.chips ?? [] : turnChips(this.hub, input.projectRef) } : {}),
     });
     const id = workstream.workstreamId;
     if (created && input.channel === "lead") {

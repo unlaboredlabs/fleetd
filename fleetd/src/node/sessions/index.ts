@@ -1632,7 +1632,7 @@ export class SessionService {
 
   #launchOnce(launch: SessionLaunch): Promise<SessionOutput> {
     const id = launch.sessionId;
-    const assignment = launch.exactReview ? JSON.stringify([launch.model, launch.effort,
+    const assignment = launch.exactReview || launch.exactModel ? JSON.stringify([launch.exactModel, launch.model, launch.effort, launch.fast, launch.ultrafast,
       launch.workspace.type === "detached" ? launch.workspace.head : undefined]) : undefined;
     const running = this.#launching.get(id);
     if (running) {
@@ -1662,12 +1662,17 @@ export class SessionService {
     const stages = new Stages("node launch", id);
     const existing = this.store.session(id);
     if (launch.exactReview && (!launch.model || !launch.effort)) throw invalid("A review assignment needs a model and effort.");
+    if (launch.exactModel && (!launch.model || !launch.effort)) throw invalid("A model chip needs a model and effort.");
     const assignedHead = launch.workspace.type === "detached" ? launch.workspace.head : undefined;
     if (launch.exactReview && (!assignedHead || !/^[0-9a-f]{40}$/u.test(assignedHead))) {
       throw invalid("A review requires a detached checkout of the assigned head.");
     }
     if (existing) {
       if (existing.local.takeoverFailed) throw invalid(`session ${id} failed to take over its working folder`);
+      if (launch.exactModel !== existing.local.exactModel || (launch.exactModel && (launch.model !== existing.summary.model ||
+          launch.effort !== existing.summary.effort || !!launch.fast !== !!existing.local.fast || !!launch.ultrafast !== !!existing.local.ultrafast))) {
+        throw invalid("The assigned model chip changed.");
+      }
       if ((launch.exactReview || existing.local.exactReview) && (launch.exactReview !== existing.local.exactReview ||
           launch.model !== existing.summary.model || launch.effort !== existing.summary.effort ||
           assignedHead !== existing.local.baseRef)) throw invalid("The review assignment changed.");
@@ -1751,8 +1756,8 @@ export class SessionService {
     const at = nowIso();
     const profile = launch.profile ?? claude.profileOf(launch.model ?? "", launch.effort ?? "high");
     const own = claude.profileModel(profile);
-    const model = launch.profile || launch.exactReview ? (launch.model ?? own.model) : own.model;
-    const effort = launch.profile || launch.exactReview ? (launch.effort ?? own.effort) : own.effort;
+    const model = launch.profile || launch.exactReview || launch.exactModel ? (launch.model ?? own.model) : own.model;
+    const effort = launch.profile || launch.exactReview || launch.exactModel ? (launch.effort ?? own.effort) : own.effort;
     const title = launch.title ?? [...(launch.prompt.split("\n")[0] ?? "")].slice(0, 80).join("");
     // A task's share of the machine is a standing rule like its brief's: it joins the system prompt.
     const ownHomeNote = agentHomesHere() && hostedOf(launch.place) === undefined ? homeBriefLine(this.#userHome()) : "";
@@ -1793,6 +1798,7 @@ export class SessionService {
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
         ...(launch.exactReview ? { exactReview: true } : {}),
+        ...(launch.exactModel ? { exactModel: true } : {}),
         ...(launch.keyFallback ? { keyFallback: true } : {}),
         ...(launch.onepassword ? { onepassword: launch.onepassword } : {}),
         ...(hostedOf(launch.place) ? { hosted: hostedOf(launch.place) } : {}),
@@ -2478,7 +2484,7 @@ export class SessionService {
     }
     const auth = antigravity.authOf(authEnv);
     const acp = antigravity.spec({
-      exactReview: row.local.exactReview,
+      exactReview: row.local.exactReview ?? row.local.exactModel,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
       mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
@@ -2567,7 +2573,7 @@ export class SessionService {
     const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
     const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
     const launch = codex.spec({
-      exactReview: row.local.exactReview,
+      exactReview: row.local.exactReview ?? row.local.exactModel,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
       mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
@@ -3709,7 +3715,7 @@ export class SessionService {
     if (codex.codexModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     const cooling = !refused && state.isModelCooling(failure, row.summary.model);
-    if ((!refused && !cooling) || !row.local.profile || row.local.exactReview) return false;
+    if ((!refused && !cooling) || !row.local.profile || row.local.exactReview || row.local.exactModel) return false;
     const own = claude.profileModel(row.local.profile);
     if (row.summary.model === own.model || this.#retries.has(runId)) return false;
     this.#retries.set(runId, 0);
