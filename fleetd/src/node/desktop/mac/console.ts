@@ -1,7 +1,6 @@
 // Whether the node's own GUI session is the one on the Mac's screen, unlocked (crates/fleetd/src/node/desktop/mac/
 // console.rs): the only state in which macOS gives a session its screen's frames and takes its input events. A session
-// switched to the background (Fast User Switching) or locked gets black frames and has its input dropped, so a Mac
-// screen starts only while this holds, checked at every start.
+// switched to the background (Fast User Switching) or locked gets black frames and has its input dropped.
 //
 // macOS says it in the IORegistry's root (`ioreg -n Root -d1 -a`, a property list): `IOConsoleUsers` lists each
 // logged-in session with its uid, `kCGSSessionOnConsoleKey` while it is the one on the screen, and
@@ -25,13 +24,13 @@ export function consoleBlocked(console: Console, user: string): string | undefin
     case "on_screen":
       return undefined;
     case "locked":
-      return `the Mac's screen is locked: unlock it at the Mac as ${user}, and turn the screen lock off for ${user} (System Settings › Lock Screen › Require password: Never), since a locked screen gives black frames`;
+      return "the Mac is locked. Use agent_desktop with snapshot --app <app> -i and headless actions on its refs instead of the display, pointer or keys";
     case "background":
       return console.who
         ? `${console.who} has the Mac's screen, and ${user}'s session runs in the background, which gets black frames and no input: switch the Mac's screen to ${user} (a Mac set aside for agents keeps ${user} on it)`
-        : `the Mac shows its login window, and ${user}'s session runs in the background: log in as ${user} at the Mac`;
+        : `the Mac shows its login window: sign in as ${user} through Screen Sharing`;
     case "not_logged_in":
-      return `${user} isn't logged in to the Mac's screen: log in as ${user} at the Mac, and keep that session on the screen`;
+      return `${user} isn't logged in: sign in as ${user} through Screen Sharing`;
   }
 }
 
@@ -135,6 +134,7 @@ export function parse(xml: string): ConsoleUser[] {
   // `-d1` prints the root entry itself, or an array of it.
   if ("array" in root) root = root.array[0] ?? { other: true };
   const users = get(root, "IOConsoleUsers");
+  const globalLock = get(root, "IOConsoleLocked");
   // No one logged in to a GUI session (or a Mac still at its login window after a restart).
   if (!users || !("array" in users)) return [];
   return users.array.flatMap((u) => {
@@ -148,7 +148,7 @@ export function parse(xml: string): ConsoleUser[] {
         uid: uid.int,
         name: name && "str" in name ? name.str : "",
         onConsole: !!on && "bool" in on && on.bool,
-        locked: !!locked && "bool" in locked && locked.bool,
+        locked: (!!locked && "bool" in locked && locked.bool) || (!!globalLock && "bool" in globalLock && globalLock.bool),
       },
     ];
   });

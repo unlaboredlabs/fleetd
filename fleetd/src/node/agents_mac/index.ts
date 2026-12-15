@@ -48,6 +48,8 @@ import { lastTailscale } from "../actions/mcp_tailnet.ts";
 import { answer, CHECK_EVERY, every, type Fresh, overlay, takeUp } from "./grants.ts";
 import { Installing } from "./tools.ts";
 import { PodsInstall, roomForPods } from "./pods.ts";
+import { read as readConsole, state as consoleState } from "../desktop/mac/console.ts";
+import { hasDisplay } from "../desktop/mac/screen.ts";
 
 export { blocksSimulators, HOMEBREW_BINS } from "./checks.ts";
 export { checkedFile, GRANTS, healthFile, lastFullCheck, linkFile, readHealth, readLink, toolsDir, user } from "./common.ts";
@@ -153,6 +155,7 @@ export class AgentsMac {
   private readonly tools = new Installing();
   private readonly pods = new PodsInstall();
   private awake: { release: () => void } | undefined;
+  private awakeError: string | undefined;
   private readonly timers: Timer[] = [];
   private stopped = false;
   private linkState: MacLink | undefined;
@@ -192,6 +195,13 @@ export class AgentsMac {
     if (recording !== true) this.captured = undefined;
     else if (due) {
       this.capturedAt = at;
+      if (process.platform === "darwin") {
+        try {
+          if (!hasDisplay() || consoleState(process.getuid!(), readConsole()).kind !== "on_screen") return;
+        } catch {
+          return;
+        }
+      }
       this.captured = (await this.capture()) ?? true;
     }
     if (this.captured !== before && this.last) this.publish(this.last);
@@ -214,7 +224,8 @@ export class AgentsMac {
     if (process.platform === "darwin" && this.last === undefined) {
       this.publish(health(user(), [grant("accessibility", tcc.accessibility()), grant("screen_recording", tcc.screenRecording())]));
     }
-    const held = await this.hold();
+    await this.hold();
+    if (this.stopped) return;
     if (process.platform === "darwin") {
       const grants = async () => {
         if (this.stopped) return;
@@ -236,7 +247,7 @@ export class AgentsMac {
       // Tailscale as the node's half-minute reading has it (actions/mcp_tailnet.ts), not read again: on Dec 4 an agent's
       // `Tailscale status` while it was disconnected brought its tunnel up only to set it Stopped.
       const tailscale = hasTailscale() ? lastTailscale() : undefined;
-      const probe = await readMac(typeof held === "string" ? held : undefined, this.tools.state, tailscale);
+      const probe = await readMac(this.awakeError, this.tools.state, tailscale);
       if (this.stopped) return;
       const report = runChecks(probe);
       if (process.platform === "darwin") this.pods.check(report, probe.pods(), roomForPods(this.home));
@@ -254,10 +265,17 @@ export class AgentsMac {
    * would otherwise let the Mac sleep and drop off its hub). Why not, when it can't be had. */
   async hold(take: typeof keepAwake = keepAwake): Promise<{ release: () => void } | string> {
     const held = await take("fleetd: the agents' Mac stays awake");
-    if (typeof held === "string") {
-      console.warn(`the agents' Mac can't hold its keep-awake assertion: ${held}`);
+    if (this.stopped) {
+      if (typeof held !== "string") held.release();
       return held;
     }
+    if (typeof held === "string") {
+      if (this.awakeError !== held) console.warn(`the agents' Mac can't hold its keep-awake assertion: ${held}`);
+      this.awakeError = held;
+      this.timers.push(setTimeout(() => void this.hold(take), REHOLD_MS));
+      return held;
+    }
+    this.awakeError = undefined;
     this.awake = held;
     void held.ended.then(() => {
       if (this.stopped || this.awake !== held) return;
