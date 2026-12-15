@@ -325,6 +325,7 @@ export class MacSims {
    * the node's by name (a person's own, another node's). What went, by udid.
    */
   async enforce(): Promise<string[]> {
+    if (!this.diskRoom() && !this.starting.size && !this.queue.names(Date.now()).length) this.simulators.clearRequests();
     // One at a time, each the one wanted least, until the rest fit.
     for (let n = this.simulators.pooled(); n > 0 && !this.simulators.room(n, false); n--) {
       await this.simulators.shed();

@@ -176,6 +176,7 @@ export type SimulatorsOptions = {
 
 /** The Mac's iOS simulators: its golden, and the warm pool agents' `mac sim start` lends from. */
 export class Simulators {
+  reserveBoot?: () => () => void;
   private prep: Prep = { at: "wanted" };
   blocked: MacCheck | undefined;
 
@@ -252,7 +253,15 @@ export class Simulators {
     const before = this.options.beforePrepare ?? (async () => {});
     const make =
       this.options.prepare ?? ((home: string, type?: string) => before().then(() => prepare(home, type, this.simctl, this.clones)));
-    void make(this.home, this.config.deviceType).then(
+    const prepareGolden = async () => {
+      const release = this.reserveBoot?.();
+      try {
+        return await make(this.home, this.config.deviceType);
+      } finally {
+        release?.();
+      }
+    };
+    void prepareGolden().then(
       (golden) => {
         writeState(this.home, { preparing: false });
         this.templates = new Templates(templatesPath(this.home));
@@ -285,6 +294,7 @@ export class Simulators {
       this.templates,
       ...(this.options.settle ? [this.options.settle] : []),
     );
+    pool.reserveBoot = this.reserveBoot;
     pool.refill();
     this.prep = { at: "ready", pool };
     this.onReady?.();
@@ -423,10 +433,13 @@ export class Simulators {
     // the warm clone wanted least, or the one still booting, gives way to it.
     if (!this.room(pool.pooled(), false)) await pool.shed();
     let lent;
+    const release = this.reserveBoot?.();
     try {
       lent = await pool.make(kind);
     } catch (e) {
       throw unmade(e);
+    } finally {
+      release?.();
     }
     pool.demand.record(kind, Date.now());
     // The pool learns the kind: its template, then a warm one, where there is room.
@@ -456,6 +469,10 @@ export class Simulators {
 
   warm(): number {
     return this.prep.at === "ready" ? this.prep.pool.warm() : 0;
+  }
+
+  clearRequests(): void {
+    if (this.prep.at === "ready") this.prep.pool.clearRequests();
   }
 
   async retireTemplates(shutdown: Set<string>): Promise<string[]> {

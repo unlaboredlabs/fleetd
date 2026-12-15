@@ -561,6 +561,7 @@ class Job {
  * fresh clone, so nothing of one agent's (its apps, data, keychain, sign-ins) reaches another's.
  */
 export class Pool {
+  reserveBoot: (() => () => void) | undefined;
   private readonly warmClones: Lent[] = [];
   /** The boots under way, BOOTS_AT_ONCE at most (and those shed until their simulators are down), beside a template a
    * start's boot: a drain throws them away too, daemon and all. */
@@ -631,6 +632,10 @@ export class Pool {
   private waitedFor(now: number): Kind[] {
     for (let i = this.asked.length - 1; i >= 0; i--) if (now - this.asked[i]!.at >= ASKED_FOR) this.asked.splice(i, 1);
     return this.asked.map((a) => a.kind);
+  }
+
+  clearRequests(): void {
+    this.asked.length = 0;
   }
 
   /**
@@ -766,6 +771,7 @@ export class Pool {
       return { lent: warm };
     }
     if (key !== kindKey(this.goldenKind)) return undefined;
+    if (![...this.jobs].some((job) => job.key === key && !job.cancelled)) this.reserveBoot?.()();
     const asked = this.asked.find((a) => kindKey(a.kind) === key);
     if (asked) asked.at = Date.now();
     else this.asked.push({ kind, at: Date.now() });
@@ -834,14 +840,15 @@ export class Pool {
       }
       const key = kindKey(next);
       const source = this.source(key);
+      const release = this.reserveBoot?.();
       const job = new Job(next, key, this.refills.started(now), source === undefined);
       this.jobs.add(job);
-      void this.run(job, source);
+      void this.run(job, source, release);
     }
   }
 
   /** One boot, to its end: its clone waits warm, or its kind's template is made for the next. */
-  private async run(job: Job, source: string | undefined): Promise<void> {
+  private async run(job: Job, source: string | undefined, release?: () => void): Promise<void> {
     try {
       if (source === undefined) {
         try {
@@ -884,6 +891,7 @@ export class Pool {
     } finally {
       // Its place is free: the next boot may take it (a template made, a failure's backoff, a kind still missing).
       this.jobs.delete(job);
+      release?.();
       this.refill();
     }
   }

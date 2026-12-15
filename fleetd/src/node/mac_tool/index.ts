@@ -29,6 +29,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
+import { reserveMacDisk } from "./disk.ts";
 import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
@@ -186,6 +187,7 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
     simulators.setBlock(blocksSimulators(setup.health()));
     sims.diskRoom = () => h.free() >= LOW_FREE;
     sims.diskFull = () => h.free() < FLOOR;
+    simulators.reserveBoot = () => reserveMacDisk(node.home, "boot", () => h.free());
   }
   sims.screens = simScreens(node, simctlTools(simulators.clones, join(iosDir(node.home), "shots")));
   const screens = sims.screens;
@@ -378,13 +380,18 @@ function startHousekeeping(node: Node, h: Host, macScreen = true): void {
 export async function ended(node: Node, action: NodeAction): Promise<NodeActionResult> {
   if (action.waitsChecked !== true) return { id: action.id, ok: false, message: "Mac folders kept: the workspace didn't check for waiting tasks" };
   const tasks = action.tasks ?? [];
+  const ciBuilds = action.ciBuilds ?? [];
   if (action.confirmed !== true) {
-    const readyTasks = await host(node).prepareEnded(tasks);
-    const message = `the Mac checked ${tasks.length} ended tasks after excluding waits, ${readyTasks.length} folders ready for confirmation`;
+    const readyTasks = await host(node).prepareEnded(tasks, Date.now(), ciBuilds);
+    const message = `the Mac checked ${tasks.length} ended tasks and ${ciBuilds.length} remote CI waits, ${readyTasks.length} folders ready for confirmation`;
     console.info(`${new Date().toISOString()} INFO ${message}`);
     return { id: action.id, ok: true, message, readyTasks };
   }
-  if (tasks.length !== 1) return { id: action.id, ok: false, message: "Confirm one task at a time" };
+  if (tasks.length + ciBuilds.length !== 1) return { id: action.id, ok: false, message: "Confirm one task at a time" };
+  if (ciBuilds.length) {
+    const removed = await host(node).ended(ciBuilds[0]!, Date.now(), true);
+    return { id: action.id, ok: true, message: removed.length ? "removed idle DerivedData" : "kept build" };
+  }
   const gone = await host(node).ended(tasks[0]!);
   return { id: action.id, ok: true, message: gone.length === 0 ? "no ended task's folder here" : `removed ${gone.join(", ")}` };
 }
