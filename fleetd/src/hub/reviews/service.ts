@@ -376,9 +376,10 @@ export class Reviews implements ReviewGate {
            SELECT 1 FROM review_rounds r WHERE r.change_id = t.change_id AND r.head_sha = v.sha AND r.at_ms >= v.at_ms)))
        ORDER BY v.n`).all(id, run ? null : last?.atMs ?? null);
     const claims = rows.flatMap(r => {
-      const v = scopedVerdict(JSON.parse(r.data), r.n, run?.slots.find(slot => slot.taskId === r.task_id));
+      const slot = run?.slots.find(slot => slot.taskId === r.task_id);
+      const v = scopedVerdict(JSON.parse(r.data), r.n, slot);
       const findings = v.findings ?? (v.blocking ? [{ severity: "blocking" as const, claim: v.summary }] : []);
-      return evaluateRound([{ taskId: r.task_id, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged.map(toStoredFinding);
+      return evaluateRound([{ taskId: r.task_id, slotId: slot?.slotId, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged.map(toStoredFinding);
     });
     // A legacy stored round can already include the same task's report. Keep distinct evidence.
     const fresh = claims.filter(f => f.bucket === "must" && (retain || !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
@@ -407,7 +408,11 @@ export class Reviews implements ReviewGate {
     const assigned = replacement ? undefined : this.host.assignedReviewers?.(change);
     const inherited = replacement ? undefined : previous?.slots ?? mandated ?? assigned;
     const slots: Slot[] = roster(replacement ?? inherited ?? []);
-    for (const [index, slot] of slots.entries()) slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
+    for (const [index, slot] of slots.entries()) {
+      slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
+      const priorSlot = !replacement && previous?.slots[index];
+      if (priorSlot) slot.slotId = priorSlot.slotId ?? priorSlot.taskId;
+    }
     const sameHead = prior?.headSha === change.headSha && prior.patchId === change.patchId;
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
       writer: sameHead && prior.writer !== undefined ? prior.writer : change.taskId ?? null,
@@ -518,7 +523,7 @@ export class Reviews implements ReviewGate {
       const model = replacementModel(slot, run.slots, fallback.picks, fallback.models, exhausted);
       if (!model) continue;
       if (slot.taskId) retired.push(slot.taskId);
-      const replacement: Slot = { model, effort: slot.effort, substitutedFor: slot.substitutedFor ?? slot.model };
+      const replacement: Slot = { model, effort: slot.effort, slotId: slot.slotId, substitutedFor: slot.substitutedFor ?? slot.model };
       run.slots[run.slots.indexOf(slot)] = replacement;
       notices.push(`Review at ${short(run.headSha)}: ${slot.model} ran out of ${slot.waiting ? "usage" : "credit"}. Substituting ${model} at ${slot.effort} effort.`);
     }
@@ -590,7 +595,7 @@ export class Reviews implements ReviewGate {
       return;
     }
     if (run.previous && slot.scope?.reportId !== row.n) return;
-    const verdict: LaneVerdict = { taskId, lane: "reviewer", model: slot.model, company: companyOf(slot.model), findings: v.findings, resolved: v.resolved };
+    const verdict: LaneVerdict = { taskId, slotId: slot.slotId, lane: "reviewer", model: slot.model, company: companyOf(slot.model), findings: v.findings, resolved: v.resolved };
     if (evaluateRound([verdict], run.earlier).incomplete.length) {
       slot.failure = "Review did not answer every open finding exactly once.";
       return;
@@ -785,7 +790,7 @@ export class Reviews implements ReviewGate {
           stopped.push(...failed);
           next.slots = roster(reviewers).map((pick, i) => {
             const prior = action === "retry" ? run.slots[i] : undefined;
-            return prior && !prior.failure ? prior : pick;
+            return prior && !prior.failure ? prior : { ...pick, slotId: prior?.slotId };
           });
         }
       }
@@ -812,13 +817,11 @@ export class Reviews implements ReviewGate {
   private snapshot(change: Change, run: Run): PrCouncil {
     const rounds = listRounds(this.db, change.changeId);
     const rec = getCouncil(this.db, change.changeId);
-    const open = new Set(openFindings(run).map(finding => finding.id));
     const lanes = run.slots.map(slot => {
       const report = slot.taskId && slot.reportId && !slot.failure ? this.db.query<{n:number;data:string},[string]>(
         "SELECT n, data FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(slot.taskId) : undefined;
       const v = report ? scopedVerdict(JSON.parse(report.data), report.n, slot) : undefined;
-      const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) ||
-        v?.resolved?.some(a => a.status === "open" && open.has(a.id));
+      const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) || v?.resolved?.some(a => a.status === "open");
       const verdict = !v ? "reviewing" as const : blocked ? "blocked" as const : "approved" as const;
       return { company: companyOf(slot.model), model: slot.model, verdict };
     });

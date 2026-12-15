@@ -18,6 +18,7 @@ export const MAX_ROUNDS = 3;
 
 export type LaneVerdict = {
   taskId: string;
+  slotId?: string;
   lane: Lane;
   company?: AiCompany;
   model?: string;
