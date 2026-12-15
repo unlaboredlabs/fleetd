@@ -25,8 +25,8 @@ export async function readWaiting(projectRef: ProjectRef, read: HistoryCall) {
 
 export function waitingKey(state: ProjectChatState | undefined, messages: readonly ChatMessage[]) {
   const last = messages[messages.length - 1];
-  const cards = messages.filter((message) => message.vaultImport || message.item || message.remembered?.hold)
-    .map((message) => [message.seq, message.vaultImport?.state, message.item?.state, message.remembered?.hold]);
+  const cards = messages.filter((message) => message.vaultImport || message.item || message.remembered?.hold || message.parts?.some((part) => part.dismissed))
+    .map((message) => [message.seq, message.vaultImport?.state, message.item?.state, message.remembered?.hold, message.updatedAt]);
   return JSON.stringify([state?.lastSeq, state?.needsYou, state?.openItems, state?.needsYouFor, last?.seq, last?.state, cards]);
 }
 

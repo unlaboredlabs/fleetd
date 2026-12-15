@@ -2616,6 +2616,18 @@ export type ChatFile = {
   name: string;
 };
 
+export type ChatAskDismissInput = {
+  messageId: ChatMessageId;
+  part: number;
+  projectRef: ProjectRef;
+};
+
+export type ChatAskDismissOutput = {
+  next?: string;
+  ok: true;
+  truncated?: boolean;
+};
+
 export type ChatFindInput = {
   author?: ChatAuthor;
   /** Older hits than this one: the last hit's id of the page before. */
@@ -3062,6 +3074,7 @@ export type ChatPart = {
   /** The person's message this bubble answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   block?: ChatBlock;
+  dismissed?: boolean;
   end: number;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
   reply?: "ask" | "info";
@@ -13370,6 +13383,7 @@ export interface ToolMap {
   browser_sessions: { input: BrowserSessionsInput; output: BrowserSessionsOutput };
   cap_set: { input: CapSetInput; output: CapSetOutput };
   changes_list: { input: ChangesListInput; output: ChangesListOutput };
+  chat_ask_dismiss: { input: ChatAskDismissInput; output: ChatAskDismissOutput };
   chat_find: { input: ChatFindInput; output: ChatFindOutput };
   chat_history: { input: ChatHistoryInput; output: ChatHistoryOutput };
   chat_mentions: { input: ChatMentionsInput; output: ChatMentionsOutput };

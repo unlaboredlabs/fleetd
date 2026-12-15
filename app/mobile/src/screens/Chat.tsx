@@ -59,6 +59,7 @@ import { useBot, useJustDone } from "../ui/botState";
 import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
+import { DismissAsk } from "../ui/DismissAsk";
 import { Card } from "../ui/Card";
 import { Composer, type PendingFiles } from "../ui/Composer";
 import { announce } from "../ui/announce";
@@ -2193,7 +2194,7 @@ function BubbleView({
           <Bubble side="them">
             <Markdown text={bubble.question} ink={t.label} fit />
           </Bubble>
-          {canAnswer && target ? (
+          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>Dismissed</Text> : canAnswer && target ? (
             <View style={styles.options}>
               {bubble.options.map((o) => (
                 <Button
@@ -2207,6 +2208,7 @@ function BubbleView({
                   }}
                 />
               ))}
+              <DismissAsk chatKey={chatKey} messageId={target.id} part={target.part} />
             </View>
           ) : null}
         </View>

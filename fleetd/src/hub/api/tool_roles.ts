@@ -228,6 +228,7 @@ export const TOOLS = {
   steer_withdraw: { scope: "operate", module: "src/hub/steer" },
   agent_messages: { scope: "read", module: "src/hub/steer" },
   chat_send: { scope: "operate", module: "src/hub/chat" },
+  chat_ask_dismiss: { scope: "operate", module: "src/hub/chat" },
   chat_history: { scope: "read", module: "src/hub/chat" },
   chat_find: { scope: "read", module: "src/hub/chat" },
   chat_mentions: { scope: "read", module: "src/hub/chat" },

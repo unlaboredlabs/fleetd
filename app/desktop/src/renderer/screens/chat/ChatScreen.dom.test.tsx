@@ -6,7 +6,7 @@ import type { MachineStatus, ProjectStatusRow } from "../../../shared/contracts"
 import { parseHash } from "../shell/routes";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
-import { AT, live, project, snapshot, type liveLane } from "../../src/data/fixtures.test-util";
+import { AT, event, live, project, snapshot, type liveLane } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { projectKey } from "../../src/data/store";
@@ -103,6 +103,32 @@ const mount = async (
 };
 
 const line = () => host.querySelector("[data-attention]")?.textContent ?? null;
+
+it("dismisses an ask without sending an option and replaces its buttons on the hub update", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 500));
+  const block = { v: 1, kind: "ask", question: "How big?", options: ["Lean", "Full"] };
+  const text = `\`\`\`fleetd-block\n${JSON.stringify(block)}\n\`\`\``;
+  const part = { start: 0, end: text.length, block };
+  const ask = { messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text, createdAt: AT, parts: [part] };
+  const push = await mount({}, undefined, { messages: [ask], open: true });
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[data-block="ask"] button')];
+  expect(buttons().map((button) => button.textContent)).toEqual(["Lean", "Full", "Dismiss"]);
+  await act(async () => {
+    buttons()[2]?.click();
+    await Promise.resolve();
+  });
+  expect(calls.filter(([tool]) => tool === "chat_ask_dismiss" || tool === "chat_send")).toEqual([
+    ["chat_ask_dismiss", { projectRef: project, messageId: "m1", part: 0 }],
+  ]);
+  const message = { ...ask, updatedAt: new Date(Date.parse(AT) + 1).toISOString(), parts: [{ ...part, dismissed: true }] };
+  push(event(10, "chat.message", {
+    projectRef: project, messageId: ask.messageId, seq: ask.seq, author: ask.author, state: ask.state, message,
+  }));
+  expect(host.querySelector('[data-block="ask"]')?.textContent).toContain("Dismissed");
+  expect(buttons()).toHaveLength(0);
+});
 
 it("offers Resume on the blocked line when its machine's usage pause is why, and Resume calls usage_resume", async () => {
   await mount({ state: "blocked", blockedReason: "rate-limited by your proxy on devbox, checking again shortly", usagePausedOn: project.machineId });

@@ -3788,6 +3788,32 @@
       ],
       "x-open": true
     },
+    "ChatAskDismissInput": {
+      "properties": {
+        "messageId": {
+          "$ref": "defs.json#/$defs/ChatMessageId"
+        },
+        "part": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": ["projectRef", "messageId", "part"],
+      "type": "object"
+    },
+    "ChatAskDismissOutput": {
+      "properties": {
+        "next": { "type": "string" },
+        "ok": { "enum": [true], "type": "boolean" },
+        "truncated": { "type": "boolean" }
+      },
+      "required": ["ok"],
+      "type": "object"
+    },
     "ChatFindHit": {
       "description": "One message holding every word, as a search shows it.",
       "properties": {
@@ -10653,6 +10679,12 @@
         "changes_list.output": {
           "$ref": "#/$defs/ChangesListOutput"
         },
+        "chat_ask_dismiss.input": {
+          "$ref": "#/$defs/ChatAskDismissInput"
+        },
+        "chat_ask_dismiss.output": {
+          "$ref": "#/$defs/ChatAskDismissOutput"
+        },
         "chat_find.input": {
           "$ref": "#/$defs/ChatFindInput"
         },
@@ -12087,6 +12119,8 @@
         "cap_set.output",
         "changes_list.input",
         "changes_list.output",
+        "chat_ask_dismiss.input",
+        "chat_ask_dismiss.output",
         "chat_find.input",
         "chat_find.output",
         "chat_history.input",

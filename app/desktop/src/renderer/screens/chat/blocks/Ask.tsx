@@ -1,10 +1,24 @@
-// An ask: the lead's question with its buttons, Approve and Deny or one of its options. A button sends its words as
-// your reply (chat_send, from this device's key), so only you answer it. Once answered, the card says what you
-// chose; an older ask you answered in words stays open.
-import type { AskBlock, ChatReplyTo } from "../../../../shared/contracts";
-import { Button, Text } from "../../../ui";
+import { useState } from "react";
+import type { AskBlock, ChatAskDismissInput, ChatReplyTo } from "../../../../shared/contracts";
+import { useDataLayer } from "../../../src/data/react";
+import { Button, Text, toast } from "../../../ui";
 import { useBubbleActions } from "../actions";
 import b from "./blocks.module.css";
+
+export function DismissAsk({ input, disabled, onDismiss }: { input: ChatAskDismissInput; disabled?: boolean; onDismiss?: () => void }) {
+  const { call } = useDataLayer();
+  const [pending, setPending] = useState(false);
+  return (
+    <Button variant="quiet" disabled={disabled || pending} onClick={() => {
+      setPending(true);
+      void call("chat_ask_dismiss", input).then((out) => {
+        setPending(false);
+        if (out.ok) onDismiss?.();
+        else toast({ title: "Couldn’t dismiss that question", description: out.error.message });
+      });
+    }}>Dismiss</Button>
+  );
+}
 
 export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | undefined; replyTo: ChatReplyTo | undefined }) {
   const actions = useBubbleActions();
@@ -13,7 +27,7 @@ export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | 
     <div className={b.card} data-block="ask">
       <Text size="md">{ask.question}</Text>
       {answer !== undefined ? (
-        <Text size="xs" tone="quiet">{`You answered: ${answer}`}</Text>
+        <Text size="xs" tone="quiet">{answer}</Text>
       ) : (
         <div className={b.actions}>
           {options.map((o, i) => (
@@ -21,6 +35,7 @@ export function Ask({ ask, answer, replyTo }: { ask: AskBlock; answer: string | 
               {o}
             </Button>
           ))}
+          {actions && replyTo ? <DismissAsk input={{ projectRef: actions.project, ...replyTo }} /> : null}
         </div>
       )}
     </div>

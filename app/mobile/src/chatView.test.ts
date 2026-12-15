@@ -67,6 +67,13 @@ const said = (id: string, at: string, author: ChatItem["author"] = "lead", extra
   message: { ...message(id), messageId: id, author, createdAt: at, ...extra },
 });
 
+it("keeps a dismissed card labelled and only offers actions for the other unanswered ask", () => {
+  const ask = { start: 0, end: 1, block: { v: 1, kind: "ask" as const, question: "Add milk?" } };
+  const lead = said("a", "2026-12-07T23:58:00Z", "lead", { parts: [{ ...ask, dismissed: true }, ask] });
+  expect(openAskParts([lead]).get("a")).toEqual(new Set([1]));
+  expect(bubbles(lead)[0]).toMatchObject({ kind: "ask", dismissed: true });
+});
+
 it("keeps other asks actionable when a choice replies to its original part, not its visible index", () => {
   const at = "2026-12-07T23:58:00Z";
   const ask = { start: 0, end: 1, block: { v: 1, kind: "ask" as const, question: "Add milk?", options: ["Yes", "No"] } };

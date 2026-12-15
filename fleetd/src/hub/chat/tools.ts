@@ -19,6 +19,21 @@ export function register(tools: Registry): void {
   registerMentions(tools);
   tools.add("chat_send", (hub, caller, input) => send(hub, caller, input));
 
+  tools.add("chat_ask_dismiss", (hub, caller, input) => {
+    requireHuman(caller, "chat_ask_dismiss");
+    const { projectRef, messageId, part } = input;
+    requireRole(caller, "operate", projectRef.machineId);
+    const message = chat(hub).byId(messageId);
+    if (!message || message.projectRef.machineId !== projectRef.machineId || message.projectRef.projectId !== projectRef.projectId) {
+      throw new ToolError("not_found", `No message ${messageId} in this chat.`);
+    }
+    if (message.author !== "lead" || message.state !== "final" || message.history || message.parts?.[part]?.block?.kind !== "ask") {
+      throw new ToolError("invalid", "Pick a question card from this chat.");
+    }
+    if (chat(hub).dismissAsk(message, part)) state(hub, projectRef);
+    return { ok: true };
+  });
+
   tools.add("chat_history", async (hub, caller, input) => {
     const r = input.projectRef;
     requireRole(caller, "read", r.machineId);

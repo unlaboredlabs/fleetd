@@ -6,6 +6,7 @@ import { projectKey } from "../../src/data/store";
 import { Button } from "../../ui";
 import { useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
+import { DismissAsk } from "../chat/blocks/Ask";
 import { goToMessage, usePins } from "../chat/pins/pins";
 import { chatScreens } from "../chat/screenRows";
 import { useNow } from "../live/clock";
@@ -66,6 +67,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                       if (window.matchMedia("(max-width: 700px)").matches) panel?.toggle();
                     }}>{text}</Button>
                   ))}
+                  <DismissAsk input={{ projectRef, messageId: request.id, part: request.part ?? 0 }} disabled={!live || !ready || pending} onDismiss={() => void waiting.refetch()} />
                 </div>
               ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
                 id: request.id, part: request.part, quote: quoteOf(request.title),

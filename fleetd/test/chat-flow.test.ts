@@ -59,6 +59,58 @@ function withFlow(o: { sleep?: (ms: number) => Promise<void> } = {}) {
 
 const human = caller("operate", true);
 
+const askCard = (question: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options: ["Lean", "Full"] })}\n\`\`\``;
+
+test("dismissing an ask clears Needs you, persists without a human answer and wakes the lead once", async () => {
+  const { call, hub, done } = withFlow();
+  const wakes: unknown[] = [];
+  leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger); };
+  const question = "How big should the dev block be?";
+  const { message } = chat(hub).add(PROJECT, { author: "lead", text: `Ready?\n\n${askCard(question)}` });
+  const input = { projectRef: PROJECT, messageId: message.messageId, part: 1 };
+  expect(chatState(hub, PROJECT).needsYou).toBe(true);
+  expect(await call(human, "chat_ask_dismiss", input)).toEqual({ ok: true });
+  await call(human, "chat_ask_dismiss", input);
+  const history = await call(human, "chat_history", { projectRef: PROJECT });
+  expect(history.state.needsYou).toBe(false);
+  expect(history.messages).toHaveLength(1);
+  expect(history.messages[0].parts[1]).toMatchObject({ dismissed: true, block: { question } });
+  expect((await call(human, "chat_history", { projectRef: PROJECT, waiting: true })).messages).toEqual([]);
+  expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("dismissed without an answer") }]);
+  expect(wakes[0]).toMatchObject({ text: expect.stringContaining(question) });
+  done();
+});
+
+test("only a human can dismiss a card and a sibling stays open", async () => {
+  const { call, hub, done } = withFlow();
+  const { message } = chat(hub).add(PROJECT, { author: "lead", text: [askCard("First?"), askCard("Second?")].join("\n\n") });
+  const input = { projectRef: PROJECT, messageId: message.messageId, part: 0 };
+  await expect(call(caller("operate"), "chat_ask_dismiss", input)).rejects.toThrow();
+  await expect(call(human, "chat_ask_dismiss", { ...input, part: 2 })).rejects.toThrow();
+  await expect(call(human, "chat_ask_dismiss", { ...input, projectRef: { ...PROJECT, projectId: "other" } })).rejects.toThrow();
+  await call(human, "chat_ask_dismiss", input);
+  expect(chatState(hub, PROJECT).needsYou).toBe(true);
+  const parts = chat(hub).byId(input.messageId)?.parts;
+  expect(parts?.[0]?.dismissed).toBe(true);
+  expect(parts?.[1]?.dismissed).toBeUndefined();
+  await call(human, "chat_ask_dismiss", { ...input, part: 1 });
+  expect(chatState(hub, PROJECT).needsYou).toBe(false);
+  done();
+});
+
+test("text answers one ask by reply or all by an ordinary message; a stale dismissal never overrides an answer", async () => {
+  const { call, hub, done } = withFlow();
+  const { message } = chat(hub).add(PROJECT, { author: "lead", text: [askCard("First?"), askCard("Second?")].join("\n\n") });
+  const replyTo = { messageId: message.messageId, part: 0 };
+  await call(human, "chat_send", { projectRef: PROJECT, text: "Neither", replyTo, clientRequestId: "first" });
+  await call(human, "chat_ask_dismiss", { projectRef: PROJECT, ...replyTo });
+  expect(chat(hub).byId(message.messageId)?.parts?.[0]?.dismissed).toBeUndefined();
+  expect(chatState(hub, PROJECT).needsYou).toBe(true);
+  await call(human, "chat_send", { projectRef: PROJECT, text: "Something else", clientRequestId: "second" });
+  expect(chatState(hub, PROJECT).needsYou).toBe(false);
+  done();
+});
+
 test("chat_send starts the lead with the message, then sends the next into its session, once per clientRequestId", async () => {
   const { call, launches, sends, done } = withFlow();
   const first = await call(human, "chat_send", { projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1", tz: "Europe/Berlin" });

@@ -150,15 +150,22 @@ export function quoted(items: readonly ChatItem[], before: number, quote: string
 // ---- asks ----
 
 export function askAnswer(items: readonly ChatItem[], at: number, part: number, options: readonly string[] | undefined): string | undefined {
+  const ask = items[at];
+  if (ask?.message?.parts?.[part]?.dismissed) return "Dismissed";
+  const who = ask?.message?.for?.personId;
   const labels = options ?? ["Approve", "Deny"];
   for (let n = at + 1; n < items.length; n++) {
     const item = items[n];
-    if (item?.author !== "human" || item.state === "failed") continue;
+    if (item?.author !== "human" || item.state === "failed" || item.message?.history) continue;
     const target = item.message?.replyTo ?? item.replyTo;
-    if (target?.messageId !== items[at]?.id || target?.part !== part) continue;
+    if (!target) {
+      if (who === undefined || item.message?.person?.personId === who) return "Answered";
+      continue;
+    }
+    if (target.messageId !== ask?.id || target.part !== part) continue;
     const words = (replyOf(item.text)?.body ?? item.text).trim();
     const hit = labels.find((l) => l.toLowerCase() === words.toLowerCase());
-    if (hit !== undefined) return hit;
+    return hit === undefined ? "Answered" : `You answered: ${hit}`;
   }
   return undefined;
 }

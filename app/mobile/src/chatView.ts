@@ -20,7 +20,7 @@ export const agentName = (m: ChatMessage | undefined): string =>
 
 export type Bubble =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[] }
+  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean }
   | { readonly kind: "pr"; readonly repo: string; readonly number: number; readonly title: string | undefined }
   | { readonly kind: "checklist"; readonly title: string | undefined; readonly items: ReadonlyArray<{ readonly done: boolean; readonly text: string }> }
   | { readonly kind: "table"; readonly title: string | undefined; readonly columns: readonly string[]; readonly rows: ReadonlyArray<readonly string[]> }
@@ -41,14 +41,19 @@ export const bubbles = (item: Pick<ChatItem, "text" | "message">): readonly Bubb
 
 export function openAskParts(items: readonly ChatItem[]): ReadonlyMap<string, ReadonlySet<number>> {
   const open = new Map<string, Set<number>>();
+  const owners = new Map<string, string>();
   for (const item of items) {
+    if (item.message?.history) continue;
     if (item.author === "human" && item.state !== "failed") {
       const target = item.message?.replyTo ?? item.replyTo;
       if (target) open.get(target.messageId)?.delete(target.part);
-      else open.clear();
+      else for (const id of open.keys()) {
+        if (!owners.has(id) || owners.get(id) === item.message?.person?.personId) open.delete(id);
+      }
     } else if (item.author === "lead") {
       item.message?.parts?.forEach((part, index) => {
-        if (part.block?.kind !== "ask") return;
+        if (part.block?.kind !== "ask" || part.dismissed) return;
+        if (item.message?.for) owners.set(item.id, item.message.for.personId);
         const parts = open.get(item.id) ?? new Set<number>();
         parts.add(index);
         open.set(item.id, parts);
@@ -84,7 +89,7 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
   }
   switch (block.kind) {
     case "ask":
-      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"] }];
+      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}) }];
     case "pr":
       return [{ kind: "pr", repo: block.repo, number: block.number, title: block.title }];
     case "checklist":
