@@ -20,6 +20,7 @@ import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import type { ScreenControl } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { selfArgv } from "../util.ts";
+import { discard, storageAt } from "../storage.ts";
 import { type Done, type Envelope, openAnswer, PIECE, PULL_MAX, PUSH_MAX, sealStep, type Step } from "./protocol.ts";
 import { installForwarder, removeForwarder } from "./shim.ts";
 
@@ -357,16 +358,19 @@ export class MacClient {
     }
   }
 
-  private scratch(thread: string): string {
-    const dir = join(this.side.home, "tmp", `mac-${thread.slice(0, 12).replace(/[^A-Za-z0-9-]/g, "")}`);
-    mkdirSync(dir, { recursive: true });
-    return dir;
+  private scratch(thread: string) {
+    const root = join(this.side.home, "tmp");
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, "mac-"));
+    storageAt(dir)?.claim(dir, "transfer", `transfer:${thread}`);
+    return { dir, [Symbol.dispose]: () => discard(dir) };
   }
 
   private async push(thread: string, worktree: string, mac: Mac): Promise<Record<string, unknown>> {
     // The agent's own Mac runs its jobs in the worktree itself: nothing to copy.
     if (mac.here) return { step: "push", folder: worktree, sentBytes: 0 };
-    const scratch = this.scratch(thread);
+    using transfer = this.scratch(thread);
+    const scratch = transfer.dir;
     const [have] = await this.sendAgain(thread, worktree, mac, { step: "have" });
     if (have.step !== "have") throw failed("the Mac answered have with another step's");
     let snap: string;
@@ -426,7 +430,8 @@ export class MacClient {
 
   private async pull(thread: string, worktree: string, mac: Mac, path: string, to: string | undefined): Promise<Record<string, unknown>> {
     const dest = destination(worktree, path, to);
-    const part = join(this.scratch(thread), "pull.part");
+    using transfer = this.scratch(thread);
+    const part = join(transfer.dir, "pull.part");
     const fd = openSync(part, "w");
     let offset = 0;
     let folder = false;

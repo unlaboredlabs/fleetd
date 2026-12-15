@@ -63,6 +63,12 @@ export const reusable = (cwd: string, d: string) => {
   }
 };
 
+export function invalidate(cwd: string): void {
+  const dir = gitDir(cwd);
+  if (!dir) throw new Error(`Cannot invalidate setup for ${cwd}`);
+  rmSync(join(dir, MARKER), { force: true });
+}
+
 /** Records that the worktree at `cwd` was set up with this digest; none clears it. */
 export function record(cwd: string, d: string | undefined): void {
   const dir = gitDir(cwd);

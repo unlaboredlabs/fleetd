@@ -5,9 +5,11 @@
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { storageAt } from "../storage.ts";
 import { inTurn } from "../util.ts";
 import { withGithubTokens } from "../repos/github.ts";
 import { shareCheckout } from "./clone.ts";
+import { checkOutputs } from "./outputs.ts";
 
 export class GitError extends Error {}
 
@@ -255,14 +257,27 @@ export function requireAbsent(path: string): void {
   if (entry(path)) throw new GitError(`${path} still exists after git worktree remove`);
 }
 
-export const removeDetached = (root: string, path: string, head?: string, beforeRemove?: () => Promise<void>): Promise<void> =>
+type Cleanup = { nested: string[]; invalidate: () => void };
+
+async function removeVerified(root: string, path: string, paths: string[], cleanup?: Cleanup): Promise<void> {
+  await git(root, [...REMOVE, path]);
+  requireAbsent(path);
+  const storage = storageAt(path);
+  const owned = storage?.entry(path);
+  if (storage && owned) storage.freed(owned, [path, ...paths, ...(cleanup?.nested ?? [])]);
+}
+
+export const removeDetached = (root: string, path: string, head?: string, beforeRemove?: () => Promise<void>, cleanup?: Cleanup): Promise<void> =>
   serial(root, async () => {
     if (!(await removable(root, path, null))) return;
-    if (head && await refSha(path, "HEAD") !== head) throw new GitError(`${path} not removed: the detached checkout changed`);
-    if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
-    await beforeRemove?.();
-    await git(root, [...REMOVE, path]);
-    requireAbsent(path);
+    const changed = head && await refSha(path, "HEAD") !== head ? "the detached checkout changed" : undefined;
+    const outputs = await checkDisposable(path, changed, cleanup);
+    if (outputs.warm && beforeRemove) {
+      await beforeRemove();
+      const target = join(path, "target");
+      if (!entry(target)) outputs.paths = outputs.paths.filter((file) => !file.startsWith(`${target}/`));
+    }
+    await removeVerified(root, path, outputs.paths, cleanup);
   });
 
 export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain", "--untracked-files=normal"])).trim() !== "";
@@ -290,6 +305,15 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
+async function checkDisposable(path: string, reason?: string, cleanup?: Cleanup) {
+  if (!reason && (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) || !(await safeIndex(path))))
+    reason = UNCOMMITTED;
+  const outputs = await checkOutputs(path, path, !!reason, cleanup?.invalidate);
+  if (reason) throw new KeptWork(`${KEPT}${path}: ${reason}`);
+  if (outputs.held) throw new KeptWork(`${KEPT}${path}: it has unverified ignored files`);
+  return outputs;
+}
+
 async function safeIndex(path: string): Promise<boolean> {
   const entries = await git(path, ["ls-files", "-vz", "--stage"]);
   if (entries.split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
@@ -297,32 +321,35 @@ async function safeIndex(path: string): Promise<boolean> {
   return !["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"].some((file) => entry(join(admin, file)));
 }
 
-export const releasePushed = (root: string, path: string, branch: string): Promise<string | undefined> =>
+const onTaskBranch = async (path: string, branch: string) => {
+  const actual = await currentBranch(path);
+  return actual?.startsWith(`${branch}-`) && /^[1-9][0-9]*$/.test(actual.slice(branch.length + 1)) ? actual : branch;
+};
+
+export const pushedHead = (root: string, path: string, expected: string): Promise<{ branch: string; head: string } | undefined> =>
   serial(root, async () => {
+    const branch = await onTaskBranch(path, expected);
     if (!(await removable(root, path, branch))) return;
     const name = await remote(path);
     const head = await refSha(path, "HEAD");
     if (!name || !head || head !== await refSha(path, `refs/remotes/${name}/${branch}`)) return;
-    if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"])) return head;
-    if (!(await safeIndex(path))) return head;
-    if (await refSha(path, "HEAD") !== head) return;
-    await git(root, [...REMOVE, path]);
-    requireAbsent(path);
-    return head;
+    return { branch, head };
   });
 
 /** Removes the worktree, and its branch only when `baseRef` contains it; refuses while it holds work found nowhere
  * else. Whether the branch was deleted. */
-export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string): Promise<boolean> =>
+export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string, pushedBranch = branch, remember?: (actual: string) => void, cleanup?: Cleanup): Promise<boolean> =>
   serial(root, async () => {
-    if (!(await removable(root, path, branch))) return false;
-    if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+    const actual = await onTaskBranch(path, branch);
+    if (!(await removable(root, path, actual))) return false;
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
-    if (unpushed !== "0" && (!pushedHead || !(await safeIndex(path)) || pushedHead !== await refSha(path, "HEAD")))
-      throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
-    await git(root, [...REMOVE, path]);
-    requireAbsent(path);
+    const reason = unpushed !== "0" && (actual !== pushedBranch || !pushedHead || pushedHead !== await refSha(path, "HEAD"))
+      ? `${unpushed} commit(s) ${UNPUSHED}` : undefined;
+    const outputs = await checkDisposable(path, reason, cleanup);
+    remember?.(actual);
+    await removeVerified(root, path, outputs.paths, cleanup);
+    if (actual !== branch) return false;
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;
     if (merged) await git(root, ["branch", "-D", branch]);
     return merged;

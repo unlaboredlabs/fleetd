@@ -18,7 +18,8 @@
 // scope is what keeps the launcher past the node's stop. Elsewhere (a Mac, a bare Linux), the node's Chrome runs on its
 // own pipe as before, and its sessions end as the node stops, the agent told why.
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { discard, storageAt } from "../storage.ts";
 import { connect } from "node:net";
 import { basename, dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -89,6 +90,7 @@ export async function launchHeld(home: string, chrome: string, sandboxed: boolea
 async function launchOnce(home: string, chrome: string, sandboxed: boolean, extra: string[]): Promise<Launched> {
   const dir = join(heldRoot(home), `chrome-${hex(6)}`);
   mkdirSync(join(dir, "tmp"), { recursive: true, mode: 0o700 });
+  storageAt(dir)?.claim(dir, "held-profile", `chrome:${dir}`);
   // A Chrome that exits at once (its sandbox refused here) takes its launcher with it: said now, not after the dial's
   // wait, so the pool goes on without the sandbox. So does a port something else holds, which is no word on the
   // sandbox: the launch tries again on another port.
@@ -196,6 +198,10 @@ export function leftHeld(home: string): { dir: string; sealed?: Uint8Array }[] {
   }
   return names.flatMap((name) => {
     const dir = join(heldRoot(home), name);
+    if (storageAt(dir) && !storageAt(dir)?.entry(dir)) {
+      if (!/^chrome-[a-f0-9]{12}$/.test(name) || !existsSync(join(dir, "session.pid"))) return [];
+      try { storageAt(dir)?.claim(dir, "held-profile", `chrome:${dir}`); } catch { return []; }
+    }
     try {
       return [{ dir, sealed: new Uint8Array(readFileSync(join(dir, SNAPSHOT))) }];
     } catch {
@@ -212,7 +218,7 @@ export function dropHeld(dir: string): void {
     const ours = readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(dir);
     if (Number.isInteger(pid) && pid > 1 && ours) process.kill(-pid, "SIGKILL");
   } catch {}
-  rmSync(dir, { recursive: true, force: true });
+  discard(dir);
 }
 
 /** How long the next node keeps telling an agent why its session ended. */

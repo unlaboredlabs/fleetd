@@ -63,7 +63,7 @@ export async function sweepWorktrees(tasks: Tasks): Promise<Swept> {
   const kept: [ProjectRef, KeptWorktree[]][] = [];
   for (const [task, flagged] of ended) {
     const thread = task.threadRef;
-    if (!thread) continue;
+    if (!thread || !tasks.canRelease(task.taskId)) continue;
     let seen: string;
     try {
       if (!(await tasks.removeEndedWorktree(task))) continue;

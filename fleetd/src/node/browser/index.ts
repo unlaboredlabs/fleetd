@@ -25,7 +25,6 @@
 // (an update, a restart) it lets go of it, and the next node takes it over from its snapshot, the agent's browser as
 // it was. One importing a profile from before runs on the node's own pipe and ends with the node, as one that can't be
 // held does; the agent is told why at its next command, by the next node too (`browser/ended.json`).
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { signinsKept } from "../actions/signins.ts";
@@ -163,8 +162,6 @@ export class Broker extends BrowserBroker {
   /** Makes the pool of `chrome` and starts filling it. */
   ready(chrome: string): void {
     const profiles = join(this.home, "browser", "profiles");
-    // Profiles a node left behind when it stopped.
-    rmSync(profiles, { recursive: true, force: true });
     const sandbox = this.node.config.browser?.sandbox;
     const hold = canHold();
     const pool = new Pool<Launched>(

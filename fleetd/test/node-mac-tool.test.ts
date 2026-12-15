@@ -1,12 +1,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hubCall } from "../src/node/browser/node.ts";
 import { MacClient, place } from "../src/node/mac_tool/client.ts";
 import { Host } from "../src/node/mac_tool/host.ts";
 import { sealStep } from "../src/node/mac_tool/protocol.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { Storage } from "../src/node/storage.ts";
 import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -40,7 +42,7 @@ function setup({ own = false, sims }: { own?: boolean; sims?: number | null } = 
   };
   // The agent's worktree: a git checkout with a file and an ignored one.
   const work = tempHome();
-  const wt = join(work.dir, "repo");
+  const wt = join(own ? macHome.dir : work.dir, "repo");
   mkdirSync(wt);
   Bun.spawnSync(["git", "init", "-q", wt]);
   writeFileSync(join(wt, "app.txt"), "v1\n");
@@ -93,6 +95,59 @@ test("push, run, logs and pull: the agent's worktree on the Mac, its job's outpu
   await expect(client.call("t1", wt, { step: "pull", path: join(wt, "app.txt") })).rejects.toThrow("outside your folder on the Mac");
   await expect(client.call("t1", wt, { step: "pull", path: "app.txt", to: "../x" })).rejects.toThrow("outside your worktree");
 }, 30_000);
+
+test("an interrupted Mac launch cannot permanently pin an ended checkout", async () => {
+  const { host, wt, macRoot } = setup({ own: true });
+  const db = new Database(":memory:");
+  const first = new Storage(dirname(wt), db);
+  const log = join(macRoot, "T7", "jobs", "1.log");
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, "");
+  first.claim(wt, "worktree", "session:ended");
+  first.leaseCheckout(wt, `mac:${log}`);
+  await first.close();
+  const next = new Storage(dirname(wt), db);
+  try {
+    host.adoptJobs();
+    expect(next.sessions()).toEqual(["ended"]);
+  } finally {
+    await next.close();
+    db.close();
+  }
+});
+
+test.each([true, false])("a background Mac job holds its checkout across adoption (job record: %s)", async (saved) => {
+  const { client, wt, macRoot, secret } = setup({ own: true });
+  const db = new Database(":memory:");
+  const storage = new Storage(dirname(wt), db);
+  const owner = "session:worker";
+  storage.claim(wt, "worktree", owner);
+  const fifo = join(wt, "gate");
+  expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+  const gate = fs.openSync(fifo, "r+");
+  const adopted = new Host(macRoot, new NodeBoxKey(secret));
+  adopted.own = "devbox";
+  try {
+    const run = await client.call("t1", wt, { step: "run", args: ["read line < gate"], background: true }) as { job: number };
+    expect(storage.held(owner)).toBe(true);
+    if (saved) {
+      storage.release(`mac:${join(macRoot, "T7", "jobs", `${run.job}.log`)}`);
+      expect(storage.held(owner)).toBe(false);
+    } else fs.unlinkSync(join(macRoot, "T7", "jobs", `${run.job}.json`));
+    adopted.adoptJobs();
+    expect(storage.held(owner)).toBe(true);
+    expect(adopted.busyJobs().has("T7")).toBe(true);
+    fs.writeSync(gate, "done\n");
+    const logs = await client.call("t1", wt, { step: "logs", job: run.job, offset: 0 });
+    expect(logs).toMatchObject({ done: true, exitCode: 0 });
+    expect(storage.held(owner)).toBe(false);
+  } finally {
+    adopted.stop();
+    fs.closeSync(gate);
+    await storage.close();
+    db.close();
+  }
+});
 
 test("a Mac job runs in a home of the agent's own, never the Mac's person's", async () => {
   const { client, wt, macRoot } = setup();
