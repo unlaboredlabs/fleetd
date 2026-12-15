@@ -4,9 +4,14 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { why } from "../../src/hub/link/guard.ts";
+import { diskRoom } from "../../src/hub/slots/sizing.ts";
+import { read } from "../../src/node/load/index.ts";
+import * as clone from "../../src/node/worktree/clone.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
 import * as warm from "../../src/node/worktree/warm.ts";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
@@ -81,6 +86,66 @@ async function nodeKit() {
   await k.call("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   return k;
 }
+
+test("a full worktree volume pauses starts despite a roomy host and reports ended owners past the old backlog", async () => {
+  const kit = await nodeKit();
+  const volume = join(kit.node, "worktrees", ".cow");
+  const mounted = spyOn(clone, "mounted").mockReturnValue(true);
+  const worktrees = spyOn(clone, "worktrees").mockImplementation((_, project) => join(volume, project));
+  const statfs = fs.statfsSync;
+  let free = 1.3e9;
+  let size = 64e9;
+  let hostFree = 440e9;
+  const space = spyOn(fs, "statfsSync").mockImplementation(((path: string) => ({
+    ...statfs(kit.node), bsize: 1, blocks: path === volume ? size : 1800e9, bavail: path === volume ? free : hostFree,
+  })) as typeof fs.statfsSync);
+  try {
+    for (let index = 0; index < 64; index++) {
+      const old = join(kit.node, "worktrees", `old-${index}`);
+      mkdirSync(old, { recursive: true });
+      kit.service.storage.claim(old, "worktree", `session:old-${index}`);
+    }
+    await kit.launch("writer", "first");
+    await until("the writer", kit.done("writer", "first"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    expect(path.startsWith(volume)).toBe(true);
+    const beat = () => {
+      const { cpus, load1, disk } = read([], kit.node)!;
+      return { cpus, load1, disk };
+    };
+    expect(why(beat(), false)).toContain("worktree volume");
+    expect(diskRoom(beat())).toBe(0);
+    const owners = kit.service.storageOwners();
+    expect(owners).toContain("writer");
+    expect(owners.length).toBeLessThanOrEqual(32);
+    expect(existsSync(kit.scratch("writer"))).toBe(true);
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(kit.scratch("writer"))).toBe(false);
+    free = 21e9;
+    expect(why(beat(), true)).toContain("22 GB");
+    free = 30e9;
+    expect(why(beat(), true)).toBeUndefined();
+    expect(diskRoom(beat())).toBe(2);
+    size = 192 * 2 ** 30;
+    free = 26e9;
+    hostFree = 99e9;
+    expect(why(beat(), false)).toContain("node home");
+    expect(diskRoom(beat())).toBe(0);
+    hostFree = 108e9;
+    expect(diskRoom(beat())).toBe(1);
+    expect(why(beat(), false)).toBeUndefined();
+    expect(why(beat(), true)).toBe("node home has 108 GB free (resume at 110 GB)");
+    hostFree = 110e9;
+    expect(why(beat(), true)).toBeUndefined();
+  } finally {
+    space.mockRestore();
+    worktrees.mockRestore();
+    mounted.mockRestore();
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
 
 test("an offline checkout volume cannot be treated as a lost or already removed worktree", async () => {
   const kit = await nodeKit();
