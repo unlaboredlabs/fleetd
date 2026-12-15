@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
+import { chrome, driver, fakeVault, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
 
 setDefaultTimeout(30_000);
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -40,6 +40,77 @@ function loginSite() {
   cleanups.push(() => void server.stop(true));
   return { site: `https://127.0.0.1:${server.port}`, bodies };
 }
+
+async function embeddedLogin() {
+  const browser = await rig();
+  cleanups.push(browser.done);
+  const login = loginSite();
+  const shell = loginSite();
+  const opened = await browser.call("session_start", { purpose: "Embedded login" });
+  const client = await driver(String(opened.result!.cdp));
+  cleanups.push(client.close);
+  const page = await client.page();
+  await client.ok("Page.navigate", { url: shell.site }, page);
+  await client.until(page, "document.title", "Sign in");
+  const embed = (url: string, delay = 0, sandbox = false) => client.evaluate(page, `document.body.replaceChildren(); setTimeout(() => {
+    const widget = document.createElement('iframe'); widget.src = ${JSON.stringify(url)};
+    if (${sandbox}) widget.sandbox = '';
+    widget.onload = () => document.title = 'Embedded'; document.body.append(widget);
+  }, ${delay})`);
+  return { browser, client, page, login, shell, embed };
+}
+
+test.skipIf(!chrome)("request_sign_in waits for the login widget on another port to mount", async () => {
+  const { browser, embed, login } = await embeddedLogin();
+  browser.answers.set("sign_in_open", () => ({ requestId: "Q1", state: "open" }));
+  await embed(login.site, 350);
+  const asked = await browser.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox" }, username: "input#email", why: "Embedded login" });
+  expect(asked.error).toBeUndefined();
+  expect(asked.result?.requestId).toBe("Q1");
+  expect(login.bodies).toEqual([]);
+});
+
+test.skipIf(!chrome)("a sandboxed frame with an opaque origin cannot receive credentials even at the item's URL", async () => {
+  const { browser, client, page, embed, login } = await embeddedLogin();
+  const ref = "op://Team/Shop/username";
+  browser.broker.credentials.vaultFor = fakeVault({ [ref]: USER }, [login.site]).vaultFor;
+  await embed(login.site, 0, true);
+  await client.until(page, "document.title", "Embedded");
+  const refused = await browser.call("fill_credential", { ref, target: "#email", submit: false });
+  expect(refused.error?.message).toContain("no field on the page matches");
+  expect(browser.broker.live(THREAD)!.sealed()).toBe(false);
+});
+
+test.skipIf(!chrome)("fill_credential checks the embedded login's site and seals its frame after filling", async () => {
+  const { browser, client, page, embed, login, shell } = await embeddedLogin();
+  const widget = login.site.replace("127.0.0.1", "localhost");
+  const denied = "op://Team/Shop/username";
+  const allowed = "op://Team/Widget/username";
+  const vault = fakeVault({}, [], {
+    async resolve(ref) {
+      return { value: USER, urls: ref === allowed ? [shell.site, widget] : [shell.site] };
+    },
+  });
+  browser.broker.credentials.vaultFor = vault.vaultFor;
+  await embed(widget);
+  await client.until(page, "document.title", "Embedded");
+  const targets = (await client.ok("Target.getTargets")).targetInfos;
+  const target = targets.find((info: { type: string }) => info.type === "iframe");
+  const frame = (await client.ok("Target.attachToTarget", { targetId: target.targetId, flatten: true })).sessionId;
+  const refused = await browser.call("fill_credential", { ref: denied, target: "#email" });
+  expect(refused.error).toBeDefined();
+  expect(login.bodies).toEqual([]);
+  const filled = await browser.call("fill_credential", { ref: allowed, target: "#email", submit: false });
+  expect(filled.error).toBeUndefined();
+  const read = await client.send("Runtime.evaluate", { expression: "document.querySelector('#email').value" }, frame);
+  expect(read.error?.message).toContain("refused");
+  const snapshot = await client.ok("Accessibility.getFullAXTree", {}, frame);
+  expect(JSON.stringify(snapshot)).toContain("***filled***");
+  expect(JSON.stringify(snapshot)).not.toContain(USER);
+  expect((await browser.call("fill_credential", { ref: allowed, target: "#email" })).error).toBeUndefined();
+  await client.until(frame, "document.title", "Code");
+  expect(formValue(login.bodies[0]!.body, "email")).toBe(USER);
+});
 
 test.skipIf(!chrome)("no vault login: the person's form signs the page in, the code after the password too, and the agent never sees either", async () => {
   const r = await rig([]);

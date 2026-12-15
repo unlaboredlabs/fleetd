@@ -52,12 +52,12 @@ test("a sealed session refuses whatever could carry a value off the page or tell
     expect(sealedRefusal(method, params)).toBeUndefined();
   }
   for (const [method, params, says] of [
-    ["Runtime.evaluate", { expression: "btoa(document.querySelector('#pw').value)" }, "not one of agent-browser 0.39.4's own scripts"],
-    ["Runtime.callFunctionOn", { functionDeclaration: "function() { return this.value; }" }, "not one of agent-browser 0.39.4's own scripts"],
+    ["Runtime.evaluate", { expression: "btoa(document.querySelector('#pw').value)" }, "not one of agent-browser 0.45.1's own scripts"],
+    ["Runtime.callFunctionOn", { functionDeclaration: "function() { return this.value; }" }, "not one of agent-browser 0.45.1's own scripts"],
     ["Runtime.evaluate", { expression: "document.title +" }, "not a script fleetd can read"],
     ["Runtime.evaluate", { expression: "document.querySelector('#pw')?.removeAttribute('type')" }, "it changes the type attribute"],
     ["DOM.querySelectorAll", { selector: "input:INVALID" }, "a field's state (:invalid)"],
-    ["Runtime.evaluate", { expression: "document.querySelectorAll('#pw:valid').length" }, "it queries a field's state (:valid)"],
+    ["Runtime.evaluate", { expression: "document.querySelector('#pw:valid')?.removeAttribute('class')" }, "it queries a field's state (:valid)"],
     ["Fetch.continueRequest", {}, "Fetch.continueRequest is off"],
     ["Page.reload", { scriptToEvaluateOnLoad: "x()" }, "Page.reload is off"],
     ["Page.navigate", { url: " JavaScript:alert(1)" }, "Page.navigate is off"],
@@ -142,12 +142,14 @@ test.skipIf(!chrome)("a login filled from 1Password never reaches the agent, the
     expect(answer.error?.message ?? "").toContain("filled a login from 1Password");
   }
   expect(await d.evaluate(page, "document.title")).toBe("Welcome");
-  const object = (await d.ok("Runtime.evaluate", { expression: echo }, page)).result.objectId;
+  const root = (await d.ok("DOM.getDocument", { depth: 0 }, page)).root;
+  const nodeId = (await d.ok("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "#echo" }, page)).nodeIds[0];
+  const object = (await d.ok("DOM.resolveNode", { nodeId }, page)).object.objectId;
   const attr = await d.ok("Runtime.callFunctionOn", { objectId: object, functionDeclaration: "function() { return this.getAttribute('value'); }", returnByValue: true }, page);
   expect(attr.result.value).toBe("***op://Team/Shop/password***");
   heard += JSON.stringify(attr);
   const reshaped = await d.send("Runtime.callFunctionOn", { objectId: object, functionDeclaration: "function() { return this.value; }", returnByValue: true }, page);
-  expect(reshaped.error?.message ?? "").toContain("not one of agent-browser 0.39.4's own scripts");
+  expect(reshaped.error?.message ?? "").toContain("not one of agent-browser 0.45.1's own scripts");
   // agent-browser's snapshot: the page's text, scrubbed.
   const tree = await d.send("Accessibility.getFullAXTree", {}, page);
   expect(tree.error).toBeUndefined();

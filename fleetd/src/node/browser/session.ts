@@ -113,6 +113,7 @@ export class Session implements GuardSession {
   private readonly filledFields = new Map<string, { site: string; nodes: Set<number> }>();
   /** The driver's own target sessions, by session id: the target each is on, from its attach events. */
   private readonly driverTargets = new Map<string, string>();
+  private readonly frameSessions = new Map<string, string>();
   /** Until when the session waits on a person (a purchase's approval, a takeover such as a bank's confirmation): it
    * isn't idle meanwhile, so a held fare or room isn't lost. */
   private heldUntil = 0;
@@ -293,6 +294,14 @@ export class Session implements GuardSession {
   /** The target the driver's session `driver` is on, if its attach was seen. */
   driverTarget(driver: string): string | undefined {
     return this.driverTargets.get(driver);
+  }
+
+  async frameSession(target: string): Promise<string> {
+    const attached = this.frameSessions.get(target);
+    if (attached) return attached;
+    const via = await this.cdp.attach(target);
+    this.frameSessions.set(target, via);
+    return via;
   }
 
   /** The target now shows `url`: on another site (or gone, undefined), its filled fields are no more. */
@@ -675,6 +684,8 @@ export class Session implements GuardSession {
         // A page closed, or the broker's own session to it ended; the driver detaching changes nothing.
         const target = e.method === "Target.targetDestroyed" ? String(e.params.targetId ?? "") : "";
         const gone = e.method === "Target.detachedFromTarget" ? String(e.params.sessionId ?? "") : "";
+        if (target) this.frameSessions.delete(target);
+        if (gone) for (const [frame, via] of this.frameSessions) if (via === gone) this.frameSessions.delete(frame);
         this.urls.delete(target);
         if (target) this.targetMoved(target, undefined);
         const current = this.page();

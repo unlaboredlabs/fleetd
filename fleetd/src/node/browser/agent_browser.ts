@@ -16,10 +16,11 @@ export const binDir = (home: string) => join(installDir(home), "bin");
 export const pluginDir = (home: string) => join(installDir(home), "plugin");
 
 /** The package's native binary for this machine. */
-function platformBinary(): string | undefined {
-  const os = process.platform === "darwin" ? "darwin" : process.platform;
-  const arch = process.arch === "x64" ? "x64" : process.arch === "arm64" ? "arm64" : undefined;
-  return (os === "linux" || os === "darwin") && arch ? `agent-browser-${os}-${arch}` : undefined;
+function platformBinaries(dir: string): string[] {
+  const { platform, arch } = process;
+  if (arch !== "x64" && arch !== "arm64") return [];
+  const suffixes = platform === "linux" ? ["-gnu", "-musl"] : platform === "darwin" ? [""] : [];
+  return suffixes.map((suffix) => join(dir, "node_modules/@agent-browser", `cli-${platform}-${arch}${suffix}`, "bin/agent-browser"));
 }
 
 /** Sets the native binary's exec bits: npm unpacks the package's binaries without them, and its postinstall, which
@@ -45,12 +46,12 @@ export function find(home: string): string | undefined {
  * as the session's `agent-browser`, with its skill as a plugin. Throws why it failed. */
 export async function install(home: string): Promise<string> {
   const dir = installDir(home);
-  const name = platformBinary();
-  if (!name) throw new Error(`agent-browser has no build for ${process.platform} ${process.arch}`);
+  const binaries = platformBinaries(dir);
+  if (!binaries.length) throw new Error(`agent-browser has no build for ${process.platform} ${process.arch}`);
   mkdirSync(dir, { recursive: true });
   let child: Bun.Subprocess<"ignore", "ignore", "pipe">;
   try {
-    child = Bun.spawn(["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", dir, `agent-browser@${VERSION}`], {
+    child = Bun.spawn(["npm", "install", "--ignore-scripts", "--include=optional", "--no-audit", "--no-fund", "--prefix", dir, `agent-browser@${VERSION}`], {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
@@ -60,8 +61,8 @@ export async function install(home: string): Promise<string> {
   }
   const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
   if (code !== 0) throw new Error(`installing agent-browser failed: ${[...err].slice(-400).join("")}`);
-  const native = join(dir, "node_modules/agent-browser/bin", name);
-  if (!existsSync(native)) throw new Error(`the agent-browser package has no ${name}`);
+  const native = binaries.find((path) => existsSync(path));
+  if (!native) throw new Error(`agent-browser did not install its native package for ${process.platform} ${process.arch}`);
   makeExecutable(native);
   mkdirSync(binDir(home), { recursive: true });
   const link = join(binDir(home), "agent-browser");

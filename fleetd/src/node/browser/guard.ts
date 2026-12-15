@@ -3,13 +3,11 @@
 // The Rust proxy refuses named methods; three review rounds of #800 each found another method around such a list, so
 // here everything not on agent-browser's own list is refused, and a session that filled a login keeps a narrower one.
 //
-// AGENT_BROWSER_METHODS is every CDP command agent-browser 0.39.4 (the pinned version, node/browser/agent_browser.rs)
-// names: the protocol's command names (devtools-protocol's browser_protocol.json and js_protocol.json) found in its
-// binary. Pinning a newer agent-browser means listing its commands again.
+// New driver commands need separate review before admission. 0.45.1 adds only element geometry for clicks here.
 
 import { refusal as scriptRefusal } from "./shapes.ts";
 
-/** The CDP commands agent-browser 0.39.4 sends. */
+/** The CDP commands the driver may send. */
 export const AGENT_BROWSER_METHODS: ReadonlySet<string> = new Set([
   "Accessibility.enable",
   "Accessibility.getFullAXTree",
@@ -22,8 +20,10 @@ export const AGENT_BROWSER_METHODS: ReadonlySet<string> = new Set([
   "DOM.describeNode",
   "DOM.enable",
   "DOM.getBoxModel",
+  "DOM.getContentQuads",
   "DOM.getDocument",
   "DOM.getFrameOwner",
+  "DOM.getNodeForLocation",
   "DOM.querySelectorAll",
   "DOM.resolveNode",
   "DOM.scrollIntoViewIfNeeded",
