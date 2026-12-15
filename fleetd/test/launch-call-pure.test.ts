@@ -8,6 +8,12 @@ import { spec } from "../src/node/runner/codex_spec.ts";
 const input = { projectId: "p", prompt: "Do it.", profile: "high", runtimeMode: "full-access", clientRequestId: "r1" } as const;
 const got = { title: "Do it", runner: "claude", rules: { allow: ["Bash"], deny: ["WebFetch"] }, skills: [], prompt: "Do it." } as never;
 
+test("the worker receives the exact hosted size and fresh flag, with reuse left on by default", () => {
+  const size = { cpu: 8, memGb: 16 };
+  expect(launchCall("devbox", input, { size, fresh: true }, got)).toMatchObject({ size, fresh: true });
+  expect(launchCall("devbox", input, { size }, got)).not.toHaveProperty("fresh");
+});
+
 test("an explicit spawn speed reaches the Codex spec for both agents and exact reviewers", () => {
   const offered = listModels(["openai", "claude"]);
   const agents = { model: "gpt-6.3-astra", effort: "high", fast: false } as const;

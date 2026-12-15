@@ -22,7 +22,7 @@ import { MiddleCut } from "../live/parts";
 import { FEATURE } from "../sessions/hub";
 import { navigate } from "../shell/navigation";
 import { panelRoute, type PrKey, type ProjectKey } from "../shell/routes";
-import { ProfilePill } from "./parts";
+import { ComputerSize, ProfilePill } from "./parts";
 import { StepRow } from "./StepRow";
 import s from "./agents.module.css";
 import f from "./finished.module.css";
@@ -122,6 +122,7 @@ function Record({ project, task }: { project: ProjectKey; task: Task }) {
         <Text as="h2" size="md" strong>
           {task.title}
         </Text>
+        <ComputerSize size={task.size} />
         <span className={s.meta}>
           {/* Its PR, not its branch: a branch's name carries the agent's id. */}
           {pr === undefined ? null : (

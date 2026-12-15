@@ -67,6 +67,13 @@ test("the node never forwards a hosted spawn to a hub that would drop placement"
   disconnect();
   connect(["task_placement"]);
   expect((await relay.call(hosted)).result).toEqual(hosted.call);
+  const sized = { ...frame, call: { ...SPAWN, size: "8/16" } };
+  expect((await relay.call(sized)).error?.message).toContain("computer size");
+  const fresh = { ...frame, call: { ...SPAWN, fresh: true } };
+  expect((await relay.call(fresh)).error?.message).toContain("fresh");
+  connect(["task_placement", "task_size"]);
+  expect((await relay.call(sized)).result).toEqual(sized.call);
+  expect((await relay.call(fresh)).result).toEqual(fresh.call);
 });
 const answer = (cwd: string, call: Record<string, unknown>, threadId?: string, machineId = "devbox") =>
   calls.answer(machineId, { id: "c1", cwd, call: call as never, ...(threadId === undefined ? {} : { threadId }) });

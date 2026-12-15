@@ -428,6 +428,7 @@
     "AgentRow": {
       "description": "One agent: a task, or a project's lead, with its project.",
       "properties": {
+        "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"] },
         "branch": {
           "minLength": 1,
           "type": "string"
@@ -5793,43 +5794,6 @@
       ],
       "type": "object"
     },
-    "ComputerChoice": {
-      "description": "One computer a bot may pick.",
-      "properties": {
-        "cpu": {
-          "maximum": 256,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "fix": {
-          "description": "The command that makes it usable, run on its machine; only with `unavailable`.",
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/ComputerKind"
-        },
-        "label": {
-          "description": "As a person reads it: \"fleetd's computers · 4 vCPU / 8 GB\".",
-          "type": "string"
-        },
-        "memGb": {
-          "maximum": 1024,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "unavailable": {
-          "description": "Why it can't be used now; absent while it can.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "cpu",
-        "memGb",
-        "label"
-      ],
-      "type": "object"
-    },
     "ComputerImage": {
       "description": "A repo's computer image: its setup commands run once, kept as the disk new agents start from (a hosted provider's\nsnapshot), so their setup doesn't run again. `builtAt` and `bytes` describe the image agents start\nfrom now, kept through a rebuild and a failed build.",
       "properties": {
@@ -5887,38 +5851,6 @@
       ],
       "type": "string",
       "x-open": true
-    },
-    "ComputerKind": {
-      "description": "Where an agent's computer is: a box of a hosted provider.",
-      "enum": [
-        "boat"
-      ],
-      "type": "string",
-      "x-open": true
-    },
-    "ComputerPick": {
-      "description": "A bot's agents' computer: where, and its exact size.",
-      "properties": {
-        "cpu": {
-          "maximum": 256,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "kind": {
-          "$ref": "#/$defs/ComputerKind"
-        },
-        "memGb": {
-          "maximum": 1024,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "kind",
-        "cpu",
-        "memGb"
-      ],
-      "type": "object"
     },
     "Coverage": {
       "properties": {
@@ -18183,17 +18115,6 @@
     },
     "ProjectSettings": {
       "properties": {
-        "computer": {
-          "$ref": "#/$defs/ComputerPick",
-          "description": "Its pick of its agents' computer, exactly what each of them gets; absent: none (the default placement and size)."
-        },
-        "computers": {
-          "description": "What it may pick, each a real machine: each connected provider's sizes; one that can't be used now says why, the\npick among them. Absent with `repo`, from older hubs, and from a hub with nothing to pick (its bots run on their\nmachine).",
-          "items": {
-            "$ref": "#/$defs/ComputerChoice"
-          },
-          "type": "array"
-        },
         "ownMachinesOnly": {
           "description": "Whether this bot's agents wait for its own machine instead of using another computer. Absent when unavailable.",
           "type": "boolean"
@@ -18353,14 +18274,6 @@
           "type": "boolean"
         },
         "simpleMode": {
-          "type": "boolean"
-        },
-        "computer": {
-          "$ref": "#/$defs/ComputerPick",
-          "description": "Its agents' computer from now on: one of `computers`, exactly."
-        },
-        "computerDefault": {
-          "description": "Drop its pick: its agents are placed and sized by default again.",
           "type": "boolean"
         },
         "ownMachinesOnly": {

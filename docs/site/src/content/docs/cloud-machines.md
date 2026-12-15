@@ -47,6 +47,6 @@ On a cloud workspace, **Settings › Workspace › Machines** has a **fleetd's c
 - How many agents run at once, of what your plan allows.
 - This period's computer time against what your plan includes. Click it to open Billing.
 
-Click a bot to open its **Computer** settings, where you pick its size.
-
-A bot's agents and their browser, Linux desktop and Android screens all run on its computer there.
+The lead picks each agent's computer when it starts the agent: 2 CPU and 4 GB by default, 4 CPU and 8 GB for
+builds and tests, or 8 CPU and 16 GB for heavier work. Open the agent in **Agents** to see the size it ran on.
+This choice doesn't affect your own machines.

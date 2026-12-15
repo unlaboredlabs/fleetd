@@ -2,7 +2,6 @@
 // `project_settings_get`, `project_settings_set` and `project_env_set`, and what the hub keeps of them:
 // `project_settings.setup` (each new worktree's commands, in the project's own directory) and the `project_env` rows.
 // Each of the project's other repos has its own `setup` (`repos.setup`); none falls back to another's.
-// A bot's agents run on its machine, so it has no computer to pick and no computer image: the settings carry neither.
 //
 // A variable is set on the project's node first, which keeps the value; only then does the hub record it. The hub's
 // row holds a plain variable's value and a secret's fingerprint: a secret reaches the hub sealed to the node's box
@@ -621,10 +620,6 @@ export function register(tools: Registry): void {
       input.reviewSecondOpinionAuto !== undefined;
     if (input.setup !== undefined) projectSettings(hub).setSetupIn(r, repo?.repoId, input.setup);
     // Which profile for what went (its text moved to Instructions under "Models"): an older app's profileGuide is ignored.
-    // A self-hosted hub's bots run on their machine: there is no computer to pick (an app made for fleetd's cloud may
-    // still send one).
-    if (input.computer !== undefined)
-      throw new ToolError("invalid", "This workspace's bots run on their own machine: there is no computer to pick.", "Leave the computer out.");
     const settings = await settingsOf(hub, r, repo);
     let next = "New tasks of the bot use these settings.";
     if ((input.avatarColor !== undefined || input.avatarShape !== undefined) && input.setup === undefined && input.title === undefined) {

@@ -3,9 +3,15 @@
 // changed, links opened). Its stamp, "Done in 3m 10s · 3 agents" or "Worked for 27s", is stamp.ts's. Pure.
 import type { Effort, Task, TaskFile, TaskState } from "./contracts";
 import { EFFORTS, effortOn, effortsOf } from "./efforts";
+import { FLEETD_COMPUTERS } from "./providers";
 import { workedFor } from "./turnWords";
 
 export { agentsWord, turnStamp } from "./stamp";
+
+export function computerWord(size: NonNullable<Task["size"]>): string {
+  const [cpu, memory] = size.split("/");
+  return `${FLEETD_COMPUTERS} · ${cpu} CPU · ${memory} GB`;
+}
 
 /**
  * A model's name with the reasoning level it runs at, the same for every agent on every screen: "Opus 5.5 · high".

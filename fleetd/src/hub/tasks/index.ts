@@ -117,6 +117,8 @@ export type SpawnInput = {
   title: string;
   kind: Task["kind"];
   placement?: Task["placement"];
+  size?: Task["size"];
+  fresh?: boolean;
   prompt: string;
   /** A lead's pick of model and level (under the bot's Auto); absent, the bot's Agents pick. */
   model?: string;
@@ -586,6 +588,7 @@ export class Tasks {
       ...(task.helperOf !== undefined ? { helper: true } : {}),
       ...(this.placeOf(task) !== undefined ? { place: this.placeOf(task) } : {}),
       ...(this.sizeOf(task) !== undefined ? { size: this.sizeOf(task) } : {}),
+      ...(task.fresh ? { fresh: true } : {}),
     });
     // Every later message to this thread renders from the texts it starts with. The thread runs either way.
     try {
@@ -936,7 +939,6 @@ export class Tasks {
     }
   }
 
-  /** The size of the task's computer: its bot's pick where its slot is placed; undefined: the default. */
   private sizeOf(task: Task): { cpu: number; memGb: number } | undefined {
     try {
       return slots(this.hub).sizeOf(task.taskId);
