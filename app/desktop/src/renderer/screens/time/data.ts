@@ -75,6 +75,9 @@ const noEvents: readonly HubEvent[] = [];
 const noOrderEvents = () => noEvents;
 
 export interface TimeData {
+  readonly retryBreakdown: () => void;
+  readonly retryInsights: () => void;
+  readonly retrySpans: () => void;
   readonly breakdown?: Answer<TimeBreakdownOutput> | undefined;
   readonly insights?: Answer<TimeInsightsOutput> | undefined;
   /** The open order's spans, by id; pages keep arriving until `spansDone`. */
@@ -111,8 +114,8 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   const layer = useDataLayer();
   const fresh = useData((s) => s.fresh);
   const generation = useData((s) => s.generation);
-  const breakdown = useToolQuery("time_breakdown", query.breakdown, { keepPrevious: true });
-  const insights = useToolQuery("time_insights", query.insights, { keepPrevious: true });
+  const breakdown = useToolQuery("time_breakdown", query.breakdown);
+  const insights = useToolQuery("time_insights", query.insights);
   const base = spansInput(query, undefined);
   const order = query.scope.kind === "order" ? query.scope.workstreamId : undefined;
   // An order's spans come 500 a time by `afterId`. Kept out of the data layer's "call" keys on purpose: an event
@@ -127,6 +130,7 @@ export const useTimeData = (query: TimeQuery): TimeData => {
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (last) => last.nextAfterId,
     enabled: fresh && query.spans,
+    retry: false,
   });
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = pages;
   // Keyed on the page count too: a fast answer can start and finish a fetch between two commits, so the fetching
@@ -194,6 +198,9 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   }, [events, done, key]);
 
   return {
+    retryBreakdown: () => void breakdown.refetch(),
+    retryInsights: () => void insights.refetch(),
+    retrySpans: () => void (pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()),
     breakdown: answerOf(breakdown),
     insights: answerOf(insights),
     spans,
