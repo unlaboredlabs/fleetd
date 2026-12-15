@@ -490,6 +490,11 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     }
     message = added.message;
   }
+  const starting = leads(hub).heldStart(r);
+  if (starting) {
+    await starting;
+    message = chat(hub).byId(message.messageId) ?? message;
+  }
   let leadWaiting: string | undefined;
   if (chat(hub).isHeld(message)) ({ message, waiting: leadWaiting } = waits(hub, r, await go(hub, r, message, now)));
   state(hub, r);

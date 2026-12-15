@@ -9,7 +9,7 @@ import { CAP_TURN_ACCOUNT, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_TURN_ACCO
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { answering, turnDismissed } from "../chat/answers.ts";
-import { mirror, movedChatPrompt } from "../chat/flow.ts";
+import { mirror, movedChatPrompt, sendHeld } from "../chat/flow.ts";
 import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
 import type { FollowUp } from "../checklist/follow_up.ts";
@@ -97,6 +97,7 @@ export class Leads {
   /** Serializes start and restart, so two concurrent calls for one project launch one thread. */
   private readonly locks = new Map<string, Promise<void>>();
   private readonly failures = new Map<string, { message: string; usageMachine: MachineId | undefined }>();
+  private readonly startingHeld = new Map<string, Promise<void>>();
   /** Set once this process marked the leads for its own restart: the switches are the next hub process's to make. */
   private restarting = false;
   /** SETTLE_MS, which a test shortens. */
@@ -902,13 +903,33 @@ export class Leads {
   /** Called in the same transaction as the pick. Fence every affected session before yielding, including offline
    * writes; a launch or reconnect can take much longer than the settings call. Never touch an explicit override. */
   selectionChanged(scope?: ProjectRef): void {
-    const targets = scope ? [scope] : this.records.leadsList().map((l) => l.projectRef).filter((r) => !picks(this.hub).get(r, "leads"));
+    const targets = scope ? [scope] : [
+      ...this.records.leadsList().map((lead) => lead.projectRef),
+      ...chat(this.hub).heldProjects().filter((project) => !this.records.leadGet(project)),
+    ].filter((project) => !picks(this.hub).get(project, "leads"));
     for (const r of targets) {
       const lead = this.records.leadGet(r);
-      if (!lead || lead.removed || store(this.hub).projectGet(r)?.archivedAt !== undefined) continue;
+      if (lead?.removed || store(this.hub).projectGet(r)?.archivedAt !== undefined) continue;
+      if (!lead) {
+        if (chat(this.hub).held(r).length) this.startHeld(r);
+        continue;
+      }
       if (!this.records.handingOff(r) && !this.profileChanged(r) && !this.startFailed(lead)) continue;
       this.beginHandoff(lead);
     }
+  }
+
+  private startHeld(r: ProjectRef): void {
+    const key = projectKey(r);
+    const pending = sendHeld(this.hub, r).catch((error) => console.warn("lead model switch:", error));
+    this.startingHeld.set(key, pending);
+    void pending.finally(() => {
+      if (this.startingHeld.get(key) === pending) this.startingHeld.delete(key);
+    });
+  }
+
+  heldStart(r: ProjectRef): Promise<void> | undefined {
+    return this.startingHeld.get(projectKey(r));
   }
 
   private beginHandoff(lead: StoredLead): void {

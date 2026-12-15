@@ -14,11 +14,12 @@ import type { TransientStatus } from "../../../shared/chatActivity";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
+import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
 import { Avatar, Popover, PopoverContent, PopoverTrigger } from "../../ui";
 import { usePicture } from "../projects/ProjectAvatar";
+import { navigate } from "../shell/navigation";
 import { activityWords, useStepWords } from "../../src/stepWords";
 import { leadTurnSince } from "./activity";
 import type { ProjectRef } from "./slots";
@@ -132,6 +133,9 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
           {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} project={project} wake={wake} now={now} /> : null}
           {wake.phase === "unstarted" ? <RestartLead project={project} /> : null}
           {wake.phase === "held" && needsModel(wake.reason) ? <ConnectModel className={s.act} /> : null}
+          {wake.phase === "held" && accountAtLimit(wake.reason) ? (
+            <button type="button" className={s.act} onClick={() => navigate({ id: "settings", tab: "ai" })}>AI &amp; models</button>
+          ) : null}
         </span>
       )}
     </div>
