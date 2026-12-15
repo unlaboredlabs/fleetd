@@ -11,6 +11,7 @@
 // in the mirror, only once the hub says the task ended (`ended`) and its jobs have ended. Only non-task sessions'
 // folders age out or go with the build caches while the disk is short (`relieve`), and a
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
+import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -1397,18 +1398,30 @@ function relayOf(pid: number, log: string): boolean {
   return ps.stdout.toString().includes(log);
 }
 
-export async function reapEndedNode(dir: string, binary: string, inspect = run, terminate: (pid: number) => void = (pid) => process.kill(pid, "SIGTERM")): Promise<void> {
+const loadPidPath = () => dlopen("/usr/lib/libproc.dylib", {
+  proc_pidpath: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+}).symbols.proc_pidpath;
+let pidPath: ReturnType<typeof loadPidPath> | undefined;
+
+function darwinExecutable(pid: number): string | undefined {
+  pidPath ??= loadPidPath();
+  const path = Buffer.alloc(4096);
+  const length = pidPath(pid, path, path.length);
+  return length > 0 ? path.toString("utf8", 0, length) : undefined;
+}
+
+export async function reapEndedNode(dir: string, binary: string, inspect = run, terminate: (pid: number) => void = (pid) => process.kill(pid, "SIGTERM"), executable = darwinExecutable): Promise<void> {
   const columns = "pid=,ppid=,uid=,lstart=,comm=";
   const rows = await inspect(["/bin/ps", "-A", "-o", columns]);
   if (rows.code || rows.stderr) return;
   for (const line of rows.stdout.split("\n")) {
-    const [id, parent, uid, ...details] = line.trim().split(/\s+/);
+    const [id, parent, uid] = line.trim().split(/\s+/);
     const pid = Number(id);
-    if (!Number.isSafeInteger(pid) || pid <= 1 || parent !== "1" || Number(uid) !== process.getuid?.() || details.slice(5).join(" ") !== binary) continue;
+    if (!Number.isSafeInteger(pid) || pid <= 1 || parent !== "1" || Number(uid) !== process.getuid?.() || executable(pid) !== binary) continue;
     const cwd = await inspect(["/usr/sbin/lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn0"]);
     if (cwd.code || cwd.stderr || !cwd.stdout.split("\0").includes(`n${join(dir, "repo")}`)) continue;
     const current = await inspect(["/bin/ps", "-p", String(pid), "-o", columns]);
-    if (current.code || current.stderr || current.stdout.trim().split(/\s+/).join(" ") !== line.trim().split(/\s+/).join(" ")) continue;
+    if (current.code || current.stderr || current.stdout.trim().split(/\s+/).join(" ") !== line.trim().split(/\s+/).join(" ") || executable(pid) !== binary) continue;
     try {
       terminate(pid);
     } catch (error) {

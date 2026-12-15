@@ -21,16 +21,18 @@ test("only a stranded managed Node process still in the confirmed checkout is si
   const tool = "/devbox/mac/node/bin/node";
   const dir = "/devbox/work/T1";
   const row = (pid: number, parent = 1, binary = tool) => `${pid} ${parent} ${process.getuid?.()} Mon Dec 14 23:40:56 2026 ${binary}`;
-  const processes = [row(100), row(101, 2), row(102, 1, "/usr/local/bin/node"), row(103), row(104)];
+  const processes = [row(100), row(101, 2), row(102, 1, "/usr/local/bin/node"), row(103), row(104), row(105, 1, "node"), row(106, 1, "node"), row(107, 1, "node")];
   const stopped: number[] = [];
+  let replaced = false;
   await reapEndedNode(dir, tool, async (argv) => {
     const pid = Number(argv[argv.indexOf("-p") + 1]);
     const stdout = argv.includes("-A") ? processes.join("\n") : argv.includes("-d")
       ? `p${pid}\0\nfcwd\0n${pid === 103 ? dir + "0" : dir}/repo\0\n`
-      : row(pid).replace("23:40:56", pid === 104 ? "23:41:00" : "23:40:56");
+      : processes[pid - 100]!.replace("23:40:56", pid === 104 ? "23:41:00" : "23:40:56");
+    if (pid === 107 && argv.includes("-d")) replaced = true;
     return { code: 0, stdout, stderr: "" };
-  }, (pid) => stopped.push(pid));
-  expect(stopped).toEqual([100]);
+  }, (pid) => stopped.push(pid), (pid) => pid === 102 || pid === 106 || (pid === 107 && replaced) ? "/usr/local/bin/node" : tool);
+  expect(stopped).toEqual([100, 105]);
 });
 
 test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings", async () => {
