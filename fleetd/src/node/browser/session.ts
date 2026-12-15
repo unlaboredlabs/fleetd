@@ -459,8 +459,10 @@ export class Session implements GuardSession {
 
   /** Why the agent's command is refused here; undefined sends it to the browser. */
   refusal(command: { id?: unknown; method?: unknown; params?: Record<string, unknown>; sessionId?: unknown }): string | undefined {
-    const why = guardRefusal(this, command);
-    if (why) return why;
+    return guardRefusal(this, command) ?? this.controlRefusal();
+  }
+
+  controlRefusal(): string | undefined {
     switch (this.controlNow) {
       case "agent":
         return undefined;

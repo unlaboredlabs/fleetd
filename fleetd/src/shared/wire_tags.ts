@@ -276,6 +276,7 @@ export const AGENT_MCP_TOOLS = [
   { name: "artifact_read", op: "artifact_read" },
   { name: "attachment_read", op: "attachment_read" },
   { name: "session_start", op: "session_start" },
+  { name: "browser_check", op: "browser_check" },
   { name: "desktop", op: "desktop" },
   { name: "session_end", op: "session_end" },
   { name: "request_takeover", op: "request_takeover" },
