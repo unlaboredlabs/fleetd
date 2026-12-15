@@ -116,7 +116,7 @@ export function hubKey(argv: string[], home?: string): CliResult {
         return {
           code: 0,
           stdout: `${made.key}\n`,
-          stderr: `created ${made.info.keyId} (${made.info.prefix}, ${describeGrants(made.info.grants)}${human ? ", human" : ""}). The key above is shown only once.\n`,
+          stderr: `created ${made.info.keyId} (${made.info.prefix}, ${describeGrants(made.info.grants)}${human ? ", human" : ""}).${process.stdout.isTTY ? " The key above is shown only once." : ""}\n`,
         };
       });
       if (fd !== undefined) closeSync(fd);
