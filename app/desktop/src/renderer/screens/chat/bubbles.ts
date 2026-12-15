@@ -155,7 +155,7 @@ export function askAnswer(items: readonly ChatItem[], at: number, part: number, 
     const item = items[n];
     if (item?.author !== "human" || item.state === "failed") continue;
     const target = item.message?.replyTo ?? item.replyTo;
-    if (target && (target.messageId !== items[at]?.id || target.part !== part)) continue;
+    if (target?.messageId !== items[at]?.id || target?.part !== part) continue;
     const words = (replyOf(item.text)?.body ?? item.text).trim();
     const hit = labels.find((l) => l.toLowerCase() === words.toLowerCase());
     if (hit !== undefined) return hit;

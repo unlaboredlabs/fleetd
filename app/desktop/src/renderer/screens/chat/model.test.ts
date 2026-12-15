@@ -30,6 +30,8 @@ describe("the chat's rows", () => {
     const separate = placement === "separate messages";
     const asks = separate ? [ask("a", 1), ask("b", 1)] : [ask("b", 2)];
     const replyTo = { messageId: "b", part: separate ? 0 : 1 };
+    const untargeted = rows([...asks, item("c", "human", at(19, 10), { text: "Red" })]);
+    expect(untargeted.some((row) => row.kind === "message" && row.answered)).toBe(false);
     for (const reply of [{ replyTo }, { message: { replyTo } as ChatMessage }]) {
       const result = rows([...asks, item("c", "human", at(19, 10), { text: "Red", ...reply })]);
       const answered = result.flatMap((row) => row.kind === "message" && row.answered ? [[row.item.id, row.answered]] : []);

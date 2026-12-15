@@ -30,7 +30,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, openAskParts, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { chatItems, emptyChat, holds, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -142,7 +142,7 @@ interface ThreadActions {
   readonly jumpTo: (messageId: string) => void;
   /** Whose the message is, as a reply's quote names them: "You", or the chat's lead. */
   readonly whoWrote: (messageId: string) => string;
-  readonly answer: (text: string) => void;
+  readonly answer: (text: string, target: Omit<DraftReply, "quote">) => void;
   /** A skill its lead saved, opened over its Info screen. */
   readonly openSkill: (name: string) => void;
   /** An artifact a card or link names, opened over its Info screen: its newest version, or `version`; another bot's over that bot's. */
@@ -304,9 +304,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens)), [screens, win]);
   const rows = useMemo(() => withScreens(threadRows(items, worked, unreadFrom, {}, me), screenTimes, chat.hasOlder), [items, worked, unreadFrom, me, screenTimes, chat.hasOlder]);
   const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
-  // An ask's buttons answer only while nothing of yours came after it.
-  const lastHuman = items.findLastIndex((i) => i.author === "human");
-  const index = useMemo(() => new Map(items.map((i, n) => [i.id, n])), [items]);
+  const openAsks = useMemo(() => openAskParts(items), [items]);
   const title = project?.title ?? "Chat";
   // The iPhone Duo unfolded has no top inset (its status is a column at the right, `insets.right`), yet iOS lays its
   // own bars, the list's beside the chat among them, a status bar's height down: the chat's bar lines up with them.
@@ -670,8 +668,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const rowsGlide = useMemo(() => glide(spring), [spring]);
 
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
-  // next older bubble can be answered too. The composer's words go as a reply while its banner shows; a quick answer or
-  // a starter never does, and leaves the banner for what you type.
+  // next older bubble can be answered too. A quick answer leaves the composer's banner for what you type.
   const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply, pending?: PendingFiles, mentions?: readonly DraftMention[], chips?: readonly DraftChip[]) => {
     const out = outgoing(body, pending?.count ?? files.length, reply);
     if (out === null) return;
@@ -768,7 +765,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         const p = found.message?.person;
         return p !== undefined && me !== undefined && p.personId !== me ? p.name : "You";
       },
-      answer: (text) => now.current.send(text),
+      answer: (text, target) => now.current.send(text, [], { ...target, quote: "" }),
       openSkill: (name) => {
         haptics.tap();
         // Its Info screen under it, with its key: `initial: false` would make one without.
@@ -838,7 +835,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         chatKey={chatKey}
         title={title}
         me={me}
-        canAnswer={row.t === "item" && (index.get(row.item.id) ?? -1) > lastHuman}
+        canAnswer={row.t === "item" ? openAsks.get(row.item.id) : undefined}
         actions={actions}
         lit={row.t === "item" && row.item.message?.messageId !== undefined && row.item.message.messageId === lit}
         pinned={row.t === "item" && row.item.message !== undefined && pinned.has(row.item.message.messageId)}
@@ -848,7 +845,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         onLayout={at === streamAt ? measureStream : row.t === "item" && hitId !== undefined && row.item.message?.messageId === hitId ? measureHit : undefined}
       />
     ),
-    [chatKey, title, me, index, lastHuman, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
+    [chatKey, title, me, openAsks, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
   );
 
   // Bots and teammates who can be `@mentioned` in this chat, read when the hub serves `chat_mentions` and refreshed
@@ -1269,7 +1266,7 @@ interface RowProps {
   readonly chatKey: Key;
   readonly title: string;
   readonly me: string | undefined;
-  readonly canAnswer: boolean;
+  readonly canAnswer: ReadonlySet<number> | undefined;
   readonly actions: ThreadActions;
   readonly lit: boolean;
   /** Pinned for the chat: its menu says Unpin. */
@@ -1489,7 +1486,7 @@ function ItemView({
   chatKey: Key;
   title: string;
   me: string | undefined;
-  canAnswer: boolean;
+  canAnswer: ReadonlySet<number> | undefined;
   actions: ThreadActions;
   pinned: boolean;
 }) {
@@ -1650,7 +1647,7 @@ function ItemView({
     (p) => p.bubble,
     (p) => answersAt(p.i) !== undefined,
   );
-  const shown = folded.map(({ item: { bubble: b, i }, strip }) => {
+  const shown = folded.map(({ item: { bubble: b, i, part }, strip }) => {
         const block = item.message?.parts?.[parts[i]?.part ?? 0]?.block;
         if (block && !showBlock(block.kind, simple)) return null;
         const answers = answersAt(i);
@@ -1662,10 +1659,10 @@ function ItemView({
           <BubbleView
             key={i}
             bubble={b}
-            canAnswer={canAnswer}
+            canAnswer={canAnswer?.has(part) ?? false}
             chatKey={chatKey}
             actions={actions}
-            target={messageId === undefined ? undefined : { id: messageId, part: i, who }}
+            target={messageId === undefined ? undefined : { id: messageId, part, who }}
             more={more}
             fit
             when={when}
@@ -2196,7 +2193,7 @@ function BubbleView({
           <Bubble side="them">
             <Markdown text={bubble.question} ink={t.label} fit />
           </Bubble>
-          {canAnswer ? (
+          {canAnswer && target ? (
             <View style={styles.options}>
               {bubble.options.map((o) => (
                 <Button
@@ -2206,7 +2203,7 @@ function BubbleView({
                   size="small"
                   onPress={() => {
                     haptics.tap();
-                    actions.answer(o);
+                    actions.answer(o, target);
                   }}
                 />
               ))}
