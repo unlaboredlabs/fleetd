@@ -3,7 +3,7 @@
 import type { ItemKind, PermissionDecision, ThreadItem } from "../../../shared/sessions.ts";
 import { plainCommands } from "../../../hub/project_lead/site_visit.ts";
 import { keyLike, type KeyLike } from "../../../shared/redact.ts";
-import { headUtf16 } from "../../util.ts";
+import { headUtf16, tailUtf16 } from "../../util.ts";
 import { GATEWAY } from "../antigravity_spec.ts";
 import { matchesRule, type AcpOut } from "./acp.ts";
 import type { DecidedBy } from "./events.ts";
@@ -15,9 +15,12 @@ type Policy = { deny: string[]; allow: string[]; ask: string[]; approval: boolea
 type Call = { toolName: string; input: unknown; summary: string; target?: string };
 type Ask = { id: string | number; call: Call; result: (allow: boolean) => unknown };
 type Open = { item: ThreadItem; wire: Wire; name: string };
-/** A tool's result the model's next request carries: which tool, how long, and where a credential-shaped value shows
- * (kind and position only: never the value, nor the command or arguments, which can hold one too). */
-export type SentResult = { tool: string; chars: number; keys: KeyLike[] };
+/** A tool's result the model's next request carries: which tool, how long, and its first and last `SCANNED / 2`
+ * characters, which only a refused request has scanned for credential-shaped values (`lastRequestLine`). */
+export type SentResult = { tool: string; chars: number; head: string; tail: string };
+/** The most of one result `lastRequestLine` scans: the scan's cost grows faster than its text, and a tool's output
+ * can run to megabytes. */
+const SCANNED = 16_000;
 const MAX = 16_000;
 
 // A gateway call is subject to the inner server's rules, not the gateway's.
@@ -104,7 +107,13 @@ function output(item: Wire): string {
  * key-like: github_token at 1234." */
 export function lastRequestLine(results: SentResult[]): string {
   if (results.length === 0) return "Last request: no tool results.";
-  const each = results.map((r) => `${r.tool} ${r.chars} chars${r.keys.length ? `, key-like: ${r.keys.map((k) => `${k.kind} at ${k.at}`).join(", ")}` : ""}`);
+  // Where each credential-shaped value starts in the whole result, by kind and position only: never the value, nor the
+  // command or arguments, which can hold one too.
+  const keysOf = (r: SentResult): KeyLike[] => [...keyLike(r.head), ...keyLike(r.tail).map((k) => ({ ...k, at: k.at + r.chars - r.tail.length }))];
+  const each = results.map((r) => {
+    const keys = keysOf(r);
+    return `${r.tool} ${r.chars} chars${keys.length ? `, key-like: ${keys.map((k) => `${k.kind} at ${k.at}`).join(", ")}` : ""}`;
+  });
   return `Last request: ${results.length} tool result${results.length === 1 ? "" : "s"}: ${each.join("; ")}.`;
 }
 
@@ -141,7 +150,8 @@ export class CodexTools {
     const exit = typeof wire.exitCode === "number" ? wire.exitCode : undefined;
     const failed = wire.status === "declined" || (wire.status === "failed" && exit === undefined) || wire.error != null || wire.result?.isError === true;
     const text = output(wire);
-    this.pending.push({ tool: open.name, chars: text.length, keys: keyLike(text) });
+    const half = SCANNED / 2;
+    this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "" });
     const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
     let kind = open.item.kind;
     if (kind.type === "tool") kind = { ...kind, ...result };

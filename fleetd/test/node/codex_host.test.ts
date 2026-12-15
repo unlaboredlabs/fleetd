@@ -500,3 +500,19 @@ test("a blocked request's failure says what it carried, by tool, size and key-li
   expect(failure.message).toEndWith(`\nLast request: 2 tool results: Bash ${env.length} chars, key-like: github_token at ${env.indexOf("ghp_")}; mcp__fleetd__agents 4 chars.`);
   expect(JSON.stringify(s.events.filter((e) => e.RunEnded || e.Item?.kind?.type === "error"))).not.toContain(token);
 });
+
+test("a long tool result is never scanned whole: a block scans its head and tail, with offsets into the whole", () => {
+  const s = session({ approval: false });
+  s.start();
+  const blob = Buffer.from(new Uint8Array(300_000).map((_, i) => (i * 7919) % 251)).toString("base64url");
+  const token = `ghp_${"y".repeat(36)}`;
+  const out = `${blob}\nGITHUB_TOKEN=${token}\n`;
+  const started = performance.now();
+  s.event("item/completed", { item: { type: "commandExecution", id: "big", command: "cat blob", status: "completed", exitCode: 0, aggregatedOutput: out } });
+  expect(performance.now() - started).toBeLessThan(200);
+  const blocked = JSON.stringify({ error: { message: "Request blocked.", type: "invalid_request_error" } });
+  s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: `stream disconnected before completion: ${blocked}` } });
+  s.finish("failed");
+  expect(performance.now() - started).toBeLessThan(2_000);
+  expect(s.ends()[0]?.outcome.Failed.message).toEndWith(`\nLast request: 1 tool result: Bash ${out.length} chars, key-like: github_token at ${out.indexOf("ghp_")}.`);
+});
