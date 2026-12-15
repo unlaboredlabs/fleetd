@@ -187,3 +187,43 @@ test("a site whose page isn't the restore's own (a service worker answered for i
   expect(evaluated.length).toBe(2);
   for (const o of origins) expect(evaluated.some((e) => e.includes(`v-${o.origin}`) && e.includes("localStorage.setItem"))).toBe(true);
 });
+
+test("a cookie read that runs out of time during a restore waits for every site's storage before the browser is handed on", async () => {
+  // The first read of the cookies outlasts a call; the sites go in two rounds of hidden pages, each slower than half one.
+  let deliver: (text: string) => void = () => {};
+  let reads = 0;
+  let made = 0;
+  let written = 0;
+  const open = new Set<string>();
+  const b: Transport = {
+    send(text) {
+      const m = JSON.parse(text) as { id: number; method: string; sessionId?: string; params?: { targetId?: string } };
+      const answer = (result: object = {}) => deliver(JSON.stringify({ id: m.id, result, ...(m.sessionId ? { sessionId: m.sessionId } : {}) }));
+      if (m.method === "Storage.getCookies") setTimeout(() => answer({ cookies: [] }), ++reads === 1 ? restoreTiming.callMs + 50 : 1);
+      else if (m.method === "Target.createTarget") {
+        const targetId = `R${++made}`;
+        open.add(targetId);
+        queueMicrotask(() => answer({ targetId }));
+      } else if (m.method === "Target.attachToTarget") queueMicrotask(() => answer({ sessionId: `s-${m.params?.targetId}` }));
+      else if (m.method === "Page.navigate") setTimeout(() => answer({ frameId: "F" }), restoreTiming.callMs * 0.7);
+      else if (m.method === "Runtime.evaluate") {
+        written++;
+        queueMicrotask(() => answer());
+      } else if (m.method === "Target.closeTarget") {
+        open.delete(m.params?.targetId ?? "");
+        queueMicrotask(() => answer());
+      } else if (m.method === "Target.getTargets") queueMicrotask(() => answer({ targetInfos: [...open].map((targetId) => ({ targetId, type: "page" })) }));
+      else queueMicrotask(() => answer());
+      return true;
+    },
+    onMessage: (fn) => (deliver = fn),
+    onClose: () => {},
+    close: () => {},
+  };
+  const origins = Array.from({ length: 8 }, (_, i) => ({ origin: `https://site${i}.test`, items: [["k", "v"]] as [string, string][], at: 1 }));
+  const s = await SessionSignins.restore(new Cdp(b), { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
+  expect(written).toBe(8);
+  expect(open.size).toBe(0);
+  expect(reads).toBe(2);
+  expect(s.restored?.problem).toBeUndefined();
+});

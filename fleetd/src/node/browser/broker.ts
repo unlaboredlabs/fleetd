@@ -468,8 +468,12 @@ export class BrowserBroker {
       const signinsPromise = this.fetchSignins(thread);
       // Agent-browser's policy goes into its box alongside the launch: it needs nothing of the browser. Its failure
       // still fails the start, at the restore below.
+      // Timed as it settles, not when the start gets to wait on it.
       const policyAt = performance.now();
-      const policyPromise = this.policy(thread, false);
+      let policyMs = 0;
+      const policyPromise = this.policy(thread, false).finally(() => {
+        policyMs = Math.round(performance.now() - policyAt);
+      });
       policyPromise.catch(() => {});
       let fetched: Fetched | undefined;
       let notFetched: string | undefined;
@@ -554,9 +558,9 @@ export class BrowserBroker {
             entry.signinsOff = notFetched;
           });
       const restoreAt = performance.now();
-      const timed = <T>(p: Promise<T>, key: "signinsMs" | "policyMs" | "recordingOpenMs", from = restoreAt): Promise<T> =>
+      const timed = <T>(p: Promise<T>, key: "signinsMs" | "recordingOpenMs"): Promise<T> =>
         p.finally(() => {
-          timing[key] = since(from);
+          timing[key] = since(restoreAt);
         });
       // The agent's driver in its box starts alongside: its port reaches the proxy here until it does.
       const restoredAt = performance.now();
@@ -571,7 +575,9 @@ export class BrowserBroker {
       let recording: Recording;
       try {
         const [, rec] = await Promise.all([
-          timed(policyPromise, "policyMs", policyAt),
+          policyPromise.finally(() => {
+            timing.policyMs = policyMs;
+          }),
           timed(
             Promise.resolve()
               .then(() => this.host.recordings.open(this.meta(session, purpose)))

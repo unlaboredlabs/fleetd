@@ -276,12 +276,13 @@ export class SessionSignins {
     let holds: SavedCookie[] | undefined;
     if (hasSignins(f.set)) {
       // What doesn't go in by then stays out; the agent gets its browser either way, told how much went in.
+      // A read that fails here is read again below, once the sites' storage is all in.
       const cookiesIn = setCookies(cdp, live, until).then(async () => {
-        holds = await cookiesNow(cdp, now, until);
+        holds = await cookiesNow(cdp, now, until).catch(() => undefined);
       });
-      await Promise.all([cookiesIn, setOrigins(cdp, f.set.origins, until)]).catch((e: unknown) => {
-        problem = (e as Error).message;
-      });
+      // Both settle before the browser is handed on: no restore tab still writes once the agent has it.
+      const failed = (await Promise.allSettled([cookiesIn, setOrigins(cdp, f.set.origins, until)])).find((r) => r.status === "rejected");
+      if (failed) problem = (failed.reason as Error).message;
     }
     const s = new SessionSignins(f.epoch, f.sealTo);
     await s.baseline(cdp, f.set, now, Math.max(until, Date.now() + restoreTiming.callMs), holds);
