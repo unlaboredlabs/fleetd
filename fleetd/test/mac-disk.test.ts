@@ -27,6 +27,7 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
+import { reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -55,6 +56,31 @@ function folder(root: string, name: string, usedMs = 0, now = Date.now()): strin
 }
 
 const caller = (task: string) => ({ machineId: "devbox", projectId: "p1", taskId: task, threadId: `t-${task}` });
+
+test("the Mac's build slots and simulator boots share reservations across processes and release them at exit", async () => {
+  const { home } = mac();
+  const disk = join(import.meta.dir, "../src/node/mac_tool/disk.ts");
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { reserveMacDisk } from ${JSON.stringify(disk)};
+    reserveMacDisk(${JSON.stringify(home)}, "build", () => 30e9);
+    console.log("held");
+    await Bun.stdin.text();
+  `], { stdin: "pipe", stdout: "pipe" });
+  try {
+    const { value } = await child.stdout.getReader().read();
+    expect(new TextDecoder().decode(value).trim()).toBe("held");
+    expect(() => reserveMacDisk(home, "build", () => 30e9)).toThrow("7.0 GB reserved");
+    expect(() => reserveMacDisk(home, "boot", () => 30e9)).toThrow("7.0 GB reserved");
+    const release = reserveMacDisk(home, "boot", () => 31e9);
+    expect(() => reserveMacDisk(home, "boot", () => 31e9)).toThrow("11.0 GB reserved");
+    release();
+  } finally {
+    await child.stdin.end();
+    await child.exited;
+  }
+  reserveMacDisk(home, "build", () => 27e9)();
+  expect(() => reserveMacDisk(home, "build", () => 27e9 - 1)).toThrow("floor");
+});
 
 async function confirmEnded(host: Host, tasks: string[], now = Date.now()): Promise<string[]> {
   const gone: string[] = [];
@@ -613,6 +639,57 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
   expect(calls.join("\n")).not.toContain(SIM_PERSON);
 });
 
+test("SDK-qualified and implicit builds wait for admission, unlike Xcode queries", () => {
+  const run = (shim: string, ...args: string[]) => Bun.spawnSync([
+    "/bin/sh", "-c", shim.replaceAll("/usr/bin/xcodebuild", "/bin/true").replaceAll("/usr/bin/xcrun", "/bin/true"), "shim", ...args,
+  ], { env: { FLEETD_MAC_BUILD_SLOT: "/bin/false" } }).exitCode;
+  expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "-scheme", "Example", "build")).toBe(1);
+  expect(run(XCODEBUILD, "-configuration", "Debug")).toBe(1);
+  expect(run(XCRUN, "--toolchain", "default", "xcodebuild", "-showBuildSettings")).toBe(0);
+  expect(run(XCRUN, "--sdk", "iphonesimulator", "--find", "xcodebuild")).toBe(0);
+  expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "test-without-building")).toBe(0);
+});
+
+test("SDK-qualified target builds take a slot without a scheme-only DerivedData option", () => {
+  const args = ["--sdk", "iphonesimulator", "xcodebuild", "-project", "Example.xcodeproj", "-target", "Example", "build"];
+  const admitted = Bun.spawnSync(["/bin/sh", "-c", XCRUN, "shim", ...args], {
+    env: { FLEETD_MAC_BUILD_SLOT: "/bin/echo", FLEETD_MAC_DERIVED_DATA: "/agent/DerivedData" },
+  });
+  expect(admitted.stdout.toString().trim()).toBe(`/usr/bin/xcrun ${args.join(" ")}`);
+});
+
+test("simctl boots hold a disk reservation through bootstatus, including custom device sets", () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const slot = join(home.dir, "slot.ts");
+  const device = "12345678-ABCD-4321-1234-0123456789AB";
+  const heavy = join(import.meta.dir, "../src/node/heavy_slots.ts");
+  writeFileSync(slot, `#!${process.execPath}
+    import { main } from ${JSON.stringify(heavy)};
+    process.exit(await main(["--slots", "2", ${JSON.stringify(home.dir)}, ...process.argv.slice(2)], () => 24e9));
+  `, { mode: 0o755 });
+  const run = (...args: string[]) => Bun.spawnSync(["/bin/sh", "-c", XCRUN.replaceAll("/usr/bin/xcrun", "/bin/echo"), "shim", ...args], {
+    env: { FLEETD_MAC_BUILD_SLOT: slot, FLEETD_MAC_SIM: device },
+  });
+  const prefix = ["--sdk", "iphonesimulator", "simctl", "--set", "/a b"];
+  const release = reserveMacDisk(home.dir, "boot", () => 26e9);
+  try {
+    for (const command of [["boot", device], ["bootstatus", device, "-b"]]) {
+      const refused = run("simctl", ...command);
+      expect(refused.stderr.toString()).toContain("4.0 GB reserved");
+      expect(refused.stdout.toString()).toBe("");
+    }
+    expect(run("simctl", "bootstatus", device).exitCode).toBe(0);
+  } finally {
+    release();
+  }
+  const boot = run(...prefix, "boot", "booted", "--arch=arm64");
+  expect(boot.stdout.toString().trim().split("\n")).toEqual([
+    `${prefix.join(" ")} boot ${device} --arch=arm64`, `${prefix.join(" ")} bootstatus ${device}`,
+  ]);
+  expect(run("simctl", "bootstatus", device, "-b").stdout.toString().trim()).toBe(`simctl bootstatus ${device} -b`);
+});
+
 test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and created simulators", () => {
   const home = tempHome();
   cleanups.push(home.done);
@@ -644,6 +721,14 @@ test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and 
   const xcShim = join(home.dir, "xcrun");
   writeFileSync(xcShim, XCRUN.replaceAll("/usr/bin/xcrun", realXc));
   chmodSync(xcShim, 0o755);
+
+  mkdirSync(join(taskDir, "bin"));
+  symlinkSync(xbShim, join(taskDir, "bin/xcodebuild"));
+  const wrapped = Bun.spawnSync([xcShim, "xcodebuild", "build", "-scheme", "Example"], {
+    env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir, FLEETD_MAC_BUILD_SLOT: "/bin/echo" },
+    stdout: "pipe",
+  });
+  expect(wrapped.stdout.toString()).toContain(`${realXb} build -scheme Example`);
 
   const r2 = Bun.spawnSync([xcShim, "simctl", "create", "ArtSim", "iPhone-17"], {
     env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir },

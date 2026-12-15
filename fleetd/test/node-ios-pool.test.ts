@@ -330,6 +330,33 @@ test("below the floor only old, unopened simulator temps absent from both comple
   expect(existsSync(link)).toBe(true);
 });
 
+test("an in-flight clone reserves disk against another simulator boot", async () => {
+  const gate = new Gate(false);
+  const managed = await mac({ warm: 0, budget: 3, freeBytes: () => 26e9, gate });
+  const { sims, simulators } = managed;
+  await until(() => simulators.usable());
+  expect(await sims.start(agent("T1"), undefined, true)).toMatchObject({ step: "sim_queued" });
+  await until(() => gate.inFlight === 1);
+  try {
+    await expect(simulators.lendType(IPAD.deviceTypeName)).rejects.toThrow("reserved");
+  } finally {
+    gate.release();
+  }
+  await until(() => simulators.warm() === 1);
+  expect((await sims.start(agent("T1"))).step).toBe("sim_start");
+  expect((await sims.start(agent("T2"), IPAD.deviceTypeName)).step).toBe("sim_start");
+});
+
+test("an abandoned start no longer pins an unclaimed clone under disk pressure", async () => {
+  const { sims, simulators } = await mac({ warm: 0, freeBytes: () => 26e9 });
+  await until(() => simulators.usable());
+  await sims.start(agent("T1"), undefined, true);
+  await until(() => simulators.warm() === 1);
+  sims.end("T1");
+  await sims.enforce();
+  expect(simulators.pooled()).toBe(0);
+});
+
 test("a full Mac retires shutdown secondary templates but keeps the golden and a held clone", async () => {
   const { dir: home, done } = tempHome();
   cleanups.push(done);
@@ -346,6 +373,7 @@ test("a full Mac retires shutdown secondary templates but keeps the golden and a
   await until(() => simulators.own() !== undefined);
   await sims.enforce();
   expect(simulators.own()?.has(udid)).toBe(true);
+  free = FLOOR + 4e9;
   const held = await startWaiting(managed, "T1");
   if (held.step !== "sim_start") throw new Error("no simulator");
   free = FLOOR - 1;
@@ -375,6 +403,8 @@ test("disk pressure stops speculative refills but keeps held and requested simul
   expect(m.sims.budget()).toBe(4);
   free = FLOOR;
   expect(await m.sims.start(agent("T1"))).toEqual(held);
+  await expect(m.sims.start(agent("T2"), undefined, true)).rejects.toThrow("floor");
+  free += 4e9;
 
   // A start admitted while the Mac is short of room still gets a clone. Keep it through the sweep.
   expect(await m.sims.start(agent("T2"), undefined, true)).toMatchObject({ step: "sim_queued" });

@@ -339,9 +339,12 @@ is installed and selected.
 Each agent's folder on the Mac holds its pushed work, its own DerivedData and its job logs. It goes once its task
 ends, with any job or simulator the task left running. Each agent keeps its last 20 job logs, each up to 256 MB.
 
-Below 30 GB free, fleetd frees old builds first, then the folders of agents idle for an hour. An agent whose folder
-went runs `mac push` again. Below 20 GB, new jobs, pushes and simulators are refused with how much is free, and the
-Mac's page shows its disk as failing.
+Below 30 GB free, fleetd frees old builds and stops keeping spare simulators warm. If a task on another computer
+only waits on GitHub checks or a merge, fleetd can free its idle Mac DerivedData without removing its checkout.
+
+Each Xcode build reserves 7 GB and each simulator boot reserves 4 GB until it finishes. If those reservations together
+would leave less than 20 GB free, fleetd refuses the new build or boot. Retry after the others finish. Below 20 GB,
+fleetd refuses new jobs, pushes and simulators except for disk inspection and cleanup.
 
 fleetd deletes only its own folders and the simulators it made. Free anything else yourself. Simulators no installed
 Xcode can run take the most room:

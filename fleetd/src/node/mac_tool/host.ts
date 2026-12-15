@@ -26,7 +26,6 @@ import {
   readSync,
   realpathSync,
   rmSync,
-  statfsSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -62,6 +61,9 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker } from "./job.ts";
+import { FLOOR, freeBytes } from "./disk.ts";
+
+export { FLOOR };
 
 /** A non-task session's folder untouched for this many days goes, as does a build of Xcode's own DerivedData. */
 export const FOLDER_DAYS = 3;
@@ -69,9 +71,6 @@ export const FOLDER_DAYS = 3;
 export const LOW_FREE = 30e9;
 /** ...until it has this much free again, so one freed cache doesn't leave it at the edge for the next build. */
 export const ROOM_FREE = 50e9;
-/** Under this much free, even after freeing what it could, a step that writes (a job, a push, a simulator) is refused:
- * a cold iOS build writes gigabytes, and a job whose log can't be written dies before its command starts. */
-export const FLOOR = 20e9;
 /** A cache touched within this long may be a build's that runs now: it is never freed for room. */
 export const CACHE_IDLE = 3600_000;
 /** An ended task's folder a step used within this long stays until the hub's next word: the task may have gone on. */
@@ -109,10 +108,10 @@ const HOMEBREW_BINS = ["/opt/homebrew/bin", "/usr/local/bin"];
  * slot: on Dec 1 an idle driver's runner held one of the Mac's two build slots for its session, and other agents'
  * builds (and the driver's own) waited behind it. Its build (`build-for-testing`) waits its turn and lets go as it ends.
  */
-export const XCODEBUILD = `#!/bin/sh
+const buildArgs = (tool: string) => `
 # fleetd: each agent's builds keep their own DerivedData on the agents' Mac ($FLEETD_MAC_DERIVED_DATA), and wait
 # their turn for one of its build slots.
-builds=
+dd_supported=
 compiles=
 runs=
 settings=
@@ -128,7 +127,7 @@ for a in "$@"; do
   fi
   case "$a" in
     -list|-version|-showsdks|-showdestinations|-showTestPlans|-license|-checkFirstLaunchStatus|-runFirstLaunch|-downloadPlatform|-downloadAllPlatforms|-importPlatform|-exportArchive|-exportNotarizedApp|-exportLocalizations|-importLocalizations|-create-xcframework|-find-executable|-find-library|-usage|-help|-h)
-      exec /usr/bin/xcodebuild "$@" ;;
+      exec ${tool} "$@" ;;
     -showBuildSettings)
       settings=1 ;;
     -derivedDataPath)
@@ -136,14 +135,13 @@ for a in "$@"; do
     -jobs)
       jobs=1 ;;
     test-without-building)
-      builds=1; runs=1 ;;
+      runs=1 ;;
     build|build-for-testing|test|analyze|archive|clean|docbuild|-resolvePackageDependencies)
-      builds=1; compiles=1 ;;
-    -workspace|-project|-scheme|-target|-alltargets)
-      builds=1 ;;
+      compiles=1 ;;
+    -scheme|-xctestrun|-testProductsPath)
+      dd_supported=1 ;;
   esac
 done
-[ -n "$builds" ] || [ -n "$settings" ] || exec /usr/bin/xcodebuild "$@"
 if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
   case "$dd_path" in
     /*) dd_abs="$dd_path" ;;
@@ -151,15 +149,19 @@ if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
   esac
   printf '%s\\n' "$dd_abs" >> "$FLEETD_MAC_DIR/.derived-data" 2>/dev/null || true
 fi
-[ -n "$own" ] || set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
+if [ -n "$dd_supported" ] && [ -z "$own" ]; then
+  set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
+fi
 # Its settings, read where its builds go (expo run:ios finds the app by them), never wait for a slot.
-[ -z "$settings" ] || exec /usr/bin/xcodebuild "$@"
+[ -z "$settings" ] || exec ${tool} "$@"
 # Tests already built (agent-device's XCTest runner, for its whole session) build nothing: never in a slot.
-[ -z "$runs" ] || [ -n "$compiles" ] || exec /usr/bin/xcodebuild "$@"
+[ -z "$runs" ] || [ -n "$compiles" ] || exec ${tool} "$@"
 [ -n "$jobs" ] || [ -z "$FLEETD_MAC_BUILD_JOBS" ] || set -- "$@" -jobs "$FLEETD_MAC_BUILD_JOBS"
-[ -z "$FLEETD_MAC_BUILD_SLOT" ] || exec "$FLEETD_MAC_BUILD_SLOT" /usr/bin/xcodebuild "$@"
-exec /usr/bin/xcodebuild "$@"
+[ -z "$FLEETD_MAC_BUILD_SLOT" ] || exec "$FLEETD_MAC_BUILD_SLOT" ${tool} "$@"
+exec ${tool} "$@"
 `;
+
+export const XCODEBUILD = `#!/bin/sh${buildArgs("/usr/bin/xcodebuild")}`;
 
 /**
  * The lent simulators all live in Xcode's default set (so xctrace sees them), where simctl's `booted` is any agent's
@@ -170,10 +172,16 @@ exec /usr/bin/xcodebuild "$@"
  */
 export const XCRUN = `#!/bin/sh
 # fleetd: in a job on the agents' Mac, simctl's "booted" is this agent's own simulator ($FLEETD_MAC_SIM), never another agent's.
+if [ "$1" = xcodebuild ] && [ -n "$FLEETD_MAC_BUILD_SLOT" ]; then
+  shift
+  exec "$FLEETD_MAC_DIR/bin/xcodebuild" "$@"
+fi
 at=xcrun
 skip=
 sub=
 sim_set=
+index=0
+boot=
 for a in "$@"; do
   shift
   if [ -n "$skip" ]; then
@@ -184,7 +192,9 @@ for a in "$@"; do
       xcrun)
         case "$a" in
           -sdk|--sdk|-toolchain|--toolchain) skip=1 ;;
+          -f|-find|--find) at=other ;;
           -*) ;;
+          xcodebuild) at=xcodebuild ;;
           simctl) at=simctl ;;
           *) at=other ;;
         esac ;;
@@ -193,11 +203,12 @@ for a in "$@"; do
           --set) skip=set ;;
           --profiles) skip=1 ;;
           -*) ;;
-          *) sub="$a"; at=device ;;
+          *) sub="$a"; sub_index=$index; at=device ;;
         esac ;;
       device)
         case "$sub:$a" in
           list:*|help:*) ;;
+          bootstatus:-b) boot=1 ;;
           *:booted)
             if [ -z "$FLEETD_MAC_SIM" ]; then
               echo 'xcrun simctl: "booted" is any agent'"'"'s simulator on the agents'"'"' Mac and you hold none: mac sim start, then name yours as "$FLEETD_MAC_SIM"' >&2
@@ -211,7 +222,16 @@ for a in "$@"; do
     esac
   fi
   set -- "$@" "$a"
+  index=$((index + 1))
 done
+if [ -n "$FLEETD_MAC_BUILD_SLOT" ]; then
+  if [ "$at" = xcodebuild ]; then
+    ${buildArgs("/usr/bin/xcrun")}
+  fi
+  if [ "$sub" = boot ] || [ -n "$boot" ]; then
+    exec "$FLEETD_MAC_BUILD_SLOT" --mac-boot "$sub_index" /usr/bin/xcrun "$@"
+  fi
+fi
 if [ "$sub" = create ] || [ "$sub" = clone ]; then
   out=$(/usr/bin/xcrun "$@")
   rc=$?
@@ -689,7 +709,8 @@ export class Host {
   /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
   cacheHome: string | undefined;
   managedNode?: string;
-  inspectGradle = inspectGradle;
+  inspectGradle = inspectMac;
+  listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -699,10 +720,7 @@ export class Host {
   private readonly ready = new Set<string>();
   private readonly removing = new Map<string, PromiseWithResolvers<void>>();
   /** The free bytes on the disk that holds `path`. */
-  freeBytes: (path: string) => number = (path) => {
-    const s = statfsSync(path);
-    return s.bavail * s.bsize;
-  };
+  freeBytes = freeBytes;
   /** Where a job's log stops growing (LOG_MAX; tests set less). */
   logMax = LOG_MAX;
   /** The command that holds a job (job.ts): this binary's `mac-job`, or job.ts itself from source. */
@@ -1188,7 +1206,7 @@ export class Host {
   }
 
   /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
-  async prepareEnded(tasks: string[], now = Date.now()): Promise<string[]> {
+  async prepareEnded(tasks: string[], now = Date.now(), ciBuilds: string[] = []): Promise<string[]> {
     this.ready.clear();
     await Promise.all([...this.removing.values()].map((removal) => removal.promise));
     const busy = this.busy();
@@ -1212,12 +1230,21 @@ export class Host {
       for (const t of allEnded) this.prunedEnded.add(t);
     }
     for (const name of names) this.ready.add(name);
+    if (ciBuilds.length && this.free() < LOW_FREE) {
+      for (const name of ciBuilds) {
+        if (!TASK_ID.test(name) || busy.has(name) || this.inUse(name)) continue;
+        const dir = join(this.root, name);
+        if ((usedAt(dir) ?? now) > now - ENDED_QUIET || !existsSync(join(dir, "DerivedData"))) continue;
+        this.ready.add(`build:${name}`);
+        names.push(name);
+      }
+    }
     return names;
   }
 
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
-  async ended(name: string, now = Date.now()): Promise<string[]> {
-    if (!this.ready.delete(name) || this.inUse(name)) return [];
+  async ended(name: string, now = Date.now(), buildOnly = false): Promise<string[]> {
+    if (!TASK_ID.test(name) || !this.ready.delete(buildOnly ? `build:${name}` : name) || this.inUse(name)) return [];
     const removal = Promise.withResolvers<void>();
     this.removing.set(name, removal);
     try {
@@ -1225,6 +1252,18 @@ export class Host {
         const dir = join(this.root, name);
         if (this.busyJobs().size || (usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
         for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
+        if (buildOnly) {
+          if (this.free() >= LOW_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
+          const build = join(dir, "DerivedData");
+          for (const path of [dir, build]) {
+            const info = await lstat(path);
+            if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+          }
+          const files = await this.listOpenFiles();
+          if (!files?.includes("\0n/") || files.toLowerCase().includes(realpathSync(build).toLowerCase())) return false;
+          await rm(build, { recursive: true, force: true });
+          return true;
+        }
         this.jobs.delete(name);
         this.sims?.end(name);
         if (this.managedNode) await reapEndedNode(dir, this.managedNode);
@@ -1232,6 +1271,10 @@ export class Host {
         return true;
       });
       if (!removed) return [];
+      if (buildOnly) {
+        console.info(`${new Date().toISOString()} INFO the Mac removed idle DerivedData while ${name} waits on CI elsewhere`);
+        return [`${name}/DerivedData`];
+      }
       console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
       return await pruneMirrors(this.root, [name]);
     } catch (error) {
@@ -1643,13 +1686,13 @@ async function emptyDirContents(dir: string): Promise<boolean> {
   return removed;
 }
 
-async function inspectGradle(argv: string[]): Promise<string | undefined> {
+async function inspectMac(argv: string[]): Promise<string | undefined> {
   const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return code === 0 && !stderr ? stdout : undefined;
 }
 
-async function clearIdleGradle(home: string, inspect = inspectGradle): Promise<boolean> {
+async function clearIdleGradle(home: string, inspect = inspectMac): Promise<boolean> {
   const gradle = join(home, ".gradle");
   const cache = join(gradle, "caches");
   for (const dir of [gradle, cache]) {
@@ -1665,7 +1708,7 @@ async function clearIdleGradle(home: string, inspect = inspectGradle): Promise<b
 }
 
 export type RelieveOptions = {
-  inspectGradle?: typeof inspectGradle;
+  inspectGradle?: typeof inspectMac;
   /** Home directory on the agents' Mac where REBUILDABLE_CACHES live (absent on a person's own Mac). */
   cacheHome?: string;
   /** Prunes unavailable simulators (`xcrun simctl delete unavailable`); returns true when any were removed. */

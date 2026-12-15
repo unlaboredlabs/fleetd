@@ -86,14 +86,17 @@ export async function tellEnded(hub: Hub, linked?: string): Promise<void> {
   await Promise.all(macs.map(async (machine) => {
     try {
       if (taskService(hub).pendingMacRemoval(machine)) return settleRemoval(hub, machine);
-      if (tasks.length === 0) return;
-      const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks }, ENDED_WAIT);
+      const ciBuilds = TaskRecords.endedSince(hub.db.conn, since, isoMs(now), undefined, machine);
+      if (!tasks.length && !ciBuilds.length) return;
+      const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks, ciBuilds }, ENDED_WAIT);
       if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
       for (const taskId of new Set(reply.readyTasks)) {
-        if (!tasks.includes(taskId) || !TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId).length) continue;
+        const buildOnly = ciBuilds.includes(taskId);
+        if (!buildOnly && !tasks.includes(taskId)) continue;
+        if (!TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId, buildOnly ? machine : undefined).length) continue;
         const release = taskService(hub).reserveRemoval(taskId, machine);
         if (!release) continue;
-        await request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT);
+        await request(hub, machine, { ...action, ...(buildOnly ? { ciBuilds: [taskId] } : { tasks: [taskId] }), confirmed: true }, ENDED_WAIT);
         release();
       }
     } catch (error) {
