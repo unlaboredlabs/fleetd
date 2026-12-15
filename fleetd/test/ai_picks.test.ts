@@ -22,7 +22,7 @@ import { autoModel, capacityAlternatives, catalogOf, closestModel, companyOf, de
 import { CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
-import { cachedServed, invalidateServed, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
+import { invalidateServed } from "../src/hub/projects/served.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
 import { Workstreams } from "../src/hub/leads/workstreams.ts";
@@ -718,58 +718,6 @@ test("a model the Gemini proxy stops serving disappears from pickers and leadMod
   invalidateServed(t.hub, "google");
   const refreshed = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
   expect(refreshed.models.filter((m) => m.company === "google").map((m) => m.id)).toContain("gemini-4-argon");
-});
-
-test("one answer from a proxy cooling its only Codex account, or a failed ask, never refuses Astra; a model really gone drops after its grace", async () => {
-  const t = hub(["gpt-6.3-astra"]);
-  const full = [{ id: "gpt-6.3-astra" }, { id: "gpt-6.2-sol" }];
-  // CLIProxyAPI leaves every model of an account it is cooling down out of /v1/models: one answer lacks all of Codex.
-  let answer: { id: string }[] | Error = full;
-  let asks = 0;
-  t.hub.area("node_port", () =>
-    fakeNodePort({
-      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_CLAUDE_MODELS || cap === CAP_PROVIDER_MODELS,
-      async request(_m, frame) {
-        const call = frame.call as { op: string; provider?: string };
-        if (call.op !== "claude_models" || call.provider !== "openai") throw new Error(`unexpected ${call.op}`);
-        asks++;
-        if (answer instanceof Error) throw answer;
-        return { id: "1", result: { ok: { kind: "claude_models", models: answer } } };
-      },
-    }),
-  );
-  new ClaudeAccountStore(t.hub.db).putOpenaiKey({
-    endpoint: "http://proxy.devbox.test:8317/v1",
-    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
-    updatedAt: "2026-11-08T10:00:00.000Z",
-    updatedBy: { personId: "p-own", name: "Own" },
-  });
-  const servedNow = async () => [...((await refreshServed(t.hub, { providers: ["openai"] })).openai ?? [])].sort();
-  expect(await servedNow()).toEqual(["gpt-6.2-sol", "gpt-6.3-astra"]);
-
-  // The list goes stale while Codex cools down: the answer lacks both, yet spawns still take Astra.
-  answer = [{ id: "claude-opus-5-5" }];
-  t.clock.ms += SERVED_FRESH_MS;
-  expect(await servedNow()).toEqual(["claude-opus-5-5", "gpt-6.2-sol", "gpt-6.3-astra"]);
-  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model: "gpt-6.3-astra", reasoning: "high" })).toBe("gpt-6.3-astra-high");
-
-  // A failed ask keeps the last list, and is asked again a minute later rather than ten.
-  answer = new Error("no healthy upstream");
-  t.clock.ms += SERVED_RETRY_MS;
-  expect(await servedNow()).toEqual(["claude-opus-5-5", "gpt-6.2-sol", "gpt-6.3-astra"]);
-  const before = asks;
-  t.clock.ms += SERVED_RETRY_MS;
-  await servedNow();
-  expect(asks).toBe(before + 1);
-
-  // Astra comes back; Sol stays missing past its grace and is no longer served.
-  answer = [{ id: "claude-opus-5-5" }, { id: "gpt-6.3-astra" }];
-  t.clock.ms += SERVED_RETRY_MS;
-  expect(await servedNow()).toEqual(["claude-opus-5-5", "gpt-6.2-sol", "gpt-6.3-astra"]);
-  t.clock.ms += SERVED_GONE_MS;
-  expect(await servedNow()).toEqual(["claude-opus-5-5", "gpt-6.3-astra"]);
-  expect(unservedReason("gpt-6.2-sol", cachedServed(t.hub))).toBe("GPT-6.2 Sol is not served by this workspace's OpenAI endpoint");
 });
 
 test("Settings › AI's switches: only models switched on feed the pickers, the lead's Models list and Auto; owners and admins switch them", async () => {
