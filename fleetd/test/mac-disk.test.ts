@@ -24,7 +24,11 @@ import {
   XCRUN,
 } from "../src/node/mac_tool/host.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { Desktops } from "../src/node/desktop/index.ts";
+import type { Screen } from "../src/node/desktop/screen.ts";
+import { host as macHost } from "../src/node/mac_tool/index.ts";
 import { tempHome } from "./helpers.ts";
+import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
@@ -197,6 +201,67 @@ test("an older node's folder without .used goes by its own time, a node's start 
   expect(readdirSync(join(root, "T2970", "jobs"))).toEqual([]);
   expect(await sweep(root, 3, now)).toEqual([session]);
   expect(readdirSync(root).sort()).toEqual(["T2970", "my-project"]);
+});
+
+test("a Mac desktop opening during Gradle inspection waits for eviction and protects later launches until close", async () => {
+  const { host, home } = mac();
+  const { node } = testNode("devbox", { agentsMac: true }, home);
+  macHost(node, host);
+  const desktops = new Desktops(node, { enabled: false });
+  desktops.hooks.secretsFor = () => [];
+  const cache = join(home, ".gradle/caches");
+  const artifact = join(cache, "artifact.jar");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(artifact, "old");
+  host.cacheHome = home;
+  host.freeBytes = () => FLOOR - 1;
+  let opening: Promise<boolean> | undefined;
+  host.inspectGradle = async (argv) => {
+    if (argv[0] !== "/bin/ps") return "p100\0\nfcwd\0n/devbox\0\n";
+    opening ??= desktops.openMac("thread", home, "build", { close() {} } as Screen, new Error("unused")).then(() => !existsSync(artifact));
+    return "/bin/zsh\n";
+  };
+  try {
+    expect(await host.housekeep()).toEqual(["Gradle cache"]);
+    expect(await opening).toBe(true);
+    writeFileSync(artifact, "live");
+    expect(await host.housekeep()).toEqual([]);
+    expect(readFileSync(artifact, "utf8")).toBe("live");
+  } finally {
+    if (opening) await desktops.sessionEnd("thread");
+  }
+  expect(await host.housekeep()).toEqual(["Gradle cache"]);
+});
+
+test("Gradle caches are reclaimed only with no Mac jobs, Java or Android tools, or open Gradle files", async () => {
+  const { root, home } = mac();
+  const cache = join(home, ".gradle/caches");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "data"), "cache");
+  writeFileSync(join(home, ".gradle/gradle.properties"), "keep");
+  let files: string | undefined = "p100\0\nfcwd\0n/devbox\0\n";
+  let tools = "/bin/zsh\n";
+  const sweepGradle = (busy = false) => relieve(root, undefined, new Set(busy ? ["T1"] : []), () => FLOOR - 1, Date.now(), {
+    cacheHome: home,
+    inspectGradle: async (argv: string[]) => argv[0] === "/bin/ps" ? tools : files,
+  });
+  expect(await sweepGradle(true)).toEqual([]);
+  for (const command of ["/opt/jdk/bin/java", "GradleDaemon", "/opt/sdk/aapt2", "adb"]) {
+    tools = command;
+    expect(await sweepGradle()).toEqual([]);
+  }
+  tools = "/bin/zsh";
+  const idle = files;
+  for (const snapshot of [undefined, "", `p101\0\nf3\0n${home}/.gradle/daemon/log\0\n`]) {
+    files = snapshot;
+    expect(await sweepGradle()).toEqual([]);
+  }
+  expect(existsSync(join(cache, "data"))).toBe(true);
+  files = idle;
+  expect(await sweepGradle()).toEqual(["Gradle cache"]);
+  expect(readdirSync(cache)).toEqual([]);
+  expect(existsSync(join(home, ".gradle/gradle.properties"))).toBe(true);
+  expect(isCleanupCommand(["rm -rf ~/.gradle/caches"])).toBe(false);
 });
 
 test("relieve frees rebuildable caches and unavailable simulators below the floor, never user files, Xcode archives, or symlinked caches", async () => {
