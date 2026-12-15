@@ -168,10 +168,21 @@ test("the obvious wipes are refused and everything else runs", () => {
 
 test("registering a resource goes through the bot's mode, not the account signup floor", () => {
   const verdict = (does: string, button = "Register") => promptVerdict(confirm.TOOL, { site: "developer.example", button, does }, undefined);
-  for (const does of ["Registers the approved Demo Widgets App Group to share snapshots", "Register a bundle ID", "Adds a test device", "Registers an identifier"]) {
+  for (const does of [
+    "Registers the approved Demo Widgets App Group to share snapshots",
+    "Registers the App Group group.dev.example.demo.widgets in Certificates, Identifiers & Profiles",
+    "Registers the App Group in the Example Labs developer account",
+    "Registers group.dev.example.demo.widgets as an App Group",
+    "Registers the Demo Widgets App Group; Apple regenerates the signing profiles",
+    "Register a bundle ID", "Adds a test device", "Registers an identifier",
+  ]) {
     expect(verdict(does)).toMatchObject({ ask: { action: "confirm" } });
   }
-  for (const does of ["Register", "Registers an account for the device", "Registers me using this device", "Signs up a user with a device", "Registers a device and creates a new account"]) {
+  for (const does of [
+    "Register", "Registers an account for the device", "Registers me using this device", "Signs up a user with a device",
+    "Registers a device and creates a new account", "Registers a developer account as an App Group owner",
+    "Registers a device and creates a developer account", "Registers a device and signs me up",
+  ]) {
     expect(verdict(does)).toMatchObject({ deny: expect.stringContaining("account") });
   }
   expect(verdict("Registers an app ID", "Sign up")).toHaveProperty("deny");

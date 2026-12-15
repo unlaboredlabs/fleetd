@@ -43,9 +43,12 @@ const PLACING = [
 function registersResource(call: ConfirmStepCall): boolean {
   if (!/^register$/i.test(call.button.trim())) return false;
   const action = words(call.does).join(" ");
-  if (/\b(?:accounts?|users?|members?|profiles?|login|sign(?:s|ing)? ?up|charges?|fees?)\b/.test(action)) return false;
-  const [object] = action.split(/\b(?:for|to|on|as|with|using|via|and|by)\b/, 1);
-  return /^(?:registers?|adds?|creates?) (?:\w+ ){0,6}(?:app group|(?:app|bundle) id|identifier|device)\b/.test(object!);
+  const [object] = action.split(/\b(?:for|to|on|in|under|with|using|via|and|by)\b/, 1);
+  if (!/^(?:registers?|adds?|creates?) (?:\w+ )*(?:app group|(?:app|bundle) id|identifier|device)\b/.test(object!)) return false;
+  const intent = action
+    .replace(/\b(?:signing|identifiers) profiles\b/g, "")
+    .replace(/\b(?:in|under|on) (?:(?!(?:and|new|creates?|opens?|registers?) )\w+ ){0,6}developer account\b/g, "");
+  return !/\b(?:accounts?|users?|members?|profiles?|login|sign(?:s|ing)?(?: \w+){0,3} ?up|charges?|fees?)\b/.test(intent);
 }
 
 /** Why a `confirm_step` is refused: it pays, orders, trades or signs up, or it can't be read. */
