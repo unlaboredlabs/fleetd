@@ -100,6 +100,10 @@ const BLOCKED = /\bRequest blocked\b/i;
 /** Whether a run's failure message is the provider blocking its request. */
 export const blockedText = (message: string) => BLOCKED.test(message);
 
+/** The node's line on what a blocked request carried ("Last request: 2 tool results: Bash 18204 chars, key-like:
+ * github_token at 1234; …"), from its failure message; undefined from a node that records none. */
+export const blockedCarried = (message: string) => /^Last request: [^\n]*$/m.exec(message)?.[0];
+
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 /**
@@ -199,7 +203,10 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
   // A failure no class covers (`other`, or `invalid_request` for its 400), by its words, from any node release.
   if (kind === "Fatal" && blockedText(message)) {
     kind = "Blocked";
-    text = `${model === undefined ? "the provider" : endpointNameOf(model)} blocked its request ("Request blocked", nothing spent)`;
+    // What the node recorded of the refused request: its tool results' kinds and sizes and where key-like values
+    // showed, never a value (node/runner/host/codex.ts). Kept with the recovery, for its lead and the next thread.
+    const carried = blockedCarried(message);
+    text = `${model === undefined ? "the provider" : endpointNameOf(model)} blocked its request ("Request blocked", nothing spent)${carried ? `. ${carried}` : ""}`;
   }
   const trimmed = text.trim();
   text = trimmed === "" ? (kind === "Exited" ? "the agent exited" : "it failed without saying why") : oneLine(trimmed, 200);
@@ -277,7 +284,7 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       break;
     // Once: a request the provider blocks every time can't loop.
     case "Blocked":
-      if (streak !== 1) return { kind: "escalate", why: `${d.text}, again after its one restart in a fresh thread` };
+      if (streak !== 1) return { kind: "escalate", why: `blocked again after its one restart in a fresh thread: ${d.text}` };
       delay = 0;
       break;
     // At once: the start waits queued until a sign-in or the key is there for it (index.ts `reserve`). A fresh thread

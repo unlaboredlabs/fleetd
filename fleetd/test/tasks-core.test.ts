@@ -238,7 +238,7 @@ test("a provider's Request blocked restarts the writer once in a fresh thread wi
     await until(() => k.t.get(task.taskId)?.state === "failed");
     expect(k.ports.launches).toHaveLength(2);
     expect(k.t.get(task.taskId)?.result?.tail).toContain(
-      'OpenAI blocked its request ("Request blocked", nothing spent), again after its one restart in a fresh thread',
+      'blocked again after its one restart in a fresh thread: OpenAI blocked its request ("Request blocked", nothing spent)',
     );
   } finally {
     k.hub.shutdown.abort();
