@@ -767,8 +767,7 @@ export async function startNode(
     heartbeat: async () => {
       const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: uploads(home), hosted: 0 } };
       await hb.fill(parts);
-      const disk = parts.load?.disk;
-      const storage = sessions.storageOwners(!!disk && disk.freeBytes < disk.minFreeBytes);
+      const storage = sessions.storageOwners();
       return { ...(storage.length ? { storage } : {}), ...(parts.load ? { load: parts.load } : {}), ...(parts.steps.length ? { steps: parts.steps } : {}), busy: parts.busy };
     },
     attach: (ctx) => {

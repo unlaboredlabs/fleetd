@@ -3,73 +3,84 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
-import { dockerBinds, mountedUnder, runningContainers } from "../../src/node/storage_guard.ts";
+import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
+import { beforeSetup, checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
-
-test("an unavailable Docker socket does not block unrelated cleanup; failed inspections still do", () => {
-  for (const error of ["permission denied while trying to connect to the Docker daemon socket", "Cannot connect to the Docker daemon", "connect: connection refused"]) {
-    expect(runningContainers({ error, stdout: "" })).toBeUndefined();
-  }
-  expect(runningContainers({ stdout: "first\nsecond\n" })).toEqual(["first", "second"]);
-  expect(() => runningContainers({ error: "server error", stdout: "" })).toThrow("verify storage");
-});
 
 test("a bind mount holds the whole checkout but not a similarly named one", () => {
   expect(mountedUnder("/work/devbox", ["/work/devbox/data"])).toBe(true);
   expect(mountedUnder("/work/devbox", ["/work/devbox-2/data"])).toBe(false);
 });
 
-test("the last successful Docker inventory protects only known mounts across an outage and restart", async () => {
+test("an empty Docker inventory before an outage cannot authorize removal during the outage", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const first = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, db);
   const saved = process.env.PATH;
-  const bind = join(home.dir, "worker", "data");
+  const dir = join(home.dir, "worker");
   try {
+    mkdirSync(dir);
+    storage.claim(dir, "scratch", "session:ended");
     process.env.PATH = `${home.dir}:${saved}`;
     const docker = join(home.dir, "docker");
-    writeFileSync(docker, `#!/bin/sh\nif [ "$1" = ps ]; then echo running; else echo '${JSON.stringify([{ Type: "bind", Source: bind }])}'; fi\n`, { mode: 0o755 });
-    expect(await dockerBinds(db, true)).toEqual([bind]);
-    await first.close();
-    const next = new Storage(home.dir, db);
-    writeFileSync(docker, "#!/bin/sh\necho 'connect: connection refused' >&2\nexit 1\n");
-    const held = await dockerBinds(db, true);
-    expect(mountedUnder(join(home.dir, "worker"), held)).toBe(true);
-    expect(mountedUnder(join(home.dir, "other"), held)).toBe(false);
-    expect(await dockerBinds(db, false)).toEqual([bind]);
+    writeFileSync(docker, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await protectStorage(dir);
+    for (const error of ["connect: connection refused", "permission denied"]) {
+      writeFileSync(docker, `#!/bin/sh\necho '${error}' >&2\nexit 1\n`);
+      await expect(storage.dropScratch("session:ended")).rejects.toThrow("verify storage with docker");
+      expect(existsSync(dir)).toBe(true);
+    }
+    writeFileSync(docker, `#!/bin/sh\nif [ "$1" = ps ]; then echo running; else echo '${JSON.stringify([{ Type: "bind", Source: join(dir, "data") }])}'; fi\n`);
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("mounted");
     writeFileSync(docker, "#!/bin/sh\nexit 0\n");
-    expect(await dockerBinds(db, true)).toEqual([]);
-    expect(await dockerBinds(db, false)).toEqual([]);
-    await next.close();
+    await storage.dropScratch("session:ended");
+    expect(existsSync(dir)).toBe(false);
   } finally {
     process.env.PATH = saved;
-    await first.close();
+    await storage.close();
     db.close();
     home.done();
   }
 });
 
-test("ignored holds expire in seven days or oldest first under pressure, skipping leased owners", async () => {
+test("a setup receipt survives another install's hard link but not a same-size edit", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
   try {
-    for (const id of ["older", "newer"]) {
-      const path = join(home.dir, id);
-      mkdirSync(path);
-      storage.claim(path, "worktree", `session:${id}`);
-      expect(storage.releaseIgnored(`session:${id}`, id === "older" ? 0 : 1)).toBe(false);
-    }
-    expect(storage.sessions(1, 2, true)).toEqual(["older"]);
-    storage.lease("session:older", "mac:live");
-    expect(storage.sessions(1, 2, true)).toEqual(["newer"]);
-    expect(storage.releaseIgnored("session:older", 2)).toBe(false);
-    expect(storage.releaseIgnored("session:newer", 2)).toBe(true);
-    storage.sessions(1, 3);
-    storage.release("mac:live");
+    const root = join(home.dir, "checkout");
+    expect(Bun.spawnSync(["git", "init", "-q", root]).exitCode).toBe(0);
+    storage.claim(root, "worktree", "session:ended");
+    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    const before = await beforeSetup(root);
+    mkdirSync(join(root, "node_modules"));
+    const output = join(root, "node_modules", "file");
+    writeFileSync(output, "built");
+    await recordOutputs(root, before);
+    linkSync(output, join(home.dir, "other"));
+    expect((await checkOutputs(root)).held).toBe(false);
+    writeFileSync(output, "draft");
+    expect((await checkOutputs(root)).held).toBe(true);
+    expect(existsSync(output)).toBe(true);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("ignored holds expire in seven days, never while leased", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  try {
     const week = 7 * 24 * 60 * 60_000;
+    expect(storage.releaseIgnored("session:older", 0)).toBe(false);
     expect(storage.releaseIgnored("session:older", week - 1)).toBe(false);
+    storage.lease("session:older", "mac:live");
+    expect(storage.releaseIgnored("session:older", week)).toBe(false);
+    storage.release("mac:live");
     expect(storage.releaseIgnored("session:older", week)).toBe(true);
   } finally {
     await storage.close();
@@ -98,8 +109,14 @@ test("an ended task's nested local repository survives independently of its othe
     git("init", "--bare", join(home.dir, "remote.git"));
     git("-C", nested, "remote", "add", "origin", join(home.dir, "remote.git"));
     git("-C", nested, "push", "origin", "main");
+    writeFileSync(join(nested, ".git/info/exclude"), "draft\n");
+    const draft = join(nested, "draft");
+    writeFileSync(draft, "unknown");
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
+    db.run("UPDATE storage_ignored SET ended = 0");
     await storage.dropScratch("session:ended");
     expect(existsSync(nested)).toBe(false);
+    expect(db.query("SELECT path FROM storage_freed WHERE owner = 'session:ended' ORDER BY rowid").values()).toEqual([[folder], [path], [draft]]);
   } finally {
     await storage.close();
     db.close();
@@ -144,6 +161,7 @@ test("the node retries an interrupted removal, not a new occupant or an unregist
     mkdirSync(other);
     storage.claim(dir, "scratch", "session:ended");
     db.run("UPDATE storage_paths SET trash = ?", [trash]);
+    db.run("INSERT INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([dir])]);
     renameSync(dir, trash);
     mkdirSync(dir);
     await storage.reconcile(true);
@@ -151,6 +169,7 @@ test("the node retries an interrupted removal, not a new occupant or an unregist
     expect(existsSync(dir)).toBe(true);
     expect(existsSync(other)).toBe(true);
     expect(storage.entries()).toHaveLength(0);
+    expect(db.query("SELECT path FROM storage_freed").values()).toEqual([[dir]]);
     storage.claim(dir, "home", "session:live");
     renameSync(dir, trash);
     symlinkSync(other, dir);

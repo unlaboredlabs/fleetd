@@ -188,7 +188,61 @@ test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work a
   }
 });
 
-test("setup output goes immediately, while an ignored draft survives restart and ends under pressure", async () => {
+test("takeover setup cannot claim an existing draft by making it ignored", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "one");
+    await until("the writer", kit.done("first", "one"));
+    const path = kit.service.store.session("first")!.summary.worktreePath!;
+    mkdirSync(join(path, ".venv"));
+    const draft = join(path, ".venv/draft");
+    writeFileSync(draft, "only copy");
+    await kit.call("stop", { sessionId: "first" });
+    await kit.call("launch", {
+      sessionId: "next", projectId: "p1", runtimeMode: "full-access", role: "worker",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" },
+      prompt: "continue", runId: "two", setup: { commands: ["echo '*' > .venv/.gitignore"] },
+    });
+    await until("the successor", kit.done("next", "two"));
+    expect(git(path, "check-ignore", ".venv/draft").status).toBe(0);
+    expect((await kit.call("stop", { sessionId: "next", removeWorktree: true })).result).toMatchObject({ err: { code: "git" } });
+    expect(readFileSync(draft, "utf8")).toBe("only copy");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["ignored", "tracked", "unpushed"])("a retained %s change loses only proven output and gets fresh setup on continuation", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.call("launch", {
+      sessionId: "writer", projectId: "p1", runtimeMode: "full-access", role: "worker",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" },
+      prompt: "write it", runId: "run", setup: { commands: ["mkdir -p node_modules && echo dep > node_modules/dep"] },
+    });
+    await until("the writer", kit.done("writer", "run"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    const dep = join(path, "node_modules/dep");
+    expect(existsSync(dep)).toBe(true);
+    const draft = join(path, kind === "tracked" ? "Cargo.lock" : "node_modules/draft");
+    if (kind === "unpushed") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
+    else writeFileSync(draft, "uncommitted");
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toMatchObject({ err: { code: "git" } });
+    expect(existsSync(dep)).toBe(false);
+    await kit.reopen();
+    expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
+    await until("the continuation", kit.done("writer", "next"));
+    expect(readFileSync(dep, "utf8")).toBe("dep\n");
+    if (kind === "unpushed") expect(git(path, "log", "-1", "--format=%s").stdout.trim()).toBe("local");
+    else expect(readFileSync(draft, "utf8")).toBe("uncommitted");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each([false, true])("the ledger records freed setup output and holds only an unknown draft (draft: %s)", async (draft) => {
   const kit = await nodeKit();
   try {
     await kit.call("launch", {
@@ -199,15 +253,23 @@ test("setup output goes immediately, while an ignored draft survives restart and
     await until("the writer", kit.done("writer", "run"));
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     expect(existsSync(join(path, "target/output"))).toBe(true);
-    writeFileSync(join(path, "target/draft"), "unknown");
     const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
+    const freed = () => kit.service.storage.db.query("SELECT path FROM storage_freed WHERE owner = 'session:writer' AND kind = 'worktree' ORDER BY rowid").values();
+    if (!draft) {
+      expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+      expect(freed()).toEqual([[path], [join(path, "target/output")]]);
+      return;
+    }
+    writeFileSync(join(path, "target/draft"), "unknown");
     expect((await remove()).result).toMatchObject({ err: { code: "git" } });
     expect(existsSync(join(path, "target/output"))).toBe(false);
     await kit.reopen();
     expect(readFileSync(join(path, "target/draft"), "utf8")).toBe("unknown");
-    expect(kit.service.storageOwners(true)).toContain("writer");
+    expect(freed()).toEqual([[join(path, "target/output")]]);
+    kit.service.storage.db.run("UPDATE storage_ignored SET ended = 0");
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
+    expect(freed()).toEqual([[join(path, "target/output")], [path], [join(path, "target/draft")]]);
   } finally {
     await kit.service.stopAll();
     kit.home.done();

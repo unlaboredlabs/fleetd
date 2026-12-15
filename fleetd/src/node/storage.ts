@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { open, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { dockerBinds, protectStorage } from "./storage_guard.ts";
+import { protectStorage } from "./storage_guard.ts";
 
 type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profile" | "held-profile" | "recording" | "downloads";
 type Entry = { path: string; owner: string; kind: Kind; identity: string; trash: string | null };
@@ -54,7 +54,6 @@ export class Storage {
   private readonly draining = new Map<string, Promise<void>>();
   private readonly canonical: string;
   private cursor = "";
-  private pressureOwner?: string;
 
   constructor(readonly home: string, readonly db: Database) {
     db.exec(`
@@ -67,9 +66,10 @@ export class Storage {
       );
       CREATE TABLE IF NOT EXISTS storage_ended (owner TEXT PRIMARY KEY, sessions TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS storage_retry (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_binds (path TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS storage_freed (owner TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, freed_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS storage_pending (trash TEXT PRIMARY KEY, paths TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS storage_outputs (root TEXT PRIMARY KEY, files BLOB NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_ignored (owner TEXT PRIMARY KEY, ended INTEGER NOT NULL, attempted INTEGER);
+      CREATE TABLE IF NOT EXISTS storage_ignored (owner TEXT PRIMARY KEY, ended INTEGER NOT NULL);
     `);
     nodes.set(resolve(home), this);
     this.canonical = realpathSync(home);
@@ -138,8 +138,8 @@ export class Storage {
     for (const entry of this.entries(owner)) {
       if (entry.kind !== "scratch" && entry.kind !== "home") continue;
       try {
-        if (!entry.trash) await protectStorage(entry.path, false, this.db);
-        await this.erase(entry.path);
+        const nested = entry.trash ? [] : await protectStorage(entry.path);
+        await this.erase(entry.path, nested);
       } catch (error) {
         kept.push(error);
       }
@@ -167,10 +167,18 @@ export class Storage {
     this.db.run("DELETE FROM storage_paths WHERE path = ? AND trash IS NULL", [path]);
   }
 
+  freed(entry: Pick<Entry, "owner" | "kind">, paths: string[]): void {
+    const record = this.db.query("INSERT INTO storage_freed VALUES (?, ?, ?, ?)");
+    const at = Date.now();
+    this.db.transaction(() => {
+      for (const path of paths) record.run(entry.owner, entry.kind, path, at);
+    })();
+  }
+
   releaseIgnored(owner: string, now = Date.now()): boolean {
     this.db.run("INSERT OR IGNORE INTO storage_ignored(owner, ended) VALUES (?, ?)", [owner, now]);
     const held = this.db.query<{ ended: number }, [string]>("SELECT ended FROM storage_ignored WHERE owner = ?").get(owner)!;
-    return !this.held(owner) && (this.pressureOwner === owner || now >= held.ended + 7 * 24 * 60 * 60_000);
+    return !this.held(owner) && now >= held.ended + 7 * 24 * 60 * 60_000;
   }
 
   deferScan(owner: string, now: number): void {
@@ -178,34 +186,23 @@ export class Storage {
   }
 
   scanned(owner: string): void {
-    if (owner === this.pressureOwner) {
-      this.db.run("UPDATE storage_ignored SET attempted = ? WHERE owner = ?", [Date.now(), owner]);
-      this.pressureOwner = undefined;
-    }
     if (!this.entries(owner).some((entry) => !entry.trash)) {
       this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
       this.db.run("DELETE FROM storage_ignored WHERE owner = ?", [owner]);
     }
   }
 
-  sessions(limit = 32, now = Date.now(), pressure = false): string[] {
-    this.pressureOwner = pressure ? this.db.query<{ owner: string }, [number]>(`
-      SELECT owner FROM storage_ignored WHERE owner NOT IN (SELECT owner FROM storage_leases)
-      AND (attempted IS NULL OR attempted <= ?) AND owner IN (SELECT owner FROM storage_paths WHERE trash IS NULL)
-      ORDER BY ended, owner LIMIT 1`).get(now - 24 * 60 * 60_000)?.owner : undefined;
-    const remaining = this.pressureOwner ? limit - 1 : limit;
+  sessions(limit = 32, now = Date.now()): string[] {
     const rows = this.db.query<{ owner: string }, [string, number, number]>(`
       SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
       AND owner NOT IN (SELECT owner FROM storage_retry WHERE retry_at > ?)
       AND owner NOT IN (SELECT owner FROM storage_leases)
-      ORDER BY owner LIMIT ?`).all(this.cursor, now, remaining);
-    this.cursor = remaining && rows.length === remaining ? rows.at(-1)!.owner : "";
-    const owners = rows.map(({ owner }) => owner);
-    if (this.pressureOwner) owners.unshift(this.pressureOwner);
-    return [...new Set(owners)].map((owner) => owner.slice("session:".length));
+      ORDER BY owner LIMIT ?`).all(this.cursor, now, limit);
+    this.cursor = rows.length === limit ? rows.at(-1)!.owner : "";
+    return rows.map(({ owner }) => owner.slice("session:".length));
   }
 
-  private detach(entry: Entry): string | undefined {
+  private detach(entry: Entry, nested: string[]): string | undefined {
     const { path, owner, kind } = entry;
     if (kind === "worktree" || this.held(owner)) throw new Error(`${path} still held by ${owner}`);
     if (entry.trash && identity(entry.trash) === entry.identity) {
@@ -214,35 +211,46 @@ export class Storage {
     }
     const id = identity(path);
     if (!id) {
-      this.db.run("DELETE FROM storage_paths WHERE path = ?", [path]);
+      if (entry.trash) this.complete(entry, entry.trash);
+      else this.db.run("DELETE FROM storage_paths WHERE path = ?", [path]);
       return;
     }
     if (id !== entry.identity) throw new Error(`Storage path replaced: ${path}`);
     const trash = entry.trash ?? join(dirname(path), `.fleetd-trash-${crypto.randomUUID()}`);
     if (identity(trash)) throw new Error(`Storage destination occupied: ${trash}`);
-    this.db.run("UPDATE storage_paths SET trash = ? WHERE path = ?", [trash, path]);
+    this.db.transaction(() => {
+      this.db.run("INSERT OR IGNORE INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([path, ...nested])]);
+      this.db.run("UPDATE storage_paths SET trash = ? WHERE path = ?", [trash, path]);
+    })();
     renameSync(path, trash);
     this.db.run("UPDATE storage_paths SET path = trash WHERE path = ?", [path]);
     return trash;
   }
 
-  async erase(path: string): Promise<void> {
+  async erase(path: string, nested: string[] = []): Promise<void> {
     const running = this.draining.get(path);
     if (running) return running;
     const entry = this.entry(path);
     if (!entry) return;
-    const trash = this.detach(entry);
+    const trash = this.detach(entry, nested);
     if (!trash) return;
     const done = removeTrash(trash, entry.identity).then(() => {
-      console.info(`Storage freed ${path}`);
-      this.db.run("DELETE FROM storage_paths WHERE trash = ?", [trash]);
+      this.complete(entry, trash);
     }).finally(() => this.draining.delete(trash));
     this.draining.set(trash, done);
     return done;
   }
 
+  private complete(entry: Entry, trash: string): void {
+    this.db.transaction(() => {
+      const pending = this.db.query<{ paths: string }, [string]>("SELECT paths FROM storage_pending WHERE trash = ?").get(trash);
+      this.freed(entry, pending ? JSON.parse(pending.paths) : [entry.path]);
+      this.db.run("DELETE FROM storage_pending WHERE trash = ?", [trash]);
+      this.db.run("DELETE FROM storage_paths WHERE trash = ?", [trash]);
+    })();
+  }
+
   async reconcile(start = false): Promise<void> {
-    await dockerBinds(this.db).catch(console.warn);
     for (const entry of this.entries()) {
       try {
         if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {

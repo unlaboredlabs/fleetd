@@ -598,8 +598,8 @@ export class SessionService {
   readonly storage: Storage;
   #storageTimer?: ReturnType<typeof setInterval>;
 
-  storageOwners(pressure = false): string[] {
-    return this.storage.sessions(32, this.#now(), pressure).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
+  storageOwners(): string[] {
+    return this.storage.sessions(32, this.#now()).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
   }
 
   #releaseRetired(): Promise<void> {
@@ -4162,16 +4162,22 @@ export class SessionService {
     }
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;
-      await protectStorage(cwd, true, this.storage.db);
+      const cleanup = {
+        nested: await protectStorage(cwd, true),
+        invalidate: () => {
+          setup.invalidate(cwd);
+          if (row.local.setup) this.update(id, (change) => { change.row.local.setupPending = true; });
+        },
+      };
       checkRemoval();
       let deleted = false;
       if (branch) {
         deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead, row.local.pushedBranch, (actual) => {
           this.update(id, (change) => { change.row.local.restoreBranch = actual; });
-        });
+        }, cleanup);
       } else {
         // Its build goes on to the next reader of the checkout.
-        await worktree.removeDetached(workspaceRoot, cwd, baseRef, () => warm.give(this.home, workspaceRoot, cwd, warm.keep(this.home)));
+        await worktree.removeDetached(workspaceRoot, cwd, baseRef, () => warm.give(this.home, workspaceRoot, cwd, warm.keep(this.home)), cleanup);
       }
       worktree.requireAbsent(cwd);
       this.storage.forget(cwd);

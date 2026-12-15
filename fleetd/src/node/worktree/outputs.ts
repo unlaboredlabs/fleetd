@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
@@ -11,8 +13,13 @@ async function ignored(root: string): Promise<string[]> {
   return result.stdout.split("\0").filter(Boolean);
 }
 
-async function stamp(path: string): Promise<string> {
+async function stamp(path: string, digest: boolean): Promise<string> {
   const info = await lstat(path, { bigint: true });
+  if (digest && info.isFile()) {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    return `sha256:${info.dev}:${info.ino}:${info.mode}:${hash.digest("hex")}`;
+  }
   return `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
 }
 
@@ -26,7 +33,10 @@ async function batches(paths: string[], visit: (path: string) => Promise<void>):
 }
 
 export async function beforeSetup(root: string): Promise<Set<string> | undefined> {
-  if (storageAt(root)?.entry(root)?.kind === "worktree") return new Set(await ignored(root));
+  if (storageAt(root)?.entry(root)?.kind !== "worktree") return;
+  const result = await exec(["/usr/bin/find", ".", "-name", ".git", "-prune", "-o", "-print0"], 30_000, { cwd: root });
+  if (result.error || result.stdout.includes("\ufffd")) throw new Error(`Could not inventory files in ${root}`);
+  return new Set(result.stdout.split("\0").map((path) => path.slice(2)));
 }
 
 export async function recordOutputs(root: string, before?: Set<string>): Promise<void> {
@@ -34,7 +44,7 @@ export async function recordOutputs(root: string, before?: Set<string>): Promise
   if (!storage) return;
   const files = receipts(root);
   const created = (await ignored(root)).filter((path) => before ? !before.has(path) : path.startsWith("target/"));
-  await batches(created, async (path) => { files.set(path, await stamp(join(root, path))); });
+  await batches(created, async (path) => { files.set(path, await stamp(join(root, path), !!before)); });
   storage.db.run("INSERT OR REPLACE INTO storage_outputs VALUES (?, ?)", [root, Bun.gzipSync(Buffer.from(JSON.stringify([...files])))]);
 }
 
@@ -53,14 +63,15 @@ async function localPackageCopy(root: string, path: string): Promise<boolean> {
   return (await readFile(installed)).equals(await readFile(source));
 }
 
-export async function checkOutputs(root: string, ownerPath = root): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
+export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
   const paths = await ignored(root);
   const storage = storageAt(ownerPath);
   const entry = storage?.entry(ownerPath);
   const files = receipts(root);
   const known = new Set<string>();
   await batches(paths, async (path) => {
-    if (files.has(path) && files.get(path) === await stamp(join(root, path))) known.add(path);
+    const receipt = files.get(path);
+    if (receipt && receipt === await stamp(join(root, path), receipt.startsWith("sha256:"))) known.add(path);
   });
   const packages = paths.filter((path) => !known.has(path) && path.split("/").includes("node_modules"));
   for (const path of packages) {
@@ -69,12 +80,16 @@ export async function checkOutputs(root: string, ownerPath = root): Promise<{ he
   }
   const unknown = paths.filter((path) => !known.has(path));
   const held = unknown.length > 0 && !(entry && storage?.releaseIgnored(entry.owner));
-  if (held && entry && !storage?.held(entry.owner)) {
-    await batches([...known], async (path) => {
-      const file = join(root, path);
-      await unlink(file);
-      console.info(`Storage freed ${file}`);
-    });
+  if ((held || retained) && known.size && root === ownerPath && entry && storage && !storage.held(entry.owner)) {
+    invalidate?.();
+    const files = [...known].map((path) => join(root, path));
+    for (let offset = 0; offset < files.length; offset += 64) {
+      const batch = files.slice(offset, offset + 64);
+      const results = await Promise.allSettled(batch.map((file) => unlink(file)));
+      storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    }
   }
-  return { held, warm: !unknown.some((path) => path.startsWith("target/")), paths: unknown.map((path) => join(root, path)) };
+  return { held, warm: !unknown.some((path) => path.startsWith("target/")), paths: paths.map((path) => join(root, path)) };
 }
