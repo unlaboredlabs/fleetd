@@ -49,6 +49,25 @@ test("a reply to a plain question leaves a separate choice waiting", () => {
   }
 });
 
+test("answering one plain question leaves the next bubble at its original part", () => {
+  const { hub, done } = testHub();
+  try {
+    const thread = chat(hub);
+    const { messageId } = thread.add(PROJECT, { author: "lead", text: "[reply:ask] Which day?\n\n[reply:ask] How many people?" }).message;
+    const pending = () => thread.waitingPage(PROJECT, undefined, undefined, 50).messages.flatMap((message) =>
+      questionParts(message.text, message.parts).map(({ part }) => [message.messageId, part]));
+    expect(pending()).toEqual([[messageId, 0], [messageId, 1]]);
+    thread.add(PROJECT, { author: "human", text: "Friday", replyTo: { messageId, part: 0 } });
+    expect(pending()).toEqual([[messageId, 1]]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(true);
+    thread.add(PROJECT, { author: "human", text: "Two", replyTo: { messageId, part: 1 } });
+    expect(pending()).toEqual([]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(false);
+  } finally {
+    done();
+  }
+});
+
 test.each([0, 99])("answering one choice after %i updates keeps the remaining reply targets", (updates) => {
   const { hub, done } = testHub();
   try {

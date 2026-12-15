@@ -167,9 +167,12 @@ export const parse = (data: string) => JSON.parse(data) as ChatMessage;
 
 /** The hosted waiting list can supply just the text. Recover any fences there so a block beside
  * a question doesn't hide it, and examples in code don't become questions. */
+function questionBubbles(text: string, parts?: ChatMessage["parts"]) {
+  return !parts && (text.includes("```") || text.includes("~~~")) ? split(text) : parts;
+}
+
 export function asksQuestion(text: string, parts?: ChatMessage["parts"]): boolean {
-  if (!parts && (text.includes("```") || text.includes("~~~"))) parts = split(text);
-  return questionParts(text, parts).length > 0;
+  return questionParts(text, questionBubbles(text, parts)).length > 0;
 }
 
 export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");
@@ -235,32 +238,23 @@ export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
 }
 
 function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage[] {
-  const choices = new Map<string, { message: ChatMessage; pending: Set<number> }>();
-  const remaining = messages.filter((message) => {
-    if (message.author === "lead" && !message.history && asksInABlock(message)) {
-      const pending = new Set(message.parts?.flatMap((part, index) => part.block?.kind === "ask" ? [index] : []));
-      choices.set(message.messageId, { message, pending });
-    }
-    const target = message.replyTo;
-    if (message.author !== "human" || message.history || !target) return true;
-    const choice = choices.get(target.messageId);
-    if (choice?.message.parts?.[target.part]?.block?.kind !== "ask") return true;
-    choice.pending.delete(target.part);
-    return false;
-  });
   const waiting: ChatMessage[] = [];
-  remaining.forEach((m, i) => {
+  messages.forEach((m, i) => {
     if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined) return;
-    if (!asksQuestion(m.text, m.parts)) return;
-    const later = remaining.slice(i + 1).filter((h) => h.author === "human" && h.history === undefined);
+    const bubbles = questionBubbles(m.text, m.parts);
+    const questions = questionParts(m.text, bubbles);
+    if (!questions.length) return;
     const who = m.for?.personId;
-    const pending = choices.get(m.messageId)?.pending;
-    const answered = later.some((reply) => reply.replyTo
-      ? pending === undefined && reply.replyTo.messageId === m.messageId
-      : who === undefined || reply.person?.personId === who);
-    if (answered || pending?.size === 0) return;
-    if (maskAnswered && pending && m.parts) {
-      const parts = m.parts.map((part, index) => part.block?.kind === "ask" && !pending.has(index)
+    const answered = new Set<number>();
+    for (const reply of messages.slice(i + 1)) {
+      if (reply.author !== "human" || reply.history !== undefined) continue;
+      if (!reply.replyTo) {
+        if (who === undefined || reply.person?.personId === who) return;
+      } else if (reply.replyTo.messageId === m.messageId) answered.add(reply.replyTo.part);
+    }
+    if (questions.every(({ part }) => answered.has(part))) return;
+    if (maskAnswered && answered.size && bubbles) {
+      const parts = bubbles.map((part, index) => answered.has(index) && questions.some((question) => question.part === index)
         ? { start: part.start, end: part.start, reply: "info" as const } : part);
       waiting.push({ ...m, parts });
     } else waiting.push(m);
