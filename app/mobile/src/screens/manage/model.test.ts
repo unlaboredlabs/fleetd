@@ -108,6 +108,21 @@ describe("Agents", () => {
     })).toBe(expected);
   });
 
+  it.each([
+    ["waits for a sign-in: Team", "Waiting for sign-in: Team"],
+    ["paused: max agents lowered to 2; resumes when a slot frees", "Paused: max agents lowered to 2; resumes when a slot frees"],
+    ["preparing handoff for devbox", "Preparing handoff for devbox"],
+    ["Agents aren't connected: an admin connects them in Settings › Machines", "Agents aren't connected: an admin connects them in Settings › Machines"],
+    ["Studio runs no agents: its role is screens only", "Studio runs no agents: its role is screens only"],
+    ["waiting on wait_ci for https://github.com/org/repo/actions/runs/4953", "Waiting on CI"],
+    ['waiting on its Monitor "npm test"', "Running checks"],
+    ["", "Queued"],
+  ])("retains the queue blocker on Info and Agent: %s", (statusReason, expected) => {
+    const queued = { ...row("worker", "implementer", { status: "queued" }), statusReason };
+    expect(agentLines([queued])[0]?.status).toBe(expected);
+    expect(agentHeadline(queued, undefined)).toBe(expected);
+  });
+
   it("keeps the machine, slot count and retry time without the hub's labels", () => {
     expect(agentStatus({ status: "queued", statusReason: "machine cap: 2 of 2 running on devbox (Max agents)" })).toBe("devbox, 2 of 2 busy");
     expect(agentStatus({ status: "queued", statusReason: "machine devbox is offline" })).toBe("Waiting for devbox to reconnect");

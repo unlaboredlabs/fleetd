@@ -1,7 +1,7 @@
 // One agent's page on the phone (Agent.tsx), from the workspace's answers: its head line while it works and once it
 // ends, its steps as rows, and which of a bot's agents its Info lists. Pure, so the tests pin them; the finished
 // words are the desktop's (shared/finished.ts).
-import { activityLabel, changeStat, endedWord, fileParts, plainStep, ranFor, stepLabel, type AgentRow, type Task, type WorkStep } from "../../desktop";
+import { activityLabel, changeStat, endedWord, fileParts, plainStep, ranFor, sentenceCase, stepLabel, type AgentRow, type Task, type WorkStep } from "../../desktop";
 
 /** Its report as its page lays it out: its words, and each file or picture it put in the chat (chat_file) as a card. */
 export type ReportPiece =
@@ -70,6 +70,9 @@ export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "liv
     if (cap) return `${cap[2] ?? "Waiting for a slot"}, ${cap[1]} busy`;
     const hosted = /(?:hosted sandboxes|fleetd's computers) are full: (\d+ of \d+)/u.exec(reason);
     if (hosted) return `Waiting for a computer, ${hosted[1]} busy`;
+    if (/wait_ci|\bMonitor\b/u.test(reason)) return idleWords(reason);
+    const words = plainStep(reason).replace(/https?:\/\/\S+/giu, "").replace(/\s*·\s*/gu, ", ").trim();
+    if (words) return sentenceCase(words.replace(/^waits for a sign-in:/u, "Waiting for sign-in:"));
   }
   if (row.status === "parked") {
     const why = reason.startsWith("proxy has no account") ? "No proxy account" : reason.includes("your proxy") ? "Proxy limit" : "Usage limit";

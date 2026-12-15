@@ -128,6 +128,7 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
   const model = agentModel(reviewer && (ended?.modelName || ended?.model) ? ended : row ?? task ?? {}, reviewer);
   const elapsed = row?.status === "idle" && ended !== undefined ? ranFor(ended) : undefined;
   const line = agentHeadline(row, ended);
+  const queueReason = row?.status === "queued" && ended === undefined && line !== "Queued" ? line : undefined;
   const watching = screens.find((s) => s.state === "live");
   const recorded = screens.filter((s) => s.state === "recorded");
   const files = ended?.result?.files ?? [];
@@ -148,8 +149,9 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
         <Text style={[type.title3, { color: t.label }]} selectable>
           {title}
         </Text>
-        {line === undefined ? null : <Text numberOfLines={1} style={[type.subhead, { color: t.quiet }]}>{line}</Text>}
+        {line === undefined ? null : <Text numberOfLines={1} style={[type.subhead, { color: t.quiet }]}>{queueReason === undefined ? line : "Queued"}</Text>}
         {model === "" ? null : <Text style={[type.footnote, { color: t.secondary }]}>{model}</Text>}
+        {queueReason === undefined ? null : <Text style={[type.body, { color: t.secondary }]} selectable>{queueReason}</Text>}
       </View>
       {live ? (
         <>
