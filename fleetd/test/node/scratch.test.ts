@@ -108,7 +108,10 @@ test("a full worktree volume pauses starts despite a roomy host and reports ende
     await until("the writer", kit.done("writer", "first"));
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     expect(path.startsWith(volume)).toBe(true);
-    const beat = () => read([], kit.node)!;
+    const beat = () => {
+      const { cpus, load1, disk } = read([], kit.node)!;
+      return { cpus, load1, disk };
+    };
     expect(why(beat(), false)).toContain("worktree volume");
     expect(diskRoom(beat())).toBe(0);
     const owners = kit.service.storageOwners();

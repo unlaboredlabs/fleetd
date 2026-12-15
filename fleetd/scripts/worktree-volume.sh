@@ -95,7 +95,7 @@ if [[ $1 == --status ]]; then
   echo "$image on $loop: planned growth $((add / gib)) GiB; host reserve 128 GiB"
   exit 0
 fi
-[[ $(losetup -j "$image" -n -O NAME) == "$loop" ]]
+[[ $(losetup -l -j "$image" -n -O NAME) == "$loop" ]]
 bytes=$(stat -c %s "$image")
 capacity=$(blockdev --getsize64 "$loop")
 (( size <= capacity && capacity <= bytes ))
