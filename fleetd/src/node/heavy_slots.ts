@@ -327,12 +327,32 @@ async function watchRun(home: string, pid: number): Promise<(() => void) | undef
 
 /** `--slots <n>`: as many slots as the caller sized (the agents' Mac's builds, mac_tool/protocol.ts macBuilds), not
  * what this machine's heavy runs fit. */
-export async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], free?: () => number): Promise<number> {
   const sized = argv[0] === "--slots" && /^[1-9][0-9]*$/.test(argv[1] ?? "") ? Number(argv[1]) : undefined;
   const [home, bin, ...args] = sized === undefined ? argv : argv.slice(2);
   if (home === undefined || bin === undefined) {
     process.stderr.write(`fleetd: ${COMMAND} needs the node home, then the command to run\n`);
     return 2;
+  }
+  if (sized !== undefined && bin === "--mac-boot") {
+    const [position, xcrun, ...command] = args;
+    const index = Number(position);
+    if (!xcrun || (command[index] !== "boot" && command[index] !== "bootstatus")) return 2;
+    let release: () => void;
+    try {
+      release = reserveMacDisk(home, "boot", free);
+    } catch (error) {
+      process.stderr.write(`fleetd: ${(error as Error).message}\n`);
+      return 1;
+    }
+    try {
+      const code = await runInherited(xcrun, command, process.env);
+      const device = command[index + 1];
+      if (code !== 0 || command[index] !== "boot" || !device) return code;
+      return await runInherited(xcrun, [...command.slice(0, index), "bootstatus", device], process.env);
+    } finally {
+      release();
+    }
   }
   const held = process.env[HELD] !== undefined || process.env[OLD.held] !== undefined;
   const slots = held || declaredLight(process.cwd(), [bin, ...args]) ? undefined : (sized ?? slotsHere(home));
@@ -349,9 +369,9 @@ export async function main(argv: string[]): Promise<number> {
   let stopWatch: Promise<(() => void) | undefined> | undefined;
   let release: (() => void) | undefined;
   try {
-    if (sized !== undefined && bin === "/usr/bin/xcodebuild") {
+    if (sized !== undefined && (bin === "/usr/bin/xcodebuild" || bin === "/usr/bin/xcrun")) {
       try {
-        release = reserveMacDisk(home, "build");
+        release = reserveMacDisk(home, "build", free);
       } catch (error) {
         process.stderr.write(`fleetd: ${(error as Error).message}\n`);
         return 1;

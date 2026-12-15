@@ -107,7 +107,7 @@ const HOMEBREW_BINS = ["/opt/homebrew/bin", "/usr/local/bin"];
  * slot: on Dec 1 an idle driver's runner held one of the Mac's two build slots for its session, and other agents'
  * builds (and the driver's own) waited behind it. Its build (`build-for-testing`) waits its turn and lets go as it ends.
  */
-export const XCODEBUILD = `#!/bin/sh
+const buildArgs = (tool: string) => `
 # fleetd: each agent's builds keep their own DerivedData on the agents' Mac ($FLEETD_MAC_DERIVED_DATA), and wait
 # their turn for one of its build slots.
 builds=
@@ -126,7 +126,7 @@ for a in "$@"; do
   fi
   case "$a" in
     -list|-version|-showsdks|-showdestinations|-showTestPlans|-license|-checkFirstLaunchStatus|-runFirstLaunch|-downloadPlatform|-downloadAllPlatforms|-importPlatform|-exportArchive|-exportNotarizedApp|-exportLocalizations|-importLocalizations|-create-xcframework|-find-executable|-find-library|-usage|-help|-h)
-      exec /usr/bin/xcodebuild "$@" ;;
+      exec ${tool} "$@" ;;
     -showBuildSettings)
       settings=1 ;;
     -derivedDataPath)
@@ -141,7 +141,6 @@ for a in "$@"; do
       builds=1 ;;
   esac
 done
-[ -n "$builds" ] || [ -n "$settings" ] || exec /usr/bin/xcodebuild "$@"
 if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
   case "$dd_path" in
     /*) dd_abs="$dd_path" ;;
@@ -149,15 +148,19 @@ if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
   esac
   printf '%s\\n' "$dd_abs" >> "$FLEETD_MAC_DIR/.derived-data" 2>/dev/null || true
 fi
-[ -n "$own" ] || set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
+if [ -n "$builds" ] || [ -n "$settings" ]; then
+  [ -n "$own" ] || set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
+fi
 # Its settings, read where its builds go (expo run:ios finds the app by them), never wait for a slot.
-[ -z "$settings" ] || exec /usr/bin/xcodebuild "$@"
+[ -z "$settings" ] || exec ${tool} "$@"
 # Tests already built (agent-device's XCTest runner, for its whole session) build nothing: never in a slot.
-[ -z "$runs" ] || [ -n "$compiles" ] || exec /usr/bin/xcodebuild "$@"
+[ -z "$runs" ] || [ -n "$compiles" ] || exec ${tool} "$@"
 [ -n "$jobs" ] || [ -z "$FLEETD_MAC_BUILD_JOBS" ] || set -- "$@" -jobs "$FLEETD_MAC_BUILD_JOBS"
-[ -z "$FLEETD_MAC_BUILD_SLOT" ] || exec "$FLEETD_MAC_BUILD_SLOT" /usr/bin/xcodebuild "$@"
-exec /usr/bin/xcodebuild "$@"
+[ -z "$FLEETD_MAC_BUILD_SLOT" ] || exec "$FLEETD_MAC_BUILD_SLOT" ${tool} "$@"
+exec ${tool} "$@"
 `;
+
+export const XCODEBUILD = `#!/bin/sh${buildArgs("/usr/bin/xcodebuild")}`;
 
 /**
  * The lent simulators all live in Xcode's default set (so xctrace sees them), where simctl's `booted` is any agent's
@@ -176,6 +179,8 @@ at=xcrun
 skip=
 sub=
 sim_set=
+index=0
+boot=
 for a in "$@"; do
   shift
   if [ -n "$skip" ]; then
@@ -186,7 +191,9 @@ for a in "$@"; do
       xcrun)
         case "$a" in
           -sdk|--sdk|-toolchain|--toolchain) skip=1 ;;
+          -f|-find|--find) at=other ;;
           -*) ;;
+          xcodebuild) at=xcodebuild ;;
           simctl) at=simctl ;;
           *) at=other ;;
         esac ;;
@@ -195,11 +202,12 @@ for a in "$@"; do
           --set) skip=set ;;
           --profiles) skip=1 ;;
           -*) ;;
-          *) sub="$a"; at=device ;;
+          *) sub="$a"; sub_index=$index; at=device ;;
         esac ;;
       device)
         case "$sub:$a" in
           list:*|help:*) ;;
+          bootstatus:-b) boot=1 ;;
           *:booted)
             if [ -z "$FLEETD_MAC_SIM" ]; then
               echo 'xcrun simctl: "booted" is any agent'"'"'s simulator on the agents'"'"' Mac and you hold none: mac sim start, then name yours as "$FLEETD_MAC_SIM"' >&2
@@ -213,7 +221,16 @@ for a in "$@"; do
     esac
   fi
   set -- "$@" "$a"
+  index=$((index + 1))
 done
+if [ -n "$FLEETD_MAC_BUILD_SLOT" ]; then
+  if [ "$at" = xcodebuild ]; then
+    ${buildArgs("/usr/bin/xcrun")}
+  fi
+  if [ "$sub" = boot ] || [ -n "$boot" ]; then
+    exec "$FLEETD_MAC_BUILD_SLOT" --mac-boot "$sub_index" /usr/bin/xcrun "$@"
+  fi
+fi
 if [ "$sub" = create ] || [ "$sub" = clone ]; then
   out=$(/usr/bin/xcrun "$@")
   rc=$?

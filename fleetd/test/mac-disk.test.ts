@@ -639,6 +639,49 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
   expect(calls.join("\n")).not.toContain(SIM_PERSON);
 });
 
+test("SDK-qualified and implicit builds wait for admission, unlike Xcode queries", () => {
+  const run = (shim: string, ...args: string[]) => Bun.spawnSync([
+    "/bin/sh", "-c", shim.replaceAll("/usr/bin/xcodebuild", "/bin/true").replaceAll("/usr/bin/xcrun", "/bin/true"), "shim", ...args,
+  ], { env: { FLEETD_MAC_BUILD_SLOT: "/bin/false" } }).exitCode;
+  expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "-scheme", "Example", "build")).toBe(1);
+  expect(run(XCODEBUILD, "-configuration", "Debug")).toBe(1);
+  expect(run(XCRUN, "--toolchain", "default", "xcodebuild", "-showBuildSettings")).toBe(0);
+  expect(run(XCRUN, "--sdk", "iphonesimulator", "--find", "xcodebuild")).toBe(0);
+  expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "test-without-building")).toBe(0);
+});
+
+test("simctl boots hold a disk reservation through bootstatus, including custom device sets", () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const slot = join(home.dir, "slot.ts");
+  const device = "12345678-ABCD-4321-1234-0123456789AB";
+  const heavy = join(import.meta.dir, "../src/node/heavy_slots.ts");
+  writeFileSync(slot, `#!${process.execPath}
+    import { main } from ${JSON.stringify(heavy)};
+    process.exit(await main(["--slots", "2", ${JSON.stringify(home.dir)}, ...process.argv.slice(2)], () => 24e9));
+  `, { mode: 0o755 });
+  const run = (...args: string[]) => Bun.spawnSync(["/bin/sh", "-c", XCRUN.replaceAll("/usr/bin/xcrun", "/bin/echo"), "shim", ...args], {
+    env: { FLEETD_MAC_BUILD_SLOT: slot, FLEETD_MAC_SIM: device },
+  });
+  const prefix = ["--sdk", "iphonesimulator", "simctl", "--set", "/a b"];
+  const release = reserveMacDisk(home.dir, "boot", () => 26e9);
+  try {
+    for (const command of [["boot", device], ["bootstatus", device, "-b"]]) {
+      const refused = run("simctl", ...command);
+      expect(refused.stderr.toString()).toContain("4.0 GB reserved");
+      expect(refused.stdout.toString()).toBe("");
+    }
+    expect(run("simctl", "bootstatus", device).exitCode).toBe(0);
+  } finally {
+    release();
+  }
+  const boot = run(...prefix, "boot", "booted", "--arch=arm64");
+  expect(boot.stdout.toString().trim().split("\n")).toEqual([
+    `${prefix.join(" ")} boot ${device} --arch=arm64`, `${prefix.join(" ")} bootstatus ${device}`,
+  ]);
+  expect(run("simctl", "bootstatus", device, "-b").stdout.toString().trim()).toBe(`simctl bootstatus ${device} -b`);
+});
+
 test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and created simulators", () => {
   const home = tempHome();
   cleanups.push(home.done);
