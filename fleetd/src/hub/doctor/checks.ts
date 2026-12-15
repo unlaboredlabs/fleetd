@@ -820,7 +820,8 @@ export function diskSpace(machineId: string, offline: boolean, disk: NodeDisk | 
   }
   const free = disk.freeBytes;
   const min = disk.minFreeBytes;
-  const space = `${gb(free)} free of ${gb(disk.totalBytes)} where ${machineId} keeps agents' working copies`;
+  const where = disk.volume === "home" ? `in ${machineId}'s node home` : `where ${machineId} keeps agents' working copies`;
+  const space = `${gb(free)} free of ${gb(disk.totalBytes)} ${where}`;
   if (paused === undefined) {
     const floor = min > 0 ? `new agents pause below ${gb(min)}` : "minFreeGb 0 turns the disk pause off";
     return machineEntry(machineId, "disk", "ok", `${space}; ${floor}.`);
