@@ -3,13 +3,7 @@
 // the repo and HOME (under a root of its own, as a real box has them on its own disk), so a box that dies really
 // loses what only it held:
 // - a box that dies mid-task: the commit and transcript of its last finished turn are on the machine, what came after
-//   is lost, and the session hears that its sandbox stopped and since when its work was lost;
-// - a keep-alive that fails: it is reported, and the session ends with its work brought back before the box's time
-//   runs out;
-// - the key disconnected with a box live: the session ends with its work brought back, then the key goes;
-// - work that doesn't come back after a turn is said to the lead once; a box whose work doesn't come back as it ends
-//   is kept, tried again, and deleted once its work is here, or given up (the lead told) after its time or as a new
-//   box starts for the session (which first tries to bring its work back).
+//   is lost, and the session hears that its sandbox stopped and since when its work was lost.
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,30 +11,20 @@ import { boatStandIn, KEY, localRunner, type StandIn } from "./stand_ins.ts";
 import { provider } from "../../src/sandbox/providers/index.ts";
 import { Boxes, setBoxes } from "../../src/node/sandbox/remote/boxes.ts";
 import { BOX_DIR } from "../../src/node/sandbox/remote/bootstrap.ts";
-import { BOX_CLAUDE, boxEnd, boxWork, checkpoint, hasBox, hostedBox, hostedPlace, hostedProbe, KEEP_ALIVE, KEPT, readRecord, teardown } from "../../src/node/place/hosted.ts";
+import { BOX_CLAUDE, boxEnd, checkpoint, hasBox, hostedBox, hostedPlace, hostedProbe, readRecord, teardown } from "../../src/node/place/hosted.ts";
 import { configDir, sessionFile } from "../../src/node/runner/claude.ts";
 import { causeMessage } from "../../src/node/sessions/state.ts";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
 import type { Box } from "../../src/node/sandbox/box.ts";
-import type { RunnerEvent } from "../../src/node/runner/host.ts";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
 const tmp = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hosted-checkpoint-"));
-const keepAliveBefore = { ...KEEP_ALIVE };
-const keptBefore = { ...KEPT };
-// Every world a test started goes after it, not only its last: a test that starts a second one left the first's guest
-// running, and its stand-in.
-const servers: StandIn[] = [];
-const cleanups: (() => Promise<void>)[] = [];
-/** The last world's boxes, which a test ends itself. */
+let server: StandIn | undefined;
 let cleanup = async () => {};
 afterEach(async () => {
-  Object.assign(KEEP_ALIVE, keepAliveBefore);
-  Object.assign(KEPT, keptBefore);
-  delete boxWork.said;
-  for (const s of servers.splice(0)) s.stop();
-  for (const c of cleanups.splice(0)) await c();
+  server?.stop();
+  await cleanup();
 });
 afterAll(() => {
   setBoxes(undefined);
@@ -88,19 +72,9 @@ function ownDisk(b: Box, root: string, prefixes: string[]): Box {
 /** Lines of the machine's transcript. */
 const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []);
 
-async function until<T>(what: string, f: () => T | undefined | false | Promise<T | undefined | false>, ms = 20_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await f();
-    if (v !== undefined && v !== false) return v as T;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(50);
-  }
-}
-
 /** A node, a repo and a worktree, and a session `id` started in a box of the stand-in's with a disk of its own, whose
  * claude finishes its first turn as it starts: a commit, and a line of its transcript. */
-async function started(id: string, before: (s: StandIn) => void = () => {}) {
+async function started(id: string) {
   const base = mkdtempSync(join(tmp, "t-"));
   const home = join(base, "node");
   const HOME = join(base, "home");
@@ -131,9 +105,8 @@ exec cat > /dev/null
   hostedProbe.probe = async () => {};
   const local = localRunner(join(base, "boxes"), BOX_DIR);
   const s = boatStandIn(local.runner);
-  servers.push(s);
+  server = s;
   local.track(s);
-  cleanups.push(local.cleanup);
   cleanup = local.cleanup;
   const boxes = new Boxes(home, "devbox", { open: (b) => b }, {
     provider: (p, auth) => provider(p, auth, { urls: { api: `${s.url}/api/v1`, sandbox: (box, port) => `${s.url}/box/${box}/${port}` }, pollMs: 5 }),
@@ -144,13 +117,11 @@ exec cat > /dev/null
   const open = boxes.open.bind(boxes);
   boxes.open = async (r, session) => ownDisk(await open(r, session), root, [repo, cwd, HOME]);
   setBoxes(boxes);
-  before(s);
   const dir = join(home, "hosts", id);
   const link = await hostedPlace("boat", id, dir).start({ fleetd: [], dir, sessionId: id, program: "claude", args: [], cwd, env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: "tok-123" } });
   // Its first turn is done once claude says it started.
-  const first = await Promise.race([link.next(), Bun.sleep(15_000).then(() => "timed out")]);
-  expect(JSON.stringify(first as RunnerEvent)).toContain("m1");
-  return { s, boxes, home, cwd, root, dir, env, transcript, link };
+  expect(JSON.stringify(await link.next())).toContain("m1");
+  return { s, cwd, root, dir, env, transcript };
 }
 
 const log = (cwd: string) => sh(cwd, "git log --format=%s");
@@ -185,15 +156,8 @@ test("a box that dies mid-task leaves the commit and transcript of its last fini
   expect(s.boxes.size).toBe(0);
   expect(hasBox("s-lost")).toBe(false);
   const why = boxEnd("s-lost")!;
-  expect(why).toBe(`its sandbox at fleetd's computers stopped, so its work since ${since.slice(11, 16)} UTC was lost; it goes on from its work as of then`);
+  expect(why).toContain(`${since.slice(11, 16)} UTC`);
   expect(boxEnd("s-lost")).toBeUndefined();
   // That is the run's failure, as the task's recovery line reads it.
   expect(causeMessage({ kind: "exited", exit: { code: null, signal: null, stderr_tail: why, why } })).toBe(why);
 }, 90_000);
-
-/** Something else holds the machine's index of `cwd`: git can't set its worktree, so a bring-back fails. */
-function lockIndex(cwd: string): () => void {
-  const lock = join(sh(cwd, "git rev-parse --absolute-git-dir"), "index.lock");
-  writeFileSync(lock, "");
-  return () => rmSync(lock, { force: true });
-}

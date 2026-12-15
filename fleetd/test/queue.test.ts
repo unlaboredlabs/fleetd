@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Sent, type ThreadWriter, WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
+import { events as hubEvents } from "../src/hub/store/events.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 
@@ -57,10 +58,18 @@ function kit(ttlMs = 24 * 3600_000) {
   return { hub, clock, writer, queue, events };
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 20));
+function deliveredTo(hub: Hub, requestId: string) {
+  return new Promise<void>((resolve) => {
+    const unsubscribe = hubEvents(hub).subscribe((event) => {
+      if (event.type !== "write.delivered" || (event.data as { clientRequestId: string }).clientRequestId !== requestId) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
 
 test("queues offline and delivers in order when back, each with one write.delivered", async () => {
-  const { writer, queue, events } = kit();
+  const { hub, writer, queue, events } = kit();
   queue.start();
   expect(await queue.send(t1, "one", "r1")).toEqual({ queued: true, queuedUntil: isoMs(NOW + 24 * 3600_000) });
   await queue.send(t1, "two", "r2");
@@ -68,8 +77,9 @@ test("queues offline and delivers in order when back, each with one write.delive
   // Retried with the same request id: one entry.
   await queue.send(t1, "one", "r1");
   expect(writer.sent).toEqual([]);
+  const last = deliveredTo(hub, "r3");
   writer.goLive("lab-a");
-  await settle();
+  await last;
   expect(writer.sent).toEqual(["one", "two", "three"]);
   const delivered = events().filter((e) => e.type === "write.delivered");
   expect(delivered.length).toBe(3);
@@ -86,9 +96,10 @@ test("keeps the queue across a restart", async () => {
   await queue.send(t1, "survives", "r1");
   queue.stop();
   const again = new WriteQueue(hub, writer);
+  const sent = deliveredTo(hub, "r1");
   writer.goLive("lab-a");
   again.start();
-  await settle();
+  await sent;
   expect(writer.sent).toEqual(["survives"]);
   again.stop();
 });
@@ -100,7 +111,6 @@ test("over the hub's executor, a write waits in the queue until the executor can
   queue.start();
   const sent = await queue.send(t1, "wait for me", "r1");
   expect(sent.queued).toBe(true);
-  await settle();
   expect(hub.db.all("SELECT 1 FROM queued_writes").length).toBe(1);
   expect(events()).toEqual([]);
   queue.stop();

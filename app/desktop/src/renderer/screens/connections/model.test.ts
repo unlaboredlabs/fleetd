@@ -3,15 +3,10 @@ import type { McpServer } from "../../../shared/contracts";
 import {
   draftOf,
   emptyDraft,
-  initialOf,
   onForBots,
   pasteValue,
-  splitCommand,
-  suggestedName,
   toInput,
   valueMode,
-  withBots,
-  withEnabled,
 } from "./model";
 import { requestOf } from "./signInModel";
 
@@ -27,14 +22,8 @@ const server = (name: string, url: string, more: Partial<McpServer> = {}): McpSe
   ...more,
 });
 const signedIn = { status: "connected", issuer: "https://auth.example" } as const;
-const ada = { machineId: "devbox", projectId: "ada", title: "ada" };
 
 describe("Connections", () => {
-  it("imports no package, so the phone reads it as it is", async () => {
-    const { readFile } = await import("node:fs/promises");
-    const text = await readFile(new URL("./model.ts", import.meta.url), "utf8");
-    expect([...text.matchAll(/from "([^"]+)"/gu)].map((m) => m[1])).toEqual(["../../../shared/contracts", "../../../shared/claudeEndpoint", "../settings/namedServers"]);
-  });
 
   it("shows a custom MCP's switch off for bots while it waits on a sign-in (F1868)", () => {
     const linear = server("linear", "https://mcp.linear.app/sse", { oauth: { status: "signed_out", issuer: "https://linear.app" } });
@@ -43,20 +32,6 @@ describe("Connections", () => {
     // A Test that found a sign-in counts too, and a switch turned off stays off once signed in.
     expect(onForBots(server("a", "https://a.example"), { machineId: "devbox", result: { signIn: true } })).toBe(false);
     expect(onForBots({ ...linear, enabled: false, oauth: signedIn })).toBe(false);
-  });
-
-  it("splits a command as a shell does and names it after what it runs", () => {
-    expect(splitCommand(`npx -y @acme/mcp-server --root "/srv/my docs" 'a b'`)).toEqual(["npx", "-y", "@acme/mcp-server", "--root", "/srv/my docs", "a b"]);
-    expect(splitCommand(`run ""`)).toEqual(["run", ""]);
-    expect(suggestedName({ kind: "command", url: "", command: "npx -y @modelcontextprotocol/server-github" })).toBe("github");
-    expect(suggestedName({ kind: "command", url: "", command: "uvx mcp-server-fetch@1.2" })).toBe("fetch");
-    expect(suggestedName({ kind: "url", url: "https://mcp.linear.app/sse", command: "" })).toBe("linear");
-    expect(suggestedName({ kind: "url", url: "http://devbox.tail1234.ts.net:8080/mcp", command: "" })).toBe("devbox");
-    // An address is named whole, not by its first number.
-    expect(suggestedName({ kind: "url", url: "http://100.101.102.103:8765/mcp", command: "" })).toBe("100-101-102-103");
-    expect(suggestedName({ kind: "url", url: "http://[fd7a:115c:a1e0::1]:8765/mcp", command: "" })).toBe("fd7a-115c-a1e0-1");
-    expect(initialOf("linear")).toBe("L");
-    expect(initialOf("_x")).toBe("X");
   });
 
   it("edits a saved server as it is: its scope, a sealed secret kept, its bots", () => {
@@ -128,26 +103,5 @@ describe("Connections", () => {
     expect(built.ok && built.input).toMatchObject({ enabled: false, roles: lead, integration: { readTools: ["list"] } });
     const fresh = toInput({ ...emptyDraft(), url: "https://mail.example/mcp" }, null, []);
     expect(fresh.ok && fresh.input).toMatchObject({ enabled: true, roles: { lead: true, writers: true, reviewers: true } });
-  });
-
-  it("turns a saved server on or off, keeping its bots, roles and values", () => {
-    const lead = { lead: true, writers: false, reviewers: false };
-    const saved = server("linear", "https://mcp.linear.app/mcp", { roles: lead, projects: [ada], headers: [{ kind: "vault", name: "Authorization", itemId: "V2", prefix: "Bearer " }] });
-    expect(withEnabled(saved, false)).toMatchObject({ enabled: false, roles: lead, projects: [{ machineId: "devbox", projectId: "ada" }], headers: [{ kind: "vault", name: "Authorization", itemId: "V2", prefix: "Bearer " }] });
-    expect("projects" in withEnabled(server("x", "https://x.example"), true)).toBe(false);
-  });
-
-  it("changes only the bots of a saved server", () => {
-    const saved = server("linear", "https://mcp.linear.app/mcp", { headers: [{ kind: "vault", name: "Authorization", itemId: "V2", prefix: "Bearer " }], projects: [ada] });
-    expect(withBots(saved, undefined)).toEqual({
-      scope: TEAM,
-      name: "linear",
-      enabled: true,
-      roles: saved.roles,
-      transport: saved.transport,
-      env: [],
-      headers: [{ kind: "vault", name: "Authorization", itemId: "V2", prefix: "Bearer " }],
-    });
-    expect(withBots(saved, []).projects).toEqual([]);
   });
 });

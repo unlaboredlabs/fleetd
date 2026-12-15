@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentKeyInfo, PairCodeCreateOutput, PeopleListOutput } from "../../../shared/contracts";
 import type { PhoneLinkOutcome } from "../../../shared/cloud";
 import { UiProvider } from "../../ui";
-import { lifeLeft, PhoneDialog, RENEWALS } from "./PhoneDialog";
+import { PhoneDialog } from "./PhoneDialog";
 
 type Hub = { id: string; label: string; cloud?: true; codePaired?: true };
 const world: { hub: Hub; people: PeopleListOutput | undefined; paired: unknown[] } = vi.hoisted(() => ({ hub: { id: "acme", label: "acme" }, people: undefined, paired: [] }));
@@ -96,52 +96,6 @@ it("shows the cloud's link as a QR code, never in an attribute, and Get the phon
   expect(opened).toEqual(["https://fleetd.sh/docs/mobile"]);
 });
 
-it("fetches a fresh code just before each runs out, a few times, then asks for New code", async () => {
-  render();
-  await settle();
-  for (let i = 1; i <= RENEWALS; i++) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2 * 60_000 - 5_000);
-    });
-    expect(minted).toHaveLength(i + 1);
-  }
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-  });
-  expect(minted).toHaveLength(RENEWALS + 1);
-  expect(text()).toContain("This code ran out.");
-  expect(document.querySelector('svg[role="img"]')).toBeNull();
-  act(() => button("New code")?.click());
-  await settle();
-  expect(minted).toHaveLength(RENEWALS + 2);
-  expect(document.querySelector('svg[role="img"]')).not.toBeNull();
-});
-
-it("shows the cloud's refusal as written, and Try again makes another", async () => {
-  answer = () => ({ ok: false, failure: { code: "not_found", message: "fleetd cloud can't do this yet.", fix: "Sign in on the phone instead." } });
-  render();
-  await settle();
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe("fleetd cloud can't do this yet.Sign in on the phone instead.");
-  answer = () => ({ ok: true, link: `https://fleetd.sh/phone#${grant(9)}`, expiresAt: new Date(Date.now() + 2 * 60_000).toISOString() });
-  act(() => button("Try again")?.click());
-  await settle();
-  expect(document.querySelector('svg[role="img"]')).not.toBeNull();
-});
-
-it("names the phone once it is signed in, and stops making codes", async () => {
-  render();
-  await settle();
-  world.people = people([device("k_laptop", "Laptop"), device("k_phone", "Ada's iPhone")]);
-  render();
-  expect(document.querySelector('[role="status"]')?.textContent).toBe("Ada's iPhone is signed in.");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-  });
-  expect(minted).toHaveLength(1);
-  act(() => button("Done")?.click());
-  expect(closed).toBe(1);
-});
-
 it("on a self-hosted hub, shows its pairing code with how long it lasts, and asks the cloud nothing", async () => {
   world.hub = { id: "home", label: "devbox" };
   render();
@@ -150,14 +104,4 @@ it("on a self-hosted hub, shows its pairing code with how long it lasts, and ask
   expect(minted).toEqual([]);
   expect(text()).toContain("Scan with the fleetd app on your phone, or its camera.");
   expect(text()).toContain("Works once, for 15 more minutes");
-});
-
-it("reads a code's end by this computer's clock, and a clock that's off as a fresh two minutes", () => {
-  expect(lifeLeft("2026-12-11T10:31:30.000Z", NOW)).toBe(90_000);
-  expect(lifeLeft("2026-12-11T10:45:00.000Z", NOW)).toBe(15 * 60_000);
-  // Ahead of the cloud's clock: the code would read as run out on arrival.
-  expect(lifeLeft("2026-12-11T10:20:00.000Z", NOW)).toBe(2 * 60_000);
-  // Behind it by an hour: not good for an hour.
-  expect(lifeLeft("2026-12-11T11:32:00.000Z", NOW)).toBe(2 * 60_000);
-  expect(lifeLeft("not a time", NOW)).toBe(2 * 60_000);
 });

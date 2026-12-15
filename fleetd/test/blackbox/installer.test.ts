@@ -14,10 +14,6 @@ const INSTALLER = join(import.meta.dir, "../../../site/install.sh");
 
 /** What the stub fleetd writes: one argument a line. */
 const STUB = '#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done >"$HOME/fleetd-args"\n';
-/** A build that takes a join's code in FLEETD_JOIN_CODE, as its help says: it writes its arguments, then the code it got. */
-const STUB_ENV =
-  '#!/bin/sh\nif [ "$1" = help ]; then echo "its one-time code comes in FLEETD_JOIN_CODE"; exit 0; fi\n' +
-  'for a in "$@"; do printf \'%s\\n\' "$a"; done >"$HOME/fleetd-args"\nprintf \'env:%s\\n\' "${FLEETD_JOIN_CODE:-}" >>"$HOME/fleetd-args"\n';
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -27,7 +23,7 @@ afterEach(() => {
 });
 
 /** A release on disk: the Bun build for each OS and arch, and their SHA256SUMS. */
-function release(stub = STUB) {
+function release() {
   const home = tempHome();
   cleanups.push(home.done);
   const dir = home.dir;
@@ -38,8 +34,8 @@ function release(stub = STUB) {
   for (const os of ["linux", "darwin"]) {
     for (const arch of ["x64", "arm64"]) {
       const name = `fleetd-bun-${os}-${arch}`;
-      writeFileSync(join(assets, name), stub);
-      sums += `${sha256(stub)}  ${name}\n`;
+      writeFileSync(join(assets, name), STUB);
+      sums += `${sha256(STUB)}  ${name}\n`;
     }
   }
   writeFileSync(join(assets, "SHA256SUMS"), sums);

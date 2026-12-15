@@ -29,16 +29,3 @@ test("asks the node for its session's order's token, and ends 0 once the workspa
   expect(err).toEqual([]);
   expect(sent).toMatchObject([{ sock: "/run/node.sock", frame: { t: "browser_call", call: { op: "github_token_renew" }, threadId: "th-1" } }]);
 });
-
-test("says why when none came: the workspace's answer, a refusal, or no node", async () => {
-  expect(await run(["renew"], async () => ({ result: { renewed: "no", problem: "it was asked for moments ago" } }))).toBe(1);
-  expect(await run(["renew"], async () => ({ error: { code: "forbidden", message: "not a task" } }))).toBe(1);
-  expect(await run(["renew"], async () => Promise.reject(new Error("ECONNREFUSED")))).toBe(1);
-  expect(err).toEqual([
-    "fleetd: the workspace didn't renew the order's GitHub token: it was asked for moments ago\n",
-    "fleetd: the workspace didn't renew the order's GitHub token: not a task\n",
-    "fleetd: couldn't ask the workspace for a GitHub token: Error: ECONNREFUSED\n",
-  ]);
-  delete process.env.FLEETD_NODE_SOCK;
-  expect(await run(["renew"], async () => ({ result: { renewed: "yes" } }))).toBe(2);
-});

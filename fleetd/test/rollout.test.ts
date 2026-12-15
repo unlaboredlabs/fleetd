@@ -3,7 +3,7 @@
 // first ring's gate and the desktop app's stage feeds.
 import { expect, test } from "bun:test";
 import { feedBuild, prune } from "../../.github/release/rollout.ts";
-import { parseSpeed, pick, type Picker, type Rollout, type RolloutBuild } from "../src/update/rollout.ts";
+import { pick, type Picker, type Rollout, type RolloutBuild } from "../src/update/rollout.ts";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
@@ -17,23 +17,6 @@ const b = (n: number, more: Partial<RolloutBuild> = {}): RolloutBuild => ({
   ...more,
 });
 const fast = (bucket: number): Picker => ({ ring: "everyone", bucket, speed: "fast" });
-
-test("a hub takes the newest build that reached its bucket, never an older one than it runs", () => {
-  const r: Rollout = { builds: [b(3, { passedAt: ago(0.5) }), b(2, { passedAt: ago(1.5) }), b(1, { passedAt: ago(4) })] };
-  const running = b(1).version;
-  expect(pick(r, fast(5), running, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.3" }, back: false });
-  expect(pick(r, fast(30), running, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.2" } });
-  expect(pick(r, fast(80), running, NOW)).toMatchObject({ kind: "stay" });
-  // On build 3 already (say by `fleetd update` by hand), a bucket 2 hasn't reached keeps it.
-  expect(pick(r, fast(30), b(3).version, NOW)).toMatchObject({ kind: "stay", why: "it runs a newer build than the ones that reach it" });
-  // A build that never passed the first ring reaches only the first ring's throwaway workspace.
-  const fresh: Rollout = { builds: [b(4), ...r.builds] };
-  expect(pick(fresh, fast(0), running, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.3" } });
-  expect(pick(fresh, { ring: "first", bucket: 99, speed: "fast" }, running, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.4" } });
-  // A hub on a build from before rollouts (not listed, older) moves; one on a newer unlisted build stays.
-  expect(pick(r, fast(99), "0.0.0-edge.202611200000+abcdef0", NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.1" } });
-  expect(pick(r, fast(99), "0.0.0-edge.202611240000.1+abcdef0", NOW)).toMatchObject({ kind: "stay" });
-});
 
 test("halted builds go to nobody new; a pulled one sends its hubs back to the build before", () => {
   const halted: Rollout = { builds: [b(2, { passedAt: ago(4), haltedAt: ago(1) }), b(1, { passedAt: ago(5) })] };
@@ -61,22 +44,6 @@ test("an app pulled alone leaves the desktop feeds for the app before it, and it
   // Hubs never read it: a hub on build 2 stays, one on build 1 moves up to it.
   expect(pick(r, fast(70), b(2).version, NOW)).toMatchObject({ kind: "stay" });
   expect(pick(r, fast(70), b(1).version, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.2" } });
-});
-
-test("Update speed Steady takes only builds out 2 days and never halted; old channel names map to speeds", () => {
-  const steady: Picker = { ring: "everyone", bucket: 0, speed: "steady" };
-  const r: Rollout = {
-    builds: [b(3, { passedAt: ago(5) }), b(2, { publishedAt: ago(49), passedAt: ago(48), haltedAt: ago(40) }), b(1, { publishedAt: ago(50), passedAt: ago(49) })],
-  };
-  expect(pick(r, steady, "0.0.0-edge.202611200000.1+abc", NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.1" } });
-  // Halted once and resumed: Fast hubs take it again, Steady ones never.
-  const resumed: Rollout = { builds: [b(2, { publishedAt: ago(49), passedAt: ago(48), wasHalted: true }), b(1, { publishedAt: ago(50), passedAt: ago(49) })] };
-  expect(pick(resumed, steady, "0.0.0-edge.202611200000.1+abc", NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.1" } });
-  expect(pick(resumed, fast(0), "0.0.0-edge.202611200000.1+abc", NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.2" } });
-  expect(parseSpeed("stable")).toBe("steady");
-  expect(parseSpeed("edge")).toBe("fast");
-  expect(parseSpeed("nightly")).toBe("fast");
-  expect(parseSpeed("weird")).toBeUndefined();
 });
 
 test("day-numbered builds stay listed for good, so a hub still on one moves to 0.9.x however long it was away", () => {

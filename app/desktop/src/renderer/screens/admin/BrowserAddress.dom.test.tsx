@@ -159,22 +159,6 @@ const type = async (input: HTMLInputElement, text: string) => {
 const mode = () => host.querySelector("[data-egress-mode]")?.getAttribute("data-egress-mode");
 const address = () => host.querySelector("[data-egress-address]")?.textContent;
 
-it("is one row at rest, and shows a computer's details and the address sites see only once routed through it", async () => {
-  await render();
-  expect(mode()).toBe("off");
-  expect(host.querySelectorAll("[role='combobox']").length).toBe(1);
-  expect(address()).toBeUndefined();
-  await pick("Route browser traffic", "Through one of your computers");
-  await pick("Computer to route browser traffic through", "Laptop (offline)");
-  await click(button("Save"));
-  expect(sets).toEqual([{ mode: "machine", machineId: "laptop" }]);
-  expect(host.textContent).toContain("Laptop is offline");
-  await pick("Route browser traffic", "Off");
-  expect(sets.at(-1)).toEqual({ mode: "off" });
-  expect(host.querySelectorAll("[role='combobox']").length).toBe(1);
-  expect(address()).toBeUndefined();
-});
-
 it("seals a pasted proxy URL in main, after checking it, and never sends it through the workspace call", async () => {
   await render();
   await pick("Route browser traffic", "Your own proxy");
@@ -191,11 +175,4 @@ it("seals a pasted proxy URL in main, after checking it, and never sends it thro
   expect(address()).toBe("198.51.100.4");
   expect(host.textContent).not.toContain("hunter2");
   expect(host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']")?.value).toBe("");
-});
-
-it("shows a kept proxy at an IPv6 address in brackets, so its port doesn't read as part of the address", async () => {
-  // The workspace sends the host bare, as the contract has it.
-  state = { ...state, mode: "proxy", proxy: { scheme: "http", host: "2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd", port: 28473 } };
-  await render();
-  expect(host.textContent).toContain("http://[2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473");
 });

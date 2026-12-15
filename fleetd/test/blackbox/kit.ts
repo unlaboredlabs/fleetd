@@ -22,7 +22,7 @@ export function cleanEnv(env: Record<string, string | undefined>): Record<string
   return out;
 }
 
-export type Ran = { code: number | null; signal: string | null; stdout: string; stderr: string };
+type Ran = { code: number | null; signal: string | null; stdout: string; stderr: string };
 
 /** Runs `argv` to its end with stdin closed and `env` as is (cleanEnv's); `stdout` a file descriptor to write it to. */
 export async function run(argv: string[], env: Record<string, string>, stdout?: number): Promise<Ran> {

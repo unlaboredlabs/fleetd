@@ -1,9 +1,3 @@
-// `GET /billing/v1` answers in each state the Billing page shows, as fleetd cloud sends them (its README, "Payments"),
-// for the apps' tests and the QA fixtures (fixtures/cloud). The fixtures' clock is 2026-10-19 10:30 UTC
-// (fixtures/kit's NOW). The prices and rates are D598's, here only because the service would answer them.
-
-export const SAMPLE_NOW = Date.parse("2026-10-19T10:30:00.000Z");
-
 const PLANS = [
   { key: "solo", name: "Solo", priceCents: 20_00, creditsCents: 30_00, agentsAtOnce: 25 },
   { key: "team", name: "Team", priceCents: 50_00, creditsCents: 60_00, agentsAtOnce: 100 },
@@ -42,7 +36,7 @@ const base = {
  * work stopped), the storefront bot's $40. People are fixtures/admin's; the bots' ids are stand-ins a fixture swaps
  * for its snapshot's.
  */
-export const SAMPLE_LIMITS = {
+const SAMPLE_LIMITS = {
   members: [
     { personId: "p_aaaaaaaa", name: "Sam Rivera", limitCents: null, spentCents: 14_40, stopped: false },
     { personId: "p_bbbbbbbb", name: "Alice Chen", limitCents: 25_00, spentCents: 6_80, stopped: false },
@@ -136,24 +130,4 @@ export const BILLING_SAMPLES = {
     held: "cap",
     recordingsKeptDays: 30,
   },
-  /** fleetd's computers not switched on for teams yet: nothing is sold. */
-  /** A new workspace on its free $1 alone: 62 cents left of it, ending in 30 days; one size used. */
-  free: {
-    ...base,
-    plan: null,
-    credits: { leftCents: 62, capCents: null, capSpentCents: 0, expiring: { cents: 62, at: "2026-11-18T10:30:00.000Z" } },
-    free: { grantCents: 100, leftCents: 62, expires: "2026-11-18T10:30:00.000Z" },
-    usage: { ...month, seconds: 6.3 * 3600, cents: 38, bySize: [{ cpu: 2, memGb: 4, seconds: 6.3 * 3600, cents: 38 }] },
-    recordingsKeptDays: 30,
-  },
-  off: {
-    ...base,
-    providedOn: false,
-    plan: null,
-    credits: { leftCents: 0, capCents: null, capSpentCents: 0, expiring: null },
-    usage: { ...month, seconds: 0, cents: 0, bySize: [] },
-    notice: { message: "fleetd's computers aren't on yet, so there is nothing to buy.", fix: "Bots run on the workspace's own machines until then." },
-  },
 } as const;
-
-export type BillingSample = keyof typeof BILLING_SAMPLES;

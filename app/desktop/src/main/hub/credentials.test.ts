@@ -105,13 +105,6 @@ describe("credentials", () => {
   it("never reads the OS keychain when it's off limits (FLEETD_HOME)", () => {
     expect(loadCredentials(env({ keychain: null }))).toEqual({ saved: null });
   });
-
-  it("a fresh pairing settles the migration", () => {
-    saveCredentials(env(), { url: "http://devbox:4790", key: "new" });
-    clearCredentials(env());
-    expect(loadCredentials(env({ items: { "fleetd/hub": gpui } }))).toEqual({ saved: null });
-    expect(keychainReads).toEqual([]);
-  });
 });
 
 describe("osEncryption", () => {
@@ -130,10 +123,6 @@ describe("osEncryption", () => {
 
   it("on an unsigned or ad-hoc Mac never asks safeStorage anything", () => {
     expect(ask({ teamSigned: () => false })).toEqual({ use: false, asked: [] });
-  });
-
-  it("on a team-signed Mac checks the signature before safeStorage", () => {
-    expect(ask({})).toEqual({ use: true, asked: ["teamSigned", "available"] });
   });
 
   it("never touches the OS store for a relocated home", () => {

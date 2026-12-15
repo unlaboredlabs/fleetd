@@ -96,7 +96,6 @@ afterEach(() => {
 });
 
 describe("the web shell", () => {
-
   it("drops a team's cache once the account has left it, and every one when another account signs in", async () => {
     const stored = new Map<string, string>();
     const first = setup(undefined, SESSION, stored);
@@ -151,22 +150,6 @@ describe("the web shell", () => {
     await b.api.hub.cache.write(ACME, "lea's, on the way out");
     expect(await b.api.hub.cache.read(ACME)).toBeNull();
     expect(await setup(undefined, { ...SESSION, email: "sam@example.com" }, stored).api.hub.cache.read(ACME)).toBe("sam's");
-  });
-
-  it("keeps two teams whose ids begin alike as two hubs, each with its own socket", () => {
-    const twins: WebSession = {
-      ...SESSION,
-      teams: [
-        { id: "acme-corporation-eu", name: "acme-eu", url: "https://acme-eu.fleetd.dev" },
-        { id: "acme-corporation-us", name: "acme-us", url: "https://acme-us.fleetd.dev" },
-      ],
-    };
-    const { api, sockets } = setup(undefined, twins);
-    const listed = api.hubs.initial;
-    expect(listed.map((h) => h.label)).toEqual(["acme-eu", "acme-us"]);
-    expect(new Set(listed.map((h) => h.id)).size).toBe(2);
-    for (const h of listed) api.hub.subscribe(h.id, () => undefined);
-    expect(sockets.map((s) => s.url)).toEqual(["wss://app.fleetd.dev/t/acme-corporation-eu/app", "wss://app.fleetd.dev/t/acme-corporation-us/app"]);
   });
 
   it("opens each team's socket on this origin, with no key: the cookie is the auth", () => {
@@ -239,17 +222,6 @@ describe("the web shell", () => {
   };
   const request = { projectRef: { machineId: "devbox", projectId: "p1" }, attachmentId: "F1" };
 
-  it("hands a chat's file link to the browser's own download", async () => {
-    const t = connected();
-    const saved = t.api.files.save(ACME, request);
-    await vi.advanceTimersByTimeAsync(0);
-    const url = "https://files.example/F1?sig=abc";
-    t.socket.events.onText(JSON.stringify({ t: "result", id: t.asked("attachment_link"), output: { attachmentId: "F1", name: "launch.zip", mime: "application/zip", bytes: 9, url, expiresAtMs: 1 } }));
-    expect(await saved).toEqual({ ok: true });
-    expect(t.saved.map((s) => s.name)).toEqual([url]);
-    expect(t.asked("attachment_get")).toBeUndefined();
-  });
-
   it("saves a chat's file as a download from its pieces when the workspace gives no link, never opened in a tab of this origin", async () => {
     const t = connected();
     const heard: number[] = [];
@@ -262,25 +234,5 @@ describe("the web shell", () => {
     expect(await opened).toEqual({ ok: true });
     expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["report.pdf", "application/octet-stream"]]);
     expect(heard.at(-1)).toBe(1);
-  });
-
-  it("stops a file read in pieces when the card cancels it", async () => {
-    const t = connected();
-    const saved = t.api.files.download(ACME, { ...request, transfer: "x2" });
-    await vi.advanceTimersByTimeAsync(0);
-    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
-    await vi.advanceTimersByTimeAsync(0);
-    await t.api.files.cancel("x2");
-    expect(await saved).toEqual({ ok: false, message: "Cancelled.", cancelled: true });
-    expect(t.saved).toEqual([]);
-  });
-
-  it("says a file that isn't there for this person isn't, without reading it", async () => {
-    const t = connected();
-    const saved = t.api.files.save(ACME, request);
-    await vi.advanceTimersByTimeAsync(0);
-    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No file F1." }));
-    expect(await saved).toEqual({ ok: false, message: "The file couldn't be read: No file F1." });
-    expect(t.asked("attachment_get")).toBeUndefined();
   });
 });

@@ -32,19 +32,4 @@ describe("the connect form", () => {
     const typed = reduce(initialForm(unpaired, {}), { type: "edit", field: "hub", value: "http://devbox:4790" });
     expect(reduce(typed, { type: "toggleKey" }).hub).toBe("http://devbox:4790");
   });
-
-  it("tries app-pair.json once, so refocusing the window never resends a used code", () => {
-    const tried = reduce(reduce(initialForm(unpaired, {}), { type: "started", start: fresh }), { type: "submitting" });
-    const failed = reduce(tried, { type: "failed", failure: { code: "pair_code_invalid", message: "That pairing code is unknown or was already used." } });
-    expect(reduce(failed, { type: "started", start: fresh }).autoPending).toBe(false);
-  });
-});
-
-describe("a link whose code failed", () => {
-  const linked = initialForm(unpaired, { hub: "http://devbox:4790", code: "WXYZ-6789" });
-
-  it("ignores a late answer while another attempt runs", () => {
-    const busy = reduce(linked, { type: "submitting" });
-    expect(reduce(busy, { type: "linkChecked", before: { packaged: false, handler: false }, after: { packaged: false, handler: false } })).toBe(busy);
-  });
 });

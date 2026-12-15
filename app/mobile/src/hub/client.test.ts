@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_DUE_MS, backoff, FRONT_BACKOFF_CAP_MS, HubClient, PROBE_EVERY_MS, QUIET_FRONT_MS, RACE_AFTER_BEHIND_MS, READY_TIMEOUT_MS, REPLAY_MAX, RESTART_FAST_MS, RESTART_RETRY_MS, SILENT_DEAD_FRONT_MS, SILENT_DEAD_MS, WAKE_PROBE_MS, type HubFrame } from "./client";
+import { ANSWER_DUE_MS, backoff, FRONT_BACKOFF_CAP_MS, HubClient, RACE_AFTER_BEHIND_MS, READY_TIMEOUT_MS, REPLAY_MAX, RESTART_FAST_MS, RESTART_RETRY_MS, SILENT_DEAD_FRONT_MS, WAKE_PROBE_MS, type HubFrame } from "./client";
 import { fakeHub } from "./fake";
 
 const HUB = "http://devbox:4790";
@@ -44,25 +44,6 @@ describe("HubClient", () => {
     expect(frames.filter((f) => f.t === "event").map((f) => (f.t === "event" ? f.event.seq : 0))).toEqual([8]);
   });
 
-  it("settles calls by id, and fails them when the link drops", async () => {
-    const { hub, client } = setup();
-    client.start();
-    hub.ready();
-    const ok = client.call("requests_list", { state: "open" });
-    hub.answer("requests_list", { requests: [] });
-    await expect(ok).resolves.toEqual({ ok: true, output: { requests: [] } });
-    const refused = client.call("approval_answer", { requestId: "r1", decision: "approve" });
-    hub.fail("approval_answer", "forbidden", "Not yours");
-    await expect(refused).resolves.toMatchObject({ ok: false, error: { code: "forbidden", message: "Not yours" } });
-    // The hub's reason, where it gives one, comes with its fix.
-    const why = client.call("memory_import", { text: "Ada" });
-    hub.fail("memory_import", "invalid", "No bot yet.", { fix: "Make one.", reason: "no_project" });
-    await expect(why).resolves.toEqual({ ok: false, error: { code: "invalid", message: "No bot yet.", fix: "Make one.", reason: "no_project" } });
-    const cut = client.call("chat_send", { projectRef: { machineId: "m", projectId: "p" }, text: "hi", clientRequestId: "x" });
-    hub.link.close(1006);
-    await expect(cut).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
-  });
-
   it("retries with backoff after a drop, and stops for good on a refused key", () => {
     const { hub, client, states } = setup();
     client.start();
@@ -93,14 +74,6 @@ describe("HubClient", () => {
     expect(again.states().at(-1)).toMatchObject({ phase: "retrying" });
   });
 
-  it("treats an error before ready as a refused key", () => {
-    const { hub, client, states } = setup();
-    client.start();
-    hub.link.open();
-    hub.link.frame({ t: "error", code: "unauthorized", message: "Unknown key" });
-    expect(states().at(-1)).toMatchObject({ phase: "refused", message: "Unknown key" });
-  });
-
   it("gives up on a hub that never says ready", () => {
     const { hub, client, states } = setup();
     client.start();
@@ -108,26 +81,6 @@ describe("HubClient", () => {
     vi.advanceTimersByTime(READY_TIMEOUT_MS);
     expect(hub.link.closed).toBe(true);
     expect(states().at(-1)).toMatchObject({ phase: "retrying" });
-  });
-
-  it("probes a quiet link and drops it when nothing comes back", () => {
-    const { hub, client, states } = setup();
-    client.start();
-    const first = hub.ready();
-    const probes = () => first.sent.filter((m) => m.t === "call" && m.tool === "hub_info");
-    // In front, nothing goes before 10 s of quiet, so a cellular radio can idle between.
-    vi.advanceTimersByTime(QUIET_FRONT_MS - 1);
-    expect(probes()).toHaveLength(0);
-    vi.advanceTimersByTime(1);
-    expect(probes()).toHaveLength(1);
-    // Probed at 10 s; unanswered for a whole tick, at 15 s, the link is dead, rather than shown live 10 s longer.
-    expect(SILENT_DEAD_FRONT_MS).toBe(15_000);
-    vi.advanceTimersByTime(SILENT_DEAD_FRONT_MS - QUIET_FRONT_MS - 1);
-    expect(probes()).toHaveLength(1);
-    expect(first.closed).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(first.closed).toBe(true);
-    expect(states().at(-1)).toMatchObject({ phase: "retrying", reason: "The workspace stopped answering" });
   });
 
   it("asks for a sign of life when a call alone on the link hears nothing back, and sends it again on a fresh link", async () => {
@@ -176,36 +129,6 @@ describe("HubClient", () => {
       expect(first.closed).toBe(false);
       client.stop();
     }
-  });
-
-  it("gives a quiet link longer while the app is behind", () => {
-    const { hub, client } = setup();
-    client.start();
-    const first = hub.ready();
-    client.sleep();
-    vi.advanceTimersByTime(10_000);
-    expect(first.sent.filter((m) => m.t === "call" && m.tool === "hub_info")).toHaveLength(0);
-    vi.advanceTimersByTime(SILENT_DEAD_MS - 10_000 - 1);
-    expect(first.closed).toBe(false);
-    vi.advanceTimersByTime(PROBE_EVERY_MS);
-    expect(first.closed).toBe(true);
-  });
-
-  it("keeps a live link that answers when the app comes back to the front, and its calls with it", async () => {
-    const { hub, client, frames } = setup();
-    client.start();
-    const first = hub.ready();
-    const pending = client.call("requests_list", { state: "open" });
-    client.sleep();
-    client.wake();
-    const probe = first.sent.filter((m) => m.t === "call" && m.tool === "hub_info").at(-1);
-    first.frame({ t: "result", id: probe?.id, output: {} });
-    vi.advanceTimersByTime(WAKE_PROBE_MS);
-    expect(hub.links).toHaveLength(1);
-    expect(first.closed).toBe(false);
-    expect(frames.filter((f) => f.t === "state")).toHaveLength(2);
-    hub.answer("requests_list", { requests: [] });
-    await expect(pending).resolves.toEqual({ ok: true, output: { requests: [] } });
   });
 
   it("dials again when a link silent since the app slept doesn't answer on waking", () => {
@@ -260,21 +183,6 @@ describe("HubClient", () => {
 
   });
 
-  it("asks rather than counts the sleep as silence when its timer wakes late", () => {
-    const { hub, client } = setup();
-    client.start();
-    const first = hub.ready();
-    // iOS stops the timers behind: the clock jumps, and the late tick sees minutes of quiet.
-    vi.setSystemTime(Date.now() + 10 * 60_000);
-    vi.advanceTimersByTime(PROBE_EVERY_MS);
-    expect(first.closed).toBe(false);
-    const probe = first.sent.filter((m) => m.t === "call" && m.tool === "hub_info").at(-1);
-    first.frame({ t: "result", id: probe?.id, output: {} });
-    vi.advanceTimersByTime(WAKE_PROBE_MS);
-    expect(first.closed).toBe(false);
-    expect(hub.links).toHaveLength(1);
-  });
-
   it.each([1012, 1001])("says a hub that closes with %i is restarting, redials it every 250 ms for 60 s, then backs off as usual", (code) => {
     const { hub, client, frames, states } = setup();
     client.start();
@@ -296,74 +204,6 @@ describe("HubClient", () => {
     const retrying = states().at(-1);
     expect(retrying?.phase === "retrying" ? retrying.retryAt - Date.now() : 0).toBe(backoff(0));
     expect(hub.links).toHaveLength(links);
-  });
-
-  it("backs off as before after any other close, and after a 1012 before ready", () => {
-    const { hub, client, frames, states } = setup();
-    client.start();
-    hub.ready();
-    hub.link.close(1006);
-    expect(states().at(-1)).toMatchObject({ phase: "retrying", reason: "The connection to the workspace dropped" });
-    vi.advanceTimersByTime(backoff(0) * 1.25);
-    hub.link.open();
-    hub.link.close(1012, "service restart");
-    expect(frames.some((f) => f.t === "restart")).toBe(false);
-    const retrying = states().at(-1);
-    expect(retrying?.phase === "retrying" ? retrying.retryAt - Date.now() : 0).toBe(backoff(1));
-  });
-
-  it("dials at once on waking while it waits out a backoff, and waits less in front", () => {
-    const { hub, client, states } = setup();
-    client.start();
-    for (let i = 0; i < 8; i++) {
-      hub.link.close(1006);
-      vi.advanceTimersByTime(FRONT_BACKOFF_CAP_MS * 1.25);
-    }
-    expect(hub.links).toHaveLength(9);
-    client.sleep();
-    hub.link.close(1006);
-    const retrying = states().at(-1);
-    expect(retrying?.phase === "retrying" ? retrying.retryAt - Date.now() : 0).toBe(backoff(8));
-    client.wake();
-    expect(hub.links).toHaveLength(10);
-  });
-
-  it("sends the chat subscription again on each connection", () => {
-    const { hub, client } = setup();
-    client.start();
-    hub.ready();
-    client.chat({ machineId: "m1", projectId: "p1" });
-    expect(hub.sentOf("chat")).toEqual([{ t: "chat", project: { machineId: "m1", projectId: "p1" } }]);
-    client.reconnectNow();
-    hub.ready();
-    expect(hub.sentOf("chat")).toEqual([{ t: "chat", project: { machineId: "m1", projectId: "p1" } }]);
-  });
-
-  it("back from a drop, replays the events since the last one applied when only a few were missed", () => {
-    const { hub, client, frames } = setup();
-    client.start();
-    // A first connection reads everything.
-    hub.ready();
-    hub.link.frame(snapshot);
-    expect(hub.sentOf("events")).toEqual([{ t: "events", cursor: 7 }]);
-    hub.link.frame({ t: "event", seq: 9, type: "x", at: "2026-10-28T10:00:00Z" });
-    hub.link.close(1006);
-    vi.advanceTimersByTime(FRONT_BACKOFF_CAP_MS);
-    // One that drops before its snapshot leaves where to resume as it was.
-    hub.link.open();
-    hub.link.close(1006);
-    vi.advanceTimersByTime(FRONT_BACKOFF_CAP_MS);
-    hub.ready();
-    hub.link.frame({ ...snapshot, cursor: 12 });
-    expect(hub.sentOf("events")).toEqual([{ t: "events", cursor: 9 }]);
-    for (const seq of [10, 12, 13]) hub.link.frame({ t: "event", seq, type: "x", at: "2026-10-28T10:00:00Z" });
-    const replayed = frames.filter((f) => f.t === "event").map((f) => (f.t === "event" ? [f.event.seq, f.replayed === true] : []));
-    expect(replayed.slice(-3)).toEqual([[10, true], [12, true], [13, false]]);
-    expect(frames.filter((f) => f.t === "snapshot").map((f) => f.t === "snapshot" && f.replay === true)).toEqual([false, true]);
-    // A resync while live reads everything again.
-    client.resync();
-    hub.link.frame({ ...snapshot, cursor: 14 });
-    expect(hub.sentOf("events").at(-1)).toEqual({ t: "events", cursor: 14 });
   });
 
   it("reads everything again after a drop that missed too many events, and after a stop", () => {

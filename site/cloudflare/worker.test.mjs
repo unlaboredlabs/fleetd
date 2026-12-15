@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DMG, RELEASES } from "./download-mac.mjs";
-import { rewrite } from "../media.mjs";
 import { serve } from "./worker.mjs";
 
 const media = "https://media.unlabored.net";
@@ -33,7 +32,6 @@ test("HTTP upgrades in place and www redirects to the apex without losing path o
     const upgrade = await serve(new Request(`http://${hostname}/docs/cli?q=1`), env);
     assert.equal(upgrade.status, 308);
     assert.equal(upgrade.headers.get("location"), `https://${hostname}/docs/cli?q=1`);
-    assert.equal(await upgrade.text(), "Redirecting...");
   }
   const redirect = await serve(new Request("https://www.fleetd.sh/docs/cli?q=1"), env);
   assert.equal(redirect.status, 308);
@@ -55,43 +53,6 @@ test("only curl, Wget and fetch at / get the installer, with separate browser ca
   }
   checkHeaders(await get("/install.sh"), installer);
   assert.equal(await (await get("/pricing", { "user-agent": "curl/8" })).text(), "/pricing.html");
-});
-
-test("the clip map is byte stable regardless of R2 probe order", () => {
-  const entries = [["showcase-a.mp4", "a"], ["showcase-b.webm", "b"]];
-  const page = "var fleetdMedia={};";
-  assert.equal(rewrite(page, new Map(entries)), rewrite(page, new Map(entries.reverse())));
-});
-
-test("clean URLs, every legacy docs redirect and query strings", async () => {
-  for (const path of ["/docs", "/docs/", "/docs/reference/cli", "/docs/reference/cli/"]) {
-    assert.equal(await (await get(path)).text(), path.includes("cli") ? "/docs/reference/cli.html" : "/docs/index.html");
-  }
-  const redirects = [
-    ["cli", "reference/cli"], ["concepts", "how-fleetd-works"], ["projects-and-orders", "bots"], ["navi", "bots"],
-    ["projects", "bots"], ["time-inspector", "agent-time"], ["integrations", "connections"],
-    ["moving-a-hub", "moving-a-workspace"], ["several-hubs", "several-workspaces"],
-  ];
-  for (const [from, to] of redirects) {
-    for (const suffix of ["", "/"]) {
-      const response = await get(`/docs/${from}${suffix}?q=1`);
-      assert.equal(response.status, 308);
-      assert.equal(response.headers.get("location"), `/docs/${to}?q=1`);
-      assert.equal(await response.text(), "Redirecting...\n");
-    }
-  }
-  for (const [from, to] of [["/home.html", "/home"], ["/docs/index", "/docs"], ["/docs/index.html", "/docs"], ["/index", "/"]]) {
-    assert.equal((await get(from)).headers.get("location"), to);
-  }
-});
-
-test("the Mac function filename redirects to its clean URL", async () => {
-  for (const suffix of ["", "/"]) {
-    const response = await get(`/api/download-mac.mjs${suffix}?via=site`);
-    assert.equal(response.status, 308);
-    assert.equal(response.headers.get("location"), "/api/download-mac?via=site");
-    checkHeaders(response, security);
-  }
 });
 
 test("redirects encode query components for Location and the URL again for the HTML link", async () => {

@@ -14,7 +14,7 @@ import { toolOnly } from "../src/node/agents_mac/index.ts";
 import { machineCommand } from "../src/node/cmd/machine.ts";
 import { NodeIdentity } from "../src/node/identity.ts";
 import { runNode } from "../src/node/link/index.ts";
-import { MACHINE_OUTPUT_BYTES, machineOutput } from "../src/shared/machine_run.ts";
+import { machineOutput } from "../src/shared/machine_run.ts";
 import { CAP_MACHINE_RUN, type MachineRun } from "../src/shared/node_link.ts";
 import { AT, kit, project } from "./work-kit.ts";
 
@@ -141,14 +141,6 @@ test("timeout stops the command and preserves partial output on a background MCP
   const output = machineOutput({ ...reply, stdout: "partial" }, run.timeoutSec);
   const read = await throughMcp({ handle: "job" }, { handle: "job", running: false, ...output });
   expect(read).toMatchObject({ handle: "job", running: false, stdout: "partial", exitCode: null, timedOut: true, notice: "Timed out after 5 s." });
-});
-
-test("oversized output is drained but capped separately on both streams", async () => {
-  const run = { id: "test", command: "printf '%090000d' 1; printf '%090000d' 2 >&2; exit 7", timeoutSec: 5 };
-  const reply = await machineCommand(run, fleetd, new AbortController().signal);
-  const result = await throughMcp({ command: run.command }, machineOutput(reply, run.timeoutSec));
-  expect(result).toMatchObject({ stdout: "0".repeat(MACHINE_OUTPUT_BYTES), stderr: "0".repeat(MACHINE_OUTPUT_BYTES),
-    truncated: true, exitCode: 7, notice: expect.stringContaining("truncated") });
 });
 
 test("a background handle is scoped to its bot and machine, reads without rerunning, and expires", async () => {

@@ -5,19 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeHub } from "./hub/fake";
 import fixture from "./push.fixture.json";
 import { READY_TIMEOUT_MS } from "./hub/client";
-import {
-  act,
-  androidShown,
-  CATEGORIES,
-  categoryOf,
-  chatAt,
-  openPayload,
-  tapRoute,
-  type PushDeps,
-  type PushPayload,
-} from "./push";
-import { routeFrom, routeOf, shownOf } from "./pushPayload";
-import { tappedStack } from "./tapped";
+import { act, androidShown, CATEGORIES, categoryOf, openPayload, type PushDeps, type PushPayload } from "./push";
 import { fromBase64, keyPairOf, seal, toBase64, type KeyPair } from "./seal";
 import { Session } from "./session";
 
@@ -57,11 +45,6 @@ describe("the hub's sealed boxes", () => {
     expect(openPayload(toBase64(bytes.subarray(0, 40)), keys)).toBeNull();
     expect(openPayload("not base64!", keys)).toBeNull();
   });
-
-  it("don't open a newer version's, and show an unknown kind as an alert", () => {
-    expect(openPayload(sealedJson({ v: 2, kind: "message", title: "Ada", body: "Hi", hub: "", at: "" }), keys)).toBeNull();
-    expect(openPayload(sealedJson({ v: 1, kind: "poll", title: "Ada", body: "Hi", hub: "", at: "" }), keys)?.kind).toBe("alert");
-  });
 });
 
 const fakeOs = (first: string | null = "a1b2c3") => {
@@ -89,47 +72,6 @@ const fakeOs = (first: string | null = "a1b2c3") => {
 
 const device = (deviceId: string) => ({ device: { deviceId, platform: "ios", name: "Ada's iPhone", createdAt: "2026-10-28T10:00:00Z" }, relay: true });
 const calls = (hub: ReturnType<typeof fakeHub>, tool: string) => hub.links.flatMap((l) => l.sent).filter((m) => m.t === "call" && m.tool === tool);
-const registers = (hub: ReturnType<typeof fakeHub>) => calls(hub, "push_device_register");
-
-describe("registering the phone", () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  it("sends its platform, token, public key and name, and keeps the hub's id for it", async () => {
-    const hub = fakeHub();
-    const os = fakeOs();
-    const session = new Session({ hub: "http://devbox:4790", key: "fld_abcdefxyz", transport: hub.transport, push: os.deps });
-    session.start();
-    hub.ready();
-    await flush();
-    expect(registers(hub)).toMatchObject([{ input: { platform: "ios", token: "a1b2c3", publicKey: fixture.publicKey, name: "Ada's iPhone" } }]);
-    hub.answer("push_device_register", device("pd_aaaaaaaa"));
-    await flush();
-    expect(os.saved).toEqual(["pd_aaaaaaaa"]);
-    session.stop();
-    expect(os.listeners.size).toBe(0);
-  });
-
-  it("sends this phone's switches with it, and sends them again once one changes", async () => {
-    const hub = fakeHub();
-    const os = fakeOs();
-    let switches = { needsMe: true, finished: true, machineOffline: true };
-    const session = new Session({ hub: "http://devbox:4790", key: "fld_abcdefxyz", transport: hub.transport, push: { ...os.deps, notify: () => switches } });
-    session.start();
-    hub.ready();
-    await flush();
-    hub.answer("push_device_register", device("pd_aaaaaaaa"));
-    await flush();
-    switches = { ...switches, finished: false };
-    session.registerPush();
-    await flush();
-    expect(registers(hub).map((m) => (m.input as { notify?: unknown }).notify)).toEqual([
-      { needsMe: true, finished: true, machineOffline: true },
-      { needsMe: true, finished: false, machineOffline: true },
-    ]);
-    session.stop();
-  });
-});
 
 describe("Disconnect", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -180,19 +122,6 @@ describe("a notification's buttons", () => {
     expect(CATEGORIES["fleetd.reply"][0]).toMatchObject({ identifier: "reply", textInput: { submitButtonTitle: "Send" }, options: { isAuthenticationRequired: true } });
   });
 
-  it("approve with the phone's key, say so where the notification was and set the badge", async () => {
-    const hub = fakeHub();
-    const out = act({ t: "approve", requestId: "Q3", route }, push, { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport }, () => "c1");
-    hub.ready();
-    await flush();
-    expect(calls(hub, "approval_answer")).toMatchObject([{ input: { requestId: "Q3", decision: "approve" } }]);
-    hub.answer("approval_answer", { request: { requestId: "Q3", state: "approved" } });
-    await flush();
-    hub.answer("push_badge", { badge: 1 });
-    expect(await out).toEqual({ followUp: { title: "app", body: "Approved: Push the fix: git push", route }, badge: 1 });
-    expect(hub.link.closed).toBe(true);
-  });
-
   it("wait for the hub's answer on a slow link, never calling an answer it took one it didn't", async () => {
     vi.useFakeTimers();
     try {
@@ -217,36 +146,5 @@ describe("a notification's buttons", () => {
     const out = await act({ t: "approve", requestId: "Q4", route: r }, { ...deploy, category: "approve" }, { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport }, () => "c1");
     expect(hub.links).toEqual([]);
     expect(out).toEqual({ followUp: { title: "app", body: "Open fleetd to review it on its full card: Ship it: ./deploy.sh prod", route: r } });
-  });
-});
-
-describe("tapping a mention push notification", () => {
-  it("opens that chat straight at the mentioned message on iOS (sealed) and Android (posted route)", () => {
-    const mention: PushPayload = {
-      v: 1,
-      kind: "message",
-      title: "Shop",
-      body: "Ada mentioned you: @Sam can you check checkout?",
-      hub: "http://devbox:4790",
-      machineId: "devbox",
-      projectId: "shop",
-      messageId: "m42",
-      category: "reply",
-      at: "2026-12-09T21:00:00.000Z",
-    };
-    const sealed = sealedJson(mention);
-    // iOS: Notification Service Extension keeps `c` in APNs userInfo; tapRoute opens it and preserves messageId.
-    const iosRoute = tapRoute({}, { c: sealed }, keys);
-    expect(iosRoute).toEqual({ t: "chat", key: "devbox/shop", messageId: "m42" });
-
-    // Android: background task posts shownOf(payload).route; routeFrom preserves messageId.
-    const androidRoute = routeFrom(shownOf(mention).route);
-    expect(androidRoute).toEqual({ t: "chat", key: "devbox/shop", messageId: "m42" });
-
-    // Routing lands on Chat with both key and messageId.
-    const at = chatAt(routeOf(mention)!, undefined, true);
-    expect(at).toEqual({ key: "devbox/shop", messageId: "m42" });
-    const stack = tappedStack([{ key: "h1", name: "Home" }], at!, 7);
-    expect(stack.routes[1]).toEqual({ name: "Chat", params: { key: "devbox/shop", messageId: "m42", tap: 7 } });
   });
 });

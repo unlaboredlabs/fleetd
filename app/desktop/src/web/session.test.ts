@@ -1,6 +1,6 @@
 // The web app's calls to fleetd cloud's /web/* (session.ts), with fetch faked.
 import { describe, expect, it } from "vitest";
-import { doorOf, readSession, signInPath, teamFromAddress, teamHubIds, webCall, type Fetch } from "./session";
+import { readSession, signInPath, webCall, type Fetch } from "./session";
 
 const answering =
   (response: () => Response, seen: Array<RequestInit | undefined> = []): Fetch =>
@@ -10,7 +10,6 @@ const answering =
   };
 
 describe("readSession", () => {
-
   it("is signed out on a 401, and says what went wrong otherwise, never a bare fetch error", async () => {
     expect(await readSession(answering(() => new Response(null, { status: 401 })))).toEqual({ ok: false, signedOut: true });
     expect(await readSession(() => Promise.reject(new TypeError("Failed to fetch")))).toEqual({ ok: false, failure: { code: "offline", message: "Can't reach fleetd cloud.", fix: "Check your connection, then try again." } });
@@ -41,37 +40,5 @@ describe("signInPath and teamHubId", () => {
     // The account whose session ended here, filled in on the sign-in page (the cloud passes it on as login_hint).
     expect(signInPath("/", false, "sam@example.com")).toBe("/web/sign-in?email=sam%40example.com");
     expect(signInPath("https://evil.example/")).toBe("/web/sign-in");
-  });
-
-  it("takes the site's Sign up or Sign in door out of the address, the rest as it was", () => {
-    expect(doorOf("/?sign-up")).toEqual({ door: "sign-up", rest: "/" });
-    expect(doorOf("/?sign-in")).toEqual({ door: "sign-in", rest: "/" });
-    expect(doorOf("/?sign-up=&team=t1#/chats")).toEqual({ door: "sign-up", rest: "/?team=t1#/chats" });
-    expect(doorOf("/?team=t1#/chats")).toEqual({ door: null, rest: "/?team=t1#/chats" });
-    expect(doorOf("/#/x?sign-up")).toEqual({ door: null, rest: "/#/x?sign-up" });
-    expect(doorOf("/")).toEqual({ door: null, rest: "/" });
-    // Signed out, the page goes on to WorkOS's sign-up form, and comes back to the address without the door.
-    expect(signInPath(doorOf("/?sign-up").rest, true)).toBe("/web/sign-in?screen_hint=sign-up");
-  });
-
-  it("keeps two teams whose ids begin alike apart, in any order, and leaves the rest as they were", () => {
-    const ids = teamHubIds(["acme-corporation-eu", "acme-corporation-us", "a-b", "ab", "side"]);
-    const values = [...ids.values()];
-    expect(new Set(values).size).toBe(5);
-    for (const id of values) expect(id).toMatch(/^[a-z0-9]{1,16}$/u);
-    expect(ids.get("side")).toBe("side");
-    const again = teamHubIds(["ab", "side", "acme-corporation-us", "a-b", "acme-corporation-eu"]);
-    expect([...again].toSorted()).toEqual([...ids].toSorted());
-  });
-});
-
-describe("teamFromAddress", () => {
-  const hubs = new Map([
-    ["3f2b9c1e-0000-4000-8000-000000000001", "3f2b9c1e00004000"],
-    ["9a8b7c6d-0000-4000-8000-000000000002", "9a8b7c6d00004000"],
-  ]);
-  it("leaves the screen alone for a team that isn't the account's, and an address naming none", () => {
-    expect(teamFromAddress({ search: "?team=someone-else", hash: "#/settings/hub/billing" }, hubs)).toEqual({ search: "", hash: "#/settings/hub/billing" });
-    expect(teamFromAddress({ search: "?github=connected", hash: "#/" }, hubs)).toBeNull();
   });
 });

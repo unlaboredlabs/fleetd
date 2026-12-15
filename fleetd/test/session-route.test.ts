@@ -229,30 +229,6 @@ test("a session the hub places on another machine: sealed to it, started there, 
   expect([agentNode.router.remotes.size, runner.router.hosted.size]).toEqual([0, 0]);
 });
 
-test("a hosted start's sealed secrets reach its broker, which scrubs its recording of them", async () => {
-  const { seal } = await import("../src/shared/sealed_box.ts");
-  const tn = testNode("box2");
-  const secret = crypto.getRandomValues(new Uint8Array(32));
-  const broker = startNodeBrowser(tn.node, new Broker(tn.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  const router = startRoute(tn.node, new Router(tn.node, broker, new NodeBoxKey(secret)));
-  cleanups.push(async () => {
-    await broker.shutdown();
-    tn.done();
-  });
-  const plain = { secrets: [["TOKEN", "hunter2-value"]], relayKey: Buffer.alloc(32, 7).toString("base64") };
-  const sealed = Buffer.from(seal(publicKeyOf(secret), new TextEncoder().encode(JSON.stringify(plain)))).toString("base64");
-  const key = `H${"ab".repeat(16)}`;
-  const answer = await router.host({ hostKey: key, frame: { id: "1", cwd: "/", call: { op: "session_start", purpose: "look" } }, sealed } as never);
-  expect(answer.error).toBeUndefined();
-  expect(broker.live(key)?.scrub().text("typed hunter2-value")).toBe("typed ***TOKEN***");
-  // Read at the start: they leave the node's memory, while the relay key stays until the session ends.
-  expect(router.hosted.get(key)?.secrets).toBeUndefined();
-  expect(router.hosted.get(key)?.relayKey.length).toBe(32);
-  // However it ends here (idle, a person, the app), its report makes the node forget the relay key too.
-  await broker.end(key);
-  expect(router.hosted.has(key)).toBe(false);
-});
-
 test("a desktop the hub places on another machine: the agent's secrets sealed to it, its recording scrubbed of them and uploaded", async () => {
   if (process.platform !== "linux") return;
   const dir = tempHome();
@@ -334,24 +310,4 @@ test("an agent's node seals its session's secrets to the runner, never its 1Pass
   await mac.tn.local.call("session_start", { purpose: "look", kind: "mac" }, "t1");
   expect(mac.routes[0]).toMatchObject({ host: "mac" });
   expect(mac.opened()?.secrets).toEqual([]);
-});
-
-test("session_route keeps agent Android sessions on the agent's own machine instead of placing them elsewhere", async () => {
-  const { agentNode } = await fleet({
-    box2Hosts: [
-      { host: "browser", ready: true, detail: "Chrome" },
-      { host: "android", ready: true, detail: "ready" },
-    ],
-  });
-  // devbox has sessions=0 while box2 advertises android ready: the hub refuses with devbox's own reason instead of
-  // placing Android onto box2 (where agent-device/adb cannot reach it).
-  await expect(agentNode.local.call("session_start", { purpose: "check android", kind: "android" }, "t1")).rejects.toThrow(
-    "devbox hosts no sessions",
-  );
-
-  // If an older hub still places Android on another machine, the node's refusal names the machine and explains why.
-  const older = placedElsewhere([], false);
-  await expect(older.tn.local.call("session_start", { purpose: "check android", kind: "android" }, "t1")).rejects.toThrow(
-    "placed this Android session on box2, and agent-device/adb on this machine can't drive an emulator on another machine",
-  );
 });

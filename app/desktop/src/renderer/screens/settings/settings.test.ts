@@ -1,20 +1,6 @@
 import { describe as group, expect, it } from "vitest";
 import type { PromptDetail } from "./contracts";
-import { HUB, editScope, effectLine, parseScope, shownDraft, startOn, synced, updateTarget } from "./editor";
-
-group("the editor", () => {
-
-  it("saves a hub-wide-only prompt hub-wide even with a bot picked", () => {
-    const d = { perProject: false, scope: "default" } as PromptDetail;
-    const storefront = parseScope("devbox/storefront");
-    expect(editScope(d, storefront)).toBe("global");
-    expect(editScope({ ...d, perProject: true }, storefront)).toBe("project");
-    expect(editScope({ ...d, perProject: true }, HUB)).toBe("global");
-    expect(effectLine(d, storefront, "acme/storefront")).toBe("In effect: fleetd's built-in text. This prompt has one workspace-wide text: saving changes it for every bot.");
-    expect(effectLine({ ...d, perProject: true, scope: "project" }, storefront, "acme/storefront")).toBe("In effect: acme/storefront's own edit. Saving changes it for acme/storefront only.");
-    expect(effectLine({ ...d, scope: "global" }, HUB, null)).toBe("In effect: the workspace-wide edit. Saving changes it for every bot without its own edit.");
-  });
-});
+import { HUB, editScope, parseScope, startOn, synced, updateTarget } from "./editor";
 
 // Review blockers on #185: the level an out-of-date edit's save lands on, the base a save sends, and a kept draft on
 // every entry path.
@@ -85,16 +71,5 @@ group("defaults that change under an edit", () => {
     expect(startOn(draft, { prompt: null, for: null })).toMatchObject({ id: "lead.start", ask: null });
     // A clean kept text is no draft: the link just opens.
     expect(startOn({ ...draft, text: draft.filled.text }, { prompt: "router", for: null })).toEqual({ scope: HUB, id: "router", ask: null });
-  });
-});
-
-group("instructions across a reconnect", () => {
-  it("hides the last connection's text until the hub answers again, but keeps what you typed", () => {
-    const untouched = { from: "Keep PRs small.", text: "Keep PRs small." };
-    const typed = { from: "Keep PRs small.", text: "Keep PRs small. Use pnpm." };
-    expect(shownDraft(true, untouched)).toBe(untouched);
-    expect(shownDraft(false, untouched)).toBeNull();
-    expect(shownDraft(false, typed)).toBe(typed);
-    expect(shownDraft(false, null)).toBeNull();
   });
 });

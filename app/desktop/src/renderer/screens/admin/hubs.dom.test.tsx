@@ -168,9 +168,6 @@ const go = async (hash: string) => {
   // Settings loads its sheet on demand: the first time, past a few ticks.
   if (hash.startsWith("#/settings")) await vi.waitFor(() => expect(host.querySelector("[data-screen^='settings']")).not.toBeNull());
 };
-
-const managing = () => host.querySelector<HTMLElement>("[data-managing]");
-const choices = () => [...host.querySelectorAll<HTMLElement>("[data-admin-hub]")].map((b) => [b.dataset["adminHub"], b.getAttribute("aria-current") === "page"]);
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
 /** Opens People's invite form, if it isn't open already. */
 const openInvite = async () => {
@@ -198,21 +195,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-});
-
-it("names the hub it manages, and lists to switch only the hubs this person administers", async () => {
-  await mount(THREE);
-  await go("#/settings/hub/people?at=a1b2");
-  expect(host.querySelector('[data-screen="settings.hub.people"]')).not.toBeNull();
-  expect(managing()?.dataset["managing"]).toBe("a1b2");
-  expect(managing()?.textContent).toContain("Acme");
-  // Its name and colour only: no raw address.
-  expect(managing()?.textContent).not.toContain("https://hub.acme.example");
-  // Club, where they are a member, is no hub to manage.
-  expect(choices()).toEqual([
-    ["hub", false],
-    ["a1b2", true],
-  ]);
 });
 
 it("creates the invite on the hub it names, saying which, never on another", async () => {

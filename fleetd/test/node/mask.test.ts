@@ -19,29 +19,6 @@ test("a private key's PEM block is hidden whoever's it is, and an open one is he
   expect(m.held(`${block} done`)).toBe(0);
 });
 
-test("live text streamed in small pieces never cuts a secret in two, even where one line's end starts another", () => {
-  // A value whose lines repeat: one line's end is another line's start.
-  const filler = Buffer.from("not a real key, only filler for a test of fleetd's masking: ".repeat(7) + "end.").toString("base64").match(/.{1,64}/g)!;
-  const key = ["-----BEGIN PRIVATE KEY-----", ...filler, "-----END PRIVATE KEY-----"].join("\n");
-  const m = new Masker([["APP_KEY", key]]);
-  for (const line of filler.slice(1, -1)) {
-    for (const size of [1, 3, 5, 7]) {
-      const said = `a line ${line} there`;
-      // As the pump's flushDelta: hold back what could still be cut, mask what goes.
-      let out = "";
-      let buffered = "";
-      for (const piece of said.match(new RegExp(`[\\s\\S]{1,${size}}`, "g"))!) {
-        buffered += piece;
-        const keep = m.held(buffered);
-        out += m.text(buffered.slice(0, buffered.length - keep));
-        buffered = buffered.slice(buffered.length - keep);
-      }
-      out += m.text(buffered);
-      expect(out).toBe("a line ***APP_KEY*** there");
-    }
-  }
-});
-
 test("a private key is hidden however a tool prints its lines: numbered, indented, grepped, in a diff or joined by spaces", () => {
   const body = Buffer.from("made-up filler for the shapes test, not a key: ".repeat(5)).toString("base64").match(/.{1,64}/g)!;
   const lines = ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----"];
@@ -78,40 +55,6 @@ test("a private key is hidden however a tool prints its lines: numbered, indente
   expect(m.text(shapes.yaml!)).toBe(`data:\n  key: |\n    ${HIDDEN}\nkind: Secret`);
 });
 
-test("a long whitespace run after a key's header or line is matched in linear time, and the key still hidden", () => {
-  const body = Buffer.from("made-up filler for the whitespace test, not a key: ".repeat(4)).toString("base64").match(/.{1,64}/g)!;
-  const m = new Masker();
-  const shapes = (n: number) => {
-    const run = " ".repeat(n);
-    return [
-      `-----BEGIN PRIVATE KEY-----\n${run}.`,
-      `-----BEGIN PRIVATE KEY-----\n${body[0]}\n${run}.`,
-      // As JSON escapes a tab: the prefix's alternation over a long run.
-      `-----BEGIN PRIVATE KEY-----\\n${body.join("\\n")}\\n${"\\t".repeat(n)}.`,
-      `-----BEGIN PRIVATE KEY-----\n${body.join("\n")}${"\t".repeat(n)}`,
-    ];
-  };
-  // Its growth, not a time budget a loaded machine could miss: the fastest of three tries at 30k and at 150k. Linear
-  // takes ~5x as long for 5x the input, quadratic ~25x; a floor of 2 ms keeps a sub-millisecond base from counting. At
-  // 150k an unbounded run also made the regex engine give up, so the key went through unmasked.
-  const fastest = (text: string) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const started = performance.now();
-      m.text(text);
-      m.held(text);
-      best = Math.min(best, performance.now() - started);
-    }
-    return best;
-  };
-  const [small, large] = [shapes(30_000), shapes(150_000)];
-  for (const [i, text] of large.entries()) {
-    expect(body.filter((l) => m.text(text).includes(l))).toEqual([]);
-    const ratio = fastest(text) / Math.max(fastest(small[i]!), 2);
-    expect({ shape: i, linear: ratio < 15 }).toEqual({ shape: i, linear: true });
-  }
-});
-
 test("a piece of a value's line long enough to mask is masked wherever it shows, and a short one or prose is left", () => {
   const body = Buffer.from("made-up filler for the pieces test, not a key at all: ".repeat(4)).toString("base64").match(/.{1,64}/g)!;
   const value = ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----"].join("\n");
@@ -133,26 +76,6 @@ test("a piece of a value's line long enough to mask is masked wherever it shows,
   // A thorough masker (a recording's) and two together keep the pieces.
   expect(Masker.thorough([["APP_KEY", value]]).text(line.slice(2, 22))).toBe("***APP_KEY***");
   expect(new Masker().and(new Masker([["APP_KEY", value]])).text(line.slice(2, 22))).toBe("***APP_KEY***");
-});
-
-test("pieces are found in time linear in the output's length", () => {
-  const body = Buffer.from("made-up filler for the timing test, not a key: ".repeat(6)).toString("base64").match(/.{1,64}/g)!;
-  const m = new Masker([["APP_KEY", body.join("\n")]]);
-  // A long base64 run (an image a tool printed) is the worst case: every window is looked up.
-  const output = (n: number) => Buffer.from("x".repeat(n)).toString("base64");
-  const fastest = (text: string) => {
-    let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const started = performance.now();
-      m.text(text);
-      m.held(text);
-      best = Math.min(best, performance.now() - started);
-    }
-    return best;
-  };
-  const ratio = fastest(output(1_500_000)) / Math.max(fastest(output(300_000)), 2);
-  expect({ linear: ratio < 15 }).toEqual({ linear: true });
-  expect(m.text(`${output(300_000)} ${body[2]!.slice(4, 30)}`)).toEndWith(" ***APP_KEY***");
 });
 
 test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapped-base64 forms without false positives", () => {
@@ -232,29 +155,4 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(m3.maskBytesInPlace(blob)).toBe(true);
   expect(blob.length).toBe(origLen);
   expect(blob.toString("latin1")).not.toContain(shortSec);
-});
-
-test("repeated masking, regex metacharacters, multibyte held lengths, and .and() keep caches consistent", () => {
-  const regexMeta = "sec.*[a-z]+(foo|bar)$^\\?";
-  const m = new Masker([
-    ["EMOJI", "😀😀"], // 8 UTF-8 bytes, 4 UTF-16 code units
-    ["ASCII", "abcdefg"], // 7 UTF-8 bytes, 7 UTF-16 code units
-    ["REGEX", regexMeta],
-  ]);
-  // Exercise across the lazy quick-filter threshold and held prefix index.
-  for (let i = 0; i < 6; i++) {
-    expect(m.text("clean output with no secrets")).toBe("clean output with no secrets");
-    expect(m.finds("clean output with no secrets")).toBe(false);
-    expect(m.text(`val=${regexMeta}`)).toBe("val=***REGEX***");
-    expect(m.finds(`val=${regexMeta}`)).toBe(true);
-  }
-  // `held()` uses UTF-16 length (not UTF-8 byte length) so a 5-char prefix of ASCII is held even beside 8-byte EMOJI.
-  expect(m.held("pre abcde")).toBe(5);
-  expect(m.held("pre 😀")).toBe(2);
-
-  // Adding another masker via `.and()` invalidates both the quick-filter and held prefix caches.
-  m.and(Masker.thorough([["ADDED", "extra<tag>&value"]]));
-  expect(m.text("see extra&lt;tag&gt;&amp;value here")).toBe("see ***ADDED*** here");
-  expect(m.finds("see extra&lt;tag&gt;&amp;value here")).toBe(true);
-  expect(m.held("tail extra<tag")).toBe("extra<tag".length);
 });

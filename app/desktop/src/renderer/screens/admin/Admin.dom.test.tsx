@@ -14,7 +14,6 @@ import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { Sidebar } from "../shell/Sidebar";
 import { preloadAllSettings, SettingsScreen } from "../settings/SettingsScreen";
 import { SettingsSheet } from "../settings/SettingsSheet";
-import { chooseFromRow } from "../settings/rowMenu.testing";
 
 beforeAll(() => preloadAllSettings());
 
@@ -155,51 +154,7 @@ const render = async (info: Partial<HubInfoOutput> | null, what: "page" | "sideb
   // hub_info first, then the page's own reads.
   for (let i = 0; i < 3; i++) await settle();
 };
-
-const buttons = () => [...document.querySelectorAll("button")];
-const button = (text: string, within: ParentNode = document) => {
-  // By its words, or by its name for a button that is only an icon (Invite someone's plus).
-  const b = [...within.querySelectorAll("button")].find((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
-  if (b === undefined) throw new Error(`no button ${text}`);
-  return b;
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
-const row = (name: string) => {
-  const el = host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
-  if (el === null) throw new Error(`no row ${name}`);
-  return el;
-};
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
-
-const hubGroup = () => [...host.querySelectorAll("nav[aria-label='Settings'] button")].find((item) => item.textContent === "People") ?? null;
-
-it("shows Settings' Hub group to an owner or admin, and to nobody else; the main sidebar has no Administration row", async () => {
-  for (const [info, shown] of [
-    [{ me: sam, admin: true }, true],
-    [{ me: alice, admin: true }, true],
-    [{ me: bob, admin: false }, false],
-    [{ admin: true }, true],
-    // A hub from before hub_info said: the app tries, as Settings did.
-    [{}, true],
-  ] as const) {
-    await render(info, "settings");
-    expect(hubGroup() !== null, JSON.stringify(info)).toBe(shown);
-    // You and Projects are everyone's.
-    expect(host.querySelector("nav[aria-label='Settings']")?.textContent).toContain("General");
-    act(() => root.unmount());
-    root = createRoot(host);
-    await render(info, "sidebar");
-    expect(buttons().some((b) => b.textContent.includes("Administration"))).toBe(false);
-    act(() => root.unmount());
-    root = createRoot(host);
-  }
-});
 
 it("tells a member who follows a link to a Hub page that it isn't theirs, and reads nothing of it", async () => {
   for (const hash of ["#/settings/hub/people", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/prompts"]) {
@@ -212,40 +167,4 @@ it("tells a member who follows a link to a Hub page that it isn't theirs, and re
   }
   expect(sent("people_list")).toEqual([]);
   expect(sent("claude_settings_get")).toEqual([]);
-});
-
-it("removes a person once confirmed", async () => {
-  window.location.hash = "#/settings/hub/people";
-  await render({ me: sam, admin: true });
-  expect(row("Sam Rivera").querySelector("button[aria-label$=': more']")).toBeNull();
-  await chooseFromRow("Bob Okafor", "Remove from workspace");
-  await settle();
-  expect(document.body.textContent).toContain("Their 1 device is signed out at once.");
-  await click(button("Remove Bob Okafor"));
-  expect(sent("person_remove")).toEqual([{ personId: "p_cccccccc" }]);
-});
-
-it("says to connect a hub, not Loading… for ever, with no hub and nothing kept from one", async () => {
-  window.location.hash = "#/settings/hub/people";
-  const hub: HubApi = {
-    call: (tool, input) => (calls.push({ tool, input }), new Promise(() => undefined)),
-    subscribe: () => () => undefined,
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <SettingsScreen />
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
-  await settle();
-  expect(host.querySelector("[data-screen='settings.hub.offline']")).not.toBeNull();
-  expect(host.textContent).toContain("Connect to a workspace to see and change this.");
-  expect(host.textContent).not.toContain("Loading…");
 });

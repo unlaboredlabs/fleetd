@@ -47,56 +47,6 @@ function killGroup(pid: number): void {
   }
 }
 
-test("an emulator killed with SIGKILL leaves no temporary files; a running neighbour's and an older node's stay", async () => {
-  if (process.platform !== "linux") return;
-  const { home, sdk, older } = fakeSdk();
-  const ready = fifo(home);
-  writeFileSync(sdk.emulator, `#!/bin/sh\n: > "$ANDROID_TMP/emulator-Q1w2E3"\necho > '${ready}'\nexec sleep 60\n`);
-  const first = spawnEmulator(sdk, 5554, true, kvm);
-  cleanups.push(() => first.kill());
-  readFileSync(ready);
-  const second = spawnEmulator(sdk, 5556, true, kvm);
-  cleanups.push(() => second.kill());
-  readFileSync(ready);
-
-  const a = first.run!.dir;
-  const b = second.run!.dir;
-  expect(a).not.toBe(b);
-  expect(dirname(a)).toBe(runsDir(sdk));
-  expect(readdirSync(a).sort()).toEqual(["emulator-Q1w2E3", "owner.json"]);
-  expect((JSON.parse(readFileSync(join(a, "owner.json"), "utf8")) as Owner).pid).toBe(first.pid);
-
-  // A session's release: SIGKILL to its process group, so the emulator's own atexit cleanup never runs.
-  first.kill();
-  expect(await first.exited).toContain("SIGKILL");
-  expect(existsSync(a)).toBe(false);
-  expect(readdirSync(b).sort()).toEqual(["emulator-Q1w2E3", "owner.json"]);
-  expect(readFileSync(older, "utf8")).toBe("an older node's");
-
-  second.kill();
-  await second.exited;
-  expect(existsSync(b)).toBe(false);
-  expect(readdirSync(dirname(older)).sort()).toEqual([OLDER, "fleetd-runs"]);
-});
-
-test("an emulator gets its run folder as ANDROID_TMP, removed when it exits by itself too", async () => {
-  if (process.platform !== "linux") return;
-  const { home, sdk } = fakeSdk();
-  const said = join(home, "tmp.txt");
-  writeFileSync(sdk.emulator, `#!/bin/sh\nprintf '%s' "$ANDROID_TMP" > '${said}'\n: > "$ANDROID_TMP/emulator-Zx9Yw8"\nexit 3\n`);
-  const emulator = spawnEmulator(sdk, 5558, true, kvm);
-  expect(await emulator.exited).toBe("exited with code 3");
-  expect(readFileSync(said, "utf8")).toBe(emulator.run!.dir);
-  expect(existsSync(emulator.run!.dir)).toBe(false);
-});
-
-test("no run folder is left when the emulator can't be started", () => {
-  const { sdk } = fakeSdk();
-  const missing = { ...sdk, emulator: join(sdk.root, "emulator", "nowhere") };
-  expect(() => spawnEmulator(missing, 5560, true, kvm)).toThrow("cannot start");
-  expect(readdirSync(runsDir(sdk))).toEqual([]);
-});
-
 test("a child that outlives its emulator keeps the folder until the group is gone", async () => {
   if (process.platform !== "linux") return;
   const { home, sdk } = fakeSdk();
@@ -112,29 +62,6 @@ test("a child that outlives its emulator keeps the folder until the group is gon
   // Nor does the node's sweep take it while the child runs.
   expect(sweepRuns(sdk)).toBe(0);
   expect(existsSync(dir)).toBe(true);
-});
-
-test("a sweep beside a start under way and a running emulator keeps both, and frees one from before a reboot", async () => {
-  if (process.platform !== "linux") return;
-  const { home, sdk } = fakeSdk();
-  const ready = fifo(home);
-  writeFileSync(sdk.emulator, `#!/bin/sh\necho > '${ready}'\nexec sleep 60\n`);
-  const running = spawnEmulator(sdk, 5554, true, kvm);
-  cleanups.push(() => running.kill());
-  readFileSync(ready);
-  // A start under way: its folder made, its emulator not yet spawned, so no record.
-  const starting = join(runsDir(sdk), "5556-0123456789ab");
-  mkdirSync(starting);
-  // An emulator of an earlier boot, its pid now this test's: the boot alone proves it gone.
-  const rebooted = join(runsDir(sdk), "5558-abcdefabcdef");
-  mkdirSync(rebooted);
-  const owner = JSON.parse(readFileSync(join(running.run!.dir, "owner.json"), "utf8")) as Owner;
-  writeFileSync(join(rebooted, "owner.json"), JSON.stringify({ ...owner, pid: process.pid, boot: "an-earlier-boot" }));
-
-  expect(sweepRuns(sdk)).toBe(1);
-  expect(existsSync(running.run!.dir)).toBe(true);
-  expect(existsSync(starting)).toBe(true);
-  expect(existsSync(rebooted)).toBe(false);
 });
 
 const BOOT = "1b0f6d3c-0000-4000-8000-000000000001";

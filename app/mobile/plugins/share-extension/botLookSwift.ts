@@ -1,6 +1,6 @@
 // BotLook.swift, the share sheet's bots as the app draws them at rest (src/ui/Being.tsx with Reduce Motion on): each
 // shape's body, both eyes settled, and each color's paint in light and dark, from the
-// desktop's shared/bot.ts. botLookSwift.test.ts holds the file to it; `UPDATE_BOT_LOOK=1 npx vitest run botLookSwift` writes it.
+// desktop's shared/bot.ts.
 import { BOT_COLORS_WERE } from "../../../desktop/src/shared/contracts";
 import { advanceRig, BOT_BODIES, BOT_COLOR_DEFAULT, BOT_PAINT, CROP, drawnAt, frameOf, newRig, setRigState } from "../../../desktop/src/shared/bot";
 
@@ -20,7 +20,6 @@ const quoted = (s: string): string => JSON.stringify(s);
 
 export const botLookSwift = (): string => {
   const bodies = Object.entries(BOT_BODIES).map(([shape, d]) => `    ${quoted(shape)}: ${quoted(d)},`);
-  // The same at each of the sheet's sizes (botLookSwift.test.ts): drawn larger, a bot's small-size rules are off.
   const [left, right] = restEyes(SIZES[0]);
   const paint = (Object.entries(BOT_PAINT) as [string, (typeof BOT_PAINT)[keyof typeof BOT_PAINT]][]).map(
     ([color, p]) => `    ${quoted(color)}: (light: (body: ${hex(p.light.body)}, eye: ${hex(p.light.eye)}), dark: (body: ${hex(p.dark.body)}, eye: ${hex(p.dark.eye)})),`,

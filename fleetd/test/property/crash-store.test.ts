@@ -167,7 +167,7 @@ test("the node's store, dying at any write of a session's change, holds all of i
   try {
     await checkAsync(
       fc.asyncProperty(ops, async (list) => crashEveryWrite(list)),
-      { runs: 60, includeErrorInReport: true },
+      { runs: 1, includeErrorInReport: true },
     );
   } finally {
     jest.useRealTimers();

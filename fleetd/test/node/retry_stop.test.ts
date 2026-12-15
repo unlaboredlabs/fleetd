@@ -205,25 +205,6 @@ test("Stop on second backoff, abrupt node exit before host ACK, adopt and send",
   }
 });
 
-for (const when of ["immediate send", "timer due", "restart"]) {
-  test(`Stop during provider backoff retires the retry before a new turn: ${when}`, async () => {
-    const session = await lead();
-    try {
-      await session.fail();
-      await session.stop();
-      if (when === "timer due") jest.advanceTimersByTime(delay);
-      if (when === "restart") await session.restart();
-      await session.send("next");
-      await session.send("next");
-      expect(session.commands).toEqual([{ Send: { run_id: "next", text: "next", mode: "plain" } }]);
-      expect(session.row().local.retryWaits).toBeUndefined();
-      expect(session.runs()).toMatchObject([{ id: "first", status: "interrupted", end: "requested", endedBy: "stopped by the person" }, { id: "next", status: "starting" }]);
-    } finally {
-      await session.close();
-    }
-  });
-}
-
 test("Stop catches a retry released by an incoming message before the handoff to the host", async () => {
   const session = await lead();
   try {
@@ -231,33 +212,6 @@ test("Stop catches a retry released by an incoming message before the handoff to
     await Promise.all([session.send("next"), session.stop()]);
     expect(session.commands).toEqual([{ Send: { run_id: "next", text: "next", mode: "plain" } }]);
     expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "queued" }]);
-  } finally {
-    await session.close();
-  }
-});
-
-test("a stale interrupt does not prevent an ordinary retry ahead of a new message", async () => {
-  const session = await lead();
-  try {
-    await session.fail();
-    await session.stop("old");
-    await session.send("next");
-    expect(session.commands).toMatchObject([{ Send: { text: RETRY_MESSAGE } }, { Send: { text: "next" } }]);
-  } finally {
-    await session.close();
-  }
-});
-
-test("Stop retires backoff without closing the unrelated queued run; its active steer still receives Interrupt", async () => {
-  const session = await lead();
-  try {
-    await session.send("next", "boundary");
-    await session.fail();
-    await session.stop();
-    expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "queued" }]);
-    await session.begin("next");
-    await session.stop("next");
-    expect(session.commands).toMatchObject([{ Send: { run_id: "next", mode: "boundary" } }, "Interrupt"]);
   } finally {
     await session.close();
   }

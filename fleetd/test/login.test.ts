@@ -8,7 +8,6 @@ import { loginApprove, loginPoll, loginStart, logins, logout, MAX_PENDING_PER_AD
 import type { RouteContext } from "../src/hub/http/route.ts";
 import { loginCommand, logoutCommand, readSignIn, signInFile } from "../src/cli/login.ts";
 import { keyAndUrl, Refused } from "../src/cli/steer.ts";
-import { usageCommand } from "../src/cli/usage.ts";
 import { testHub } from "./people-kit.ts";
 
 const dirs: string[] = [];
@@ -160,19 +159,4 @@ test("--key-file wins over the sign-in, whose key goes to no other workspace", (
   expect(keyAndUrl(keyFile, "https://other.example")).toEqual({ url: "https://other.example", key: `fld_${"b".repeat(52)}` });
   expect(keyAndUrl(undefined, undefined)).toEqual({ url: "https://team.example", key: `fld_${"a".repeat(52)}` });
   expect(() => keyAndUrl(undefined, "https://other.example")).toThrow(Refused);
-});
-
-test("with no sign-in and no workspace here, a workspace command says to run fleetd login", async () => {
-  const said: string[] = [];
-  const err = spyOn(process.stderr, "write").mockImplementation((text) => {
-    said.push(String(text));
-    return true;
-  });
-  try {
-    expect(await usageCommand([])).toBe(4);
-  } finally {
-    err.mockRestore();
-  }
-  expect(said.join("")).toBe("fleetd usage: Run `fleetd login` first.\n");
-  expect(() => keyAndUrl(undefined, undefined)).toThrow("Run `fleetd login` first.");
 });

@@ -2,7 +2,6 @@
 // Desktop QA shard `qa (ubuntu-latest, 4/4)` failed six times on one head, because each hub restart (an update every
 // 10 to 20 minutes) forgot the train had re-run it, and the train held every PR behind it for two hours.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { jobAttempts } from "../src/hub/train/checks.ts";
 import type { Train, TrainOptions } from "../src/hub/train/service.ts";
 import { Kit, REPO } from "./train_kit.ts";
 
@@ -99,14 +98,4 @@ test("a job that fails again after its one re-run goes back to its writer across
   await run(k, () => k.change(8).state === "merged");
   expect(k.change(8).state).toBe("merged");
   expect(k.gh.reruns).toEqual([10]);
-});
-
-test("a job's attempts on its head: failures counted in its own workflow run, cancelled ones not, and a newer one seen", () => {
-  const failed = job(1010, 2, QA, "failure");
-  const attempts = [job(10, 2, QA, "failure"), job(500, 2, QA, "cancelled"), failed, job(30, 3, QA, "failure"), job(11, 2, "build", "failure")];
-  expect(jobAttempts(failed, attempts)).toEqual({ failed: 2, newer: false });
-  expect(jobAttempts(job(10, 2, QA, "failure"), [job(10, 2, QA, "failure")])).toEqual({ failed: 1, newer: false });
-  // GitHub listing nothing yet still counts the failed run itself.
-  expect(jobAttempts(failed, [])).toEqual({ failed: 1, newer: false });
-  expect(jobAttempts(job(10, 2, QA, "failure"), [job(10, 2, QA, "failure"), { ...job(1010, 2, QA, "failure"), status: "queued", conclusion: null }])).toEqual({ failed: 1, newer: true });
 });

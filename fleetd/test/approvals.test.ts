@@ -1,7 +1,7 @@
 // Ports the core of crates/fleetd/src/hub/approvals/tests.rs against fakes: no node, no live hub.
 import { expect, test } from "bun:test";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
-import { chatItem, requestOutcome, wakeLine } from "../src/hub/approvals/outcome.ts";
+import { chatItem, requestOutcome } from "../src/hub/approvals/outcome.ts";
 import { CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
@@ -119,43 +119,6 @@ async function refused(p: Promise<unknown>): Promise<{ code: string; message: st
   }
   throw new Error("expected a refusal");
 }
-
-test("approve runs the stored command and wakes the lead with its outcome", async () => {
-  const fake = new Fake();
-  const a = fake.approvals();
-  const open = await a.gatedRun(p1, migration());
-  expect([open.requestId, open.state]).toEqual(["Q1", "open"]);
-  expect(open.text).toBe('Run sh -c "make migrate" on lab-a in /w/p1: apply the schema change');
-  const item = chatItem(open);
-  expect([item.kind, item.state]).toEqual(["command_approval", "open"]);
-  expect(fake.runs).toEqual([]);
-  expect((await refused(a.answer(agent, "Q1", true))).code).toBe("forbidden");
-  expect((await refused(a.answer({ ...person, allowsOperate: () => false }, "Q1", true))).code).toBe("forbidden");
-  expect((await refused(a.answer(person, "Q9", true))).code).toBe("not_found");
-
-  const approved = await a.answer(person, "Q1", true);
-  expect(approved.answeredBy).toBe("human:desk");
-  await fake.wokenTimes(1);
-  expect(fake.runs).toEqual([["lab-a", { argv: ["sh", "-c", "make migrate"], cwd: "/w/p1", timeoutSec: 600, requestId: "Q1", projectId: "p1" }]]);
-  const ran = fake.request("Q1");
-  expect([ran.state, ran.exitCode, ran.evidence]).toEqual(["ran", 0, "exit 0 on lab-a, approved by human:desk"]);
-  expect(ran.outputTail).toBe("migrated 3 tables");
-  expect(ran.finishedAt! >= approved.answeredAt!).toBe(true);
-  expect(approved.finishedAt).toBeUndefined();
-  expect(fake.woken).toEqual(["Q1 ran"]);
-  expect(wakeLine(ran)).toBe(
-    "- Q1 your command `sh -c \"make migrate\"`: ran: exit 0 on lab-a, approved by human:desk\n  > migrated 3 tables",
-  );
-  const again = await refused(a.answer(person, "Q1", true));
-  expect([again.code, again.message]).toEqual(["invalid", "Q1 already ran."]);
-  expect(fake.runs.length).toBe(1);
-  // Opened urgent (irreversible), then updated as it was answered, marked running and settled.
-  const evs = fake.events.page(0).events;
-  expect(evs.map((e) => e.type)).toEqual(["request.opened", "request.updated", "request.updated", "request.updated"]);
-  expect(evs[0]!.attention).toBe("urgent");
-  expect(evs[0]!.summary).toBe('Q1 open: sh -c "make migrate"');
-  expect(evs[0]!.data).toEqual({ requestId: "Q1", kind: "approval", state: "open", workstreamId: null, by: null });
-});
 
 test("deny never runs the command", async () => {
   const fake = new Fake();

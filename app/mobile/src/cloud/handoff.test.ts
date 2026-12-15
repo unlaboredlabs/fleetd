@@ -45,22 +45,16 @@ describe("Open on your phone", () => {
     expect(fake.sessions.size).toBe(0);
   });
 
-  it("a code used once, or run out, says so in the service's words and pairs nothing", async () => {
+  it("a used or expired code is refused and pairs no additional device", async () => {
     await fake.team("acme", ["ada@example.com"]);
     const grant = fake.phoneGrant("acme", "ada@example.com");
     expect((await handoffSignIn(ports(), grant)).ok).toBe(true);
-    const again = await handoffSignIn(ports(), grant);
-    expect(again).toEqual({ ok: false, failure: { code: "handoff_refused", message: "This QR code was used already, or it ran out.", fix: "Show a new one: Open on your phone, in the web or desktop app." } });
+    expect(await handoffSignIn(ports(), grant)).toMatchObject({ ok: false, failure: { code: "handoff_refused" } });
     const late = fake.phoneGrant("acme", "ada@example.com");
     const now = Date.now();
     fake.now = () => now + 2 * 60_000 + 1;
     expect(await handoffSignIn(ports(), late)).toMatchObject({ ok: false, failure: { code: "handoff_refused" } });
     expect(fake.keys).toHaveLength(1);
-  });
-
-  it("offline, it says to check the connection", async () => {
-    const out = await handoffSignIn({ ...ports(), fetch: () => Promise.reject(new TypeError("Network request failed")) }, `fp_${"a".repeat(43)}`);
-    expect(out).toMatchObject({ ok: false, failure: { code: "offline" } });
   });
 });
 

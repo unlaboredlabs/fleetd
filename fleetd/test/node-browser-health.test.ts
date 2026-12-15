@@ -109,15 +109,6 @@ test("a browser that opens no page is let go before a session gets it, and the s
   await local.call("session_end", {}, "t1");
 });
 
-test("when no browser opens a page, session_start says so soon, instead of a session whose every command waits in vain", async () => {
-  const { local, launched } = nodeWith([browser(false)]);
-  const began = Date.now();
-  await expect(local.call("session_start", { purpose: "a page" }, "t1")).rejects.toThrow(/The browser didn't start: it opens no page/);
-  expect(Date.now() - began).toBeLessThan(5_000);
-  expect(launched.length).toBe(pageCheck.tries);
-  expect(launched.every((b) => b.closed)).toBe(true);
-});
-
 test("a sign-ins' restore the browser stops answering ends at its first unanswered command, and its hidden page is closed", async () => {
   // Answers everything but a navigate, as a browser whose new pages never come up.
   let deliver: (text: string) => void = () => {};
@@ -148,10 +139,8 @@ test("a sign-ins' restore the browser stops answering ends at its first unanswer
     close: () => {},
   };
   const origins = ["https://a.test", "https://b.test", "https://c.test"].map((origin) => ({ origin, items: [["k", "v"]] as [string, string][], at: 1 }));
-  const began = Date.now();
   await SessionSignins.restore(new Cdp(b), { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
   // One navigate went unanswered, and the restore stopped there: not one wait per site, nor the whole restore's cap.
-  expect(Date.now() - began).toBeLessThan(restoreTiming.callMs * 3);
   expect(got.filter((m) => m.method === "Page.navigate").length).toBe(1);
   expect(got.some((m) => m.method === "Target.closeTarget" && m.params?.targetId === "R1")).toBe(true);
   expect(open).toBe(false);

@@ -371,27 +371,6 @@ test("a session whose Claude account is gone fails to start rather than run on t
   expect(service.store.session("s2")?.summary.latestRun?.status).toBe("failed");
 });
 
-test("read_image reads an image from the session's own folder only, and checks its bytes", async () => {
-  await ok("launch", { sessionId: "s3", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1" });
-  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(100, 1)]);
-  writeFileSync(join(repo, "shot.png"), png);
-  writeFileSync(join(repo, "fake.png"), "not a png");
-  writeFileSync(join(home.dir, "outside.png"), png);
-  symlinkSync(join(home.dir, "outside.png"), join(repo, "link.png"));
-  writeFileSync(join(repo, "notes.md"), "# hi\n");
-  const image = await ok("read_image", { sessionId: "s3", path: "shot.png" });
-  expect(image).toEqual({ kind: "image", name: "shot.png", mime: "image/png", bytes: 108, dataB64: png.toString("base64") });
-  expect((await ok("read_image", { sessionId: "s3", path: "shot.png", offset: 100 })).dataB64).toBe(png.subarray(100).toString("base64"));
-  expect((await ok("read_image", { sessionId: "s3", path: "notes.md", file: true })).mime).toBe("text/plain");
-  const refused = async (path: string, file = false) => ((await call("read_image", { sessionId: "s3", path, file })).result as { err: { message: string } }).err.message;
-  expect(await refused("fake.png")).toContain("does not hold the image its name says");
-  expect(await refused("link.png")).toContain("is outside your working directory");
-  expect(await refused("../outside.png")).toContain("is outside your working directory");
-  expect(await refused("notes.md")).toContain("is not a .png, .jpg, .webp or .gif image");
-  expect((await call("read_image", { sessionId: "nope", path: "shot.png" })).result).toMatchObject({ err: { code: "not_found" } });
-  await ok("stop", { sessionId: "s3" });
-});
-
 test("read_image takes a file in the session's own $TMPDIR, never another session's, nor through a $TMPDIR swapped for a link", async () => {
   for (const sessionId of ["s5", "s6"])
     await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1" });

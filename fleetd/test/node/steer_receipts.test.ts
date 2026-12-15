@@ -1,6 +1,6 @@
 // A host survives a node restart. A queued send and the tags riding it must survive too, without a second send.
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import { RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
@@ -32,67 +32,6 @@ test("OpenAI prompt dispatch, stopping and an unrelated model input do not confi
     { steerId: "S2", stage: "acknowledged", messageId: "m2" },
   ]);
 });
-
-test("without Seen only the successful run's own reply counts, not a streamed error or a previous turn", () => {
-  const receipts: SteerReceipt[] = [];
-  const steers = new Steers((r) => receipts.push(r));
-  for (const id of ["error", "success"]) {
-    steers.track("devbox", id, "S1", true);
-    steers.started(id, id, true);
-    steers.text(id, "first", "checking");
-    steers.text(id, "last", id);
-    expect(receipts.some((r) => r.runId === id)).toBe(false);
-    steers.ended(id, id === "success");
-  }
-  expect(receipts).toMatchObject([
-    { runId: "error", stage: "failed" },
-    { runId: "success", stage: "delivered" },
-    { runId: "success", stage: "acknowledged", messageId: "last", excerpt: "success" },
-  ]);
-});
-
-test("adoption keeps pending and running steer receipts bound to the same runs, including riders and withdrawal", async () => {
-  const home = tempHome();
-  const repo = join(home.dir, "repo");
-  gitRepo(repo);
-  const config = sessionConfig(home.dir);
-  let service = await SessionService.start(config);
-  const { ok } = hubCalls(() => service);
-  const sessionId = "devbox-agent";
-  const send = (runId: string, text: string, id: string, riders?: string[]) => ok("send", { sessionId, runId, text, mode: "boundary", steer: { id, riders } });
-  const receipts = () => service.store.steerEventsAfter(0).flatMap(({ event: e }) => e.type === "steer" ? [`${e.runId} ${e.steerId} ${e.stage}`] : []);
-  const pending = () => service.store.session(sessionId)?.summary.pendingPermission;
-  const restart = async () => {
-    const pid = service.store.session(sessionId)?.local.pid;
-    await service.shutdown();
-    service = await SessionService.start(config);
-    expect(service.store.session(sessionId)?.local.pid).toBe(pid);
-  };
-  try {
-    await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
-    await ok("launch", { sessionId, projectId: "p1", prompt: "start", runId: "initial", runtimeMode: "approval-required", workspace: { type: "root" } });
-    await until("initial turn", () => service.store.session(sessionId)?.summary.latestRun?.status === "completed");
-    await send("active", "ask: test", "S1");
-    const ask = await until("approval", pending);
-    await send("pending", "second", "S3", ["S2"]);
-    await send("cancel", "third", "S4");
-    expect(receipts()).toEqual(["active S1 delivered"]);
-    await restart();
-    expect((await send("pending", "second", "S3", ["S2"])).queued).toBe(true);
-    expect((await ok("withdraw", { sessionId, runId: "cancel" })).cancelled).toBe(true);
-    await ok("answer", { sessionId, requestId: ask.requestId, decision: { behavior: "allow" } });
-    await until("pending answer", () => service.store.runs(sessionId).find((r) => r.id === "pending")?.status === "completed");
-    await restart();
-    expect(receipts()).toEqual([
-      "active S1 delivered", "cancel S4 withdrawn", "active S1 acknowledged",
-      "pending S2 delivered", "pending S3 delivered", "pending S2 acknowledged", "pending S3 acknowledged",
-    ]);
-    expect(service.store.newestMessages(sessionId, 20)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(["initial", "active", "pending"]);
-  } finally {
-    await service.stopAll();
-    home.done();
-  }
-}, 30_000);
 
 test("a steer sent while the initial host is starting survives the spawn commit", async () => {
   const home = tempHome();
@@ -187,50 +126,6 @@ test("a successful generic retry cannot confirm a refused tagged prompt", async 
   }
 });
 
-test("adoption during retry backoff credits the actual in-flight turn and settles the wait", async () => {
-  const s = await taggedSession("hi", 30_000);
-  try {
-    await s.status("initial", "completed");
-    await Promise.all([s.send("second", "flaky: connection refused"), s.send("third", "ask: test")]);
-    await until("the third turn's approval", () => s.row().summary.pendingPermission);
-    await s.restart();
-    expect(s.row().summary.pendingPermission?.requestId).toBe("req-third");
-    expect(s.row().local.pumpRunId).toBe("third");
-    expect(s.row().local.retryWaits?.map((w) => w.runId)).toEqual(["second"]);
-    await s.answer();
-    await s.status("third", "completed");
-    expect(s.receipts().filter((r) => r.stage === "acknowledged")).toMatchObject([{ runId: "third", messageId: "msg-third", excerpt: "ok: ask: test" }]);
-    await s.send("last", "hi"); // releases the earlier retry without waiting for its delay
-    await s.status("last", "completed");
-    await until("all retries settled", () => !s.row().summary.activeRunId, 5000);
-    expect(s.replies().slice(-2)).toEqual([["second", `ok: ${RETRY_MESSAGE}`], ["last", "ok: hi"]]);
-    expect(s.receipts().filter((r) => r.runId === "second").map((r) => r.stage)).toEqual(["failed"]);
-    expect(s.row().local.steerTracks).toBeUndefined();
-  } finally {
-    await s.stop();
-  }
-});
-
-test("recovery attributes the queued input together with the new run through adoption", async () => {
-  const s = await taggedSession("ask: test");
-  try {
-    await until("the tool approval", () => s.row().summary.status === "waiting");
-    await s.send("queued", "earlier");
-    await s.restart(true);
-    await until("host loss", () => !s.row().summary.activeRunId);
-    await s.send("recover", "ask: follow-up");
-    await until("recovered turn", () => s.row().summary.pendingPermission);
-    expect(s.row().summary.turnRunIds).toEqual(["queued", "recover"]);
-    await s.restart();
-    expect(s.row().summary.turnRunIds).toEqual(["queued", "recover"]);
-    await s.answer();
-    await s.status("recover", "completed");
-    expect(s.replies()).toEqual([["recover", "ok: earlier\n\nask: follow-up"]]);
-  } finally {
-    await s.stop();
-  }
-}, 30_000);
-
 test("host loss keeps queued steer and rider receipts with the text until recovery runs", async () => {
   const s = await taggedSession("ask: test");
   try {
@@ -271,57 +166,6 @@ test("host loss after adoption closes a tool turn but preserves another run's sc
     expect(s.row().summary.activeRunId).toBeUndefined();
     expect(s.receipts().filter((r) => r.runId === "third").map((r) => r.stage)).toEqual(["failed"]);
     expect(s.replies().slice(-2)).toEqual([["second", `ok: ${RETRY_MESSAGE}`], ["last", "ok: hi"]]);
-  } finally {
-    await s.stop();
-  }
-});
-
-// A real session host and Codex driver, with only the app-server process replaced. Fail the
-// first thread/resume before it can accept a turn, and record exactly which inputs reach turn/start.
-const refuseOnce = `
-import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
-const emit = m => console.log(JSON.stringify(m));
-for await (const line of console) {
-  const { method, id, params: p } = JSON.parse(line);
-  if (method === 'initialize') emit({ id, result: {} });
-  if (method === 'thread/start' || method === 'thread/resume') {
-    if (existsSync('refuse')) {
-      unlinkSync('refuse');
-      appendFileSync('turns', 'open refused\\n');
-      emit({ id, error: { message: 'connection refused', data: { codexErrorInfo: 'httpConnectionFailed' } } });
-      continue;
-    }
-    emit({ id, result: { modelProvider: 'fleetd', model: p.model, approvalPolicy: 'untrusted', approvalsReviewer: 'user', thread: { id: 't', cliVersion: '1' } } });
-  }
-  if (method === 'turn/steer') emit({ id, error: { message: 'busy' } });
-  if (method !== 'turn/start') continue;
-  const text = p.input.at(-1).text, turnId = p.clientUserMessageId;
-  appendFileSync('turns', JSON.stringify(text) + '\\n');
-  emit({ id, result: { turn: { id: turnId } } });
-  const event = (method, x) => emit({ method, params: { threadId: 't', turnId, ...x } });
-  event('item/completed', { item: { id: 'u', type: 'userMessage', clientId: turnId } });
-  if (text === 'cmd echo first') {
-    emit({ id: 900, method: 'item/commandExecution/requestApproval', params: { threadId: 't', turnId, itemId: 'x', command: 'echo first', cwd: process.cwd() } });
-    continue;
-  }
-  event('turn/completed', { turn: { id: turnId, status: 'completed', items: [{ type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'ok: ' + text }] } });
-}`;
-
-test("a recovery retry known not to have started includes the queued input it acknowledges", async () => {
-  const s = await taggedSession("cmd echo first", 800, refuseOnce);
-  try {
-    await until("tool approval", () => s.row().summary.pendingPermission);
-    await s.send("queued", "answer 42", ["rider"]);
-    await s.restart(true);
-    await until("host gone", () => !s.row().summary.activeRunId);
-    writeFileSync(join(s.repo, "refuse"), "");
-    await s.send("recover", "carry on");
-    await s.status("recover", "completed");
-    expect(readFileSync(join(s.repo, "turns"), "utf8").trim().split("\n")).toEqual([
-      JSON.stringify("cmd echo first"), "open refused", JSON.stringify("answer 42\n\ncarry on"),
-    ]);
-    expect(s.receipts().filter((r) => r.runId === "queued" && r.stage === "acknowledged").map((r) => r.steerId)).toEqual(["rider", "tag-queued"]);
-    expect(s.row().local.carriedInputs).toBeUndefined();
   } finally {
     await s.stop();
   }

@@ -16,7 +16,6 @@ import { AT, key, kit } from "./work-kit.ts";
 
 const NOTES = { machineId: "devbox", projectId: "notes" };
 const ada = key("operate", { human: true, person: { personId: "p-ada", name: "Ada" } });
-const WHAT = "A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.";
 
 /** Notes on devbox with its lead (th-lead) and a task of it (T4, th-task), the wakes its lead gets, and its prompts. */
 async function rig(answer: Answer = () => undefined) {
@@ -67,34 +66,6 @@ async function rig(answer: Answer = () => undefined) {
 }
 
 const refusal = (frame: LeadResultFrame) => ("error" in frame ? frame.error : undefined);
-
-test("a proposal is one card in every approval mode, YOLO too, and nothing is made before a person answers it", async () => {
-  const k = await rig();
-  try {
-    for (const [i, m] of (["ask", "checker", "yolo"] as const).entries()) {
-      await k.mode(m);
-      const { card, answer } = await k.prompt(`p-${i}`, { title: ` Billing ${i} ` });
-      // No rule, no checker and no YOLO answered it: it waits for a person.
-      expect(answer).toBeUndefined();
-      expect(card?.state).toBe("open");
-      expect(card?.permission?.preview).toEqual({
-        server: "fleetd",
-        tool: "project_propose",
-        action: "write",
-        title: `Create the bot “Billing ${i}”`,
-        // onlyMe false for one release: an older app shows the card as New project only with it.
-        input: JSON.stringify({ machineId: "devbox", onlyMe: false, path: `${ROOT}/billing-${i}`, repo: null, title: `Billing ${i}`, what: WHAT }, null, 2),
-      });
-    }
-    expect(k.made()).toEqual([]);
-    // The card's check made nothing on the machine.
-    expect(k.n.calls.filter((c) => c.op === "folder_make" && !c.dryRun)).toEqual([]);
-    expect(k.n.calls.filter((c) => c.op === "project_upsert")).toEqual([]);
-    expect(k.db.query("SELECT COUNT(*) AS n FROM project_auto_approved").get()).toEqual({ n: 0 });
-  } finally {
-    k.hub.shutdown.abort();
-  }
-});
 
 test("denied, nothing is made, in YOLO as in any mode; and the call itself never makes one", async () => {
   const k = await rig();

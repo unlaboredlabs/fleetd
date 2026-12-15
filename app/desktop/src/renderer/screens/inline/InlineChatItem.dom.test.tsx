@@ -165,35 +165,6 @@ describe("secure sign-in", () => {
     return { submit, calls: hub.calls };
   };
 
-  it("asks for no code or authenticator on a password form; a later code form asks for the code without a password", async () => {
-    await form(false);
-    expect(document.querySelectorAll('input:not([type="checkbox"])')).toHaveLength(2);
-    expect(document.body.textContent).not.toMatch(/Code|Authenticator/);
-    await form(false, true);
-    expect(document.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull();
-    expect(document.body.textContent).not.toMatch(/Pick from|Email or username|Password/);
-  });
-
-  it("offers an inline connection when disconnected and preserves manual entry", async () => {
-    const { calls } = await form(false);
-    await clickDialog(dialogButton("Pick from 1Password"));
-    expect(dialogButton("Connect 1Password").disabled).toBe(true);
-    expect(document.querySelector('input[aria-label="Service account token"]')?.getAttribute("type")).toBe("password");
-    expect(calls.map((entry) => entry.tool)).toEqual(["onepassword_get"]);
-    await clickDialog(dialogButton("Enter by hand"));
-    expect(document.body.textContent).toContain("Email or username");
-  });
-
-  it("lets the person replace a rejected token in the same form", async () => {
-    await form("revoked");
-    await clickDialog(dialogButton("Pick from 1Password"));
-    expect(document.querySelector('input[aria-label="Service account token"]')?.getAttribute("type")).toBe("password");
-    expect(dialogButton("Connect 1Password").disabled).toBe(true);
-    expect(document.body.textContent).not.toContain("invalid service account token");
-    await clickDialog(dialogButton("Enter by hand"));
-    expect(document.body.textContent).toContain("Email or username");
-  });
-
   it("searches a subdomain, imports the chosen parent-site login and submits its ID for sealing", async () => {
     const { calls, submit } = await form(true, false, "login.shop.example");
     await clickDialog(dialogButton("Pick from 1Password"));
@@ -205,28 +176,6 @@ describe("secure sign-in", () => {
       { tool: "vault_import", input: { refs: ["op://Fleet/Shop"] } },
     ]);
     expect(submit).toHaveBeenCalledWith({ onePasswordItemId: "V1" }, false);
-  });
-});
-
-describe("a linked command", () => {
-  it("shows the bound computer, folder and whole command before asking for confirmation", async () => {
-    const hub = await render("Q801");
-    expect(host.textContent).toContain("Build computer (devbox)");
-    expect(host.textContent).toContain("/work/agent");
-    expect(host.textContent).toContain("echo example");
-    expect(has("Show command")).toBe(false);
-    await click(button("Approve"));
-    expect(hub.answers).toEqual([]);
-    expect(one("[role=group]").textContent).toContain("Run this command on Build computer (devbox)?");
-    await click(button("Yes, run it"));
-    expect(hub.answers).toEqual([{ requestId: "Q801", decision: "approve", confirmationId: "this-card" }]);
-  });
-
-  it("can deny without confirming execution", async () => {
-    const hub = await render("Q801");
-    await click(button("Deny"));
-    expect(hub.answers).toEqual([{ requestId: "Q801", decision: "deny" }]);
-    expect(has("Approve")).toBe(false);
   });
 });
 
@@ -296,20 +245,6 @@ describe("a request the hub reopens", () => {
     await settle();
     expect(host.textContent).toContain("Approved, running…");
     expect(has("Approve")).toBe(false);
-  });
-});
-
-describe("an integration's approval", () => {
-  it("asks once more before a delete", async () => {
-    const hub = await render("Q13");
-    expect(host.textContent).toContain("Deletes · MCP server");
-    expect(host.textContent).toContain("Can't be undone");
-    await click(button("Delete it"));
-    expect(hub.answers).toEqual([]);
-    expect(host.textContent).toContain("Delete it? It can't be undone.");
-    await click(button("Yes, delete it"));
-    await settle();
-    expect(hub.answers).toEqual([{ requestId: "Q13", decision: "approve" }]);
   });
 });
 

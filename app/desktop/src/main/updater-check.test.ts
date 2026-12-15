@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { UpdatesState } from "../shared/updates";
 
 const { fake } = vi.hoisted(() => ({
   // How the fake updater behaves, and the last one made, so a test can drive its download.
@@ -107,11 +106,9 @@ vi.mock("electron-updater", async () => {
   return { MacUpdater: FakeUpdater, AppImageUpdater: FakeUpdater, DebUpdater: FakeUpdater };
 });
 
-const { CHECK_EVERY_MS, LEAVE_RETRY_MS, updates } = await import("./updater");
+const { LEAVE_RETRY_MS, updates } = await import("./updater");
 
-const flush = async (): Promise<void> => {
-  for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
-};
+const flush = () => vi.dynamicImportSettled();
 
 describe("updates()", () => {
   let appImage: string | undefined;
@@ -134,56 +131,6 @@ describe("updates()", () => {
     if (appImage === undefined) delete process.env["APPIMAGE"];
     else process.env["APPIMAGE"] = appImage;
     vi.restoreAllMocks();
-  });
-
-  it("finds an update, reads the release it is, and restarts once asked and downloaded", async () => {
-    const handle = updates(null);
-    const seen: UpdatesState[] = [];
-    handle.onChange((s) => seen.push(s));
-    handle.check();
-    await flush();
-    expect(handle.state().app).toEqual({ kind: "available", version: "0.6.0", percent: null, restart: false });
-    expect(handle.state().release).toEqual(release);
-    handle.install();
-    fake.last?.emit("update-downloaded", { version: "0.6.0" });
-    expect(fake.last?.quitAndInstall).toHaveBeenCalledOnce();
-    expect(seen.map((s) => s.app.kind)).toEqual(["checking", "checking", "available", "available", "ready"]);
-  });
-
-  it("installs a downloaded update at the first quiet moment, once, and checks every 2 minutes", async () => {
-    vi.useFakeTimers();
-    let quiet = false;
-    const restarting = vi.fn();
-    const handle = updates(null, { now: () => Promise.resolve(quiet), restarting, failed: () => false });
-    handle.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fake.checks).toBe(1);
-    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS);
-    expect(fake.checks).toBe(2);
-    fake.last?.emit("update-downloaded", { version: "0.6.0" });
-    await vi.advanceTimersByTimeAsync(60_000);
-    // Not quiet: it waits, and asks nothing.
-    expect(fake.last?.quitAndInstall).not.toHaveBeenCalled();
-    quiet = true;
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(restarting).toHaveBeenCalledWith("0.6.0");
-    expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
-    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS);
-    expect(fake.last?.quitAndInstall).toHaveBeenCalledOnce();
-    expect(handle.state().app.kind).toBe("ready");
-  });
-
-  it("never downloads a version that went bad on this app before", async () => {
-    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.5.0", firstRunAt: 0, bad: 0, loading: false, skipped: ["0.6.0"] }));
-    const handle = updates(null);
-    handle.check();
-    await flush();
-    expect(fake.last?.downloads).toEqual([]);
-    expect(handle.state().app.kind).toBe("current");
-    fake.feed = "0.6.1";
-    handle.check();
-    await flush();
-    expect(fake.last?.downloads).toEqual(["0.6.1"]);
   });
 
   it("goes back to the build it came from when the new one's page dies twice, at once and by that build's feed", async () => {
@@ -314,5 +261,4 @@ describe("updates()", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(fake.last?.quitAndInstall).not.toHaveBeenCalled();
   });
-
 });

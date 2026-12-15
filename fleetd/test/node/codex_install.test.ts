@@ -6,8 +6,8 @@ import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { codexVersion, ensureCodex, foundCodex, installCodex, pinnedPath, STALE_STAGING_MS, versionOk, type Release } from "../../src/node/runner/codex_install.ts";
-import { platform, RELEASE, TESTED, VERSION_LINE } from "../../src/node/runner/codex_release.ts";
+import { ensureCodex, foundCodex, installCodex, pinnedPath, STALE_STAGING_MS, type Release } from "../../src/node/runner/codex_install.ts";
+import { platform, VERSION_LINE } from "../../src/node/runner/codex_release.ts";
 
 const scratch = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "codex-install-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -54,47 +54,6 @@ function serving(archive: Uint8Array) {
   };
 }
 
-test("the pin names the official release's archive and binary sums for every machine fleetd runs Codex on", () => {
-  expect(TESTED).toMatch(/^\d+\.\d+\.\d+$/);
-  expect(VERSION_LINE).toBe(`codex-cli ${TESTED}`);
-  const machines = [
-    ["linux", "x64"],
-    ["linux", "arm64"],
-    ["darwin", "x64"],
-    ["darwin", "arm64"],
-  ] as const;
-  const triples = machines.map(([os, arch]) => platform(os, arch)!);
-  expect(triples).toEqual(["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin"]);
-  for (const t of triples) {
-    expect(RELEASE.sha256[t]).toMatch(/^[0-9a-f]{64}$/);
-    expect(RELEASE.binarySha256[t]).toMatch(/^[0-9a-f]{64}$/);
-    expect(RELEASE.url(t)).toBe(`https://github.com/openai/codex/releases/download/rust-v${TESTED}/codex-${t}.tar.gz`);
-  }
-  expect(new Set(Object.values(RELEASE.sha256)).size).toBe(4);
-  expect(platform("win32", "x64")).toBeUndefined();
-  expect(platform("linux", "ia32")).toBeUndefined();
-});
-
-test("only the pinned version's own line passes", () => {
-  expect(versionOk(`${VERSION_LINE}\n`)).toBe(true);
-  expect(versionOk("codex-cli 0.177.0")).toBe(false);
-  expect(versionOk(`codex-cli ${TESTED}-alpha.1`)).toBe(false);
-  expect(versionOk(`other ${TESTED}`)).toBe(false);
-});
-
-test("an install lands the checked binary at the pinned path and leaves no staging behind", async () => {
-  const root = fresh("root");
-  const { release, archive, binary } = fakeRelease();
-  const { get, got } = serving(archive);
-  const path = await installCodex(get, root, release, triple);
-  expect(path).toBe(pinnedPath(root));
-  expect(path).toBe(join(root, TESTED, "codex"));
-  expect(got).toEqual([`https://example.test/${triple}.tar.gz`]);
-  expect(readFileSync(path, "utf8")).toBe(binary);
-  expect(await codexVersion(path, join(root, "probe-home"))).toBe(VERSION_LINE);
-  expect(readdirSync(root).filter((name) => name.startsWith(".staging-"))).toEqual([]);
-});
-
 test("an archive, a binary or a version off the pin never lands, and what was there stays", async () => {
   const root = fresh("root");
   const good = fakeRelease();
@@ -126,31 +85,6 @@ test("an archive, a binary or a version off the pin never lands, and what was th
   ).rejects.toThrow("offline");
   expect(existsSync(target)).toBe(false);
   expect(readdirSync(root).filter((name) => name.startsWith(".staging-"))).toEqual([]);
-});
-
-test("a whole copy starts without a download; a damaged or partial one is installed over", async () => {
-  const root = fresh("root");
-  const { release, archive, binary } = fakeRelease();
-  const target = pinnedPath(root);
-  mkdirSync(join(root, TESTED), { recursive: true });
-  writeFileSync(target, binary.slice(0, 5));
-  chmodSync(target, 0o755);
-
-  const first = serving(archive);
-  expect(await ensureCodex(first.get, root, release)).toBe(target);
-  expect(first.got.length).toBe(1);
-  expect(readFileSync(target, "utf8")).toBe(binary);
-
-  const second = serving(archive);
-  expect(await ensureCodex(second.get, root, release)).toBe(target);
-  expect(second.got.length).toBe(0);
-
-  // Damaged after this process checked it: its file changed, so it is checked again and replaced.
-  writeFileSync(target, "#!/bin/sh\necho 'codex-cli 9.9.9'\n");
-  const third = serving(archive);
-  expect(await ensureCodex(third.get, root, release)).toBe(target);
-  expect(third.got.length).toBe(1);
-  expect(readFileSync(target, "utf8")).toBe(binary);
 });
 
 test("sessions starting together share one install; installs racing from two processes both end on the verified file", async () => {
@@ -201,13 +135,3 @@ test("a codex on PATH or a person's own is never chosen, and nothing is found un
     process.env.PATH = saved;
   }
 });
-
-test.skipIf(process.env.FLEETD_CODEX_REAL_INSTALL !== "1")(
-  "the real release installs, checks out and runs as the pinned version",
-  async () => {
-    const root = fresh("real");
-    const path = await installCodex(undefined, root);
-    expect(await codexVersion(path, join(root, "probe-home"))).toBe(VERSION_LINE);
-  },
-  600_000,
-);

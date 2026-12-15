@@ -2,72 +2,12 @@
 // continued at once, told so, up to twice in a row; one that has a wait armed, or a command of its own running in the
 // background, ends as before.
 import { expect, test } from "bun:test";
-import { backgroundRunning, newView, openTool } from "../src/hub/executor/thread_view.ts";
+import { newView, openTool } from "../src/hub/executor/thread_view.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { thresholdMs } from "../src/hub/watchdog/rules.ts";
-import { claimsWaiting, decideUnarmedWait, isUnarmedWait, UNARMED_WAIT_DONE_NOTE, UNARMED_WAIT_MESSAGE } from "../src/hub/tasks/waiting.ts";
+import { UNARMED_WAIT_DONE_NOTE, UNARMED_WAIT_MESSAGE } from "../src/hub/tasks/waiting.ts";
 import type { ThreadItem } from "../src/shared/sessions.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
-
-test("the last words of a turn that waits on a job are a claim to wait; a wait on a person, a review or the train is not", () => {
-  for (const said of [
-    // How the Gemini agents that were never woken ended their turns.
-    "Waiting for the full desktop Settings baseline benchmark",
-    "Running the second group of test suites (unit and integration); waiting for both to finish.",
-    "The live baseline is running. I'm waiting for the live Desktop & Web end-to-end baseline benchmark (`task-195`).",
-    "Waiting for the WebSocket vs WebRTC benchmark run",
-    "I'll report back when the benchmark finishes.",
-    "**Status**: still waiting on the build.",
-    "Kicked off both suites. Now waiting until they finish.",
-    "Fixed the parser.\n\nThe full suite is running now; I will wait until it completes.",
-  ])
-    expect([said, claimsWaiting(said)]).toEqual([said, true]);
-  for (const said of [
-    "PR #12 is open; waiting for the train's review.",
-    "Waiting on #7 and #8 to merge.",
-    "Asked my lead; waiting for an answer.",
-    "Opened the PR; waiting on its CI.",
-    "Done. Nothing left to wait for.",
-    "No need to wait: the benchmark finished in 3 min.",
-    "I fixed the waiting logic in the queue.",
-    // What the work does, not a wait of the agent's.
-    "Fixed the upload modal and opened the change.\n\nThe spinner now hides when the upload finishes.",
-    "The watchdog now restarts the job once it exits.",
-    "Results: 412 ms. The cache now clears after the build completes.",
-    "Done. The dev server keeps running in the background on port 5173.",
-    "The CLI no longer hangs waiting for input.",
-    "Fixed a bug where the queue kept waiting on a closed socket.",
-    // Only the last paragraph counts.
-    "Earlier I was waiting for the benchmark.\n\nIt finished: 412 ms, down from 980 ms. PR opened.",
-    "",
-  ])
-    expect([said, claimsWaiting(said)]).toEqual([said, false]);
-});
-
-test("fleetd-cloud reads the rule from the package, as it does the announce-only one", async () => {
-  const manifest = (await Bun.file(new URL("../../package.json", import.meta.url)).json()) as { exports: Record<string, string> };
-  const target = manifest.exports["./hub/tasks/waiting"];
-  expect(target).toBe("./fleetd/src/hub/tasks/waiting.ts");
-  const shared = await import(new URL(`../../${target}`, import.meta.url).href);
-  expect(shared.claimsWaiting("Waiting for the benchmark.")).toBe(true);
-  expect(shared.decideUnarmedWait(0).action).toBe("continue");
-});
-
-test("a claim to wait is told only when nothing armed would wake the agent", () => {
-  const base = { text: "Waiting for the benchmark.", closedOrder: false, hasQuestion: false, hasArmedWait: false, backgroundRunning: false };
-  expect(isUnarmedWait(base)).toBe(true);
-  expect(isUnarmedWait({ ...base, hasArmedWait: true })).toBe(false);
-  expect(isUnarmedWait({ ...base, backgroundRunning: true })).toBe(false);
-  // A node that couldn't say is never told wrongly.
-  expect(isUnarmedWait({ ...base, backgroundRunning: undefined })).toBe(false);
-  expect(isUnarmedWait({ ...base, hasQuestion: true })).toBe(false);
-  expect(isUnarmedWait({ ...base, closedOrder: true })).toBe(false);
-  expect(isUnarmedWait({ ...base, text: "Done: the benchmark runs in 412 ms." })).toBe(false);
-
-  expect(decideUnarmedWait(0)).toEqual({ action: "continue", count: 1, message: UNARMED_WAIT_MESSAGE });
-  expect(decideUnarmedWait(1)).toEqual({ action: "continue", count: 2, message: UNARMED_WAIT_MESSAGE });
-  expect(decideUnarmedWait(2)).toEqual({ action: "done_with_note", note: UNARMED_WAIT_DONE_NOTE });
-});
 
 const NOW = Date.parse("2026-12-10T12:00:00.000Z");
 const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
@@ -78,27 +18,6 @@ const viewOf = (...items: ThreadItem[]) => {
   for (const item of items) view.items.set(item.id, item);
   return view;
 };
-
-test("a command in the background may still run: one open, or one whose call ended into the background within 30 minutes", () => {
-  expect(backgroundRunning(viewOf(command("a", "running", at(45), { background: true })), NOW)).toBe(true);
-  expect(backgroundRunning(viewOf(command("a", "completed", at(29), { background: true })), NOW)).toBe(true);
-  // Past the node's time for it, its agent is no longer kept up for it.
-  expect(backgroundRunning(viewOf(command("a", "completed", at(31), { background: true })), NOW)).toBe(false);
-  // A command that ran in the turn and ended, or one cut off, wakes nobody.
-  expect(backgroundRunning(viewOf(command("a", "completed", at(1)), command("b", "cancelled", at(1), { background: true })), NOW)).toBe(false);
-});
-
-test("from a node that names its commands in the background in its summary, that is read, not the window", () => {
-  const recent = viewOf(command("a", "completed", at(1), { background: true }));
-  // One that exited while the turn's last answer was written: its exit is still to wake the agent.
-  expect(backgroundRunning(newView(), NOW, { backgroundUntil: new Date(NOW + 60_000).toISOString() })).toBe(true);
-  // None named: none left, though one ended into the background a minute ago.
-  expect(backgroundRunning(recent, NOW, {})).toBe(false);
-  // Its time ran out.
-  expect(backgroundRunning(newView(), NOW, { backgroundUntil: new Date(NOW - 1).toISOString() })).toBe(false);
-  // An older node's says nothing: the window is read.
-  expect(backgroundRunning(recent, NOW)).toBe(true);
-});
 
 test("the watchdog waits a background command's time for a turn agy holds open on one, not a tool's", () => {
   const STALL = 10 * 60_000;

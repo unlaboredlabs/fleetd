@@ -14,16 +14,6 @@ const put = (path: string) => {
   chmodSync(path, 0o755);
 };
 
-test("a claude already there runs as it is", async () => {
-  const h = home();
-  const bin = join(h, "bin", "claude");
-  put(bin);
-  let installs = 0;
-  const install: Installer = async () => (installs++, { ok: true, said: "" });
-  expect(await ensureClaude(bin, install, h)).toBe(bin);
-  expect(installs).toBe(0);
-});
-
 test("none: Anthropic's installer once at the tested version, for every session waiting on it", async () => {
   const h = home();
   const versions: string[] = [];

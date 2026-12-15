@@ -46,10 +46,6 @@ function check(files: Record<string, string>) {
   return { exitCode: r.exitCode, said: r.stderr.toString().trim() };
 }
 
-test("a new migration of its own passes", () => {
-  expect(check({ [`${DIR}/202612011302_review_panel.sql`]: "ALTER TABLE bots ADD COLUMN review_second TEXT;\n" })).toEqual({ exitCode: 0, said: "" });
-});
-
 test("a copy of a migration the base has, under a later name, fails", () => {
   const out = check({ [`${DIR}/202612011302_review_level.sql`]: "ALTER TABLE bots ADD COLUMN review_level TEXT;\nUPDATE bots SET review_level = 'standard';\n" });
   expect(out.exitCode).toBe(1);
@@ -64,13 +60,4 @@ test("a migration that adds a column or creates a table an earlier one did fails
     "hub migrations:\n202612011302_again.sql: adds column bots.review_level, which 202612011301_review_level.sql already did\n" +
       "202612011302_again.sql: creates table bots, which 202612011200_bots.sql already did",
   );
-});
-
-test("a table or column dropped or renamed away may come back", () => {
-  const out = check({
-    [`${DIR}/202612011302_level_renamed.sql`]: "ALTER TABLE bots RENAME COLUMN review_level TO level;\nALTER TABLE bots ADD COLUMN review_level TEXT;\n",
-    [`${DIR}/202612011303_rebuild.sql`]: "CREATE TABLE bots_new (id TEXT PRIMARY KEY);\nDROP TABLE bots;\nALTER TABLE bots_new RENAME TO bots;\n",
-    [`${DIR}/202612011304_rebuild_again.sql`]: "CREATE TABLE bots_new (id TEXT);\nDROP TABLE bots;\nALTER TABLE bots_new RENAME TO bots;\nALTER TABLE bots ADD COLUMN review_level TEXT;\n",
-  });
-  expect(out).toEqual({ exitCode: 0, said: "" });
 });

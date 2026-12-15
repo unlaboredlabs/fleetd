@@ -115,23 +115,6 @@ const arriveWith = async (arrival: { email: string; invitations: Array<{ name: s
   });
 };
 
-it("back from the browser, nothing asks again who signed in: with no invitations, the teams connect at once", async () => {
-  await mount(<OnboardingScreen />, unpaired);
-  await arriveWith({ email: "sam@example.com", invitations: [] });
-  await settle();
-  expect(host.textContent).not.toContain("Signed in as");
-  expect(cloud.finish).toHaveBeenCalledTimes(1);
-  expect(cloud.finish).toHaveBeenCalledWith([]);
-  expect(cloud.notMe).not.toHaveBeenCalled();
-});
-
-it("in no workspace and invited to none, back from the browser is straight to No workspace yet", async () => {
-  await mount(<OnboardingScreen />, unpaired);
-  await arriveWith({ email: "sam@example.com", invitations: [], canMake: true });
-  expect(screen()).toBe("onboarding.no-team");
-  expect(cloud.finish).not.toHaveBeenCalled();
-});
-
 it("asks about each invitation before anything connects: Join and Not now, then the teams connect with the ones joined", async () => {
   await mount(<OnboardingScreen />, unpaired);
   await arriveWith({

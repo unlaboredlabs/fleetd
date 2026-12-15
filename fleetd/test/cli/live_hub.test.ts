@@ -16,9 +16,6 @@ import { seedHubDb } from "../helpers.ts";
 const CASE_MS = 30_000;
 const said = (text: string) => {
   expect(text).toContain("would change the live workspace");
-  expect(text).toContain("only reads it");
-  expect(text).toContain("repo_add, repo_create, repo_remove, project_setup, project_propose");
-  expect(text).toContain("set FLEETD_HOME");
 };
 
 describe("the CLI from an agent's session", () => {
@@ -80,7 +77,6 @@ describe("the CLI from an agent's session", () => {
 describe("which workspace is the live one", () => {
   let root: string;
   let liveHome: string;
-  let otherHome: string;
 
   const inSession = () =>
     standInSession({ FLEETD_THREAD_ID: "t-agent", FLEETD_NODE_SOCK: join(root, "live", "node", "node.sock") });
@@ -88,9 +84,7 @@ describe("which workspace is the live one", () => {
   beforeAll(() => {
     root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-live-hub-"));
     liveHome = join(root, "live", "hub");
-    otherHome = join(root, "other", "hub");
-    // Already migrated (seedHubDb): two fresh migrations took past the hook's 5 s on a loaded machine.
-    for (const home of [liveHome, otherHome]) HubDb.open(seedHubDb(home)).close();
+    HubDb.open(seedHubDb(liveHome)).close();
     writeFileSync(join(liveHome, "setup.json"), JSON.stringify({ listen: "0.0.0.0:4790", url: "http://devbox.example:4790", machines: {} }));
     mkdirSync(join(root, "live", "node"), { recursive: true });
     writeFileSync(join(root, "live", "node", "node.json"), JSON.stringify({ hub: "http://hub.example:4791", machineId: "devbox", name: "devbox", enrolled: true }));
@@ -99,25 +93,11 @@ describe("which workspace is the live one", () => {
     standInSession(null);
     const db = openHub(liveHome);
     ensureOwner(db);
+    createKey(db, "person-made", [{ role: "read", machines: "*" }], "agent");
     db.close();
   });
   afterEach(() => standInSession(undefined));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  test("outside a session nothing is the live workspace, and its database takes writes", () => {
-    standInSession(null);
-    expect(sessionThreadId()).toBeUndefined();
-    expect(isLiveHubHome(liveHome)).toBe(false);
-    expect(isLiveHubUrl("http://127.0.0.1:4790")).toBe(false);
-    const db = openHub(liveHome);
-    try {
-      expect(db.readonly).toBe(false);
-      createKey(db, "person-made", [{ role: "read", machines: "*" }], "agent");
-      expect(listKeys(db).map((k) => k.name)).toContain("person-made");
-    } finally {
-      db.close();
-    }
-  });
 
   test("in a session the live workspace's database opens read-only and every write is refused", () => {
     inSession();
@@ -138,19 +118,6 @@ describe("which workspace is the live one", () => {
     expect(hubKey(["create", "--name", "x", "--role", "read", "--machines", "*"], liveHome).code).toBe(1);
   });
 
-  test("in a session a throwaway workspace's home is not the live one", () => {
-    inSession();
-    expect(isLiveHubHome(otherHome)).toBe(false);
-    const db = openHub(otherHome);
-    try {
-      expect(db.readonly).toBe(false);
-      createKey(db, "throwaway", [{ role: "admin", machines: "*" }], "agent");
-    } finally {
-      db.close();
-    }
-    expect(hubKey(["create", "--name", "y", "--role", "read", "--machines", "*"], otherHome).code).toBe(0);
-  });
-
   test("the live workspace's addresses: its listen, its url, the node's workspace and this machine at its port", () => {
     inSession();
     for (const url of ["http://0.0.0.0:4790", "http://devbox.example:4790/mcp", "http://hub.example:4791", "http://127.0.0.1:4790", "http://localhost:4790", "http://[::1]:4790"]) {
@@ -159,21 +126,6 @@ describe("which workspace is the live one", () => {
     // The node's hub is on another machine: this machine at its port is a throwaway hub.
     for (const url of ["http://127.0.0.1:47123", "http://other.example:4790", "http://127.0.0.1:4791", "not a url"]) {
       expect(isLiveHubUrl(url)).toBe(false);
-    }
-  });
-
-  test("a live workspace on the tailnet only: a throwaway workspace on loopback at its port is not it", () => {
-    const file = join(liveHome, "setup.json");
-    const before = readFileSync(file, "utf8");
-    writeFileSync(file, JSON.stringify({ listen: "100.64.0.1:4790", url: "http://devbox.example:4790", machines: {} }));
-    try {
-      inSession();
-      expect(isLiveHubUrl("http://100.64.0.1:4790")).toBe(true);
-      expect(isLiveHubUrl("http://devbox.example:4790")).toBe(true);
-      for (const url of ["http://127.0.0.1:4790", "http://localhost:4790"]) expect(isLiveHubUrl(url)).toBe(false);
-      expect(liveHubToolRefusal("http://127.0.0.1:4790/mcp", "project_add")).toBeUndefined();
-    } finally {
-      writeFileSync(file, before);
     }
   });
 

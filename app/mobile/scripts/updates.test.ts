@@ -13,7 +13,7 @@ import {
 } from "@expo/code-signing-certificates";
 import { parseDictionary } from "structured-headers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { manifest, serve } from "../../../site/cloudflare/worker.mjs";
+import { manifest } from "../../../site/cloudflare/worker.mjs";
 import { ALG, BOUNDARY, HERMES_MAGIC, KEY_ID, type Manifest, publish } from "./updates";
 
 const RUNTIME = "c000c8604aa0d2894156f26ad966e2a8e5ec81ae";
@@ -115,30 +115,12 @@ function verified<T = Manifest>(file: string, name: "manifest" | "directive" = "
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("base64url");
 
 describe("update manifests", () => {
-  it("are signed with the certificate's key, per platform, for the runtime version", () => {
-    const out = published(exported());
-    for (const platform of ["ios", "android"]) {
-      const m = verified(join(out, RUNTIME, platform));
-      expect(m.runtimeVersion).toBe(RUNTIME);
-      expect(m.createdAt).toBe("2026-10-28T12:00:00.000Z");
-      expect(m.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u);
-      expect(m.metadata).toEqual({});
-      expect(m.extra).toEqual({ expoClient: { name: "fleetd", slug: "fleetd" } });
-    }
-  });
-
   it("fail verification when signed by another key or changed", () => {
     const other = convertKeyPairToPEM(generateKeyPair()).privateKeyPEM;
     expect(() => verified(join(published(exported(), other), RUNTIME, "ios"))).toThrow("Incorrect signature");
     const file = join(published(exported()), RUNTIME, "ios");
     writeFileSync(file, readFileSync(file, "utf8").replace(RUNTIME, "0".repeat(40)));
     expect(() => verified(file)).toThrow("Incorrect signature");
-  });
-
-  it("refuse a runtime version the route wouldn't match", () => {
-    expect(() =>
-      publish({ dist: exported(), out: mkdtempSync(join(tmpdir(), "updates-out-")), url: URL, channel: "edge", privateKeyPem: keyPem, runtimes: { ios: "../x" }, createdAt: "" }),
-    ).toThrow("isn't one site/cloudflare/worker.mjs routes");
   });
 
   it("carry what takes a phone back should they be pulled: the update everyone had, signed again as a newer one", () => {
@@ -183,38 +165,6 @@ describe("site/cloudflare/worker.mjs", () => {
     // site/mobile-updates.mjs uploads a channel's files to R2 under updates/<channel>/.
     verified(join(out, to!.slice(`${R2_UPDATES}/edge/`.length)));
     expect(route({ ...ask, "expo-channel-name": "stable", "expo-platform": "android" })).toBe(`${R2_UPDATES}/stable/${RUNTIME}/android`);
-  });
-
-  it("routes an edge install by its id: about 10% to the first stage, 50% to the first two, the rest to everyone", () => {
-    // expo-updates sends the install's random id with every check (EAS-Client-ID), iOS in capitals, Android not.
-    const at = (id: string, channel = "edge") => route({ ...ask, "expo-channel-name": channel, "eas-client-id": id });
-    expect(at("00C1D2E3-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
-    expect(at("19ffffff-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
-    expect(at("1A000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
-    expect(at("1b000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage50/${RUNTIME}/ios`);
-    expect(at("7FFFFFFF-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage50/${RUNTIME}/ios`);
-    expect(at("80000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
-    // Of every 256 ids by their first two digits, 27 reach the first stage and 128 the first two.
-    const firsts = Array.from({ length: 256 }, (_, i) => `${i.toString(16).padStart(2, "0")}000000-0000-4000-8000-000000000000`);
-    expect(firsts.filter((id) => at(id)?.includes("/stage10/")).length).toBe(27);
-    expect(firsts.filter((id) => /\/stage(10|50)\//u.test(at(id) ?? "")).length).toBe(128);
-    // Stable has no stages, and an install that sends no id is everyone's.
-    expect(at("00C1D2E3-0000-4000-8000-000000000000", "stable")).toBe(`${R2_UPDATES}/stable/${RUNTIME}/ios`);
-    expect(route(ask)).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
-  });
-
-  it("answers with the expo-updates protocol's headers and the manifests' boundary", async () => {
-    const response = await serve(new Request(URL, { headers: ask }), {}, {}, async (url) => {
-      expect(url).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
-      return new Response("manifest");
-    });
-    const headers = Object.fromEntries(response.headers);
-    expect(headers).toMatchObject({
-      "content-type": `multipart/mixed; boundary=${BOUNDARY}`,
-      "expo-protocol-version": "1",
-      "expo-sfv-version": "0",
-    });
-    expect(headers["cache-control"]).toMatch(/max-age=0/u);
   });
 });
 

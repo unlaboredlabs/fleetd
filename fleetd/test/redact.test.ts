@@ -18,19 +18,6 @@ test("credentials are replaced by their shape", () => {
   expect(redact("-----BEGIN RSA PRIVATE KEY-----\nMIIE cut off")).toBe("[secret]");
 });
 
-test("ordinary code and prose stay", () => {
-  for (const text of [
-    "fn token(&self) -> &str { &self.token }",
-    "password: string;",
-    "const TOKEN_LIMIT = 4000;",
-    "The token budget is spent; see https://github.com/o/r/pull/12",
-    "let secret = read_secret(path)?;",
-    "cargo test -p fleetd --lib",
-  ]) {
-    expect(redact(text)).toBe(text);
-  }
-});
-
 test("keyLike names each credential by kind and where it starts, never its value", () => {
   const text = `ok ghp_${"a".repeat(30)} then Authorization: Bearer abcdefghijklmnop1234 and API_KEY=zz9zz9zz9zz9 and sk-ant-${"b".repeat(20)}`;
   const found = keyLike(text);

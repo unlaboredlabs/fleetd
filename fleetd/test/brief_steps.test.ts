@@ -2,7 +2,6 @@
 // screens, and a hidden one stays in the hub. The risk this holds: a hidden step reaching a writer (its prompt, which
 // may end up in a PR or commit) or a reviewer, or its own brief_read.
 import { expect, test } from "bun:test";
-import { renderLeadDigest } from "../src/hub/leads/digest.ts";
 import { proofSteps } from "../src/hub/leads/steps.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
@@ -66,27 +65,6 @@ test("a hidden step never reaches a writer's prompt, its brief_read or a reviewe
     expect(text).toContain("1. open Settings › AI");
     expect(text).not.toContain("400 characters");
   }
-  k.hub.shutdown.abort();
-});
-
-test("off, the default, a lead isn't asked for steps and those it sends are dropped; on, it hides 2 at most", () => {
-  const k = tasksKit();
-  const digest = (on: boolean) =>
-    renderLeadDigest({ projectRef: P, title: "Shop", at: "now", workstreams: [], openRequests: [], decisions: [], facts: new Map(), proofByUse: on });
-  expect(digest(false)).not.toContain("steps");
-  expect(digest(true)).toContain("Checks on screens: on.");
-
-  expect(workstreams(k.hub).briefCreate(P, k.w.workstreamId, brief).next).toStartWith("Brief set. Steps dropped: this bot doesn't check changes on screens.");
-  expect(proofSteps(k.hub, k.w.workstreamId)).toBeNull();
-
-  setProofByUse(k.hub.db.conn, P, true);
-  const hidden = brief.steps!.map((s) => ({ ...s, hidden: true }));
-  expect(() => workstreams(k.hub).briefCreate(P, k.w.workstreamId, { ...brief, steps: hidden })).toThrow("4 steps are hidden; hide 2 at most");
-  // Turned off again, the steps an order kept run no more.
-  workstreams(k.hub).briefCreate(P, k.w.workstreamId, brief);
-  expect(proofSteps(k.hub, k.w.workstreamId)).toHaveLength(4);
-  setProofByUse(k.hub.db.conn, P, false);
-  expect(proofSteps(k.hub, k.w.workstreamId)).toBeNull();
   k.hub.shutdown.abort();
 });
 

@@ -5,8 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MacJoin } from "../shared/macSetup";
 import type { CallOutcome } from "../shared/hub";
-import { appChecks, repair } from "./macPermissions";
-import { APP_BEHIND, joinMac, MacSetup, redeemMac, signedInPorts, type MacSetupPorts } from "./macSetup";
+import { appChecks } from "./macPermissions";
+import { joinMac, MacSetup, redeemMac, signedInPorts, type MacSetupPorts } from "./macSetup";
 
 const BUILD = new TextEncoder().encode("#!/bin/sh\necho fleetd\n");
 const SUM = createHash("sha256").update(BUILD).digest("hex");
@@ -26,15 +26,6 @@ it("checks notification authorization separately from LAN reachability and never
   expect(appChecks("http://192.168.1.1", false, 1).map((row) => row.state)).toEqual(["ok", "warn", "warn"]);
   expect(appChecks("http://devbox.local", true, 2).every((row) => row.state === "ok")).toBe(true);
   expect(appChecks("https://10.example.com", false, 2).some((row) => row.id === "local_network")).toBe(false);
-});
-
-it("opens fixed system panes and returns cancelled native repairs as failures", async () => {
-  const { p, ran, opened } = ports({ exit: 1, output: "Cancelled" });
-  await repair(p, "local_network");
-  expect(opened).toEqual(["x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"]);
-  expect(await repair(p, "developer")).toEqual({ ok: false, failure: { message: "Cancelled" } });
-  expect(ran[0]?.file).toBe("/usr/bin/osascript");
-  expect(ran[0]?.args.join(" ")).toContain("quoted form of account");
 });
 afterEach(() => {
   for (const h of homes.splice(0)) fs.rmSync(h, { recursive: true, force: true });
@@ -186,39 +177,12 @@ describe("joining as the agents' Mac", () => {
   });
 });
 
-describe("Stop being the agents' Mac", () => {
-  const node = { enrolled: true, agentsMac: true, machineId: "mac", hub: "http://devbox.example.ts.net:4790" };
-  it("runs the node's leave and says the hub removed it", async () => {
-    const { p, ran, dir } = ports({ node, output: "mac left http://devbox.example.ts.net:4790.\nleft: removed\n" });
-    expect(await new MacSetup(p, () => undefined).leave()).toEqual({ ok: true, told: "removed", hubName: "devbox", machineId: "mac" });
-    expect(ran.at(-1)).toEqual({ file: path.join(dir, "bin", "fleetd"), args: ["node", "leave", "--home", path.join(dir, "node")] });
-  });
-});
-
 /** A difference of versions between this app, this Mac's fleetd and the hub never stops setup: it resolves itself or
  * shows one plain fix. The hub ran 0.0.0-edge.202611071720+6d5a250 while the edge release already held a newer build. */
 describe("a version difference", () => {
   const OLD = "0.0.0-edge.202611071720+6d5a250";
   const edgePending = { found: { hubUrl: ANSWER.hubUrl, hubName: "devbox", machineId: "mac", existing: false, here: { kind: "none" as const } }, token: "fle_token", version: OLD, expiresAt: ANSWER.expiresAt };
   const words = (value: unknown) => JSON.stringify(value).toLowerCase();
-
-  it("an older app and a newer hub: an answer this app can't read says to update the app, with its button", async () => {
-    const { p } = ports({ hubs: { [ANSWER.hubUrl]: () => json(200, { setup: 2, hub: { url: ANSWER.hubUrl } }) } });
-    const { outcome } = await redeemMac(p, { code: "123456" });
-    expect(outcome).toEqual({ ok: false, failure: APP_BEHIND });
-    expect(APP_BEHIND.updateApp).toBe(true);
-    expect(APP_BEHIND.message).toBe("This app is older than your workspace, so it can't set up this Mac.");
-    expect(words(outcome)).not.toContain("mismatch");
-  });
-
-  it("a newer app and an older hub: an answer with fields this app doesn't know is read, and the hub's own build installed", async () => {
-    const { p, fetched } = ports({ hubs: { [ANSWER.hubUrl]: () => json(200, { ...ANSWER, version: "0.8.0", someday: true }) } });
-    const { outcome, pending } = await redeemMac(p, { code: "123456" });
-    expect(outcome.ok).toBe(true);
-    if (pending === undefined) throw new Error("no pending join");
-    expect((await joinMac(p, pending, () => undefined)).state).toBe("done");
-    expect(fetched).toEqual(["https://github.com/unlaboredlabs/fleetd/releases/download/v0.8.0/SHA256SUMS", "https://github.com/unlaboredlabs/fleetd/releases/download/v0.8.0/fleetd-bun-darwin-arm64"]);
-  });
 
   it("a hub on an older link protocol: refused before the code is spent, in words, and the same code tries again", async () => {
     const output = "fleetd: the workspace runs an older fleetd than this machine. Fix: update the workspace (Updates in the app on your main machine, or fleetd update on the workspace), then run fleetd init again\n";

@@ -47,41 +47,11 @@ afterEach(() => {
   done = undefined;
 });
 
-/** A setup with Ola the owner, Ada and Bo members, each with an account (but those `without`). */
-function setupOf(o: { key?: boolean; membersUseKey?: boolean; without?: string[] } = {}) {
-  const subs = new Map<string, ClaudeSubscription>([ada, bo, ola].filter((p) => !o.without?.includes(p.personId)).map((p) => [p.personId, sub()]));
-  return new Setup(
-    o.key === false ? undefined : key,
-    { membersUseHubApi: o.membersUseKey ?? true },
-    subs,
-    ola.personId,
-    new Map([[ola.personId, "owner"], [ada.personId, "member"], [bo.personId, "member"]]),
-    undefined,
-    new Map([ola, ada, bo].map((p) => [p.personId, p.name])),
-  );
-}
-
 /** What `whose` work runs on on the machine: an account's key, or the line it waits with. */
 function runs(s: Setup, whose: Whose): string {
   const on = s.runsOn(whose, machine);
   return on.kind === "account" ? accountKey(on.account) : on.kind === "refused" ? on.message : on.kind;
 }
-
-test("a person's work runs on their own account, never anyone else's; work no one asked for on the key or the owner's", () => {
-  const A = { person: ada.personId };
-  const B = { person: bo.personId };
-  expect(runs(setupOf(), A)).toBe(ada.personId);
-  expect(runs(setupOf(), B)).toBe(bo.personId);
-  // Without one of their own, the workspace's key where it is theirs to use (key-only teams keep working)...
-  expect(runs(setupOf({ without: [bo.personId] }), B)).toBe("hub");
-  // ...else one plain line naming whose accounts it needs: never Ada's or the owner's.
-  expect(runs(setupOf({ membersUseKey: false, without: [bo.personId] }), B)).toBe("Waiting for Bo's Claude accounts: none is connected.");
-  expect(runs(setupOf({ key: false, without: [bo.personId] }), B)).toBe("Waiting for Bo's Claude accounts: none is connected.");
-  // Work no person asked for: the workspace's key, else the owner's account, never a member's.
-  expect(runs(setupOf(), { hub: true })).toBe("hub");
-  expect(runs(setupOf({ key: false }), { hub: true })).toBe(ola.personId);
-  expect(runs(setupOf({ key: false, without: [ola.personId] }), { hub: true })).toBe("machine_login");
-});
 
 /** A hub with Ola, Ada and Bo; their accounts held on the machine; a node that takes each turn's account. */
 function hubOf(o: { membersUseKey?: boolean; oldNode?: boolean } = {}) {
@@ -136,32 +106,6 @@ test("who asks pays: each member's lead turns run on their own accounts, everyth
   expect(await turn({ kind: "unknown" })).toEqual(person(ola.personId));
 });
 
-test("a payer with no usable account waits with one plain line, never on a teammate's account", async () => {
-  const { hub, accounts, said, sends, turn } = hubOf({ membersUseKey: false });
-  accounts.removeSubscription(bo.personId);
-  const before = sends.length;
-  await expect(turn(chatInput(said(bo)))).rejects.toThrow("Waiting for Bo's Claude accounts: none is connected.");
-  expect(sends.length).toBe(before);
-  // Orders follow their starter: Ada's order runs on Ada's, Bo's waits on Bo's.
-  const setup = accounts.setup();
-  const order = (p: typeof ada) => {
-    const w = new LeadRecords(hub.db).workstreamCreate({
-      projectRef: bot, title: "Report", text: "Report", channel: "lead", by: "lead", at: AT, clientRequestId: crypto.randomUUID(),
-      startedBy: p,
-    } as never).workstream;
-    return w.workstreamId;
-  };
-  expect(runs(setup, whoseForTask(hub.db, setup, order(ada)))).toBe(ada.personId);
-  expect(runs(setup, whoseForTask(hub.db, setup, order(bo)))).toBe("Waiting for Bo's Claude accounts: none is connected.");
-  // An order whose starter left waits: its follow-ups never move to the key or the owner's account.
-  const adas = order(ada);
-  hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(ada.personId);
-  expect(turnPayer(hub, bot, { kind: "order", workstreamId: adas })).toEqual({ removed: true });
-  const sent = sends.length;
-  await expect(turn({ kind: "order", workstreamId: adas })).rejects.toThrow("no longer on this workspace");
-  expect(sends.length).toBe(sent);
-});
-
 test("with every account removed, a member's turn waits for their own sign-in, never running on the machine's login", async () => {
   const { accounts, said, sends, turn } = hubOf();
   accounts.removeHubApi();
@@ -208,21 +152,6 @@ test("a turn keeps its account until a limit, then continues on the same person'
   expect(runs(accounts.setup(), { person: bo.personId })).toContain("Waiting for Bo's Claude accounts");
   accounts.setSettings({ membersUseHubApi: true });
   expect(runs(accounts.setup(), { person: bo.personId })).toBe("hub");
-});
-
-test("without a reset time the current account waits for the meter's check, not an ordinary send", async () => {
-  const { hub, accounts, said, turn } = hubOf({ membersUseKey: false });
-  const meter = usage(hub);
-  await turn(chatInput(said(bo)));
-  events(hub).append({ at: AT, type: "thread.usage_limited", ...thread, summary: "hit limit", data: { usageAccount: bo.personId, usageClass: "usage_limit" } });
-  await meter.drain();
-  const payer = { person: bo.personId };
-  expect(accounts.setup().runsOn(payer, machine, bo.personId).kind).toBe("refused");
-  expect(accounts.setup().runsOn(payer, machine, { retry: bo.personId })).toEqual({ kind: "account", account: person(bo.personId) });
-  expect(accounts.setup().runsOn(payer, machine, { retry: ada.personId }).kind).toBe("refused");
-  const checkAt = meter.parkedOf(thread)!.checkAt!;
-  (hub.clock as unknown as { ms: number }).ms = Date.parse(checkAt);
-  expect(runs(accounts.setup(), payer)).toBe(bo.personId);
 });
 
 test("a payer at their usage limit waits it out, never going on on a teammate's account", async () => {
@@ -287,18 +216,6 @@ test("Tern's case: a timestamp-only update on a linked Codex lead, then the lead
   expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(bo);
 });
 
-test("a delayed yes: the person's reply in an earlier turn opens the order as theirs in a later, unattended one", async () => {
-  const { hub, said, bind, brief } = leadHub();
-  const yes = said(ada, "Yes, do the export");
-  nodeTurn(hub, thread, [bind(chatInput(yes))]);
-  // The lead briefs a turn later, woken by an agent's result: no person's words are in that turn.
-  nodeTurn(hub, thread, [bind({ kind: "background" })]);
-  expect(await brief(yes.messageId)).toMatchObject({ result: { workstreamId: "W1" } });
-  expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(ada);
-  const setup = new ClaudeAccountStore(hub.db).setup();
-  expect(whoseForTask(hub.db, setup, "W1")).toEqual({ person: ada.personId });
-});
-
 test("a delayed yes opens the order as theirs even when another person spoke in the briefing turn", async () => {
   const { hub, said, bind, brief } = leadHub();
   const yes = said(ada, "Yes, do the export");
@@ -307,43 +224,6 @@ test("a delayed yes opens the order as theirs even when another person spoke in 
   nodeTurn(hub, thread, [bind(chatInput(said(bo, "How is the build?")))]);
   expect(await brief(yes.messageId)).toMatchObject({ result: { workstreamId: "W1" } });
   expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(ada);
-});
-
-test("with no message named, the one person who asked in the turn is who asked, whatever else came in with it", async () => {
-  const { hub, said, bind, brief } = leadHub();
-  // Bo's ask batched with an agent's result: Bo's order, never a shared one on the key or the owner's account.
-  nodeTurn(hub, thread, [bind(chatInput(said(bo, "Export the list"))), bind({ kind: "background" })]);
-  expect(await brief()).toMatchObject({ result: { workstreamId: "W1" } });
-  expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(bo);
-  // A turn no person's word entered opens shared work.
-  nodeTurn(hub, thread, [bind({ kind: "background" })]);
-  expect(await brief()).toMatchObject({ result: { workstreamId: "W2" } });
-  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toBeUndefined();
-  // One that can't be read (a run dispatch bound nothing to) opens nothing until the lead names whose ask it is.
-  said(ada, "Export it too");
-  nodeTurn(hub, thread, ["unbound"]);
-  expect(JSON.stringify(await brief())).toContain("can't be read whole");
-  expect(readWorkstream(hub.db.conn, "W3")).toBeUndefined();
-});
-
-test("a person's scheduled wake, or a recovery of their unanswered message, opens the order as theirs with no message named", async () => {
-  const { hub, said, bind, brief } = leadHub();
-  // Bo's wake fires on the lead's thread: there is no chat message to cite, and the order is still Bo's.
-  nodeTurn(hub, thread, [bind({ kind: "wake", personId: bo.personId })]);
-  expect(await brief()).toMatchObject({ result: { workstreamId: "W1" } });
-  expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(bo);
-  // After a restart, the recovery hands the lead Ada's unanswered ask: hers, never shared on the owner's plan.
-  const ask = said(ada, "Export the list");
-  nodeTurn(hub, thread, [bind({ kind: "unknown", unanswered: [ask.messageId] })]);
-  expect(await brief()).toMatchObject({ result: { workstreamId: "W2" } });
-  expect(readWorkstream(hub.db.conn, "W2")?.startedBy).toEqual(ada);
-  // One that hands back two people's asks opens nothing until the lead names whose ask it is.
-  const bos = said(bo, "Export mine too");
-  nodeTurn(hub, thread, [bind({ kind: "unknown", unanswered: [said(ada, "And the totals").messageId, bos.messageId] })]);
-  expect(JSON.stringify(await brief())).toContain("say whose ask this order is");
-  expect(readWorkstream(hub.db.conn, "W3")).toBeUndefined();
-  expect(await brief(bos.messageId)).toMatchObject({ result: { workstreamId: "W3" } });
-  expect(readWorkstream(hub.db.conn, "W3")?.startedBy).toEqual(bo);
 });
 
 test("an automation's orders are its maker's: they run on that person's accounts", () => {

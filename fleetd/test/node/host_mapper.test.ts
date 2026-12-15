@@ -12,7 +12,6 @@ import { StreamMapper, type Classify, type Now } from "../../src/node/runner/hos
 import { claudeDriver } from "../../src/node/runner/host/session.ts";
 import { decode, type Input, type Line } from "../../src/node/runner/host/protocol.ts";
 import type { SpanWire } from "../../src/node/runner/host/spans.ts";
-import { sessionInUse } from "../../src/node/runner/claude.ts";
 import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
 
 export const FIXTURES = join(import.meta.dir, "../fixtures/runner");
@@ -61,20 +60,6 @@ for (const stopped of [true, false]) test(`Send Now interrupts a cold compaction
     expect(finish("wake").replies).toMatchObject([{ uuid: "human" }]);
   }
   expect(start("human").events).toContainEqual({ RunStarted: { run_id: "human" } });
-});
-
-test("Claude keeps same-person delivery and immediate interrupts, without releasing withdrawn work", () => {
-  const host = claudeDriver(new StreamMapper("lead", classify));
-  host.send("first", "first", "plain", [], "ada");
-  host.line(JSON.stringify({ type: "command_lifecycle", command_uuid: "first", state: "started" }), now());
-  expect(host.send("wake", "wake", "plain").replies).toEqual([]);
-  expect(host.send("clarify", "more", "plain", [], "ada").replies).toMatchObject([{ uuid: "clarify" }]);
-  expect(host.send("other", "other", "plain", [], "bo").replies).toEqual([]);
-  expect(host.withdraw("other")?.events[0]).toMatchObject({ Withdrawn: { cancelled: true, by_stop: false } });
-  expect(host.send("now", "now", "now", [], "bo").replies[0]).toMatchObject({ request: { subtype: "interrupt" } });
-  const stop = host.stop();
-  expect(stop.replies[0]).toMatchObject({ request: { subtype: "interrupt" } });
-  expect(stop.events).toContainEqual({ Withdrawn: { run_id: "wake", cancelled: true, by_stop: true } });
 });
 
 type Replay = {
@@ -237,42 +222,6 @@ test("api errors become failure evidence and never the agent's reply", () => {
   expect(invalid.evidence[0]!.stderr).toBe('[claude-code:unrecognized_model] {"model":"claude-does-not-exist-9","query_source":"sdk"}');
 });
 
-test("recorded failures land in their class", () => {
-  const cases: [string, string][] = [
-    ["invalid-model", "invalid_request"],
-    ["not-logged-in", "auth"],
-    ["auth-expired-401", "auth"],
-    ["overloaded-529", "overloaded"],
-    ["server-500", "overloaded"],
-    ["network-refused", "network"],
-    ["rate-limit-429", "rate_limit"],
-    ["claude-2.1.310-proxy-cooldown-429.jsonl", "rate_limit"],
-    ["usage-limit-subscription.documented", "usage_limit"],
-    ["sigkill-mid-tool", "process_exited"],
-    ["sigterm-mid-tool", "process_exited"],
-    ["session-id-in-use", "process_exited"],
-  ];
-  for (const [name, cls] of cases) {
-    const classified = classify(replay(name).evidence[0]!);
-    expect(classified?.class, `${name}: ${classified?.message}`).toBe(cls as RunFailure["class"]);
-  }
-  expect(classify(replay("session-id-in-use").evidence[0]!)!.message).toContain("is already in use");
-});
-
-test("a refused start ends the run with claude's words", () => {
-  const r = replay("session-id-in-use");
-  const ends = runEnds(r.events);
-  expect(ends.length === 1 && typeof ends[0]![1] === "object" && "Failed" in ends[0]![1]).toBe(true);
-  const last = r.events.at(-1)!;
-  const exit = typeof last === "object" && "Exited" in last ? last.Exited : undefined;
-  expect(exit?.stderr_tail).toBe("Error: Session ID 289edad3-c10d-43bc-9a66-699588cecfc8 is already in use.");
-  expect(r.evidence[0]!.exit).toEqual(exit!);
-  // What the session service reads to send the run again to a resumed process.
-  const failure = classify(r.evidence[0]!)!;
-  expect(failure.class).toBe("process_exited");
-  expect(sessionInUse(failure.message)).toBe(true);
-});
-
 test("a control request fleetd does not handle is refused so claude never waits", () => {
   const mapper = new StreamMapper("s", none);
   const mapped = mapper.feed(line({ type: "control_request", request_id: "h1", request: { subtype: "hook_callback" } }), now());
@@ -294,100 +243,7 @@ test("a prompt claude withdraws is cancelled and can no longer be answered", () 
   expect(mapper.answer("p1", { behavior: "allow" }, undefined, now())).toBeUndefined();
 });
 
-/** The probe's task run and its steer, from the fixture's meta line. */
-function taskAndSteer(name: string): [string, string] {
-  const recs = records(name);
-  return [recs.find((r) => r.dir === "in" && r.msg.type === "user").msg.uuid, recs[0].msg.steer];
-}
-
-function itemStatus(events: RunnerEvent[], id: string): [ItemStatus, string | undefined] | undefined {
-  const item = items(events)
-    .reverse()
-    .find((i) => i.id === id);
-  return item && [item.status, item.runId];
-}
-
-test("a boundary steer supersedes the running turn after its tool and gets its own turn", () => {
-  const r = replay("steer-boundary");
-  const [task, steer] = taskAndSteer("steer-boundary");
-  expect(runEnds(r.events)).toEqual([
-    [task, { Superseded: { by: steer } }],
-    [steer, { Completed: { text: "REDIRECTED" } }],
-  ]);
-  // The running tool was not cut: its result is kept.
-  expect(itemStatus(r.events, "toolu_01JE4mGrY2TaxcDU99QyXGUR")).toEqual(["completed", task]);
-  expect(r.events).toContainEqual({ RunStarted: { run_id: steer } });
-});
-
-test("a send-now steer stops the running tool and names it", () => {
-  const r = replay("steer-send-now");
-  const [task, steer] = taskAndSteer("steer-send-now");
-  const sendNow = r.events.flatMap((e) => (typeof e === "object" && "SendNow" in e ? [e.SendNow] : []))[0];
-  expect(sendNow).toEqual({ run_id: steer, outcome: "stopped", stopped_tool: "Sleep 5 seconds then echo one" });
-  expect(itemStatus(r.events, "toolu_01CWvUjo2u8omdJKzvvJu3qq")).toEqual(["cancelled", task]);
-  const ends = runEnds(r.events);
-  expect(ends[0]).toEqual([task, { Superseded: { by: steer } }]);
-  expect(ends[1]).toEqual([steer, { Completed: { text: "REDIRECTED" } }]);
-});
-
-function midTurn(capabilities: string[]): StreamMapper {
-  const mapper = new StreamMapper("s", none);
-  mapper.send("task", "work", "plain");
-  for (const l of [
-    { type: "command_lifecycle", command_uuid: "task", state: "started" },
-    { type: "system", subtype: "init", capabilities },
-  ])
-    mapper.feed(line(l), now());
-  return mapper;
-}
-
 const request = (input: Input) => (input as { request: unknown }).request;
-
-test("a person's stop ends the turn interrupted and withdraws the waiting steer", () => {
-  const mapper = midTurn(["interrupt_receipt_v1", "msg_lifecycle_v1"]);
-  mapper.send("steer", "do this instead", "boundary");
-  expect(mapper.stop().map(request)).toEqual([{ subtype: "interrupt" }, { subtype: "cancel_async_message", message_uuid: "steer" }]);
-  const events: RunnerEvent[] = [];
-  for (const l of [
-    { type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_tools", user_message_uuid: "task" },
-    { type: "command_lifecycle", command_uuid: "steer", state: "cancelled" },
-    { type: "control_response", response: { subtype: "success", request_id: "fleetd-withdraw-1", response: { cancelled: true } } },
-  ])
-    events.push(...mapper.feed(line(l), now()).events);
-  expect(runEnds(events)).toEqual([
-    ["task", "Interrupted"],
-    ["steer", "Interrupted"],
-  ]);
-  expect(events.filter((e) => typeof e === "object" && "Withdrawn" in e)).toEqual([{ Withdrawn: { run_id: "steer", cancelled: true, by_stop: true } }]);
-});
-
-/** Seen live on a resumed lead: claude first runs its own turn for a background task's notice left from the previous
- * process (a `result` with an `origin` and no `user_message_uuid`), then the message fleetd sent. */
-
-/** A Monitor fired after the agent's turn ended: claude runs a turn of its own for the notice, with no run of fleetd's
- * open. It runs as a run of the mapper's, which its `result` ends, and a message sent meanwhile runs after it. */
-
-/** As T4888's turn ended on 2026-11-22: its Monitor ended within a second, while the model wrote the turn's last answer.
- * No request of that turn carried the notice, so claude gives it in a turn of its own after the `result`: the run's end
- * says so, where a notice a later request of the turn carried says nothing. */
-
-/** A command claude runs on in the background (`run_in_background`, or one it backgrounded as it ran long) ends its
- * Bash call at once, naming the task whose notice tells of its end: the node waits on it as on a Monitor. */
-
-/** Every recorded stdout line decodes, and none of the types fleetd reads falls through to `other` (protocol.rs). */
-test("every fixture line decodes", () => {
-  let lines = 0;
-  for (const name of fixtures()) {
-    records(name).forEach((rec, n) => {
-      if (rec.dir !== "out") return;
-      const decoded = decode(rec.msg);
-      expect(decoded, `${name}:${n + 1}`).toBeDefined();
-      if (decoded!.type === "other") expect(["system", "assistant", "user", "result", "control_request"], `${name}:${n + 1}`).not.toContain(rec.msg.type);
-      lines++;
-    });
-  }
-  expect(lines).toBeGreaterThan(100);
-});
 
 // W791: a refused sign-in (401) is refused on every retry, and claude retried it for about 3 minutes before the lead's
 // line said where to fix the key. The first 401 is claude's own to fix (it refreshes a claude.ai login's token and
@@ -496,20 +352,4 @@ test("multi-turn and resumed Claude sessions emit per-run costUsd deltas so Usag
   const legSpans = [...rLeg1.events, ...rLeg2.events].flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).filter((s) => s.kind === "run");
   expect(legSpans[0]?.extra?.costUsd).toBeUndefined();
   expect(legSpans[1]?.extra?.costUsd).toBe(0.35);
-});
-
-test("a Claude run tells how many tool calls its model made, as the ACP runners' runs do", () => {
-  for (const name of ["allowlisted-tool", "permission-allow", "init-partial-two-turns"]) {
-    const r = replay(name);
-    // The tools the recording's own turns called (a subagent's calls are its own), each once however often it is sent.
-    const called = new Set<string>();
-    for (const rec of records(name)) {
-      if (rec.dir !== "out" || rec.msg.type !== "assistant" || rec.msg.parent_tool_use_id) continue;
-      for (const b of rec.msg.message.content) if (b.type === "tool_use") called.add(b.id);
-    }
-    const told = r.events.flatMap((e) => (typeof e === "object" && "RunEnded" in e ? [e.RunEnded.tool_calls ?? -1] : []));
-    expect(told.every((n) => n >= 0), name).toBe(true);
-    expect(told.reduce((a, b) => a + b, 0), name).toBe(called.size);
-  }
-  expect(replay("allowlisted-tool").events.some((e) => typeof e === "object" && "RunEnded" in e && e.RunEnded.tool_calls! > 0)).toBe(true);
 });

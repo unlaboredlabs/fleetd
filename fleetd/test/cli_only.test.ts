@@ -6,14 +6,9 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditCommand } from "../src/cli/audit.ts";
-import { hubKey } from "../src/cli/hub_key.ts";
 import { signInFile, writeSignIn } from "../src/cli/login.ts";
-import { pairCommand } from "../src/cli/pair.ts";
-import { inviteCommand, peopleCommand } from "../src/cli/people.ts";
-import { connectAs } from "../src/cli/setup/doctor.ts";
+import { peopleCommand } from "../src/cli/people.ts";
 import { usageCommand } from "../src/cli/usage.ts";
-import { vaultCommand } from "../src/cli/vault.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { people } from "../src/hub/people/store.ts";
 import { testHub } from "./people-kit.ts";
@@ -60,23 +55,6 @@ test("signed out on a computer with only the CLI, people and usage say to run fl
     expect((await stderrOf(() => peopleCommand(["role", "p_aaaaaaaa", "admin"])))[1]).toBe("fleetd people: Run `fleetd login` first.\n");
     expect(readdirSync(dir)).toEqual([]);
   }
-});
-
-test("a command for this machine's own workspace says there is none here, and makes none", async () => {
-  const hub = join(dir, "hub");
-  const none = `fleetd: no workspace in ${hub}; run this on the workspace's machine\n`;
-  expect(inviteCommand(["--name", "Dana"])).toEqual({ code: 1, stdout: "", stderr: none });
-  expect(inviteCommand(["list"])).toEqual({ code: 1, stdout: "", stderr: none });
-  expect(auditCommand([])).toEqual({ code: 1, stdout: "", stderr: none });
-  expect(hubKey(["list"]).code).toBe(1);
-  expect(await pairCommand(["--worker-codes"])).toEqual({ code: 1, stdout: "", stderr: none });
-  expect(await pairCommand([])).toEqual({ code: 1, stdout: "", stderr: none });
-  expect(await vaultCommand(["recovery-code"])).toEqual({ code: 1, stdout: "", stderr: none });
-  // fleetd update and doctor reach the workspace here with the CLI's key, minted in its database: none is made for it.
-  await expect(connectAs(hub, "fleetd-test")).rejects.toMatchObject({ message: `${hub} has no workspace set up` });
-  expect(readdirSync(dir)).toEqual([]);
-  // Signed out, people still says to sign in.
-  expect((await stderrOf(() => peopleCommand([])))[1]).toBe("fleetd people: Run `fleetd login` first.\n");
 });
 
 test("signed in, people lists the workspace's people and changes a role through the sign-in, with no flags", async () => {

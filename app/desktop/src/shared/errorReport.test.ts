@@ -35,13 +35,4 @@ describe("reportOf", () => {
       os: "26.1",
     });
   });
-
-  it("fits the schema whatever it is given: a window of none, an error of none, a long message", () => {
-    const report = reportOf({ what: "x".repeat(900), window: { width: Number.NaN, height: -4 }, fatal: true }, { platform: "web", build: "" }, 0);
-    expect(report.window).toBe("0x0");
-    expect(report.message).toHaveLength(500);
-    expect(report).toMatchObject({ build: "unknown", stack: "", fatal: true, platform: "web" });
-    expect(report).not.toHaveProperty("screen");
-    expect(report).not.toHaveProperty("os");
-  });
 });

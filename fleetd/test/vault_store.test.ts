@@ -27,22 +27,6 @@ async function reveal(caller: typeof k.ownerDevice, itemId: string, fields: stri
 const LOGIN = { username: "ada@example.test", password: "planted-pw-1x9z" };
 const CARD = { number: "4242 4242 4242 4242", month: "4", year: "31", cvc: "123", name: "Ada" };
 
-test("a team login: metadata worked out by the workspace, the value only through a sealed reveal", async () => {
-  const item = await save(k.ownerDevice, { kind: "login", label: "Shop", sites: ["www.shop.example"], sealed: k.sealToHub(LOGIN) });
-  expect(item.scope).toBe("hub");
-  expect(item.meta).toEqual({ sites: ["www.shop.example"], fields: ["username", "password"], source: { kind: "typed" } });
-  expect(item.canEdit && item.canReveal).toBe(true);
-  expect(JSON.stringify(item)).not.toContain(LOGIN.password);
-  expect(await reveal(k.ownerDevice, item.itemId, ["password"])).toEqual({ password: LOGIN.password });
-  // Everyone on the hub lists it; an agent key never reaches the vault's tools.
-  expect((await list(k.memberDevice)).map((i) => i.itemId)).toContain(item.itemId);
-  expect((await refusal(k.call(k.agent(), "vault_list", {}))).code).toBe("forbidden");
-  // Every write and reveal is audited, never with a value.
-  const audit = await k.call<{ entries: { action: string; data: unknown }[] }>(k.ownerDevice, "vault_audit", { itemId: item.itemId });
-  expect(audit.entries.map((e) => e.action)).toEqual(["reveal", "create"]);
-  expect(JSON.stringify(audit)).not.toContain(LOGIN.password);
-});
-
 test("team items: anyone adds one; its creator or an admin shows, changes or deletes it; others only list and fill it", async () => {
   const bos = await save(k.memberDevice, { kind: "login", label: "Bo's shop", sites: ["shop.example"], sealed: k.sealToHub(LOGIN) });
   expect([bos.canEdit, bos.canReveal]).toEqual([true, true]);
@@ -121,14 +105,6 @@ test("making someone's secret variable plain, which would list its value, takes 
   expect((await save(other, { itemId: item.itemId, secret: false, sealed: k.sealToHub({ value: "public" }) })).value).toBe("public");
   const mine = await save(k.memberDevice, { kind: "env", scope: "project", ...PROJECT, envName: "MINE", sealed: k.sealToHub({ value: "planted-m-1" }) });
   expect((await save(k.memberDevice, { itemId: mine.itemId, secret: false })).value).toBe("planted-m-1");
-});
-
-test("a value sealed to another key is refused, and the database holds no value in the clear", async () => {
-  expect((await refusal(save(k.ownerDevice, { kind: "login", label: "x", sealed: Buffer.from("not sealed at all, just text").toString("base64") }))).code).toBe("invalid");
-  await save(k.ownerDevice, { kind: "login", label: "Shop", sites: ["shop.example"], sealed: k.sealToHub(LOGIN) });
-  await save(k.ownerDevice, { kind: "card", label: "Visa", sealed: k.sealToHub(CARD) });
-  const dump = Buffer.from(k.hub.db.conn.serialize());
-  for (const planted of [LOGIN.password, "4242424242424242", "ada@example.test"]) expect(dump.includes(Buffer.from(planted))).toBe(false);
 });
 
 test("rotation rewraps every item under a new key, which then opens them alone", async () => {

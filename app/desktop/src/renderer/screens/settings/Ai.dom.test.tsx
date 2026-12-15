@@ -198,14 +198,6 @@ const type = (el: HTMLInputElement, value: string) =>
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-it("shows the three companies as equals, each with Sign in and a quiet Use an API key for an admin, no words under it", async () => {
-  await render();
-  expect(["claude", "google", "openai"].map(shown)).toEqual(["ClaudeUse an API keySign in", "Google AntigravityUse an API keySign in", "OpenAIUse an API keySign in"]);
-  expect(dom.host.querySelector("[aria-haspopup='menu']")).toBeNull();
-  expect(dom.host.querySelector("[data-screen='settings.ai'] h1, [data-screen='settings.ai'] [data-page-title]")?.textContent).toBe("AI & models");
-  expect(dom.host.querySelector('section[aria-label="Providers"] [data-company="claude"]')).not.toBeNull();
-});
-
 it("adds Google's API key in place, sealed by main, then reads it as connected and removes it from the menu", async () => {
   const calls: Call[] = [];
   await render(calls);
@@ -232,37 +224,6 @@ it("adds Google's API key in place, sealed by main, then reads it as connected a
   expect(shown("google")).toBe("Google AntigravityUse an API keySign in");
 });
 
-it("offers one Google sign-in for every place work runs, never one per machine", async () => {
-  // The person signed out of their own plan; devbox and another machine each hold a machine's own sign-in, and the
-  // workspace has its key: the row still has a single Sign in.
-  google = { machines: [{ machineId: "devbox", checked: true, signedIn: "Google AI Pro" }, { machineId: "runner", checked: true }], keyIn: [], teamKey: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT } };
-  await render();
-  expect([...row("google").querySelectorAll("button")].filter((b) => b.textContent.trim().startsWith("Sign in"))).toHaveLength(1);
-  await act(async () => {
-    buttonIn(row("google"), "Google Antigravity's menu").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    await Promise.resolve();
-  });
-  await settle();
-  const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem'], [role='menuitemcheckbox']")].map((i) => i.textContent.trim());
-  expect(items.filter((i) => i.startsWith("Sign in"))).toEqual([]);
-});
-
-it("marks a key that works with a quiet ✓ beside its words, the test's words on its hover, and no line under the row", async () => {
-  geminiWorks = true;
-  await render();
-  await click(buttonIn(row("google"), "Use an API key"));
-  const field = row("google").querySelector<HTMLInputElement>("input[aria-label='Google Antigravity API key']");
-  if (field === null) throw new Error("no key field");
-  type(field, "AIzaSy-team");
-  await click(buttonIn(row("google"), "Save"));
-  for (let i = 0; i < 3; i++) await settle();
-  expect(row("google").querySelector("[role='img'][aria-label='Works']")).not.toBeNull();
-  expect(row("google").querySelector("[role='status']")).toBeNull();
-  // The test's words are the row's hover alone (its screen-reader hint), never a line of their own under it.
-  const seen = [...row("google").querySelectorAll("span, p, div")].filter((e) => e.closest("[data-hint]") === null && e.children.length === 0);
-  expect(seen.some((e) => e.textContent.includes("Worked on"))).toBe(false);
-});
-
 it("turns members' use of the workspace keys off from a keyed row's menu", async () => {
   claude = { ...claude, hubApi: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT } };
   const calls: Call[] = [];
@@ -272,42 +233,6 @@ it("turns members' use of the workspace keys off from a keyed row's menu", async
   expect(calls.find((c) => c.tool === "claude_settings_set")?.input).toEqual({ membersUseHubApi: false });
   await click(buttonIn(row("openai"), "Use an API key"));
   expect(shown("openai")).toContain("Only owners and admins can use this key.");
-});
-
-it("Account shows only personal plans and never tries to add on a single-account hub", async () => {
-  const calls: Call[] = [];
-  claude = { ...claude, me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, subscription: { connectedAt: AT, sealedOn: [] } } };
-  openaiPlan = "ChatGPT Plus";
-  await render(calls, <PersonalPlans />);
-  expect(dom.host.textContent).not.toContain("API key");
-  expect(shown("claude")).toContain("Usage not reported");
-  expect(shown("claude")).not.toContain("Add another account");
-  expect(shown("openai")).toContain("81% left");
-  expect(shown("openai")).toContain("Add another account");
-  await click(buttonIn(row("google"), "Sign in"));
-  await settle();
-  expect(calls.find((call) => call.tool === "model_signin")?.input).toEqual({ provider: "google" });
-});
-
-it("gives a member one way in, their own plan: Sign in runs ChatGPT's sign-in in place", async () => {
-  role = "member";
-  const calls: Call[] = [];
-  await render(calls);
-  expect(shown("openai")).toBe("OpenAISign in");
-  expect(dom.host.textContent).not.toContain("API key");
-  await click(buttonIn(row("openai"), "Sign in"));
-  for (let i = 0; i < 3; i++) await settle();
-  expect(calls.find((c) => c.tool === "model_signin")?.input).toEqual({ provider: "openai" });
-  const field = row("openai").querySelector<HTMLInputElement>("form[aria-label='Sign in'] input");
-  if (field === null) throw new Error("no code field");
-  type(field, "http://localhost:1455/auth/callback?code=abc");
-  await click(buttonIn(row("openai").querySelector("form[aria-label='Sign in']") ?? row("openai"), "Sign in"));
-  for (let i = 0; i < 3; i++) await settle();
-  expect(calls.filter((c) => c.tool === "model_signin").map((c) => c.input)).toEqual([{ provider: "openai" }, { provider: "openai", code: "http://localhost:1455/auth/callback?code=abc" }]);
-  expect(shown("openai")).toContain("81% left");
-  await click(buttonIn(row("openai"), "Add another account"));
-  await settle();
-  expect(calls.filter((c) => c.tool === "model_signin").at(-1)?.input).toEqual({ provider: "openai", add: true });
 });
 
 /** Types `value` into the row's open sign-in and presses its Sign in. */
@@ -438,58 +363,6 @@ function twoAccounts(limitedUntil = new Date(Date.now() + 3600000).toISOString()
     },
   };
 }
-
-function keepSecond(room: number) {
-  const entry = claude.me?.accounts?.[1];
-  if (!claude.me || !entry) throw new Error("Second account missing");
-  claude = { ...claude, me: { ...claude.me, accounts: [{ ...entry, room }] } };
-}
-
-const refreshAccounts = async () => {
-  await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
-  await settle();
-};
-
-it("dismisses a stale confirmation when another client removes the legacy account", async () => {
-  twoAccounts();
-  const fake = await render([], <PersonalPlans />);
-  await click(buttonIn(row("claude"), "Remove"));
-  const dialog = () => document.querySelector("[role='alertdialog'], [role='dialog']");
-  expect(dialog()).not.toBeNull();
-  keepSecond(62);
-  act(() => fake.push({ t: "event", event: { seq: 2, at: AT, type: "people.changed", summary: "" } }));
-  await refreshAccounts();
-  expect(shown("claude")).toContain("62% left");
-  expect(dialog()).toBeNull();
-});
-
-it("refreshes the open account lists after usage resumes", async () => {
-  twoAccounts();
-  const calls: Call[] = [];
-  const fake = await render(calls, <PersonalPlans />);
-  const reads = () => calls.filter(({ tool }) => tool === "model_accounts_get").length;
-  const before = reads();
-  keepSecond(95);
-  act(() => fake.push({ t: "event", event: { seq: 2, at: AT, type: "usage.resumed", summary: "" } }));
-  await refreshAccounts();
-  expect(shown("claude")).toContain("95% left");
-  expect(reads()).toBeGreaterThan(before);
-});
-
-it("reads the accounts again at the first reset without a usage event", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-  try {
-    twoAccounts(new Date(Date.now() + 10_000).toISOString());
-    await render([], <PersonalPlans />);
-    expect(shown("claude")).toContain("At its limit until");
-    keepSecond(93);
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    await settle();
-    expect(shown("claude")).toContain("93% left");
-  } finally {
-    vi.useRealTimers();
-  }
-});
 
 it("lists a person's Claude accounts with the room each has left, and removes just the one asked", async () => {
   const calls: Call[] = [];

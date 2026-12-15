@@ -66,9 +66,7 @@ jobs:
       - run: bun test test/sealed_box.test.ts test/node/identity.test.ts test/node/power.test.ts test/node-agents-mac.test.ts test/node-desktop-mac.test.ts
 
   fleetd-real-time:
-    # fleetd's tests that a pull request's run speeds up, on real time (fleetd/test/real_time.ts): a lead's wake waits
-    # its whole 10 s, a release's settle its 3 s, the installer a whole second a try, and the tests about real time
-    # itself (Bun's idle cut) run too. A fake or shortened clock then hides a timing bug for a day at most. Nightly
+    # fleetd's tests that a pull request's run speeds up, on real time (fleetd/test/real_time.ts). Nightly
     # only, like the property tests: a red one on main opens one `fleetd-real-time-failed` issue, or comments on the one
     # open; not in the Mac issue below, which a run that skips this job would close.
     name: fleetd real time
@@ -397,7 +395,7 @@ jobs:
 
   properties-deep:
     # fleetd's property tests (fleetd/test/property, fast-check) at depth: a fresh seed and 50 times a PR's runs
-    # (test/property/fc.ts), plus their real-clock tests, which a PR skips. A failure prints its seed and the command
+    # (test/property/fc.ts). A failure prints its seed and the command
     # that replays it; on main it opens one `property-nightly-failed` issue, or comments on the one open. Like the link
     # check: nightly and on its own manual run, never in release.yml's call, not in the Mac issue below.
     if: ${{ github.workflow == 'Nightly' && (github.event_name == 'schedule' || inputs.only == 'properties') }}

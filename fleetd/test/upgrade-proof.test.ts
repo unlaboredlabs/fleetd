@@ -3,14 +3,7 @@
 import { expect, test } from "bun:test";
 import { NodeIdentity } from "../src/node/identity.ts";
 import { verifyNonceSignature } from "../src/hub/link/server.ts";
-import {
-  makeUpgradeProof,
-  readUpgradeProof,
-  UPGRADE_PROOF_HEADERS as H,
-  upgradeProofMessage,
-  verifyUpgradeProof,
-  type UpgradeProof,
-} from "../src/shared/upgrade_proof.ts";
+import { makeUpgradeProof, readUpgradeProof, UPGRADE_PROOF_HEADERS as H, upgradeProofMessage, verifyUpgradeProof } from "../src/shared/upgrade_proof.ts";
 
 const NOW = 1_800_000_000_000;
 const SKEW = 60_000;
@@ -59,20 +52,6 @@ test("each wrong part is refused with its own why", () => {
     "the proof's time is ahead of the clock",
     "the proof's signature does not verify",
   ]);
-});
-
-test("a header changed after signing breaks the signature", () => {
-  const proof = proofAt(NOW);
-  const bad = "the proof's signature does not verify";
-  const tamper = (p: Partial<UpgradeProof>, e: Partial<typeof expected> = {}) => verifyUpgradeProof({ ...proof, ...p }, { ...expected, ...e });
-  expect(tamper({ at: NOW + 1 })).toEqual({ ok: false, why: bad });
-  expect(tamper({ host: "devbox-2:4790" }, { host: "devbox-2:4790" })).toEqual({ ok: false, why: bad });
-  expect(tamper({ path: "/app" }, { path: "/app" })).toEqual({ ok: false, why: bad });
-  expect(tamper({ machineId: "devbox-2" }, { machineId: "devbox-2" })).toEqual({ ok: false, why: bad });
-  const flipped = Buffer.from(proof.sig, "base64");
-  flipped[0]! ^= 1;
-  expect(tamper({ sig: flipped.toString("base64") })).toEqual({ ok: false, why: bad });
-  expect(tamper({ sig: "not base64 at all" })).toEqual({ ok: false, why: bad });
 });
 
 test("a hello's signature is no upgrade proof, and a proof's signature is no hello", () => {

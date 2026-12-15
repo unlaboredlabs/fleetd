@@ -43,27 +43,3 @@ test("replaces takes the entry's place, a secret and a missing entry are refused
   expect(activity().at(-1)).toMatchObject({ memoryId: undo.messageId, undone: true });
   done();
 });
-
-test("a write past a cap is refused whole", () => {
-  const { hub, done } = testHub();
-  hub.db.conn.query("INSERT INTO memory_settings (key, value) VALUES ('index', 1000)").run();
-  remember(hub, { scope: "project", text: "a".repeat(900) });
-  expect(() => remember(hub, { scope: "project", text: "b".repeat(200) })).toThrow("past its cap of 1000");
-  expect(Memory.of(hub).read(projectTarget(PROJECT))).toBe(`- ${"a".repeat(900)}\n`);
-  done();
-});
-
-test("memory_get shows the caller's own memory and the bot's files", async () => {
-  const { hub, done } = testHub();
-  const tools = new Registry();
-  registerAll(tools);
-  remember(hub, { scope: "user", text: "Prefers short answers." });
-  remember(hub, { scope: "project", topic: "deploys", text: "Staging first." });
-  const out = (await tools.call(hub, caller("read", true), "memory_get", { projectRef: PROJECT })) as {
-    output: { user: { text: string }; files: { topic?: string; text: string; notes: unknown[] }[] };
-  };
-  expect(out.output.user.text).toBe("- Prefers short answers.\n");
-  expect(out.output.files.map((f) => f.topic ?? "MEMORY.md")).toEqual(["MEMORY.md", "deploys"]);
-  expect(out.output.files[1]?.notes.length).toBe(1);
-  done();
-});

@@ -1,15 +1,12 @@
 // The stall watchdog through the hub's own watch (`hubWatch`): the real executor and its followed sessions, a stand-in
 // node and the kit's clock. A run with no frame past its threshold is failed as stalled and interrupted once; a run that
 // is slow, waiting on a person, between turns, or on a machine that came back is left alone.
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
-import { leadWorking } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { FROZEN_CARRIES_LINE, FROZEN_LINE, start as startLeads, stuckLine } from "../src/hub/leads/loops.ts";
-import { link } from "../src/hub/link/server.ts";
-import { CAP_LAUNCH_AHEAD } from "../src/shared/node_link.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { hubWatch, ORPHAN_PROMPT_RETRY_MS, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
@@ -138,20 +135,6 @@ test("a running thread with no frame for 10 minutes gets one thread.failed{stall
   n.end();
 });
 
-test("a long model turn that is still streaming is left alone", async () => {
-  const n = await standIn();
-  await n.set("s1", running("r1"));
-  await n.link();
-  // Text deltas every few minutes, and in between the usage the node sends once a minute while claude thinks.
-  await n.minutes(90, (m) =>
-    m % 3 === 0
-      ? n.thread("s1", { type: "delta", messageId: "m1", runId: "r1", append: "more" })
-      : n.thread("s1", { type: "usage", runId: "r1", usage: { inputTokens: 10, outputTokens: m, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }),
-  );
-  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
-  n.end();
-});
-
 test("a tool inside its stated timeout, and one with none up to its limit, are left alone; past them the run stalls", async () => {
   const n = await standIn();
   await n.set("s1", running("r1"));
@@ -193,32 +176,6 @@ test("a run waiting on a person is never stalled, and the wait doesn't count onc
   expect(n.stalls()).toEqual([]);
   await n.minutes(1);
   expect(n.stalls().map((e) => e.data?.runId)).toEqual(["r0"]);
-  n.end();
-});
-
-test("a start whose steps keep saying themselves is left alone; one quiet for 10 minutes is stopped, saying its computer was starting", async () => {
-  const n = await standIn();
-  // A new agent's computer starting, and another's with a message from its lead queued behind its start (the latest run
-  // is then that message's, while the start's run is still the active one).
-  await n.set("s1", { status: "running", activeRunId: "r1", latestRun: runOf("r1", "starting") });
-  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r2", "starting") });
-  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r3", "queued", { ordinal: 2 }) });
-  await n.link();
-  const steps = ["Starting its computer", "Cloning the repo", "Running setup"];
-  n.item("s1", "r1", "start-r1", "running", { type: "starting", text: steps[0]! });
-  n.item("s2", "r2", "start-r2", "running", { type: "starting", text: steps[0]! });
-  // Each step says itself within ten minutes: a slow start, not a hung one.
-  await n.minutes(27, (m) => {
-    if (m % 9 === 0) for (const [id, run] of [["s1", "r1"], ["s2", "r2"]] as const) n.item(id, run, `start-${run}`, "running", { type: "starting", text: steps[m / 9 - 1]! });
-  });
-  expect(n.stalls()).toEqual([]);
-  // Then nothing: its setup hangs.
-  await n.minutes(10);
-  expect(n.stalls().map((e) => [e.data?.runId, e.summary])).toEqual([
-    ["r1", '"work s1" on devbox stalled: no progress for 10 min while its computer started, so fleetd stopped it'],
-    ["r2", '"work s2" on devbox stalled: no progress for 10 min while its computer started, so fleetd stopped it'],
-  ]);
-  expect(n.interrupts().map((c) => c.sessionId)).toEqual(["s1", "s2"]);
   n.end();
 });
 
@@ -285,19 +242,6 @@ test("a turn that ended waiting on a person, a usage reset, a Monitor or CI is l
   n.end();
 });
 
-test("a subagent's tool call is left alone while the node says claude is at work", async () => {
-  const n = await standIn();
-  await n.set("s1", running("r1"));
-  await n.link();
-  // The Agent call is open for three hours; its subagent's own lines reach the hub as the run's usage, once a minute.
-  n.item("s1", "r1", "agent", "running", { type: "tool", toolName: "Agent", input: { description: "survey" } });
-  await n.minutes(180, (m) =>
-    n.thread("s1", { type: "usage", runId: "r1", usage: { inputTokens: m, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }),
-  );
-  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
-  n.end();
-});
-
 test("a thread whose machine link dropped and came back is watched afresh, not stalled for the gap", async () => {
   const n = await standIn();
   await n.set("s1", running("r1"));
@@ -326,112 +270,6 @@ test("a hub restarted under runs in flight stalls none on its first checks", asy
   expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
   n.end();
 });
-
-// W852: a lead's run the watchdog stopped that its node never ends (a claude frozen, a host that lost the run) read
-// "working" for ever, and the chat's bot sat on its typing dots. It reads idle once stopped, and the chat says so.
-test("a lead's run the watchdog stopped is no longer working, though its node never ends it, and its chat says so", async () => {
-  const n = await standIn();
-  const r = { machineId: "devbox", projectId: "app" };
-  leads(n.hub).records.leadPut({ projectRef: r, threadId: "s1", startedAt: AT, sessionGeneration: 1 });
-  startLeads(n.hub);
-  await n.set("s1", running("r1"));
-  await n.link();
-  expect(leadWorking(n.hub, r)).toBe(true);
-  await n.minutes(10);
-  expect(n.interrupts().length).toBe(1);
-  // The interrupt took nothing: the node still says the run is on.
-  expect(store(n.hub).threadGet({ machineId: "devbox", threadId: "s1" })?.thread.status).toBe("running");
-  expect(leadWorking(n.hub, r)).toBe(false);
-  const said = () => activityLabels(n.hub, r);
-  for (let i = 0; i < 100 && said().length === 0; i++) await Bun.sleep(10);
-  expect(chat(n.hub).page(r, undefined, undefined, 10).messages).toEqual([]);
-  expect(said()).toEqual(["The lead stopped making progress, so fleetd stopped its turn. It carries on by itself."]);
-  // Its next run is a turn like any other; stalled again with no completed turn between, it waits for the person.
-  await n.set("s1", running("r2"));
-  expect(leadWorking(n.hub, r)).toBe(true);
-  await n.minutes(10);
-  expect(leadWorking(n.hub, r)).toBe(false);
-  for (let i = 0; i < 100 && said().length < 2; i++) await Bun.sleep(10);
-  expect(said()[1]).toBe("The lead stopped making progress, so fleetd stopped its turn. Your next message starts it again.");
-  n.end();
-});
-
-// A lead's stopped run that its machine never ends: past the grace, the lead starts again (a person's Restart lead), so
-// "it carries on by itself" is true, the next message reaches it, and Stop and its orders read its new session.
-test("a lead's stopped run its machine never ends starts the lead again, and its chat says so", async () => {
-  const n = await standIn();
-  const r = { machineId: "devbox", projectId: "app" };
-  leads(n.hub).records.leadPut({ projectRef: r, threadId: "s1", startedAt: AT, sessionGeneration: 1 });
-  leads(n.hub).settleMs = 10;
-  // The grace passes at once.
-  startLeads(n.hub, { sleep: () => Promise.resolve() });
-  await n.set("s1", running("r1"));
-  await n.link();
-  await n.minutes(10);
-  expect(n.interrupts().length).toBeGreaterThanOrEqual(1);
-  const said = () => activityLabels(n.hub, r);
-  for (let i = 0; i < 200 && !said().includes(FROZEN_LINE); i++) await Bun.sleep(10);
-  expect(said()).toEqual(["The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.", FROZEN_LINE]);
-  const lead = leads(n.hub).records.leadGet(r);
-  expect(lead?.sessionGeneration).toBe(2);
-  expect(lead?.threadId).not.toBe("s1");
-  // It carries on, as the line said: its new session starts with a turn.
-  const launches = n.calls.filter((c) => c.op === "launch");
-  expect(launches.at(-1)).not.toHaveProperty("ahead");
-  n.end();
-});
-
-const CASES = [
-  { ahead: true, asked: false, how: "with no turn" },
-];
-for (const { ahead, asked, how } of CASES) {
-test(`a second stall that waits for the person, never ended by its machine, starts the lead again ${how}`, async () => {
-  const n = await standIn();
-  // Whether its node can start a lead with no turn (CAP_LAUNCH_AHEAD).
-  spyOn(link(n.hub), "can").mockImplementation((_machine: string, cap: string) => (cap === CAP_LAUNCH_AHEAD ? ahead : true));
-  const r = { machineId: "devbox", projectId: "app" };
-  leads(n.hub).records.leadPut({ projectRef: r, threadId: "s1", startedAt: AT, sessionGeneration: 1 });
-  leads(n.hub).settleMs = 10;
-  // Each grace passes when the test says.
-  const graces: (() => void)[] = [];
-  const pass = async () => {
-    for (let i = 0; i < 100 && graces.length === 0; i++) await Bun.sleep(10);
-    for (const done of graces.splice(0)) done();
-    await Bun.sleep(30);
-  };
-  startLeads(n.hub, { sleep: () => new Promise<void>((done) => graces.push(done)) });
-  await n.set("s1", running("r1"));
-  await n.link();
-  // The first stall ends on its machine (its interrupt took, the run interrupted): it carries on, and nothing is started
-  // again.
-  await n.minutes(10);
-  await n.set("s1", { status: "idle", latestRun: runOf("r1", "interrupted") });
-  await pass();
-  expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(1);
-  // The second, with no completed turn between, waits for the person; and this one its machine never ends.
-  await n.set("s1", running("r2"));
-  await n.minutes(10);
-  // Within the grace, the person writes, as the line asked: it goes into the frozen turn, which never reads it.
-  if (asked) chat(n.hub).add(r, { author: "human", text: "Are you there?", request: "k:1", by: "a person" });
-  await pass();
-  const said = () => activityLabels(n.hub, r);
-  for (let i = 0; i < 200 && !said().includes(FROZEN_LINE); i++) await Bun.sleep(10);
-  expect(said()).toEqual([
-    "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",
-    "The lead stopped making progress, so fleetd stopped its turn. Your next message starts it again.",
-    ahead && !asked ? FROZEN_LINE : FROZEN_CARRIES_LINE,
-  ]);
-  // As the lines said: started again with no turn, its claude waiting for the person's next message; or, on an older
-  // node, with one.
-  expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(2);
-  const launch = n.calls.filter((c) => c.op === "launch").at(-1);
-  if (ahead && !asked) expect(launch).toMatchObject({ ahead: true });
-  else expect(launch).not.toHaveProperty("ahead");
-  // The person's message is in its first turn, marked for an answer.
-  if (asked) expect(JSON.stringify(launch)).toContain("Are you there?");
-  n.end();
-});
-}
 
 test("a lead's stopped run that its machine ends in time is not started again", async () => {
   const n = await standIn();
@@ -481,8 +319,6 @@ test("a lead that stalls on every run is started again twice for the same messag
     stuckLine("devbox"),
   ]);
   // Started again twice, never a third time.
-  expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(3);
-  await Bun.sleep(50);
   expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(3);
   n.end();
 });

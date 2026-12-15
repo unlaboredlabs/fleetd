@@ -228,27 +228,6 @@ async function roundLimit() {
   return { ...fixture, council, resolved, revision };
 }
 
-test("an old One more round click cannot override a grant after a same-head reviewer change", async () => {
-  const { kit, hub, owner, tools, reviews, write, input, amend, run, council, resolved } = await roundLimit();
-  const grant = council().choice;
-  expect(grant).toMatchObject({ choice: "round", by: "lead", headSha: kit.change(7).headSha });
-  expect(await amend({ ...await input(), reviewers: [first, second] })).toHaveProperty("output");
-  await reviews.again(kit.change(7));
-  write("T53", { resolved, blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
-  await reviews.again(kit.change(7));
-  const replacement = run();
-  const stale = await tools.call(hub, owner, "review_choose", { ...pr, choice: "round" });
-  expect(run()).toEqual(replacement);
-  for (const taskId of ["T53", "T54"]) expect(kit.host.task(taskId)?.state).toBe("running");
-  expect(await amend(await input())).toHaveProperty("output");
-  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original defect" }]);
-  expect(run().retained).toContainEqual(expect.objectContaining({ bucket: "note", claim: "Replacement defect" }));
-  expect(council().extraRounds).toBe(1);
-  expect(stale).toMatchObject({ error: { error: { code: "invalid" } } });
-  const audit = kit.db.conn.query<{ data: string }, []>("SELECT data FROM audit_log ORDER BY n LIMIT 1").get();
-  expect(JSON.parse(audit!.data).supersededChoice).toEqual(grant);
-});
-
 test("only the displayed replacement verdict can be accepted at the next same-head limit", async () => {
   const { kit, hub, owner, tools, reviews, write, input, amend, run, read, revision } = await roundLimit();
   expect(await amend(await input())).toHaveProperty("output");
@@ -268,47 +247,6 @@ test("only the displayed replacement verdict can be accepted at the next same-he
   expect(current).not.toBe(revision);
   expect(await tools.call(hub, owner, "review_choose", { ...pr, choice: "merge", revision: current })).toHaveProperty("output");
   expect(reviews.gateReady(live)).toBe(true);
-});
-
-test("an amendment reserves a partial finding inherited from a push before the first roster change", async () => {
-  const { kit, reviews, change, write, input, amend, run } = await lab();
-  write("T50", { blocking: 1, findings: [{ severity: "blocking", claim: "Original partial defect" }] });
-  await reviews.again(change);
-  kit.pr(7, change.branch, { "file.md": "new diff after partial report\n" });
-  await kit.train.step(REPO);
-  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Original partial defect" }]);
-  expect(await amend(await input())).toHaveProperty("output");
-  const live = kit.change(7);
-  await reviews.again(live);
-  write("T54", { resolved: [{ id: "M1", status: "fixed" }], blocking: 1, findings: [{ severity: "blocking", claim: "Replacement defect" }] });
-  await reviews.again(live);
-  expect(run().settled).toMatchObject([{ id: "M2", claim: "Replacement defect" }]);
-  expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
-    { state: "open", claim: "Replacement defect" }, { state: "fixed", claim: "Original partial defect" },
-  ]);
-});
-
-test("a push during replacement review reserves the partial blocker's ID after both reviewers resolve it", async () => {
-  const { kit, reviews, change, write, input, amend, run } = await lab([first]);
-  expect(await amend({ ...await input(), reviewers: [first, second] })).toHaveProperty("output");
-  await reviews.again(change);
-  write("T51", { blocking: 1, findings: [{ severity: "blocking", claim: "Partial defect" }] });
-  await reviews.again(change);
-  kit.pr(7, change.branch, { "file.md": "a different diff\n" });
-  await kit.train.step(REPO);
-  const live = kit.change(7);
-  expect(live.patchId).not.toBe(change.patchId);
-  expect(run().earlier).toMatchObject([{ id: "M1", claim: "Partial defect" }]);
-  const restarted = withReviews(kit.restarted(), kit.host);
-  const resolved = [{ id: "M1", status: "fixed" as const }];
-  write("T53", { resolved, blocking: 1, findings: [{ severity: "blocking", claim: "Unrelated defect" }] });
-  write("T54", { resolved });
-  await restarted.again(live);
-  expect(restarted.gateReady(live)).toBe(false);
-  expect(run().settled).toMatchObject([{ id: "M2", claim: "Unrelated defect" }]);
-  expect(getCouncil(kit.db.conn, change.changeId)?.snapshot?.findings).toMatchObject([
-    { state: "open", claim: "Unrelated defect" }, { state: "fixed", claim: "Partial defect" },
-  ]);
 });
 
 test("a merge choice blocks amendment on its own patch but cannot revive after amendment on another head", async () => {

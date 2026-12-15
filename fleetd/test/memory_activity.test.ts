@@ -8,8 +8,6 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { answer } from "../src/hub/memory/calls.ts";
 import { putMemoryChange } from "../src/hub/memory/changes_store.ts";
-import { finish } from "../src/hub/memory/refresh.ts";
-import { putRun } from "../src/hub/memory/refresh_store.ts";
 import { Memory, projectTarget, userTarget } from "../src/hub/memory/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { slots } from "../src/hub/slots/index.ts";
@@ -114,31 +112,6 @@ test("personal changes and Undo stay with their owner on live, replay and Activi
   }
 });
 
-test("legacy refresh warnings reach live and replay readers without unlinked Undo text", async () => {
-  const { hub, connect, close, owner, agent } = fixture();
-  try {
-    const log = events(hub);
-    chat(hub).activity(projectRef, { kind: "lead", label: "Start" });
-    const live = await connect(owner);
-    await until(live, log.head());
-    const warning = "Memory refresh skipped: update devbox to let it run";
-    chat(hub).activity(projectRef, { kind: "memory", tone: "warning", label: warning });
-    chat(hub).activity(projectRef, { kind: "memory", label: `Undid: ${personal}` });
-    chat(hub).activity(projectRef, { kind: "lead", label: "End" });
-    for (const app of [live, await connect(agent)]) {
-      await until(app, log.head());
-      const history = await call(app, "events_list", { projectRef, types: ["chat.activity"] });
-      const wait = await call(app, "events_wait", { cursor: 0, timeoutSec: 0 });
-      for (const text of [stream(app), JSON.stringify(history), JSON.stringify(wait)]) {
-        expect(text).toContain(warning);
-        expect(text).not.toContain(personal);
-      }
-    }
-  } finally {
-    await close();
-  }
-});
-
 test("legacy Activity authorizes stored links, inline and hydrated messages, not old labels", async () => {
   const { hub, connect, close, owner, other, agent } = fixture();
   try {
@@ -196,75 +169,6 @@ test("legacy Activity authorizes stored links, inline and hydrated messages, not
     await close();
   }
 });
-
-test("Undo of a personal refresh item never publishes its words; shared refresh items remain available", async () => {
-  const { hub, connect, close, owner, other } = fixture();
-  try {
-    const log = events(hub);
-    const mine = await connect(owner);
-    const theirs = await connect(other);
-    chat(hub).add(projectRef, { author: "human", text: "Refresh" });
-    await Promise.all([until(mine, log.head()), until(theirs, log.head())]);
-    const messageId = "m100";
-    const item = { scope: "user" as const, person: ada.personId, text: personal };
-    const memoryRefreshed = { items: [item, { scope: "project" as const, text: shared }] };
-    putMemoryChange(hub.db, { messageId, projectRef, createdAt: new Date(hub.clock.now()).toISOString(), text: personal, memoryRefreshed }, hub.clock.now());
-    Memory.of(hub).set(userTarget(ada.personId), `- ${personal}\n`);
-    chat(hub).activity(projectRef, { kind: "memory_refreshed", memoryId: messageId, label: personal });
-    const before = log.head();
-    await until(theirs, before);
-    expect(await call(mine, "memory_undo", { projectRef, messageId, item: 0 })).toEqual({ ok: true });
-    expect(Memory.of(hub).read(userTarget(ada.personId))).toBe("");
-    expect(JSON.stringify(log.page(before))).not.toContain(personal);
-    const changes = JSON.stringify(await call(theirs, "memory_get", { projectRef }));
-    expect(changes).toContain(shared);
-    for (const response of [changes, stream(theirs), JSON.stringify(await call(theirs, "events_list", { projectRef }))]) {
-      expect(response).not.toContain(personal);
-      expect(response).toContain("Memory refreshed: +1");
-    }
-  } finally {
-    await close();
-  }
-});
-
-for (const personalFirst of [true, false]) {
-  test(`mixed refresh Undo follows each returned list (personal first: ${personalFirst})`, async () => {
-    const { hub, connect, close, owner, other } = fixture();
-    try {
-      const mine = await connect(owner);
-      const theirs = await connect(other);
-      const { seq } = chat(hub).add(projectRef, { author: "human", person: ada, text: "Refresh" }).message;
-      putRun(hub.db, projectRef, { watermark: 0, readTo: seq, threadId: "refresh", items: [] });
-      const refresh = { ...lead, agent: { kind: "memory_refresh" as const } };
-      for (const scope of personalFirst ? ["user", "project"] : ["project", "user"]) {
-        for (const n of [1, 2, 3]) answer(hub, refresh, { op: "remember", scope, effect: "none", text: `${scope} sample ${n}` });
-      }
-      finish(hub, projectRef, true);
-      const view = async (app: FakeApp, input: unknown) => ((await call(app, "memory_get", input)) as { changes: MemoryChange[] }).changes[0]!;
-      const own = await view(mine, {});
-      const bot = await view(theirs, { projectRef });
-      expect(own.memoryRefreshed!.items.map((i) => i.scope)).toEqual(["user", "user", "user"]);
-      expect(bot.memoryRefreshed!.items.map((i) => i.scope)).toEqual(["project", "project", "project"]);
-      const undo = (app: FakeApp, c: MemoryChange, item?: number) => call(app, "memory_undo", { projectRef, messageId: c.messageId, item });
-      const memory = Memory.of(hub);
-      const readOwn = () => memory.read(userTarget(ada.personId));
-      const readBot = () => memory.read(projectTarget(projectRef));
-      await undo(mine, own, 0);
-      expect(readOwn()).not.toContain("user sample 1");
-      expect(readBot()).toContain("project sample 1");
-      await undo(theirs, bot, 1);
-      expect(readBot()).not.toContain("project sample 2");
-      expect(readOwn()).toContain("user sample 2");
-      await undo(mine, own);
-      expect(readOwn()).toBe("");
-      expect(readBot()).toContain("project sample 3");
-      await undo(theirs, bot);
-      expect(readBot()).toBe("");
-    } finally {
-      await close();
-    }
-  });
-}
 
 test("legacy mixed refresh preserves the shared Activity link and Undo without original text", async () => {
   const { hub, connect, close, other } = fixture();

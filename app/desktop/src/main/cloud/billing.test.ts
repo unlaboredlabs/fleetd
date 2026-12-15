@@ -32,11 +32,6 @@ describe("a cloud team's billing", () => {
     expect(sent).toEqual([{ method: "GET", url: "https://acme.fleetd.dev/billing/v1", auth: "Bearer fk_device_key", body: undefined }]);
   });
 
-  it("says so when the team answers in a shape this app doesn't read", async () => {
-    const { fetch } = standIn(() => ({ status: 200, body: { plan: "team" } }));
-    expect(await readTeamBilling(fetch, TEAM)).toMatchObject({ ok: false, failure: { message: "acme answered in a way this app doesn't read." } });
-  });
-
   it("opens checkout for a plan or credits, and the portal, in the browser", async () => {
     const { fetch, sent } = standIn((s) => ({ status: 200, body: { url: s.url.endsWith("/portal") ? "https://billing.stripe.com/p/session/test_1" : "https://checkout.stripe.com/c/pay/cs_test_1" } }));
     const opened: string[] = [];

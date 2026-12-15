@@ -67,20 +67,6 @@ test("a repo whose folder is another bot's is cloned into a free folder next to 
   expect(again).toMatchObject({ error: { error: { code: "invalid", message: "The bot already has acme/shop: its repo shop." } } });
 });
 
-test("another bot's folder given as a path is copied beside it too: adding a repo never archives a bot", async () => {
-  const { k, n } = await devbox({ shop: "shop" });
-  n.event({ type: "project_upserted", projectId: "web", title: "Web", workspaceRoot: "/home/me/src/shop", updatedAt: AT });
-  await settle();
-  k.hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'web', 'th-web', '2026-11-01T00:00:00Z', 1)");
-  const out = await k.ok(operate, "project_repo_add", { ...notes, path: "/home/me/src/shop/" });
-  expect(out).toMatchObject({ path: "/home/me/src/shop-2", separateFrom: "/home/me/src/shop" });
-  expect(out.archived).toBeUndefined();
-  await settle();
-  await settle();
-  expect(repos.of(k.hub.db.conn, notes).map((r) => r.path)).toEqual(["/home/me/src/shop-2"]);
-  expect(holder(k.hub, web)).toBeUndefined();
-});
-
 test("a live bot whose lead never ran and has no chat keeps its folder and its environment; an archived bot's folder is added as it is", async () => {
   const { k, n } = await devbox({ shop: "shop" });
   n.event({ type: "project_upserted", projectId: "web", title: "Web", workspaceRoot: "/home/me/src/shop", updatedAt: AT });

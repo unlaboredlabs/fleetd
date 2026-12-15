@@ -20,8 +20,8 @@ the reader picks Light with the small icon at the footer's end; the choice is ke
 holds the self-hosted Geist and Geist Mono (Vercel's, SIL OFL, the licence alongside), each one variable woff2 from the `geist` npm package.
 
 The bot is the app's own: `pebble.js` is `app/desktop`'s bot code (`src/shared/bot.ts`, the rig, and
-`src/renderer/ui/lib/botLife.ts`, its canvas and clock) bundled by `pnpm site:pebble` in `app/desktop`, and
-`src/shared/bot.site.test.ts` fails while it is stale, so run that after changing either. The hero's bot changes within
+`src/renderer/ui/lib/botLife.ts`, its canvas and clock) bundled by `pnpm site:pebble` in `app/desktop`.
+Run that command after changing either file. The hero's bot changes within
 a second of load, then every 2.4 s or so, through the bots' colours, their five bodies and their states (thinking,
 working, needs you, done, a glance); a new colour or body pops in on the rig's own springs. It waits off screen or in a
 hidden tab, and stays still, grey and idle, with reduced motion. The bots beside the sections are still poses.

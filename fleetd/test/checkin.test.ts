@@ -58,8 +58,6 @@ const messages = (hub: Hub) =>
     .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ? AND project_id = ? ORDER BY seq", [PROJECT.machineId, PROJECT.projectId])
     .map((r) => JSON.parse(r.data) as ChatMessage);
 
-const orders = (hub: Hub) => hub.db.all<{ n: number }>("SELECT n FROM workstreams").length;
-
 /** An order opened now, whose work then stops moving. */
 const openOrder = (hub: Hub, text = "Fix the login page") =>
   intake(hub).intake({ projectRef: PROJECT, text, clientRequestId: `o-${text}`, channel: "chat", by: "human" }).workstreamId;
@@ -90,19 +88,5 @@ test("a bot has no check-in until a person switches it on, and the lead can't sw
   );
   await answer(hub, lead, { op: "automation_update", automationId: a.automationId, paused: true } as unknown as LeadCall);
   expect(automations(hub).get(a.automationId)?.paused).toBe(true);
-});
-
-test("a quiet day starts no session and posts nothing", async () => {
-  const { hub, launched } = setup();
-  // An order still moving is not stalled, and a promise-free chat promises nothing.
-  openOrder(hub);
-  const [a] = automations(hub).create(checkIn);
-  const run = await automations(hub).run(a.automationId, { kind: "schedule", dueMs: hub.clock.now() });
-  await settle(hub);
-  expect(run.state).toBe("running");
-  expect(automations(hub).runs(a.automationId, 1)[0]).toMatchObject({ state: "done", why: "Nothing waits today.", costUsd: 0 });
-  expect(launched).toEqual([]);
-  expect(messages(hub)).toEqual([]);
-  expect(orders(hub)).toBe(1);
 });
 

@@ -39,8 +39,6 @@ const kept = (start: AppErrorReport[] = []) => {
   return { k, disk: () => parsePending(disk), saves };
 };
 
-const flushed = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 describe("The keeper", () => {
   it("keeps a fatal error on disk before anything else, and sends it at the next start", async () => {
     const before = kept();
@@ -54,12 +52,11 @@ describe("The keeper", () => {
     before.k.note(new Error("the end"), { fatal: true });
     expect(before.disk()).toHaveLength(1);
     expect(before.disk()[0]).toMatchObject({ fatal: true, screen: "Chat", message: "Error: the end" });
-    await flushed();
     expect(sent).toHaveLength(0);
     // The next start: the same file, a new keeper, a workspace to send to.
     const after = kept(before.disk());
     after.k.sendTo(send);
-    await flushed();
+    await Promise.resolve();
     expect(sent).toEqual([[expect.objectContaining({ fatal: true, message: "Error: the end" })]]);
     expect(after.disk()).toEqual([]);
   });

@@ -3,19 +3,20 @@ import { TOOLS } from "../../src/hub/api/tool_roles.ts";
 import type { Registry } from "../../src/hub/api/registry.ts";
 import { toolsList } from "../../src/hub/mcp/endpoint.ts";
 import { SCHEMAS, TOOL_LIST } from "../../src/pkg/tools.ts";
-import { allowed, exported, findings, line, peers, readRepo } from "./purity.ts";
+import { allowed, exported, findings, line, peers, readRepo, type scan } from "./purity.ts";
 
 // The package's promise (docs/CONTRIBUTING.md "The package"): what the root package.json exports runs in a server
 // that has no hub around it.
 test("every module the package exports is pure, through all it imports", () => {
   const impure: string[] = [];
+  const scans = new Map<string, ReturnType<typeof scan>>();
   for (const { name, path } of exported()) {
     // A pattern exports data: the contracts' JSON Schemas.
     if (path.includes("*")) {
       expect(path).toEndWith(".json");
       continue;
     }
-    for (const f of findings(path, readRepo, { allow: allowed(name), peers: peers(name) })) impure.push(`fleetd${name.slice(1)}: ${line(f)}`);
+    for (const f of findings(path, readRepo, { allow: allowed(name), peers: peers(name), scans })) impure.push(`fleetd${name.slice(1)}: ${line(f)}`);
   }
   // A module named here either stays pure (its new import goes elsewhere) or loses its line in package.json's
   // `exports`, which whoever imports the package then sees at their next bump.
@@ -23,7 +24,7 @@ test("every module the package exports is pure, through all it imports", () => {
 });
 
 test("fleetd/tools lists the tools as the hub's tools/list does: each one, in its order, with its description and schemas", () => {
-  // The registry holds a handler for every tool of TOOLS (test/registry.test.ts): this stands in for it.
+  // The registry holds a handler for every tool of TOOLS: this stands in for it.
   const names = Object.keys(TOOLS);
   const registry = { has: (name: string) => name in TOOLS, names: () => names } as unknown as Registry;
   const listed = toolsList(registry).tools as { name: string; description: string; annotations: { readOnlyHint: boolean } }[];

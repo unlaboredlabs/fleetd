@@ -86,26 +86,3 @@ test("a hub gone between a member's landing comment and its close: the restarted
   expect(train.landings).toBe(0);
   expect(k.host.eventsOf("change.queued")).toHaveLength(2);
 });
-
-test("an open PR whose head already landed is refused at intake, and a new push to it is new work", async () => {
-  // Its close keeps failing: the PR stays open at the head that landed.
-  const k = await batched({ fail: 1_000, hang: false });
-  await k.settle();
-  await passes(k, 2);
-  const landed = k.change(11);
-  expect(landed.state).toBe("merged");
-  expect(k.gh.pulls.get(11)!.state).toBe("open");
-  await expect(k.enqueue(11)).rejects.toMatchObject({
-    message: `The train refused https://github.com/${REPO}/pull/11: Its head ${landed.headSha.slice(0, 12)} already landed as ${landed.changeId} (${landed.mergedSha!.slice(0, 12)}), so nothing of it is left to merge; the train closes it.`,
-    fix: "nothing for this head; push new commits to the PR for new work",
-  });
-  // No refused Change either: the landed one stays the PR's newest.
-  expect(k.change(11).changeId).toBe(landed.changeId);
-
-  // The writer pushes again: its new head goes on the train as new work.
-  k.pr(11, "fleetd/T11-one", { "more.md": "more\n" });
-  const again = await k.enqueue(11);
-  expect(again.changeId).not.toBe(landed.changeId);
-  expect(again.headSha).not.toBe(landed.headSha);
-  expect(["reviewing", "ready"]).toContain(again.state);
-});

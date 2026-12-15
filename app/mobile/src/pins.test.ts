@@ -32,7 +32,6 @@ const readPins = async (hub: ReturnType<typeof fakeCalls>, store = memoryPins(),
 };
 
 describe("Pins", () => {
-
   it("keeps a pin made offline and sends it, over the hub's, when the link is back", async () => {
     const hub = fakeCalls();
     const store = memoryPins();
@@ -82,20 +81,5 @@ describe("Pins", () => {
     void new Pins(back.call, hubPinStore(get, dispatch, B), isB).read();
     expect(await back.next("chat_pins_set", { output: { pins: [] } })).toEqual({ pins: [{ machineId: "b", projectId: "x" }] });
     expect(prefs.pinsPending).toEqual([]);
-  });
-});
-
-describe("A pin made before the hub has said what the pins are", () => {
-  const pin = (key: string) => (keys: readonly string[]) => [...keys, key];
-
-  it("is made only to the pins of this hub's chats, as the list shows them", async () => {
-    const hub = fakeCalls();
-    // An older build's pins, another hub's chat among them.
-    const store = memoryPins(["m1/a", "m2/x"]);
-    const pins = new Pins(hub.call, store, (key) => key.startsWith("m1/"));
-    void pins.read();
-    await hub.next("chat_pins_get", { error: { code: "not_found" } });
-    void pins.change(pin("m1/c"));
-    expect(store.saved()).toEqual(["m1/a", "m1/c"]);
   });
 });

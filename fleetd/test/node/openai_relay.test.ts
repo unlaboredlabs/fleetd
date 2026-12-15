@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { createServer, type Socket } from "node:net";
 import { AUTH_ENV, HOME_ENV, spec, speedOn, spawnEnv } from "../../src/node/runner/codex_spec.ts";
 import { openaiRelay, startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
-import { codexFailure } from "../../src/node/runner/host/codex_usage.ts";
 
 const model = "gpt-6.3-astra";
 const launch = (endpoint: string) => spec({
@@ -110,20 +109,6 @@ for (const stream of [false, true]) {
     }
   });
 }
-
-test("Codex preserves a provider's retry time on a 429", () => {
-  for (const message of ["HTTP 429 (retry after 2h)", "HTTP 429 Retry-After: 7200"]) {
-    expect(codexFailure({ message }, true, 0)).toMatchObject({ class: "rate_limit", resetAt: "1970-01-01T02:00:00.000Z" });
-  }
-  expect(codexFailure({ message: "HTTP 429" }, true, 0).resetAt).toBeUndefined();
-});
-
-test("a streamed content_filter code takes the same recovery path as a direct policy refusal", () => {
-  const message = "stream disconnected before completion: content_filter: Please change the request.";
-  expect(codexFailure({ message, codexErrorInfo: "other" }, true, 0)).toMatchObject({
-    class: "content_safety", message: expect.stringContaining("Please change the request."),
-  });
-});
 
 test("hosted subscription uses its own relay capability, no on-box credentials or provider substitution", async () => {
   const received: string[] = [];

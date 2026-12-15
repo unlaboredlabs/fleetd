@@ -28,10 +28,6 @@ import s from "./Factory.module.css";
 export interface FactoryScreenProps {
   /** The route's project; null is every project. */
   readonly project: ProjectKey | null;
-  /** Fixed "now" for tests. */
-  readonly now?: number;
-  /** Filters to start from instead of the saved ones (tests). */
-  readonly initialFilters?: Filters;
   /** The Factory's tabs, this one Output (FactoryTabs), first among the title row's controls. */
   readonly tabs?: ReactNode;
 }
@@ -46,8 +42,8 @@ const chatHref = (ref: ProjectRef): string => toHash({ id: "project", project: r
 const factoryHref = (ref: ProjectRef | null): string => toHash({ id: "factory", project: ref });
 
 export function FactoryScreen(props: FactoryScreenProps) {
-  const [filters, setFilters] = useState<Filters>(() => props.initialFilters ?? loadFilters());
-  const [nowMs, setNow] = useState(() => props.now ?? Date.now());
+  const [filters, setFilters] = useState<Filters>(loadFilters);
+  const [nowMs, setNow] = useState(Date.now);
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
   const [seen, setSeen] = useState(false);
   const project = props.project;
@@ -74,14 +70,13 @@ export function FactoryScreen(props: FactoryScreenProps) {
   const handleSeen = useCallback(() => setSeen(true), []);
 
   // Never put the last bot’s figures or selection under a new filter.
-  const fixedNow = props.now;
   const changeFilters = (f: Filters) => {
     setFilters(f);
     saveFilters(f);
-    setNow(fixedNow ?? Date.now());
+    setNow(Date.now());
   };
   const changeProject = (p: ProjectKey | null) => {
-    setNow(fixedNow ?? Date.now());
+    setNow(Date.now());
     navigate(factoryHref(p));
   };
 
@@ -95,7 +90,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
       },
       { id: "factory:all", title: "Factory: all bots", group: "actions", enabled: () => project !== null, run: () => changeProject(null) },
     ],
-    [filters, project, fixedNow],
+    [filters, project],
   );
 
   const data: MetricsGetOutput | undefined = query.data;

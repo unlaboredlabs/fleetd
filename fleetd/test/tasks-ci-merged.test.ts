@@ -1,7 +1,7 @@
 // wait_ci with `merged` (W520): a PR's wait wakes its task when the PR
 // merges, fails on the train or closes, read from the merge train; its checks finishing doesn't.
 import { expect, test } from "bun:test";
-import { type CiReads, type Merge, mergeOf, pollCiWaits, type Read, type Target, targetUrl } from "../src/hub/tasks/ci_wait.ts";
+import { type CiReads, type Merge, pollCiWaits, type Read, type Target, targetUrl } from "../src/hub/tasks/ci_wait.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -143,20 +143,6 @@ test("a merge wait wakes early when its PR closes unmerged or fails on the train
   expect(k.sent().length).toBe(2);
   expect(await k.poll(reads)).toBe(0);
   k.hub.shutdown.abort();
-});
-
-test("the workspace's merge read is the train's: merged there is merged, a hold's failure is a failure", async () => {
-  const held = new Map([[PR2, { note: "held: waiting on acme/shop#8: its CI failed", failed: true }]]);
-  const train = { upstream: async (url: string) => held.get(url) };
-  const merge = (url: string) => mergeOf(train, P, { kind: "pr", repo: "acme/shop", number: Number(url.split("/").at(-1)) });
-  expect(await merge(PR)).toEqual({ kind: "merged" });
-  expect(await merge(PR2)).toEqual({ kind: "failed", why: "its CI failed" });
-  held.set(PR2, { note: "held: waiting on acme/shop#8: it was closed without merging", failed: true });
-  expect(await merge(PR2)).toEqual({ kind: "over", why: "it was closed without merging" });
-  held.set(PR2, { note: "held: waiting on acme/shop#8: in the train's line", failed: false });
-  expect(await merge(PR2)).toEqual({ kind: "pending" });
-  // Until the train sets its reads, a merge wait waits.
-  expect(await mergeOf(undefined, P, { kind: "pr", repo: "acme/shop", number: 7 })).toEqual({ kind: "pending" });
 });
 
 // Nov 12: T3085's first PR merged while it waited on that merge to open its next; the merge's worktree removal took

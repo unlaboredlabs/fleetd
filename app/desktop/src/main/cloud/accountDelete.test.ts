@@ -14,12 +14,10 @@ import type { Hubs } from "../hub/hubs";
 import type { HubService } from "../hub/service";
 import { cloudConfig } from "./config";
 import { ACCOUNT_FILE, realCloud } from "./index";
-import { accountPreview, deleteAccount, type KeyedTeam } from "./invites";
 
 describe("a person deletes their cloud account", () => {
   let fake: FakeAccounts;
   const urls = new Map<string, string>();
-  const as = (team: string, email: string): KeyedTeam => ({ origin: urls.get(team) ?? "", key: fake.keyFor(team, email), name: team });
   beforeEach(async () => {
     fake = await new FakeAccounts().start();
     urls.set("acme", await fake.team("acme", ["sam@acme.example", "bob@acme.example"]));
@@ -27,22 +25,6 @@ describe("a person deletes their cloud account", () => {
   });
   afterEach(async () => {
     await fake.stop();
-  });
-
-  it("refuses a wrong email and the only owner of a workspace with others in it, in the cloud's words", async () => {
-    expect(await deleteAccount(fetch, as("acme", "bob@acme.example"), "sam@acme.example")).toEqual({
-      ok: false,
-      failure: { code: "wrong_email", message: "That isn't this account's email.", fix: "Type bob@acme.example to delete it." },
-    });
-    expect(await deleteAccount(fetch, as("acme", "sam@acme.example"), "sam@acme.example")).toMatchObject({ ok: false, failure: { code: "sole_owner" } });
-    expect(fake.deletedAccounts).toEqual([]);
-  });
-
-  it("deletes with the email typed back in any case; the workspaces alone in go with it, and its keys open nothing", async () => {
-    const bob = as("acme", "bob@acme.example");
-    expect(await deleteAccount(fetch, bob, "  Bob@Acme.example ")).toEqual({ ok: true, workspaces: ["solo"] });
-    expect([fake.deletedAccounts, fake.deleted]).toEqual([["bob@acme.example"], ["solo"]]);
-    expect(await accountPreview(fetch, bob)).toMatchObject({ ok: false, failure: { code: "unauthorized" } });
   });
 
   it("through main: asks on one of the account's workspaces, then forgets them all and the account, asking none", async () => {

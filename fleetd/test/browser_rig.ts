@@ -18,7 +18,7 @@ import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
 /** Where Playwright's builds may be: the environment's PLAYWRIGHT_BROWSERS_PATH (a sandbox box's), then its default. */
-export const playwrightDirs = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), ".cache", "ms-playwright")].filter(
+const playwrightDirs = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), ".cache", "ms-playwright")].filter(
   (d): d is string => !!d && d !== "0",
 );
 /** FLEETD_TEST_CHROME (CI's own Chrome), else Playwright's headless shell. */

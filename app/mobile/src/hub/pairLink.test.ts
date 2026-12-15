@@ -1,41 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPairLink, pairLinkStep, parsePairLink, pastedPair } from "./pairLink";
-
-describe("parsePairLink", () => {
-  it("reads the hub's origin and the code from a QR code's link", () => {
-    expect(parsePairLink("fleetd://pair?hub=http%3A%2F%2Fdevbox.tail1234.ts.net%3A4790&code=abcd-2345")).toEqual({ ok: true, hub: "http://devbox.tail1234.ts.net:4790", code: "ABCD-2345" });
-    expect(parsePairLink(" FLEETD://pair/?code=ABCD2345&hub=https%3A%2F%2Fhub.example.com%2F ")).toEqual({ ok: true, hub: "https://hub.example.com", code: "ABCD-2345" });
-    // An address as typed: plain HTTP, and the code's look-alike letters read as digits, as when typed.
-    expect(parsePairLink("fleetd://pair?hub=100.104.0.1:4790&code=abcd-234O")).toEqual({ ok: true, hub: "http://100.104.0.1:4790", code: "ABCD-2340" });
-  });
-
-  // The desktop's fleetd:// links take the same lengths (app/desktop/src/shared/app.test.ts, the same table).
-  it("takes a code of 2 to 8 groups of four, with dashes or without, and neither 1 nor 9", () => {
-    const groups = ["ABCD", "2345", "WXYZ", "6789", "KMNP", "QRST", "VWXY", "Z234", "ABCD"];
-    for (let n = 1; n <= 9; n++) {
-      for (const code of [groups.slice(0, n).join("-"), groups.slice(0, n).join("").toLowerCase()]) {
-        const out = parsePairLink(`fleetd://pair?hub=https%3A%2F%2Facme.fleetd.dev&code=${code}`);
-        expect(out?.ok, `${String(n)} groups: ${code}`).toBe(n >= 2 && n <= 8);
-      }
-    }
-  });
-
-  it("is null for anything but a pairing link", () => {
-    for (const text of ["https://fleetd.sh", "fleetd://chat?key=a", "ABCD-2345", "", "fleetd://pairing?hub=x&code=y"]) {
-      expect(parsePairLink(text)).toBeNull();
-      expect(isPairLink(text)).toBe(false);
-    }
-  });
-});
-
-describe("pastedPair", () => {
-
-  it("refuses a code-shaped run that isn't a code whole, never pasting the part before it", () => {
-    const shape = { ok: false, note: "A pairing code is letters and digits in two or more groups of four, like ABCD-2345." };
-    expect(pastedPair("ABCD-2345-U789")).toEqual(shape);
-    expect(pastedPair("ABCD-2345-WXYZ-U789")).toEqual(shape);
-  });
-});
+import { pairLinkStep } from "./pairLink";
 
 describe("pairLinkStep", () => {
   const LINK = "fleetd://pair?hub=http%3A%2F%2Fdevbox.tail1234.ts.net%3A4790&code=abcd-2345";

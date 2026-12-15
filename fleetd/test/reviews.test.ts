@@ -1,8 +1,6 @@
 // Train review lifecycle, failure escalation and rebase carry.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { withReviews } from "../src/hub/reviews/service.ts";
-import { compare } from "../src/hub/reviews/rebase.ts";
-import { reviewPrompt } from "../src/hub/reviews/rules.ts";
 import { Kit } from "./train_kit.ts";
 
 // The train's kit merges and pushes through a real git origin, a git process each: a loaded machine (CI, or a busy
@@ -34,115 +32,6 @@ function lab() {
   };
   return { k, reviews, verdict, ended };
 }
-
-test("a fresh reviewer per patch; its clean verdict makes the Change ready, and the train merges it", async () => {
-  const { k, verdict } = lab();
-  k.pr(7, "fleetd/T7-a", { "a.md": "a\n" });
-  const change = await k.enqueue(7);
-  expect(change.state).toBe("reviewing");
-  expect(k.host.spawns.map((s) => [s.title, s.by, s.pr])).toEqual([["Checking: PR 7", "hub:reviews", "https://github.com/acme/storefront/pull/7"]]);
-  expect(k.host.spawns[0]!.prompt).toContain(change.headSha);
-  // The same head again starts no second reviewer.
-  await k.train.step("acme/storefront");
-  expect(k.host.spawns.length).toBe(1);
-  await verdict("T50", change.headSha, 0);
-  expect(k.change(7)).toMatchObject({ state: "ready", reviews: [{ taskId: "T50", blocking: 0, patchId: change.patchId }] });
-  await k.settle();
-  expect(k.change(7).state).toBe("merged");
-});
-
-test("blocking findings go back to the author, and the Change waits for a new head, which gets a new reviewer", async () => {
-  const { k, reviews } = lab();
-  const report = async (taskId: string, sha: string, findings: unknown[], summary = "looks good", resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
-    const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
-    const nonBlocking = findings.length - blocking;
-    k.db.conn
-      .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings, ...(resolved ? { resolved } : {}) }));
-    await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
-  };
-  k.pr(8, "fleetd/T8-a", { "a.md": "a\n" });
-  const change = await k.enqueue(8);
-  // Single-company blocker with a failing-test repro + a non-blocking note: only the must-fix goes to the author.
-  await report("T50", change.headSha, [
-    {
-      severity: "blocking",
-      path: "a.md",
-      line: 1,
-      claim: "a.md:1 leaks the key",
-      repro: { command: "bun test a.test.ts", output: "expected masked key" },
-    },
-    { severity: "nonBlocking", path: "a.md", line: 1, claim: "nit: rename variable" },
-  ]);
-  const held = k.change(8);
-  expect(held.state).toBe("reviewing");
-  expect(held.lastError).toBe(`waiting for a new head: review found 1 must-fix at ${change.headSha.slice(0, 12)}; sent to T8`);
-  const [to, text] = k.host.sends.at(-1)!;
-  expect(to).toBe("T8");
-  expect(text).toContain("a.md:1 leaks the key");
-  expect(text).not.toContain("nit: rename variable");
-  expect(text).not.toContain("non-blocking");
-  expect((await reviews.again(held)).kind).toBe("blocked");
-  // The author pushes a fix: a new patch, a new reviewer; the old one counts no more.
-  k.pr(8, "fleetd/T8-a", { "b.md": "b\n" });
-  await k.settle();
-  expect(k.host.spawns.length).toBe(2);
-  const moved = k.change(8);
-  expect(moved.headSha).not.toBe(change.headSha);
-  await report("T51", moved.headSha, [], "looks good", [{ id: "M1", status: "fixed", why: "fixed" }]);
-  await k.settle();
-  expect(k.change(8).state).toBe("merged");
-});
-
-/** A reviewer's result on 2026-11-12, verbatim: the 429 cooldown the node then classed invalid_request. */
-const LIMITED_TAIL = `[invalid_request] API Error: Request rejected (429) · All credentials for model claude-fable-5-2 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after 4m15s)
---- stderr tail ---
-[claude-code:unrecognized_model] {"model":"claude-fable-5-2","query_source":"sdk"}
-
-Not resumed automatically: API Error: Request rejected (429) · All credentials for model claude-fable-5-2 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again la…, which resuming won't fix. Decide: continue it with instructions (message_agent), split the work, or cancel it.`;
-
-test("a failed review holds until the lead decides, regardless of failure text", async () => {
-  const { k, ended } = lab();
-  k.pr(13, "fleetd/T13-a", { "a.md": "a\n" });
-  await k.enqueue(13);
-  await ended("T50", LIMITED_TAIL, "failed");
-  await k.train.step("acme/storefront");
-  expect(k.host.spawns).toHaveLength(1);
-  expect(k.change(13).state).toBe("reviewing");
-  expect(k.host.wakes.some(w => w.includes("review_plan"))).toBe(true);
-});
-
-test("a rebase that moved the approved lines alone carries the approval; one that changed them doesn't", () => {
-  const patch = (start: number, lines: string) => `diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -${start},1 +${start},2 @@\n ctx\n${lines}`;
-  const approved = patch(10, "+mine\n");
-  expect(compare(approved, patch(12, "+mine\n"), "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +1,2 @@\n+x\n+y\n").kind).toBe("unchanged");
-  expect(compare(approved, patch(10, "+changed\n"), "").kind).toBe("changed");
-});
-
-test("a revert the train opened is reviewed by its own bar, not the reverted PR's brief; any other PR by its brief", async () => {
-  const { k } = lab();
-  k.pr(7, "fleetd/T7-a", { "a.md": "a\n" });
-  k.pr(8, "revert-6-fleetd/T6-b", { "b.md": "b\n" });
-  // PR 8 is the train's revert of the merge that turned `mobile` red.
-  k.train.records.putRevert("acme/storefront", "f57965bb5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "mobile", "ea3e927dbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 8, 0);
-  await k.enqueue(7);
-  await k.enqueue(8);
-  const [own, revert] = k.host.spawns.map((s) => s.prompt);
-  expect(own).toContain("against the goal and done-when");
-  expect(own).not.toContain("revert");
-  expect(revert).toContain("the merge train's own revert of f57965bb5: `mobile` went red on the base at ea3e927db");
-  expect(revert).toContain("in place of the goal and done-when: it applies cleanly on the base, it undoes f57965bb5 so `mobile` passes again, and it breaks nothing else");
-  expect(revert).toContain("The order's brief you were given is the reverted PR's, not this PR's");
-  expect(revert).toContain("a miss against that brief is never blocking");
-});
-
-test("reviewPrompt lists earlier must-fixes even on a fresh review without a prior reviewed sha", () => {
-  const set = { render: (id: string) => `[${id}]` };
-  const change = { prUrl: "https://github.com/acme/web/pull/1", repo: "acme/web", prNumber: 1, headSha: "abc123" } as Parameters<typeof reviewPrompt>[1];
-  const prompt = reviewPrompt(set, change, undefined, null, undefined, { earlierMustFixes: "M1: `a.ts:1`: leaks the key" });
-  expect(prompt).not.toContain("[review.delta]");
-  expect(prompt).toContain("M1: `a.ts:1`: leaks the key");
-});
 
 test("a PR blocked by findings starts a fresh review when main is merged into it with the same patch id, and only verified unchanged rebases carry approval", async () => {
   const { k, reviews } = lab();

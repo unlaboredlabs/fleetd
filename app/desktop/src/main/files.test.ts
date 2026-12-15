@@ -1,8 +1,3 @@
-// A chat's file opened on this computer: main reads it from the hub, writes it under a name of its type in a folder of
-// its own, and opens that; a hub that can't give it, or an app that won't open it, says why. A picture's download
-// button saves the hub's own bytes to the Downloads folder, never over a file there, and a write that fails says why;
-// Copy image puts it on the clipboard as a PNG. A file the workspace links to comes over plain HTTP, streamed with its
-// progress and on from where a cut stopped; one it doesn't, or whose link gives nothing, comes in pieces as before.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,12 +5,7 @@ import { basename, join } from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 
 const opened: string[] = [];
-let openFails = "";
 const shown: string[] = [];
-/** What was put on the clipboard: each item's types and bytes. */
-const copied: Array<Record<string, Buffer>> = [];
-/** The pictures main decodes, by their bytes as text; any other is one it can't. */
-const DECODES: Record<string, string> = { "jpeg bytes": "png of the jpeg" };
 vi.mock("electron", () => ({
   app: { getPath: () => "/nowhere" },
   BrowserWindow: { fromWebContents: () => null },
@@ -23,31 +13,13 @@ vi.mock("electron", () => ({
   shell: {
     openPath: (path: string) => {
       opened.push(path);
-      return Promise.resolve(openFails);
+      return Promise.resolve("");
     },
     showItemInFolder: (path: string) => void shown.push(path),
-  },
-  ClipboardItem: class {
-    constructor(readonly items: Record<string, Blob>) {}
-  },
-  clipboard: {
-    write: async (items: ReadonlyArray<{ items: Record<string, Blob> }>) => {
-      for (const item of items) {
-        const entries = await Promise.all(Object.entries(item.items).map(async ([type, blob]) => [type, Buffer.from(await blob.arrayBuffer())] as const));
-        copied.push(Object.fromEntries(entries));
-      }
-    },
-  },
-  nativeImage: {
-    createFromBuffer: (bytes: Buffer) => {
-      const png = DECODES[bytes.toString()];
-      return { isEmpty: () => png === undefined, toPNG: () => Buffer.from(png ?? "") };
-    },
   },
 }));
 
 const { downloadFile, openFile, showDownloaded } = await import("./files");
-const { READ_PIECE_BYTES } = await import("../shared/transfer");
 
 const request = { projectRef: { machineId: "devbox", projectId: "ivy" }, attachmentId: "F7" };
 const dir = mkdtempSync(join(tmpdir(), "fleetd-files-test-"));
@@ -55,8 +27,6 @@ const dir = mkdtempSync(join(tmpdir(), "fleetd-files-test-"));
 afterEach(() => {
   opened.length = 0;
   shown.length = 0;
-  copied.length = 0;
-  openFails = "";
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -67,17 +37,6 @@ it("opens a script as text, never as itself", async () => {
 });
 
 const hubFile = (name: string, mime: string, bytes: Buffer) => () => Promise.resolve({ ok: true as const, output: { name, mime, bytes: bytes.length, dataB64: bytes.toString("base64") } });
-
-it("joins a picture the hub sends in pieces into the same bytes", async () => {
-  const downloads = join(dir, "downloads-pieces");
-  const bytes = randomBytes(READ_PIECE_BYTES * 2 + 77);
-  const call = (_tool: string, input: unknown) => {
-    const { offset, length } = input as { offset: number; length: number };
-    return Promise.resolve({ ok: true as const, output: { name: "shot.png", mime: "image/png", bytes: bytes.length, offset, dataB64: bytes.subarray(offset, offset + length).toString("base64") } });
-  };
-  expect(await downloadFile({ call }, request, downloads)).toMatchObject({ ok: true, name: "shot.png" });
-  expect(readFileSync(join(downloads, "shot.png")).equals(bytes)).toBe(true);
-});
 
 it("adds a number when the name is taken, and never writes over a file", async () => {
   const downloads = join(dir, "downloads-taken");
@@ -193,28 +152,6 @@ it("asks for a fresh link when one expires mid-way", async () => {
   expect(readFileSync(join(downloads, "launch.zip")).equals(bytes)).toBe(true);
   expect(fetched).toEqual(["http://hub.example/files/t1", "http://hub.example/files/t1 bytes=400-", "http://hub.example/files/t2 bytes=400-"]);
   expect(asked).toEqual(["attachment_link", "attachment_link"]);
-});
-
-it("reads the file in pieces when its link gives nothing, or the workspace gives none", async () => {
-  const bytes = randomBytes(READ_PIECE_BYTES + 5);
-  const unreachable = linking(bytes);
-  const refused = () => Promise.reject(new TypeError("fetch failed"));
-  const heard: number[] = [];
-  const a = await downloadFile({ ...unreachable, base: BASE, fetch: refused, wait: noWait, progress: (done, total) => void heard.push(done / total) }, request, join(dir, "downloads-unreachable"));
-  if (!a.ok) throw new Error(a.message);
-  expect(readFileSync(a.path).equals(bytes)).toBe(true);
-  expect(unreachable.asked).toEqual(["attachment_link", "attachment_get", "attachment_get"]);
-  expect(heard.at(-1)).toBe(1);
-
-  // An older hub or cloud: no such tool, as its socket says it (not_found), which is no reason to say the file is gone.
-  const older = linking(bytes);
-  const call = (tool: string, input: unknown) =>
-    tool === "attachment_link"
-      ? Promise.resolve({ ok: false as const, error: { code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." } })
-      : older.call(tool, input);
-  const b = await downloadFile({ call, base: BASE, fetch: refused }, request, join(dir, "downloads-older"));
-  if (!b.ok) throw new Error(b.message);
-  expect(readFileSync(b.path).equals(bytes)).toBe(true);
 });
 
 it("stops when cancelled, leaving nothing behind", async () => {

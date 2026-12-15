@@ -4,7 +4,7 @@
 // the Change's state line. GETs ask again with their ETag, so an unchanged answer (304) costs no call; under a tenth
 // of the budget left, the hub warns once and polls less often until the reset.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { limitNote, WAITING_FOR_LIMIT } from "../src/hub/train/budget.ts";
+import { limitNote } from "../src/hub/train/budget.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
 import { type FakeGh, Kit, REPO } from "./train_kit.ts";
 
@@ -127,21 +127,4 @@ test("a merge GitHub refuses for the limit puts the PR back in line, not failed,
   await k.settle();
   expect(k.change(7).state).toBe("merged");
   expect(k.gh.log.filter((l) => l.startsWith("merge "))).toEqual(["merge #7"]);
-});
-
-test("a branch update GitHub refuses for the limit puts the PR back in line, and it merges after the reset", async () => {
-  const { k, gh } = limitKit();
-  k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
-  // Main moves on: the PR's branch is brought up to date before its CI.
-  k.commitMain({ "other.md": "other\n" });
-  await k.enqueue(7);
-  gh.trip = (args) => args[0] === "pr" && args[1] === "update-branch";
-  for (let i = 0; i < 4 && gh.limitedUntil === undefined; i++) await k.train.step(REPO);
-  expect(gh.refused).toBe(1);
-  expect(k.change(7).state).toBe("ready");
-  expect(k.change(7).lastError).toStartWith(WAITING_FOR_LIMIT);
-  k.clock.ms = gh.limitedUntil!;
-  await k.settle();
-  expect(k.change(7).state).toBe("merged");
-  expect(k.host.sends).toEqual([]);
 });

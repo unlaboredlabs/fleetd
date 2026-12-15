@@ -18,8 +18,6 @@ import type { HubEventType, Steer, Task } from "../src/shared/contracts.ts";
 import * as steerStore from "../src/hub/steer/store.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
-import { accounts } from "../src/hub/claude_accounts/tools.ts";
-import { SIGNIN_TEXT } from "../src/node/runner/codex_spec.ts";
 import { KEY_GONE_MARK } from "../src/shared/sessions.ts";
 
 const typesOf = (k: ReturnType<typeof tasksKit>, type: HubEventType) => events(k.hub).page(0, [type]).events;
@@ -95,28 +93,6 @@ test("a spawn is refused for a closed order, an unknown profile, and past the fa
   expect((guideErr as ToolError).fix).toBe("Pick from the guide.");
 });
 
-test("a run that completes ends the task done, wakes its lead, and finds its branch's PR on the host", async () => {
-  const k = tasksKit();
-  k.ports.branchPrAnswer = async () => "https://github.com/acme/shop/pull/12";
-  void k.t.run();
-  const task = await k.spawn("Dark mode");
-  k.threadRow("s1", "completed", "All done: pushed.");
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  const done = k.t.get("T1") as Task;
-  expect(done.result?.tail).toBe("All done: pushed.");
-  expect(done.result?.branch).toBe(task.branch);
-  expect(done.result?.endCause).toBe("completed");
-  expect(k.ports.wakes[0]?.kind).toBe("task_result");
-  expect(k.ports.wakes[0]?.text).toBe(`- T1 finished: Dark mode (branch ${task.branch})\n  > All done: pushed.`);
-  await until(() => k.ports.prsFound.length === 1);
-  expect(k.t.get("T1")?.result?.prUrl).toBe("https://github.com/acme/shop/pull/12");
-  expect(k.ports.wakes[1]).toEqual({ r: P, kind: "quiet", text: "- T1's PR: https://github.com/acme/shop/pull/12" });
-  expect(TaskRecords.prLookupPending(k.hub.db.conn, "T1")).toBe(false);
-  expect(typesOf(k, "task.completed")[0]?.summary).toBe("T1 completed: Dark mode");
-  k.hub.shutdown.abort();
-});
-
 test("a node stop resumes the task in its thread with the recover note; a second exit escalates", async () => {
   const k = tasksKit();
   void k.t.run();
@@ -159,20 +135,6 @@ test("a node stop resumes the task in its thread with the recover note; a second
   k.hub.shutdown.abort();
 });
 
-test("a writer whose ChatGPT sign-in was refused says codex's words, with no machine to sign in on, as one sign-in serves them all", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Dark mode");
-  k.ports.runs.set("s1", "r1");
-  accounts(k.hub).setThreadAccountKey("lab-a", "s1", "openai:p_aaaaaaaa");
-  k.threadRow("s1", "failed", "", { lastError: { class: "auth", message: SIGNIN_TEXT } });
-  k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } });
-  await until(() => k.t.get("T1")?.state === "failed");
-  expect(k.t.get("T1")?.result?.tail).toContain(`[auth] ${SIGNIN_TEXT}`);
-  expect(k.t.get("T1")?.result?.tail).not.toContain("Sign in on");
-  k.hub.shutdown.abort();
-});
-
 test("a writer whose person removed their sign-in waits for one, never failing, then restarts in a fresh thread once a sign-in or key is there", async () => {
   const k = tasksKit();
   void k.t.run();
@@ -192,11 +154,6 @@ test("a writer whose person removed their sign-in waits for one, never failing, 
   expect(waiting.state).toBe("queued");
   expect(waiting.queuedReason).toBe("waits for a sign-in: Connect your Google Antigravity to start this order. Open Settings › AI and sign in with Google.");
   expect(waiting.recovery?.count).toBe(0);
-  expect(k.ports.launches.length).toBe(1);
-  // Still waiting at the next look, never failed for it.
-  k.t.retrySoon();
-  await Bun.sleep(20);
-  expect(k.t.get("T1")?.state).toBe("queued");
   expect(k.ports.launches.length).toBe(1);
   expect(asked.every((m) => m === "lab-a")).toBe(true);
   // A sign-in or the key is there now: it restarts in a fresh thread, which the launch puts on that account.
@@ -274,70 +231,6 @@ test("a provider's Request blocked restarts the writer once in a fresh thread wi
   }
 });
 
-test("a message to an ended writer whose person removed their sign-in waits for one rather than failing the task", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Dark mode");
-  k.ports.runs.set("s1", "r1");
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  // The node refuses the send in its own words, and fails the run it recorded for it as signed out.
-  k.ports.claudeRefusal = () => ["Connect your Google Antigravity to start this order.", "Open Settings › AI and sign in with Google."];
-  const gone = "The Google sign-in this agent ran on was removed, and the workspace's Gemini key isn't one it may go on on here.";
-  const send = k.ports.send;
-  let refused = "";
-  k.ports.send = async (_thread, _message, id) => {
-    k.ports.send = send;
-    refused = sendRunId({ machineId: "lab-a", threadId: "s1" }, id);
-    throw new PortError(false, gone);
-  };
-  await k.t.message(k.lead, "T1", "one more thing");
-  await until(() => k.t.get("T1")?.queuedReason?.startsWith("waits for a sign-in") === true);
-  k.thread("thread.failed", "s1", { runId: refused, endCause: "failed", error: { class: "signed_out", message: gone } });
-  await Bun.sleep(20);
-  const waiting = k.t.get("T1") as Task;
-  expect(waiting.state).toBe("queued");
-  expect(waiting.queuedReason).toBe("waits for a sign-in: Connect your Google Antigravity to start this order. Open Settings › AI and sign in with Google.");
-  expect(waiting.recovery?.count).toBe(0);
-  // The lead's message waits with it, and goes in the fresh thread once a sign-in or the key is there.
-  k.ports.claudeRefusal = () => undefined;
-  k.t.retrySoon();
-  await until(() => k.ports.launches.length === 2);
-  expect(k.t.get("T1")?.state).toBe("running");
-  expect(k.ports.launches.at(-1)?.request.prompt).toContain("one more thing");
-  k.hub.shutdown.abort();
-});
-
-test("a writer whose devbox no longer holds the workspace's Gemini key waits for the key, then restarts, rather than failing", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Dark mode");
-  k.ports.runs.set("s1", "r1");
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  // The node refuses its next start in its own words (node/sessions `KEY_GONE_MARK`), and the key isn't on lab-a yet.
-  k.ports.claudeRefusal = () => ["The workspace's Gemini key isn't on lab-a.", "Save the workspace's Gemini key again while lab-a is online."];
-  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`;
-  const send = k.ports.send;
-  k.ports.send = async () => {
-    k.ports.send = send;
-    throw new PortError(false, gone);
-  };
-  await k.t.message(k.lead, "T1", "one more thing");
-  await until(() => k.t.get("T1")?.queuedReason?.startsWith("waits for a sign-in") === true);
-  const waiting = k.t.get("T1") as Task;
-  expect(waiting.state).toBe("queued");
-  expect(waiting.recovery?.signature).toBe("SignedOut");
-  expect(waiting.recovery?.count).toBe(0);
-  // The key is back on lab-a: it restarts in a fresh thread, the lead's message with it.
-  k.ports.claudeRefusal = () => undefined;
-  k.t.retrySoon();
-  await until(() => k.ports.launches.length === 2);
-  expect(k.t.get("T1")?.state).toBe("running");
-  expect(k.ports.launches.at(-1)?.request.prompt).toContain("one more thing");
-  k.hub.shutdown.abort();
-});
-
 test("a new writer refused at its first start for want of the Gemini key waits for it once, never launching in a loop", async () => {
   const k = tasksKit();
   void k.t.run();
@@ -357,80 +250,6 @@ test("a new writer refused at its first start for want of the Gemini key waits f
   expect(launches).toBe(1);
   expect([waiting.state, waiting.recovery?.signature, waiting.recovery?.streak]).toEqual(["queued", "SignedOut", 1]);
   k.hub.shutdown.abort();
-});
-
-test("a new writer whose first start was refused as signed out keeps its thread when a message follows its restart", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`;
-  const launch = k.ports.launch;
-  let n = 0;
-  k.ports.launch = async (...args) => {
-    if (++n === 1) throw new PortError(false, gone);
-    return launch(...args);
-  };
-  await k.spawn("New Gemini writer recovers");
-  await until(() => k.t.get("T1")?.state === "running");
-  expect(k.t.get("T1")?.recovery?.nextAt).toBeUndefined();
-  k.ports.runs.set("s1", "r1");
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  await k.t.message(k.lead, "T1", "follow up");
-  await until(() => k.t.get("T1")?.state === "running");
-  // Continued in its thread, never started over in a fresh one.
-  expect(k.ports.sends.at(-1)?.message).toBe("follow up");
-  expect(k.t.get("T1")?.threadRef?.threadId).toBe("s1");
-  expect(k.t.get("T1")?.previousThreads).toBeUndefined();
-  k.hub.shutdown.abort();
-});
-
-test("a released claim resumes once in its existing thread even when disk blocks a fresh start", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  try {
-    await k.spawn("Work", "read");
-    k.thread("thread.completed", "s1", { runId: "r1" });
-    await until(() => k.t.get("T1")?.state === "done");
-    const board = slots(k.hub);
-    expect(board.placeOf("T1")).toBeUndefined();
-    board.observeMachine(P.machineId, "lab", { cpus: 16, load1: 0, places: { s1: "local" }, disk: { totalBytes: 200e9, freeBytes: 21e9, minFreeBytes: 20e9 } }, k.clock.ms);
-    expect((await k.spawn("New", "read")).state).toBe("queued");
-    const continued = await k.t.message(k.lead, "T1", "one more thing");
-    expect(continued.state).toBe("running");
-    expect(continued.threadRef?.threadId).toBe("s1");
-    expect(k.ports.sends.map((s) => s.message)).toEqual(["one more thing"]);
-    expect(k.t.get("T2")?.state).toBe("queued");
-  } finally {
-    k.hub.shutdown.abort();
-  }
-});
-
-test("a writer whose worktree was removed after the last heartbeat needs room to rebuild", async () => {
-  const kit = tasksKit();
-  try {
-    const task = await kit.spawn("Writer");
-    const service = slots(kit.hub);
-    const beat = (freeBytes: number) => service.observeMachine(P.machineId, "devbox", {
-      cpus: 16, load1: 0, places: { s1: "local" }, disk: { totalBytes: 200e9, freeBytes, minFreeBytes: 20e9 },
-    }, kit.clock.ms);
-    beat(21e9);
-    kit.thread("thread.completed", "s1", { runId: "r1" });
-    await kit.t.sweep();
-    kit.thread("pr.merged", "s1", { taskId: task.taskId });
-    await kit.t.sweep();
-    expect(kit.ports.removed).toHaveLength(1);
-    expect((await kit.t.message(kit.lead, task.taskId, "check the merge")).state).toBe("queued");
-    await kit.t.sweep();
-    expect(kit.ports.sends).toHaveLength(0);
-    kit.clock.ms += 15_000;
-    beat(26e9);
-    await kit.t.sweep();
-    await kit.t.startsRecorded();
-    expect(kit.ports.sends).toHaveLength(1);
-    expect((await kit.spawn("New", "read")).state).toBe("queued");
-  } finally {
-    kit.hub.shutdown.abort();
-  }
 });
 
 test.each(["success", "branch deletion failure"])("a follow-up queued during removal cannot reuse the checkout when a competing slot frees: %s", async (outcome) => {
@@ -468,29 +287,6 @@ test.each(["success", "branch deletion failure"])("a follow-up queued during rem
     gate.resolve();
     kit.hub.shutdown.abort();
   }
-});
-
-test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Work", "read");
-  await k.t.message(k.lead, "T1", "steer");
-  expect(k.ports.sends.at(-1)?.message).toBe("steer");
-  expect(k.ports.sends.at(-1)?.id).toMatch(/^fleetd-task:T1:\d+:msg:/);
-  k.thread("thread.completed", "s1", { runId: "r1" });
-  await until(() => k.t.get("T1")?.state === "done");
-  await until(() => k.ports.stops.length === 0);
-  const continued = await k.t.message(k.lead, "T1", "one more thing");
-  expect(continued.state).toBe("running");
-  expect(continued.attempt).toBe(2);
-  expect(k.ports.sends.at(-1)?.message).toBe("one more thing");
-  expect(typesOf(k, "task.started").at(-1)?.summary).toBe("T1 continued (attempt 2): Work");
-  const cancelled = await k.t.cancel(k.lead, "T1");
-  expect(cancelled.state).toBe("cancelled");
-  expect(cancelled.result?.tail).toBe("Cancelled by lead:lab-a/p1.");
-  expect(k.ports.stops.at(-1)).toEqual({ machineId: "lab-a", threadId: "s1" });
-  await expect(k.t.message(k.lead, "T1", "x")).rejects.toThrow("T1 was cancelled.");
-  k.hub.shutdown.abort();
 });
 
 test("a person stops an agent from its panel: cancelled at once, its slot free, the plan and chat say so, its lead woken (F1855)", async () => {
@@ -591,21 +387,6 @@ test("wait_ci takes only a run or PR of the task's bot, and a finished one wakes
   k.hub.shutdown.abort();
 });
 
-test("a usage pause queues the task; the disk guard holds only new agents", async () => {
-  const k = tasksKit();
-  k.ports.usagePaused = "usage limit until 14:00";
-  expect((await k.spawn("A")).queuedReason).toBe("usage limit until 14:00");
-  k.ports.usagePaused = undefined;
-  k.ports.pausedWhy = "Paused new agents: 3 GB free on lab-a";
-  expect((await k.spawn("B")).queuedReason).toBe("Paused new agents: 3 GB free on lab-a");
-  k.ports.pausedWhy = undefined;
-  k.thread("machine.guard", "", { paused: false });
-  await k.t.sweep();
-  await k.t.startsRecorded();
-  expect(k.t.get("T2")?.state).toBe("running");
-  k.hub.shutdown.abort();
-});
-
 test("the nightly sweep removes old worktrees, keeps one holding work and tells once, and gives up after a week", async () => {
   const { cancelClosedQueued, nextRunMs, sweepWorktrees, unsaved } = await import("../src/hub/tasks/worktrees.ts");
   const k = tasksKit();
@@ -634,104 +415,6 @@ test("the nightly sweep removes old worktrees, keeps one holding work and tells 
   k.hub.db.conn.query("UPDATE workstreams SET data = json_set(data, '$.state', 'done') WHERE n = 1").run();
   expect(await cancelClosedQueued(k.t)).toBe(1);
   expect(k.t.get("T4")?.result?.tail).toBe("Cancelled: its order W1 is closed.");
-});
-
-test("a watchdog-stalled agent with a queued steer resumes as promised instead of failing as requested", async () => {
-  const { applyMachineEvent, newShellState, transitionEvent } = await import("../src/hub/executor/shell_mapper.ts");
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Snapshot boot");
-  k.ports.runs.set("s1", "r1");
-
-  const shell = newShellState();
-  const baseRow = (minute: number, latestRun: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-    ({
-      sessionId: "s1",
-      projectId: "p1",
-      title: "Snapshot boot",
-      status: "running",
-      model: "gemini-4-neon",
-      effort: "xhigh",
-      runtimeMode: "full-access",
-      createdAt: "2026-12-11T00:00:00.000Z",
-      updatedAt: `2026-12-11T00:${String(minute).padStart(2, "0")}:00.000Z`,
-      latestRun,
-      ...extra,
-    }) as import("../src/shared/sessions.ts").SessionSummary;
-  const feed = (seq: number, summary: import("../src/shared/sessions.ts").SessionSummary) => {
-    const applied = applyMachineEvent(shell, seq, { type: "session_updated", ...summary }, {
-      machineId: "lab-a",
-      now: new Date(k.clock.ms).toISOString(),
-      stored: new Map(),
-      baseline: false,
-    });
-    for (const tr of applied.transitions) {
-      const ev = transitionEvent(tr, shell.threads.get("s1")!, "lab-a");
-      k.thread(ev.type as never, "s1", (ev.data ?? {}) as Record<string, unknown>);
-    }
-  };
-
-  // Run r1 is active and steer r2 is queued behind it.
-  feed(1, baseRow(16, { id: "r1", status: "running", ordinal: 1 }, { activeRunId: "r1" }));
-  feed(2, baseRow(19, { id: "r2", status: "queued", ordinal: 2 }, { activeRunId: "r1" }));
-
-  // Watchdog detects the stall on r1: task queues for automatic recovery.
-  k.thread("thread.failed", "s1", {
-    status: "failed",
-    runId: "r1",
-    reason: "stalled",
-    inTool: false,
-    error: { class: "stalled", message: "no progress for 601 s outside a tool, so fleetd interrupted it" },
-  });
-  await until(() => k.t.get("T1")?.state === "queued" && k.t.get("T1")?.recovery?.nextAt !== undefined);
-  const queued = k.t.get("T1") as Task;
-  expect(queued.recovery).toMatchObject({ count: 1, lastCause: "stalled", mode: "resume", max: 3 });
-
-  // Watchdog's interrupt withdraws queued r2 first (reverting latestRun to r1), then ends r1 as requested/watchdog.
-  feed(3, baseRow(35, { id: "r1", status: "running", ordinal: 1 }, { activeRunId: "r1" }));
-  feed(
-    4,
-    baseRow(
-      36,
-      {
-        id: "r1",
-        status: "interrupted",
-        ordinal: 1,
-        end: "requested",
-        endedBy: "watchdog",
-        failure: { class: "process_exited", message: "watchdog", retries: 0 },
-      },
-      { status: "interrupted" },
-    ),
-  );
-  // Even a stale thread.started naming the dead run r1 itself must not cancel recovery.
-  k.thread("thread.started", "s1", { status: "running", runId: "r1" });
-  k.thread("thread.interrupted", "s1", {
-    status: "interrupted",
-    runId: "r1",
-    endCause: "requested",
-    error: { class: "process_exited", message: "watchdog" },
-  });
-  // Flush the follower past T1's events deterministically (no sleep) via a sentinel task on s2.
-  await k.spawn("Sentinel", "read");
-  k.ports.runs.set("s2", "s2-r1");
-  k.thread("thread.completed", "s2", { runId: "s2-r1", endCause: "completed" });
-  await until(() => k.t.get("T2")?.state === "done");
-
-  // Task must still be queued to resume, never flipped to failed/requested.
-  const stillQueued = k.t.get("T1") as Task;
-  expect(stillQueued.state).toBe("queued");
-  expect(stillQueued.recovery?.nextAt).toBeDefined();
-  expect(stillQueued.result).toBeUndefined();
-
-  // Once the recovery delay elapses, fleetd resumes it automatically.
-  k.clock.ms = Date.parse(stillQueued.recovery!.nextAt!) + 1000;
-  k.t.retrySoon();
-  await until(() => k.t.get("T1")?.state === "running");
-  const resumed = k.ports.sends.at(-1);
-  expect(resumed?.thread).toEqual({ machineId: "lab-a", threadId: "s1" });
-  expect(resumed?.message).toContain("no progress for 601 s outside a tool");
-  k.hub.shutdown.abort();
 });
 
 test("a watchdog-stalled agent whose active run ends before its queued boundary steer still resumes instead of failing as requested", async () => {

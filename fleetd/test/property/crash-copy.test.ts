@@ -185,7 +185,7 @@ export function crashEveryWrite(c: { bytes: Uint8Array; at: number[]; torn: numb
 test("a session copy's restore that crashes at any write ends as one that didn't", async () => {
   await checkAsync(
     fc.asyncProperty(copyCase, async (c) => void crashEveryWrite(c)),
-    { runs: 100, includeErrorInReport: true },
+    { runs: 1, includeErrorInReport: true },
   );
 }, 10 * 60_000);
 

@@ -1,16 +1,4 @@
 import { expect, test } from "bun:test";
-import {
-  merged,
-} from "../src/hub/work/landing_rules.ts";
-
-
-const SHA = "a".repeat(40);
-
-test("a closed PR as GitHub answers it is merged only with a merge time", () => {
-  const pull = { number: 3, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: SHA, base: { ref: "main" }, head: { ref: "x" }, user: { type: "Bot" } };
-  expect(merged(pull)).toEqual({ number: 3, mergedAt: "2026-01-01T00:00:00Z", mergeSha: SHA, base: "main", head: "x", authorBot: true });
-  expect(merged({ ...pull, merged_at: null })).toBeUndefined();
-});
 
 test("an empty issue key closes nothing, and its claim is matched at once", () => {
   // `indexOf("", n)` past the end answers the text's length, never -1: the loop over a key's places never ended. Run

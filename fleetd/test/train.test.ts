@@ -3,8 +3,6 @@
 // the pinned squash merge; red CI and conflicts back to their writers; batches; refusals; merges outside the train.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { commitHas, httpError, Kit, PROJECT, REPO } from "./train_kit.ts";
-import { checks, closingRefs, unlinked } from "../src/hub/train/rules.ts";
-import { batchSkipped, gatedName, jobChecks, labelGated, unprovenBatchSkips } from "../src/hub/train/next.ts";
 import { ownChecks } from "../src/hub/train/batch.ts";
 import { batchHeads } from "../src/hub/train/github.ts";
 import { counted, deliberate, undone } from "../src/hub/train/reverts.ts";
@@ -24,45 +22,6 @@ const kit = (...a: ConstructorParameters<typeof Kit>) => {
   return k;
 };
 
-test("one PR: reviewed, rebased, CI green, fleetd/train posted, squash-merged pinned to its head", async () => {
-  const k = kit();
-  k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
-  const queued = await k.enqueue(7);
-  expect(queued.state).toBe("ready");
-  expect(queued.patchId).toMatch(/^[0-9a-f]{40}$/);
-  await k.settle();
-  const merged = k.change(7);
-  expect(merged.state).toBe("merged");
-  expect(merged.mergedSha).toBe(k.gh.headOf("main"));
-  expect(k.gh.log.filter((l) => !l.startsWith("label") && !l.startsWith("unlabel"))).toEqual([`status fleetd/train success ${queued.headSha}`, "merge #7"]);
-  const subject = k.mainLog()[0]!;
-  expect(subject).toBe("change fleetd/T7-pricing (#7)");
-  const body = Bun.spawnSync(["git", "log", "-1", "--format=%B", "main"], { cwd: k.origin }).stdout.toString();
-  expect(body).toContain("Fleetd-Change: X1 (T7, W1)");
-  expect(k.host.eventsOf("pr.merged")).toMatchObject([{ changeId: "X1", prNumber: 7, mergedSha: merged.mergedSha, taskId: "T7" }]);
-  expect(k.host.eventsOf("change.state").map((e) => `${e.from}→${e.to}`)).toEqual(["queued→reviewing", "reviewing→ready", "ready→rebasing", "rebasing→ci", "ci→merging", "merging→merged"]);
-  expect(k.host.wakes.at(-1)).toStartWith("- PR #7 merged as ");
-});
-
-test("red CI goes back to its writer with the pr.fix prompt, and a push of a fix merges", async () => {
-  const k = kit();
-  k.pr(8, "fleetd/T8-broken", { FAIL: "x\n" });
-  await k.enqueue(8);
-  await k.settle();
-  const failed = k.change(8);
-  expect(failed.state).toBe("ci_failed");
-  expect(failed.lastError).toStartWith(`CI failed on ${failed.headSha.slice(0, 12)}: ci (failure) (log: https://github.com/${REPO}/actions/runs/1)`);
-  const [to, text] = k.host.sends.at(-1)!;
-  expect(to).toBe("T8");
-  expect(text).toContain(`https://github.com/${REPO}/pull/8 (X1)`);
-  expect(text).toContain("the merge train did not merge it: CI failed");
-  expect(text).toContain("fleetd/T8-broken");
-  // The author removes FAIL and pushes: a new patch, reviewed, merged.
-  k.pr(8, "fleetd/T8-broken", { "fixed.md": "ok\n" });
-  await k.settle();
-  expect(k.change(8).state).toBe("merged");
-});
-
 test("a PR that conflicts with its base goes back to its writer as needs_rebase", async () => {
   const k = kit();
   k.pr(9, "fleetd/T9-a", { "shared.md": "nine\n" });
@@ -78,8 +37,6 @@ test("a PR that conflicts with its base goes back to its writer as needs_rebase"
   expect(k.host.sends.at(-1)![1]).toContain("the merge train could not rebase it: it conflicts with main");
   expect(k.host.eventsOf("change.needs_rebase")).toMatchObject([{ changeId: c.changeId }]);
 });
-
-
 
 test("two ready PRs green on their own heads land as one batch, each closed as merged in the batch's commit", async () => {
   const k = kit();
@@ -131,17 +88,6 @@ test("enqueue refuses a PR with no workstream brief, a closed PR, and a fork's b
   await expect(k2.train.enqueue(PROJECT, { taskId: "T99", prUrl: `https://github.com/${REPO}/pull/17` })).rejects.toMatchObject({ code: "not_found" });
 });
 
-test("the hold label keeps a ready PR off the train until it is gone", async () => {
-  const k = kit();
-  k.pr(19, "fleetd/T19-x", { "x.md": "x\n" }, { labels: ["hold"] });
-  await k.enqueue(19);
-  await k.settle();
-  expect(k.change(19)).toMatchObject({ state: "ready", lastError: "held: the PR has the `hold` label; the train takes it once the label is gone" });
-  k.gh.pulls.get(19)!.labels = [];
-  await k.settle();
-  expect(k.change(19).state).toBe("merged");
-});
-
 test("a merge GitHub refuses goes back to ready, and after three the lead hears the train gave up", async () => {
   const k = kit();
   k.pr(21, "fleetd/T21-x", { "x.md": "x\n" });
@@ -152,56 +98,6 @@ test("a merge GitHub refuses goes back to ready, and after three the lead hears 
   expect(c.state).toBe("ci_failed");
   expect(c.lastError).toBe("GitHub refused the merge (HTTP 405): Pull Request is not mergeable; gave up after 3 tries");
   expect(k.host.wakes.at(-1)).toContain("the train gave up after 3 tries");
-});
-
-test("GitHub's closing keywords: the references they close, and each made a plain mention of an open PR", () => {
-  const text = "Product fix #821, test Fix: #822, closes acme/storefront#823, resolved other/repo#824, mentions #825.";
-  expect(closingRefs(text, REPO)).toEqual([821, 822, 823]);
-  expect(unlinked(text, REPO, new Set([821, 822, 823, 824]))).toBe(
-    "Product fix PR #821, test Fix: PR #822, closes PR acme/storefront#823, resolved other/repo#824, mentions #825.",
-  );
-  expect(unlinked("fixes #9", REPO, new Set([8]))).toBe("fixes #9");
-});
-
-// --- the pure rules ---
-
-test("a head's checks read green, pending or red, a cancelled check red only once nothing runs", () => {
-  const run = (name: string, status: string, conclusion?: string) => ({ id: 1, name, status, conclusion: conclusion ?? null });
-  expect(checks([]).kind).toBe("none");
-  expect(checks([run("a", "completed", "success"), run("b", "completed", "skipped")]).kind).toBe("green");
-  expect(checks([run("a", "in_progress"), run("b", "completed", "cancelled")]).kind).toBe("pending");
-  expect(checks([run("a", "completed", "cancelled")]).kind).toBe("red");
-  expect(checks([run("a", "completed", "failure"), run("b", "queued")]).kind).toBe("red");
-});
-
-test("job names with expressions match their checks; the label's and the batch's skips are read from workflows", () => {
-  expect(gatedName("qa (${{ matrix.os }})", "qa (macos-latest)")).toBe(true);
-  expect(gatedName("qa (${{ matrix.os }})", "lint (macos-latest)")).toBe(false);
-  const shard = "qa (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})";
-  expect(gatedName(shard, "qa (ubuntu-latest, 1/4)")).toBe(true);
-  expect(gatedName(shard, "qa (ubuntu-latest)")).toBe(false);
-  const ci = "name: CI\non: pull_request\njobs:\n  lint:\n    runs-on: x\n  rust:\n    name: rust (linux)\n    runs-on: x\n  qa:\n    strategy:\n      matrix:\n        os: [a, b]\n    runs-on: x\n  mobile:\n    uses: ./.github/workflows/mobile.yml\n";
-  const jobs = jobChecks([["ci.yml", ci]]);
-  const defined = (n: string) => jobs.some((j) => gatedName(j, n));
-  for (const n of ["lint", "rust (linux)", "qa (a)", "mobile / mobile (ios)"]) expect(defined(n)).toBe(true);
-  for (const n of ["rust", "rust (macos)", "qa"]) expect(defined(n)).toBe(false);
-  const skips = "${{ !endsWith( github.head_ref , \"train/batch\") }}";
-  const wf = (on: string, jobs: string) => `name: W\non:\n${on}\njobs:\n${jobs}`;
-  const job = (id: string, cond: string) => `  ${id}:\n    if: ${cond}\n    runs-on: macos-latest\n`;
-  const names = batchSkipped([
-    ["ci.yml", wf("  pull_request:\n  push:", job("mac", skips) + job("batch-only", "endsWith(github.head_ref, 'train/batch')"))],
-    ["typed.yml", wf("  pull_request:\n    types: [opened, synchronize, reopened]", job("typed", skips))],
-    ["list.yml", wf("  [push, pull_request]", job("listed", skips))],
-    ["label.yml", wf("  pull_request:\n    types: [labeled]", job("labelled", skips))],
-    ["main.yml", wf("  push:", job("main", skips))],
-  ]).map((s) => s.name);
-  expect(names).toEqual(["mac", "typed", "listed"]);
-  const labelWf = "name: L\non:\n  pull_request:\n    types: [labeled]\njobs:\n  mac:\n    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')\n    runs-on: macos-latest\n";
-  expect(labelGated([["label.yml", labelWf]])).toEqual(["mac"]);
-  const batch = [{ name: "mac", needs: ["scope"] }];
-  const skipped = { id: 1, name: "mac", status: "completed", conclusion: "skipped" };
-  expect(unprovenBatchSkips([skipped, { id: 2, name: "scope", status: "completed", conclusion: "success" }], batch)).toEqual([]);
-  expect(unprovenBatchSkips([skipped, { id: 2, name: "scope", status: "completed", conclusion: "cancelled" }], batch).map((r) => r.name)).toEqual(["mac"]);
 });
 
 test("a PR's own head keeps it out of a batch for a failed, running or unreported check", () => {

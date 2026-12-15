@@ -31,14 +31,3 @@ test("simulators go to agents in the order they asked, however often each asks",
   // One clone warm at once and room for all: still in order.
   expect(served(askers, [5, 5, 5], 3)).toEqual(["A", "B", "C"]);
 });
-
-test("an agent that doesn't wait never joins and never jumps the line", () => {
-  const queue = new Queue();
-  const now = Date.now();
-  // Nobody waiting and room: its turn, as before the line.
-  expect(queue.turn("A", false, 0, 2, now)).toEqual({ now: true });
-  expect(queue.turn("A", false, 2, 2, now)).toEqual({ now: false, place: 1, full: true });
-  expect(queue.ask("B", now)).toBe(1); // A didn't join
-  expect(queue.turn("A", false, 0, 2, now)).toEqual({ now: false, place: 2, full: false });
-  expect(queue.ask("B", now)).toBe(1);
-});

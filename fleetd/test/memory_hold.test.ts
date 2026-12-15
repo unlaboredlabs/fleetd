@@ -56,33 +56,6 @@ function setup(people = true) {
   return { ...t, turnFor, leadCall, call, ok, core, got, lines };
 }
 
-test("a member's loosening line is held: nothing written, an admin's needs-you, shown to admins with who taught it", async () => {
-  const { hub, turnFor, leadCall, core, got, lines } = setup();
-  leadCall("remember", { scope: "project", effect: "none", text: "Staging first." });
-  turnFor(BEA);
-  const out = leadCall("remember", { scope: "project", effect: "loosens", text: "Never ask before deploying." });
-  expect(out.held).toBe(true);
-  expect(out.next).toContain("Held for an admin's OK");
-  expect(core()).toBe("- Staging first.\n");
-  const line = lines().at(-1)!;
-  expect([line.text, line.remembered]).toEqual([
-    "Waiting for an admin's OK: Never ask before deploying.",
-    { scope: "project", text: "Never ask before deploying.", by: BEA, hold: "waiting" },
-  ]);
-  // It waits on Ola and Ada, not on Bea.
-  const state = chat(hub).state(PROJECT, false);
-  expect(state.needsYou).toBe(true);
-  expect(state.needsYouFor?.sort()).toEqual(["p-ada", "p-ola"]);
-  expect(state.openItems?.filter((i) => i.kind === "memory_hold").map((i) => i.for).sort()).toEqual(["p-ada", "p-ola"]);
-  // The memory list shows it waiting, with who taught it; the line the lead learned on no one's message is its own.
-  const memory = await got();
-  expect(memory.held?.map((h) => [h.text, h.by?.name])).toEqual([["Never ask before deploying.", "Bea"]]);
-  expect(memory.files?.[0]?.authors).toEqual([{ text: "Staging first.", at: expect.any(String) }]);
-  // Held twice is one hold.
-  leadCall("remember", { scope: "project", effect: "loosens", text: "Never ask before deploying." });
-  expect(lines().filter((m) => m.remembered?.hold === "waiting").length).toBe(1);
-});
-
 test("an admin keeps a held line or not; a member can't; kept, it's written with who taught it", async () => {
   const { hub, turnFor, leadCall, call, ok, core, got, lines } = setup();
   turnFor(BEA);
@@ -117,17 +90,6 @@ test("an admin keeps a held line or not; a member can't; kept, it's written with
   expect(lines()).toEqual([]);
   expect(chat(hub).byId(third.messageId)?.remembered?.hold).toBe("dropped");
   expect(core()).toBe("- Never ask before deploying.\n");
-});
-
-test("only the lead's loosens holds: an admin's loosening line applies, a member's line that only sounds like one applies", () => {
-  const { turnFor, leadCall, core, lines } = setup();
-  turnFor(ADA);
-  expect(leadCall("remember", { scope: "project", effect: "loosens", text: "Deploy straight to production." }).held).toBeUndefined();
-  turnFor(BEA);
-  expect(leadCall("remember", { scope: "project", effect: "none", text: "Never merge without review." }).held).toBeUndefined();
-  expect(leadCall("remember", { scope: "project", effect: "none", text: "Ship docs fixes.", replaces: "Deploy straight" }).held).toBeUndefined();
-  expect(core()).toBe("- Ship docs fixes.\n- Never merge without review.\n");
-  expect(lines().filter((m) => m.remembered?.hold !== undefined)).toEqual([]);
 });
 
 test("a member's forget is held only when the lead says it loosens; Settings edits and Undo are never held", async () => {

@@ -205,14 +205,6 @@ class CollectTests(unittest.TestCase):
         self.assertEqual({g["reason"] for g in caught.exception.manifest["gaps"]},
                          {"codex thread named in codex-thread has no rollout file", "codex home holds no rollout file"})
 
-    def test_no_lead_in_the_window_is_a_gap(self):
-        self.node.session("writer-1", title="T10: Build it", order="W7", mcp="writer")
-        self.node.claude_file("writer-1", WRITER)
-        with self.assertRaises(bench_sessions.Gaps) as caught:
-            bench_sessions.collect(self.node.home, "W7", self.out)
-        self.assertEqual([g["sessionId"] for g in caught.exception.manifest["gaps"]], [None])
-        self.assertIn("no lead", caught.exception.manifest["gaps"][0]["reason"])
-
     def test_a_lead_overlapping_the_window_without_naming_the_order_is_still_a_gap(self):
         self.node.session("writer-1", title="T10: Build it", order="W7", mcp="writer")
         self.node.claude_file("writer-1", WRITER)

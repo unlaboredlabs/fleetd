@@ -5,7 +5,7 @@
 import { answerGoogle } from "../admin/index.ts";
 import fs from "node:fs";
 import { defineGroup, SHARED } from "../kit/group.ts";
-import { Fixture, HUB, PROTOCOL } from "../kit/fixture.ts";
+import { Fixture } from "../kit/fixture.ts";
 import { asText, clone, isObject, type JsonObject, type JsonValue } from "../kit/json.ts";
 import { PROJECTS, PromptHub, type RegistryEntry } from "./promptHub.ts";
 import { AI_MODELS, answerAiPicks, profilesList } from "./profiles.ts";
@@ -391,13 +391,6 @@ function agents(from: Fixture): Fixture {
   return f;
 }
 
-function localBuild(from: Fixture): Fixture {
-  const local = Fixture.from(from, "settings-local", "An admin checking for updates on a locally built workspace");
-  const version = "0.0.0";
-  local.state = { phase: "live", hub: HUB, protocol: PROTOCOL, version };
-  return local.answer("hub_info", undefined, { version, protocol: PROTOCOL, busy: [], admin: true });
-}
-
 export default defineGroup({
   extend: {
     ...Object.fromEntries(SHARED.map((name) => [name, shared])),
@@ -411,5 +404,5 @@ export default defineGroup({
       }
     },
   },
-  fixtures: (base) => [agents(base("typical")), localBuild(base("typical"))],
+  fixtures: (base) => [agents(base("typical"))],
 });

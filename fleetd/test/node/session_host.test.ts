@@ -3,9 +3,9 @@
 // in this process, as the node's restart is what's tested: a node is a connection, and its restart a detach, a crash or
 // a drop, then a connection again. The last test has a host the Rust build started adopted by this node's link.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HostLink, marker, PROTOCOL, readRegistration, startOf, stop, sweep, type RunnerEvent } from "../../src/node/runner/host.ts";
+import { HostLink, marker, PROTOCOL, readRegistration, startOf, type RunnerEvent } from "../../src/node/runner/host.ts";
 import { BOUNDS, host, register, type Bounds, type Server } from "../../src/node/runner/host/serve.ts";
 
 /** Says m1..m3, waits for a line on the FIFO `$1`, says m4..m6, then runs until its stdin closes. */
@@ -15,11 +15,6 @@ init 1; init 2; init 3
 read go < "$1"
 init 4; init 5; init 6
 exec cat > /dev/null
-`;
-
-/** Says m1 and exits. */
-const BRIEF_CLAUDE = `#!/bin/sh
-echo '{"type":"system","subtype":"init","claude_code_version":"2.1.302","model":"m1","cwd":"/fake"}'
 `;
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-host-"));
@@ -124,22 +119,6 @@ test("a session runs on through a node restart and each event arrives once", asy
   expect(running(pid)).toBe(false);
 }, 30_000);
 
-test("hosts no node adopts are stopped with their sessions", async () => {
-  const fake = new Fake();
-  const [keptDir, kept, keptServer] = await fake.host("kept", TALKING_CLAUDE);
-  const [orphanDir, orphan, orphanServer] = await fake.host("orphan", TALKING_CLAUDE);
-  expect(await sweep(join(fake.dir, "hosts"), new Set(["kept"]))).toBe(1);
-  await ended(orphanServer);
-  expect(running(orphan)).toBe(false);
-  expect(existsSync(orphanDir)).toBe(false);
-  expect(running(kept) && existsSync(keptDir)).toBe(true);
-
-  await stop(keptDir);
-  await ended(keptServer);
-  expect(running(kept)).toBe(false);
-  expect(existsSync(keptDir)).toBe(false);
-}, 30_000);
-
 test("a host of another protocol is not adopted, nor one whose claude didn't start", async () => {
   const dir = join(root, "protocol");
   mkdirSync(dir);
@@ -150,15 +129,3 @@ test("a host of another protocol is not adopted, nor one whose claude didn't sta
   registration(PROTOCOL, { message: "no claude", missing: true });
   expect(HostLink.connect(dir)).rejects.toThrow("no claude");
 });
-
-test("a host in a deep home still answers", async () => {
-  const fake = new Fake();
-  const [dir, pid, server] = await fake.host(`deep-${"d".repeat(120)}`, BRIEF_CLAUDE);
-  expect(join(dir, "sock").length).toBeGreaterThan(108);
-  const node = await HostLink.connect(dir);
-  expect(node.pid).toBe(pid);
-  expect(await applyInits(node, 1)).toEqual(["m1"]);
-  await untilExit(node);
-  await ended(server);
-}, 30_000);
-

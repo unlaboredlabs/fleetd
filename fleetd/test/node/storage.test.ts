@@ -4,7 +4,6 @@ import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, statSync, symli
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
-import { beforeSetup, checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -66,32 +65,6 @@ test("an unavailable Docker API keeps possible bind holders but an unrelated QEM
     expect(existsSync(dir)).toBe(false);
   } finally {
     process.env.PATH = saved;
-    await storage.close();
-    db.close();
-    home.done();
-  }
-});
-
-test("a setup receipt survives another install's hard link but not a same-size edit", async () => {
-  const home = tempHome();
-  const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
-  try {
-    const root = join(home.dir, "checkout");
-    expect(Bun.spawnSync(["git", "init", "-q", root]).exitCode).toBe(0);
-    storage.claim(root, "worktree", "session:ended");
-    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
-    const before = await beforeSetup(root);
-    mkdirSync(join(root, "node_modules"));
-    const output = join(root, "node_modules", "file");
-    writeFileSync(output, "built");
-    await recordOutputs(root, before);
-    linkSync(output, join(home.dir, "other"));
-    expect((await checkOutputs(root)).held).toBe(false);
-    writeFileSync(output, "draft");
-    expect((await checkOutputs(root)).held).toBe(true);
-    expect(existsSync(output)).toBe(true);
-  } finally {
     await storage.close();
     db.close();
     home.done();

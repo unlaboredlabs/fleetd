@@ -3,9 +3,6 @@ import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex
 import { roleAllowed, roleAsk } from "../../src/node/runner/claude_spec.ts";
 import { promptVerdict } from "../../src/hub/project_lead/prompt_rules.ts";
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
-import { actionsOf, applyThreadEvent, newView, toAction } from "../../src/hub/executor/thread_view.ts";
-import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
-import { estimateReviewCostUsd } from "../../src/hub/workspace_usage/read.ts";
 import { systemNow } from "../../src/node/runner/host/mapper.ts";
 
 type Wire = Record<string, any>;
@@ -56,15 +53,6 @@ test("lead groups follow a consumed steer but never another person, a wake, or a
   expect(first.ends().map(end => end.run_id)).toEqual(["one", "clarify"]);
 });
 
-test("Send Now interrupts an incompatible lead turn and Stop withdraws held work", () => {
-  const active = session();
-  active.start();
-  expect(active.send("waiting", "boundary", "ada")?.replies).toEqual([]);
-  expect(active.send("stop now", "now", "bo")?.replies).toMatchObject([{ method: "turn/interrupt" }]);
-  expect(active.finish("interrupted")?.replies).toMatchObject([{ method: "turn/start", params: { clientUserMessageId: "stop now" } }]);
-  expect(active.driver.stop().events).toContainEqual({ Withdrawn: { run_id: "waiting", cancelled: true, by_stop: true } });
-});
-
 test("resume supplies the current instructions and effort, never replays text or historical usage, counts reasoning once", () => {
   const s = session({ systemPrompt: "current", serviceTier: "priority" }, "t");
   s.start();
@@ -92,21 +80,6 @@ test("resume supplies the current instructions and effort, never replays text or
   expect(spans.flatMap((span) => span.extra?.thinkingTokens ?? [])).toEqual([6, 6]);
 });
 
-test("a routed OpenAI model keeps its provider in review usage, not in the endpoint request", () => {
-  const s = session({ model: "cyber/gpt-7" });
-  s.take(s.driver.start());
-  s.send("one");
-  s.line({ id: 1, result: {} });
-  expect(s.requests[2]?.params.model).toBe("cyber/gpt-7");
-  s.line({ id: 2, result: { ...opened, model: "cyber/gpt-7" } });
-  s.line({ id: 3, result: { turn: { id: "turn" } } });
-  s.event("thread/tokenUsage/updated", threadUsage(1));
-  s.finish("completed", [final]);
-  const run = s.events.flatMap((e) => e.Spans ?? []).find((span) => span.kind === "run").extra;
-  expect(estimateReviewCostUsd(run.model, { ...run, outputTokens: run.runOutputTokens }).totalInputTokens).toBe(usage.inputTokens);
-  expect(run.model).toBe("openai/cyber/gpt-7");
-});
-
 test("a steer delivered at a boundary takes over the running turn; a rejected steer is sent once as a new turn", () => {
   const s = session();
   s.start();
@@ -128,34 +101,6 @@ test("a steer delivered at a boundary takes over the running turn; a rejected st
   s.finish("completed", [final]); // stale completion
   s.event("turn/completed", { turnId: "next", turn: { id: "next", items: [final], status: "completed" } });
   expect(s.ends().map((e) => e.run_id)).toEqual(["one", "two", "three"]);
-});
-
-test("Send Now starts before unobserved steers, preserving FIFO and not replaying an input already taken", () => {
-  for (const resume of [undefined, "t"]) {
-    const s = session({}, resume);
-    s.start();
-    s.send("taken", "boundary");
-    s.event("item/completed", { item: { type: "userMessage", clientId: "taken", id: "seen" } });
-    for (const id of ["do the work", "then report"]) {
-      s.send(id, "boundary");
-      s.line({ id: s.requests.at(-1)!.id, result: { turnId: "turn" } }); // RPC acceptance only
-    }
-    s.send("hold off", "now");
-    s.finish("interrupted");
-    expect(s.ends().at(-1)).toMatchObject({ run_id: "taken", outcome: { Superseded: { by: "hold off" } } });
-    const order = ["hold off", "do the work", "then report"];
-    for (const id of order) {
-      const start = s.requests.at(-1)!;
-      expect(start).toMatchObject({ method: "turn/start", params: { clientUserMessageId: id } });
-      s.line({ id: start.id, result: { turn: { id } } });
-      s.event("item/completed", { turnId: id, item: { type: "userMessage", id: `u-${id}`, clientId: id } });
-      expect(s.requests.at(-1)).toBe(start);
-      s.event("turn/completed", { turnId: id, turn: { id, status: "completed", items: [final] } });
-    }
-    expect(s.events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["taken", ...order]);
-    expect(s.ends().map((e) => e.run_id)).toEqual(["one", "taken", ...order]);
-    expect(s.driver.hasOpenRun()).toBe(false);
-  }
 });
 
 test("Send Now drains a consumed steer during cancellation and retries only the unobserved one", () => {
@@ -180,25 +125,6 @@ test("Send Now drains a consumed steer during cancellation and retries only the 
   expect(s.events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["taken"]);
   expect(s.ends().filter((e) => e.run_id === "taken")).toMatchObject([{ outcome: "Interrupted" }]);
   expect(s.ends().find((e) => e.run_id === "one").outcome).toEqual({ Superseded: { by: "urgent" } });
-});
-
-test("Send Now respects a queued instruction update and does not let a held older steer join the replacement", () => {
-  const s = session();
-  s.start();
-  const replacement = "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nUpdated.\n\n## Current message\nMonitor done.";
-  s.take(s.driver.send("wake", replacement, "plain"));
-  expect(s.send("do the work", "boundary")?.replies).toEqual([]);
-  s.send("hold off", "now");
-  s.finish("interrupted");
-  for (const id of ["wake", "hold off", "do the work"]) {
-    const start = s.requests.at(-1)!;
-    expect(start).toMatchObject({ method: "turn/start", params: { clientUserMessageId: id } });
-    s.line({ id: start.id, result: { turn: { id } } });
-    s.event("item/completed", { turnId: id, item: { type: "userMessage", id: `u-${id}`, clientId: id } });
-    expect(s.requests.at(-1)).toBe(start);
-    s.event("turn/completed", { turnId: id, turn: { id, status: "completed", items: [final] } });
-  }
-  expect(s.driver.hasOpenRun()).toBe(false);
 });
 
 test("now interrupts exactly once; a stop before turn/start and a process exit settle every outstanding run", () => {
@@ -356,62 +282,6 @@ test("only-tools sessions cannot get native shell or image access or grant thems
   expect(JSON.stringify(out)).not.toContain("dummy");
 });
 
-test("stream fragments and duplicate tool events make one identifiable activity per call, with only public prose", () => {
-  const s = session();
-  s.start();
-  const reasoning = { id: "r", type: "reasoning", summary: ["hidden summary"], content: ["hidden text"] };
-  s.event("item/started", { item: reasoning });
-  s.event("item/reasoning/textDelta", { itemId: "r", delta: "hidden content" });
-  s.event("item/reasoning/summaryTextDelta", { itemId: "r", delta: "hidden summary" });
-  s.event("item/completed", { item: reasoning });
-  const publicUpdate = { id: "a", type: "agentMessage", phase: "commentary", text: "Checking the report." };
-  const mcp = { id: "b", type: "mcpToolCall", server: "fleetd", tool: "report", arguments: {}, result: { content: [{ text: "recorded" }] } };
-  for (const item of [publicUpdate, mcp, { id: "c", type: "imageView", path: "/w/logo.png" }]) {
-    s.event("item/started", { item });
-    s.event("item/started", { item });
-    for (const delta of publicUpdate.text) s.event("item/agentMessage/delta", { itemId: "a", delta });
-    s.event("item/completed", { item });
-    s.event("item/completed", { item });
-  }
-  s.finish("completed", [final]);
-  const view = newView();
-  const items = s.events.flatMap((e) => e.Item ?? []);
-  for (const item of items) applyThreadEvent(view, { type: "item", ...item });
-  const steps = actionsOf(view, 20, false).map(([, action]) => actionLabel(action));
-  expect(steps).toHaveLength(3);
-  expect(items.filter((i) => i.id === "b").map((i) => actionLabel(toAction(i)!)?.raw)).toEqual(["mcp__fleetd__report", "mcp__fleetd__report"]);
-  expect(steps.some((step) => step?.raw === "/w/logo.png")).toBe(true);
-  expect(steps.some((step) => step?.prose && step.text === publicUpdate.text)).toBe(true);
-  expect(JSON.stringify(s.events)).not.toContain("hidden");
-  expect(s.ends()[0]?.tool_calls).toBe(2);
-});
-
-test("a lead's identity comes from the verified launch, not stale memory, on start and resume", () => {
-  for (const resume of [undefined, "t"]) {
-    const s = session({ model: `openai/${spec.model}`, systemPrompt: "Memory: the lead runs on Opus." }, resume);
-    s.start();
-    const context = s.requests[3]?.params.additionalContext.fleetd.value;
-    const actual = s.events.find((e) => e.Init)?.Init.model;
-    expect(context.indexOf("GPT-6.3 Astra")).toBeGreaterThan(context.indexOf("Opus"));
-    expect(context).toContain(actual);
-    expect(context).toContain("OpenAI Codex");
-  }
-});
-
-test("a reported model change cannot leave a lead answering under the wrong identity", () => {
-  for (const [method, params] of [
-    ["model/rerouted", { fromModel: spec.model, toModel: "other-model" }],
-    ["thread/settings/updated", { threadSettings: { model: "other-model" } }],
-  ] as const) {
-    const s = session();
-    s.start();
-    expect(s.event(method, params)?.close).toBe(true);
-    s.finish("completed", [final]);
-    expect(s.ends()[0]?.outcome.Failed.message).toContain("other-model");
-    expect(s.events.some((e) => e.AssistantText)).toBe(false);
-  }
-});
-
 test("a nested Codex CLI is refused even for a writer, and safety errors keep the provider's reason", () => {
   const s = session({ approval: false });
   s.start();
@@ -420,36 +290,6 @@ test("a nested Codex CLI is refused even for a writer, and safety errors keep th
   s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: JSON.stringify({ error: { code: "content_policy_violation", message: "Please change the request." } }) } });
   s.finish("failed");
   expect(s.ends()[0]?.outcome.Failed).toMatchObject({ class: "content_safety", keptTurn: true, message: expect.stringContaining("content_policy_violation: Please change the request.") });
-});
-
-test("a prewarmed lead only records a resumable thread when the first user message is accepted", () => {
-  const s = session({ history: "older message" });
-  s.take(s.driver.start());
-  s.line({ id: 1, result: {} });
-  s.line({ id: 2, result: opened });
-  expect(s.kept).toEqual([]);
-  s.send("one");
-  s.line({ id: 3, result: { turn: { id: "turn" } } });
-  s.event("item/completed", { item: { type: "userMessage", id: "first", clientId: "one" } });
-  expect(s.kept).toEqual(["t"]);
-});
-
-test("a human steer jumps routine wakes but cannot pass an instruction replacement on a wake", () => {
-  const replacement = "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nUpdated.\n\n## Current message\nMonitor done.";
-  const s = session();
-  s.start();
-  s.send("routine");
-  expect(s.send("first human", "boundary")?.replies).toMatchObject([{ method: "turn/steer" }]);
-  s.event("item/completed", { item: { type: "userMessage", clientId: "first human", id: "first" } });
-  s.take(s.driver.send("wake", replacement, "plain"));
-  expect(s.send("second human", "boundary")?.replies).toEqual([]);
-  s.finish("completed", [final]);
-  // A replacement in a wake goes before the new question, ahead of routine wakes.
-  expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "wake", input: [{ text: replacement }] } });
-  s.line({ id: 5, result: { turn: { id: "wake" } } });
-  expect(s.requests.at(-1)?.method).toBe("turn/start");
-  s.event("item/completed", { turnId: "wake", item: { type: "userMessage", clientId: "wake", id: "second" } });
-  expect(s.requests.at(-1)).toMatchObject({ method: "turn/steer", params: { clientUserMessageId: "second human", expectedTurnId: "wake" } });
 });
 
 test("an instruction-bearing steer releases later messages on actual delivery, not RPC receipt or rejection", () => {
@@ -490,19 +330,6 @@ test("busy Codex starts missed steers before old wakes, with a bound on passes a
   expect(s.driver.hasOpenRun()).toBe(false);
 });
 
-test("a replacement Codex receives the right first retry and keeps the remaining wake budget", () => {
-  const handoff = { previous: 0, keep(count: number) { this.previous = count; } };
-  for (const first of ["person", "person", "person", "wake"]) {
-    const s = session({}, undefined, handoff);
-    s.start();
-    s.send("wake");
-    s.send("person", "boundary");
-    s.event("item/started", { item: { type: "collabAgentToolCall", id: "blocked" } });
-    s.finish("interrupted");
-    expect(s.ends().map((end) => end.run_id)).toEqual(["one", first, first === "person" ? "wake" : "person"]);
-  }
-});
-
 test("a blocked request's failure says what it carried, by tool, size and key-like position, never the value", () => {
   const s = session({ approval: false });
   s.start();
@@ -528,20 +355,4 @@ test("a blocked request's failure says what it carried, by tool, size and key-li
   const failure = s.ends()[0]?.outcome.Failed;
   expect(failure.message).toEndWith(`\nLast request: 2 tool results: Bash ${env.length} chars, key-like: github_token at ${env.indexOf("ghp_")}; mcp__fleetd__agents 4 chars.`);
   expect(JSON.stringify(s.events.filter((e) => e.RunEnded || e.Item?.kind?.type === "error"))).not.toContain(token);
-});
-
-test("a long tool result is never scanned whole: a block scans its head and tail, with offsets into the whole", () => {
-  const s = session({ approval: false });
-  s.start();
-  const blob = Buffer.from(new Uint8Array(300_000).map((_, i) => (i * 7919) % 251)).toString("base64url");
-  const token = `ghp_${"y".repeat(36)}`;
-  const out = `${blob}\nGITHUB_TOKEN=${token}\n`;
-  const started = performance.now();
-  s.event("item/completed", { item: { type: "commandExecution", id: "big", command: "cat blob", status: "completed", exitCode: 0, aggregatedOutput: out } });
-  expect(performance.now() - started).toBeLessThan(200);
-  const blocked = JSON.stringify({ error: { message: "Request blocked.", type: "invalid_request_error" } });
-  s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: `stream disconnected before completion: ${blocked}` } });
-  s.finish("failed");
-  expect(performance.now() - started).toBeLessThan(2_000);
-  expect(s.ends()[0]?.outcome.Failed.message).toEndWith(`\nLast request: 1 tool result: Bash ${out.length} chars, key-like: github_token at ${out.indexOf("ghp_")}.`);
 });

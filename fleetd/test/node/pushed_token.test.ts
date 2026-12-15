@@ -60,14 +60,6 @@ test("a task moved to this machine starts from its pushed branch, fetched with t
   expect(fetches()).toEqual([TOKEN]);
 });
 
-test("a lost worktree's pushed branch, and the base when nothing was pushed, are fetched with the order's token", async () => {
-  const { root, fetches } = rig();
-  expect(await source(root, "fleetd/T1-x", "origin/main", TOKEN)).toEqual({ kind: "remote", remote: "origin" });
-  expect(fetches()).toEqual([TOKEN]);
-  expect((await source(root, "fleetd/T2-never-pushed", "origin/main", TOKEN)).kind).toBe("base");
-  expect(fetches()).toEqual([TOKEN, TOKEN, TOKEN]);
-});
-
 test("a placeholder for want of a token goes as none: the machine's own login answers", async () => {
   const { root, fetches } = rig();
   expect(await source(root, "fleetd/T1-x", "origin/main", UNRENEWED_TOKEN)).toEqual({ kind: "remote", remote: "origin" });

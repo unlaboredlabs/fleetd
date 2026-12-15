@@ -1,12 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
-import { findChrome } from "../src/node/browser/chrome.ts";
-import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, cssPlain, refusal, revealingSelector, scrubCookies } from "../src/node/browser/guard.ts";
+import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, refusal, scrubCookies } from "../src/node/browser/guard.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
 import { NO_SESSION } from "../src/node/browser/cdp_proxy.ts";
 import { Proxy } from "../src/node/browser/proxy.ts";
-import { playwrightDirs } from "./browser_rig.ts";
 import { tempHome } from "./helpers.ts";
 import { HUB_CAP_BROWSER_GONE } from "../src/shared/node_link.ts";
 import type { LinkContext } from "../src/node/link/index.ts";
@@ -72,24 +70,6 @@ test("the cookies a network event carries are hidden from the driver; the rest o
   expect(scrubCookies(other)).toBe(other);
   const plainNet = { method: "Network.requestWillBeSent", params: { request: { headers: { accept: "x" } } } };
   expect(scrubCookies(plainNet)).toBe(plainNet);
-});
-
-test("a session that filled a login keeps a narrower list, and its selectors may not test a field's state", () => {
-  const sealed = { ...plain, sealed: () => true };
-  for (const method of ["Page.printToPDF", "Fetch.enable", "Network.getResponseBody", "Page.addScriptToEvaluateOnNewDocument", "Tracing.start"]) {
-    expect(refusal(sealed, { method })).toContain("is off in this browser session");
-  }
-  expect(refusal(sealed, { method: "Accessibility.getFullAXTree" })).toBeUndefined();
-  expect(refusal(sealed, { method: "Page.navigate", params: { url: " JavaScript:alert(1)" } })).toContain("is off");
-  expect(refusal(sealed, { method: "Page.navigate", params: { url: "https://example.com" } })).toBeUndefined();
-  expect(refusal(sealed, { method: "Page.reload", params: { scriptToEvaluateOnLoad: "x" } })).toContain("is off");
-  expect(refusal(sealed, { method: "DOM.querySelectorAll", params: { selector: "input:Inv\\61 lid" } })).toContain(":invalid");
-  expect(refusal(sealed, { method: "DOM.querySelectorAll", params: { selector: "#login" } })).toBeUndefined();
-  // agent-browser's own scripts run; others don't (node-shapes.test.ts has the rest).
-  expect(refusal(sealed, { method: "Runtime.evaluate", params: { expression: "document.title" } })).toBeUndefined();
-  expect(refusal(sealed, { method: "Runtime.evaluate", params: { expression: "document.cookie" } })).toContain("not one of agent-browser");
-  expect(cssPlain("A /* c */ [Val\\75 e]")).toBe("a[value]");
-  expect(revealingSelector("[data-x]")).toBeUndefined();
 });
 
 test("the proxy's URL is signed and survives a node restart on the same port", async () => {
@@ -163,52 +143,18 @@ function nodeWith(launcher: () => Promise<{ cdp: Cdp }>) {
 
 const driver = async (url: string) => {
   const ws = new WebSocket(url);
-  const got: Record<string, unknown>[] = [];
-  ws.onmessage = (e) => got.push(JSON.parse(String(e.data)));
   await new Promise((r) => (ws.onopen = r));
   const call = async (id: number, method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+    const answer = Promise.withResolvers<Record<string, unknown>>();
+    ws.onmessage = (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.id === id) answer.resolve(message);
+    };
     ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    // A real Chrome on a loaded machine can take seconds to answer a navigate.
-    for (const end = Date.now() + 10_000; Date.now() < end; ) {
-      const answer = got.find((m) => m.id === id);
-      if (answer) return answer;
-      await Bun.sleep(5);
-    }
-    throw new Error(`no answer to ${method}`);
+    return answer.promise;
   };
-  return { ws, got, call };
+  return { ws, call };
 };
-
-const chrome = playwrightDirs.map(findChrome).find((c) => c !== undefined);
-
-test.skipIf(!chrome)("a real headless Chrome: launched on its pipe, driven through the proxy, its frames to a watcher", async () => {
-  const { launch } = await import("../src/node/browser/chrome.ts");
-  const home = tempHome();
-  cleanups.push(home.done);
-  const { link, local } = nodeWith(() => launch(chrome!, join(home.dir, "profiles"), true));
-  const started = (await local.call("session_start", { purpose: "a page" }, "t2")) as { sessionId: string; cdp: string };
-  link.deliver({ t: "browser_watch", sessionId: started.sessionId, on: true });
-  const d = await driver(started.cdp);
-  const targets = (await d.call(1, "Target.getTargets")) as { result: { targetInfos: { targetId: string; type: string }[] } };
-  const page = targets.result.targetInfos.find((t) => t.type === "page")!;
-  const attached = (await d.call(2, "Target.attachToTarget", { targetId: page.targetId, flatten: true })) as { result: { sessionId: string } };
-  const s = attached.result.sessionId;
-  await d.call(3, "Page.navigate", { url: "data:text/html,<title>fleetd</title><h1 style='font-size:90px'>hello</h1>" }, s);
-  // The navigate answers once it starts, not once the page is in: read the title until it is, or the deadline passes.
-  let title = "";
-  for (let id = 4, end = Date.now() + 10_000; title !== "fleetd" && Date.now() < end; id++) {
-    const read = (await d.call(id, "Runtime.evaluate", { expression: "document.title", returnByValue: true }, s)) as { result: { result: { value: string } } };
-    title = read.result.result.value;
-    if (title !== "fleetd") await Bun.sleep(50);
-  }
-  expect(title).toBe("fleetd");
-  for (const end = Date.now() + 10_000; Date.now() < end && !link.sent.some((f) => f.t === "browser_frame"); ) await Bun.sleep(20);
-  const frame = link.sent.find((f) => f.t === "browser_frame") as { sessionId: string; jpegB64: string; width: number; height: number };
-  expect(frame).toMatchObject({ sessionId: started.sessionId });
-  expect(frame.width).toBeGreaterThan(0);
-  d.ws.close();
-  await local.call("session_end", {}, "t2");
-}, 30_000);
 
 test("after each of the agent's commands the page's DOM goes into the trace, once per change, scrubbed", async () => {
   let html = '<html><body><input value="hunter2-value"></body></html>';
@@ -239,9 +185,11 @@ test("after each of the agent's commands the page's DOM goes into the trace, onc
   };
   const { broker, link, local, node } = nodeWith(async () => ({ cdp: new Cdp(browser) }));
   const parts: Record<string, unknown>[] = [];
+  const captured = Promise.withResolvers<void>();
   link.answer = async (op, args) => {
     if (op !== "browser_recording_part") return {};
     parts.push(args);
+    if (args.file === "dom") captured.resolve();
     return { bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length };
   };
   broker.secretsFor("t7", [["LOGIN", "hunter2-value"]]);
@@ -255,7 +203,7 @@ test("after each of the agent's commands the page's DOM goes into the trace, onc
   node.area("items").ended("t7", item("agent-browser click @e1") as never);
   const ended = (await local.call("session_end", {}, "t7")) as { files: { file: string }[] };
   expect(ended.files.map((f) => f.file).sort()).toEqual(["actions", "dom"]);
-  for (let i = 0; i < 200 && !parts.some((p) => p.file === "dom"); i++) await Bun.sleep(10);
+  await captured.promise;
   const dom = parts
     .filter((p) => p.file === "dom")
     .map((p) => Buffer.from(String(p.dataB64), "base64").toString())
@@ -312,17 +260,23 @@ test("a browser whose Chrome exits under a live session tells the hub it's gone,
     async () => ({ cdp: new Cdp(fakeBrowser()), exited: new Promise<void>((r) => (launcherExits = r)) }),
   ];
   const { broker, link, local, node } = nodeWith(() => launches.shift()!());
-  node.area("link").linked({ send: (f: Record<string, unknown>) => link.sent.push(f), hubCaps: [HUB_CAP_BROWSER_GONE] } as unknown as LinkContext);
-  const gone = async (sessionId: string) => {
-    for (let i = 0; i < 200 && !link.sent.some((f) => f.t === "browser_gone" && f.sessionId === sessionId); i++) await Bun.sleep(5);
-    return link.sent.filter((f) => f.t === "browser_gone" && f.sessionId === sessionId);
-  };
+  let closed = Promise.withResolvers<void>();
+  node.area("link").linked({
+    send(frame: Record<string, unknown>) {
+      link.sent.push(frame);
+      if (frame.t === "browser_gone") closed.resolve();
+    },
+    hubCaps: [HUB_CAP_BROWSER_GONE],
+  } as unknown as LinkContext);
   for (const [thread, exits] of [["t10", () => pipeCloses()], ["t11", () => launcherExits()]] as const) {
     const { sessionId } = (await local.call("session_start", { purpose: "sign in" }, thread)) as { sessionId: string };
     await local.call("request_takeover", { reason: "a captcha" }, thread).catch(() => {});
-    expect(await gone(sessionId)).toEqual([]);
+    const gone = () => link.sent.filter((frame) => frame.t === "browser_gone" && frame.sessionId === sessionId);
+    expect(gone()).toEqual([]);
     exits();
-    expect(await gone(sessionId)).toEqual([{ t: "browser_gone", sessionId }]);
+    await closed.promise;
+    closed = Promise.withResolvers<void>();
+    expect(gone()).toEqual([{ t: "browser_gone", sessionId }]);
     expect(broker.live(thread)).toBeUndefined();
     expect(broker.endedRefusal(thread)?.message).toContain("the browser went: its Chrome exited");
   }

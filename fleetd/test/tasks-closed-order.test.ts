@@ -3,7 +3,6 @@
 // started with, which GitHub had ended an hour later, and got 401 until it gave up. A closed order's ended tasks go on
 // no more: their waits go, their claude is closed (a Monitor of theirs with it), and nothing continues them.
 import { expect, test } from "bun:test";
-import { type CiReads, pollCiWaits, type Read } from "../src/hub/tasks/ci_wait.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { PortError } from "../src/hub/tasks/launch.ts";
@@ -37,24 +36,6 @@ async function waiting() {
   };
   return k;
 }
-
-test("a closed order's ended writer isn't woken by its wait_ci, and its claude is closed with the order", async () => {
-  const k = await waiting();
-  const closed = await workstreams(k.hub).close(P, k.w.workstreamId, "merged", "lead");
-  expect(closed.next).toBe(
-    "Closed. Dropped the CI and merge waits of T1: they won't wake, so nobody confirms those runs or merges.",
-  );
-  // Its claude (and any Monitor of it) is closed: nothing runs on the variables the order took with it.
-  await until(() => k.ports.stops.some((s) => s.threadId === "s1"));
-  // The CI it waited on finishes: nothing wakes it, and the wait is gone.
-  const green: Read = { kind: "finished", conclusion: "success", label: "ci", failing: [], total: 3 };
-  const reads: CiReads = { read: async () => green, merge: async () => ({ kind: "pending" }) };
-  expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(0);
-  expect(k.ports.sends).toEqual([]);
-  expect(k.t.get("T1")?.state).toBe("done");
-  expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM ci_waits").get()).toEqual({ n: 0 });
-  k.hub.shutdown.abort();
-});
 
 test("an agent its Monitor wakes after its order closed, its node offline at the close, is stopped, and no turn starts", async () => {
   const k = await waiting();

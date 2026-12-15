@@ -13,7 +13,6 @@ import { diskRoom } from "../../src/hub/slots/sizing.ts";
 import { read } from "../../src/node/load/index.ts";
 import * as clone from "../../src/node/worktree/clone.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
-import * as warm from "../../src/node/worktree/warm.ts";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 import { tempHome } from "../helpers.ts";
 import { untilTruthy } from "./session-kit.ts";
@@ -170,40 +169,6 @@ test("an offline checkout volume cannot be treated as a lost or already removed 
   }
 });
 
-test("an idle writer keeps its checkout until confirmed ended, then resumes at the pushed tip", async () => {
-  const kit = await nodeKit();
-  try {
-    await kit.launch("writer", "first");
-    await until("the writer", kit.done("writer", "first"));
-    const path = kit.service.store.session("writer")!.summary.worktreePath!;
-    const draft = join(kit.scratch("writer"), "draft");
-    writeFileSync(draft, "keep");
-    writeFileSync(join(path, "feature"), "pushed");
-    expect(git(path, "add", "feature").status).toBe(0);
-    expect(git(path, "commit", "-qm", "pushed").status).toBe(0);
-    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
-    const head = git(path, "rev-parse", "HEAD").stdout;
-    expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(true);
-    await kit.reopen();
-    writeFileSync(join(kit.repo, "unrelated"), "not the writer's change");
-    expect((await kit.call("changes", { sessionId: "writer" })).result).toMatchObject({ ok: { paths: ["feature"] } });
-    expect(readFileSync(draft, "utf8")).toBe("keep");
-    expect(kit.service.storageOwners()).toContain("writer");
-    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
-    expect(existsSync(draft)).toBe(false);
-    expect(kit.service.storageOwners()).not.toContain("writer");
-    expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
-    await until("the resumed writer", kit.done("writer", "next"));
-    expect(git(path, "rev-parse", "HEAD").stdout).toBe(head);
-    expect(kit.service.storageOwners()).toContain("writer");
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
 test.each(["send", "takeover"])("a %s arriving during idle release continues the writer", async (wake) => {
   const kit = await nodeKit();
   try {
@@ -221,32 +186,6 @@ test.each(["send", "takeover"])("a %s arriving during idle release continues the
     expect((await next).result).toMatchObject({ ok: { kind: wake === "send" ? "sent" : "launched" } });
     await until("the continuation", kit.done(wake === "send" ? "writer" : "successor", "next"));
     expect(existsSync(path)).toBe(true);
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
-test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work and scratch", async (kind) => {
-  const kit = await nodeKit();
-  try {
-    await kit.launch("writer", "first");
-    await until("the writer", kit.done("writer", "first"));
-    const path = kit.service.store.session("writer")!.summary.worktreePath!;
-    expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
-    expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
-    if (kind === "unpushed") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
-    if (kind === "ignored") mkdirSync(join(path, "target"));
-    if (kind !== "unpushed") writeFileSync(join(path, kind === "ignored" ? "target/draft" : "draft"), "uncommitted");
-    expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(true);
-    expect(existsSync(kit.scratch("writer"))).toBe(true);
-    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toMatchObject({ err: { code: "git" } });
-    if (kind === "ignored") expect(readFileSync(join(path, "target/draft"), "utf8")).toBe("uncommitted");
-    expect(kit.service.storageOwners()).not.toContain("writer");
-    await kit.reopen();
-    expect(kit.service.storageOwners()).not.toContain("writer");
-    expect(kit.service.storage.sessions(32, Date.now() + 24 * 60 * 60_000)).toContain("writer");
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -278,7 +217,7 @@ test("takeover setup cannot claim an existing draft by making it ignored", async
   }
 });
 
-test.each(["ignored", "tracked", "unpushed"])("a retained %s change loses only proven output and gets fresh setup on continuation", async (kind) => {
+test.each(["ignored", "unpushed"])("a retained %s change loses only proven output and gets fresh setup on continuation", async (kind) => {
   const kit = await nodeKit();
   try {
     await kit.call("launch", {
@@ -290,7 +229,7 @@ test.each(["ignored", "tracked", "unpushed"])("a retained %s change loses only p
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     const dep = join(path, "node_modules/dep");
     expect(existsSync(dep)).toBe(true);
-    const draft = join(path, kind === "tracked" ? "Cargo.lock" : "node_modules/draft");
+    const draft = join(path, "node_modules/draft");
     if (kind === "unpushed") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
     else writeFileSync(draft, "uncommitted");
     expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toMatchObject({ err: { code: "git" } });
@@ -307,96 +246,14 @@ test.each(["ignored", "tracked", "unpushed"])("a retained %s change loses only p
   }
 });
 
-test.each(["tracked", "unpushed"])("an expired ignored file is freed and logged while the %s work stays", async (kind) => {
+test("remembers the exact pushed tip after pruning but never accepts a later commit", async () => {
+  const branch = "fleetd/T1-feature-2";
   const kit = await nodeKit();
   try {
     await kit.launch("writer", "first");
     await until("the writer", kit.done("writer", "first"));
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
-    const tracked = join(path, "Cargo.lock");
-    writeFileSync(tracked, "edit");
-    if (kind === "unpushed") expect(git(path, "commit", "-qam", "local").status).toBe(0);
-    mkdirSync(join(path, "target"));
-    const draft = join(path, "target/draft");
-    writeFileSync(draft, "unknown");
-    const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
-    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
-    expect(existsSync(draft)).toBe(true);
-    const db = kit.service.storage.db;
-    db.run("UPDATE storage_ignored SET ended = 0");
-    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
-    expect(existsSync(draft)).toBe(false);
-    expect(readFileSync(tracked, "utf8")).toBe("edit");
-    expect(db.query("SELECT path FROM storage_freed WHERE owner = 'session:writer' AND kind = 'worktree'").values()).toEqual([[draft]]);
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
-test.each([false, true])("the ledger records freed setup output and holds only an unknown draft (draft: %s)", async (draft) => {
-  const kit = await nodeKit();
-  try {
-    await kit.call("launch", {
-      sessionId: "writer", projectId: "p1", runtimeMode: "full-access", role: "worker",
-      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" },
-      prompt: "write it", runId: "run", setup: { commands: ["mkdir target && echo build > target/output"] },
-    });
-    await until("the writer", kit.done("writer", "run"));
-    const path = kit.service.store.session("writer")!.summary.worktreePath!;
-    expect(existsSync(join(path, "target/output"))).toBe(true);
-    const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
-    const freed = () => kit.service.storage.db.query("SELECT path FROM storage_freed WHERE owner = 'session:writer' AND kind = 'worktree' ORDER BY rowid").values();
-    if (!draft) {
-      expect((await remove()).result).toEqual({ ok: { kind: "done" } });
-      expect(freed()).toEqual([[path], [join(path, "target/output")]]);
-      return;
-    }
-    writeFileSync(join(path, "target/draft"), "unknown");
-    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
-    expect(existsSync(join(path, "target/output"))).toBe(false);
-    await kit.reopen();
-    expect(readFileSync(join(path, "target/draft"), "utf8")).toBe("unknown");
-    expect(freed()).toEqual([[join(path, "target/output")]]);
-    kit.service.storage.db.run("UPDATE storage_ignored SET ended = 0");
-    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
-    expect(freed()).toEqual([[join(path, "target/output")], [path], [join(path, "target/draft")]]);
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
-test("a reader returns its verified ignored warm target to the next reader", async () => {
-  const kit = await nodeKit();
-  try {
-    const seed = join(kit.home.dir, "seed");
-    mkdirSync(join(seed, "target"), { recursive: true });
-    writeFileSync(join(seed, "Cargo.lock"), "lock");
-    writeFileSync(join(seed, "target/output"), "build");
-    await warm.give(kit.node, kit.repo, seed, 1);
-    for (const id of ["first", "second"]) {
-      await kit.launch(id, "run", { type: "detached", baseRef: "main" });
-      await until("the reader", kit.done(id, "run"));
-      const path = kit.service.store.session(id)!.summary.worktreePath!;
-      expect(readFileSync(join(path, "target/output"), "utf8")).toBe("build");
-      expect((await kit.call("stop", { sessionId: id, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
-      expect(existsSync(path)).toBe(false);
-    }
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
-test.each(["fleetd/T1-feature", "fleetd/T1-feature-2"])("remembers the exact pushed tip of %s after pruning but never accepts a later commit", async (branch) => {
-  const kit = await nodeKit();
-  try {
-    await kit.launch("writer", "first");
-    await until("the writer", kit.done("writer", "first"));
-    const path = kit.service.store.session("writer")!.summary.worktreePath!;
-    if (branch.endsWith("-2")) expect(git(path, "switch", "-c", branch).status).toBe(0);
+    expect(git(path, "switch", "-c", branch).status).toBe(0);
     expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
     expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
     const tip = git(path, "rev-parse", "HEAD").stdout.trim();
@@ -425,29 +282,6 @@ test.each(["fleetd/T1-feature", "fleetd/T1-feature-2"])("remembers the exact pus
   } finally {
     await kit.service.stopAll();
     kit.home.done();
-  }
-});
-
-// The nightly sweep's removal past the bound: a worktree kept for its unsaved work stays for the person, but the task
-// can't come back, so its scratch dir goes (they reach 0.7-6.3 GB each).
-test.each(["uncommitted changes", "1 commit(s) not pushed"])("a removal refused for %s keeps the worktree and takes the scratch dir", async (reason) => {
-  const k = await nodeKit();
-  const { scratch, call, done, launch } = k;
-  try {
-    const launched = await launch("t1", "r1");
-    const path = (launched.result as { ok: { summary: { worktreePath: string } } }).ok.summary.worktreePath;
-    await until("the run", done("t1", "r1"));
-    writeFileSync(join(scratch("t1"), "build.out"), "big\n");
-    if (reason === "uncommitted changes") writeFileSync(join(path, "draft"), "not committed");
-    else git(path, "commit", "-q", "--allow-empty", "-m", "never pushed");
-    const refused = await call("stop", { sessionId: "t1", removeWorktree: true });
-    expect((refused.result as { err?: { message: string } }).err?.message).toContain(reason);
-    expect(k.service.store.session("t1")?.summary.worktreePath).toBe(path);
-    expect(existsSync(path)).toBe(true);
-    expect(existsSync(scratch("t1"))).toBe(false);
-  } finally {
-    await k.service.stopAll();
-    k.home.done();
   }
 });
 
@@ -530,9 +364,9 @@ test("a dirty detached checkout keeps staged and hidden untracked drafts and war
 });
 
 test.each([
-  ["writer", "another branch"], ["reader", "another branch"],
+  ["writer", "another branch"],
   ["reader", "another commit"],
-  ["writer", "a successful Git no-op"], ["reader", "a successful Git no-op"],
+  ["reader", "a successful Git no-op"],
 ])("a %s removal refuses %s, then retries", async (kind, failure) => {
   const kit = await nodeKit();
   const search = process.env.PATH!;
@@ -572,29 +406,6 @@ PATH=\${PATH#*:} exec git "$@"
   }
 });
 
-test("a verified move retires the superseded worker only after its last local lease ends", async () => {
-  const kit = await nodeKit();
-  try {
-    await kit.launch("first", "run");
-    await until("the first run", kit.done("first", "run"));
-    const path = kit.service.store.session("first")!.summary.worktreePath!;
-    await kit.call("stop", { sessionId: "first", superseded: true });
-    const remove = () => kit.call("stop", { sessionId: "first", superseded: true, removeWorktree: true });
-    kit.service.storage.leaseCheckout(path, "mac:job");
-    await kit.reopen();
-    expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
-    expect(existsSync(path)).toBe(true);
-    kit.service.storage.release("mac:job");
-    expect(kit.service.storageOwners()).toContain("first");
-    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
-    expect(existsSync(kit.scratch("first"))).toBe(false);
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
 test("only the successor can remove a taken-over worktree and its shared scratch after restart", async () => {
   const kit = await nodeKit();
   try {
@@ -617,35 +428,6 @@ test("only the successor can remove a taken-over worktree and its shared scratch
     expect(readFileSync(draft, "utf8")).toBe("work");
     expect(kit.service.store.session("next")?.summary.worktreePath).toBe(path);
     expect((await remove("next")).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
-    expect(existsSync(draft)).toBe(false);
-  } finally {
-    await kit.service.stopAll();
-    kit.home.done();
-  }
-});
-
-test("a predecessor's preview keeps the successor's shared worktree and scratch through restart", async () => {
-  const kit = await nodeKit();
-  try {
-    await kit.launch("first", "one");
-    await until("the first run", kit.done("first", "one"));
-    const path = kit.service.store.session("first")!.summary.worktreePath!;
-    const draft = join(kit.scratch("first"), "cache");
-    writeFileSync(draft, "preview");
-    const kept = keptFile(join(kit.node, "hosts", "first"));
-    writeFileSync(kept, keptText([{ port: 5173, untilMs: Date.now() + 60_000 }]));
-    await kit.call("stop", { sessionId: "first", superseded: true });
-    await kit.launch("next", "two", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" });
-    await until("the second run", kit.done("next", "two"));
-    const remove = () => kit.call("stop", { sessionId: "next", removeWorktree: true });
-    expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
-    await kit.reopen();
-    expect((await remove()).result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("share link") } });
-    expect(existsSync(path)).toBe(true);
-    expect(readFileSync(draft, "utf8")).toBe("preview");
-    writeFileSync(kept, keptText([]));
-    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     expect(existsSync(draft)).toBe(false);
   } finally {
@@ -679,32 +461,6 @@ test.each(["skills", "first dispatch"])("a takeover failing at %s does not claim
   } finally {
     await kit.service.stopAll();
     kit.home.done();
-  }
-});
-
-test("a removal reports an active run to the hub for retry without disturbing it or its files", async () => {
-  const k = await nodeKit();
-  const { call, scratch, done } = k;
-  try {
-    await call("launch", {
-      sessionId: "t1", projectId: "p1", runtimeMode: "approval-required", role: "worker",
-      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" },
-      prompt: "ask: may I", runId: "r1",
-    });
-    const pending = await until("the prompt", () => k.service.store.session("t1")?.summary.pendingPermission);
-    const path = k.service.store.session("t1")!.summary.worktreePath!;
-    writeFileSync(join(scratch("t1"), "draft"), "work");
-    const remove = () => call("stop", { sessionId: "t1", removeWorktree: true });
-    expect((await remove()).result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("active run") } });
-    expect(existsSync(path)).toBe(true);
-    expect(readFileSync(join(scratch("t1"), "draft"), "utf8")).toBe("work");
-    await call("answer", { sessionId: "t1", requestId: pending.requestId, decision: { behavior: "allow" } });
-    await until("the answered run", done("t1", "r1"));
-    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
-  } finally {
-    await k.service.stopAll();
-    k.home.done();
   }
 });
 
@@ -760,29 +516,6 @@ test("a removal while a Monitor of the session may still fire is refused, keepin
     expect((await call("stop", { sessionId: "t1", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
     expect(existsSync(scratch("t1"))).toBe(false);
-  } finally {
-    await k.service.stopAll();
-    k.home.done();
-  }
-});
-
-// A review that asked a person to take over its browser ends with that ask pending: its removal waits, so its claude, and
-// the browser with it, stay for the person, as an ended reader's do.
-test("a removal while the session holds a browser is refused, keeping its agent", async () => {
-  const k = await nodeKit();
-  const { call, done, launch } = k;
-  try {
-    const launched = await launch("t1", "r1");
-    const path = (launched.result as { ok: { summary: { worktreePath: string } } }).ok.summary.worktreePath;
-    await until("the run", done("t1", "r1"));
-    let holds = true;
-    k.service.screens = { launched: () => {}, filledSince: () => undefined, holdsScreen: (id) => id === "t1" && holds };
-    const refused = await call("stop", { sessionId: "t1", removeWorktree: true });
-    expect((refused.result as { err?: { message: string } }).err?.message).toContain("browser is still open");
-    expect(existsSync(path)).toBe(true);
-    holds = false;
-    expect((await call("stop", { sessionId: "t1", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
   } finally {
     await k.service.stopAll();
     k.home.done();

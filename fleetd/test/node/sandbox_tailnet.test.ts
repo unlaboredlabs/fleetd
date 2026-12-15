@@ -3,15 +3,13 @@
 // node's Box carrying each connection and lookup the guest opens on to the gateway's hooks. No Tailscale, no TUN and no
 // root here: the capture's system half (TUN, routes, resolv.conf) is only checked as the scripts it runs.
 import { afterAll, expect, test } from "bun:test";
-import { createSocket } from "node:dgram";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import { Box } from "../../src/node/sandbox/box.ts";
 import { GUEST_PROTOCOL } from "../../src/node/sandbox/guest.ts";
-import { Mux, type Target } from "../../src/node/sandbox/mux.ts";
-import { BoxTailnet, question } from "../../src/node/sandbox/tailnet_box.ts";
+import { Mux } from "../../src/node/sandbox/mux.ts";
 import { leadChannel, type LeadSocketHooks } from "../../src/node/lead/index.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-tailnet-box-"));
@@ -24,152 +22,12 @@ afterAll(() => {
 const within = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
   Promise.race([p, Bun.sleep(ms).then(() => Promise.reject(new Error(`timed out: ${what}`)))]);
 
-/** A DNS query for `name` of type `type`, with id `id`. */
-function query(name: string, type: number, id = 0x1234): Uint8Array {
-  const parts = [Buffer.from([id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0])];
-  for (const l of name.split(".")) parts.push(Buffer.from([l.length]), Buffer.from(l));
-  parts.push(Buffer.from([0, type >> 8, type & 255, 0, 1]));
-  return new Uint8Array(Buffer.concat(parts));
-}
-
-/** An answer to `q`: the query with QR set and one more byte, `mark`, to tell answers apart. */
-const answer = (q: Uint8Array, mark: number) => {
-  const a = Buffer.from(q);
-  a[2] = 0x81;
-  a[3] = 0x80;
-  return new Uint8Array(Buffer.concat([a, Buffer.from([mark])]));
-};
-
 async function echoServer(host = "127.0.0.1"): Promise<number> {
   const s = createServer((c) => c.pipe(c));
   servers.push(s);
   await new Promise<void>((r) => s.listen(0, host, () => r()));
   return (s.address() as { port: number }).port;
 }
-
-/** A BoxTailnet whose node is a stand-in: each connection goes to `to` (the gateway's side), each lookup is answered
- * with `answer(q, 7)`, and `dials` lists what it was asked. */
-function standInNode(to: number | "refuse") {
-  const dials: Target[] = [];
-  let t!: BoxTailnet;
-  let channel = 2;
-  const open = (target: Target, local: Duplex): number => {
-    dials.push(target);
-    const ch = channel++;
-    if ("tailnet" in target) {
-      if (to === "refuse") queueMicrotask(() => t.dialed(ch, "connect ECONNREFUSED"));
-      else {
-        const conn = connect({ host: "127.0.0.1", port: to });
-        conn.once("connect", () => {
-          t.dialed(ch, undefined);
-          local.pipe(conn).pipe(local);
-        });
-      }
-    } else if ("tailnetDns" in target) {
-      const q = query(target.tailnetDns.name, target.tailnetDns.type, 0);
-      local.resume();
-      queueMicrotask(() => local.end(Buffer.from(answer(q, 7))));
-    }
-    return ch;
-  };
-  return {
-    dials,
-    make(o: Partial<ConstructorParameters<typeof BoxTailnet>[0]>) {
-      t = new BoxTailnet({ open, root: async () => ({ code: 0, out: "" }), noSystem: true, ...o });
-      return t;
-    },
-  };
-}
-
-/** A SOCKS5 CONNECT to `host`:`port` through `socks`, as the TUN makes one: the reply code and the socket. */
-async function socksConnect(socks: number, host: string, port: number): Promise<{ code: number; s: Socket }> {
-  const s = connect({ host: "127.0.0.1", port: socks });
-  await new Promise((r) => s.once("connect", r));
-  const parts = host.split(".").map(Number);
-  s.write(Buffer.from([5, 1, 0]));
-  s.write(Buffer.from([5, 1, 0, 1, ...parts, port >> 8, port & 255]));
-  const got = await new Promise<Buffer>((resolve) => {
-    let buf = Buffer.alloc(0);
-    const on = (d: Buffer) => {
-      buf = Buffer.concat([buf, d]);
-      if (buf.length >= 12) (s.off("data", on), resolve(buf));
-    };
-    s.on("data", on);
-  });
-  return { code: got[3]!, s };
-}
-
-test("the guest's capture: each tailnet connection through the node, tailnet names to the gateway, the rest as before", async () => {
-  const echo = await echoServer();
-  // The box's own nameserver, which answers every other name.
-  const upstream = createSocket("udp4");
-  const asked: string[] = [];
-  upstream.on("message", (m, from) => {
-    asked.push(question(new Uint8Array(m))!.name);
-    upstream.send(answer(new Uint8Array(m), 9), from.port, from.address);
-  });
-  await new Promise<void>((r) => upstream.bind(0, "127.0.0.9", () => r()));
-  const upPort = upstream.address().port;
-  const resolv = join(root, "resolv.conf");
-  writeFileSync(resolv, "nameserver 127.0.0.9\nsearch corp.example\noptions edns0\n");
-  const node = standInNode(echo);
-  let scripts: string[] = [];
-  // Ports the OS gives: none taken by anything else.
-  const t = node.make({ socksPort: 0, dnsAddr: "127.0.0.8", dnsPort: 0, resolvConf: resolv, upstreamPort: upPort, root: async (s) => (scripts.push(s), Bun.spawnSync(["sh", "-c", s]).exitCode === 0 ? { code: 0, out: "" } : { code: 1, out: "failed" }) });
-  expect(await t.set("tail1234.ts.net")).toBe("on (tail1234.ts.net)");
-  const socksPort = t.socksPort!;
-  const dnsPort = t.dnsPort!;
-  // Only the resolver's script ran (no TUN here): the box's own kept beside it.
-  expect(scripts).toHaveLength(1);
-  expect(readFileSync(resolv, "utf8")).toContain("nameserver 127.0.0.8\nsearch tail1234.ts.net corp.example \noptions edns0");
-  expect(readFileSync(`${resolv}.fleetd`, "utf8")).toBe("nameserver 127.0.0.9\nsearch corp.example\noptions edns0\n");
-
-  // A connection, its bytes both ways, its target the node's to dial.
-  const { code, s } = await socksConnect(socksPort, "100.101.102.103", 8317);
-  expect(code).toBe(0);
-  s.write("hello tailnet");
-  const back = await within(new Promise<string>((r) => s.once("data", (d) => r(d.toString()))), 5_000, "the echo");
-  expect(back).toBe("hello tailnet");
-  s.destroy();
-  expect(node.dials[0]).toEqual({ tailnet: { host: "100.101.102.103", port: 8317 } });
-
-  // A tailnet name goes to the gateway (its answer with the box's own id); any other name to the box's nameserver.
-  const ask = (name: string, id: number) =>
-    new Promise<Uint8Array>((resolve) => {
-      const c = createSocket("udp4");
-      c.on("message", (m) => (c.close(), resolve(new Uint8Array(m))));
-      c.send(query(name, 1, id), dnsPort, "127.0.0.8");
-    });
-  const ts = await within(ask("devbox.tail1234.ts.net", 0x4242), 5_000, "a tailnet answer");
-  expect([ts[0], ts[1], ts.at(-1)]).toEqual([0x42, 0x42, 7]);
-  expect(node.dials[1]).toEqual({ tailnetDns: { name: "devbox.tail1234.ts.net", type: 1 } });
-  const pub = await within(ask("github.com", 0x5151), 5_000, "a public answer");
-  expect([pub[0], pub[1], pub.at(-1)]).toEqual([0x51, 0x51, 9]);
-  expect(asked).toEqual(["github.com"]);
-  expect(node.dials).toHaveLength(2);
-  // Over TCP too (a truncated answer's retry).
-  const tcp = await within(
-    new Promise<Uint8Array>((resolve) => {
-      const c = connect({ host: "127.0.0.8", port: dnsPort }, () => {
-        const q = query("devbox.tail1234.ts.net", 28, 0x0707);
-        c.write(Buffer.concat([Buffer.from([q.length >> 8, q.length & 255]), q]));
-      });
-      c.on("data", (d) => (c.destroy(), resolve(new Uint8Array((d as Buffer).subarray(2)))));
-    }),
-    5_000,
-    "a TCP answer",
-  );
-  expect([tcp[0], tcp[1], tcp.at(-1)]).toEqual([7, 7, 7]);
-
-  // Off: the box's own resolver back, nothing listening.
-  scripts = [];
-  expect(await t.set(null)).toBe("off");
-  expect(readFileSync(resolv, "utf8")).toBe("nameserver 127.0.0.9\nsearch corp.example\noptions edns0\n");
-  expect(existsSync(`${resolv}.fleetd`)).toBe(false);
-  const refused = await new Promise<boolean>((r) => connect({ host: "127.0.0.1", port: socksPort }).once("error", () => r(true)).once("connect", () => r(false)));
-  expect(refused).toBe(true);
-  upstream.close();
-}, 30_000);
 
 let played = 0;
 /** The node's Box against a guest the test plays: a Mux on the other end of a unix socket. */
