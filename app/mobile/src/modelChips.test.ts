@@ -32,6 +32,16 @@ describe("model picker", () => {
       expect(open).toHaveLastReturnedWith(false);
       input.slash();
       expect(open).toHaveLastReturnedWith(true);
+      input.slash();
+      input.edit("with Opus", "with /", 6, open);
+      expect(open).toHaveLastReturnedWith(true);
+      input.edit("Opus", "/", 1, open);
+      expect(open).toHaveLastReturnedWith(false);
+      input.slash();
+      expect(open).toHaveLastReturnedWith(true);
+      input.slash();
+      input.edit("with Opus now", "with / now", 6, open);
+      expect(open).toHaveLastReturnedWith(true);
       input.edit("", "pasted /", 8, open);
       expect(open).toHaveLastReturnedWith(false);
       input.edit("", "/", 1, open);

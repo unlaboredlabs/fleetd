@@ -32,7 +32,7 @@ export const androidPickerInput = () => {
       const keyed = pending === "key";
       pending = undefined;
       const delta = text.length - before.length;
-      if (text[caret - 1] === "/" && delta === 1 && text.slice(0, caret - 1) + text.slice(caret) === before) {
+      if (text[caret - 1] === "/" && delta <= 1 && before.startsWith(text.slice(0, caret - 1)) && before.endsWith(text.slice(caret))) {
         if (keyed) return apply("/", text, caret);
         wait(() => apply("/", text, caret));
       }
