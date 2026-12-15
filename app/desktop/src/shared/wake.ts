@@ -105,6 +105,9 @@ export const CONNECT_MODEL_LINE = "Connect a model to start";
 /** Whether a held reason is the hub's no-model one, which Connect answers. */
 export const needsModel = (reason: string | undefined): boolean => reason?.trim().startsWith(CONNECT_MODEL_LINE) === true;
 
+export const accountAtLimit = (reason: string): boolean =>
+  reason.startsWith("Waiting for ") && /: (?:at (?:its|their) limit until |all are at their usage limit\.)/.test(reason);
+
 /** Past this, a start is slow: its word says so, with the time so far. */
 export const SLOW_MS = 30_000;
 /** How long the bot shows still asleep in the reply's place before it stirs, so the wake is seen and not skipped. */

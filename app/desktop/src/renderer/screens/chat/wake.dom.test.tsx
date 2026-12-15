@@ -282,6 +282,22 @@ it("offers retry when the lead lookup times out, then follows a new thread after
   expect(steps()).toContain("Ran the tests");
 });
 
+it("a queued account limit opens AI & models directly from the wait in chat history", async () => {
+  layout();
+  const payerWait = "Waiting for Bo's Google account: at its limit until Wed 15:55 UTC.";
+  await open({
+    answers: {
+      chat_history: {
+        messages: [{ ...ASK, delivery: "queued", payerWait }], moreBefore: false, moreAfter: false,
+        state: { projectRef: project, needsYou: false, lastSeq: 1, leadWorking: false },
+      },
+    },
+  });
+  expect(wake()?.getAttribute("aria-label")).toBe(payerWait);
+  await update(() => button("AI & models").click());
+  expect(window.location.hash).toBe("#/settings/ai");
+});
+
 it("a start its team's billing holds says so plainly, with no Try again: no try fixes it", async () => {
   layout();
   const n = await mount();
@@ -289,5 +305,6 @@ it("a start its team's billing holds says so plainly, with no Try again: no try 
   expect(wake()?.dataset["wake"]).toBe("held");
   expect(wake()?.textContent).toContain("The lead can’t start now: this workspace reached its spend cap.");
   expect(wake()?.textContent).not.toContain("Couldn’t wake up");
+  expect(wake()?.textContent).not.toContain("AI & models");
   expect([...host.querySelectorAll("button")].some((b) => b.textContent.startsWith("Try again"))).toBe(false);
 });

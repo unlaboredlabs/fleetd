@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { carriesOnWords, chatWake, heldWords, needsModel, restartNote, waitingFor, endedAt, atWork, wakeOf, wakePose, wakeWords, workingLine, type Wake, type WakeIn } from "./wake";
+import { accountAtLimit, carriesOnWords, chatWake, heldWords, needsModel, restartNote, waitingFor, endedAt, atWork, wakeOf, wakePose, wakeWords, workingLine, type Wake, type WakeIn } from "./wake";
 
 const T = Date.parse("2026-11-22T10:00:00.000Z");
 const iso = (ms: number) => new Date(T + ms).toISOString();
@@ -21,6 +21,14 @@ describe("the bot in the reply's place on every turn", () => {
     expect(held && wakeWords(held, T)?.words).toBe(payerWait);
     expect(chatWake(at({ waiting: true, working: true, orderWait }))).toEqual({ phase: "thinking" });
     expect(chatWake(at({ working: true }))).toBeUndefined();
+  });
+
+  test("account limits with or without a reset offer AI & models, not the initial Connect step", () => {
+    expect(accountAtLimit("Waiting for Bo's Google account: at its limit until Wed 15:55 UTC.")).toBe(true);
+    expect(accountAtLimit("Waiting for Ada's Claude accounts: at their limit until Sun 11:00 UTC.")).toBe(true);
+    expect(accountAtLimit("Waiting for Bo's ChatGPT sign-ins: all are at their usage limit.")).toBe(true);
+    expect(accountAtLimit("Waiting for Ada's Claude accounts: none is connected.")).toBe(false);
+    expect(accountAtLimit("Connect a model to start.")).toBe(false);
   });
 
   const human = (ms: number) => ({ author: "human", state: "final", createdAt: iso(ms) });
