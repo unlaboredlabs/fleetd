@@ -198,6 +198,7 @@ export type BrowserTiming = {
   localCommands: number;
   upstreamCommands: number;
   localRefusals: number;
+  pageRequests: number;
 };
 
 /** What carries a session to another holder (`BrowserBroker.snapshot`, `adopt`): plain JSON, its filled values in it,
@@ -352,6 +353,18 @@ export class BrowserBroker {
    * to it, and the driver what it doesn't run itself back over the guest's own port to the proxy here. Anything that
    * can't leaves every command on the proxy here, as before. A sealed session never runs there.
    */
+  /**
+   * Hands the bridge in a hosted box the page-request hooks it answers next to Chrome (./box_rtc_link.ts `PageHooks`):
+   * the gate's plain requests and the UA hook's documents go on from there; auth challenges and failed loads still come
+   * here. Opt-in with the in-box driver (`boxDriverPort`); a bridge before it ignores it, and they come here as before.
+   */
+  private pagesInBox(entry: Open): void {
+    const link = entry.browser.rtcLink;
+    if (!this.host.boxDriverPort || !link || entry.here) return;
+    const ua = entry.session.uaHook();
+    link.pages({ ...(entry.egress ? { egress: entry.egress.session } : {}), ...(ua ? { ua } : {}) });
+  }
+
   private async driveInBox(thread: string, entry: Open): Promise<boolean> {
     const port = this.host.boxDriverPort?.driver;
     const box = entry.box;
@@ -575,7 +588,7 @@ export class BrowserBroker {
       try {
         await Promise.all([
           inBox,
-          session.start(),
+          session.start().then(() => this.pagesInBox(entry)),
           downloads !== undefined
             ? session.downloadTo(downloads).catch((e: unknown) => console.warn(`browser ${session.id}: its downloads aren't kept: ${(e as Error).message}`))
             : Promise.resolve(),
@@ -802,6 +815,7 @@ export class BrowserBroker {
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
+      this.pagesInBox(entry);
       // Its last bridge went with the connection: the driver starts again in the new one.
       if (entry.driverIn !== undefined) await this.driveInBox(thread, entry).catch(() => false);
       this.watchDrop(thread, entry);
@@ -888,7 +902,7 @@ export class BrowserBroker {
     const { session } = open;
     const started = performance.now();
     const since = (t: number) => Math.round(performance.now() - t);
-    const timing = { capturesMs: 0, saveMs: 0, closeMs: 0, recordingMs: 0, localCommands: 0, upstreamCommands: 0, localRefusals: 0 };
+    const timing = { capturesMs: 0, saveMs: 0, closeMs: 0, recordingMs: 0, localCommands: 0, upstreamCommands: 0, localRefusals: 0, pageRequests: 0 };
     // The agent's connections in its box go to the proxy here again, which says the session ended.
     const counts = open.driverIn !== undefined ? this.driveHere(open) : Promise.resolve(undefined);
     // Every step's DOM capture queued so far lands first, while the page is still there.
@@ -1422,7 +1436,8 @@ export class BrowserBroker {
       await this.end(thread, gone((e as Error).message)).catch(() => {});
       return { adopted: false, note: gone((e as Error).message) };
     }
-    // A new holder's bridge: the agent's commands run next to its Chrome again, where they can.
+    // A new holder's bridge: the agent's commands and its page requests run next to its Chrome again, where they can.
+    this.pagesInBox(entry);
     if (!here) await this.driveInBox(thread, entry).catch(() => false);
     session.stepAt("browser_adopted", {}, true, undefined, 0);
     await this.report(session, "live");

@@ -408,6 +408,11 @@ export class Session implements GuardSession {
     this.ticker ??= setInterval(() => this.recording?.to.video?.tick(this.offsetMs()), 1000);
   }
 
+  /** The UA hook's session on the browser target and the header values it gives documents, while it runs. */
+  uaHook(): { session: string; expected: Record<string, string> } | undefined {
+    return this.ua ? { session: this.ua.session, expected: this.ua.expected } : undefined;
+  }
+
   /** Applies normal Chrome UA and client hints to every target on this Chrome, replacing any earlier holder's session. */
   private async applyUserAgent(): Promise<void> {
     this.ua?.stop();

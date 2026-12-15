@@ -148,8 +148,11 @@ function fakeLink(canDrive: boolean) {
     driverOff() {
       said.push("driverOff");
     },
+    pages(hooks: unknown) {
+      said.push({ pages: hooks });
+    },
     async driverCounts() {
-      return { localCommands: 5, upstreamCommands: 1, localRefusals: 0 };
+      return { localCommands: 5, upstreamCommands: 1, localRefusals: 0, pageRequests: 7 };
     },
   };
   return { link, said };
@@ -195,6 +198,8 @@ for (const c of [
     expect(asked.driver.control).toBe("agent");
     // Its ids are its connection generation's own (box_driver.ts `driverFirstId`).
     expect(asked.driver.gen).toBeNumber();
+    // Its page requests go on next to its Chrome where the bridge can (this one has no gate or UA hook to hand over).
+    expect(said).toContainEqual({ pages: {} });
     if (c.fastPath) {
       expect(redirects).toEqual([[9333, 41234]]);
       expect(said).toContainEqual({ driverUpstream: 45678 });
@@ -205,9 +210,10 @@ for (const c of [
     }
     await t.local.call("session_end", {}, "boxed");
     const end = timings.find(([t]) => "endMs" in t)![0];
-    expect(Object.keys(end).sort()).toEqual(["capturesMs", "closeMs", "endMs", "localCommands", "localRefusals", "recordingMs", "saveMs", "upstreamCommands"]);
+    expect(Object.keys(end).sort()).toEqual(["capturesMs", "closeMs", "endMs", "localCommands", "localRefusals", "pageRequests", "recordingMs", "saveMs", "upstreamCommands"]);
     if (c.fastPath) {
       expect(end.localCommands).toBe(5);
+      expect(end.pageRequests).toBe(7);
       // The box's port goes to the proxy here alone again.
       expect(redirects.at(-1)).toEqual([9333, null]);
     } else expect(end.localCommands).toBe(0);
