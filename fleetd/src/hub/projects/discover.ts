@@ -140,14 +140,14 @@ export async function ghRepoListOn(hub: Hub, m: MachineId): Promise<GhRepos> {
   return repos;
 }
 
-/** The workspace's GitHub App token for the GitHub repo at `url`, sealed to machine `m`: what its clone reads a
+/** The workspace's GitHub App token for the GitHub repo at `url`, reaching that repo alone, sealed to machine `m`: what its clone reads a
  * private repo with, so no machine needs a `gh auth login` for it. Undefined where the App doesn't reach the repo
  * (the machine's own login clones it, as before) or the machine can't take a secret. */
 export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<string | undefined> {
   const repo = /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url)?.[1];
   if (repo === undefined) return undefined;
   try {
-    const token = await githubApps(hub).tokenFor(repo);
+    const token = await githubApps(hub).tokenFor(repo, [repo]);
     return token === undefined ? undefined : sealedTo(hub, m, token);
   } catch (error) {
     console.warn(`a clone of ${repo} on ${m} goes without the workspace's GitHub token: ${(error as Error).message}`);
