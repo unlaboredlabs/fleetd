@@ -576,6 +576,7 @@ export function register(tools: Registry): void {
     const r = { machineId: m, projectId: input.projectId };
     const project = store(hub).projectGet(r);
     if (!project) throw unknownProject(r);
+    if (input.ownMachinesOnly !== undefined) throw new ToolError("invalid", "This workspace already runs agents on its own machines and has no per-bot placement switch.");
     const repo = repoNamed(hub, r, input.repo);
     const merging =
       input.merges !== undefined ||

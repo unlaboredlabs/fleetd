@@ -37,7 +37,7 @@ export type DriverStart = {
  */
 export type PageHooks = { egress?: string; ua?: { session: string; expected: Record<string, string> } };
 
-/** How long the holder waits for the in-box driver to say it listens: a bridge before it never answers. */
+/** How long the holder waits for the in-box driver to answer a question its bridge said it understands. */
 const DRIVER_ANSWER_MS = 3_000;
 
 export type BrowserRtcLink = {
@@ -115,6 +115,8 @@ export async function startAndDialBrowserRtc(
   let onMsg: (text: string) => void = () => {};
   const closes: (() => void)[] = [];
   const ready = Promise.withResolvers<void>();
+  /** Whether the bridge said, as it got ready, that it runs the driver: one before it doesn't, and never answers. */
+  let canDrive = false;
   let driverAnswer: ((m: { port?: number; counts?: Record<string, number> } | undefined) => void) | undefined;
   sock.write(`${cookie}\n`);
 
@@ -134,11 +136,15 @@ export async function startAndDialBrowserRtc(
         try {
           const msg = JSON.parse(payload.toString("utf8")) as {
             ready?: boolean;
+            can?: unknown;
             rtc?: BrowserRtcReport;
             input?: BrowserInput;
             driver?: { port?: number; counts?: Record<string, number> };
           } & DriverReport & { driverSealed?: boolean };
-          if (msg.ready) ready.resolve();
+          if (msg.ready) {
+            if (Array.isArray(msg.can) && msg.can.includes("driver")) canDrive = true;
+            ready.resolve();
+          }
           if (msg.rtc) events.rtc(msg.rtc);
           if (msg.input) events.input(msg.input);
           if (msg.driver) driverAnswer?.(msg.driver);
@@ -193,7 +199,7 @@ export async function startAndDialBrowserRtc(
     const mine = asking.then(
       () =>
         new Promise<{ port?: number; counts?: Record<string, number> } | undefined>((resolve) => {
-          if (!open) return resolve(undefined);
+          if (!open || !canDrive) return resolve(undefined);
           const timer = setTimeout(() => done(undefined), DRIVER_ANSWER_MS);
           const done = (m: { port?: number; counts?: Record<string, number> } | undefined) => {
             clearTimeout(timer);
@@ -241,7 +247,9 @@ export async function startAndDialBrowserRtc(
     driver: (start) => ask({ driver: start }).then((m) => (typeof m?.port === "number" && m.port > 0 ? m.port : undefined)),
     driverUpstream: (port) => sendJson({ driverUpstream: port }),
     driverOff: () => sendJson({ driverOff: true }),
-    pages: (hooks) => sendJson({ pages: hooks }),
+    pages: (hooks) => {
+      if (canDrive) sendJson({ pages: hooks });
+    },
     driverCounts: () => ask({ driverCounts: true }).then((m) => m?.counts),
     flush: () => {
       send(1, Buffer.alloc(0));

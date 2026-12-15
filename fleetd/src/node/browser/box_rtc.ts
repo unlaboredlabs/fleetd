@@ -6,7 +6,9 @@
 //   1 UTF-8 CDP JSON message (without NUL; empty body sends a bare NUL to Chrome to flush a cut frame)
 //   2 UTF-8 JSON control/RTC envelope:
 //     holder -> bridge: { watch?, control?, rtc?, record?, url?, driver?, driverUpstream?, driverOff?, driverCounts?, pages? }
-//     bridge -> holder: { ready?, rtc?, input?, driver?, used?, take?, driverTargets? }
+//     bridge -> holder: { ready?, can?, rtc?, input?, driver?, used?, take?, driverTargets? }
+//   `can` with `ready` names what this bridge understands beyond screens ("driver", "pages"): a bridge before it sends
+//   none, and the holder then asks it nothing it would leave unanswered.
 //
 // With `driver`, the bridge also serves the agent's own CDP websocket on the box's loopback (./box_driver.ts): the
 // agent's commands then go to Chrome from here, and only the bridge's word on them goes to the holder.
@@ -28,6 +30,8 @@ import { rewriteToExpected } from "./user_agent.ts";
 
 const WAIT_MS = 30_000;
 const BRIDGE_ID_START = 2_000_000_000;
+/** What this bridge understands beyond screens, told to the holder with `ready` (./box_rtc_link.ts). */
+const BRIDGE_CAN = ["driver", "pages"];
 const USAGE = "usage: fleetd box-browser-rtc --chrome-port P --port R --session ID (FLEETD_RTC_COOKIE)";
 
 function pack(type: number, body: Buffer | Uint8Array): Buffer {
@@ -381,7 +385,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
       chrome = c;
       let cBuf: Buffer = Buffer.alloc(0);
       c.once("connect", () => {
-        sendHolderJson({ ready: true });
+        sendHolderJson({ ready: true, can: BRIDGE_CAN });
       });
       c.on("data", (chunk: Buffer) => {
         cBuf = cBuf.length ? Buffer.concat([cBuf, chunk]) : chunk;
