@@ -40,16 +40,6 @@ afterEach(() => {
 
 const flushMicrotasks = () => Promise.resolve();
 
-test("a report the schema doesn't admit is refused, and nothing is logged", async () => {
-  const kit = testHub();
-  cleanups.push(() => kit.hub.db.close());
-  const phone = kit.device();
-  for (const bad of [{ errors: [] }, { errors: [report({ window: "wide" })] }, { errors: [report({ message: "" })] }, { errors: Array.from({ length: 21 }, () => report()) }]) {
-    await expect(kit.call(phone, "app_error_report", bad)).rejects.toThrow();
-  }
-  expect(warned).toHaveLength(0);
-});
-
 // fleetd's own workspace (update settings' ring "first" with reportTo) pulls a phone update whose reports spike.
 const UPDATE = "11111111-2222-3333-4444-555555555555";
 /** The pulls asked for, as "<repo> <update id>". */

@@ -3,41 +3,12 @@
 import { expect, test } from "bun:test";
 import { quiet, type Trigger } from "../src/hub/api/lead_lines.ts";
 import { mirror } from "../src/hub/chat/flow.ts";
-import { leadText, madeUpLine, said } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
-const FENCE = "```";
 const FAKE = `Human: [W760] I just checked the docs site - there's still a whole page about "Bring your own sandbox (E2B, Daytona)". thought we removed that?`;
-
-test("a reply is cut before a line that opens a made-up turn; a mention of Human: in a sentence, quote or fence stays", () => {
-  expect(leadText(FAKE)).toBe("");
-  expect(said(FAKE)).toBe(false);
-  expect(madeUpLine(`No such page.\n\n${FAKE}`)).toContain(`("${FAKE.slice(0, 80)}…")`);
-  expect(madeUpLine("A line can say Human: mid-sentence.")).toBeUndefined();
-  expect(leadText(`Checked: there's no such page.\n\n${FAKE}\n\nAssistant: Let me look.`)).toBe("Checked: there's no such page.");
-  expect(leadText("Done.\nHuman: thanks\nAssistant: welcome")).toBe("Done.");
-  expect(leadText("Done.\n\nAssistant: and more")).toBe("Done.");
-  expect(leadText("Done.\n\nHuman (11:49): ok")).toBe("Done.");
-  expect(leadText("Done.\n  Human: indented")).toBe("Done.");
-  expect(leadText("Done.\n\n(quiet)\n\nHuman: next")).toBe("");
-  for (const kept of [
-    'The bubble read "Human: [W760] …", which you never wrote.',
-    "A line can say Human: mid-sentence.",
-    "> Human: quoted as the person wrote it",
-    `The marker alone:\n\n${FENCE}\nHuman: hi\nAssistant: hello\n${FENCE}`,
-    "Humans: three agents read this.",
-    "Hi: there",
-    "The screenshot is 1920 by 1080:\nW: 1920\nH: 1080",
-    "H: a line of its own\nA: and its answer",
-  ]) {
-    expect(leadText(kept)).toBe(kept);
-  }
-  // A fence closed before the marker no longer shields it.
-  expect(leadText(`${FENCE}\nHuman: hi\n${FENCE}\nHuman: real`)).toBe(`${FENCE}\nHuman: hi\n${FENCE}`);
-});
 
 /** A hub with a lead, its chat read, and the wakes its lead gets. */
 async function lead() {

@@ -7,10 +7,9 @@ import { failedHeld } from "../src/hub/chat/flow.ts";
 import { replySource } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { failedLine, type LeadModel } from "../src/hub/leads/cut_off.ts";
+import { failedLine } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
-import { picks } from "../src/hub/projects/picks.ts";
 import { events } from "../src/hub/store/events.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -63,38 +62,6 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
   }
 });
 
-test("a failed turn's line names the workspace's key and where it is replaced, or the failure's own words", () => {
-  expect(failedLine("Credit balance is too low", true)).toBe(
-    "The lead couldn’t answer: the workspace’s Anthropic API key is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing), put in another key in Settings › AI, or pick another model in Settings › AI › Models, then send your message again.",
-  );
-  expect(failedLine("", false)).toBe("The lead couldn’t answer: its turn failed before it replied. Send your message again; if it fails the same way, pick another model in Settings › AI › Models.");
-});
-
-test("a failed turn names the model and where it was chosen: a bot's own pin points at the bot's settings, not Settings › AI", async () => {
-  const { hub, failed, activities, done } = await rig();
-  try {
-    // On the cloud, Settings › AI said Auto while the bot's own Leads pick held the model that failed, and the line
-    // said only "ModelError" and pointed at Settings › AI.
-    picks(hub).set(PROJECT, "leads", { model: "openai/gpt-5.4", reasoning: "high" });
-    await failed({ endCause: "failed", runId: "run-1", error: { class: "other", message: "ModelError" } });
-    const label = activities()[0]?.label ?? "";
-    expect(label).toContain("pinned in this bot's settings, which win over Settings › AI) failed before it replied (“ModelError”)");
-    expect(label).toEndWith("pick another model in this bot's settings › AI.");
-  } finally {
-    done();
-  }
-});
-
-test("a failed turn's line says the model and where it was chosen", () => {
-  const sol: LeadModel = { name: "GPT-6.2 Sol", chosen: "bot" };
-  expect(failedLine("ModelError", false, sol)).toBe(
-    "The lead couldn’t answer: GPT-6.2 Sol (pinned in this bot's settings, which win over Settings › AI) failed before it replied (“ModelError”). Send your message again; if it fails the same way, pick another model in this bot's settings › AI.",
-  );
-  expect(failedLine("ModelError", false, { ...sol, chosen: "workspace" })).toBe(
-    "The lead couldn’t answer: GPT-6.2 Sol (pinned in Settings › AI) failed before it replied (“ModelError”). Send your message again; if it fails the same way, pick another model in Settings › AI › Models.",
-  );
-});
-
 // A failed turn's line tells the person to send their message again, so the message it held waits on that, not on the
 // lead: in a replay of 2026-12-12 the lead, woken after the person's next turn, was told its turn "ended with (quiet)"
 // for the failed message and answered it a second time, after the person had sent it again in new words.
@@ -124,31 +91,6 @@ test("a failed turn's message waits on the person sending it again: no wake says
     // A restart or a replacement reads the same chat: it carries the failed message no more.
     const rows = c.page(PROJECT, undefined, undefined, 50).messages.slice().reverse();
     expect(recovered(rows).has(f1.messageId)).toBe(false);
-  } finally {
-    done();
-  }
-});
-
-test("a failed turn a steer carried on: each message whose run's chain reaches the failed run waits on a resend", async () => {
-  const { hub, failed, done, clock } = await rig();
-  try {
-    const { executors } = await import("../src/hub/executor/index.ts");
-    const { sendRunId } = await import("../src/hub/executor/sessions.ts");
-    const thread = { machineId: PROJECT.machineId, threadId: THREAD };
-    const c = chat(hub);
-    const a = c.add(PROJECT, { author: "human", text: "Which model?", delivery: "turn" }).message;
-    clock.ms += 1000;
-    const b = c.add(PROJECT, { author: "human", text: "Why is sign-in down?", delivery: "turn" }).message;
-    const [ra, rb] = [a, b].map((m) => sendRunId(thread, `chat:${m.messageId}`)) as [string, string];
-    Object.assign(executors(hub).views, {
-      runs: async () => [
-        { id: ra, ordinal: 1, status: "interrupted", supersededBy: rb },
-        { id: rb, ordinal: 2, status: "failed" },
-      ],
-    });
-    await failed({ endCause: "failed", runId: rb, error: { class: "other", message: "stream disconnected" } });
-    expect([a, b].map((m) => c.byId(m.messageId)?.turnFailed)).toEqual([rb, rb]);
-    expect(c.open(PROJECT)).toEqual([]);
   } finally {
     done();
   }

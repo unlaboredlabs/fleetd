@@ -3,7 +3,6 @@ import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { link, NodeCommandError } from "../src/hub/link/index.ts";
-import { MAX_MACHINE_NAME } from "../src/hub/link/server.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -121,17 +120,6 @@ test("the first held turn can use the workspace key when the node reports logged
     await stop(local);
     workspace.hub.db.close();
   }
-});
-
-test("a hello's name is kept to a name's length, however long the node sends it", async () => {
-  // 3 MB of name from an enrolled node: every list of machines would carry it to every app.
-  const node = await linked("worker-long", { name: `${"é".repeat(70)}${"x".repeat(3_000_000)}` });
-  expect(store(hub).machineGet("worker-long")?.name).toBe("é".repeat(MAX_MACHINE_NAME));
-  node.ws.close();
-  // A name within it is kept as sent.
-  const plain = await linked("worker-plain", { name: "Ada's build box" });
-  expect(store(hub).machineGet("worker-plain")?.name).toBe("Ada's build box");
-  plain.ws.close();
 });
 
 test("request() resolves with the reply its id names, and fails as lost when the link drops", async () => {

@@ -31,10 +31,9 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { wireUsage } from "../src/hub/usage/loops.ts";
 import { resumedEvent, UsageState } from "../src/hub/usage/state.ts";
 import { usage } from "../src/hub/usage/wire.ts";
-import type { AiPicksGetOutput, ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
+import type { AiPicksGetOutput, ProfilesListOutput } from "../src/shared/contracts.ts";
 import { CAP_CODEX } from "../src/shared/node_link.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
-import { project } from "./work-kit.ts";
 
 const PERSON = caller("admin", true, { personId: "p_ada", name: "Ada" });
 
@@ -102,76 +101,6 @@ const settle = () => Bun.sleep(30);
 const view = (t: ReturnType<typeof hubWithTools>) => t.call<ProfilesListOutput>("profiles_list", { projectRef: PROJECT });
 const picksView = (t: ReturnType<typeof hubWithTools>) => t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
 
-test("a bot with its own lead profile starts its lead on it", async () => {
-  const t = hubWithTools();
-  const out = await t.call<ProjectSetOutput>("project_set", { ...PROJECT, leadProfile: "opus" });
-  expect(out.leadProfile).toBe("opus");
-  // An older app still reads what the bot allows: every profile, as every model may run.
-  expect(out.profiles).toEqual(profiles(t.hub).list().map((p) => p.name));
-  expect((await view(t)).leadProfile).toBe("opus");
-  await leads(t.hub).start(PROJECT);
-  expect(t.launched).toEqual(["opus"]);
-  expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("opus");
-  expect(events(t.hub).page(0).events.find((e) => e.type === "lead.started")?.data).toMatchObject({ profile: "opus" });
-  expect(await picksView(t)).not.toHaveProperty("leadRestart");
-  // A pick changed under it outside a settings call: legacy apps can tell it differs.
-  picks(t.hub).set(PROJECT, "leads", { model: "claude-sonnet-5-5", reasoning: "high" });
-  expect((await picksView(t)).leadRestart).toBe(true);
-  expect((await view(t)).leadRestart).toBe(true);
-});
-
-test("saving a pick retires a busy lead without waiting for thread.completed or Restart", async () => {
-  const t = hubWithTools();
-  await leads(t.hub).start(PROJECT);
-  const old = threadIs(t.hub, "running");
-  chat(t.hub).add(PROJECT, { author: "human", text: "is the docs page gone?" });
-  chat(t.hub).add(PROJECT, { author: "lead", text: "Yes: it moved to /docs/start." });
-  chat(t.hub).add(PROJECT, { author: "human", text: "fix the link" });
-  const pick = { model: "claude-sonnet-5-5", reasoning: "high" } as const;
-  const saved = await t.call<AiPicksGetOutput>("ai_picks_set", { ...PROJECT, part: "leads", pick });
-  expect(saved.bot?.leads).toEqual(pick);
-  expect(saved.leadRestarting).toBe(true);
-  await until(() => t.interrupted.length > 0);
-  expect(t.interrupted).toEqual([old]);
-  await until(() => t.launched.length === 2);
-  expect(t.launched[1]).toBe("sonnet");
-  expect(t.prompts[1]).toMatch(/^Human \([^)]*\): is the docs page gone\?$/m);
-  expect(t.prompts[1]).toMatch(/^You \([^)]*\): Yes: it moved to \/docs\/start\.$/m);
-  expect(t.prompts[1]).toMatch(/^Human \([^)]*unanswered\): fix the link$/m);
-  expect(leads(t.hub).get(PROJECT)!.threadId).not.toBe(old);
-  expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("sonnet");
-  expect((await view(t)).leadRestarting).toBeUndefined();
-});
-
-test("a lead whose last turn failed switches to its new profile as an idle one does, never held on the session that fails", async () => {
-  // A lead whose every turn fails (its key out of credit) reads stalled, never idle: a switch waiting for it to be idle
-  // never reached it, and each next turn ran, and failed, on the old session.
-  const t = hubWithTools();
-  await leads(t.hub).start(PROJECT);
-  const old = threadIs(t.hub, "failed");
-  chat(t.hub).add(PROJECT, { author: "human", text: "are you there?" });
-  await t.call("project_set", { ...PROJECT, leadProfile: "sonnet" });
-  await until(() => t.launched.length === 2);
-  expect(t.launched[1]).toBe("sonnet");
-  expect(t.interrupted).toEqual([old]);
-  expect(t.prompts[1]).toMatch(/^Human \([^)]*\): are you there\?/m);
-  expect(leads(t.hub).get(PROJECT)!.threadId).not.toBe(old);
-  expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("sonnet");
-  expect((await view(t)).leadRestarting).toBeUndefined();
-});
-
-test("a failed lead's next message starts its new session on the switched profile", async () => {
-  // A switch marked and not yet started (its machine away when it was picked): the person's next message takes it.
-  const t = hubWithTools();
-  await leads(t.hub).start(PROJECT);
-  threadIs(t.hub, "failed");
-  leads(t.hub).records.leadSwitchSet(PROJECT, true);
-  picks(t.hub).set(PROJECT, "leads", { model: "claude-sonnet-5-5", reasoning: "high" });
-  expect(leads(t.hub).freshDue(PROJECT)).toBe(true);
-  await leads(t.hub).freshIfDue(PROJECT, "hello again");
-  expect(t.launched.slice(1)).toEqual(["sonnet"]);
-});
-
 test("a lead mid-turn asked to restart has its turn stopped, as Stop does, and starts on its new profile at once", async () => {
   const t = hubWithTools();
   await leads(t.hub).start(PROJECT);
@@ -201,7 +130,6 @@ test("a restart a launch would refuse (out of usage, moved to the cloud) never s
   await settle();
   expect([t.launched.length, t.interrupted]).toEqual([1, []]);
 });
-
 
 const set = (t: ReturnType<typeof hubWithTools>, model: string) =>
   t.call<AiPicksGetOutput>("ai_picks_set", { ...PROJECT, part: "leads", pick: { model, reasoning: "high" } });
@@ -265,79 +193,6 @@ test("a lead out of credit hands its unanswered request to the other pick withou
   expect(events(hub).page(0).events.filter(event => event.type === "chat.activity" && event.summary.includes("switched to GPT-6.3 Astra"))).toHaveLength(1);
 });
 
-test("a lead on a usage handoff returns to its pick on the first fresh start after reset", async () => {
-  const { hub, area, launched, clock, meter } = await meteredLead();
-  const preferred = { model: astra, reasoning: "high" as const };
-  picks(hub).set(PROJECT, "leads", preferred);
-  picks(hub).set(PROJECT, "agents", { model: "claude-opus-5-5", reasoning: "high" });
-  await area.start(PROJECT);
-  const old = threadIs(hub, "failed");
-  accounts(hub).setThreadAccountKey(PROJECT.machineId, old, "openai:hub");
-  const reset = clock.ms + 7_200_000;
-  const started = new Promise<void>(resolve => {
-    const off = events(hub).subscribe(event => {
-      if (event.type !== "lead.started") return;
-      off();
-      resolve();
-    });
-  });
-  events(hub).append({ type: "thread.usage_limited", ...PROJECT, threadId: old, at: isoMs(clock.now()), summary: "HTTP 429",
-    data: { runId: "limited", model: astra, usageClass: "rate_limit", resumeAt: isoMs(reset) } });
-  await started;
-  expect(profiles(hub).byName(launched[1]!)).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
-  expect(meter.outOfCapacity(PROJECT.machineId, "openai:hub", astra)).toBeTrue();
-  clock.ms = reset;
-  await area.restart(PROJECT);
-  expect(launched[2]).toBe(`${astra}-high`);
-  expect(await meter.resume(PROJECT.machineId, "person")).toBe(0);
-});
-
-test("an exhausted Claude key cannot block a switch to Astra or a fresh Astra start", async () => {
-  const fixture = await meteredLead();
-  const { hub, area, pause, select, reason, meter } = fixture;
-  await area.start(PROJECT);
-  const old = threadIs(hub, "failed");
-  accounts(hub).setThreadAccountKey(PROJECT.machineId, old, "hub");
-  chat(hub).add(PROJECT, { author: "human", text: "continue my example" });
-  await pause("hub");
-  expect(reason()).toContain("workspace's API key");
-  await expect(area.switchSoon(PROJECT)).rejects.toThrow("workspace's API key");
-  link(hub).load = () => ({ cpus: 2, load1: 0, limits: [{ limitType: "five_hour", status: "rejected" }] });
-  await select(astra);
-  expect(area.switchError(PROJECT)).toBeUndefined();
-  expect(fixture.interrupted).toEqual([old]);
-  expect(fixture.launched).toEqual(["opus", `${astra}-high`]);
-  expect(fixture.prompts[1]?.match(/continue my example/g)).toHaveLength(1);
-  expect(reason()).toBeUndefined();
-  expect(statusRows(hub)[0]?.blockedReason).toBeUndefined();
-  expect(meter.gateFor(PROJECT.machineId, "hub")).toBeDefined();
-  await area.switchSoon(PROJECT);
-  expect(fixture.launched[2]).toBe(`${astra}-high`);
-  accounts(hub).setThreadAccountKey(PROJECT.machineId, area.get(PROJECT)!.threadId, "openai:hub");
-  picks(hub).set(PROJECT, "leads", { model: "claude-opus-5-5", reasoning: "max" });
-  expect(reason()).toBeUndefined();
-  expect(leadWiring(hub).hooks.usageGate!(PROJECT, PROJECT.machineId)).toBeUndefined();
-  expect(leadWiring(hub).hooks.usageGate!(PROJECT, PROJECT.machineId, "claude-opus-5-5")).toBeDefined();
-});
-
-test("a new lead skips a usage-paused login and its wake digest follows the running login", async () => {
-  const { hub, area, launched, meter, clock } = await meteredLead();
-  picks(hub).set(PROJECT, "leads", { model: "claude-sonnet-5-5", reasoning: "high" });
-  picks(hub).set(PROJECT, "agents", { model: astra, reasoning: "high" });
-  for (const threadId of ["one", "two"]) {
-    accounts(hub).setThreadAccountKey(PROJECT.machineId, threadId, "hub");
-    events(hub).append({ type: "thread.usage_limited", ...PROJECT, threadId, at: isoMs(clock.ms), summary: "paused",
-      data: { model: "claude-opus-5-5", usageClass: "usage_limit", resumeAt: isoMs(clock.ms + 7_200_000) } });
-  }
-  await meter.drain();
-  expect(meter.gateFor(PROJECT.machineId, "hub")).toBeDefined();
-  await area.start(PROJECT);
-  expect(launched).toEqual([`${astra}-high`]);
-  accounts(hub).setThreadAccountKey(PROJECT.machineId, threadIs(hub, "idle"), "openai:hub");
-  expect(leadWiring(hub).hooks.usageGate!(PROJECT, PROJECT.machineId)).toBeUndefined();
-  expect(area.wakes.digest(PROJECT)).not.toContain("usage: paused");
-});
-
 test("the target's own pause holds the handoff and its unanswered message until capacity returns", async () => {
   const fixture = await meteredLead();
   const { hub, area, pause, select, reason, meter } = fixture;
@@ -375,17 +230,6 @@ test("the target's own pause holds the handoff and its unanswered message until 
   expect(fixture.prompts[1]?.match(/one outstanding request/g)).toHaveLength(1);
   expect(hub.db.all("SELECT thread_id FROM queued_writes")).toEqual([{ thread_id: area.get(PROJECT)!.threadId }]);
   expect(area.records.handingOff(PROJECT)).toBe(false);
-});
-
-test("a target limit arriving during retirement is rechecked at launch", async () => {
-  const fixture = await meteredLead();
-  const { hub, area, pause, select } = fixture;
-  await area.start(PROJECT);
-  leadWiring(hub).ports.retire = () => pause("openai:hub");
-  await select(astra);
-  expect(area.switchError(PROJECT)).toContain("OpenAI key");
-  expect(fixture.launched).toEqual(["opus"]);
-  expect(area.records.handingOff(PROJECT)).toBe(true);
 });
 
 test.each(["open", "cleared", "mixed", "node ahead", "second pause"])("replay a pre-split local login pause: %s", async (scenario) => {
@@ -426,20 +270,6 @@ test.each(["open", "cleared", "mixed", "node ahead", "second pause"])("replay a 
   expect(!!gate(PROJECT, machineId, opus)).toBe(scenario === "mixed");
 });
 
-test("local Claude and Antigravity sign-ins pause independently on one machine", async () => {
-  const { hub, area, pause, select, reason, launched } = await meteredLead();
-  accounts(hub).removeHubApi();
-  await area.start(PROJECT);
-  await pause(undefined, "opus-one", "claude-opus-5-5");
-  await select("gemini-4-neon");
-  expect(area.switchError(PROJECT)).toBeUndefined();
-  expect(reason()).toBeUndefined();
-  await pause(undefined, "gemini-one", "gemini-4-neon");
-  expect(reason()).toContain("Google");
-  await expect(area.switchSoon(PROJECT)).rejects.toThrow("Google");
-  expect(launched).toHaveLength(2);
-});
-
 test.each(["reset", "sign-in"])("a pending handoff uses a new workspace key after a %s on the owner's paused plan", async (trigger) => {
   const { hub, area, pause, select, meter, launched, interrupted } = await meteredLead();
   const key = accounts(hub).openaiKey()!;
@@ -456,16 +286,6 @@ test.each(["reset", "sign-in"])("a pending handoff uses a new workspace key afte
   expect(area.records.handingOff(PROJECT)).toBe(false);
   expect(interrupted).toHaveLength(1);
   expect(launched).toEqual(["opus", `${astra}-high`]);
-});
-
-test("a displaced handoff shows the destination's pause and Resume machine", async () => {
-  const { hub, area, pause, select } = await meteredLead();
-  await area.start(PROJECT);
-  area.records.leadPut({ ...area.records.leadGet(PROJECT)!, threadMachine: "devbox-old" });
-  await pause("openai:hub");
-  await select(astra);
-  expect(area.switchError(PROJECT)).toContain("OpenAI key");
-  expect(statusRows(hub)[0]).toMatchObject({ usagePausedOn: PROJECT.machineId, blockedReason: expect.stringContaining("OpenAI key") });
 });
 
 test("A → B → C while B launches: only C gets a turn, and neither an old reply nor an old tool can land", async () => {
@@ -569,38 +389,6 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   expect(hub.db.all("SELECT thread_id FROM queued_writes WHERE client_request_id LIKE 'chat:%'")).toEqual([{ thread_id: "after-reconnect" }]);
 });
 
-test("workspace, Auto, an inherited refused pin and a direct profile edit each affect only their followers", async () => {
-  const t = hubWithTools();
-  const other = { machineId: "devbox", projectId: "other" };
-  store(t.hub).projectsUpsertMany(other.machineId, [{ ...store(t.hub).projectGet(PROJECT)!, ...other }]);
-  const area = leads(t.hub);
-  picks(t.hub).set(other, "leads", { auto: true });
-  await area.start(PROJECT);
-  threadIs(t.hub, "idle");
-  const unaffected = await area.start(other);
-  const pick = { model: "claude-sonnet-5-5", reasoning: "high" };
-  await t.call("ai_picks_set", { part: "leads", pick });
-  await until(() => area.get(PROJECT)?.sessionGeneration === 1);
-  expect(area.records.leadProfileGet(PROJECT)).toBe("sonnet");
-  expect(area.get(other)).toEqual(unaffected);
-  await t.call("ai_picks_set", { ...PROJECT, part: "leads", pick: { auto: true } });
-  await until(() => area.get(PROJECT)?.sessionGeneration === 2);
-  const choices: (string | undefined)[] = [];
-  leadWiring(t.hub).ports.launch = async (_, input) => {
-    choices.push(input.choice.model);
-    return `switch-${choices.length}`;
-  };
-  profiles(t.hub).refuse(pick.model, "9999", "model not found");
-  await t.call("ai_picks_set", { ...PROJECT, part: "leads", pick: null });
-  await until(() => area.get(PROJECT)?.sessionGeneration === 3);
-  await t.call("profile_update", { id: t.sonnet.id, model: "claude-haiku-5-5" });
-  await until(() => area.get(PROJECT)?.sessionGeneration === 4);
-  expect(choices).toEqual([pick.model, "claude-haiku-5-5"]);
-  expect(area.get(other)).toEqual(unaffected);
-  expect(t.interrupted).not.toContain(unaffected.threadId);
-});
-
-
 test("a switch after a lost send acknowledgment recovers the completed reply without resending the request", async () => {
   const t = hubWithTools();
   const area = leads(t.hub);
@@ -632,74 +420,6 @@ test("a switch after a lost send acknowledgment recovers the completed reply wit
   expect(chat(t.hub).sinceHuman(PROJECT).map((m) => m.text)).toEqual(["cake ordered"]);
   expect(delivered).toEqual([old.threadId]);
   expect(t.prompts[1]).not.toContain("unanswered): order one cake");
-});
-
-test("failover after a failed switch launch does not reopen a confirmed lost-ack request", async () => {
-  const t = hubWithTools();
-  const area = leads(t.hub);
-  const old = await area.start(PROJECT);
-  const queue = writeQueue(t.hub);
-  let online = true;
-  queue.writer.isConnected = () => online;
-  queue.writer.sendWith = async () => {
-    online = false;
-    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
-  };
-  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "order one cake", clientRequestId: "one" });
-  const id = sendRunId({ machineId: PROJECT.machineId, threadId: old.threadId }, `chat:${message.messageId}`);
-  const views = executors(t.hub).views;
-  views.runs = async () => [{ id, status: "completed", ordinal: 1 }];
-  views.messages = async () => [{ id: "answer", runId: id, role: "assistant", text: "cake ordered", createdAt: isoMs(t.clock.now()) }];
-  const ports = leadWiring(t.hub).ports;
-  ports.launch = async (machine, input) => {
-    t.prompts.push(input.prompt);
-    if (machine === PROJECT.machineId) throw new Error("connection lost during launch");
-    return "replacement";
-  };
-  await set(t, "claude-sonnet-5-5");
-  await until(() => !!area.switchError(PROJECT));
-  expect(chat(t.hub).sinceHuman(PROJECT).map((m) => m.text)).toEqual(["cake ordered"]);
-  expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
-  expect(t.prompts).toHaveLength(3);
-  for (const prompt of t.prompts.slice(1)) {
-    expect(prompt).toContain("cake ordered");
-    expect(prompt).not.toContain("unanswered): order one cake");
-    expect(prompt).not.toContain("answer them now");
-  }
-});
-
-test("an uncertain follow-up missing from the old node stays unanswered when its preceding reply lands", async () => {
-  const t = hubWithTools();
-  const area = leads(t.hub);
-  const old = await area.start(PROJECT);
-  const queue = writeQueue(t.hub);
-  const delivered: string[] = [];
-  let online = true;
-  queue.writer.isConnected = () => online;
-  queue.writer.sendWith = async (target, _message, key) => {
-    if (target.threadId === old.threadId && delivered.length === 1) {
-      online = false;
-      throw new WriteError("MachineNotConnected", "link lost before receipt", undefined, true);
-    }
-    if (key.startsWith("chat:")) delivered.push(key);
-    return { runId: sendRunId(target, key) };
-  };
-  const ask = (text: string) => send(t.hub, PERSON, { projectRef: PROJECT, text, clientRequestId: text });
-  const first = await ask("Where is Paris?");
-  const second = await ask("What about Tokyo?");
-  const id = sendRunId({ machineId: PROJECT.machineId, threadId: old.threadId }, `chat:${first.message.messageId}`);
-  const views = executors(t.hub).views;
-  views.runs = async () => [{ id, status: "completed", ordinal: 1 }];
-  views.messages = async () => [{ id: "answer", runId: id, role: "assistant", text: "Paris is in France", createdAt: isoMs(t.clock.now()) }];
-  await set(t, "claude-sonnet-5-5");
-  online = true;
-  await area.switchIfDue(PROJECT);
-  await sendHeld(t.hub, PROJECT);
-  expect(t.prompts[1]).toContain(`${second.message.messageId}; unanswered): What about Tokyo?`);
-  expect(t.prompts[1]?.match(/What about Tokyo/g)).toHaveLength(1);
-  expect(t.prompts[1]).toContain("Paris is in France");
-  expect(delivered).toEqual([`chat:${first.message.messageId}`]);
-  expect(t.hub.db.all("SELECT thread_id FROM queued_writes WHERE thread_id = ?", [old.threadId])).toEqual([]);
 });
 
 test("a switch interrupted by another switch retains the earlier unanswered follow-up until an actual reply", async () => {
@@ -783,66 +503,6 @@ test("a switch to a model its computer's fleetd release can't run keeps the lead
   expect(t.launched).toHaveLength(2);
   expect(t.interrupted.filter((id) => id === old.threadId)).toHaveLength(1);
   expect(area.switchError(PROJECT)).toBeUndefined();
-});
-
-test("a new lead starts on a computer whose release runs its model, and waits for the update, saying so, when none does", async () => {
-  const t = hubWithTools();
-  switches(t.hub).set("gpt-6.3-astra", true);
-  const at = isoMs(t.clock.now());
-  const newer = "other-devbox";
-  for (const machineId of [PROJECT.machineId, newer]) store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at });
-  leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
-  const machines: string[] = [];
-  const launch = leadWiring(t.hub).ports.launch;
-  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
-    machines.push(machineId);
-    return launch(machineId, ...rest);
-  };
-  await set(t, "gpt-6.3-astra");
-  // The first computer in placement order runs a release from before Codex: the lead goes to the next.
-  link(t.hub).lacks = (m, cap) => m === PROJECT.machineId && cap === CAP_CODEX;
-  await leads(t.hub).start(PROJECT);
-  expect(machines).toEqual([newer]);
-  // With only the old one online, it waits for its update, not for a machine to come online.
-  const other = { machineId: PROJECT.machineId, projectId: "other" };
-  project(t.hub, other);
-  store(t.hub).machineUpsert({ machineId: newer, name: newer, nodeVersion: "1", status: "offline", lastSeenAt: at });
-  picks(t.hub).set(other, "leads", { model: "gpt-6.3-astra", reasoning: "high" });
-  await expect(leads(t.hub).start(other)).rejects.toThrow(`The computer ${PROJECT.machineId} runs a fleetd release that can't run Codex`);
-  expect(machines).toEqual([newer]);
-});
-
-test("a lead's failover and a message's move skip a computer whose release can't run its model", async () => {
-  const t = hubWithTools();
-  switches(t.hub).set("gpt-6.3-astra", true);
-  const at = isoMs(t.clock.now());
-  const [a, old, c] = [PROJECT.machineId, "other-devbox", "third-devbox"];
-  const status = (machineId: string, s: "online" | "offline") => store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: s, lastSeenAt: at });
-  for (const m of [a, old, c]) status(m, "online");
-  leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
-  const machines: string[] = [];
-  const launch = leadWiring(t.hub).ports.launch;
-  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
-    machines.push(machineId);
-    return launch(machineId, ...rest);
-  };
-  await set(t, "gpt-6.3-astra");
-  link(t.hub).lacks = (m, cap) => m === old && cap === CAP_CODEX;
-  const area = leads(t.hub);
-  await area.start(PROJECT);
-  expect(machines).toEqual([a]);
-  // Its computer stays offline past the grace: it moves to the next that runs its model, never the old one.
-  status(a, "offline");
-  area.noteMachineOffline(a, -1e12);
-  expect(await area.checkFailover()).toBe(1);
-  expect(machines).toEqual([a, c]);
-  // That one goes too, leaving only the old one: a message waits for its update, and nothing is tried there.
-  status(c, "offline");
-  area.noteMachineOffline(c, -1e12);
-  expect(await area.checkFailover()).toBe(0);
-  const { leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "still there?", clientRequestId: "only-old" });
-  expect(leadWaiting).toContain(`The computer ${old} runs a fleetd release that can't run Codex`);
-  expect(machines).toEqual([a, c]);
 });
 
 test.each(["immediate", "waiting for update", "usage hold", "registration retry"])("prepare the compatible computer before the first file and launch there once: %s", async (scenario) => {

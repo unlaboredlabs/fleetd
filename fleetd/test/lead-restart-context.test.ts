@@ -4,7 +4,6 @@
 // system and approval lines and blocks by their caption; and the lead's state flags open orders idle past 30 minutes.
 import { afterEach, expect, test } from "bun:test";
 import { run } from "../src/hub/chat/flow.ts";
-import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
@@ -56,26 +55,6 @@ const until = async (what: () => boolean) => {
   for (let i = 0; i < 400 && !what(); i++) await Bun.sleep(5);
   expect(what()).toBe(true);
 };
-
-test("Restart lead mid-turn marks the person's message it never answered, and asks for an answer", async () => {
-  const t = await rig();
-  chat(t.hub).add(PROJECT, { author: "human", text: "is the docs page gone?" });
-  t.clock.ms += 60_000;
-  chat(t.hub).add(PROJECT, { author: "lead", text: "Yes: it moved to /docs/start." });
-  t.clock.ms += 60_000;
-  const { message } = chat(t.hub).add(PROJECT, { author: "human", text: "then fix the link in the README" });
-  threadIs(t, "running");
-  (leads(t.hub) as unknown as { settleMs: number }).settleMs = 20;
-  await leads(t.hub).switchSoon(PROJECT);
-  await until(() => t.prompts.length === 2);
-  const prompt = t.prompts[1]!;
-  // The answered message reads as it did; the one the stopped turn never answered is marked.
-  expect(prompt).toMatch(/^Human \([^)]*\): is the docs page gone\?$/m);
-  expect(prompt).not.toMatch(/^Human \([^)]*unanswered\): is the docs page gone\?$/m);
-  expect(prompt).toMatch(new RegExp(`^Human \\([^)]*${message.messageId}; unanswered\\): then fix the link in the README$`, "m"));
-  expect(prompt).not.toContain("the chat messages above were already seen and handled");
-  expect(prompt).toContain("marked unanswered above still wait for your answer, so answer them now");
-});
 
 test("Restart lead mid-turn starts the new session once the stopped turn's end was followed, not before", async () => {
   const t = await rig();

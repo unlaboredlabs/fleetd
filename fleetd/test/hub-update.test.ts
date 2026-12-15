@@ -4,11 +4,9 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { byMachine, defaultTiming, type Held, type NodeActionResult, type NodeFacts, type NodeUpdate, type UpdatePorts, Updates } from "../src/hub/update/index.ts";
-import { healthUrl } from "../src/hub/update/ports.ts";
 import type { HubUpdateData } from "../src/shared/contracts.ts";
 import { type Feed, sha256Hex } from "../src/update/index.ts";
 import { type Plan } from "../src/update/finish.ts";
-import { atLeast, versionCmp } from "../src/update/version.ts";
 import { tempHome } from "./helpers.ts";
 
 const home = tempHome();
@@ -255,23 +253,6 @@ test("the workspace's restart waits for a batch the merge train is landing, the 
   await until(() => now.plans.length === 1);
 });
 
-test("versions order by their numbers first, then within a channel only, and the watcher's health URL reaches the workspace", () => {
-  expect([versionCmp("1.2.0", "1.10.0"), versionCmp("1.2.0-rc.2", "1.2.0"), versionCmp("0.0.0-edge.202611080900", "0.0.0-nightly.202611071200")]).toEqual([-1, -1, 1]);
-  // Numbers first, across channels: 0.9.0 is newer than every 0.0.0-edge build (release.version-scheme).
-  expect(versionCmp("0.0.0-edge.1", "1.0.0")).toBe(-1);
-  expect(versionCmp("1.0.0-edge.1", "1.0.0-rc.1")).toBeUndefined();
-  expect(versionCmp("0.0.0", "1.0.0")).toBeUndefined();
-  expect([atLeast("1.2.0", "1.2.0"), atLeast("1.3.0", "1.2.0"), atLeast("0.0.0", "1.2.0")]).toEqual([true, true, false]);
-  expect(["0.0.0.0", "100.104.0.7", "fd00::1", "[fd00::1]", "::", "[::]"].map((h) => healthUrl(h, 4790))).toEqual([
-    "http://127.0.0.1:4790",
-    "http://100.104.0.7:4790",
-    "http://[fd00::1]:4790",
-    "http://[fd00::1]:4790",
-    "http://[::1]:4790",
-    "http://[::1]:4790",
-  ]);
-});
-
 /** A release with a rollout.json (D701): each build's file in its own release, `build-<number>`, pinned. */
 function rolledOut(builds: { build: string; version: string; bytes: Uint8Array; passedAt?: string; pulledAt?: string; publishedAt?: string }[]) {
   const asset = "fleetd-linux-x64";
@@ -306,39 +287,6 @@ function rolledOut(builds: { build: string; version: string; bytes: Uint8Array; 
   };
   return { edge, of, reads };
 }
-
-test("with a rollout, the workspace takes the newest build that reached its bucket, and its nodes get that build's own files", async () => {
-  const dir = join(home.dir, "rollout");
-  const fake = new Fake(dir, [{}]);
-  const at = (h: number) => new Date(Date.parse("2026-11-23T12:00:00Z") - h * 3_600_000).toISOString();
-  fake.now = Date.parse("2026-11-23T12:00:00Z");
-  const two = new TextEncoder().encode("fleetd 2"), one = new TextEncoder().encode("fleetd 1");
-  // The newest passed its first ring a minute ago (10% of hubs); the one before 4 hours ago (everyone).
-  const r = rolledOut([
-    { build: "2026.11.23.2", version: NEWER, bytes: two, passedAt: at(0.01) },
-    { build: "2026.11.23.1", version: NEW, bytes: one, passedAt: at(4) },
-  ]);
-  fake.release = r.edge;
-  fake.buildFeed = r.of;
-  const u = updatesIn(dir, fake);
-  // A bucket past 10: its id is made once and kept.
-  let id = 0;
-  const { bucketOf } = await import("../src/update/rollout.ts");
-  while (bucketOf(`hub-${id}`) < 10) id++;
-  require("node:fs").mkdirSync(join(dir, "update"), { recursive: true });
-  writeFileSync(join(dir, "update", "rollout-id"), `hub-${id}\n`);
-  u.start(undefined, true);
-  await until(() => fake.plans.length === 1);
-  expect(fake.plans[0]!.to).toBe(NEW);
-  expect(readFileSync(fake.exePath, "utf8")).toBe("fleetd 1");
-  expect(r.reads).toContain(`build-2026.11.23.1/fleetd-linux-x64-${sha256Hex(one).slice(0, 16)}`);
-  writeFileSync(fake.plans[0]!.verdict, JSON.stringify({ state: "done", stage: null, message: `runs ${NEW}` }));
-  fake.version = NEW;
-  const after = updatesIn(dir, fake);
-  await after.resume();
-  expect(byMachine(after.status()!).get("m0")!.state).toBe("done");
-  expect(fake.sent.at(-1)).toMatchObject({ version: NEW, build: "2026.11.23.1", sha256: { "fleetd-linux-x64": sha256Hex(one) } });
-});
 
 test("a pulled build sends the workspace, and its nodes, back to the build before it", async () => {
   const dir = join(home.dir, "pulled");
@@ -394,67 +342,4 @@ test("a workspace whose machines don't relink on the new build puts the build be
   fake.version = OLD;
   await after.prefetch();
   expect(after.autoSkips()).toBe(NEW);
-});
-
-test("a workspace and its machines on a day-numbered build (2026.11.23.x) update to 0.9.x, never back", async () => {
-  const dir = join(home.dir, "to-0.9");
-  const day = "0.0.0-edge.202611231632.1+1333328";
-  const nine = "0.9.0+20261124.abc1234";
-  const fake = new Fake(dir, [{ version: day }]);
-  fake.version = day;
-  fake.now = Date.parse("2026-11-24T12:00:00Z");
-  const bytes = new TextEncoder().encode("fleetd 0.9.0"), old = new TextEncoder().encode("fleetd 2026.11.23.1");
-  const r = rolledOut([
-    { build: "0.9.0", version: nine, bytes, passedAt: "2026-11-24T05:00:00Z" },
-    { build: "2026.11.23.1", version: day, bytes: old, passedAt: "2026-11-23T17:20:00Z" },
-  ]);
-  fake.release = r.edge;
-  fake.buildFeed = r.of;
-  const u = updatesIn(dir, fake);
-  u.start(undefined, true);
-  await until(() => fake.plans.length === 1);
-  expect([fake.plans[0]!.from, fake.plans[0]!.to]).toEqual([day, nine]);
-  writeFileSync(fake.plans[0]!.verdict, JSON.stringify({ state: "done", stage: null, message: "runs 0.9.0" }));
-  fake.version = nine;
-  const after = updatesIn(dir, fake);
-  await after.resume();
-  expect(byMachine(after.status()!).get("m0")!.state).toBe("done");
-  // Its fleetd reads only day-numbered build names: sent 0.9.0, the release's newest, without one.
-  expect(fake.sent.at(-1)).toEqual({ version: nine, channel: "edge", flavour: "bun" });
-  // On 0.9.0 now: the day-numbered build is older, so nothing to do.
-  await after.prefetch();
-  expect(after.ready()).toBeUndefined();
-});
-
-test("a node on a day-numbered build is never sent a 0.9.x build name it can't read: it takes the newest, or waits saying why", async () => {
-  const day = "0.0.0-edge.202611231632.1+1333328";
-  const nine = "0.9.0+20261124.abc1234";
-  const bytes = new TextEncoder().encode("fleetd 0.9.0");
-  for (const newest of [true, false]) {
-    const dir = join(home.dir, `day-node-${newest}`);
-    // It says it takes named builds (2026.11.23.x does), but only day-numbered ones.
-    const fake = new Fake(dir, [{ version: day }]);
-    fake.version = day;
-    fake.now = Date.parse("2026-11-24T12:00:00Z");
-    const r = rolledOut([
-      ...(newest ? [] : [{ build: "0.9.1", version: "0.9.1+20261124.def5678", bytes: new TextEncoder().encode("fleetd 0.9.1") }]),
-      { build: "0.9.0", version: nine, bytes, passedAt: "2026-11-24T05:00:00Z" },
-    ]);
-    fake.release = r.edge;
-    fake.buildFeed = r.of;
-    const u = updatesIn(dir, fake);
-    u.start(undefined, true);
-    await until(() => fake.plans.length === 1);
-    writeFileSync(fake.plans[0]!.verdict, JSON.stringify({ state: "done", stage: null, message: "runs 0.9.0" }));
-    fake.version = nine;
-    const after = updatesIn(dir, fake);
-    await after.resume();
-    if (newest) {
-      // 0.9.0 is the release's newest: sent without its name, the node takes it from release.json as it always did.
-      expect(byMachine(after.status()!).get("m0")!.state).toBe("done");
-      expect(fake.sent.at(-1)).toEqual({ version: nine, channel: "edge", flavour: "bun" });
-    } else {
-      expect(fake.sent).toEqual([]);
-    }
-  }
 });

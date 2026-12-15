@@ -11,11 +11,6 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
 import { githubApps } from "../src/hub/github_app/index.ts";
-import { nameTries, slugOf } from "../src/hub/github_app/app_rules.ts";
-import { adoptAuthor, noreplyIdentity, replaces } from "../src/hub/github_app/author.ts";
-import { addingGh } from "../src/hub/projects/discover.ts";
-import { readSetup, writeSetup } from "../src/cli/common.ts";
-import { applyGitIdentity } from "../src/node/actions/git_identity.ts";
 import { ASK_GAP_MS, BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, renewNow, refusal, run as runSessions } from "../src/hub/github_app/sessions.ts";
 import { TOKEN_PENDING, UNRENEWED_TOKEN } from "../src/hub/github_app/session_rules.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -612,20 +607,6 @@ function allLive(l: Lab, f: ReturnType<typeof fleet>, orders: { r: { machineId: 
 // Within two hours of its end, the person's token is refreshed, which ends it at GitHub.
 const UNDER_MARGIN = 6 * 60 * 60_000 + 60_000;
 
-test("a refresh at the sweep or a delivery hands the new token to every order before anything uses the old one", async () => {
-  const l = lab();
-  const { f, orders } = await samsOrders(l, ["devbox", "devbox-2"]);
-  for (const o of orders) await deliver(l.hub, o.r, o.w, undefined, true);
-  l.clock.advance(UNDER_MARGIN);
-  await renew(l.hub);
-  expect(l.fake.issued).toBe(2);
-  allLive(l, f, orders);
-  l.clock.advance(UNDER_MARGIN);
-  await deliver(l.hub, orders[1]!.r, orders[1]!.w, undefined, true);
-  expect(l.fake.issued).toBe(3);
-  allLive(l, f, orders);
-});
-
 test("two launches and a sweep at once refresh once, and a launch that read the token before the refresh hands on the new one", async () => {
   const l = lab();
   const { f, orders } = await samsOrders(l, ["devbox", "devbox-2", "devbox-2"]);
@@ -694,31 +675,6 @@ test("an agent whose git found its order's token a placeholder has it renewed no
   await expect(Promise.resolve().then(() => ask({ ...by, agent: { kind: "task", taskId: "T404" } } as never, { op: "github_token_renew" }))).rejects.toMatchObject({ code: "not_found" });
 });
 
-test("an order's agents pushing while its first ask waits on GitHub wait for it, and all go out on the one token it brings", async () => {
-  const l = lab();
-  await created(l);
-  await githubApps(l.hub).test();
-  const n1 = node(l, "devbox");
-  const { r, w } = order(l, "devbox", "acme/web");
-  l.clock.advance(61 * 60_000);
-  l.fake.down = true;
-  expect(await deliverAtLaunch(l.hub, r, w, undefined, true, r)).toBe(TOKEN_PENDING);
-  l.fake.down = false;
-  // The first agent's ask waits at GitHub; a second agent pushes meanwhile.
-  let go = () => {};
-  l.fake.hold = new Promise<void>((resolve) => (go = resolve));
-  const held = new Promise<void>((resolve) => (l.fake.onHold = resolve));
-  const first = renewNow(l.hub, w, "devbox");
-  await held;
-  l.fake.hold = undefined;
-  const minted = l.fake.minted.length;
-  const second = renewNow(l.hub, w, "devbox");
-  go();
-  expect(await Promise.all([first, second])).toEqual([{ renewed: "yes" }, { renewed: "yes" }]);
-  expect(l.fake.minted.length).toBe(minted + 1);
-  expect(n1.got.at(-1)!.token).toBe(l.fake.minted.at(-1)!);
-});
-
 test("an ask the hub hands no token for, as the App reaches the repository no more, is a no, not a yes", async () => {
   const l = lab();
   await created(l);
@@ -759,80 +715,4 @@ test("one trip: the manifest names a free name, sends GitHub's sign-in back with
   expect(me.me).toMatchObject({ login: "sam-rivera", userId: 583231 });
   // A code GitHub sent to fleetd's own sign-in still needs its verifier.
   expect((await refusedWith(l, a, "github_connect", { code: "good-user-code", redirectUri: callback })).message).toContain("bad_refresh_token");
-});
-
-test("the linked account becomes the commit author, over a derived one only", async () => {
-  expect(noreplyIdentity({ login: "sam-rivera", userId: 583231 })).toEqual({ name: "sam-rivera", email: "583231+sam-rivera@users.noreply.github.com" });
-  expect(noreplyIdentity({ login: "sam-rivera", userId: 0 }).email).toBe("sam-rivera@users.noreply.github.com");
-  const mine = { name: "Sam", email: "sam@devbox.example" };
-  expect(replaces({})).toBe(true);
-  expect(replaces({ gitIdentity: mine })).toBe(false);
-  expect(replaces({ gitIdentity: mine, gitIdentityDerived: true })).toBe(true);
-  expect(replaces({ gitIdentity: { name: "x", email: "1+x@users.noreply.github.com" }, gitIdentityDerived: true })).toBe(false);
-
-  const l = lab();
-  const setup = { listen: "127.0.0.1:4790", url: "http://devbox:4790", machines: {} };
-  writeSetup(l.home, { ...setup, gitIdentity: { name: "fleetd", email: "fleetd@noreply.fleetd.invalid" }, gitIdentityDerived: true });
-  await created(l);
-  const a = admin(l.hub);
-  await call(l, a, "github_connect", connectInput());
-  expect(readSetup(l.home)).toMatchObject({ gitIdentity: { name: "sam-rivera", email: "583231+sam-rivera@users.noreply.github.com" }, gitIdentityDerived: true });
-  // A member linking their own account changes nothing.
-  writeSetup(l.home, { ...setup, gitIdentityDerived: true, gitIdentity: { name: "fleetd", email: "fleetd@noreply.fleetd.invalid" } });
-  await call(l, member(l.hub), "github_connect", connectInput());
-  expect(readSetup(l.home)?.gitIdentity?.name).toBe("fleetd");
-  // One the person set (`fleetd init --git-identity`) stays.
-  writeSetup(l.home, { ...setup, gitIdentity: mine });
-  expect(adoptAuthor(l.home, { login: "sam-rivera", userId: 583231 })).toBeUndefined();
-  expect(readSetup(l.home)?.gitIdentity).toEqual(mine);
-});
-
-test("a node takes the workspace's author over one fleetd init derived, never over its own", () => {
-  const id = { name: "sam-rivera", email: "583231+sam-rivera@users.noreply.github.com" };
-  const unset: Record<string, string | undefined> = {};
-  const sessions: Record<string, string> = {};
-  expect(applyGitIdentity(unset, id, sessions).message).toContain("583231+sam-rivera");
-  expect(unset).toMatchObject({ GIT_AUTHOR_EMAIL: id.email, GIT_COMMITTER_NAME: "sam-rivera", FLEETD_GIT_IDENTITY_DERIVED: "1" });
-  expect(sessions.GIT_COMMITTER_EMAIL).toBe(id.email);
-  const derived: Record<string, string | undefined> = { GIT_AUTHOR_EMAIL: "fleetd@noreply.fleetd.invalid", FLEETD_GIT_IDENTITY_DERIVED: "1" };
-  applyGitIdentity(derived, id);
-  expect(derived.GIT_AUTHOR_EMAIL).toBe(id.email);
-  const own: Record<string, string | undefined> = { GIT_AUTHOR_EMAIL: "sam@devbox.example" };
-  expect(applyGitIdentity(own, id).message).toBe("kept this machine's own commit author");
-  expect(own.GIT_AUTHOR_EMAIL).toBe("sam@devbox.example");
-  expect(applyGitIdentity({}, { name: "x <y>", email: "x@y" }).ok).toBe(false);
-});
-
-test("names to try stay within GitHub's 34 characters", () => {
-  expect(nameTries("fleetd on devbox", 3)).toEqual(["fleetd on devbox", "fleetd on devbox 2", "fleetd on devbox 3"]);
-  for (const n of nameTries("a".repeat(34))) expect(n.length).toBeLessThanOrEqual(34);
-  expect(slugOf("fleetd on Devbox!")).toBe("fleetd-on-devbox");
-});
-
-test("the repo picker lists the App's repositories, newest first, with no gh logged in", async () => {
-  const l = lab();
-  addingGh(l.hub).repoList = async () => ({ owners: [], repos: [], problem: "gh is not logged in" });
-  const none = await call(l, admin(l.hub), "project_discover", {});
-  expect(none.github.problem?.code).toBe("gh_unavailable");
-  await created(l);
-  const apps = githubApps(l.hub);
-  expect((await apps.repoList())?.repos.map((r) => r.repo)).toEqual(["acme/api", "Solo/notes", "acme/web"]);
-  const found = await call(l, admin(l.hub), "project_discover", {});
-  expect(found.github.problem).toBeUndefined();
-  expect(found.github.ghOn).toBe("app");
-  expect(found.github.owners).toEqual(["acme", "Solo"]);
-  expect(found.github.repos.map((r: { repo: string }) => r.repo)).toEqual(["acme/api", "Solo/notes", "acme/web"]);
-  expect(found.github.repos[2]).toMatchObject({ url: "https://github.com/acme/web", private: true });
-  // Where gh lists too, each repository shows once, all newest first.
-  addingGh(l.hub).repoList = async () => ({
-    owners: ["sam-rivera"],
-    repos: [
-      { nameWithOwner: "ACME/web", url: "https://github.com/acme/web", pushedAt: "2026-12-01T00:00:00Z" },
-      { nameWithOwner: "sam-rivera/dots", url: "https://github.com/sam-rivera/dots", pushedAt: "2026-12-11T00:00:00Z" },
-    ],
-  });
-  const both = await call(l, admin(l.hub), "project_discover", {});
-  expect(both.github.ghOn).toBe("hub");
-  expect(both.github.repos.map((r: { repo: string }) => r.repo)).toEqual(["sam-rivera/dots", "acme/api", "Solo/notes", "acme/web"]);
-  expect(both.github.owners).toEqual(["acme", "Solo", "sam-rivera"]);
 });

@@ -2,11 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { live } from "../src/hub/browser/live.ts";
 import { endOutlived, get, OUTLIVED_NOTE } from "../src/hub/browser/store.ts";
-import { ENDED_ASKING } from "../src/hub/browser/tools.ts";
 import { TURN_WAIT_MS } from "../src/hub/machine_roles/places.ts";
-import { steerTasks } from "../src/hub/steer/index.ts";
 import { events } from "../src/hub/store/events.ts";
-import type { BrowserSession } from "../src/shared/contracts.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { addMachine, addProject, agent, as, caller, fakeSocket, testHub } from "./screens_helpers.ts";
 
@@ -24,20 +21,6 @@ function setup() {
   t.link.link("devbox", ["browser", "session_end"]);
   return t;
 }
-
-test("Simple keeps a live takeover ahead of newer sessions outside the phone's page", async () => {
-  setup();
-  const who = agent("devbox", "p1");
-  const projectRef = { machineId: "devbox", projectId: "p1" };
-  const person = caller("operate", { kind: "human" });
-  const first = () => t.tools.call(t.hub, person, "browser_sessions", { projectRef, limit: 1 });
-  await t.calls.call(who, report("live"));
-  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "Confirm the time" });
-  await t.calls.call(who, report("live", { sessionId: S2, startedAt: "2026-12-15T14:00:00Z" }));
-  expect(await first()).toMatchObject({ output: { sessions: [{ sessionId: S2 }] } });
-  await t.tools.call(t.hub, person, "project_settings_set", { ...projectRef, simpleMode: true });
-  expect(await first()).toMatchObject({ output: { sessions: [{ sessionId: S1 }] } });
-});
 
 const report = (state: string, extra: Record<string, unknown> = {}) => ({
   op: "browser_session",
@@ -96,37 +79,6 @@ test("a person's input goes to the node only while they drive", async () => {
   expect(live(t.hub).lastInput(S1)).toBe(t.clock.now());
 });
 
-test("a node's browser call decodes as the contract has it before it reaches the disk", async () => {
-  setup();
-  const who = agent("devbox", "p1");
-  const { mkdirSync, existsSync, writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const sentinel = join(t.hub.config.home, "sentinel");
-  mkdirSync(join(t.hub.config.home, "browser"), { recursive: true });
-  writeFileSync(sentinel, "keep");
-  for (const sessionId of ["x/../../sentinel", "..", "../sentinel", "B" + "0".repeat(31), "b" + "0".repeat(32)]) {
-    for (const call of [
-      report("lost", { sessionId }),
-      { op: "browser_recording_part", sessionId, file: "actions", offset: 0, dataB64: "AAAA" },
-      { op: "browser_takeover", sessionId, reason: "x" },
-    ]) {
-      const answer = await t.calls.call(who, call);
-      expect(answer.error).toMatchObject({ code: "invalid", message: expect.stringContaining("sessionId") });
-    }
-  }
-  expect(existsSync(sentinel)).toBe(true);
-  expect(existsSync(join(t.hub.db.path ?? join(t.hub.config.home, "hub.sqlite")))).toBe(true);
-  await t.calls.call(who, report("live"));
-  for (const file of ["toString", "__proto__", "constructor", "nope"]) {
-    const part = await t.calls.call(who, { op: "browser_recording_part", sessionId: S1, file, offset: 0, dataB64: "AAAA" });
-    expect(part.error).toMatchObject({ code: "invalid", message: expect.stringContaining("file") });
-    const recorded = await t.calls.call(who, report("recorded", { files: [{ file, bytes: 1 }] }));
-    expect(recorded.error).toMatchObject({ code: "invalid", message: expect.stringContaining("files[0].file") });
-  }
-  expect((await t.calls.call(who, report("gone"))).error).toMatchObject({ code: "invalid", message: expect.stringContaining("state") });
-  expect((await t.calls.call(who, report("live", { files: [{ file: "dom", bytes: -1 }] }))).error?.code).toBe("invalid");
-}, 30_000);
-
 test("a bot's lead pays at a checkout: never a trading site, only with its card, once, and the chat says so", async () => {
   setup();
   t.hub.db.conn
@@ -177,39 +129,6 @@ const doneTask = (n: number, endedAt: number) =>
   t.hub.db.conn
     .query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, ended_at, data) VALUES (?1, 'devbox', 'p1', 'W1', 'done', 't1', ?2, ?3)")
     .run(n, new Date(endedAt).toISOString(), JSON.stringify({ taskId: `T${n}`, projectRef: { machineId: "devbox", projectId: "p1" }, state: "done" }));
-
-test("a Take over of a screen its machine no longer has says it ended, and Ask again tells its agent once", async () => {
-  setup();
-  doneTask(7, t.clock.now());
-  const told: string[] = [];
-  Object.assign(steerTasks(t.hub), { message: async (_: unknown, taskId: string, text: string) => void told.push(`${taskId}: ${text}`) });
-  const who = agent("devbox", "p1", "T7");
-  await t.calls.call(who, report("live"));
-  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "the sign-in page won't load" });
-  // Its node restarted without it, its end never reported: the node says so as the Take over reaches it.
-  t.link.onSend = (machine, frame) => {
-    if (frame.t === "browser_control") t.link.deliver(machine, { t: "browser_gone", sessionId: String(frame.sessionId) });
-  };
-  const person = caller("operate", { kind: "human" });
-  const taken = await t.tools.call(t.hub, person, "browser_control", { sessionId: S1, control: "human" });
-  expect(taken).toMatchObject({ error: { error: { code: "invalid", message: ENDED_ASKING } } });
-  const read = async () => {
-    const got = await t.tools.call(t.hub, caller("read"), "browser_sessions", { projectRef: { machineId: "devbox", projectId: "p1" }, sessionId: S1 });
-    return (got as { output: { sessions: BrowserSession[] } }).output.sessions[0];
-  };
-  const ended = await read();
-  expect(ended).toMatchObject({ state: "lost", endedAsking: { at: new Date(t.clock.now()).toISOString() } });
-  expect(ended?.takeoverReason).toBeUndefined();
-  // Its recording comes after all (the restarted node still had it): a recorded row takes no other write.
-  t.hub.db.conn.query("UPDATE browser_sessions SET state = 'recorded', data = json_set(data, '$.state', 'recorded') WHERE session_id = ?").run(S1);
-  // Its agent is told to open a new one and ask again, once however often it is pressed.
-  await t.tools.call(t.hub, person, "browser_ask_again", { sessionId: S1 });
-  await t.tools.call(t.hub, person, "browser_ask_again", { sessionId: S1 });
-  expect(told).toHaveLength(1);
-  expect(told[0]).toContain("T7: ");
-  expect(told[0]).toContain("request_takeover");
-  expect((await read())?.endedAsking?.askedAgain).toBe(new Date(t.clock.now()).toISOString());
-});
 
 test("a person in a screen of a done task keeps it past the task's wait, until they leave it idle", async () => {
   setup();

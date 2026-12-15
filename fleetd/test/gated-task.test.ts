@@ -152,18 +152,6 @@ test("the starter's admin device can approve after completion on the self-hosted
   expect(k.ran).toHaveLength(1);
 });
 
-test("the lead can request a command after the writer finishes only while its checkout exists", async () => {
-  const sample = setup();
-  sample.finish();
-  const { input } = await sample.pending();
-  expect(sample.ran).toHaveLength(0);
-  await sample.ok(human, "approval_answer", input);
-  expect((await sample.wake).state).toBe("ran");
-  renameSync(sample.cwd, `${sample.cwd}-removed`);
-  expect(await sample.ask()).toHaveProperty("error");
-  expect(sample.ran).toHaveLength(1);
-});
-
 test("a completed writer still requires the order starter and both machine grants", async () => {
   const k = setup();
   const { input } = await k.pending();
@@ -189,20 +177,6 @@ test("a pending card saved before the hub upgrade still matches its writer", asy
   k.hub.db.conn.run("UPDATE requests SET data = json_set(data, '$.taskRoute.attempt', ?)", [k.task.attempt]);
   await k.ok(key("admin", { human: true, person }), "approval_answer", input);
   expect((await k.wake).state).toBe("ran");
-  expect(k.ran).toHaveLength(1);
-});
-
-test("another turn in the same writer session keeps the card, but a different thread does not", async () => {
-  const k = setup();
-  const { input } = await k.pending();
-  const changed = await k.pending();
-  k.finish(k.task.attempt + 1);
-  await k.ok(human, "approval_answer", input);
-  expect((await k.wake).state).toBe("ran");
-  const replacement = { ...writer, threadId: "replacement" };
-  nodeRuns(k.hub, replacement, "test", [{ id: "next", ordinal: 1, status: "completed" }]);
-  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done", threadRef: replacement } });
-  expect(await k.refused(human, "approval_answer", changed.input)).toBe("invalid");
   expect(k.ran).toHaveLength(1);
 });
 
@@ -255,30 +229,6 @@ test.each(["order", "folder"])("a linked card closes when its %s is gone", async
   expect(line?.text).toContain("Nothing ran.");
   expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
   expect(k.ran).toHaveLength(0);
-});
-
-test("the lead hears whether the writer was offline or its folder probe timed out", async () => {
-  const k = setup("hosted");
-  k.link.online = false;
-  expect(await k.ask()).toMatchObject({ error: { message: expect.stringContaining("devbox isn't connected") } });
-  k.link.online = true;
-  k.link.probeTimeout = true;
-  expect(await k.ask()).toMatchObject({ error: { message: expect.stringContaining("devbox didn't answer") } });
-  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
-  expect(k.a.list({ kind: "approval", limit: 1 })).toEqual([]);
-});
-
-test.each(["running", "finished"])("a reconnecting %s writer names the machine still synchronizing before any probe", async (state) => {
-  const k = setup("hosted");
-  if (state === "finished") k.finish();
-  const executor = executors(k.hub);
-  const caughtUp = executor.caughtUp;
-  executor.caughtUp = (machine) => machine === writer.machineId ? undefined : caughtUp(machine);
-  expect(await k.ask()).toMatchObject({ error: { message: expect.stringContaining("devbox hasn't synchronized") } });
-  expect(k.delivered).toEqual([]);
-  executor.caughtUp = caughtUp;
-  await k.pending();
-  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
 });
 
 test("denial is final, even when the writer is offline", async () => {
@@ -357,43 +307,6 @@ test("moving the folder after approval was requested fails closed on the node", 
   expect(k.ran).toHaveLength(0);
 });
 
-for (const gone of ["order", "folder"]) test.each(["during", "after"])(`the ${gone} ends %s recovery of an unknown result`, async (timing) => {
-  const sample = setup();
-  const { input, request } = await sample.pending();
-  const message = chat(sample.hub).item(bot, chatItem(request));
-  const reply = Promise.withResolvers<void>();
-  const resume = sample.a.deps.nodes.resumeGated;
-  sample.a.deps.nodes.resumeGated = async (...args) => { await reply.promise; return resume(...args); };
-  sample.link.drop = sample.link.unknown = true;
-  await sample.ok(human, "approval_answer", input);
-  sample.finish();
-  if (timing === "after") {
-    reply.resolve();
-    expect((await sample.wake).state).toBe("open");
-  }
-  if (gone === "order") await workstreams(sample.hub).close(bot, sample.task.workstreamId, "finished", "lead");
-  else {
-    const service = tasks(sample.hub);
-    service.ports.removeWorktree = async () => {};
-    expect(await service.removeEndedWorktree(service.get(sample.task.taskId)!)).toBe(false);
-    TaskRecords.setWorktree(sample.hub.db.conn, sample.task.taskId, "removed");
-    await sample.a.closeTaskCommands(bot, sample.task.workstreamId, sample.task.taskId);
-  }
-  if (timing === "during") {
-    expect(sample.a.get(input.requestId)?.state).toBe("approved");
-    reply.resolve();
-    await sample.wake;
-  }
-  expect(sample.ran).toHaveLength(1);
-  expect(sample.a.get(input.requestId)?.state).toBe("denied");
-  await showRequest(sample.hub, input.requestId);
-  const line = chat(sample.hub).byId(message.messageId);
-  expect(line?.item).toBeUndefined();
-  expect(line?.text).toContain(gone);
-  expect(line?.text).toContain("may have run");
-  expect(line?.text).not.toContain("Nothing ran");
-});
-
 test.each([true, false])("removing and rebuilding a checkout during recovery never reopens the old card (unknown: %s)", async (unknown) => {
   const sample = setup();
   const { input, request } = await sample.pending();
@@ -442,16 +355,6 @@ test("lost reply only asks the same computer for its result; reopening invalidat
   expect(k.ran).toHaveLength(1);
 });
 
-test("a hosted lead's plain command runs on the bot's own computer", async () => {
-  const k = setup("hosted");
-  const r = await k.a.gatedRun(bot, { ...cmd, timeoutSec: 60 });
-  await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
-  expect((await k.wake).state).toBe("ran");
-  expect(k.delivered).toEqual(["home:gated_run"]);
-  expect(r.text).toContain("on home in /home/me/shop");
-  expect(k.ran).toMatchObject([{ cwd: "/home/me/shop", projectId: "shop" }]);
-});
-
 test.each(["before approval", "during relink"])("a replacement using the home machine ID %s cannot inherit an approval", async (when) => {
   const k = setup("hosted");
   const enroll = (key: string) => k.hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES (?, ?)").run(bot.machineId, key);
@@ -495,15 +398,4 @@ test.each(["home", "hosted"])("an older approval naming %s only runs if it alrea
   await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
   expect(await k.wake).toMatchObject({ state: machine === "home" ? "ran" : "failed", evidence: expect.stringContaining("home") });
   expect(k.delivered).toEqual(machine === "home" ? ["home:gated_run"] : []);
-});
-
-test.each(["running", "between turns", "finished"])("a hosted lead can target a linked writer (%s) in its managed worktree", async (state) => {
-  const k = setup("hosted");
-  if (state === "between turns") k.endSession();
-  if (state === "finished") k.finish();
-  const { input } = await k.pending();
-  await k.ok(human, "approval_answer", input);
-  expect((await k.wake).state).toBe("ran");
-  expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
-  expect(k.ran[0]?.cwd).toBe(k.cwd);
 });

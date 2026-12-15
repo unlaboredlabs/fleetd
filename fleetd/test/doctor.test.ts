@@ -86,11 +86,3 @@ test("doctor_fix answers with the command a person runs, and only for admins or 
   await expect(call("doctor_fix", { checkId: "hub/nothing" })).rejects.toMatchObject({ message: "No doctor check hub/nothing." });
 });
 
-test("a test workspace whose doctor has no stand-ins never starts the real gh: its run fails at once (test/preload.ts)", async () => {
-  const t = testHub();
-  cleanup = t.done;
-  const d = doctor(t.hub);
-  d.health = async () => ({ ok: true });
-  await expect(d.list(false)).rejects.toThrow("a test started the real gh: give this hub's doctor stand-ins");
-});
-

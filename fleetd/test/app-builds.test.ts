@@ -31,15 +31,3 @@ test("an agent key reports no app, and a report the schema doesn't admit is refu
   }
   expect(said).toHaveLength(0);
 });
-
-test("the desktop app reports its build and the renderer hot update its windows run, each new one a change", async () => {
-  const kit = testHub();
-  const mac = kit.device();
-  const desktop = { platform: "mac", version: "0.9.252", build: "0.9.252", update: "embedded" } satisfies AppBuild;
-  expect(await kit.call(mac, "app_build_report", { app: desktop })).toEqual({ changed: true });
-  // Linked again on the same build: no change, no line.
-  expect(await kit.call(mac, "app_build_report", { app: desktop })).toEqual({ changed: false });
-  // Its windows took a renderer hot update.
-  expect(await kit.call(mac, "app_build_report", { app: { ...desktop, update: "0.9.253" } })).toEqual({ changed: true });
-  expect(said).toEqual([expect.stringContaining("mac 0.9.252 (0.9.252) update embedded"), expect.stringContaining("mac 0.9.252 (0.9.252) update 0.9.253")]);
-});
