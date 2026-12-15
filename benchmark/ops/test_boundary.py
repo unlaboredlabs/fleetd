@@ -120,6 +120,8 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(list(stage.iterdir()), [])
 
     def test_owner_gets_exact_bytes_and_one_terminal_receipt(self):
+        NO_LEAD = "no lead transcript of the order's bot names the order"
+
         class Gaps(Exception):
             pass
 
@@ -127,7 +129,8 @@ class ExportTests(unittest.TestCase):
             destination.mkdir(mode=0o700)
             if order == "W3":
                 raise ValueError("never log this")
-            gaps = [{"sessionId": "example", "reason": "missing"}] if order == "W1" else []
+            # Contract v3: an order no lead transcript of its bot names is an order-wide gap.
+            gaps = [{"sessionId": None, "reason": NO_LEAD}] if order == "W1" else []
             (destination / "manifest.json").write_text(json.dumps(dict(orderId=order, complete=not gaps, gaps=gaps)))
             (destination / "sessions.json").write_bytes(b"[]\n")
             if order == "W1":
@@ -150,7 +153,7 @@ class ExportTests(unittest.TestCase):
                 self.assertFalse((boundary.LOGS / f"{repo}.DONE").exists())
             self.assertTrue((boundary.LOGS / "41.transcripts/manifest.json").exists())
             self.assertTrue((boundary.LOGS / "41.sessions.json").exists())
-            self.assertEqual(json.loads(failed.read_bytes())["missing"][0]["sessionId"], "example")
+            self.assertEqual(json.loads(failed.read_bytes())["missing"], [{"sessionId": None, "reason": NO_LEAD}])
             boundary.TRIAL.write_text("42 acme/current\n")
             output = boundary.LOGS / "42.transcripts"
             with patch.object(boundary.sys, "stdin", io.StringIO("42 W2\n")):
