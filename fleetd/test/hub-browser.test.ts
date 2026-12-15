@@ -25,6 +25,20 @@ function setup() {
   return t;
 }
 
+test("Simple keeps a live takeover ahead of newer sessions outside the phone's page", async () => {
+  setup();
+  const who = agent("devbox", "p1");
+  const projectRef = { machineId: "devbox", projectId: "p1" };
+  const person = caller("operate", { kind: "human" });
+  const first = () => t.tools.call(t.hub, person, "browser_sessions", { projectRef, limit: 1 });
+  await t.calls.call(who, report("live"));
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "Confirm the time" });
+  await t.calls.call(who, report("live", { sessionId: S2, startedAt: "2026-12-15T14:00:00Z" }));
+  expect(await first()).toMatchObject({ output: { sessions: [{ sessionId: S2 }] } });
+  await t.tools.call(t.hub, person, "project_settings_set", { ...projectRef, simpleMode: true });
+  expect(await first()).toMatchObject({ output: { sessions: [{ sessionId: S1 }] } });
+});
+
 const report = (state: string, extra: Record<string, unknown> = {}) => ({
   op: "browser_session",
   sessionId: S1,

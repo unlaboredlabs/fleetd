@@ -14,6 +14,7 @@ import { Button, copyText, Dialog, Field, Input, Radio, RadioGroup, Switch, Text
 import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, ToolInput } from "../../../shared/contracts";
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
+import { SIMPLE_DESCRIPTION } from "../../../shared/simpleBot";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useSectionShown } from "../../src/data/react";
 import { useBotSettings } from "./botSettings";
@@ -255,6 +256,7 @@ function ProjectPage(props: {
             </div>
           ) : null}
         </NameSetting>
+        {summary?.simpleMode !== undefined ? <SimpleSetting key={projectKey(ref)} projectRef={ref} on={summary.simpleMode} /> : null}
       </SettingsSection>
       <RepoSection project={project} settings={settings}>
         {vault ? (
@@ -439,6 +441,30 @@ function ProofSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
       line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone="danger"
       onCheckedChange={flip}
+    />
+  );
+}
+
+function SimpleSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
+  const hubCall = useHubCall();
+  const live = useLive();
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  return (
+    <SwitchRow
+      reveal="projects.simple"
+      title="Simple"
+      checked={on}
+      disabled={!live || saving}
+      line={problem ? <span role="alert">{problem}</span> : SIMPLE_DESCRIPTION}
+      lineTone={problem ? "danger" : "quiet"}
+      onCheckedChange={(simpleMode) => {
+        setProblem(undefined);
+        setSaving(true);
+        void hubCall("project_settings_set", { ...projectRef, simpleMode })
+          .catch((error: unknown) => setProblem(errorText(error)))
+          .finally(() => setSaving(false));
+      }}
     />
   );
 }

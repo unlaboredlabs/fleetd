@@ -227,13 +227,41 @@ export const waiters = (messages: ChatMessage[], open: ChatMessage[]): (PersonId
 /** The messages `waiters` reads its people off: the open items, then the lead's questions still unanswered. */
 export function waitingIn(messages: ChatMessage[], open: ChatMessage[]): ChatMessage[] {
   const waiting = open.filter((m) => m.item !== undefined && itemOpen(m.item));
-  messages.forEach((m, i) => {
+  return waiting.concat(unanswered(messages, false));
+}
+
+export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
+  return unanswered(messages, true).filter((message) => !message.vaultImport);
+}
+
+function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage[] {
+  const choices = new Map<string, { message: ChatMessage; pending: Set<number> }>();
+  const remaining = messages.filter((message) => {
+    if (message.author === "lead" && !message.history && asksInABlock(message)) {
+      const pending = new Set(message.parts?.flatMap((part, index) => part.block?.kind === "ask" ? [index] : []));
+      choices.set(message.messageId, { message, pending });
+    }
+    const target = message.replyTo;
+    if (message.author !== "human" || message.history || !target) return true;
+    const choice = choices.get(target.messageId);
+    if (choice?.message.parts?.[target.part]?.block?.kind !== "ask") return true;
+    choice.pending.delete(target.part);
+    return false;
+  });
+  const waiting: ChatMessage[] = [];
+  remaining.forEach((m, i) => {
     if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined) return;
     if (!asksQuestion(m.text, m.parts)) return;
-    const later = messages.slice(i + 1).filter((h) => h.author === "human" && h.history === undefined);
+    const later = remaining.slice(i + 1).filter((h) => h.author === "human" && h.history === undefined);
     const who = m.for?.personId;
     const answered = who === undefined ? later.length > 0 : later.some((h) => h.person?.personId === who || h.replyTo?.messageId === m.messageId);
-    if (!answered) waiting.push(m);
+    const pending = choices.get(m.messageId)?.pending;
+    if (answered || pending?.size === 0) return;
+    if (maskAnswered && pending && m.parts) {
+      const parts = m.parts.map((part, index) => part.block?.kind === "ask" && !pending.has(index)
+        ? { start: part.start, end: part.start, reply: "info" as const } : part);
+      waiting.push({ ...m, parts });
+    } else waiting.push(m);
   });
   return waiting;
 }

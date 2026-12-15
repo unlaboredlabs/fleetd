@@ -12,6 +12,8 @@ import {
 } from "./claude/explained.ts";
 import type { RuntimeMode, SessionRole } from "../sessions/types.ts";
 
+export { usageTags } from "./usage_tags.ts";
+
 export {
   AUTO_COMPACT_WINDOW, briefAfterCompact, COLD_COMPACT_ENV, COLD_COMPACT_MIN_TOKENS, coldCompactEnv, COMPACT_VARS, compactAt, compactEnv, compactHooks, compactInstructions,
 } from "./claude/compact.ts";

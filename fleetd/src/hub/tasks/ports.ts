@@ -354,6 +354,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           },
           {
             ...(workspace ? { workspace } : {}),
+            usageProjectRef: request.projectRef,
             role: "worker",
             ...(request.chip ? { chip: request.chip } : {}),
             ...(request.steer ? { steer: request.steer } : {}),

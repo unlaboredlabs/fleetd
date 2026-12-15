@@ -2673,6 +2673,7 @@ export type ChatHistoryInput = {
   before?: number;
   limit?: number;
   projectRef: ProjectRef;
+  waiting?: boolean;
 };
 
 export type ChatHistoryOutput = {
@@ -8936,6 +8937,7 @@ export type ProjectSettingsSetInput = {
   issueOrders?: boolean;
   /** Turns on or off whether its changes are checked on screens before they merge (off by default). A person's alone. */
   proofByUse?: boolean;
+  simpleMode?: boolean;
   /** Its agents' computer from now on: one of `computers`, exactly. */
   computer?: ComputerPick;
   /** Drop its pick: its agents are placed and sized by default again. */
@@ -9129,6 +9131,7 @@ export type ProjectSummary = {
    * leads write user steps into briefs only while it is on. Absent from an older hub.
    */
   proofByUse?: boolean;
+  simpleMode?: boolean;
   /**
    * The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it
    * was recorded.

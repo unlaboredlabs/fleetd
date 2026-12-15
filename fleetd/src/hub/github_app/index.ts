@@ -90,6 +90,9 @@ type Sealed = { key: Uint8Array; clientSecret?: Uint8Array; webhookSecret?: Uint
 
 type Token = { value: string; expiresMs: number };
 
+/** A person's token narrowed to some repositories: which (`key`), the token it came from, and when it ends. */
+export type ScopedUser = { key: string; raw: string; expiresMs: number };
+
 type Install = {
   id: number;
   /** Lowercase, as repositories are matched. */
@@ -98,6 +101,8 @@ type Install = {
   /** `owner/name`, lowercase. */
   repos: Set<string>;
   token?: Token;
+  /** Tokens limited to some of its repositories (`scopeKey`), as handed to a bot's agents. */
+  scoped?: Map<string, Token>;
 };
 
 type Cache = { appId?: number; readMs: number; failedMs?: number; installs: Install[] };
@@ -144,6 +149,11 @@ export class GithubApps {
   private readonly minted = new Map<string, number>();
   /** How many times the App was removed: a mint started before one and done after it is revoked, not kept. */
   private removals = 0;
+  /**
+   * People's tokens narrowed to a bot's repositories (people.ts `scopedUserToken`), by person and then token: what
+   * their disconnect revokes at GitHub with their own token.
+   */
+  readonly scopedUsers = new Map<string, Map<string, ScopedUser>>();
 
   /** The workspace's box key, read once: every GitHub call through the App opens its key with it. */
   private key: Uint8Array | undefined;
@@ -201,22 +211,24 @@ export class GithubApps {
   }
 
   /** One call to GitHub's API: the answer's JSON, or GitHub's reason (thrown). */
-  async call(method: string, path: string, bearer?: string): Promise<unknown> {
+  async call(method: string, path: string, bearer?: string, body?: unknown): Promise<unknown> {
     const headers: Record<string, string> = {
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
       "user-agent": "fleetd",
     };
     if (bearer !== undefined) headers.authorization = `Bearer ${bearer}`;
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const sent = body === undefined ? {} : { body: JSON.stringify(body) };
     let answer: Response;
     try {
-      answer = await step("github", `${method} api`, () => fetch(`${this.ep.api}${path}`, { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS) }));
+      answer = await step("github", `${method} api`, () => fetch(`${this.ep.api}${path}`, { method, headers, ...sent, signal: AbortSignal.timeout(TIMEOUT_MS) }));
     } catch (error) {
       return fail(`GitHub can't be reached: ${(error as Error).message}`);
     }
-    const body: unknown = await answer.json().catch(() => null);
-    if (answer.ok) return body;
-    return fail(`GitHub refused (${answer.status}): ${said(answer.status, body)}`);
+    const got: unknown = await answer.json().catch(() => null);
+    if (answer.ok) return got;
+    return fail(`GitHub refused (${answer.status}): ${said(answer.status, got)}`);
   }
 
   /**
@@ -318,10 +330,12 @@ export class GithubApps {
 
   /**
    * Mints installation `id`'s token, kept for `remove` to revoke. `removals`: their count when the caller started; when
-   * the App was removed since, the token is revoked at once and this fails.
+   * the App was removed since, the token is revoked at once and this fails. `names`: the repositories (names, within the
+   * installation's account) the token reaches; absent, every one the installation does.
    */
-  private async mint(token: string, id: number, removals: number): Promise<Token> {
-    const body = ((await this.call("POST", `/app/installations/${id}/access_tokens`, token)) ?? {}) as Record<string, unknown>;
+  private async mint(token: string, id: number, removals: number, names?: string[]): Promise<Token> {
+    const limit = names === undefined ? undefined : { repositories: names };
+    const body = ((await this.call("POST", `/app/installations/${id}/access_tokens`, token, limit)) ?? {}) as Record<string, unknown>;
     const expires = typeof body.expires_at === "string" ? parseMs(body.expires_at) : undefined;
     const value = body.token;
     if (typeof value !== "string" || value === "") return fail("GitHub sent no installation token");
@@ -451,6 +465,11 @@ export class GithubApps {
 
   /** Keeps what `readInstalls` read: in the cache, and on the App. */
   private keep(appId: number, installs: Install[], read: GithubApp): void {
+    // The limited tokens minted before still stand: the read minted only each installation's whole one.
+    for (const i of installs) {
+      const before = this.cache.appId === appId ? this.cache.installs.find((b) => b.id === i.id)?.scoped : undefined;
+      if (before) i.scoped = before;
+    }
     this.reach = { appId, installs: installs.map((i) => ({ account: i.account, all: i.all, repos: i.repos })) };
     this.cache = { appId, readMs: this.nowMs(), installs };
     try {
@@ -460,13 +479,17 @@ export class GithubApps {
     }
   }
 
-  /** An installation token for `repo` (`owner/name`) when the App is installed on it; undefined otherwise. */
-  async tokenFor(repo: string): Promise<string | undefined> {
-    return (await this.installationToken(repo, TOKEN_MARGIN_MS))?.token;
+  /**
+   * An installation token for `repo` (`owner/name`) when the App is installed on it; undefined otherwise. `scope`: the
+   * repositories (`owner/name`) it may reach, `repo` among them (what a bot's agents or a clone get); absent, every one
+   * its installation reaches (the hub's own `gh`).
+   */
+  async tokenFor(repo: string, scope?: string[]): Promise<string | undefined> {
+    return (await this.installationToken(repo, TOKEN_MARGIN_MS, scope))?.token;
   }
 
   /** `tokenFor` with at least `marginMs` left, and when it ends. */
-  async installationToken(rawRepo: string, marginMs: number): Promise<{ token: string; expiresMs: number } | undefined> {
+  async installationToken(rawRepo: string, marginMs: number, scope?: string[]): Promise<{ token: string; expiresMs: number } | undefined> {
     const repo = rawRepo.toLowerCase();
     const slash = repo.indexOf("/");
     if (slash < 0) return undefined;
@@ -506,14 +529,22 @@ export class GithubApps {
     if (this.cache.appId !== app.appId) return undefined;
     const install = this.cache.installs.find((i) => i.account === owner && (i.all || i.repos.has(repo)));
     if (!install) return undefined;
-    if (install.token && install.token.expiresMs - now > marginMs) {
-      return { token: install.token.value, expiresMs: install.token.expiresMs };
-    }
+    // The names of the scope's repositories this installation reaches; never wider than the scope.
+    const names =
+      scope === undefined
+        ? undefined
+        : [...new Set([repo, ...scope.map((s) => s.toLowerCase())])]
+            .filter((s) => s.startsWith(`${owner}/`) && (install.all || install.repos.has(s)))
+            .map((s) => s.slice(owner.length + 1))
+            .sort();
+    const key = names?.join(",");
+    const had = key === undefined ? install.token : install.scoped?.get(key);
+    if (had && had.expiresMs - now > marginMs) return { token: had.value, expiresMs: had.expiresMs };
     const id = install.id;
     let minted: Token | undefined;
     let why = "";
     try {
-      minted = await this.mint(this.jwtFor(app, pem), id, removals);
+      minted = await this.mint(this.jwtFor(app, pem), id, removals, names);
     } catch (error) {
       why = (error as Error).message;
     }
@@ -521,11 +552,13 @@ export class GithubApps {
     const kept = this.cache.installs.find((i) => i.id === id);
     if (!kept) return undefined;
     if (minted) {
-      kept.token = minted;
+      if (key === undefined) kept.token = minted;
+      else (kept.scoped ??= new Map()).set(key, minted);
       return { token: minted.value, expiresMs: minted.expiresMs };
     }
     console.warn(`github app: no token for ${repo}: ${why}`);
-    delete kept.token;
+    if (key === undefined) delete kept.token;
+    else kept.scoped?.delete(key);
     return undefined;
   }
 
@@ -588,6 +621,7 @@ export class GithubApps {
     const now = this.nowMs();
     const handed = [...this.minted].filter(([, ends]) => ends > now).map(([t]) => t);
     this.minted.clear();
+    this.scopedUsers.clear();
     const done = await this.accounts.lock();
     let app: GithubApp | undefined;
     try {

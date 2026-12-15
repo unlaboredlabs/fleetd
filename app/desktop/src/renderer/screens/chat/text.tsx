@@ -12,6 +12,7 @@ import { useDataIf } from "../../src/data/react";
 import type { DataState } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
 import { inlineChips } from "./modelChips";
+import { useBubbleActions } from "./actions";
 import { codeRuns, machineCode, prLinks } from "./format";
 import s from "./view.module.css";
 
@@ -21,9 +22,9 @@ type Bots = Readonly<Record<string, ProjectSummary>> | undefined;
 const SOURCE_MAX = 2000;
 const sourceCache = new Map<string, string>();
 
-const source = (text: string, machineId: string | undefined, projectId: string | undefined, bots: Bots): string => {
+const source = (text: string, machineId: string | undefined, projectId: string | undefined, bots: Bots, simple = false): string => {
   const hasArtifact = text.includes("artifact:");
-  const cacheKey = hasArtifact ? undefined : `${machineId ?? ""}\0${projectId ?? ""}\0${text}`;
+  const cacheKey = hasArtifact ? undefined : `${simple ? "simple" : "full"}\0${machineId ?? ""}\0${projectId ?? ""}\0${text}`;
   if (cacheKey !== undefined) {
     const hit = sourceCache.get(cacheKey);
     if (hit !== undefined) {
@@ -45,7 +46,7 @@ const source = (text: string, machineId: string | undefined, projectId: string |
           return at === undefined ? undefined : toHash(panelRoute({ machineId: at.machineId, projectId: at.projectId }, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) }));
         })
       : md;
-    out = prLinks(linked, (pr) => toHash(panelRoute(project, { tab: "prs", pr })));
+    out = prLinks(linked, (pr) => toHash(panelRoute(project, { tab: "prs", pr })), simple);
   }
   if (cacheKey !== undefined) {
     sourceCache.set(cacheKey, out);
@@ -82,8 +83,9 @@ export const Message = memo(function Message({
   // Only subscribe to `st.projects` when the message actually links an artifact: otherwise activity updates across
   // other bots would re-render every mounted bubble.
   const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
+  const simple = useBubbleActions()?.simple;
   const md = useMemo(() => {
-    const format = (words: string) => source(words, machineId, projectId, bots);
+    const format = (words: string) => source(words, machineId, projectId, bots, simple);
     if (!chipMessage) return { source: format(text) };
     const offset = chipMessage.text.length - text.length;
     let cursor = 0;
@@ -98,7 +100,7 @@ export const Message = memo(function Message({
       chips.push({ start, end: out.length });
     }
     return { source: out + format(text.slice(cursor)), chips };
-  }, [text, machineId, projectId, bots, chipMessage]);
+  }, [text, machineId, projectId, bots, chipMessage, simple]);
   return <Markdown {...md} blocks={blocks} breaks mentions={mentions} />;
 });
 
@@ -107,7 +109,8 @@ export const InlineText = memo(function InlineText(props: { text: string; projec
   const { text, project, ...style } = props;
   const { machineId, projectId } = project ?? {};
   const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
-  const runs = useMemo(() => codeRuns(source(text, machineId, projectId, bots)), [text, machineId, projectId, bots]);
+  const simple = useBubbleActions()?.simple;
+  const runs = useMemo(() => codeRuns(source(text, machineId, projectId, bots, simple)), [text, machineId, projectId, bots, simple]);
   return (
     <Text {...style}>
       {runs.map((r, i) => {
