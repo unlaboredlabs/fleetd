@@ -1855,7 +1855,9 @@ export class Tasks {
     const launchInput = live && task.state === "running" && task.recovery?.signature === "Capacity" ? stored.pendingMessage : undefined;
     if (launchInput !== undefined) delete stored.pendingMessage;
     if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
-      await usage(this.hub).drain();
+      const meter = usage(this.hub);
+      await meter.drain();
+      if (event.type === "thread.usage_limited" && event.seq > 0 && meter.parkedOf(threadRef)?.since !== event.at) return;
       const current = profiles(this.hub).byName(task.profile);
       const next = current && !TaskRecords.modelChip(this.db, task.taskId) && alternative(this.hub, task.projectRef, machineId, current, task);
       if (current && next) {

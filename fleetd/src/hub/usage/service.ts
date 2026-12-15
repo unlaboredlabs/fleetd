@@ -264,8 +264,10 @@ export class Usage {
   /** Sends "continue" in priority order and reports it in one usage.resumed event. Returns how many went out. */
   private async resumeThreads(login: string, list: ParkedThread[], breakerCleared: boolean, by: string): Promise<number> {
     const sent: Resumed[] = [];
-    for (const p of this.state.takeInOrder(list)) {
+    const moving = by === "account";
+    for (const p of moving ? UsageState.inOrder(list) : this.state.takeInOrder(list)) {
       const r = await this.sendContinue(p);
+      if (moving && (r || !this.deps.stillParked(p))) this.state.take(p.thread);
       if (r) sent.push(r);
     }
     const event = resumedEvent(login, isoMs(this.nowMs()), sent, breakerCleared, by);

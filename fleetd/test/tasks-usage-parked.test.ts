@@ -2,7 +2,11 @@
 // "continue" runs its thread, and the words held for it go to that run.
 import { expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
+import { sendWith } from "../src/hub/executor/sessions.ts";
+import { queuePorts } from "../src/hub/leads/seams.ts";
+import { link } from "../src/hub/link/server.ts";
 import { picks, pickProfile } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -10,7 +14,62 @@ import { store } from "../src/hub/store/hub_store.ts";
 import type { TaskPorts } from "../src/hub/tasks/ports.ts";
 import { parkedOf } from "../src/hub/usage/classify.ts";
 import { usage } from "../src/hub/usage/wire.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS } from "../src/shared/node_link.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
+
+async function limitedWriter() {
+  const { hub, clock, t: tasks, threadRow, thread, ports, spawn, lead } = tasksKit();
+  const { projectRef } = lead;
+  const { machineId } = projectRef;
+  const at = new Date(clock.ms).toISOString();
+  const accounts = new ClaudeAccountStore(hub.db);
+  const first = "p_adaadaad";
+  const second = `${first}.${"a".repeat(32)}`;
+  const sealedOn = [{ machineId, fingerprint: "ab12cd34" }];
+  store(hub).machineUpsert({ machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: at });
+  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, 'Ada', 'owner', 0)").run(first);
+  for (const key of [first, second]) accounts.putSubscription(key, { sealedOn, connectedAt: at });
+  accounts.putOpenaiKey({ sealedOn, updatedAt: at });
+  link(hub).can = (_, cap) => cap === CAP_ACCOUNT_SLOTS || cap === CAP_CLAUDE_ACCOUNTS;
+  const model = "claude-opus-5-5";
+  picks(hub).set(projectRef, "leads", { model: "gpt-6.3-astra", reasoning: "high" });
+  picks(hub).set(projectRef, "agents", { model, reasoning: "high" });
+  const profile = pickProfile(hub, projectRef, "agents");
+  ports.parkedOf = parkedOf;
+  const task = await spawn("Add a cart", "write", { profile });
+  accounts.setThreadAccountKey(machineId, "s1", first);
+  threadRow("s1", "failed", "", { model });
+  const hit = async () => {
+    thread("thread.usage_limited", "s1", { runId: "limited", model, usageAccount: first, usageClass: "usage_limit", resumeAt: new Date(clock.ms + 3_600_000).toISOString() });
+    await tasks.sweep();
+  };
+  return { hub, machineId, accounts, second, profile, task, tasks, ports, hit };
+}
+
+test("a writer continued on a second subscription does not also restart on another model", async () => {
+  const { hub, machineId, accounts, second, profile, task, tasks, ports, hit } = await limitedWriter();
+  const continued: string[] = [];
+  executors(hub).callPatient = async (_, operation, call) => {
+    if (call.op !== "send") throw new Error(`unexpected ${operation}`);
+    continued.push(call.sessionId);
+    return { kind: "sent", runId: call.runId, queued: false };
+  };
+  queuePorts(hub).send = (target, message, id) => sendWith(hub, target, message, id);
+  await hit();
+  expect(continued).toEqual(["s1"]);
+  expect(accounts.threadAccountKey(machineId, "s1")).toBe(second);
+  expect(tasks.get(task.taskId)).toMatchObject({ state: "running", profile, threadRef: { threadId: "s1" } });
+  expect(ports.launches).toHaveLength(1);
+  hub.shutdown.abort();
+});
+
+test("a refused subscription retry still lets the writer recover on another model", async () => {
+  const { hub, task, tasks, hit } = await limitedWriter();
+  queuePorts(hub).send = async () => { throw new Error("retry refused"); };
+  await hit();
+  expect(tasks.get(task.taskId)?.recovery?.signature).toBe("Capacity");
+  hub.shutdown.abort();
+});
 
 test("writer capacity handoff keeps the checkout and input, ignores the old park and returns after reset", async () => {
   const { hub, clock, t: tasks, threadRow, thread, ports, spawn, lead } = tasksKit();
