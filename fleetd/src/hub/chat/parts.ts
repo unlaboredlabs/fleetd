@@ -118,6 +118,13 @@ function promoted(json: string): ChatBlock | undefined {
   }
 }
 
+function askOptions(body: string): ChatBlock | undefined {
+  if (Buffer.byteLength(body) > BLOCK_JSON_MAX) return undefined;
+  const options = body.trim().split(/\r?\n/).map((line) => line.trim());
+  const ask = checked({ v: 1, kind: "ask", question: "Choose an option", options });
+  return typeof ask === "string" ? undefined : ask;
+}
+
 /** The opening line of a code fence: its marker (``` or ~~~, at least three) and its info string. */
 function fenceOpen(line: string): [string, string] | undefined {
   const trimmed = line.trimStart();
@@ -225,11 +232,12 @@ function split(text: string): { parts: ChatPart[]; notes: Note[] } {
         const { block: got, why } = block(text.slice(body, bodyEnd));
         made = got;
         if (why !== undefined) notes.push(got ? { kind: "captionless", n: blocks, why } : { kind: "failed", n: blocks, why });
-      } else if (info === "" || info.toLowerCase() === "json") {
-        made = promoted(text.slice(body, bodyEnd));
+      } else if (info === "" || info.toLowerCase() === "json" || (info === "ask" && bodyEnd < b.end)) {
+        const content = text.slice(body, bodyEnd);
+        made = info === "ask" ? askOptions(content) : promoted(content);
         if (made) {
           blocks += 1;
-          notes.push({ kind: "promoted", n: blocks, fence: info === "" ? "untagged ```" : "```json" });
+          notes.push({ kind: "promoted", n: blocks, fence: info === "" ? "untagged ```" : "```" + info.toLowerCase() });
         }
       }
     }
