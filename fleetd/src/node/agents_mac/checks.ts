@@ -6,7 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import type { LocalTailscale } from "../../shared/tailnet_local.ts";
 import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
-import { clip, health, type MacCheck, type MacCheckId, type MacHealth, readHealth, user } from "./common.ts";
+import { clip, health, type MacCheck, type MacCheckId, type MacHealth, user } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import type { ToolsState } from "./tools.ts";
 import { ACCEPT, APP_STORE, FIRST_LAUNCH, inApplications, type Located, locate, name as xcodeName, switchTo } from "./xcode.ts";
@@ -159,10 +159,13 @@ export function developer(who: string, member: Ran, devtools: Ran): MacCheck {
   );
 }
 
-/** The developer check, when it fails: iOS simulators would hang on its password prompt, so `mac sim start` refuses
- * with its fix instead. From the node's last checks at `home`. */
-export function blocksSimulators(home: string): MacCheck | undefined {
-  return readHealth(home)?.health.checks.find((c) => c.id === "developer" && c.state === "fail");
+export function blocksSimulators(current: MacHealth | undefined): MacCheck | undefined {
+  for (const id of ["developer", "xcode", "ios_runtime"] as const) {
+    const row = current?.checks.find((item) => item.id === id);
+    if (!row) return check(id, "unknown", "Checking Developer Tools access, Xcode and the iOS runtime. Try again shortly.");
+    if (row.state !== "ok") return row;
+  }
+  return undefined;
 }
 
 /** Xcode isn't usable yet: not installed, or not the one selected. Only iOS simulators and builds wait for it, so it

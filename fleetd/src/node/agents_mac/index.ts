@@ -146,6 +146,7 @@ function bridgeRestart(): void {
 /** The Mac's setup as last checked, for the heartbeat, and what the node holds for it while it runs. */
 export class AgentsMac {
   private last: MacHealth | undefined;
+  onHealth?: (current: MacHealth) => void;
   /** What a fresh process of the node was granted last: the grant checks say this, not the running process's own. */
   private fresh: Fresh | undefined;
   private readonly tools = new Installing();
@@ -175,6 +176,7 @@ export class AgentsMac {
     const shown = process.platform === "darwin" || this.captured !== undefined ? withCapture(granted, this.captured) : granted;
     writeHealth(this.home, shown);
     this.last = shown;
+    if (!this.stopped) this.onHealth?.(shown);
   }
 
   /**
