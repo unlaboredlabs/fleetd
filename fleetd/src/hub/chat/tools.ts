@@ -24,6 +24,10 @@ export function register(tools: Registry): void {
     requireRole(caller, "read", r.machineId);
     if (store(hub).projectGet(r)) await ensure(hub, r);
     const limit = input.limit ?? 50;
+    if (input.waiting) {
+      if (input.around !== undefined) throw new ToolError("invalid", "Read waiting messages without around.");
+      return { ...chat(hub).waitingPage(r, input.before, input.after, limit), state: state(hub, r) };
+    }
     if (input.around !== undefined) {
       if (input.before !== undefined || input.after !== undefined) {
         throw new ToolError("invalid", "around reads a page of its own: give it without before or after.");

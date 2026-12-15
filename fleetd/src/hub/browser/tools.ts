@@ -287,7 +287,8 @@ export function asRead(hub: Hub, s: BrowserSession): BrowserSession {
 async function browserSessions(hub: Hub, caller: Caller, input: { projectRef: { machineId: string; projectId: string }; sessionId?: string; limit?: number }) {
   const r = input.projectRef;
   requireRole(caller, "read", r.machineId);
-  if (!store(hub).projectGet(r)) throw unknownProject(r);
+  const project = store(hub).projectGet(r);
+  if (!project) throw unknownProject(r);
   const limit = input.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ToolError("invalid", "limit: 1 to 100.");
   let sessions: BrowserSession[];
@@ -295,7 +296,7 @@ async function browserSessions(hub: Hub, caller: Caller, input: { projectRef: { 
     const s = get(hub, input.sessionId);
     sessions = s && s.projectRef.machineId === r.machineId && s.projectRef.projectId === r.projectId ? [s] : [];
   } else {
-    sessions = list(hub, r, limit);
+    sessions = list(hub, r, limit, project.simpleMode);
   }
   for (const s of sessions) asRead(hub, s);
   return {
