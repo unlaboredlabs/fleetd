@@ -290,8 +290,8 @@ def plan(node_home, order_id, project_id=None, *, _destination=None):
         pattern = re.compile(rb"(?<![A-Za-z0-9])" + order_id.encode() + rb"(?![0-9])")
         mentions = {}
         for sid, _, summary, local in rows:
-            if not bot_lead((sid, _, summary, local)) or summary["createdAt"] > window["end"] \
-                    or not SESSION.fullmatch(sid) or local.get("hosted"):
+            # No time cutoff: a fresh lead woken by the last task's result can check the order after it.
+            if not bot_lead((sid, _, summary, local)) or not SESSION.fullmatch(sid) or local.get("hosted"):
                 continue
             sources = [(home, f["parts"]) for f in _codex_files(home, sid)[1]]
             config = local.get("configDir")

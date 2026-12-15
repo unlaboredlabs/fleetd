@@ -232,6 +232,18 @@ class CollectTests(unittest.TestCase):
             sessions, gaps, _ = bench_sessions.plan(self.node.home, "W7", project)
             self.assertEqual(([r["sessionId"] for r in sessions], gaps), (["writer", "lead"], []), project)
 
+    def test_a_fresh_lead_naming_the_order_after_its_last_task_is_copied(self):
+        self.node.session("planner", role="lead", mcp="lead", created="2026-12-15T09:00:00.000Z",
+                          updated="2026-12-15T09:03:00.000Z")
+        self.node.claude_file("planner", line("2026-12-15T09:01:00Z", "W7: queue T10"))
+        self.node.session("writer", order="W7", mcp="writer", title="T10: build it", created="2026-12-15T09:03:00.000Z",
+                          updated="2026-12-15T10:05:00.000Z")
+        self.node.claude_file("writer", line("2026-12-15T10:05:00Z", "T10 finished"))
+        self.node.session("successor", role="lead", mcp="lead", created="2026-12-15T10:05:01.000Z")
+        self.node.claude_file("successor", line("2026-12-15T10:05:02Z", "- W7 open: T10 finished. Check PR before merge."))
+        result = bench_sessions.collect(self.node.home, "W7", self.out)
+        self.assertEqual(([r["sessionId"] for r in result["sessions"]], result["gaps"]), (["writer", "planner", "successor"], []))
+
     def test_a_lead_that_queued_the_order_before_any_task_started_is_copied(self):
         self.node.session("planner", role="lead", mcp="lead", created="2026-12-15T09:00:00.000Z",
                           updated="2026-12-15T09:03:00.000Z")
