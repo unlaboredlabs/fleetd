@@ -145,6 +145,7 @@ export const CAP_OPENAI_KEY = "openai_key";
 export const CAP_OPENAI_KEY_TEST = "openai_key_test";
 /** OpenAI sessions run on the pinned Codex app-server. */
 export const CAP_CODEX = "codex";
+export const CAP_USAGE_TAGS = "usage_tags";
 /** Assigned review sessions refuse an unavailable model or effort rather than substituting another. */
 export const CAP_EXACT_REVIEW = "exact_review";
 export const CAP_EXACT_MODEL = "exact_model";

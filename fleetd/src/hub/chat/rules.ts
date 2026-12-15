@@ -167,9 +167,12 @@ export const parse = (data: string) => JSON.parse(data) as ChatMessage;
 
 /** The hosted waiting list can supply just the text. Recover any fences there so a block beside
  * a question doesn't hide it, and examples in code don't become questions. */
+function questionBubbles(text: string, parts?: ChatMessage["parts"]) {
+  return !parts && (text.includes("```") || text.includes("~~~")) ? split(text) : parts;
+}
+
 export function asksQuestion(text: string, parts?: ChatMessage["parts"]): boolean {
-  if (!parts && (text.includes("```") || text.includes("~~~"))) parts = split(text);
-  return questionParts(text, parts).length > 0;
+  return questionParts(text, questionBubbles(text, parts)).length > 0;
 }
 
 export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");
@@ -212,8 +215,8 @@ export const needsYou = (messages: ChatMessage[]): boolean => waitsOn(messages, 
 export type WaitsOn = { needsYou: boolean; for?: PersonId[] };
 
 /**
- * The needs-you rule, per person (threads-design): an open item waits on its `for`; a lead question with a `for` waits
- * until that person writes after it or anyone replies to it; one without waits until anyone writes, as before.
+ * An open item waits on its `for`. A targeted reply answers only its question or choice. An untargeted message
+ * answers earlier questions for its author and questions for anyone.
  * `messages` are the chat's lead and human messages oldest first, `open` its open items; a `for` no longer on the hub
  * (`onHub` false) counts as anyone's. History and a reply still streaming don't count.
  */
@@ -227,13 +230,34 @@ export const waiters = (messages: ChatMessage[], open: ChatMessage[]): (PersonId
 /** The messages `waiters` reads its people off: the open items, then the lead's questions still unanswered. */
 export function waitingIn(messages: ChatMessage[], open: ChatMessage[]): ChatMessage[] {
   const waiting = open.filter((m) => m.item !== undefined && itemOpen(m.item));
+  return waiting.concat(unanswered(messages, false));
+}
+
+export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
+  return unanswered(messages, true).filter((message) => !message.vaultImport);
+}
+
+function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage[] {
+  const waiting: ChatMessage[] = [];
   messages.forEach((m, i) => {
     if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined) return;
-    if (!asksQuestion(m.text, m.parts)) return;
-    const later = messages.slice(i + 1).filter((h) => h.author === "human" && h.history === undefined);
+    const bubbles = questionBubbles(m.text, m.parts);
+    const questions = questionParts(m.text, bubbles);
+    if (!questions.length) return;
     const who = m.for?.personId;
-    const answered = who === undefined ? later.length > 0 : later.some((h) => h.person?.personId === who || h.replyTo?.messageId === m.messageId);
-    if (!answered) waiting.push(m);
+    const answered = new Set<number>();
+    for (const reply of messages.slice(i + 1)) {
+      if (reply.author !== "human" || reply.history !== undefined) continue;
+      if (!reply.replyTo) {
+        if (who === undefined || reply.person?.personId === who) return;
+      } else if (reply.replyTo.messageId === m.messageId) answered.add(reply.replyTo.part);
+    }
+    if (questions.every(({ part }) => answered.has(part))) return;
+    if (maskAnswered && answered.size && bubbles) {
+      const parts = bubbles.map((part, index) => answered.has(index) && questions.some((question) => question.part === index)
+        ? { start: part.start, end: part.start, reply: "info" as const } : part);
+      waiting.push({ ...m, parts });
+    } else waiting.push(m);
   });
   return waiting;
 }

@@ -92,6 +92,33 @@ fleetd project models devbox/storefront --agents auto        # the bot's own Age
 fleetd project models devbox/storefront --agents workspace   # back to the workspace's
 ```
 
+### Count one bot's requests in CLIProxy {#usage-tags}
+
+If your workspace already uses CLIProxy, add `CLIPROXY_USAGE_TAGS` to the bot's [Vault](/docs/vault) as a **plain**
+variable with value `1`. Start a fresh lead and new agents. A thread keeps its original setting when it resumes.
+Remove the variable to turn tagging off for new threads. Machines that don't support tags need an update before
+they can start a tagged thread.
+
+The bot's lead, writers, reviewers and screen checks send `fleetd-bot/<bot-id> fleetd-session/<thread-id>` at the
+end of the model request's `User-Agent`. These are the bot's project ID and the fleetd thread ID, not the checkout
+or the provider's conversation ID. The endpoint can see both IDs. This doesn't change accounts or route a direct
+sign-in through the proxy. Use the workspace's proxy accounts for all the work you want to count.
+
+In the CLIProxy console's usage database, bind `:bot` to the bot ID. Each row is an upstream attempt. As in the
+console, a retry after a failed attempt with the same request ID adds tokens but not another client request.
+To count one thread, also filter on its full `fleetd-session/` tag.
+
+```sql
+WITH calls AS (
+  SELECT total_tokens, request_id, lag(failed, 1, 0) OVER (PARTITION BY request_id ORDER BY id) AS retry
+  FROM requests
+  WHERE instr(user_agent, 'fleetd-bot/' || :bot || ' fleetd-session/') > 0
+)
+SELECT count(*) AS attempts, count(*) FILTER (WHERE coalesce(request_id, '') = '' OR retry = 0) AS requests,
+       coalesce(sum(total_tokens), 0) AS tokens
+FROM calls;
+```
+
 ### When a change applies {#pick-changes}
 
 A new Agents pick applies to new agents. Running agents keep their model.

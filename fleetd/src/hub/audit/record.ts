@@ -55,6 +55,7 @@ const BOT_SETTINGS: Record<string, string> = {
   title: "name",
   issueOrders: "issues as orders",
   proofByUse: "checks on screens",
+  simpleMode: "Simple mode",
   computer: "computer",
   computerDefault: "computer",
   repo: "repo",

@@ -87,6 +87,13 @@ export const hasItem = (view: PanelView): boolean => {
  */
 export const backView = (view: PanelView): PanelView | null => (hasItem(view) ? listView(view.tab) : view.tab === "decisions" ? listView("activity") : null);
 
+export function panelPresentation(view: PanelView, simple?: boolean) {
+  if (!simple) return "tabs";
+  if (view.tab === "artifacts" || view.tab === "pinned") return "saved";
+  if ((view.tab === "sessions" || view.tab === "phone" || view.tab === "skills") && hasItem(view)) return "detail";
+  return "simple";
+}
+
 /**
  * A workspace page's tab is `hub.<page>`, its path `#/settings/hub/<page>`. Some tabs are parts of another's page now, and still open there
  * (settings/route.ts's PART_OF): `devices` and `hubs` on Account, `hub.updates`, `hub.share` and `hub.browser` on Machines,

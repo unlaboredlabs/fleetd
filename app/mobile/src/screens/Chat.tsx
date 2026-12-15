@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { chatItems, emptyChat, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { chatItems, emptyChat, holds, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -1003,7 +1003,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
               ListHeaderComponent={listHeader}
-              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={chatStarters(project?.repos)} onPick={(s) => now.current.send(s)} /> })}
+              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={project?.simpleMode ? PERSONAL_STARTERS : chatStarters(project?.repos)} onPick={(s) => now.current.send(s)} /> })}
               // The list is upside down: its footer is the top, under the clear header.
               ListFooterComponent={listFooter}
               renderItem={renderRow}
@@ -1495,6 +1495,7 @@ function ItemView({
 }) {
   const t = useTheme();
   const session = useSession();
+  const simple = useHubSelect((store) => store.projects?.[chatKey]?.simpleMode);
   const continuation = headed ? undefined : directReplyOf(item);
   const gap = first && !headed && continuation === undefined ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
@@ -1650,6 +1651,8 @@ function ItemView({
     (p) => answersAt(p.i) !== undefined,
   );
   const shown = folded.map(({ item: { bubble: b, i }, strip }) => {
+        const block = item.message?.parts?.[parts[i]?.part ?? 0]?.block;
+        if (block && !showBlock(block.kind, simple)) return null;
         const answers = answersAt(i);
         if (strip !== undefined)
           return (

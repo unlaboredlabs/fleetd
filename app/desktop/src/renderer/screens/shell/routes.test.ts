@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { HOME, panelRoute, parseHash, toHash, type Screen } from "./routes";
+import { HOME, listView, panelPresentation, panelRoute, parseHash, toHash, type Screen } from "./routes";
 
 const storefront = { machineId: "devbox", projectId: "storefront" };
 
 describe("routes", () => {
+  it("replaces even a remembered engineering tab in Simple, without losing a requested screen", () => {
+    for (const tab of ["agents", "prs", "train", "checklist", "activity", "decisions", "asked"] as const) {
+      expect(panelPresentation(listView(tab), true)).toBe("simple");
+      expect(panelPresentation(listView(tab), false)).toBe("tabs");
+    }
+    expect(panelPresentation({ tab: "sessions", session: "checkout" }, true)).toBe("detail");
+    expect(panelPresentation({ tab: "prs", pr: { repo: null, number: 123 } }, true)).toBe("simple");
+  });
+
   it("round-trips every screen", () => {
     const screens: Array<Screen> = [
       HOME,

@@ -7,6 +7,8 @@
 // reads from the hub. Its way in is the chat's pill at the top row's start (no panel icon), ⌥⌘B and the View menu.
 import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Boundary } from "../../src/Boundary";
+import { useData } from "../../src/data/react";
+import { projectKey } from "../../src/data/store";
 import { onWeb } from "../../src/web";
 import { useShownYet } from "../../ui";
 import { navigate } from "./navigation";
@@ -68,7 +70,8 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
 
   // The same objects while nothing in them changed, so the frame drawing again for something else (a row's new line)
   // doesn't draw the panel again (PanelSlot and ProjectPanel are memoized).
-  const view = useMemo(() => routed ?? listView(panel.tab), [routed, panel.tab]);
+  const simple = useData((store) => project !== null && store.projects[projectKey(project)]?.simpleMode);
+  const view = useMemo(() => routed ?? listView(simple ? "agents" : panel.tab), [routed, simple, panel.tab]);
   const open = !panel.hidden;
   const { toggle } = panel;
   return useMemo(() => ({ project, shown, open, view, toggle }), [project, shown, open, view, toggle]);
@@ -81,11 +84,17 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
  */
 export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: ProjectPanelState; sidebarPx: number }) {
   const { project, view, shown } = panel;
+  const simple = useData((store) => project !== null && store.projects[projectKey(project)]?.simpleMode);
   const aside = useRef<HTMLElement>(null);
   const [wide, setWide] = useState(false);
   const mode: PanelMode = wide ? "wide" : "normal";
   const [widths, setWidth] = usePanelWidths();
-  const bounds = widthBounds(mode, useWindowWidth(), sidebarPx);
+  const windowWidth = useWindowWidth();
+  const overlay = simple && windowWidth <= 700;
+  useLayoutEffect(() => {
+    if (overlay) aside.current?.focus();
+  }, [overlay]);
+  const bounds = widthBounds(mode, windowWidth, sidebarPx);
   const width = shownWidth(widths[mode], bounds);
   const chatFirst = onWeb();
   const after = useShownYet(PANEL_AFTER_CHAT_MAX_MS);
@@ -110,6 +119,7 @@ export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: 
     <aside
       ref={aside}
       id="project-panel"
+      data-simple-panel={simple || undefined}
       className={s.panel}
       aria-label={PANEL_LABEL}
       tabIndex={-1}
@@ -124,7 +134,7 @@ export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: 
       </Boundary>
       {/* After the panel: its tab row is a drag box, and Electron takes app-region boxes in document order, so an edge
           before it would drag the window from its top instead of resizing. */}
-      <ResizeEdge
+      {overlay ? null : <ResizeEdge
         edge="left"
         label="Resize the panel"
         controls="project-panel"
@@ -134,7 +144,7 @@ export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: 
         min={bounds.min}
         max={bounds.max}
         onSet={(w) => setWidth(mode, w)}
-      />
+      />}
     </aside>
   );
 });

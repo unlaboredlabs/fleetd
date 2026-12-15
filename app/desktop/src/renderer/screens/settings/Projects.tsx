@@ -14,6 +14,7 @@ import { Button, copyText, Dialog, Field, Input, Radio, RadioGroup, Switch, Text
 import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, ToolInput } from "../../../shared/contracts";
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
+import { SIMPLE_DESCRIPTION } from "../../../shared/simpleBot";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useSectionShown } from "../../src/data/react";
 import { useBotSettings } from "./botSettings";
@@ -150,6 +151,7 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
             key={key}
             project={project}
             settings={settings}
+            readOnly={read.data?.readOnly === true}
             machineAnswered={read.machineAnswered}
             refresh={async () => (await read.refetch()).data?.settings}
             onDeleted={() => navigate({ id: "settings", tab: "projects" })}
@@ -197,6 +199,7 @@ function BotRules({ projectRef: ref, settings }: { projectRef: Ref; settings: Se
 function ProjectPage(props: {
   project: Shell;
   settings: Settings | undefined;
+  readOnly: boolean;
   /** Its machine has answered (its working copies), not only the workspace. */
   machineAnswered: boolean;
   refresh: () => Promise<Settings | undefined>;
@@ -255,6 +258,7 @@ function ProjectPage(props: {
             </div>
           ) : null}
         </NameSetting>
+        {summary?.simpleMode !== undefined ? <SimpleSetting key={projectKey(ref)} projectRef={ref} on={summary.simpleMode} /> : null}
       </SettingsSection>
       <RepoSection project={project} settings={settings}>
         {vault ? (
@@ -275,6 +279,9 @@ function ProjectPage(props: {
       <Part reveal="agents" screen="settings.agents">
         <BotModels projectRef={ref} title="Models & limits">
           <AgentsAtOnce projectRef={ref} />
+          {settings?.ownMachinesOnly !== undefined ? (
+            <OwnMachineSetting projectRef={ref} on={settings.ownMachinesOnly} locked={locked || props.readOnly} />
+          ) : null}
         </BotModels>
       </Part>
       {/* The foot: Archive, and Delete for an admin, which says why while it can't open yet. */}
@@ -413,6 +420,37 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
   );
 }
 
+function OwnMachineSetting({ projectRef, on, locked }: { projectRef: Ref; on: boolean; locked: boolean }) {
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const machine = useData((data) => data.machines[projectRef.machineId]?.name ?? projectRef.machineId);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const flip = async (next: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await hubCall("project_settings_set", { ...projectRef, ownMachinesOnly: next });
+      refetch(["project_settings_get"]);
+    } catch (error) {
+      setProblem(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SwitchRow
+      title="Use only this bot's machine"
+      hint={`Agents wait for ${machine} when it's full instead of running on fleetd's computers. The lead can use machine tools only on ${machine}.`}
+      checked={on}
+      disabled={locked || busy}
+      line={problem ? <span role="alert">{problem}</span> : locked ? BOT_ADMIN_ONLY : null}
+      lineTone={problem ? "danger" : "quiet"}
+      onCheckedChange={(next) => void flip(next)}
+    />
+  );
+}
+
 /**
  * Checks on screens (`proofByUse`, off by default): its lead writes user steps into the briefs of orders that change
  * what users see, and a user agent tries them on each PR's build before it merges.
@@ -439,6 +477,30 @@ function ProofSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
       line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone="danger"
       onCheckedChange={flip}
+    />
+  );
+}
+
+function SimpleSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
+  const hubCall = useHubCall();
+  const live = useLive();
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  return (
+    <SwitchRow
+      reveal="projects.simple"
+      title="Simple"
+      checked={on}
+      disabled={!live || saving}
+      line={problem ? <span role="alert">{problem}</span> : SIMPLE_DESCRIPTION}
+      lineTone={problem ? "danger" : "quiet"}
+      onCheckedChange={(simpleMode) => {
+        setProblem(undefined);
+        setSaving(true);
+        void hubCall("project_settings_set", { ...projectRef, simpleMode })
+          .catch((error: unknown) => setProblem(errorText(error)))
+          .finally(() => setSaving(false));
+      }}
     />
   );
 }

@@ -27,7 +27,7 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
-import { reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -71,6 +71,8 @@ test("the Mac's build slots and simulator boots share reservations across proces
     expect(new TextDecoder().decode(value).trim()).toBe("held");
     expect(() => reserveMacDisk(home, "build", () => 30e9)).toThrow("7.0 GB reserved");
     expect(() => reserveMacDisk(home, "boot", () => 30e9)).toThrow("7.0 GB reserved");
+    expect(reserveMacBoot(home, () => 41e9 - 1, "ahead")).toBeUndefined();
+    reserveMacBoot(home, () => 41e9, "ahead")!();
     const release = reserveMacDisk(home, "boot", () => 31e9);
     expect(() => reserveMacDisk(home, "boot", () => 31e9)).toThrow("11.0 GB reserved");
     release();
@@ -80,6 +82,27 @@ test("the Mac's build slots and simulator boots share reservations across proces
   }
   reserveMacDisk(home, "build", () => 27e9)();
   expect(() => reserveMacDisk(home, "build", () => 27e9 - 1)).toThrow("floor");
+});
+
+test("a wrapped simctl holds the same boot turn as the node, released even on exit", async () => {
+  const { home } = mac();
+  const disk = join(import.meta.dir, "../src/node/mac_tool/disk.ts");
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { reserveMacBoot } from ${JSON.stringify(disk)};
+    reserveMacBoot(${JSON.stringify(home)}, () => 100e9, "wrapper");
+    console.log("held");
+    await Bun.stdin.text();
+  `], { stdin: "pipe", stdout: "pipe" });
+  try {
+    const { value } = await child.stdout.getReader().read();
+    expect(new TextDecoder().decode(value).trim()).toBe("held");
+    expect(reserveMacBoot(home, () => 100e9, "ahead")).toBeUndefined();
+    expect(reserveMacBoot(home, () => 100e9, "requested")).toBeUndefined();
+  } finally {
+    await child.stdin.end();
+    await child.exited;
+  }
+  reserveMacBoot(home, () => 24e9, "requested")!();
 });
 
 async function confirmEnded(host: Host, tasks: string[], now = Date.now()): Promise<string[]> {

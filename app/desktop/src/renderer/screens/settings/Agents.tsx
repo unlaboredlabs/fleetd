@@ -229,7 +229,7 @@ export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; t
   // A cloud team on fleetd's computers has no sandbox_get (the hub answers not found): its plan holds its agents.
   const cloud = useHub().cloud === true;
   const provided = cloud && sandboxes.error instanceof CallError && sandboxes.error.error.code === "not_found";
-  const hold = provided ? providedHold(props.slots) : holdOf(pick, sandboxes.data);
+  const hold = settings.data?.settings.ownMachinesOnly ? undefined : provided ? providedHold(props.slots) : holdOf(pick, sandboxes.data);
   const a = projectAgents(props.slots, props.projectRef, hold);
   const state = useApplySlider(a.max, !a.own, (maxAgents, pauseExtras, follow) =>
     call("cap_set", {

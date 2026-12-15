@@ -28,7 +28,7 @@ import * as buildSlots from "./build_slots.ts";
 import { runInherited, take, writeWrapper } from "./build_slots.ts";
 import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
-import { reserveMacDisk } from "./mac_tool/disk.ts";
+import { reserveMacBoot, reserveMacDisk } from "./mac_tool/disk.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
 import { agentsSlice, sliceCgroupPath } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
@@ -340,7 +340,7 @@ export async function main(argv: string[], free?: () => number): Promise<number>
     if (!xcrun || (command[index] !== "boot" && command[index] !== "bootstatus")) return 2;
     let release: () => void;
     try {
-      release = reserveMacDisk(home, "boot", free);
+      release = reserveMacBoot(home, free, "wrapper");
     } catch (error) {
       process.stderr.write(`fleetd: ${(error as Error).message}\n`);
       return 1;

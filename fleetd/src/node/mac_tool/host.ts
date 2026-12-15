@@ -61,14 +61,12 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker } from "./job.ts";
-import { FLOOR, freeBytes } from "./disk.ts";
+import { FLOOR, freeBytes, LOW_FREE } from "./disk.ts";
 
-export { FLOOR };
+export { FLOOR, LOW_FREE };
 
 /** A non-task session's folder untouched for this many days goes, as does a build of Xcode's own DerivedData. */
 export const FOLDER_DAYS = 3;
-/** Below this much free space the Mac frees build caches, oldest first (the Mac's menu bar warns below it too). */
-export const LOW_FREE = 30e9;
 /** ...until it has this much free again, so one freed cache doesn't leave it at the edge for the next build. */
 export const ROOM_FREE = 50e9;
 /** A cache touched within this long may be a build's that runs now: it is never freed for room. */

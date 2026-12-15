@@ -11,11 +11,12 @@ import { useData, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button, preloadable, preloadWhenIdle, TabPanel, Tabs, Tooltip, cx, type Preloadable } from "../../ui";
 import { navigate } from "../shell/navigation";
-import { backView, hasItem, listView, panelRoute, projectSkills, type PanelView, type ProjectKey } from "../shell/routes";
+import { backView, hasItem, listView, panelPresentation, panelRoute, projectSkills, type PanelView, type ProjectKey } from "../shell/routes";
 import { usePhoneMacs } from "../phone/usePhones";
 import { listOf, sectionOf, SECTIONS, SectionTabs, servedSection, SKILL } from "./Sections";
 import { PANEL_TABS, served, tabEntry, type CountProps, type PanelTab, type PanelTabEntry, type PaneProps } from "./tabs";
 import s from "./panel.module.css";
+import { SimplePanel } from "./SimplePanel";
 
 // Each tab's pane and count, loaded once the app has shown and is idle, so the first click on a tab draws its list on
 // the next frame: a plain lazy() suspended on that first render, even with the chunk loaded, and the tab stood blank
@@ -28,6 +29,7 @@ preloadWhenIdle(...Object.values(PANES), ...Object.values(COUNTS));
 
 export function ProjectPanel({ project, view: routed, onWide }: { project: ProjectKey; view: PanelView; onWide: (wide: boolean) => void }) {
   const features = useData((st) => st.features);
+  const simple = useData((st) => st.projects[projectKey(project)]?.simpleMode);
   // The skills' list is in the project's settings: the panel remembered on it opens on Agents.
   const asked = routed.tab === "skills" && routed.skill === null ? listView("agents") : routed;
   // A link to a view this hub doesn't serve opens its tab's list, or Agents when the hub serves none of it.
@@ -63,6 +65,19 @@ export function ProjectPanel({ project, view: routed, onWide }: { project: Proje
       </Boundary>
     </div>
   );
+  const presentation = panelPresentation(view, simple);
+  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={has} />;
+  if (presentation === "detail" || (presentation === "saved" && back)) return body;
+  if (presentation === "saved") {
+    return (
+      <div className={s.panel}>
+        <div className={s.back}>
+          <Button variant="quiet" icon={<ChevronLeft />} onClick={() => navigate(panelRoute(project, listView("agents")))}>Back</Button>
+        </div>
+        {body}
+      </div>
+    );
+  }
   return (
     <Tabs className={s.panel} value={section.id} onValueChange={(id) => navigate(panelRoute(project, listView(listOf(id))), { replace: true })}>
       <div className={s.head}>

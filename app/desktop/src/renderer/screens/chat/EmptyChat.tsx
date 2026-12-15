@@ -3,6 +3,7 @@
 // it reads the repo the card says so, and while no model is connected it says that, with Connect, and starts by itself
 // once one is.
 import type { ProjectSummary } from "../../../shared/contracts";
+import { PERSONAL_STARTERS } from "../../../shared/simpleBot";
 import { Text } from "../../ui";
 import { ConnectModel } from "./ConnectModel";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
@@ -49,8 +50,8 @@ export function EmptyChat({
   const drafts = useDrafts();
   const key = projectKey(project);
   // Any repo: the lead reads it before anything is said (the hub's startIntro).
-  const repo = (pictured?.repos?.length ?? 0) > 0;
-  const starters = startersOf(pictured?.repos);
+  const repo = !pictured?.simpleMode && (pictured?.repos?.length ?? 0) > 0;
+  const starters = pictured?.simpleMode ? PERSONAL_STARTERS : startersOf(pictured?.repos);
   const said = connect
     ? repo
       ? "Connect a model and I’ll start"
@@ -65,7 +66,7 @@ export function EmptyChat({
       <div className={s.emptyBody}>
         {pictured === undefined ? null : <ProjectAvatar project={pictured} size={64} className={s.emptyBot} />}
         <Text as="h2" className={s.emptyTitle}>
-          {said}
+          {pictured?.simpleMode && !connect ? `How can ${title} help?` : said}
         </Text>
         {connect ? (
           <div className={s.emptyAct}>

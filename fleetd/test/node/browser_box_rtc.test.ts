@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { connect, createServer, type Socket } from "node:net";
 import { RTCPeerConnection } from "werift";
 import { serveBrowserRtc } from "../../src/node/browser/box_rtc.ts";
+import { startAndDialBrowserRtc } from "../../src/node/browser/box_rtc_link.ts";
+import { Duplex } from "node:stream";
 
 /** Minimal valid 1x1 JPEG (base64). */
 const JPEG_1X1 = Buffer.from(
@@ -312,7 +314,7 @@ describe("box-browser-rtc", () => {
     };
     try {
       holder.write("c\n");
-      await envelope((m) => m.ready === true);
+      expect((await envelope((m) => m.ready === true)).can).toEqual(["driver", "pages"]);
       const control = (m: unknown) => holder.write(pack(2, Buffer.from(JSON.stringify(m), "utf8")));
       // Only the agent's own browser path.
       control({ driver: { path: "/json/version" } });
@@ -451,5 +453,47 @@ describe("box-browser-rtc", () => {
       await srv.closed;
       chromeServer.close();
     }
+  });
+
+  test("asks a bridge for the driver only when it said it runs one, so a box with an older bridge falls back at once", async () => {
+    /** A bridge that says it's ready (with `can`, or none as one before the driver), then answers only `driver` and
+     * `driverCounts`, and records the holder's envelopes. */
+    const bridge = (can: string[] | undefined) => {
+      const said: Record<string, unknown>[] = [];
+      const sock = new Duplex({
+        read() {},
+        write(data: Buffer, _enc, done) {
+          const reply = (m: unknown) => this.push(pack(2, Buffer.from(JSON.stringify(m), "utf8")));
+          if (data.at(-1) === 10) reply(can ? { ready: true, can } : { ready: true });
+          else if (data[4] === 2) {
+            const m = JSON.parse(data.subarray(5).toString("utf8")) as Record<string, unknown>;
+            said.push(m);
+            if (can && m.driver) reply({ driver: { port: 4321 } });
+            if (can && m.driverCounts) reply({ driver: { counts: { localCommands: 2 } } });
+          }
+          done();
+        },
+      });
+      const box = { run: async () => ({ exitCode: 0, outputTail: "box-browser-rtc:started" }), dial: async () => sock };
+      return { box: box as unknown as Parameters<typeof startAndDialBrowserRtc>[0], said };
+    };
+
+    const old = bridge(undefined);
+    const oldLink = await startAndDialBrowserRtc(old.box, 1234, "s", { rtc() {}, input() {} });
+    const t0 = performance.now();
+    expect(await oldLink.driver({ path: "/devtools/browser/x", gen: 1 } as never)).toBeUndefined();
+    expect(await oldLink.driverCounts()).toBeUndefined();
+    oldLink.pages({});
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(old.said).toEqual([]);
+    oldLink.drop();
+
+    const now = bridge(["driver", "pages"]);
+    const link = await startAndDialBrowserRtc(now.box, 1234, "s", { rtc() {}, input() {} });
+    expect(await link.driver({ path: "/devtools/browser/x", gen: 1 } as never)).toBe(4321);
+    expect(await link.driverCounts()).toEqual({ localCommands: 2 });
+    link.pages({});
+    expect(now.said.map((m) => Object.keys(m)[0])).toEqual(["driver", "driverCounts", "pages"]);
+    link.drop();
   });
 });

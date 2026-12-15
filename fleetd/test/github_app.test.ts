@@ -58,6 +58,12 @@ type Fake = {
   hold?: Promise<void>;
   /** Called as a mint starts waiting on `hold`. */
   onHold?: () => void;
+  /** Each installation token's `repositories`, as minted: absent, every one its installation reaches. */
+  mintedFor: Map<string, string[] | undefined>;
+  /** Each person's token narrowed (`POST /applications/{client_id}/token/scoped`): the one it came from, and its reach. */
+  scoped: Map<string, { from: string; target: string; repositories: string[] }>;
+  /** The narrowed tokens revoked (`DELETE /applications/{client_id}/token`). */
+  revokedScoped: string[];
 };
 
 const publicKey = createPublicKey(KEY);
@@ -75,7 +81,7 @@ const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replac
 const refused = (status: number, message: string) => Response.json({ message }, { status });
 
 function fakeGithub(clock: ManualClock) {
-  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [], revokedTokens: [] };
+  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [], revokedTokens: [], mintedFor: new Map(), scoped: new Map(), revokedScoped: [] };
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -121,6 +127,8 @@ function fakeGithub(clock: ManualClock) {
         }
         const token = `ghs_${access[1]}_${fake.minted.length}`;
         fake.minted.push(token);
+        const asked = (await req.json().catch(() => ({}))) as { repositories?: string[] };
+        fake.mintedFor.set(token, asked.repositories);
         return Response.json({ token, expires_at: isoMs(clock.now() + 60 * 60_000) }, { status: 201 });
       }
       if (p === "/installation/repositories") {
@@ -191,8 +199,20 @@ function fakeGithub(clock: ManualClock) {
         fake.revokedTokens.push(token);
         return new Response(null, { status: 204 });
       }
+      if (/^\/applications\/[^/]+\/token\/scoped$/.test(p) && req.method === "POST") {
+        if (req.headers.get("authorization") !== `Basic ${Buffer.from(`Iv23liTEST:${CLIENT_SECRET}`).toString("base64")}`) return refused(401, "Bad credentials");
+        const asked = (await req.json()) as { access_token: string; target: string; repositories: string[] };
+        if (!fake.liveAccess.includes(asked.access_token)) return refused(404, "Not Found");
+        const token = `ghu_scoped_${fake.scoped.size + 1}`;
+        fake.scoped.set(token, { from: asked.access_token, target: asked.target, repositories: asked.repositories });
+        return Response.json({ token, expires_at: null }, { status: 201 });
+      }
       if (/^\/applications\/[^/]+\/token$/.test(p) && req.method === "DELETE") {
         const { access_token } = (await req.json()) as { access_token: string };
+        if (fake.scoped.has(access_token) && !fake.revokedScoped.includes(access_token)) {
+          fake.revokedScoped.push(access_token);
+          return new Response(null, { status: 204 });
+        }
         if (!fake.liveAccess.includes(access_token)) return refused(404, "Not Found");
         fake.liveAccess = fake.liveAccess.filter((a) => a !== access_token);
         fake.revoked++;
@@ -413,10 +433,52 @@ test("a writer waits for its starter to connect, and a disconnect blocks their o
   await call(l, sam, "github_connect", connectInput());
   expect(refusal(l.hub, r, w, "write")).toBeUndefined();
   await deliver(l.hub, r, w, undefined, true);
-  expect(n1.got.at(-1)).toEqual({ sink: "order:devbox:W1", token: "ghu_1" });
+  expect(l.fake.scoped.get(n1.got.at(-1)!.token)?.from).toBe("ghu_1");
   await call(l, sam, "github_disconnect");
   expect(n1.got.at(-1)!.token).toBe(BLOCKED_TOKEN);
   expect(kept(l.hub)[0]!.blocked).toBe(true);
+});
+
+test("an order's agents get a token that reaches their bot's repositories alone, the App's or their starter's", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  // The App's installation on acme reaches acme/web and acme/api; these bots have acme/web alone.
+  const { r, w } = order(l, "devbox", "acme/web");
+  await deliver(l.hub, r, w, undefined, true);
+  const app = n1.got.at(-1)!.token;
+  expect(app).toStartWith("ghs_7_");
+  expect(l.fake.mintedFor.get(app)).toEqual(["web"]);
+  // Started by Sam: their own token, narrowed to the bot's repository before any agent holds it.
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const theirs = order(l, "devbox", "acme/web", sam.person!.personId, "W2", "p2");
+  await deliver(l.hub, theirs.r, theirs.w, undefined, true);
+  const held = n1.got.at(-1)!;
+  expect(held.sink).toBe("order:devbox:W2");
+  expect(l.fake.scoped.get(held.token)).toEqual({ from: "ghu_1", target: "acme", repositories: ["web"] });
+  // A clone gets its one repository; a disconnect revokes the narrowed token too.
+  const clone = await githubApps(l.hub).tokenFor("acme/api", ["acme/api"]);
+  expect(l.fake.mintedFor.get(clone!)).toEqual(["api"]);
+  await call(l, sam, "github_disconnect");
+  expect(l.fake.revokedScoped).toEqual([held.token]);
+});
+
+test("a disconnect revokes every narrowed token, those of two bots' first launches at once too", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  await call(l, sam, "github_connect", connectInput());
+  const web = order(l, "devbox", "acme/web", sam.person!.personId, "W1", "p1");
+  const api = order(l, "devbox", "acme/api", sam.person!.personId, "W2", "p2");
+  await Promise.all([deliver(l.hub, web.r, web.w, undefined, true), deliver(l.hub, api.r, api.w, undefined, true)]);
+  const handed = n1.got.map((g) => g.token);
+  expect(handed.map((t) => l.fake.scoped.get(t)?.repositories)).toEqual(expect.arrayContaining([["web"], ["api"]]));
+  await call(l, sam, "github_disconnect");
+  expect([...l.fake.revokedScoped].sort()).toEqual([...handed].sort());
 });
 
 test("removing the App forgets everyone's connection and takes back what it handed to orders", async () => {
@@ -542,7 +604,8 @@ async function samsOrders(l: Lab, machines: string[]) {
 
 /** Each order's checkout holds a token GitHub takes. */
 function allLive(l: Lab, f: ReturnType<typeof fleet>, orders: { r: { machineId: string }; w: string }[]) {
-  const held = orders.map((o) => f.holds.get(`order:${o.r.machineId}:${o.w}`));
+  // Each holds a token narrowed from one GitHub still takes.
+  const held = orders.map((o) => l.fake.scoped.get(f.holds.get(`order:${o.r.machineId}:${o.w}`) ?? "")?.from);
   expect(held.every((t) => t !== undefined && l.fake.liveAccess.includes(t))).toBe(true);
 }
 

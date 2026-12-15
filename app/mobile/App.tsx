@@ -890,6 +890,8 @@ function SettingsScreens() {
     <SettingsStack.Navigator screenLayout={stripRoom} screenOptions={{ ...largeTitle(t), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
       {/* Settings is a document (List.tsx plain sections): on the page's own ground, not the grouped one. */}
       <SettingsStack.Screen name="Settings" getComponent={() => (require("./src/screens/Settings") as typeof import("./src/screens/Settings")).Settings} options={{ ...backTo(t, () => root.goBack()), contentStyle: { backgroundColor: t.bg }, ...documentBars }} />
+      <SettingsStack.Screen name="Bots" getComponent={() => (require("./src/screens/BotSettings") as typeof import("./src/screens/BotSettings")).Bots} options={{ ...pushed(t, "Bots"), headerLargeTitleEnabled: false, ...documentBars }} />
+      <SettingsStack.Screen name="Bot" getComponent={() => (require("./src/screens/BotSettings") as typeof import("./src/screens/BotSettings")).Bot} options={({ route }) => ({ ...pushed(t, route.params.title), headerLargeTitleEnabled: false, ...documentBars })} />
       <SettingsStack.Screen name="Devices" getComponent={() => (require("./src/screens/Devices") as typeof import("./src/screens/Devices")).Devices} options={{ ...pushed(t, "Devices"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Billing" getComponent={() => (require("./src/screens/Billing") as typeof import("./src/screens/Billing")).Billing} options={large("Billing")} />
       <SettingsStack.Screen name="AgentConnector" getComponent={() => (require("./src/screens/AgentConnector") as typeof import("./src/screens/AgentConnector")).AgentConnector} options={large("Agent connector")} />
