@@ -13,6 +13,31 @@ import { launch, setView, show } from "./harness.ts";
 
 test.describe.configure({ mode: "parallel" });
 
+test("sidebar highlights keep equal insets when the bot list starts scrolling", async () => {
+  const { page, settled, close } = await launch("status-rows");
+  try {
+    await settled();
+    const sidebar = page.getByRole("navigation", { name: "Sidebar" });
+    const selected = sidebar.getByRole("button", { name: /^billing/ });
+    const hovered = sidebar.getByRole("button", { name: /^inventory/ });
+    await selected.click();
+    await expect(selected).toHaveAttribute("aria-current", "page");
+    for (const height of [800, 460]) {
+      await page.setViewportSize({ width: 1024, height });
+      await hovered.hover();
+      const list = sidebar.locator("section[aria-label='Bots']").locator("..");
+      expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(height === 460);
+      const side = await sidebar.evaluate((el) => el.getBoundingClientRect());
+      for (const row of [selected, hovered]) {
+        const box = await row.evaluate((el) => el.getBoundingClientRect());
+        expect([box.left - side.left, side.right - box.right]).toEqual([8, 8]);
+      }
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("wrapping sends keep their width across 9:59 to 10:03, confirmation, later sends and failure", async () => {
   const { page, settled, close } = await launch("composer-sends");
   try {
