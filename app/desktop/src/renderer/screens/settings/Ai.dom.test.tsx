@@ -109,7 +109,7 @@ const answer = (tool: string, input: unknown) => {
     }
     case "claude_signin": {
       if (noCredits) return Promise.resolve({ ok: false as const, error: {
-        code: "failed", reason: "claude_signin_needs_credits", message: "This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.",
+        code: "failed", reason: "claude_signin_needs_credits", message: "This workspace has no credits for fleetd's computers, so sign in with Claude Code instead.",
       } });
       const code = (input as { code?: string }).code;
       if (code === undefined) return ok({ loginUrl: "https://claude.ai/oauth/authorize?state=c1" });
@@ -250,7 +250,7 @@ it.each(["AI & models", "Account"])("explains why Claude needs credits in %s and
   await render([], page === "Account" ? <PersonalPlans /> : <AiPage />);
   await click(buttonIn(row("claude"), "Sign in"));
   await settle();
-  expect(shown("claude")).toContain("This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.");
+  expect(shown("claude")).toContain("This workspace has no credits for fleetd's computers, so sign in with Claude Code instead.");
   expect(shown("claude")).not.toMatch(/Couldn't start|Try again|Details/);
   await click(buttonIn(row("claude"), "Sign in with Claude Code instead"));
   expect(shown("claude")).toContain("claude setup-token");
@@ -262,7 +262,8 @@ it("points an extra Claude account to Billing without offering to replace the fi
   await render();
   await click(buttonIn(row("claude"), "Add another account"));
   await settle();
-  expect(shown("claude")).toContain("no plan or credits");
+  expect(shown("claude")).toContain("no credits");
+  expect(shown("claude")).not.toContain("no plan");
   expect(shown("claude")).toContain("Billing");
   expect(shown("claude")).not.toMatch(/Claude Code|Try again/);
 });
