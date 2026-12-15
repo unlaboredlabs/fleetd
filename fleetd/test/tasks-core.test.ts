@@ -5,6 +5,7 @@ import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { apply as checklistApply, read as checklistRead } from "../src/hub/checklist/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
@@ -20,6 +21,18 @@ import { SIGNIN_TEXT } from "../src/node/runner/codex_spec.ts";
 import { KEY_GONE_MARK } from "../src/shared/sessions.ts";
 
 const typesOf = (k: ReturnType<typeof tasksKit>, type: HubEventType) => events(k.hub).page(0, [type]).events;
+
+test("a self-hosted hub refuses hosted placement instead of using an available local slot", async () => {
+  const k = tasksKit();
+  const lead = { ...k.lead, agent: { kind: "lead" as const } };
+  const call = { op: "task_spawn" as const, workstreamId: "W1", title: "Check the browser", kind: "read", prompt: "Run the benchmark" };
+  const spawn = (placement?: string) => decodeFrame({ id: "spawn", cwd: "/work", call: { ...call, placement } }).call;
+  expect(() => spawn("devbox")).toThrow("unknown variant");
+  await expect(leadCall(k.hub, k.t, lead, spawn("hosted"))).rejects.toThrow("self-hosted hub");
+  expect(k.ports.launches).toHaveLength(0);
+  const { task } = await leadCall(k.hub, k.t, lead, spawn());
+  expect(task).toMatchObject({ taskId: "T1", threadRef: { machineId: P.machineId } });
+});
 
 test("a spawn is refused for a closed order, an unknown profile, and past the fan-out", async () => {
   const k = tasksKit();

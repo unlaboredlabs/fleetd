@@ -48,6 +48,13 @@ describe("agent-mcp", () => {
     expect(refusal(() => callOf("worker", "spawn_agent", {}))).toBe("No tool spawn_agent here.");
   });
 
+  test("spawn_agent offers only hosted placement and leaves it unset by default", () => {
+    const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
+    expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("placement");
+    expect(callOf("lead", "spawn_agent", { ...input, placement: "hosted" }).placement).toBe("hosted");
+    expect(refusal(() => callOf("lead", "spawn_agent", { ...input, placement: "devbox" }))).toContain("expected `hosted`");
+  });
+
   test("a linked command is a separate, closed, lead-only operation", () => {
     const input = { argv: ["echo", "example"], class: "irreversible", reason: "Test", taskId: "T4", workstreamId: "W1" };
     expect(callOf("lead", "gated_task_run", input)).toEqual({ op: "gated_task_run", ...input });
