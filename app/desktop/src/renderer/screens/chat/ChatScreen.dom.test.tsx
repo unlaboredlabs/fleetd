@@ -6,7 +6,7 @@ import type { MachineStatus, ProjectStatusRow } from "../../../shared/contracts"
 import { parseHash } from "../shell/routes";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
-import { AT, live, project, snapshot, type liveLane } from "../../src/data/fixtures.test-util";
+import { AT, event, live, project, snapshot, type liveLane } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { projectKey } from "../../src/data/store";
@@ -50,7 +50,9 @@ const mount = async (
   const answers: Readonly<Record<string, unknown>> = {
     status_get: { rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...row }] },
     orders_board: { orders: [] },
-    // Get started's count, which Connect reads (start/state).
+    claude_accounts_get: { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [] },
+    openai_status: { keyIn: [] },
+    usage_status: { machines: [] },
     antigravity_status: { machines: [] },
     ...(at.hubInfo === undefined ? {} : { hub_info: at.hubInfo }),
     ...(at.dms === undefined ? {} : { agent_messages: { messages: [], total: at.dms, more: false } }),
@@ -104,6 +106,37 @@ const mount = async (
 
 const line = () => host.querySelector("[data-attention]")?.textContent ?? null;
 
+it.each([false, true])("only offers Dismiss for a live ask (imported history: %s)", async (history) => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 500));
+  const block = { v: 1, kind: "ask", question: "How big?", options: ["Lean", "Full"] };
+  const text = `\`\`\`fleetd-block\n${JSON.stringify(block)}\n\`\`\``;
+  const part = { start: 0, end: text.length, block };
+  const ask = { messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text, createdAt: AT, parts: [part] };
+  const push = await mount({}, undefined, { messages: [history ? { ...ask, history: "lead_message" } : ask], open: true });
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[data-block="ask"] button')];
+  if (history) {
+    expect(host.querySelector('[data-block="ask"]')?.textContent).toContain(block.question);
+    expect(buttons().map((button) => button.textContent)).not.toContain("Dismiss");
+    return;
+  }
+  expect(buttons().map((button) => button.textContent)).toEqual(["Lean", "Full", "Dismiss"]);
+  await act(async () => {
+    buttons()[2]?.click();
+    await Promise.resolve();
+  });
+  expect(calls.filter(([tool]) => tool === "chat_ask_dismiss" || tool === "chat_send")).toEqual([
+    ["chat_ask_dismiss", { projectRef: project, messageId: "m1", part: 0 }],
+  ]);
+  const message = { ...ask, updatedAt: new Date(Date.parse(AT) + 1).toISOString(), parts: [{ ...part, dismissed: true }] };
+  push(event(10, "chat.message", {
+    projectRef: project, messageId: ask.messageId, seq: ask.seq, author: ask.author, state: ask.state, message,
+  }));
+  expect(host.querySelector('[data-block="ask"]')?.textContent).toContain("Dismissed");
+  expect(buttons()).toHaveLength(0);
+});
+
 it("offers Resume on the blocked line when its machine's usage pause is why, and Resume calls usage_resume", async () => {
   await mount({ state: "blocked", blockedReason: "rate-limited by your proxy on devbox, checking again shortly", usagePausedOn: project.machineId });
   expect(line()).toBe("Blocked: rate-limited by your proxy on devbox, checking again shortly" + "Resume");
@@ -136,12 +169,20 @@ it("opens the machine from the blocked pill while its machine is offline, for an
 });
 
 it("says Connect a model, with Connect, when no model is what blocks it: never Open machine for a machine that is fine", async () => {
-  window.location.hash = "";
-  await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded" });
+  window.location.hash = "#/project/devbox/storefront";
+  const send = await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded", open: true, hubInfo: { admin: true } });
   expect(line()).toBe("Blocked: Connect a model to start" + "Connect");
   for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
-  act(() => host.querySelector<HTMLButtonElement>("[data-attention] button")?.click());
-  expect(["start", "settings"]).toContain(parseHash(window.location.hash).id);
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>("[data-attention] button")?.click();
+    await vi.dynamicImportSettled();
+  });
+  expect(window.location.hash).toBe("#/project/devbox/storefront");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Claude");
+  send(event(2, "chat.waiting", { projectRef: project, needsYou: false, lastSeq: 1, leadWorking: true }));
+  expect(line()).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(calls.some(([tool]) => tool === "chat_send")).toBe(false);
   // A bot that has said nothing yet says it on its card, Connect under it, and no starters to send into the block.
   act(() => root?.unmount());
   await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded", messages: [], open: true });

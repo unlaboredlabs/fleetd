@@ -794,7 +794,7 @@ function linkTo(l: Live, dir: string, registration: Registration): Promise<HostL
   }).then((made) => (link = made));
 }
 
-/** A hosted place bound to one session; `size`: its bot's pick, exactly (the provider's default when absent). */
+/** A hosted place bound to one session. */
 export function hostedPlace(provider: ProviderId, session: string, dir: string, size?: Size): Place {
   const home = homeOf(dir);
 

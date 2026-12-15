@@ -25,6 +25,7 @@ let claude: ClaudeAccountsGetOutput;
 let google: AntigravityStatusOutput;
 let openai: OpenaiStatusOutput;
 let openaiPlan: string | undefined;
+let noCredits: boolean;
 /** Whether Google takes the key `gemini_key_test` checks. */
 let geminiWorks: boolean;
 /** What the page handed main to seal. */
@@ -39,6 +40,7 @@ const dom = domRoot({
     google = { machines: [{ machineId: "devbox", checked: true }], keyIn: [] };
     openai = { keyIn: [] };
     openaiPlan = undefined;
+    noCredits = false;
     geminiWorks = false;
     sealed = [];
     refuseToken = null;
@@ -106,6 +108,9 @@ const answer = (tool: string, input: unknown) => {
       return ok({ ok: true });
     }
     case "claude_signin": {
+      if (noCredits) return Promise.resolve({ ok: false as const, error: {
+        code: "failed", reason: "claude_signin_needs_credits", message: "This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.",
+      } });
       const code = (input as { code?: string }).code;
       if (code === undefined) return ok({ loginUrl: "https://claude.ai/oauth/authorize?state=c1" });
       // A wrong code: Claude refuses it, and the sign-in waits on for the right one.
@@ -205,6 +210,8 @@ it("adds Google's API key in place, sealed by main, then reads it as connected a
   const calls: Call[] = [];
   await render(calls);
   await click(buttonIn(row("google"), "Use an API key"));
+  expect(shown("google")).toContain("Owners, admins and members can use this key.");
+  expect(shown("google")).not.toContain("free $1");
   const field = row("google").querySelector<HTMLInputElement>("input[aria-label='Google Antigravity API key']");
   if (field === null) throw new Error("no key field");
   type(field, "AIzaSy-team");
@@ -263,6 +270,8 @@ it("turns members' use of the workspace keys off from a keyed row's menu", async
   expect(shown("claude")).toBe("ClaudeAPI keySign in");
   await pick(buttonIn(row("claude"), "Claude's menu"), "Members can use workspace keys");
   expect(calls.find((c) => c.tool === "claude_settings_set")?.input).toEqual({ membersUseHubApi: false });
+  await click(buttonIn(row("openai"), "Use an API key"));
+  expect(shown("openai")).toContain("Only owners and admins can use this key.");
 });
 
 it("Account shows only personal plans and never tries to add on a single-account hub", async () => {
@@ -310,6 +319,28 @@ const code = async (company: string, value: string) => {
   await click(buttonIn(form, "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
 };
+
+it.each(["AI & models", "Account"])("explains why Claude needs credits in %s and offers Claude Code instead of a retry", async (page) => {
+  noCredits = true;
+  await render([], page === "Account" ? <PersonalPlans /> : <AiPage />);
+  await click(buttonIn(row("claude"), "Sign in"));
+  await settle();
+  expect(shown("claude")).toContain("This workspace has no plan or credits for fleetd's computers, so sign in with Claude Code instead.");
+  expect(shown("claude")).not.toMatch(/Couldn't start|Try again|Details/);
+  await click(buttonIn(row("claude"), "Sign in with Claude Code instead"));
+  expect(shown("claude")).toContain("claude setup-token");
+});
+
+it("points an extra Claude account to Billing without offering to replace the first account", async () => {
+  noCredits = true;
+  twoAccounts();
+  await render();
+  await click(buttonIn(row("claude"), "Add another account"));
+  await settle();
+  expect(shown("claude")).toContain("no plan or credits");
+  expect(shown("claude")).toContain("Billing");
+  expect(shown("claude")).not.toMatch(/Claude Code|Try again/);
+});
 
 it("signs a member in with Claude in place, retries cleanly after a wrong code, and adds another account", async () => {
   role = "member";

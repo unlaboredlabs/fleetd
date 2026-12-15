@@ -3,7 +3,7 @@
 // open requests (held through a drop, as the chats are), what the open chat's lead does this moment (its live lane) with when its turn began, and the screens
 // of the chats looked at (their cards, and the live view's). The session (session.ts) does the calls and feeds their
 // answers back here; a screen's frames go past it (session.ts onFrame), as they come many a second.
-import { farFailed, farJoins, farLoading, farPage, farPageFrom, followLive, openingFar, type FarWindow } from "./chatView";
+import { farFailed, farJoins, farLoading, farPage, farPageFrom, openingFar, type FarWindow } from "./chatView";
 import { RESTART_FAST_MS, type HubFrame } from "./hub/client";
 import { keyOf, refOf, type Key } from "./projectKey";
 import {
@@ -15,7 +15,7 @@ import {
   isChatVisible,
   joinWindow,
   mergeMessages,
-  mergeLive,
+  mergeChatUpdate,
   mergeOwn,
   settleSends,
   upsertSend,
@@ -219,6 +219,7 @@ export type Action =
   /** An older page asked for: one at a time, its spinner at the top. */
   | { readonly t: "loading_older"; readonly key: Key }
   | { readonly t: "latest"; readonly key: Key; readonly messages: readonly ChatMessage[] }
+  | { readonly t: "missing_read"; readonly key: Key; readonly message: ChatMessage }
   | { readonly t: "corpus"; readonly key: Key; readonly messages: readonly ChatMessage[] }
   /** A window asked for around a message far back, a page of it come or failed, or it closed (chatView.ts FarWindow). */
   | { readonly t: "window_open"; readonly key: Key; readonly anchor: string }
@@ -306,6 +307,15 @@ const keepOpened = (s: State, key: Key): State => {
 };
 
 const withChat = (s: State, key: Key, chat: Chat): State => (chat === s.chats[key] ? s : { ...s, chats: { ...s.chats, [key]: chat } });
+
+function withChatMessage(state: State, key: Key, message: ChatMessage): State {
+  const chat = state.chats[key];
+  if (!chat) return state;
+  const far = state.windows[key];
+  const updated = mergeChatUpdate(chat, far?.window, message);
+  const next = withChat(state, key, updated.chat);
+  return far && updated.window !== far.window ? { ...next, windows: { ...next.windows, [key]: { ...far, window: updated.window } } } : next;
+}
 
 /** A chat's window, changed; one that has met the chat's own messages joins them and goes (desktop.ts joinWindow). */
 const withWindow = (s: State, key: Key, w: FarWindow | undefined): State => {
@@ -401,6 +411,8 @@ export const reduce = (s: State, a: Action): State => {
         : withChat(s, a.key, { ...chatOf(s, a.key), error: a.error, loadingOlder: false });
     case "latest":
       return withLatest(s, a.key, a.messages, true);
+    case "missing_read":
+      return withChatMessage(s, a.key, a.message);
     case "corpus":
       return { ...s, corpus: { ...s.corpus, [a.key]: a.messages } };
     case "window_open":
@@ -692,7 +704,7 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
   // A new visible message lifts its chat in the list at once, with its time: hidden system lines and settled cards don't.
   const at = message?.createdAt ?? event.at;
   const visible = message === undefined || isChatVisible(message);
-  let base =
+  const base =
     !visible || known === undefined || data.seq <= known.lastSeq
       ? s
       : { ...s, chatStates: { ...s.chatStates, [key]: { ...known, lastSeq: data.seq, lastMessageAt: known.lastMessageAt === undefined || at > known.lastMessageAt ? at : known.lastMessageAt } } };
@@ -704,11 +716,8 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
   }
   const sends = base.sends[key];
   const settled = sends === undefined ? undefined : settleSends(sends, [message]);
-  // A message the open window holds too (a stream's end, an edit): its copy there follows.
-  const w = base.windows[key];
-  if (w !== undefined) base = { ...base, windows: { ...base.windows, [key]: followLive(w, message) } };
   // Its newest few too: a chat held from an earlier link keeps new messages aside, and the list's preview reads these.
-  const out = withChat(withLatest(base, key, [message]), key, mergeLive(chat, message));
+  const out = withChatMessage(withLatest(base, key, [message]), key, message);
   return settled === undefined || settled === sends ? out : { ...out, sends: { ...out.sends, [key]: settled } };
 };
 

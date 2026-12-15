@@ -207,6 +207,7 @@ export const HUB_CAP_MACHINE_LEAVE = "machine_leave";
 /** The hub takes a `browser_gone` frame: a node says a screen the hub sent a frame for is no longer there. */
 export const HUB_CAP_BROWSER_GONE = "browser_gone";
 export const HUB_CAP_TASK_PLACEMENT = "task_placement";
+export const HUB_CAP_TASK_SIZE = "task_size";
 
 /** A node's first frame (`NodeHello`). */
 export type NodeHello = {
@@ -275,7 +276,8 @@ export type NodeBusy = { threads: number; screens: number; uploads: number; host
 export const UPLOAD_BUSY_SECS = 30 * 60;
 
 /** Space on the volume holding a node's worktrees and build cache. */
-export type NodeDisk = { freeBytes: number; totalBytes: number; minFreeBytes: number };
+type DiskSpace = { freeBytes: number; totalBytes: number; minFreeBytes: number; volume?: "worktrees" | "home" };
+export type NodeDisk = DiskSpace & { other?: DiskSpace };
 
 /**
  * The machine's IPv4, as its node reads its network interfaces: only those of its own hardware count, not loopback,

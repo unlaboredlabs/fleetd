@@ -54,6 +54,7 @@ export class Storage {
   private readonly draining = new Map<string, Promise<void>>();
   private readonly canonical: string;
   private cursor = "";
+  private volumeCursor = "";
 
   constructor(readonly home: string, readonly db: Database) {
     db.exec(`
@@ -193,13 +194,20 @@ export class Storage {
   }
 
   sessions(limit = 32, now = Date.now()): string[] {
-    const rows = this.db.query<{ owner: string }, [string, number, number]>(`
-      SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
-      AND owner NOT IN (SELECT owner FROM storage_retry WHERE retry_at > ?)
-      AND owner NOT IN (SELECT owner FROM storage_leases)
-      ORDER BY owner LIMIT ?`).all(this.cursor, now, limit);
-    this.cursor = rows.length === limit ? rows.at(-1)!.owner : "";
-    return rows.map(({ owner }) => owner.slice("session:".length));
+    const page = (cursor: string, count: number, prefix: string) => {
+      const rows = this.db.query<{ owner: string }, [string, number, string, number]>(`
+        SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
+        AND owner NOT IN (SELECT owner FROM storage_retry WHERE retry_at > ?)
+        AND owner NOT IN (SELECT owner FROM storage_leases) AND instr(path, ?) = 1
+        ORDER BY owner LIMIT ?`).all(cursor, now, prefix, count);
+      return rows.map(({ owner }) => owner);
+    };
+    const reserved = Math.floor(limit / 2);
+    const volume = page(this.volumeCursor, reserved, join(this.home, "worktrees", ".cow") + "/");
+    this.volumeCursor = volume.length === reserved ? volume.at(-1) ?? "" : "";
+    const all = page(this.cursor, limit - volume.length, "");
+    this.cursor = all.length + volume.length === limit ? all.at(-1) ?? "" : "";
+    return [...new Set([...volume, ...all])].map((owner) => owner.slice("session:".length));
   }
 
   private detach(entry: Entry, nested: string[]): string | undefined {

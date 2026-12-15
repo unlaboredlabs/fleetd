@@ -24,7 +24,7 @@ import { navigate } from "../shell/navigation";
 import { panelRoute } from "../shell/routes";
 import { agentState, nowLine, STATE_WORD, workPlace } from "./model";
 import { StepRow } from "./StepRow";
-import { ProfilePill, StateDot, WorkPlaceTag } from "./parts";
+import { ComputerSize, ProfilePill, StateDot, WorkPlaceTag } from "./parts";
 import s from "./agents.module.css";
 
 type FeedItem =
@@ -134,6 +134,7 @@ export function AgentWork({ id }: { id: string }) {
         <Text as="h2" size="md" strong>
           {row.title}
         </Text>
+        <ComputerSize size={row.size} />
         <span className={s.meta}>
           {pr !== undefined ? (
             <Button variant="secondary" size="sm" onClick={() => navigate(panelRoute(row.projectRef, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>

@@ -7,19 +7,23 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { CodexDriver } from "../../src/node/runner/host/codex.ts";
+import { roleAllowed, roleAsk } from "../../src/node/runner/claude_spec.ts";
+import { toolList } from "../../src/cli/agent_mcp/tools.ts";
+import { promptVerdict } from "../../src/hub/project_lead/prompt_rules.ts";
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
 import { actionsOf, applyThreadEvent, newView } from "../../src/hub/executor/thread_view.ts";
 import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
 import { systemNow } from "../../src/node/runner/host/mapper.ts";
 
 const bin = process.env.CODEX_TEST_BIN;
+const step = { site: "developer.example", button: "Register", does: "Registers the approved Demo Widgets App Group to share widget snapshots between Demo and its extension." };
 const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const mockMcp = `
 for await (const line of console) {
   const {id, method} = JSON.parse(line);
   if (id == null) continue;
   const result = method === 'initialize' ? {protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'fleetd',version:'1'}}
-    : method === 'tools/list' ? {tools:[{name:'report',description:'record results',inputSchema:{type:'object',properties:{text:{type:'string'}}}}]}
+    : method === 'tools/list' ? {tools:[${JSON.stringify(toolList("lead").tools.find((tool) => tool.name === "confirm_step"))}]}
     : method === 'tools/call' ? {content:[{type:'text',text:'Recorded'}]} : undefined;
   console.log(JSON.stringify({jsonrpc:'2.0',id,...(result ? {result} : {error:{code:-32601,message:'unsupported'}})}));
 }`;
@@ -49,7 +53,7 @@ function providerReply(n: number) {
   const content = n === 4 ? [{ type: "refusal", refusal: "Cannot answer" }] : [{ type: "output_text", text: n === 1 ? "Checking the report." : "Done" }];
   if (n === 6) item({ type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd: "touch must-not-exist" }), call_id: "call_stop" });
   else item({ type: "message", id: `m${n}`, role: "assistant", phase: n === 1 ? "commentary" : "final_answer", content });
-  if (n === 1) item({ type: "function_call", namespace: "mcp__fleetd", name: "report", arguments: '{"text":"hello"}', call_id: "call_1" });
+  if (n === 1) item({ type: "function_call", namespace: "mcp__fleetd", name: "confirm_step", arguments: JSON.stringify(step), call_id: "call_1" });
   const usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 75 }, output_tokens: 20, output_tokens_details: { reasoning_tokens: 10 }, total_tokens: 120 };
   add("completed", { response: { id, status: "completed", usage } });
   return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream", "x-codex-primary-used-percent": "43", "x-codex-primary-window-minutes": "300" } });
@@ -81,7 +85,7 @@ async function exercise(race: boolean) {
   const events: Wire[] = [];
   const frames: string[] = [];
   const run = async (prompt: string, steer: boolean, model = "gpt-6.3-astra") => {
-    const driver = new CodexDriver({ cwd, config, history: "Earlier context", model, effort: "high", approval: true, ask: ["mcp__fleetd__report"], allow: ["mcp__fleetd"], deny: [], systemPrompt: `${prompt}\n## Memory\nThe lead runs on Opus.`, apiKey: true }, thread, (id) => thread = id, "sess");
+    const driver = new CodexDriver({ cwd, config, history: "Earlier context", model, effort: "high", approval: true, ask: roleAsk("lead", "approval-required"), allow: roleAllowed("lead", "approval-required"), deny: [], systemPrompt: `${prompt}\n## Memory\nThe lead runs on Opus.`, apiKey: true }, thread, (id) => thread = id, "sess");
     const child = Bun.spawn([bin!, "app-server"], {
       cwd, env: { HOME: cwd, CODEX_HOME: cwd, PATH: process.env.PATH, HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1" },
       stdin: "pipe", stdout: "pipe", stderr: "ignore",
@@ -93,6 +97,9 @@ async function exercise(race: boolean) {
       events.push(...out.events);
       for (const e of out.events) if ("PermissionRequest" in e) {
         if (e.PermissionRequest.tool_name === "Bash") { take(driver.stop()); continue; }
+        const { tool_name, input } = e.PermissionRequest;
+        expect(input).toEqual(step);
+        expect(promptVerdict(tool_name, input, undefined)).toMatchObject({ ask: { action: "confirm" } });
         delay = race;
         take(driver.send("second", race ? "devbox-older" : "follow up", "boundary"));
         take(driver.answer(e.PermissionRequest.request_id, { behavior: "allow" }, "human", systemNow()));
@@ -149,7 +156,7 @@ async function exercise(race: boolean) {
     for (const event of events) if (event.Item) applyThreadEvent(view, { type: "item", ...event.Item });
     const labels = actionsOf(view, 100, false).map(([, action]) => actionLabel(action));
     expect(labels).toHaveLength(2); // one public update, one tool, not one row per streamed fragment
-    expect(labels.some((s) => s?.raw === "mcp__fleetd__report")).toBe(true);
+    expect(labels.some((s) => s?.raw === "mcp__fleetd__confirm_step")).toBe(true);
     expect(labels.some((s) => s?.prose && s.text === "Checking the report.")).toBe(true);
     expect(JSON.stringify(events)).not.toContain("synthetic-private");
     expect(events.some((e) => e.RateLimit?.utilization === 0.43)).toBe(true);

@@ -355,7 +355,6 @@ export class Slots {
     return this.board.placeOfThread(r.machineId, r.threadId);
   }
 
-  /** The size the holder's computer starts at: its bot's pick there; undefined: the default. */
   sizeOf(holder: string): Size | undefined {
     return this.board.sizeOf(holder);
   }

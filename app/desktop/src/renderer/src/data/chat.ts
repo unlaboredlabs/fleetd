@@ -193,6 +193,14 @@ export interface ChatWindow {
   readonly loadingNewer: boolean;
 }
 
+export function mergeChatUpdate(chat: Chat, window: ChatWindow | undefined, message: ChatMessage) {
+  const read = chat.missing.includes(message.seq) ? { ...chat, missing: chat.missing.filter((seq) => seq !== message.seq) } : chat;
+  const held = window?.messages.find((current) => current.messageId === message.messageId);
+  if (!window || !held) return { chat: mergeLive(read, message), window };
+  const updated = newer(message, held) ? { ...window, messages: window.messages.map((current) => current === held ? message : current) } : window;
+  return { chat: holds(read, message.messageId) ? mergeLive(read, message) : read, window: updated };
+}
+
 /** A window from its first page, around message `at`. */
 export const openWindow = (at: string, page: Pick<ChatHistoryOutput, "messages" | "moreBefore" | "moreAfter">): ChatWindow => ({
   at,

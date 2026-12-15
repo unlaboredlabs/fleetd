@@ -250,6 +250,7 @@ import m246 from "../hub/store/migrations/202612142027_order_payer_turn.sql" wit
 import m247 from "../hub/store/migrations/202612150051_mac_removals.sql" with { type: "text" };
 import m248 from "../hub/store/migrations/202612150106_model_chips.sql" with { type: "text" };
 import m249 from "../hub/store/migrations/202612151253_simple_mode.sql" with { type: "text" };
+import m250 from "../hub/store/migrations/202612151808_remove_project_computer.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -502,4 +503,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612150051_mac_removals", sql: m247 },
   { name: "202612150106_model_chips", sql: m248 },
   { name: "202612151253_simple_mode", sql: m249 },
+  { name: "202612151808_remove_project_computer", sql: m250 },
 ];

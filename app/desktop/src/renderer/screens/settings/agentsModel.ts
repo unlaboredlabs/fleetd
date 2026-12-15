@@ -1,7 +1,7 @@
 // Max agents: how many of a project's agents may run at once, how many a machine runs, and the fleet-wide cap above
 // every project, which an admin sets on Workspace › Machines (unset, every machine's cap added up). The hub enforces all three (a spawn past the cap queues and starts when a slot frees); this is how the app reads and words
 // them. Pure, so it is tested without a screen.
-import type { ComputerPick, ProjectRef, SandboxState, SlotState, SlotStatePerMachine } from "../../../shared/contracts";
+import type { ProjectRef, SandboxState, SlotState, SlotStatePerMachine } from "../../../shared/contracts";
 import { hostedProvider, RUNNER_ID, specOf } from "../../../shared/providers";
 import { adminGroup } from "../../../shared/settingsPages";
 
@@ -43,13 +43,7 @@ export interface ProviderLimit {
   readonly limit: number;
 }
 
-/**
- * Where a bot's agents go besides its machine's own slots, as the hub's slot board places them: the one provider its
- * Runs on picked (`pinned`: that provider's limit alone holds them, never its machine's cap), or, on Automatic, the
- * connected providers it goes on to once the machine is full (`spill`).
- */
 export interface Hold {
-  readonly pinned?: ProviderLimit;
   readonly spill: ReadonlyArray<ProviderLimit>;
   /** fleetd's computers on a cloud team: the team's plan holds its agents (fleetd-cloud README "Billing"). */
   readonly provided?: true;
@@ -66,13 +60,9 @@ export const providedHold = (slots: SlotState): Hold => ({
 
 const NO_HOLD: Hold = { spill: [] };
 
-export function holdOf(pick: Pick<ComputerPick, "kind"> | undefined, sandboxes: Pick<SandboxState, "providers" | "linux"> | undefined): Hold {
+export function holdOf(sandboxes: Pick<SandboxState, "providers" | "linux"> | undefined): Hold {
   const connected = (sandboxes?.providers ?? []).filter((p) => p.connected);
   const of = (p: { provider: string; limit: number }): ProviderLimit => ({ name: specOf(p.provider).name, limit: p.limit });
-  if (pick !== undefined) {
-    const p = connected.find((x) => x.provider === pick.kind);
-    return { pinned: p ? of(p) : { name: specOf(pick.kind).name, limit: 0 }, spill: [] };
-  }
   const linux = sandboxes?.linux ?? "ours_first";
   if (linux === "ours_only") return NO_HOLD;
   return { spill: connected.filter((p) => linux === "ours_first" || p.provider === linux).map(of) };
@@ -85,7 +75,7 @@ export function projectAgents(slots: SlotState, project: ProjectRef, hold: Hold 
   const machine = slots.perMachine?.find((m) => m.machineId === project.machineId);
   const machineOwn = project.machineId === RUNNER_ID ? 0 : (machine?.cap ?? slots.cap);
   const hosted = hold.spill.reduce((n, p) => n + p.limit, 0);
-  const machineCap = hold.pinned ? hold.pinned.limit : machineOwn + hosted;
+  const machineCap = machineOwn + hosted;
   const cap = Math.min(machineCap, slots.cap);
   const top = Math.max(1, sliderTop(slots));
   // A hub from before `own` lists only projects set or busy, and says nothing of which: a max at the top reads as the
@@ -94,8 +84,7 @@ export function projectAgents(slots: SlotState, project: ProjectRef, hold: Hold 
   // On the default (or no row: nothing running or waiting), it follows `cap` whatever the row says.
   const max = own && row !== undefined ? Math.min(row.maxAgents, top) : cap;
   // A hub from before machine caps runs its projects as one machine: what is used is what runs there.
-  // On a provider it picked, its own agents are what the board shows of its use there.
-  const using = hold.pinned ? (row?.running ?? 0) : (machine?.running ?? slots.used);
+  const using = machine?.running ?? slots.used;
   const free = Math.max(0, Math.min(machineCap - using, slots.cap - slots.used));
   return { running: row?.running ?? 0, queued: row?.queued ?? 0, max, cap, machineCap, machineOwn, top, limit: Math.min(max, cap), free, own };
 }
@@ -110,9 +99,8 @@ export function sourceLine(slots: SlotState, a: ProjectAgents, machineId?: strin
   return provider !== undefined ? `Uses the default: the limit of ${provider}.` : "Uses the default: its machine's limit.";
 }
 
-/** The provider whose limit alone holds the bot: the one its Runs on picked, or on the hub's runner the hosted one. */
 const providerHolding = (machineId: string | undefined, hold: Hold): string | undefined =>
-  hold.pinned?.name ?? (machineId === RUNNER_ID ? (hold.spill[0]?.name ?? hostedProvider().name) : undefined);
+  machineId === RUNNER_ID ? (hold.spill[0]?.name ?? hostedProvider().name) : undefined;
 
 /**
  * Said under a project's slider moved past what holds it, null within it: its machine's cap (`machineId` names the

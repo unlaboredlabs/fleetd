@@ -465,6 +465,11 @@
           "const": "needs_https",
           "description": "mcp_oauth_start of a service that takes only an https sign-in address, from a workspace without one: the app offers https_address_add.",
           "type": "string"
+        },
+        {
+          "const": "claude_signin_needs_credits",
+          "description": "The workspace has no plan or credits for a computer to start Claude's sign-in. The app offers Claude Code instead.",
+          "type": "string"
         }
       ],
       "x-open": true

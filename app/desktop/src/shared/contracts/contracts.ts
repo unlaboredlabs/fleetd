@@ -567,6 +567,7 @@ export type AgentRole = "lead" | "implementer" | "reader" | "reviewer" | "verifi
 
 /** One agent: a task, or a project's lead, with its project. */
 export type AgentRow = {
+  size?: Task["size"];
   branch?: string;
   effort?: Effort;
   endedAt?: Timestamp;
@@ -2616,6 +2617,18 @@ export type ChatFile = {
   name: string;
 };
 
+export type ChatAskDismissInput = {
+  messageId: ChatMessageId;
+  part: number;
+  projectRef: ProjectRef;
+};
+
+export type ChatAskDismissOutput = {
+  next?: string;
+  ok: true;
+  truncated?: boolean;
+};
+
 export type ChatFindInput = {
   author?: ChatAuthor;
   /** Older hits than this one: the last hit's id of the page before. */
@@ -3062,6 +3075,7 @@ export type ChatPart = {
   /** The person's message this bubble answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   block?: ChatBlock;
+  dismissed?: boolean;
   end: number;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
   reply?: "ask" | "info";
@@ -4044,11 +4058,12 @@ export type EnvVarSet = {
 export type ErrorCode = "machine_offline" | "not_found" | "forbidden" | "invalid" | "failed";
 
 /** A refusal an app acts on. */
-export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https";
+export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits";
 /** `project_repo_add` of a url whose folder already holds that repo, used by no bot: add it as it is (`useExisting`) or as a separate copy (`copy`). */
 export const SAME_REPO_THERE = "same_repo_there" satisfies KnownErrorReason;
 /** `mcp_oauth_start` of a service that takes only an https sign-in address, from a workspace without one: the app offers `https_address_add`. */
 export const NEEDS_HTTPS = "needs_https" satisfies KnownErrorReason;
+export const CLAUDE_SIGNIN_NEEDS_CREDITS = "claude_signin_needs_credits" satisfies KnownErrorReason;
 /** KnownErrorReason, or a value from a newer hub. */
 export type ErrorReason = KnownErrorReason | (string & {});
 
@@ -8849,14 +8864,6 @@ export type ProjectSetOutput = {
 };
 
 export type ProjectSettings = {
-  /** Its pick of its agents' computer, exactly what each of them gets; absent: none (the default placement and size). */
-  computer?: ComputerPick;
-  /**
-   * What it may pick, each a real machine: each connected provider's sizes; one that can't be used now says why, the
-   * pick among them. Absent with `repo`, from older hubs, and from a hub with nothing to pick (its bots run on their
-   * machine).
-   */
-  computers?: ComputerChoice[];
   ownMachinesOnly?: boolean;
   /** Its agents' variables, by name. A secret's value is never here. */
   env: ProjectEnvVar[];
@@ -8939,10 +8946,6 @@ export type ProjectSettingsSetInput = {
   /** Turns on or off whether its changes are checked on screens before they merge (off by default). A person's alone. */
   proofByUse?: boolean;
   simpleMode?: boolean;
-  /** Its agents' computer from now on: one of `computers`, exactly. */
-  computer?: ComputerPick;
-  /** Drop its pick: its agents are placed and sized by default again. */
-  computerDefault?: boolean;
   ownMachinesOnly?: boolean;
   machineId: MachineId;
   /** How the train merges its PRs from now on. A person's key only. */
@@ -9812,31 +9815,6 @@ export type SandboxDisconnectInput = {
 };
 
 export type SandboxGetInput = { [key: string]: unknown };
-
-/** Where an agent's computer is: a box of a hosted provider. */
-export type KnownComputerKind = "boat";
-/** KnownComputerKind, or a value from a newer hub. */
-export type ComputerKind = KnownComputerKind | (string & {});
-
-/** A bot's agents' computer: where, and its exact size. */
-export type ComputerPick = {
-  cpu: number;
-  kind: ComputerKind;
-  memGb: number;
-};
-
-/** One computer a bot may pick. */
-export type ComputerChoice = {
-  cpu: number;
-  /** The command that makes it usable, run on its machine; only with `unavailable`. */
-  fix?: string;
-  kind: ComputerKind;
-  /** As a person reads it: "fleetd's computers · 4 vCPU / 8 GB". */
-  label: string;
-  memGb: number;
-  /** Why it can't be used now; absent while it can. */
-  unavailable?: string;
-};
 
 /** A hosted sandbox provider a team connects with its own key. */
 export type KnownSandboxProvider = "boat";
@@ -11380,6 +11358,8 @@ export type Task = {
   /** The files the lead said a writer will change (`spawn_agent` `paths`), matched against later work. */
   paths?: string[];
   placement?: "hosted";
+  size?: "2/4" | "4/8" | "8/16";
+  fresh?: boolean;
   /** The PR a review task reviews. Required at spawn for review; absent on older rows (hub-spawned judges). */
   pr?: string;
   /**
@@ -13370,6 +13350,7 @@ export interface ToolMap {
   browser_sessions: { input: BrowserSessionsInput; output: BrowserSessionsOutput };
   cap_set: { input: CapSetInput; output: CapSetOutput };
   changes_list: { input: ChangesListInput; output: ChangesListOutput };
+  chat_ask_dismiss: { input: ChatAskDismissInput; output: ChatAskDismissOutput };
   chat_find: { input: ChatFindInput; output: ChatFindOutput };
   chat_history: { input: ChatHistoryInput; output: ChatHistoryOutput };
   chat_mentions: { input: ChatMentionsInput; output: ChatMentionsOutput };
