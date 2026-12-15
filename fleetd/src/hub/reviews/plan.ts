@@ -59,28 +59,33 @@ export function asFinding(f: StoredFinding): ReviewFinding {
 }
 
 /** Caller checks the full roster and head. Missing or contradictory answers never resolve an earlier defect. */
-export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonly StoredFinding[]) {
+export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonly StoredFinding[], run?: Run) {
   const merged: Merged[] = [];
   const open = earlier.filter(f => f.bucket === "must");
   const answers = verdicts.map(v => new Map(v.resolved?.map(a => [a.id, a.status])));
   const incomplete = verdicts.filter((v, i) => (v.resolved?.length ?? 0) !== open.length || open.some(f => {
     const status = f.id && answers[i]!.get(f.id);
-    return status !== "open" && status !== "fixed";
+    return status !== "open" && status !== "fixed" && status !== "note";
   })).map(v => v.taskId);
+  const canDowngrade = run && run.previous === run.headSha && !incomplete.length && verdicts.length === run.slots.length &&
+    !run.slots.some(slot => slot.scope?.notes.length) && verdicts.every(verdict => verdict.findings.every(note => note.severity === "nonBlocking"));
   let disputed = false;
   for (const f of open) {
     const fixed = answers.filter(a => a.get(f.id!) === "fixed");
     if (verdicts.length && !incomplete.length && fixed.length === verdicts.length) continue;
-    if (fixed.length && fixed.length < verdicts.length) disputed = true;
-    merged.push({ id: f.id!, mustFixId: f.id, taskId: "", n: 0, lane: "reviewer", finding: asFinding(f), by: f.by,
-      members: [], bucket: "must", counts: true, why: "still_open" });
+    const note = canDowngrade && !answers.some(answer => answer.get(f.id!) === "open") && answers.some((answer, index) =>
+      answer.get(f.id!) === "note" && (run.recheckId === f.id || (f.raisedBy !== undefined && verdicts[index]!.slotId === f.raisedBy)));
+    if (!note && fixed.length && fixed.length < verdicts.length) disputed = true;
+    const bucket = note ? "note" : "must";
+    merged.push({ id: f.id!, mustFixId: f.id, taskId: "", n: 0, lane: "reviewer", finding: asFinding({ ...f, bucket }), by: f.by,
+      raisedBy: f.raisedBy, members: [], bucket, counts: !note, why: note ? "non_blocking" : "still_open" });
   }
   for (const v of verdicts) {
     const { taskId, lane, model } = v;
     const company = v.company ?? (model && companyOf(model));
     v.findings.forEach((finding, i) => {
       const counts = finding.severity === "blocking" && !finding.outOfScope;
-      merged.push({ id: `${taskId}#${i + 1}`, taskId, n: i + 1, lane, finding,
+      merged.push({ id: `${taskId}#${i + 1}`, taskId, n: i + 1, lane, finding, raisedBy: counts ? v.slotId ?? taskId : undefined,
         members: company ? [{ taskId, lane, model, company }] : [], bucket: counts ? "must" : "note", counts,
         why: finding.outOfScope ? "out_of_scope" : !counts ? "non_blocking" : finding.repro ? "repro" : "reviewer" });
     });
@@ -90,6 +95,7 @@ export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonl
 
 /** `waiting`: its assigned task resumes automatically. `failure`: it can no longer report. */
 export type Slot = Reviewer & {
+  slotId?: string;
   taskId?: string;
   reportId?: number;
   failure?: string;
@@ -109,6 +115,7 @@ export type Run = {
   slots: Slot[];
   earlier: StoredFinding[];
   previous?: string;
+  recheckId?: string;
   pending?: Pending;
   reason?: string;
   settled?: StoredFinding[];

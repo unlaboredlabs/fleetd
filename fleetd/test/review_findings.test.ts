@@ -31,19 +31,21 @@ test("a verdict with findings takes its counts from the list; counts that disagr
 
   // Round 2+ `resolved` answers by stable must-fix id validate and round-trip cleanly.
   const withResolved = readVerdict({
-    summary: "checked M1 and M2",
+    summary: "checked M1, M2 and M3",
     findings: [],
     resolved: [
       { id: "M1", status: "fixed", why: "redacted" },
       { id: "M2", status: "open" },
+      { id: "M3", status: "note", why: "Unchanged but outside scope" },
     ],
   });
   expect(withResolved.resolved).toEqual([
     { id: "M1", status: "fixed", why: "redacted" },
     { id: "M2", status: "open" },
+    { id: "M3", status: "note", why: "Unchanged but outside scope" },
   ]);
   expect(JSON.parse(encode(withResolved)).resolved).toEqual(withResolved.resolved);
-  expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "M1", status: "maybe" }] })).toThrow("status: expected fixed or open");
+  expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "M1", status: "maybe" }] })).toThrow("status: expected fixed, open or note");
   expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "  ", status: "open" }] })).toThrow("id: expected a non-empty id");
 
   // Checker per-finding `checks` list validates, derives counts without needing `findings`, and round-trips cleanly.

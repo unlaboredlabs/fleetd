@@ -49,8 +49,11 @@ export function reviewPrompt(
     parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
   }
   if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
+    const answers = reviewed === change.headSha
+      ? "`fixed`, `open` (still blocking), or `note` (unchanged but non-blocking; explain why, without filing it again in findings)"
+      : "`fixed` or `open`";
     parts.push(
-      `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\`:\n${opts.earlierMustFixes.trim()}`,
+      `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as ${answers}:\n${opts.earlierMustFixes.trim()}`,
     );
   }
   return parts.join("\n\n");

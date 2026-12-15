@@ -1903,7 +1903,8 @@
         "status": {
          "enum": [
           "fixed",
-          "open"
+          "open",
+          "note"
          ],
          "type": "string"
         },

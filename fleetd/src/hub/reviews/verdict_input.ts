@@ -23,7 +23,7 @@ export type ReviewFinding = {
 /** One round 2+ answer on an earlier must-fix finding, keyed by its stable id (e.g. "M1"). */
 export type MustFixAnswer = {
   id: string;
-  status: "fixed" | "open";
+  status: "fixed" | "open" | "note";
   why?: string;
 };
 
@@ -282,7 +282,7 @@ export function readResolved(raw: unknown): MustFixAnswer[] {
     const r = item as Record<string, unknown>;
     const id = text(r.id, `${at}.id`, 1, 40).trim();
     if (id === "") throw new ToolError("invalid", `${at}.id: expected a non-empty id`);
-    if (r.status !== "fixed" && r.status !== "open") throw new ToolError("invalid", `${at}.status: expected fixed or open`);
+    if (r.status !== "fixed" && r.status !== "open" && r.status !== "note") throw new ToolError("invalid", `${at}.status: expected fixed, open or note`);
     const out: MustFixAnswer = { id, status: r.status };
     if (r.why != null) out.why = text(r.why, `${at}.why`, 1, CLAIM_MAX);
     return out;

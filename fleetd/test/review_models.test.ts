@@ -491,6 +491,31 @@ test("an open must-fix without a pending decision can be rechecked, never waived
   await expect(reviews.decide(PROJECT, request)).rejects.toThrow();
 });
 
+test("#2938: same-head notes require the raising slot or an ID-specific recheck, even on the same model", async () => {
+  const { k, start, report, run, reviews, change, decide } = lab();
+  k.host.picked = [k.host.picked[1]!, k.host.picked[1]!];
+  const { headSha } = await start();
+  await report("T50");
+  await report("T51", [{ ...bug("new destination asks again"), line: 2 }, bug("lost receipt"), { ...bug("retry repeats"), line: 3 }]);
+  const fixed = (id: string): MustFixAnswer => ({ id, status: "fixed" });
+  const note = (id: string): MustFixAnswer => ({ id, status: "note", why: "Unchanged, but non-blocking." });
+  await reviews.decide(PROJECT, decide("recheck", { request: "M3", reason: "Check the retry scope independently." }));
+  await report("T52", [], [fixed("M1"), note("M2"), note("M3")]);
+  await report("T53", [{ ...bug("Confusing timeout name"), severity: "nonBlocking", outOfScope: true }], [note("M1"), fixed("M2"), fixed("M3")]);
+  expect(openFindings(run()).map(finding => finding.id)).toEqual(["M2"]);
+  expect(run().settled?.filter(finding => finding.bucket === "note").map(finding => finding.claim)).toEqual([
+    "new destination asks again", "retry repeats", "Confusing timeout name",
+  ]);
+  expect(reviews.gateReady(change())).toBe(false);
+
+  await reviews.decide(PROJECT, decide("recheck", { reason: "Check the remaining finding." }));
+  await report("T54", [], [fixed("M2")]);
+  await report("T55", [], [note("M2")]);
+  expect(run().settled).toMatchObject([{ id: "M2", bucket: "note", claim: "lost receipt" }]);
+  expect(change().headSha).toBe(headSha);
+  expect(reviews.gateReady(change())).toBe(true);
+});
+
 test("a recheck reads the edited brief and uncited active decisions for just this order", async () => {
   const { k, start, report, decide, reviews } = lab();
   let goal = "Preview only";
