@@ -2,13 +2,13 @@
 // clones them from, the wipe between agents, the Mac's budget and its memory. Against a stand-in `xcrun` that keeps
 // each simulator as a file: nothing here starts a real simulator, and none of it needs a Mac.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
 import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
-import { Simctl } from "../src/node/device/ios/simctl.ts";
+import { DeviceTemps, Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
@@ -233,6 +233,56 @@ async function mac(
 }
 
 const agent = (name: string) => ({ name, project: "p1" });
+
+const deviceTemp = (root: string, id: string) => join(root, `com.apple.CoreSimulator.SimDevice.${id}`);
+
+test("simctl reclaims only the deleted clone's temp folder, and only on success", async () => {
+  const { dir, done } = tempHome();
+  cleanups.push(done);
+  const id = crypto.randomUUID().toUpperCase();
+  const path = deviceTemp(dir, id);
+  mkdirSync(path);
+  const simctl = new Simctl(dir, "stand-in");
+  simctl.temps = new DeviceTemps(dir);
+  simctl.run = async () => { throw new Error("delete failed"); };
+  await expect(simctl.delete(id)).rejects.toThrow("delete failed");
+  expect(existsSync(path)).toBe(true);
+  simctl.run = async () => "";
+  await simctl.delete(id);
+  expect(existsSync(path)).toBe(false);
+});
+
+test("below the floor only old, unopened simulator temps absent from both complete device lists go", async () => {
+  const { home, sims, simulators } = await mac({ warm: 0, freeBytes: () => FLOOR - 1 });
+  await until(() => simulators.own() !== undefined);
+  const make = (recent = false) => {
+    const id = crypto.randomUUID().toUpperCase();
+    const path = deviceTemp(home, id);
+    mkdirSync(path);
+    if (!recent) utimesSync(path, 1, 1);
+    return id;
+  };
+  const orphan = make(), busy = make(), personal = make(), secondary = make(), recent = make(true);
+  const link = deviceTemp(home, crypto.randomUUID());
+  symlinkSync(deviceTemp(home, personal), link);
+  let open: string | undefined;
+  simulators.simctl.temps = new DeviceTemps(home, async () => open);
+  const device = (udid: string) => ({ udid, state: "Shutdown", name: "phone" });
+  simulators.simctl.devices = async () => [device(secondary)];
+  simulators.clones.devices = async () => [device(personal.toLowerCase())];
+  await sims.enforce();
+  expect(existsSync(deviceTemp(home, orphan))).toBe(true);
+  open = `p123\0\nn/var/tmp/com.apple.CoreSimulator.SimDevice.${busy}/data/log\0\n`;
+  const list = simulators.clones.devices;
+  simulators.clones.devices = async () => { throw new Error("unavailable"); };
+  await sims.enforce();
+  expect(existsSync(deviceTemp(home, orphan))).toBe(true);
+  simulators.clones.devices = list;
+  await sims.enforce();
+  expect(existsSync(deviceTemp(home, orphan))).toBe(false);
+  for (const id of [busy, personal, secondary, recent]) expect(existsSync(deviceTemp(home, id))).toBe(true);
+  expect(existsSync(link)).toBe(true);
+});
 
 test("a full Mac retires shutdown secondary templates but keeps the golden and a held clone", async () => {
   const { dir: home, done } = tempHome();

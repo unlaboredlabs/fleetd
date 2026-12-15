@@ -336,12 +336,17 @@ export class MacSims {
     for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
     const sets = new Map<string, Simctl>();
     const shutdown = new Set<string>();
+    const present = new Set<string>();
     try {
       for (const device of await this.simulators.simctl.devices()) {
+        present.add(device.udid);
         if (device.state === "Shutdown") shutdown.add(device.udid);
         else sets.set(device.udid, this.simulators.simctl);
       }
-      for (const d of await this.simulators.clones.devices()) if (d.state !== "Shutdown" && this.simulators.mine(d)) sets.set(d.udid, this.simulators.clones);
+      for (const device of await this.simulators.clones.devices()) {
+        present.add(device.udid);
+        if (device.state !== "Shutdown" && this.simulators.mine(device)) sets.set(device.udid, this.simulators.clones);
+      }
     } catch {
       return [];
     }
@@ -365,6 +370,9 @@ export class MacSims {
       const retired = await this.simulators.retireTemplates(shutdown);
       if (retired.length) console.info(`the Mac retired idle simulator templates: ${retired.join(", ")}`);
       gone.push(...retired);
+    }
+    if (!this.diskRoom() && !this.starting.size) {
+      await this.simulators.simctl.temps?.prune(new Set([...present, ...known]));
     }
     this.simulators.refill();
     return gone;
