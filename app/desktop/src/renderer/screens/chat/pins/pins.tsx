@@ -9,6 +9,7 @@ import { toast, useShownYet } from "../../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../../src/data/react";
 import { projectKey, type ProjectKey } from "../../../src/data/store";
 import type { ProjectRef } from "../slots";
+import type { ReplyTarget } from "../actions";
 import s from "./pins.module.css";
 
 /** The hub feature word for search and pins: an older hub shows neither. */
@@ -46,18 +47,18 @@ export function usePinActions(project: ProjectRef, pins: readonly ChatMessagePin
   );
 }
 
-type GoTo = (key: ProjectKey, messageId: string) => void;
+type GoTo = (key: ProjectKey, messageId: string, reply?: ReplyTarget) => void;
 const goers = new Set<GoTo>();
 
 /** Opens `key`'s chat on screen at message `messageId` (a pin in the panel's list). */
-export const goToMessage = (key: ProjectKey, messageId: string): void => goers.forEach((g) => g(key, messageId));
+export const goToMessage: GoTo = (key, messageId, reply) => goers.forEach((go) => go(key, messageId, reply));
 
 /** The chat on screen hears `goToMessage` for its own bot. */
-export function useGoTo(project: ProjectRef, go: (messageId: string) => void): void {
+export function useGoTo(project: ProjectRef, go: (messageId: string, reply?: ReplyTarget) => void): void {
   const key = projectKey(project);
   useEffect(() => {
-    const g: GoTo = (k, id) => {
-      if (k === key) go(id);
+    const g: GoTo = (k, id, reply) => {
+      if (k === key) go(id, reply);
     };
     goers.add(g);
     return () => {

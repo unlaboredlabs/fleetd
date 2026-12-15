@@ -125,6 +125,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const [draft, setDraft, drafts] = useComposerDraft(projectKey);
   const draftMentions = draft.mentions ?? NO_MENTIONS;
   const working = useData(selectLeadWorking(projectKey));
+  const bot = useData((store) => store.projects[projectKey]);
   // Its start held or its turn parked at a usage limit: a message waits for that, not for its next step.
   const held = useData(selectLeadHeld(projectKey));
   // The hub restarting: what is sent waits for it, and the box says so.
@@ -197,11 +198,11 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   useLayoutEffect(() => {
     const el = box.current;
     if (el === null || !active) return;
-    el.setAttribute("aria-label", "Message the lead");
+    el.setAttribute("aria-label", bot?.simpleMode ? `Message ${bot.title}` : "Message the lead");
     return () => {
       el.removeAttribute("aria-label");
     };
-  }, [active]);
+  }, [active, bot?.simpleMode, bot?.title]);
   useEffect(() => {
     if (active && autoFocus === true) box.current?.focus({ preventScroll: true });
   }, [active, autoFocus, projectKey]);
@@ -615,7 +616,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
             dir="auto"
             // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
-            placeholder={placeholder(working === true && own && !held, away)}
+            placeholder={bot?.simpleMode && !away ? `Message ${bot.title}` : placeholder(working === true && own && !held, away)}
             rows={1}
             onScroll={(e) => {
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;

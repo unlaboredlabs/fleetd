@@ -7,6 +7,7 @@
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } from "react";
 import { clock } from "../../../shared/clock";
+import { showBlock } from "../../../shared/simpleBot";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
@@ -276,7 +277,7 @@ const BubbleLine = memo(function BubbleLine(props: {
       </ContextMenu>
       {props.receipt !== undefined ? <ReceiptMarkView item={item} latest={props.receipt} /> : null}
       {props.source !== undefined ? <DirectSource origin={props.source} /> : null}
-      {props.worked !== undefined ? (
+      {props.worked !== undefined && !actions?.simple ? (
         // Beside the bubble's last line, over the room its actions keep: it takes none, so nothing moves as it comes.
         <span className={s.workedSlot}>
           <span className={s.worked}>
@@ -301,7 +302,7 @@ const BubbleLine = memo(function BubbleLine(props: {
         ) : mine && actions !== undefined && item.state !== "sent" ? (
           <span className={s.replySpace} aria-hidden />
         ) : null}
-        {props.worked !== undefined && actions !== undefined ? (
+        {props.worked !== undefined && actions !== undefined && !actions.simple ? (
           // Under the pointer a turn's stamp stands in its time's place, and opens what the turn did; the time until it loads.
           <Suspense fallback={time}>
             <TurnStamp project={actions.project} worked={props.worked} closed={props.closed} time={time} />
@@ -346,7 +347,12 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   // Yours as the lead's, once the hub has it: the hub takes a reply to the lead's messages and to your own.
   const replies = lead || (mine && !r.history && i.state === "sent");
   const body = r.reply?.body;
-  const bubbles = useMemo((): readonly Bubble[] => (body !== undefined ? [{ kind: "text", key: "0", text: body }] : bubblesOf(i)), [i, body]);
+  const simple = actions?.simple;
+  const bubbles = useMemo((): readonly Bubble[] => {
+    if (body !== undefined) return [{ kind: "text", key: "0", text: body }];
+    const all = bubblesOf(i);
+    return simple ? all.filter((bubble) => bubble.kind !== "block" || showBlock(bubble.block.kind, simple)) : all;
+  }, [i, body, simple]);
   const typing = i.state === "streaming";
   const files = i.attachments.length > 0;
   const target = r.reply?.target;
@@ -381,6 +387,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   const relay = isBotRelay(i, r.history);
   const source = r.head ? undefined : r.direct;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
+  if (simple && !bubbles.length && !files && !typing) return null;
   if (relay && projectRef !== undefined) {
     const fullText = bubbles
       .filter((b) => b.kind === "text")

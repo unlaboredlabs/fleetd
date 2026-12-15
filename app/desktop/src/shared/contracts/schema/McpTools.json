@@ -3963,6 +3963,9 @@
         },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "waiting": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -18309,6 +18312,9 @@
         },
         "proofByUse": {
           "description": "Turns on or off whether its changes are checked on screens before they merge (off by default). A person's alone.",
+          "type": "boolean"
+        },
+        "simpleMode": {
           "type": "boolean"
         },
         "computer": {
