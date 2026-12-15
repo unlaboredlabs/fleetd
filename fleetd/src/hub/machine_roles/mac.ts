@@ -13,6 +13,7 @@ import { link } from "../link/index.ts";
 import { store } from "../store/hub_store.ts";
 import { toolOn } from "./places.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+import { macLoginSummary } from "../outage/rules.ts";
 
 /** Whether `m` is the agents' Mac, by what its node last said at its hello. */
 export const isAgentsMac = (hub: Hub, m: string) => store(hub).machineGet(m)?.agentsMac === true;
@@ -53,7 +54,7 @@ export function tool(hub: Hub, m: string): MacTool | undefined {
   const name = machine.name;
   let note: string | undefined;
   if (machine.status === "offline") {
-    note = `${name} is offline. After a restart, log in on it again as the account it joined from (at the Mac or over Screen Sharing) to bring it back.`;
+    note = macLoginSummary(name);
   } else if (!ready) {
     note = `fleetd on ${name} doesn't offer the Mac tool: it runs on macOS only. Its checks in ${settingsPath()} › Machines › ${name} say what to fix.`;
   } else if (!on) {

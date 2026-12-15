@@ -5,14 +5,14 @@
 // machine.degraded), so a hub restart mid-outage neither pages twice nor forgets the outage.
 //
 // Nothing explains an outage except an update whose node part has no result yet (its node restarts), looked at
-// again each sweep. A removed machine has no row, so it never pages. The agents' Mac counts like any machine.
+// again each sweep. A removed machine has no row, so it never pages. The agents' Mac gets an earlier login hint and a silent recovery.
 import type { Machine } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { updates } from "../update/tools.ts";
-import { backSummary, DOWN_AFTER_MS, downSummary, SWEEP_EVERY_MS } from "./rules.ts";
+import { backSummary, DOWN_AFTER_MS, downSummary, MAC_DOWN_AFTER_MS, macLoginSummary, SWEEP_EVERY_MS } from "./rules.ts";
 
 export { DOWN_AFTER_MS, SWEEP_EVERY_MS } from "./rules.ts";
 
@@ -67,7 +67,8 @@ function explained(hub: Hub, m: Machine): boolean {
 }
 
 function append(hub: Hub, type: "machine.down" | "machine.back", m: Machine, now: number, summary: string, offlineMs: number): void {
-  events(hub).append({ at: isoMs(now), type, machineId: m.machineId, summary, data: { offlineMs }, attention: "loud" });
+  const quiet = m.agentsMac && type === "machine.back";
+  events(hub).append({ at: isoMs(now), type, machineId: m.machineId, summary, data: { offlineMs }, ...(quiet ? {} : { attention: "loud" }) });
 }
 
 /** One look at every machine: pages each one down past DOWN_AFTER_MS, and says each paged one is back. */
@@ -80,8 +81,8 @@ export function sweep(hub: Hub): void {
       if (paged) continue;
       const since = outageFrom(hub, m.machineId, Number.MAX_SAFE_INTEGER) ?? parseMs(m.lastSeenAt) ?? now;
       const away = now - since;
-      if (away < DOWN_AFTER_MS || explained(hub, m)) continue;
-      append(hub, "machine.down", m, now, downSummary(m.name, away), away);
+      if (away < (m.agentsMac ? MAC_DOWN_AFTER_MS : DOWN_AFTER_MS) || explained(hub, m)) continue;
+      append(hub, "machine.down", m, now, m.agentsMac ? macLoginSummary(m.name) : downSummary(m.name, away), away);
       console.warn(`outage: machine down, admins paged machine_id=${m.machineId} away_ms=${away}`);
     } else if (k.down > k.back && k.linked > k.down) {
       const from = outageFrom(hub, m.machineId, k.down);
