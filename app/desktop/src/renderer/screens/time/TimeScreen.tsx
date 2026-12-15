@@ -197,10 +197,9 @@ export function TimeScreen(props: TimeScreenProps) {
   const waitingOnHub = offline !== undefined && !data.spansDone;
   const timelineNote = waitingOnHub
     ? offline
-    : (data.spansError ??
-      (data.spansDone
-        ? "No steps recorded for this work yet. Recording starts when its first agent starts; a machine running an older fleetd records none."
-        : "Loading its steps…"));
+    : data.spansDone
+      ? "No steps recorded for this work yet. Recording starts when its first agent starts; a machine running an older fleetd records none."
+      : "Loading its steps…";
 
   // Esc closes the innermost thing: the sheets, menus and the palette close themselves, then the highlight, then the
   // zoom. On the document, not the screen: after a tab switch or a click on a sheet's row, focus sits on <body>.
@@ -309,11 +308,16 @@ export function TimeScreen(props: TimeScreenProps) {
               </Text>
             </div>
           ) : null}
-          {model !== undefined ? (
+          {data.spansError !== undefined ? (
+            <div className={cx(s.empty)} data-screen="time.timeline.error">
+              <Text tone="danger">{data.spansError}</Text>
+              <Button onClick={data.retrySpans}>Try again</Button>
+            </div>
+          ) : model !== undefined ? (
             <Timeline model={model} names={names} nowMs={nowMs} view={view} onView={setView} lit={highlight?.ids} onSpan={openSpan} />
           ) : (
             <div className={cx(s.empty)} data-screen={waitingOnHub ? "time.timeline.offline" : "time.timeline.empty"}>
-              <Text tone={data.spansError !== undefined ? "danger" : "quiet"}>{timelineNote}</Text>
+              <Text tone="quiet">{timelineNote}</Text>
             </div>
           )}
         </TabPanel>
@@ -326,6 +330,7 @@ export function TimeScreen(props: TimeScreenProps) {
             <div className={cx(s.empty)} data-screen="time.breakdown.error">
               <Text strong>The workspace couldn&apos;t answer</Text>
               <Text tone="quiet">{data.breakdown.error}</Text>
+              <Button onClick={data.retryBreakdown}>Try again</Button>
             </div>
           ) : (
             <Breakdown data={data.breakdown.value} order={order !== undefined} missing={shown} pathIds={pathIds} onLinked={showLinked} names={names} />
@@ -340,6 +345,7 @@ export function TimeScreen(props: TimeScreenProps) {
             <div className={cx(s.empty)} data-screen="time.insights.error">
               <Text strong>The workspace couldn&apos;t answer</Text>
               <Text tone="quiet">{data.insights.error}</Text>
+              <Button onClick={data.retryInsights}>Try again</Button>
             </div>
           ) : (
             <Insights insights={data.insights.value.insights} compare={query.insights.compare !== undefined} onLinked={showLinked} />

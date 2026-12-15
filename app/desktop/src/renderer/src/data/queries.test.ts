@@ -33,6 +33,28 @@ const board = { at: "2026-10-19T10:00:00.000Z", orders: [card("W1")], trains: []
 afterEach(() => vi.useRealTimers());
 
 describe("data layer", () => {
+  it.each(["time_breakdown", "time_insights"] as const)("shows the first %s timeout and retries only on request", async (tool) => {
+    vi.useFakeTimers();
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const input = { scope: { kind: "project", projectRef: { machineId: "devbox", projectId: "storefront" } }, since: "2026-10-12T10:00:00Z" } as const;
+    const observer = new QueryObserver(layer.queryClient, layer.toolQuery(tool, input));
+    const stop = observer.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    fake.fails[0]?.("timeout");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().status).toBe("error");
+    const retry = observer.refetch();
+    expect(fake.calls).toEqual([tool, tool]);
+    expect(fake.inputs).toEqual([input, input]);
+    fake.answers[1]?.({});
+    expect((await retry).status).toBe("success");
+    stop();
+  });
+
   it("drops a board answer meant for the store before a resync, and marks the board to read again", async () => {
     const fake = fakeHub();
     const layer = createDataLayer(fake.hub);
