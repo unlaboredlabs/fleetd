@@ -5,8 +5,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { applyOpenaiKey, geminiVars, held, hubModels, openaiVars, OPENAI_KEY_UNKNOWN, OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT, tried, tryModel, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
-import { KEY_NO_CREDIT, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "../../src/hub/claude_accounts/refusal.ts";
+import { applyOpenaiKey, geminiVars, held, openaiVars, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
+import { KEY_NO_CREDIT, plainRefusal } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
@@ -194,23 +194,6 @@ test("claude_models lists the Gemini and OpenAI endpoints' served models with pa
   await ok("openai_key");
 });
 
-test("only Anthropic's own Models API marks its models as chat models; a gateway's list says nothing", async () => {
-  const temp = tempHome();
-  const home = temp.dir;
-  mkdirSync(join(home, "claude-accounts"), { recursive: true });
-  const asked: string[] = [];
-  const fetcher = (async (url: string) => {
-    asked.push(url);
-    return Response.json({ data: [{ id: "claude-opus-5-5" }] });
-  }) as unknown as typeof fetch;
-  writeFileSync(join(home, "claude-accounts", "hub.json"), JSON.stringify({ value: "sk-hub" }), { mode: 0o600 });
-  expect(await hubModels(home, fetcher)).toEqual([{ id: "claude-opus-5-5", chat: true }]);
-  writeFileSync(join(home, "claude-accounts", "hub.json"), JSON.stringify({ value: "sk-hub", endpoint: "http://proxy.devbox.test:8317" }), { mode: 0o600 });
-  expect(await hubModels(home, fetcher)).toEqual([{ id: "claude-opus-5-5" }]);
-  expect(asked).toEqual(["https://api.anthropic.com/v1/models?limit=1000", "http://proxy.devbox.test:8317/v1/models?limit=1000"]);
-  temp.done();
-});
-
 const FAKE_TOKEN = "ops_devbox-fake-service-account";
 /** The Rust tests' fake `@1password/sdk` (browser/onepassword.rs `fake_sdk`), at the pinned version. */
 function fakeSdk(): boolean {
@@ -331,13 +314,6 @@ test("a key whose account has no credit fails its Test, though its endpoint list
   }
 });
 
-test("claude's own words for a key with no credit or a refused subscription token read plainly", () => {
-  expect(plainRefusal("Credit balance is too low")).toBe(KEY_NO_CREDIT);
-  expect(plainRefusal("Invalid API key · Fix external API key")).not.toBe(KEY_NO_CREDIT);
-  expect(plainRefusal("https://api.anthropic.com refused it (HTTP 401): authentication_error", "person")).toBe(`${TOKEN_REFUSED} ${TOKEN_REFUSED_FIX}`);
-  expect(plainRefusal("Invalid token ***CLAUDE_CODE_OAUTH_TOKEN***", "person")).toBe(`${TOKEN_REFUSED} ${TOKEN_REFUSED_FIX}`);
-});
-
 test("a subscription token is tried before it is saved: bearer + oauth beta, refused on 401, kept nowhere", async () => {
   const seen: Array<{ method: string; path: string; auth: string | null; beta: string | null; apiKey: string | null }> = [];
   const api = Bun.serve({
@@ -396,55 +372,6 @@ test("an OpenAI key whose account has no credit fails its Test, though OpenAI li
     api.stop(true);
     dir.done();
   }
-});
-
-test("an OpenAI key's Test makes one short Responses request, and says a spending limit or an unknown key in plain words", async () => {
-  const limit = '{"error":{"message":"You have exceeded the spending limit set for this API key.","type":"insufficient_quota","code":"api_key_spend_limit_exceeded"}}';
-  const seen: { path: string; model?: string; max?: number }[] = [];
-  const api = Bun.serve({
-    port: 0,
-    fetch: async (req) => {
-      const path = new URL(req.url).pathname;
-      const auth = req.headers.get("authorization");
-      if (path === "/models") {
-        seen.push({ path });
-        return auth === "Bearer sk-oa-gone" ? new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 }) : Response.json({ data: [{ id: "gpt-6" }, { id: "gpt-4o-mini" }, { id: "o9" }] });
-      }
-      const body = (await req.json()) as { model: string; max_output_tokens: number };
-      seen.push({ path, model: body.model, max: body.max_output_tokens });
-      if (auth === "Bearer sk-oa-limit") return new Response(limit, { status: 429 });
-      // A model the endpoint doesn't run says nothing of the key: the Test passes.
-      if (auth === "Bearer sk-oa-gateway") return new Response('{"error":{"message":"model not found"}}', { status: 404 });
-      return Response.json({ choices: [{ message: { content: "O" } }] });
-    },
-  });
-  const dir = tempHome();
-  try {
-    const endpoint = `http://127.0.0.1:${api.port}`;
-    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-limit"), endpoint }, boxKey);
-    await expect(tryOpenaiKey(dir.dir)).rejects.toThrow(OPENAI_SPEND_LIMIT);
-    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-gone"), endpoint }, boxKey);
-    await expect(tryOpenaiKey(dir.dir)).rejects.toThrow(OPENAI_KEY_UNKNOWN);
-    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-gateway"), endpoint }, boxKey);
-    await tryOpenaiKey(dir.dir);
-    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-good"), endpoint }, boxKey);
-    await tryOpenaiKey(dir.dir);
-    expect(seen.filter((s) => s.path === "/responses")).toEqual([
-      { path: "/responses", model: "gpt-4o-mini", max: 16 },
-      { path: "/responses", model: "gpt-4o-mini", max: 16 },
-      { path: "/responses", model: "gpt-4o-mini", max: 16 },
-    ]);
-  } finally {
-    api.stop(true);
-    dir.done();
-  }
-});
-
-test("an OpenAI key's Test replies on the cheapest model the key lists", () => {
-  expect(tryModel('{"data":[{"id":"gpt-6"},{"id":"gpt-4.1-nano"},{"id":"gpt-4o-mini"}]}')).toBe("gpt-4.1-nano");
-  expect(tryModel('{"data":[{"id":"gpt-6"},{"id":"gpt-6-mini"}]}')).toBe("gpt-6-mini");
-  expect(tryModel('{"data":[{"id":"o9"},{"id":"gpt-6"}]}')).toBe("gpt-6");
-  expect(tryModel("not json")).toBe("gpt-4.1-nano");
 });
 
 

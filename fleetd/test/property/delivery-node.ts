@@ -1,4 +1,4 @@
-// A stand-in node for the delivery property (delivery.test.ts): it speaks the session link to the hub's real executor
+// A stand-in node for the delivery property: it speaks the session link to the hub's real executor
 // as fleetd's node does, and keeps what the property checks against. No claude: a turn is a step the test takes.
 //
 // What it copies from the real node (src/node/sessions/index.ts):

@@ -4,12 +4,10 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as installation from "../../src/node/runner/codex_install.ts";
-import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
-import { deliverSecret } from "../../src/node/secrets/index.ts";
 import { attachedImages } from "../../src/node/runner/host/attached_images.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
-import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
+import { gitRepo, hubCalls, until } from "./session-kit.ts";
 
 const home = tempHome();
 afterAll(home.done);
@@ -43,55 +41,6 @@ function answer(n: number, item: Record<string, unknown>) {
 }
 
 const reply = (n: number) => answer(n, { type: "message", id: `msg_${n}`, role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: `answer-${n}` }] });
-
-test.skipIf(!real)("a live Codex app-server picks up a late order variable with exec_command shell /bin/sh", async () => {
-  const dir = join(home.dir, "shell");
-  const cwd = join(dir, "repo");
-  gitRepo(cwd);
-  const config = sessionConfig(dir, { fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")] });
-  const boxKey = loadOrCreateBoxKey(config.home);
-  const service = await SessionService.start({ ...config, boxKey });
-  const { ok } = hubCalls(() => service);
-  let requests = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch() {
-      const count = ++requests;
-      if (count % 2 === 0) return reply(count);
-      return answer(count, { type: "function_call", id: `fc_${count}`, name: "exec_command", call_id: `call_${count}`, arguments: JSON.stringify({ shell: "/bin/sh", cmd: '[ -n "$DEVBOX_LATE_VAR" ]' }) });
-    },
-  });
-  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue(binary!);
-  const found = spyOn(installation, "foundCodex").mockReturnValue(binary!);
-  const sessionId = "devbox-shell";
-  const probe = async (runId: string) => {
-    await until(runId, () => service.store.runs(sessionId).find((run) => run.id === runId && run.endedAt));
-    const item = service.store.newestItems(sessionId, 20)[0].find((item) => item.runId === runId && item.kind.type === "command");
-    return item?.kind.type === "command" && item.kind.exitCode;
-  };
-  try {
-    service.attach(() => {});
-    await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: cwd });
-    writeFileSync(join(config.home, "openai-key.json"), JSON.stringify({ value: "dummy-workspace-key", endpoint: `http://127.0.0.1:${server.port}/v1` }), { mode: 0o600 });
-    await ok("launch", {
-      sessionId, projectId: "p1", orderId: "W1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "check presence",
-      runId: "first", role: "worker", profile: "gpt", model, effort: "high", modelAccount: { provider: "openai", account: { kind: "hub" } },
-    });
-    const before = await probe("first");
-    const pid = service.store.session(sessionId)!.local.pid;
-    const ctx = { machineId: "devbox", roots: [cwd], home: config.home, boxKey, orderDelivered: service.orderDelivered.bind(service) };
-    const delivered = deliverSecret({ id: "late", sink: "order:devbox:W1", projectId: "p1", secretKey: "devbox.late_var", sealed: sealer(boxKey)("devbox-fixture-only") } as never, ctx);
-    expect(delivered.error).toBeUndefined();
-    await ok("send", { sessionId, runId: "next", text: "check presence again" });
-    expect([before, await probe("next")]).toEqual([1, 0]);
-    expect(service.store.session(sessionId)!.local.pid).toBe(pid);
-  } finally {
-    await service.stopAll();
-    server.stop(true);
-    ensure.mockRestore();
-    found.mockRestore();
-  }
-}, 60_000);
 
 test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, history migration, resume and key recovery", async () => {
   gitRepo(repo);

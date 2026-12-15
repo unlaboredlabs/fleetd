@@ -1,4 +1,4 @@
-// The delivery property's counterexamples (delivery.test.ts), kept as plain tests: each is an interleaving it found
+// The delivery property's counterexamples, kept as plain tests: each is an interleaving it found
 // that broke delivery, run through the same model (delivery-model.ts). Each failed before the fix named beside it.
 import { describe, test } from "bun:test";
 import { type Act, run } from "./delivery-model.ts";

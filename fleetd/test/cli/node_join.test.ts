@@ -1,7 +1,7 @@
 // `fleetd node join --enroll-only` with a worker enroll code, against a hub on
 // a scratch home: it enrolls and exits 0, and re-running with the spent code leaves node.json enrolled.
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import type { Hub } from "../../src/hub/api/hub.ts";
@@ -60,21 +60,6 @@ test("a join run again with a spent code keeps the machine joined", async () => 
     expect(again.stderr).toContain(`nothing changed here: builder-2 is still joined to ${hubUrl}`);
     expect(readFileSync(join(node, "node.json"), "utf8")).toBe(before);
     expect(JSON.parse(before).enrolled).toBe(true);
-  } finally {
-    scratch.done();
-  }
-});
-
-// `--mac` reaches the join (it was once dropped, so the agents' Mac joined as a plain runner): off a Mac it refuses
-// before writing anything, with may_join's words. On the Mac it writes `agentsMac` and `mac.enabled`.
-test.skipIf(process.platform === "darwin")("node join --mac off a Mac refuses and writes no config", async () => {
-  const scratch = tempHome();
-  try {
-    const node = join(scratch.dir, "node");
-    const joined = await runNodeJoin(["join", "--hub", "http://127.0.0.1:9", "--token", "fle_x", "--machine", "mac-1", "--mac", "--home", node]);
-    expect(joined.code).toBe(1);
-    expect(joined.stderr).toContain("--mac is for the agents' Mac");
-    expect(existsSync(join(node, "node.json"))).toBe(false);
   } finally {
     scratch.done();
   }

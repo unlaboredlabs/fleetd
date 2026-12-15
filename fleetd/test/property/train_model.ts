@@ -80,11 +80,6 @@ export class Model {
   private readonly watched = new Map<string, boolean>();
   /** Each `change.ci_failed`, as [pr, head]. */
   readonly reds: [number, string][] = [];
-  /** What a sequence reached, summed over a run (TRAIN_STATS=1 prints it): each kind of event that took effect. */
-  static readonly stats = new Map<string, number>();
-  private count(what: string): void {
-    Model.stats.set(what, (Model.stats.get(what) ?? 0) + 1);
-  }
 
   constructor(
     readonly setup: Setup,
@@ -112,7 +107,6 @@ export class Model {
         // Red CI, not a timeout: a timeout whose checks still run goes to the lead.
         if (c?.lastError?.startsWith("CI failed on ")) {
           this.reds.push([c.prNumber, c.headSha]);
-          this.count("red head");
         }
       }
       append(r, type, summary, data);
@@ -190,7 +184,6 @@ export class Model {
   /** The hub dies: the train's generation ends where it is, and a new one starts on the same store. */
   private die(why: string): void {
     this.trace.push(`  ✗ ${why}`);
-    this.count(why.split(" ").slice(0, 2).join(" "));
     this.train.stop();
     this.restarts++;
     const crash = this.crash;
@@ -210,7 +203,6 @@ export class Model {
           this.window = false;
           this.k.commitMain({ [`window-${this.i}.txt`]: "moved\n" });
           this.trace.push("  main moved inside the merge window");
-          this.count("window hit");
         }
         if (write && this.armed && --this.armed.left <= 0) {
           const { done } = this.armed;
@@ -259,7 +251,6 @@ export class Model {
     for (const m of this.members(n)) this.land(m, batch ? `batch #${n} ${landed}` : `train ${landed}`);
     if (this.setup.mode === "test_first" && tree(this.k, landed) !== tree(this.k, sha)) {
       this.untested.push([n, landed]);
-      this.count("untested landing");
     }
   }
 
@@ -268,7 +259,6 @@ export class Model {
     list.push(how);
     this.landings.set(pr, list);
     this.trace.push(`  #${pr} landed: ${how.slice(0, 40)}`);
-    this.count(`landed ${how.split(" ")[0]} (${this.setup.mode})`);
   }
 
   /** Whether PR `n` changes a file under person/ (each of its heads does, or none). */
@@ -371,7 +361,6 @@ export class Model {
         const at = pending[op.pick % Math.max(pending.length, 1)];
         if (at) {
           at[1].result = op.result;
-          this.count(`ci ${op.result}`);
         }
         return;
       }
@@ -480,7 +469,6 @@ export class Model {
   private end(): void {
     const k = this.k;
     const changes = this.train.records.list({ repo: REPO, limit: 200 });
-    for (const c of changes) this.count(`ends ${c.state}${c.state === "ready" ? `: ${(c.lastError ?? "").slice(0, 200)}` : ""}`);
     // Never doubled: each PR lands once at most.
     for (const [pr, list] of this.landings) if (list.length > 1) this.violations.push(`#${pr} landed ${list.length} times: ${list.join("; ")}`);
     // A merge with no CI on its tree is never left as tested.

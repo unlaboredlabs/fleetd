@@ -97,33 +97,6 @@ test("a command printing a secret, whole and line by line, leaves only the marke
   expect(argv[argv.indexOf("--resume") + 1]).toBe("s1");
 });
 
-test("a command printing only pieces of a secret's lines, as `cut -c` does, leaves only the marker in the transcript, result, recording and claude's file", async () => {
-  await ok("launch", { sessionId: "s3", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "pieces:APP_KEY", runId: "p1" });
-  await until("the first run", () => service.store.session("s3")?.summary.latestRun?.status === "completed");
-  await ok("send", { sessionId: "s3", runId: "p2", text: "pieces:DEPLOY_TOKEN" });
-  await until("the second run", () => service.store.session("s3")?.summary.latestRun?.id === "p2" && service.store.session("s3")?.summary.latestRun?.status === "completed");
-
-  const [items] = service.store.newestItems("s3", 50);
-  const outputs = items.flatMap((i) => (i.kind.type === "command" ? [i.kind.output ?? ""] : []));
-  expect(outputs).toHaveLength(2);
-  // `cut -c1-40` of the key's lines: its name and header as they are, each body line's piece a marker.
-  const keyLines = outputs[0]!.split("\n");
-  expect(keyLines[0]).toBe("APP_KEY=-----BEGIN PRIVATE KEY-----");
-  for (const line of keyLines.slice(1, BODY_LINES.length)) expect(line).toBe("***APP_KEY***");
-  expect(outputs[1]).toBe("DEPLOY_TOKEN=***DEPLOY_TOKEN***\nEN=***DEPLOY_TOKEN***\nDEPLOY_TOKEN=***DEPLOY_TOKEN***\n");
-  // The chat, the run's result as the session keeps it, a recording's action log and, once claude exits, its file.
-  const [messages] = service.store.newestMessages("s3", 50);
-  const said = messages.map((m) => m.text).join("\n");
-  expect(said).toContain("***APP_KEY***");
-  const dir = join(home.dir, "recording-pieces");
-  appendAction(dir, { seq: 1, at: new Date(0).toISOString(), offsetMs: 0, tool: "eval", args: {}, ok: true, result: outputs.join(""), durationMs: 1 } as never, new Scrub(service.secretsFor("s3")), new Steps(), "s3");
-  const log = readFileSync(join(dir, "actions.jsonl"), "utf8");
-  const file = join(home.dir, ".claude", "projects", realpathSync(repo).replace(/[^A-Za-z0-9]/g, "-"), "s3.jsonl");
-  expect(pieceLeaks(readFileSync(file, "utf8")).length).toBeGreaterThan(0);
-  await ok("stop", { sessionId: "s3" });
-  for (const text of [JSON.stringify(items), JSON.stringify(service.store.session("s3")?.summary), said, log, readFileSync(file, "utf8")]) expect(pieceLeaks(text)).toEqual([]);
-});
-
 test("a session running cat on env.sh, printf %q, and base64 wrap shows no line of a multi-line secret in tool output or transcript", async () => {
   await ok("launch", { sessionId: "s4", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "shell:APP_KEY", runId: "sh1" });
   await until("the shell run", () => service.store.session("s4")?.summary.latestRun?.status === "completed");

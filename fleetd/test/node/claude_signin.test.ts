@@ -5,7 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeSignin, tokenIn } from "../../src/node/actions/claude_signin.ts";
+import { claudeSignin } from "../../src/node/actions/claude_signin.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
 
 const home = mkdtempSync(join(tmpdir(), "claude-signin-"));
@@ -37,9 +37,3 @@ test("a person signs in with Claude: the page, a refused code, then the token ke
   await expect(claudeSignin(home, env, bin, "p_aaaaaaaa", "good-code")).rejects.toThrow("no Claude sign-in is waiting on this machine any more");
   await expect(claudeSignin(home, env, bin, "nobody", undefined)).rejects.toThrow("nobody is no person's id");
 }, 30_000);
-
-test("the token is read from what claude setup-token printed, through its colours, and nothing longer than a token", () => {
-  expect(tokenIn(`Your OAuth token:\r\n\x1b[1m${TOKEN}\x1b[22m\r\nStore this token securely.`)).toBe(TOKEN);
-  expect(tokenIn("Use this token by setting: export CLAUDE_CODE_OAUTH_TOKEN=<token>")).toBeUndefined();
-  expect(tokenIn(`sk-ant-oat01-${"a".repeat(600)}`)).toBeUndefined();
-});

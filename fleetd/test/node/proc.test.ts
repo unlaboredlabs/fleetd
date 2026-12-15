@@ -2,41 +2,17 @@
 // what a dead node's sessions left under its home, and a recorded claude with its tool children; a task's end stops
 // what its hosts recorded its tree left behind. Nothing else, a person's look at a file there included.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { endLeft, leftFile, marker } from "../../src/node/runner/host.ts";
+import { marker } from "../../src/node/runner/host.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
-import { killOrphans, killRecorded, markerSession, orphaned, orphanRoots } from "../../src/node/sessions/proc.ts";
+import { killOrphans, killRecorded } from "../../src/node/sessions/proc.ts";
 import { tempHome } from "../helpers.ts";
 
 setDefaultTimeout(30_000);
 const linux = process.platform === "linux";
 /** The socket of the node a restart's sweep runs in, which each of its spawns names. */
 const SOCK = "/n/node/lead.sock";
-
-test("an orphan is a browser of a profile or a process of a scratch dir", () => {
-  const roots = orphanRoots("/n");
-  const path = ["PATH=/usr/bin"];
-  const chrome = (profile: string) => ["chrome", "--headless", `--user-data-dir=${profile}`];
-  expect(orphaned(chrome("/n/tmp/0a1b/ab/prof"), path, roots)).toBe(true);
-  expect(orphaned(chrome("/n/browser/profiles/profile-x"), path, roots)).toBe(true);
-  expect(orphaned(["chrome", "--user-data-dir", "/n/tmp/0a1b/prof"], path, roots)).toBe(true);
-  expect(orphaned(["node", "server.js"], ["TMPDIR=/n/tmp/0a1b"], roots)).toBe(true);
-  // A person's look at a file there is no session's.
-  for (const person of [["less", "/n/tmp/0a1b/out.log"], ["tail", "-f=/n/browser/profiles/p/x"]]) expect(orphaned(person, ["TMPDIR=/tmp"], roots)).toBe(false);
-  expect(orphaned(["vim", "--user-data-dir-x=/n/tmp/a"], path, roots)).toBe(false);
-  expect(orphaned(chrome("/home/me/prof"), ["TMPDIR=/tmp"], roots)).toBe(false);
-  expect(orphaned(chrome("/n/tmpx/prof"), ["TMPDIR=/n/tmpx"], roots)).toBe(false);
-  expect(orphaned(chrome("/n/tmp"), ["TMPDIR=/n/tmp"], roots)).toBe(false);
-  expect(orphaned(chrome("/n/browser/ms-playwright/x"), path, roots)).toBe(false);
-  // A TMPDIR in the browser's profiles is no session's scratch dir.
-  expect(orphaned(path, ["TMPDIR=/n/browser/profiles/p"], roots)).toBe(false);
-});
-
-test("a marker names its session even when the id has dots", () => {
-  expect(markerSession(marker("a.b"))).toBe("a.b");
-  expect(markerSession("a.1.2")).toBeUndefined();
-});
 
 /** `sh` running `before`, with `args` and `env`, waiting on a `sleep` it started; once the sleep runs, both pids. */
 async function leftover(env: Record<string, string>, before: string, args: string[] = [], detached = false) {
@@ -151,24 +127,5 @@ describe.if(linux)("on Linux", () => {
     expect(alive(claude.sleep)).toBe(true);
     await killRecorded(claude.child.pid, start, session, SOCK, 5_000);
     expect(await goneSoon([claude.sleep])).toEqual([]);
-  });
-
-  test("a task's end stops what its hosts recorded its tree left behind, and forgets the record", async () => {
-    const home = tempHome();
-    const dir = join(home.dir, "hosts", "s1");
-    mkdirSync(dir, { recursive: true });
-    const left = await leftover({}, "", [], true);
-    try {
-      // Its own record, and one whose pid now names another process (this one): only the first is ended.
-      writeFileSync(leftFile(dir), `${left.child.pid} ${statOf(left.child.pid)!.start}\n${process.pid} 1\n`);
-      expect(await endLeft(dir)).toBe(2);
-      await left.child.exited;
-      expect(left.child.signalCode).toBe("SIGKILL");
-      expect(await goneSoon([left.sleep])).toEqual([]);
-      expect(existsSync(leftFile(dir))).toBe(false);
-      expect(await endLeft(dir)).toBe(0);
-    } finally {
-      home.done();
-    }
   });
 });

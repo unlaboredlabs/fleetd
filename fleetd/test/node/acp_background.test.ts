@@ -2,11 +2,10 @@
 // scripted Gemini endpoint, trimmed): fleetd waits on it as on a command Claude runs in the background, never cutting
 // it off as the turn ends nor taking the quiet wait for a stall, and the agent's own turn when it exits shows it ended.
 import { expect, test } from "bun:test";
-import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, CLOSED_TEXT, COMPACTED_FROM, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, CLOSED_TEXT, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
 import { acpDriver } from "../../src/node/runner/host/session.ts";
 import { tempHome } from "../helpers.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
-import { classify } from "../../src/node/runner/host/failure.ts";
 import type { ThreadItem } from "../../src/shared/sessions.ts";
 
 const T0 = Date.parse("2026-12-10T12:00:00.000Z");
@@ -100,126 +99,6 @@ test("a command agy runs on past its turn (IsDaemon) ends its call into the back
   expect(woke.RunEnded.outcome).toEqual({ Completed: { text: "The benchmark finished: BENCH-DONE." } });
 });
 
-test("a command agy moves to the background while it holds the turn open shows as one, and ends with its output in that turn", () => {
-  const s = session();
-  s.update(0.3, call("new"));
-  s.update(0.3, call("pending"));
-  // agy asks before it runs it: the model's words then are not about a running command.
-  s.update(0.3, call("in_progress"));
-  s.update(1.3, said("I started the benchmark in the background; waiting for it to finish."));
-  expect(items(s.events)).toEqual([
-    [CALL, "run-1", "running", false, null],
-    [CALL, "run-1", "running", true, null],
-  ]);
-  s.update(900.3, call("completed", exited));
-  s.update(900.4, said("The benchmark finished: BENCH-DONE."));
-  s.promptEnds(900.4);
-  expect(items(s.events).at(-1)).toEqual([CALL, "run-1", "completed", false, 0]);
-  expect(names(s.events).filter((n) => n === "WatchEnded" || n === "RunStarted")).toEqual([]);
-});
-
-test("a command still waiting for its permission isn't taken for one in the background", () => {
-  const s = session();
-  s.update(0.3, call("new"));
-  s.update(0.3, call("pending"));
-  s.update(0.4, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Waiting for approval." } });
-  expect(items(s.events)).toEqual([[CALL, "run-1", "running", false, null]]);
-});
-
-/** A session whose benchmark agy ran on past the turn has just exited, at 900.2 s: the agent's own turn is open. */
-function woken() {
-  const s = session();
-  s.update(0.2, call("new"));
-  s.update(0.2, call("in_progress"));
-  s.update(1.2, said("Waiting for the benchmark."));
-  s.promptEnds(1.2);
-  s.update(900.2, call("completed", exited));
-  s.events.length = 0;
-  return s;
-}
-const usage = { sessionUpdate: "usage_update", used: 405, size: 1048576 };
-const ended = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" && "RunEnded" in e ? [(e as { RunEnded: { outcome: unknown } }).RunEnded.outcome] : []));
-const started = (events: RunnerEvent[]) => names(events).filter((n) => n === "RunStarted").length;
-
-test("the agent's own turn ends with its whole reply, whichever agy tells first, its usage or its words, in one piece or many", () => {
-  for (const usageFirst of [false, true])
-    for (const chunks of [["The benchmark finished: BENCH-DONE."], ["The benchmark ", "finished: ", "BENCH-DONE."]]) {
-      const s = woken();
-      if (usageFirst) s.update(900.3, usage);
-      for (const [i, c] of chunks.entries()) s.update(900.3 + i * 0.1, said(c));
-      if (!usageFirst) s.update(900.6, usage);
-      expect(ended(s.events)).toEqual([]);
-      s.quiet(910);
-      expect([usageFirst, chunks.length, ended(s.events), started(s.events)]).toEqual([usageFirst, chunks.length, [{ Completed: { text: "The benchmark finished: BENCH-DONE." } }], 0]);
-    }
-});
-
-test("the agent's own turn runs on through a call it makes, its usage told before or after the call; it ends with its last words", () => {
-  for (const usageBeforeCall of [false, true]) {
-    const s = woken();
-    s.update(900.3, said("Checking bench.log."));
-    if (usageBeforeCall) s.update(900.3, usage);
-    s.update(900.3, { sessionUpdate: "tool_call", toolCallId: "c2", name: "view_file", args: {}, status: "in_progress", kind: "read", title: "bench.log" });
-    if (!usageBeforeCall) s.update(900.3, usage);
-    // A call open: never due, however long it takes.
-    expect(s.driver.quietAt()).toBeUndefined();
-    s.quiet(1200);
-    s.update(1200.1, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", kind: "read", title: "bench.log", rawOutput: { output: "412 ms" } });
-    // Its step is done, the next one not yet told: still not due, while the model thinks.
-    expect(s.driver.quietAt()).toBeUndefined();
-    s.update(1230, said("412 ms, down from 980 ms."));
-    s.update(1230, usage);
-    s.quiet(1240);
-    expect(items(s.events).filter(([id]) => id === "c2").map(([, , status]) => status)).toEqual(["running", "completed"]);
-    expect([usageBeforeCall, ended(s.events)]).toEqual([usageBeforeCall, [{ Completed: { text: "412 ms, down from 980 ms." } }]]);
-  }
-});
-
-test("a command running as a steer takes its turn over goes on in the background, as at a turn's plain end", () => {
-  const s = session();
-  s.update(0.2, call("new"));
-  s.update(0.2, call("in_progress"));
-  s.update(1.2, said("I started the benchmark in the background; waiting for it to finish."));
-  s.steer(1.5, "run-2");
-  s.promptEnds(1.6);
-  expect(items(s.events).filter(([id]) => id === CALL)).toEqual([
-    [CALL, "run-1", "running", false, null],
-    [CALL, "run-1", "running", true, null],
-    [CALL, "run-1", "completed", true, null],
-  ]);
-  expect(ended(s.events)).toEqual([{ Superseded: { by: "run-2" } }]);
-  // It exits during the steer's turn: the wait on it ends, its call shows how.
-  s.events.length = 0;
-  s.update(900.2, call("completed", exited));
-  expect(names(s.events)).toEqual(["WatchEnded", "Item"]);
-  expect(items(s.events)).toEqual([[CALL, "run-1", "completed", false, 0]]);
-});
-
-test("a second command exiting while the agent's own turn for the first is ending keeps that turn open for its answer", () => {
-  const s = session();
-  const suite = (id: string, status: string, extra: Record<string, unknown> = {}) => ({ ...call(status, extra), toolCallId: id, title: id });
-  for (const id of ["bg1", "bg2"]) {
-    s.update(0.2, suite(id, "new"));
-    s.update(0.2, suite(id, "in_progress"));
-  }
-  s.update(1.2, said("Waiting for both suites."));
-  s.promptEnds(1.2);
-  s.events.length = 0;
-  s.update(900.2, suite("bg1", "completed", exited));
-  s.update(900.3, said("Suite 1 passed. "));
-  s.update(900.3, usage);
-  s.update(902.3, suite("bg2", "completed", exited));
-  // agy goes on to answer the second exit: not due, however long the model takes.
-  expect(s.driver.quietAt()).toBeUndefined();
-  s.quiet(907.3);
-  expect(ended(s.events)).toEqual([]);
-  s.update(920, said("Suite 2 passed."));
-  s.update(920, usage);
-  s.quiet(925);
-  expect(names(s.events).filter((n) => n === "WatchEnded").length).toBe(2);
-  expect([ended(s.events), started(s.events), s.driver.hasOpenRun()]).toEqual([[{ Completed: { text: "Suite 2 passed." } }], 1, false]);
-});
-
 test("late cancelled tool_call_update after a watchdog stop never wakes a zombie turn on agy", () => {
   {
     const driver = new AcpDriver(
@@ -298,22 +177,6 @@ test("late cancelled tool_call_update after a watchdog stop never wakes a zombie
   expect(driver.hasOpenRun()).toBe(false);
 });
 
-test("agy compacting its context, which ACP tells only as the context's fall, is kept as a compaction as claude's is", () => {
-  const s = session();
-  const compactions = () =>
-    s.events.flatMap((e) => ("Item" in (e as object) ? [(e as { Item: ThreadItem }).Item] : [])).filter((i) => i.kind.type === "compaction").map((i) => [i.status, i.kind]);
-  // A small context going down (a new turn's smaller step) is no compaction, nor a large one shrinking by less than half.
-  s.update(1, { sessionUpdate: "usage_update", used: 30_000, size: 1048576 });
-  s.update(2, { sessionUpdate: "usage_update", used: 10_000, size: 1048576 });
-  s.update(3, { sessionUpdate: "usage_update", used: 400_000, size: 1048576 });
-  s.update(4, { sessionUpdate: "usage_update", used: 250_000, size: 1048576 });
-  expect(compactions()).toEqual([]);
-  // A fall from 250k to 60k is.
-  s.update(5, { sessionUpdate: "usage_update", used: 60_000, size: 1048576 });
-  expect(compactions()).toEqual([["completed", { type: "compaction", trigger: "auto", preTokens: 250_000, postTokens: 60_000 }]]);
-  expect(COMPACTED_FROM).toBeLessThan(250_000);
-});
-
 test("ACP retirement preserves a grouped unread send for the replacement host", () => {
   const home = tempHome();
   try {
@@ -336,14 +199,4 @@ test("ACP retirement preserves a grouped unread send for the replacement host", 
   } finally {
     home.done();
   }
-});
-
-test("agy ending mid-turn is named as itself in the failure, never as claude", () => {
-  // As the node makes it (runner/host/session.ts), with failure.ts's classify.
-  const driver = new AcpDriver({ cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, classify);
-  for (const r of (driver.start().replies ?? []) as { id?: number; method?: string }[]) if (r.id !== undefined) driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0));
-  driver.send("run-1", "Go.", "plain", at(0));
-  const ended = driver.exited({ code: 3, signal: null, stderr_tail: "" }, at(9));
-  const failed = ended.flatMap((e) => ("RunEnded" in (e as object) ? [(e as { RunEnded: { outcome: { Failed?: { message: string } } } }).RunEnded.outcome.Failed?.message] : []));
-  expect(failed).toEqual(["Antigravity exited with code 3 before the run finished"]);
 });

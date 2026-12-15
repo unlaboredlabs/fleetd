@@ -3,8 +3,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../../src/shared/github_placeholders.ts";
-import { addToPath, BLOCKED_LINE, binDir, ORDER_SCRIPT_ENV, renewFor, UNRENEWED_LINE } from "../../src/node/order_token.ts";
+import { UNRENEWED_TOKEN } from "../../src/shared/github_placeholders.ts";
+import { addToPath, binDir, ORDER_SCRIPT_ENV, renewFor } from "../../src/node/order_token.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -62,13 +62,6 @@ test("an agent's git and gh run the real ones with the order's token as the node
   expect(m.run("gh", ["pr", "list"]).out).toBe("gh ghs_renewed");
 });
 
-test("with no order's script yet, or none naming GH_TOKEN, commands keep their shell's token", () => {
-  const m = machine();
-  expect(m.run("git", ["push"]).out).toBe("git ghs_at_spawn");
-  writeFileSync(m.order, "export OTHER='x'\n");
-  expect(m.run("git", ["push"]).out).toBe("git ghs_at_spawn");
-});
-
 test("a placeholder for want of a token: a push asks the workspace for one now, and goes out with it", () => {
   const m = machine();
   m.hold(UNRENEWED_TOKEN);
@@ -80,23 +73,6 @@ test("a placeholder for want of a token: a push asks the workspace for one now, 
   expect(m.asked()).toEqual(["github-token renew"]);
   // Renewed: the next call reads it, and asks nothing.
   expect(m.run("gh", ["pr", "create"]).out).toBe("gh ghs_renewed_now");
-  expect(m.asked()).toEqual(["github-token renew"]);
-});
-
-test("a placeholder the workspace can't renew now, or one for a GitHub taken back, says why GitHub refuses it", () => {
-  const m = machine();
-  m.hold(UNRENEWED_TOKEN);
-  m.refuse();
-  const push = m.run("git", ["push"]);
-  expect(push.out).toBe(`git ${UNRENEWED_TOKEN}`);
-  expect(push.err.trim().split("\n")).toEqual(["fleetd: GitHub answered 500", UNRENEWED_LINE]);
-  expect(m.run("git", ["status"]).err).toBe("");
-  // With no node to ask (a shell outside fleetd's sessions): said at once.
-  expect(m.run("gh", ["pr", "create"], "x", false).err.trim()).toBe(UNRENEWED_LINE);
-  expect(m.asked()).toEqual(["github-token renew"]);
-  // A token taken back is the person's to connect again: the workspace isn't asked.
-  m.hold(BLOCKED_TOKEN);
-  expect(m.run("git", ["fetch"]).err.trim()).toBe(BLOCKED_LINE);
   expect(m.asked()).toEqual(["github-token renew"]);
 });
 

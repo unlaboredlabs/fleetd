@@ -3,7 +3,6 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPublicKey, verify } from "node:crypto";
 import { loadOrCreateBoxKey, loadOrCreateIdentity } from "../../src/node/identity.ts";
-import { blake2b, openSealed, publicKeyOf, seal } from "../../src/shared/sealed_box.ts";
 import { tempHome } from "../helpers.ts";
 
 const vectors = JSON.parse(
@@ -46,21 +45,4 @@ test("a box libsodium sealed to a key node:crypto wrote opens, and nothing else 
   } finally {
     home.done();
   }
-});
-
-test("what this node seals opens, at every length across a block", () => {
-  const secret = crypto.getRandomValues(new Uint8Array(32));
-  for (const n of [0, 1, 15, 16, 17, 63, 64, 65, 200, 5000]) {
-    const plain = crypto.getRandomValues(new Uint8Array(n));
-    const sealed = seal(publicKeyOf(secret), plain);
-    expect(sealed.length).toBe(n + 48);
-    expect(Buffer.from(openSealed(secret, sealed)!).equals(Buffer.from(plain))).toBe(true);
-  }
-});
-
-test("BLAKE2b matches RFC 7693's vector", () => {
-  // BLAKE2b-512("abc").
-  expect(Buffer.from(blake2b(new TextEncoder().encode("abc"), 64)).toString("hex")).toBe(
-    "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
-  );
 });

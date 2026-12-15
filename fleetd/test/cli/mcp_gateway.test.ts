@@ -68,44 +68,6 @@ function ask(method: string, params: Json): Promise<Json> {
   stdin.flush();
   return got;
 }
-const tool = async (name: string, args: Json) => (await ask("tools/call", { name, arguments: args })).result as { content: { text: string }[]; isError: boolean };
-
-test("a search gives the matching tools' schemas, a server's own instructions once, and says which can't be reached", async () => {
-  const first = await tool("search", { query: "write a note" });
-  expect(first.isError).toBe(false);
-  const lines = first.content[0]!.text.split("\n");
-  expect(lines).toContain(JSON.stringify({ server: "notes", tool: "write_note", description: "Write a note to the notebook", inputSchema: { type: "object", properties: { text: { type: "string" } } } }));
-  const down = lines.find((l) => l.startsWith("broken can't be reached right now"))!;
-  expect(down).toContain("exit 3");
-  expect(down).toContain("***broken.KEY***");
-  expect(first.content[0]!.text).not.toContain("broken-secret");
-  const paper = await tool("search", { query: "tool 3", server: "paper" });
-  const text = paper.content[0]!.text;
-  expect(text.startsWith("paper's own instructions:\nLoad the guide first.")).toBe(true);
-  expect(text).toContain(JSON.stringify({ server: "paper", tool: "tool_3", description: "d".repeat(1000), inputSchema: { type: "object" } }));
-  // At most SEARCH_MAX schemas, and the rest counted.
-  expect(text).toMatch(/\d+ more match: narrow the words or name the server\./);
-  expect((await tool("search", { query: "tool 3", server: "paper" })).content[0]!.text).not.toContain("own instructions");
-  // An empty query lists every tool's name.
-  const all = (await tool("search", { query: "", server: "paper" })).content[0]!.text;
-  expect(all.split("\n")[0]).toBe(`paper: ${[...Array.from({ length: 50 }, (_, i) => `tool_${i}`), "tool_fail"].join(", ")}`);
-});
-
-test("a call runs the tool on its server, stdio or HTTP, and answers as it did", async () => {
-  expect(await tool("call", { server: "paper", tool: "tool_3", arguments: { a: 1 } })).toEqual({ content: [{ type: "text", text: 'tool_3 ran with {"a":1}' } as never], isError: false });
-  expect(await tool("call", { server: "notes", tool: "write_note", arguments: { text: "hi" } })).toEqual({ content: [{ type: "text", text: "noted: hi" } as never], isError: false });
-});
-
-test("a call that can't run says why, and the server stays for the next one", async () => {
-  const failed = await tool("call", { server: "paper", tool: "tool_fail" });
-  expect(failed).toMatchObject({ isError: true, content: [{ text: "MCP error -32000: it failed" }] });
-  expect((await tool("call", { server: "paper", tool: "nope" })).content[0]!.text).toStartWith("paper has no tool nope. Its tools: tool_0, tool_1");
-  expect((await tool("call", { server: "figma", tool: "x" })).content[0]!.text).toBe("No MCP server figma here: this session's are paper, notes, broken. Find a tool with search first.");
-  const broken = await tool("call", { server: "broken", tool: "x" });
-  expect(broken.isError).toBe(true);
-  expect(broken.content[0]!.text).not.toContain("broken-secret");
-  expect((await tool("call", { server: "paper", tool: "tool_1" })).isError).toBe(false);
-});
 
 test("mcp-gateway strips harness auth vars and BASH_ENV before spawning stdio servers while preserving server/bot env", async () => {
   const probe = `

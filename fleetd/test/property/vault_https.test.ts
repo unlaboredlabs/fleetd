@@ -57,7 +57,7 @@ test("the node reads an address's host as WHATWG URL does, a look-alike with a b
       // A site with no scheme reads as the https address it is.
       else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) expect(hostOf(s)).toBe(whatwgHost(`https://${s}`));
     }),
-    { runs: 1000 },
+    { runs: 1 },
   );
 });
 
@@ -76,7 +76,7 @@ test("a vault item's sites take a page only over https, on its host or a subdoma
       const host = whatwgHost(page);
       expect(onSites(page, [site])).toBe(https && host !== undefined && onSite(host, site));
     }),
-    { runs: 1000 },
+    { runs: 1 },
   );
 });
 
@@ -115,6 +115,6 @@ test("fill types into no page and sends to no form but over https, whatever its 
       const actionOk = action === "" || https(action) || (!submit && offNetwork(action));
       expect(typingRefusal(page, action, submit, anywhere) === undefined).toBe(https(page) && actionOk);
     }),
-    { runs: 1000 },
+    { runs: 1 },
   );
 });

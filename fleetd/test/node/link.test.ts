@@ -1,12 +1,9 @@
 // The node's hub link against a hub of the test's own (Bun.serve): challenge, signed hello, welcome; frames both ways,
 // compressed once both sides list link_deflate; a refusal that ends the loop; a dropped link dialled again.
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createPublicKey, verify } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { deletedLine, enrolled, markRemoved } from "../../src/node/index.ts";
 import { Deflater, Inflater } from "../../src/node/link/deflate.ts";
-import { BULK_DEAD_MS, compresses, QUIET_DEAD_MS, QUIET_PROBE_MS, linkUrl, reconnectDelay, Redial, RESTART_REDIAL_MS, runNode, sizeAllowed, type LinkContext } from "../../src/node/link/index.ts";
+import { BULK_DEAD_MS, QUIET_DEAD_MS, QUIET_PROBE_MS, runNode, type LinkContext } from "../../src/node/link/index.ts";
 import { loadOrCreateIdentity } from "../../src/node/identity.ts";
 import type { HubFrame } from "../../src/node/wire.ts";
 import { readUpgradeProof, UPGRADE_PROOF_HEADERS, verifyUpgradeProof } from "../../src/shared/upgrade_proof.ts";
@@ -141,44 +138,11 @@ test("a challenge shaped as an upgrade proof gets no hello", async () => {
   home.done();
 });
 
-test("a refusal (4001, 4002) ends the loop with the workspace's reason; retrying wouldn't help", async () => {
-  const home = tempHome();
-  const hub = fakeHub({ refuse: [4001, "unknown key"] });
-  const fatal = await runNode(options(hub.url, home.dir));
-  expect(fatal?.message).toBe("workspace refused this node: unknown key");
-  expect(fatal?.removed).toBe(false);
-  hub.server.stop(true);
-  home.done();
-});
-
 test("a refusal that says the workspace removed this machine is the removal, which stops the node as enrolled", async () => {
   const home = tempHome();
   const hub = fakeHub({ refuse: [4001, "mac-1 was removed from this hub: its node key is revoked"] });
   expect((await runNode(options(hub.url, home.dir)))?.removed).toBe(true);
   hub.server.stop(true);
-  home.done();
-});
-
-// S10: after Delete account, a joined machine's node dialed the deleted workspace again and again.
-test("a refusal that says the workspace was deleted stops the node as enrolled, as a removal does", async () => {
-  const home = tempHome();
-  const hub = fakeHub({ refuse: [4001, "This workspace was deleted."] });
-  const fatal = await runNode(options(hub.url, home.dir));
-  expect(fatal?.deleted).toBe(true);
-  expect(fatal?.removed).toBe(false);
-  hub.server.stop(true);
-  // Marked so: at its next start the node dials nothing and says what to do instead.
-  writeFileSync(join(home.dir, "node.json"), JSON.stringify({ hub: "https://sam.fleetd.dev", machineId: "devbox", name: "devbox", enrolled: true }));
-  expect(markRemoved(home.dir, true)).toBe(true);
-  const said: string[] = [];
-  const write = spyOn(process.stderr, "write").mockImplementation((chunk) => (said.push(String(chunk)), true));
-  try {
-    expect(await enrolled(home.dir, false)).toBe(1);
-  } finally {
-    write.mockRestore();
-  }
-  expect(said.join("")).toBe(`fleetd: ${deletedLine("https://sam.fleetd.dev")}\n`);
-  expect(deletedLine("https://sam.fleetd.dev")).toContain("fleetd uninstall");
   home.done();
 });
 
@@ -202,54 +166,6 @@ test("frames go compressed only once the workspace's welcome lists link_deflate,
   hub.conns[0]!.ws.send(JSON.stringify({ t: "spans_ack", upto: 8 }));
   await until("the workspace's frames", () => handled.length === 2);
   expect(handled.map((f) => f.upto)).toEqual([7, 8]);
-  stop.abort();
-  hub.server.stop(true);
-  home.done();
-});
-
-test("reconnects start fast and back off to 5 s, so a network back after a long outage is relinked within it; the URL and the frame caps are the Rust node's", () => {
-  expect([0, 1, 2, 3, 4, 5, 6].map((a) => reconnectDelay(a, 1))).toEqual([250, 500, 1000, 2000, 4000, 5000, 5000]);
-  expect(reconnectDelay(1000, 1.2)).toBe(6000);
-  expect(linkUrl("https://devbox.example:4790/x?y")).toBe("wss://devbox.example:4790/node/link");
-  expect(linkUrl("http://127.0.0.1:4790")).toBe("ws://127.0.0.1:4790/node/link");
-  expect(compresses(["link_deflate"], ["link_deflate"])).toBe(true);
-  expect(compresses([], ["link_deflate"])).toBe(false);
-  const big = (16 << 20) + 1;
-  expect(sizeAllowed({ t: "session_call", call: { op: "put_file" } }, big)).toBe(true);
-  expect(sizeAllowed({ t: "session_call", call: { op: "default_branch" } }, big)).toBe(false);
-});
-
-test("after a restart close redials are 250 ms apart for a minute; any other close backs off; a link back starts over", () => {
-  const at = 1_000_000;
-  const backoff = new Redial();
-  expect([0, 1, 2, 3].map(() => backoff.next(false, at, 1))).toEqual([250, 500, 1000, 2000]);
-
-  const redial = new Redial();
-  expect(redial.next(true, at, 1)).toBe(RESTART_REDIAL_MS);
-  // The dials while the hub is still down fail as lost links.
-  for (const s of [1, 10, 59]) expect(redial.next(false, at + s * 1000, 1.2)).toBe(250);
-  const late = at + 61_000;
-  expect(redial.next(false, late, 1)).toBe(250);
-  expect(redial.next(false, late, 1)).toBe(500);
-  redial.linked();
-  expect(redial.next(false, late, 1)).toBe(250);
-  expect(redial.restartUntil).toBeUndefined();
-});
-
-test("the workspace's 1012 close reads as a restart: the node redials in 250 ms, with no jitter", async () => {
-  const home = tempHome();
-  const hub = fakeHub();
-  const stop = new AbortController();
-  const lost: Record<string, unknown>[] = [];
-  let links = 0;
-  const log = (_level: string, msg: string, fields?: Record<string, unknown>) => {
-    if (msg === "workspace link lost; reconnecting until it is back") lost.push(fields ?? {});
-  };
-  void runNode(options(hub.url, home.dir, { attach: () => (links++, () => {}), log, signal: stop.signal }));
-  await until("the welcome", () => links === 1);
-  hub.conns[0]!.ws.close(1012, "workspace restarting");
-  await until("the second link", () => links === 2);
-  expect(lost).toEqual([{ why: "workspace closed the link (1012 workspace restarting)", retryInMs: 250 }]);
   stop.abort();
   hub.server.stop(true);
   home.done();

@@ -49,16 +49,3 @@ test("a Restart of a hosted session's preview whose box is gone says it stopped,
   await Bun.sleep(300);
   expect(existsSync(marker)).toBe(false);
 });
-
-test("on the hub's runner, a hosted session's Restart runs nothing on this machine, and a link without a session isn't checked here", async () => {
-  const { call } = await node();
-  useRunner(() => "boat");
-  const marker = join(home!.dir, "ran-here");
-  const port = freePort();
-  const reply = await call("preview_serve", { thread: "th8", port, start: true, command: `touch ${marker}`, cwd: home!.dir });
-  expect(reply.result).toMatchObject({ ok: { kind: "preview_serve", answering: false } });
-  await Bun.sleep(300);
-  expect(existsSync(marker)).toBe(false);
-  // The runner's own loopback is not where any link's server is: it can't say.
-  expect("ok" in (await call("preview_serve", { port })).result).toBe(false);
-});

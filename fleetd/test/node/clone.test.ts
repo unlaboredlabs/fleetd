@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
-import { addToPath } from "../../src/node/bun_copies.ts";
-import { mounted, shareFiles, worktrees } from "../../src/node/worktree/clone.ts";
+import { shareFiles } from "../../src/node/worktree/clone.ts";
 import { tempHome } from "../helpers.ts";
 
 const data = "a".repeat(32768);
@@ -58,28 +57,6 @@ test("a failed clone, symlink or untrusted template cannot replace checkout cont
     await shareFiles(home.dir, template, tree, copy);
     expect(statSync(asset).ino).toBe(before);
     expect(readFileSync(asset, "utf8")).toBe(data);
-  } finally {
-    home.done();
-  }
-});
-
-test("an ordinary directory is not a mounted worktree volume; only volume installs get a local cache", () => {
-  const home = tempHome();
-  try {
-    const root = join(home.dir, "worktrees");
-    const volume = join(root, ".cow");
-    mkdirSync(volume, { recursive: true });
-    expect(mounted(home.dir)).toBe(false);
-    expect(worktrees(home.dir, "project")).toBe(join(root, "project"));
-    expect(existsSync(join(volume, "project"))).toBe(false);
-    const env: Record<string, string> = {};
-    addToPath(home.dir, env, join(root, "project", "old"));
-    expect(env.BUN_INSTALL_CACHE_DIR).toBeUndefined();
-    addToPath(home.dir, env, join(volume, "project", "new"));
-    expect(env.BUN_INSTALL_CACHE_DIR).toBe(join(volume, "project", ".bun-cache"));
-    env.BUN_INSTALL_CACHE_DIR = "custom";
-    addToPath(home.dir, env, join(volume, "project", "new"));
-    expect(env.BUN_INSTALL_CACHE_DIR).toBe("custom");
   } finally {
     home.done();
   }

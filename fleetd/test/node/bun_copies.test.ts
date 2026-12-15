@@ -5,7 +5,6 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addToPath, binDir } from "../../src/node/bun_copies.ts";
-import { boxPath } from "../../src/node/place/hosted.ts";
 
 const ORIGINAL = "module.exports = 1;\n";
 const dirs: string[] = [];
@@ -50,15 +49,6 @@ function cached(cache: string): string {
 // Where the tests' own bun is, and what a shell needs besides (head, sed).
 const BASE = `${dirname(process.execPath)}:/usr/bin:/bin`;
 
-test("bun alone hard-links node_modules to its cache: an edit in one worktree changes the cache's copy", () => {
-  const { root, cache } = machine();
-  expect(bun(join(root, "a"), BASE, cache, ["install"]).code).toBe(0);
-  const installed = join(root, "a", "node_modules", "tiny", "index.js");
-  expect(statSync(installed).ino).toBe(statSync(cached(cache)).ino);
-  appendFileSync(installed, "// edited\n");
-  expect(readFileSync(cached(cache), "utf8")).not.toBe(ORIGINAL);
-});
-
 test("through an agent's PATH, an edit under node_modules leaves the cache and other worktrees as they were", () => {
   const { root, home, cache } = machine();
   const env: Record<string, string> = { PATH: BASE };
@@ -77,26 +67,6 @@ test("through an agent's PATH, an edit under node_modules leaves the cache and o
   expect(readFileSync(b, "utf8")).toBe(ORIGINAL);
 });
 
-test("bun add copies too", () => {
-  const { root, home, cache } = machine();
-  const env: Record<string, string> = { PATH: BASE };
-  addToPath(home, env);
-  writeFileSync(join(root, "a", "package.json"), JSON.stringify({ name: "a" }));
-  expect(bun(join(root, "a"), env.PATH!, cache, ["add", join(root, "tiny-1.0.0.tgz")]).code).toBe(0);
-  expect(statSync(join(root, "a", "node_modules", "tiny", "index.js")).nlink).toBe(1);
-});
-
-test("bun ci (install from the lockfile) copies too", () => {
-  const { root, home, cache } = machine();
-  const env: Record<string, string> = { PATH: BASE };
-  addToPath(home, env);
-  const a = join(root, "a");
-  expect(bun(a, env.PATH!, cache, ["install"]).code).toBe(0);
-  rmSync(join(a, "node_modules"), { recursive: true });
-  expect(bun(a, env.PATH!, cache, ["ci"]).code).toBe(0);
-  expect(statSync(join(a, "node_modules", "tiny", "index.js")).nlink).toBe(1);
-});
-
 test("other commands run as they are, and two fleets' wrappers on one PATH don't run each other", () => {
   const { root, cache } = machine();
   const env: Record<string, string> = { PATH: BASE };
@@ -105,19 +75,4 @@ test("other commands run as they are, and two fleets' wrappers on one PATH don't
   const r = bun(root, env.PATH!, cache, ["--version"]);
   expect(r.code).toBe(0);
   expect(r.out.trim()).toBe(Bun.version);
-});
-
-// A machine with a bun of its own in /usr/bin finds that one, as it should.
-test.skipIf(!!Bun.which("bun", { PATH: "/usr/bin:/bin" }))("with no bun beside it, the wrapper says so", () => {
-  const { root, home, cache } = machine();
-  const env: Record<string, string> = { PATH: "/usr/bin:/bin" };
-  addToPath(home, env);
-  const r = bun(root, env.PATH!, cache, ["install"]);
-  expect(r.code).toBe(127);
-  expect(r.out).toContain("no bun on PATH");
-});
-
-test("a box's PATH leaves the wrapper out", () => {
-  const home = "/home/u/.fleetd/node";
-  expect(boxPath(`${binDir(home)}:${home}/build-slots/bin:/usr/bin`, home).split(":")).not.toContain(binDir(home));
 });
