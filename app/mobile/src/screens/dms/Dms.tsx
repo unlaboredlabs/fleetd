@@ -14,10 +14,10 @@ import { Icon } from "../../ui/Icon";
 import { ListSection } from "../../ui/List";
 import { Names } from "../../ui/Names";
 import { EmptyState } from "../../ui/States";
-import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
+import { errorWords, Problem, useRead } from "../manage/parts";
 import { useNow } from "../time";
 import { readDms } from "./api";
-import { glyphOf, opening, route as routeLine, rowLabel, rowOutcome, touchesDms, withNewest, withOlder, type AgentMessage, type DmGlyph, type DmLog } from "./model";
+import { opening, route as routeLine, rowLabel, rowOutcome, touchesDms, withNewest, withOlder, type AgentMessage, type DmLog } from "./model";
 
 /** How near the end the older ones are read: about two screens' worth of rows ahead. */
 const AHEAD = 600;
@@ -85,7 +85,7 @@ export function Dms({ navigation, route }: ChatInfoProps<"Dms">) {
         <EmptyState icon="bubble" title="No DMs Yet" body="When one of its agents writes to another, the DM shows here, with who got it and when. Nobody can edit or delete one." />
       ) : (
         <>
-          <ListSection {...(more ? {} : { footer: "Kept as sent: nobody can edit or delete a DM." })}>
+          <ListSection plain>
             {messages.map((m) => (
               <DmRow
                 key={m.id}
@@ -123,30 +123,15 @@ function DmRow({ message: m, when, onPress }: { message: AgentMessage; when: str
           <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={2}>
             <Names text={opening(m.text)} plain />
           </Text>
-          <View style={styles.outcome}>
-            <OutcomeGlyph glyph={glyphOf(m)} />
-            <Text style={[type.footnote, styles.grow, { color: t.secondary }]} numberOfLines={1}>
+          {m.to.some((recipient) => recipient.outcome !== "delivered") ? (
+            <Text style={[type.footnote, { color: t.quiet }]} numberOfLines={1}>
               {rowOutcome(m)}
             </Text>
-          </View>
+          ) : null}
         </View>
       )}
     </Pressable>
   );
-}
-
-const GLYPHS = {
-  delivered: { ios: "checkmark", android: "check" },
-  held: { ios: "clock", android: "schedule" },
-  woke: { ios: "bell", android: "notifications" },
-  notWoken: { ios: "moon.zzz", android: "bedtime" },
-  refused: { ios: "xmark", android: "close" },
-} as const;
-
-/** What became of it, as a small mark in the line's own ink. */
-export function OutcomeGlyph({ glyph, size = 12 }: { glyph: DmGlyph; size?: number }) {
-  const t = useTheme();
-  return <Symbol ios={GLYPHS[glyph].ios} android={GLYPHS[glyph].android} size={size} color={t.secondary} weight="semibold" />;
 }
 
 /** Reads again on a DM or a receipt in this project, and on coming back to the screen (the first focus is the mount's read). */
@@ -172,8 +157,7 @@ export const useDmsChanged = (p: { machineId: string; projectId: string } | unde
 const styles = StyleSheet.create({
   loading: { marginTop: 64 },
   more: { marginTop: space.lg },
-  row: { gap: 2, paddingHorizontal: space.lg, paddingVertical: 11 },
+  row: { gap: 4, paddingVertical: 12 },
   top: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  outcome: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3 },
   grow: { flex: 1 },
 });
