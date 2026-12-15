@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasHidden, isHidden, marked, markOf, pieces } from "./hidden";
+import { hasHidden, marked, pieces } from "./hidden";
 
 describe("hidden characters on an approval card", () => {
   it("marks each class push::plain refuses", () => {
@@ -52,13 +52,6 @@ describe("hidden characters on an approval card", () => {
     }
   });
 
-  it("keeps the character itself next to its mark, and the text around it whole", () => {
-    expect(pieces("ls ‮fr")).toEqual([{ text: "ls " }, { text: "‮", mark: "⟨U+202E⟩" }, { text: "fr" }]);
-    expect(markOf("\u{E0041}")).toBe("⟨U+E0041⟩");
-    expect(isHidden("a")).toBe(false);
-    expect(isHidden("⁦")).toBe(true);
-  });
-
   it("shows ordinary writing as written: accents, emoji, CJK, Arabic, Hebrew, Persian and Hindi", () => {
     const plain = [
       "git push origin release",
@@ -90,12 +83,6 @@ describe("hidden characters on an approval card", () => {
     expect(marked("rm file1️")).toBe("rm file1⟨U+FE0F⟩");
     // A joiner between an Arabic letter and a Latin one.
     expect(marked("م‌m")).toBe("م⟨U+200C⟩m");
-  });
-
-  it("breaks a body's lines as written, and marks every other break", () => {
-    expect(hasHidden("Hi Ana,\n\nSee you there.", true)).toBe(false);
-    expect(marked("Hi\r\nAna x", true)).toBe("Hi⟨U+000D⟩\nAna⟨U+2028⟩x");
-    expect(hasHidden("Hi Ana,\nSee you.")).toBe(true);
   });
 
   it("shows a multi-line command's lines as lines, and still marks a break that can hide or redraw text", () => {

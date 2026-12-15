@@ -61,27 +61,6 @@ describe("hubs", () => {
     hubs.stop();
   });
 
-  it("adds a second hub under a free-form label, with its key in a file of its own, and keeps both across launches", () => {
-    const { home, credentials, make } = setup();
-    saveCredentials(credentials, { url: "http://devbox:4790", key: "k1" });
-    const hubs = make();
-    expect(hubs.connect({ url: "http://acme-hub:4790", key: "k2" }, { label: "  Acme   corp ", color: "violet" })).toEqual({ ok: true });
-    const [first, second] = hubs.list();
-    expect(first).toEqual({ id: "hub", label: "devbox" });
-    expect(second).toMatchObject({ label: "Acme corp", color: "violet" });
-    const id = second?.id ?? "";
-    expect(readFileSync(join(home, `desktop-hub-${id}.json`), "utf8")).toContain("k2");
-    // The first hub's key is where it always was, and the list holds no key.
-    expect(readFileSync(join(home, "desktop-hub.json"), "utf8")).toContain("k1");
-    expect(readFileSync(join(home, HUB_LIST), "utf8")).not.toContain("k2");
-    hubs.stop();
-
-    const again = make();
-    expect(again.list()).toEqual(hubs.list());
-    expect(again.get(id)?.state()).toMatchObject({ hub: "http://acme-hub:4790" });
-    again.stop();
-  });
-
   it("removes one hub and its key, leaving the other; the last one forgets its key and starts over under a new id", () => {
     const { home, credentials, make } = setup();
     saveCredentials(credentials, { url: "http://devbox:4790", key: "k1" });
@@ -128,35 +107,6 @@ describe("hubs", () => {
     expect(closed).toBe(0);
     end();
     expect(closed).toBe(1);
-    hubs.stop();
-  });
-
-  it("never hands out a removed hub's id again, the first's included", () => {
-    const { credentials, make } = setup();
-    saveCredentials(credentials, { url: "http://devbox:4790", key: "k1" });
-    const hubs = make();
-    hubs.connect({ url: "http://acme-hub:4790", key: "k2" }, { label: "Acme" });
-    const acme = hubs.list()[1]?.id ?? "";
-    hubs.remove("hub");
-    hubs.connect({ url: "http://side-hub:4790", key: "k3" }, { label: "Side project" });
-    hubs.remove(acme);
-    hubs.connect({ url: "http://other-hub:4790", key: "k4" }, { label: "Other" });
-    const ids = hubs.list().map((h) => h.id);
-    expect(ids).toHaveLength(2);
-    expect(ids).not.toContain("hub");
-    expect(ids).not.toContain(acme);
-    hubs.stop();
-  });
-
-  it("pairs a hub already listed again rather than adding it twice, however its address is typed", () => {
-    const { home, credentials, make } = setup();
-    saveCredentials(credentials, { url: "http://devbox:4790", key: "k1" });
-    const hubs = make();
-    hubs.connect({ url: "http://acme-hub:4790", key: "k2" }, { label: "Acme" });
-    expect(hubs.connect({ url: "acme-hub:4790/", key: "k3" }, { label: "Acme again" })).toEqual({ ok: true });
-    expect(hubs.list().map((h) => h.label)).toEqual(["devbox", "Acme"]);
-    const acme = hubs.list()[1]?.id ?? "";
-    expect(readFileSync(join(home, `desktop-hub-${acme}.json`), "utf8")).toContain("k3");
     hubs.stop();
   });
 

@@ -36,7 +36,7 @@ const navigate = async (url: string, originWhitelist: readonly string[]): Promis
     (request) => loadsOnly(request.url),
   );
   handle({ nativeEvent: { url, lockIdentifier: 1 } });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await Promise.resolve();
   return started ?? true;
 };
 

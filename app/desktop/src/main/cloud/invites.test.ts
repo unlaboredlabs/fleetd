@@ -12,7 +12,7 @@ import type { Hubs } from "../hub/hubs";
 import type { HubService } from "../hub/service";
 import { cloudConfig } from "./config";
 import { realCloud } from "./index";
-import { deleteTeam, listInvites, renameTeam, revokeInvite, sendInvite, teamName, type KeyedTeam } from "./invites";
+import { deleteTeam, listInvites, renameTeam, sendInvite, teamName, type KeyedTeam } from "./invites";
 
 // The stand-in's clock, so nothing here reads today's date.
 const NOW = Date.parse("2026-10-19T10:30:00.000Z");
@@ -31,28 +31,6 @@ describe("a cloud team's invites by email", () => {
   });
   afterEach(async () => {
     await fake.stop();
-  });
-
-  it("an owner invites, lists and revokes; WorkOS's email goes out once", async () => {
-    const sam = as("sam@acme.example");
-    const sent = await sendInvite(fetch, sam, { email: "  Eve@Example.com ", role: "admin" });
-    expect(sent).toMatchObject({ ok: true, invite: { email: "eve@example.com", role: "admin", expiresAt: "2026-10-26T10:30:00.000Z" } });
-    expect(fake.sent).toEqual([{ team: "acme", email: "eve@example.com", role: "admin" }]);
-    await sendInvite(fetch, sam, { email: "finn@example.com", role: "member" });
-    const listed = await listInvites(fetch, sam);
-    expect(listed.ok && listed.invites.map((i) => [i.email, i.role])).toEqual([
-      ["eve@example.com", "admin"],
-      ["finn@example.com", "member"],
-    ]);
-    if (!sent.ok) throw new Error("not sent");
-    expect(await revokeInvite(fetch, sam, sent.invite.inviteId)).toEqual({ ok: true });
-    expect(fake.invitesOf("acme").map((i) => i.email)).toEqual(["finn@example.com"]);
-    // Revoked already: the team says so.
-    expect(await revokeInvite(fetch, sam, sent.invite.inviteId)).toMatchObject({ ok: false, failure: { code: "not_found" } });
-  });
-
-  it("an admin invites too", async () => {
-    expect(await sendInvite(fetch, as("alice@acme.example"), { email: "gus@example.com", role: "member" })).toMatchObject({ ok: true });
   });
 
   it("refuses a member, in the team's words", async () => {

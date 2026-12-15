@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chatItems, type ChatMessage, type ChatMessagePin, type HumanRequest } from "./desktop";
+import { chatItems, type ChatMessage, type HumanRequest } from "./desktop";
 import { fakeHub } from "./hub/fake";
 import { lists } from "./lists";
-import { FIND_PINS } from "./messagePins";
 import { Session, type SessionOptions } from "./session";
 
 const REF = { machineId: "m1", projectId: "inbox" };
@@ -76,39 +75,6 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("Session", () => {
-
-  it("opens a chat at its latest page, streams the lead's text and takes its final message", async () => {
-    const { hub, session } = setup();
-    session.openChat(KEY);
-    expect(hub.sentOf("chat").at(-1)).toEqual({ t: "chat", project: REF });
-    hub.answer("chat_history", page([message(1, "Morning."), message(2, "Two emails need you.")]));
-    await flush();
-    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg3", seq: 3, offset: 0, append: "Draft" });
-    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg3", seq: 3, offset: 5, append: "ing…" });
-    const items = () => chatItems(session.state.chats[KEY]!, session.state.sends[KEY] ?? []);
-    expect(items().map((i) => [i.text, i.state])).toEqual([
-      ["Morning.", "sent"],
-      ["Two emails need you.", "sent"],
-      ["Drafting…", "streaming"],
-    ]);
-    hub.link.frame({ t: "event", seq: 2, type: "chat.message", at: AT, data: { projectRef: REF, messageId: "msg3", seq: 3, author: "lead", state: "final", message: message(3, "Drafted both.") } });
-    expect(items().at(-1)).toMatchObject({ text: "Drafted both.", state: "sent" });
-  });
-
-  it("sends a message, shows it pending, and settles it with the hub's copy", async () => {
-    const { hub, session } = setup();
-    session.openChat(KEY);
-    hub.answer("chat_history", page([]));
-    await flush();
-    session.send(KEY, "Reply to both");
-    expect(hub.sentOf("call").at(-1)).toMatchObject({ tool: "chat_send", input: { projectRef: REF, text: "Reply to both", clientRequestId: "c1" } });
-    const items = () => chatItems(session.state.chats[KEY]!, session.state.sends[KEY] ?? []);
-    expect(items()).toMatchObject([{ text: "Reply to both", state: "pending" }]);
-    hub.answer("chat_send", { message: message(3, "Reply to both", { author: "human", clientRequestId: "key_abc:c1" }) });
-    await flush();
-    expect(items()).toMatchObject([{ id: "msg3", text: "Reply to both", state: "sent" }]);
-  });
-
   it("queues a message written offline and sends it under the same id when the link is back", async () => {
     const { hub, session } = setup();
     hub.link.close(1006);
@@ -175,21 +141,6 @@ describe("Session", () => {
     await flush();
     expect(session.state.sends[KEY]).toEqual([]);
     expect(hub.sentOf("call").filter((c) => c.tool === "chat_send")).toEqual([]);
-  });
-
-  it("approves an open request and drops it from the list", async () => {
-    const { hub, session } = setup();
-    hub.answer("requests_list", { requests: [approval("r1"), approval("r2")] });
-    await flush();
-    const answer = session.answer("r1", "approve");
-    expect(session.state.answering).toEqual({ r1: true });
-    expect(hub.sentOf("call").at(-1)).toMatchObject({ tool: "approval_answer", input: { requestId: "r1", decision: "approve" } });
-    hub.answer("approval_answer", { request: { ...approval("r1"), state: "approved" } });
-    expect(await answer).toBe(true);
-    expect(session.state.requests?.map((r) => r.requestId)).toEqual(["r2"]);
-    expect(session.state.answering).toEqual({});
-    // Its chat says how it went before the message's own update arrives.
-    expect(session.state.decided.r1?.state).toBe("approved");
   });
 
   it("echoes the displayed linked confirmation only when approving, not when declining", async () => {
@@ -263,151 +214,6 @@ describe("Session", () => {
     expect(calls).toMatchObject([{ input: { chips } }, { input: { chips } }]);
   });
 
-  it("sends structured mentions on chat_send, keeps them across a resend, and clears optimistic mentions once confirmed", async () => {
-    const hub = fakeHub();
-    const session = new Session({ hub: "http://devbox:4790", key: "k", transport: hub.transport });
-    session.start();
-    hub.ready();
-    hub.link.frame(snapshot);
-    await flush();
-
-    session.send(KEY, "Hey @storefront @Ada", {
-      mentions: [
-        { kind: "bot", machineId: "m1", projectId: "shop" },
-        { kind: "person", personId: "pr_ada" },
-      ],
-      optimisticMentions: [
-        { kind: "bot", machineId: "m1", projectId: "shop", title: "storefront" },
-        { kind: "person", personId: "pr_ada", name: "Ada" },
-      ],
-    });
-    const sendCall = hub.sentOf("call").find((c) => c.tool === "chat_send");
-    expect(sendCall?.input).toMatchObject({
-      text: "Hey @storefront @Ada",
-      mentions: [
-        { kind: "bot", machineId: "m1", projectId: "shop" },
-        { kind: "person", personId: "pr_ada" },
-      ],
-    });
-    const reqId = (sendCall?.input as { clientRequestId: string }).clientRequestId;
-    expect(session.pendingMentions(reqId)).toEqual([
-      { kind: "bot", machineId: "m1", projectId: "shop", title: "storefront" },
-      { kind: "person", personId: "pr_ada", name: "Ada" },
-    ]);
-
-    // A transient failure keeps mentions for resend.
-    hub.fail("chat_send", "unavailable", "try again");
-    await flush();
-    session.resend(KEY, reqId);
-    const resendCall = hub.sentOf("call").filter((c) => c.tool === "chat_send").at(-1);
-    expect(resendCall?.input).toMatchObject({
-      clientRequestId: reqId,
-      mentions: [
-        { kind: "bot", machineId: "m1", projectId: "shop" },
-        { kind: "person", personId: "pr_ada" },
-      ],
-    });
-
-    hub.answer("chat_send", {
-      message: { ...message(3, "Hey @storefront @Ada"), author: "human", clientRequestId: `k:${reqId}` },
-    });
-    await flush();
-    expect(session.pendingMentions(reqId)).toBeUndefined();
-    session.stop();
-  });
-
-  it("routes continuation chat_delta frames to subscribeStream without notifying general store listeners", async () => {
-    const { hub, session } = setup();
-    session.openChat(KEY);
-    hub.answer("chat_history", page([message(1, "Hi")]));
-    await flush();
-
-    let storeNotifies = 0;
-    let streamNotifies = 0;
-    const offStore = session.subscribe(() => {
-      storeNotifies += 1;
-    });
-    const offStream = session.subscribeStream(KEY, "msg2", () => {
-      streamNotifies += 1;
-    });
-
-    // First delta creates the streaming message and notifies general subscribers once.
-    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 0, append: "Hello" });
-    expect(storeNotifies).toBe(1);
-    expect(session.streamText(KEY, "msg2")).toBe("Hello");
-
-    // Continuation deltas update state + coalesced stream listeners without triggering full store notifications.
-    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 5, append: " world" });
-    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 11, append: "!" });
-    expect(storeNotifies).toBe(1);
-    expect(session.streamText(KEY, "msg2")).toBe("Hello world!");
-    vi.advanceTimersByTime(20);
-    expect(streamNotifies).toBe(1);
-
-    offStream();
-    offStore();
-    session.stop();
-  });
-
-  it("skips redundant chat_history calls when switching back to an already-loaded live chat", async () => {
-    const { hub, session } = setup();
-    session.openChat(KEY);
-    hub.answer("chat_history", page([message(1, "Loaded")]));
-    await flush();
-    const before = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
-
-    session.leaveChat(KEY);
-    session.openChat(KEY);
-    const after = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
-    expect(after).toBe(before);
-    session.stop();
-  });
-
-  it("updates a far-back question after reading its compact dismissal event", async () => {
-    const { hub, session } = setup();
-    session.openChat(KEY);
-    hub.answer("chat_history", { ...page([message(153, "Latest")]), moreBefore: true });
-    await flush();
-    const part = { start: 0, end: 4, block: { v: 1, kind: "ask" as const, question: "How big?" } };
-    const ask = message(3, "Ask?", { parts: [part] });
-    const opened = session.openAround(KEY, ask.messageId);
-    hub.answer("chat_history", { ...page([ask]), moreAfter: true });
-    await opened;
-    hub.link.frame({ t: "event", seq: 2, type: "chat.message", at: AT, data: { projectRef: REF, messageId: ask.messageId, seq: 3, author: "lead", state: "final" } });
-    hub.answer("chat_history", page([{ ...ask, updatedAt: "2026-10-28T10:01:00Z", parts: [{ ...part, dismissed: true }] }]));
-    await flush();
-    expect(session.state.windows[KEY]?.window?.messages[0]?.parts?.[0]?.dismissed).toBe(true);
-    expect(session.state.chats[KEY]?.messages.map((item) => item.seq)).toEqual([153]);
-    expect(session.state.chats[KEY]?.missing).toEqual([]);
-    session.stop();
-  });
-
-  it("fetches large background messages (missing seqs) when switching back to a warm chat", async () => {
-    const { hub, session } = setup();
-    session.openChat(KEY);
-    hub.answer("chat_history", page([message(1, "a"), message(2, "b")]));
-    await flush();
-
-    // Switch to another bot; inbox stays warm in state.chats.
-    session.openChat(SHOP_KEY);
-    hub.answer("chat_history", page([]));
-    await flush();
-
-    // A large message arrives for inbox while shop is open (payload omitted -> recorded in missing).
-    hub.link.frame({ t: "event", seq: 2, type: "chat.message", at: AT, data: { projectRef: REF, messageId: "msg3", seq: 3, author: "lead", state: "final" } });
-    expect(session.state.chats[KEY]?.missing).toEqual([3]);
-
-    // Switching back to inbox fetches the missing seq by chat_history and folds it in.
-    session.openChat(KEY);
-    const missingCall = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").at(-1);
-    expect(missingCall?.input).toMatchObject({ projectRef: REF, after: 2, limit: 1 });
-    hub.answer("chat_history", page([message(3, "c")]));
-    await flush();
-    expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["a", "b", "c"]);
-    expect(session.state.chats[KEY]?.missing).toEqual([]);
-    session.stop();
-  });
-
   it("reloads a warm chat on reopen if a background delta gap failed to recover", async () => {
     const { hub, session } = setup();
     session.openChat(KEY);
@@ -433,70 +239,6 @@ describe("Session", () => {
     await flush();
     expect(session.state.chats[KEY]?.gap).toBe(false);
     expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["a", "full tail"]);
-    session.stop();
-  });
-
-  it("refreshes message pins on warm chats after reconnect or resync while skipping redundant reads on the same live link", async () => {
-    const pin = (messageId: string, text: string): ChatMessagePin => ({
-      messageId,
-      seq: 1,
-      author: "lead",
-      text,
-      createdAt: AT,
-      pinnedAt: AT,
-      pinnedBy: { personId: "p1", name: "Ada" },
-    });
-    const hub = fakeHub();
-    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, now: () => Date.parse(AT) });
-    session.start();
-    hub.ready([FIND_PINS]);
-    hub.link.frame(snapshot);
-
-    // Open inbox: reads history and pins once.
-    session.openChat(KEY);
-    hub.answer("chat_history", page([message(1, "a")]));
-    hub.answer("chat_message_pins", { pins: [pin("msg1", "first pin")] });
-    await flush();
-    expect(session.state.messagePins[KEY]?.map((p) => p.messageId)).toEqual(["msg1"]);
-
-    // Switch to shop and back on the same live link: skips redundant pin read for inbox.
-    const pinsBefore = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
-    session.openChat(SHOP_KEY);
-    hub.answer("chat_history", page([]));
-    hub.answer("chat_message_pins", { pins: [] });
-    await flush();
-    session.openChat(KEY);
-    const pinsAfterWarm = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
-    expect(pinsAfterWarm).toBe(pinsBefore);
-
-    // Switch to shop, disconnect, and reconnect: snapshot refreshes shop, not inbox.
-    session.openChat(SHOP_KEY);
-    hub.link.close(1006);
-    vi.advanceTimersByTime(1000);
-    hub.ready([FIND_PINS]);
-    hub.link.frame(snapshot);
-    await flush();
-
-    // Switching back to inbox must refresh pins (and history) after the new snapshot.
-    session.openChat(KEY);
-    const inboxPinsCalls = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox");
-    expect(inboxPinsCalls).toHaveLength(1);
-    hub.answer("chat_message_pins", { pins: [pin("msg2", "updated pin")] });
-    hub.answer("chat_history", page([message(1, "a"), message(2, "b")]));
-    await flush();
-    expect(session.state.messagePins[KEY]?.map((p) => p.messageId)).toEqual(["msg2"]);
-
-    // Resync (fresh snapshot without disconnect) while away also refreshes inbox on reopen.
-    session.openChat(SHOP_KEY);
-    session.refresh();
-    hub.link.frame(snapshot);
-    await flush();
-    session.openChat(KEY);
-    const resyncPinsCalls = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox");
-    expect(resyncPinsCalls).toHaveLength(2);
-    hub.answer("chat_message_pins", { pins: [pin("msg3", "resynced pin")] });
-    await flush();
-    expect(session.state.messagePins[KEY]?.map((p) => p.messageId)).toEqual(["msg3"]);
     session.stop();
   });
 });

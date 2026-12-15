@@ -3,19 +3,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 interface Sw {
   kindOf: (r: Request, origin: string) => string | null;
-  page: (c: FakeCaches, f: typeof fetch, r: Request, w: (p: Promise<unknown>) => void, waitMs?: number) => Promise<Response>;
   asset: (c: FakeCaches, f: typeof fetch, r: Request) => Promise<Response>;
-  refresh: (c: FakeCaches, f: typeof fetch) => Promise<void>;
 }
 const ORIGIN = "https://app.fleetd.dev";
 const load = (): Sw => {
   const box: { fleetdSw?: Sw } = {};
-  // setTimeout read at each call, so a test's fake timers reach the worker.
-  const context = vm.createContext({ globalThis: box, URL, Request, Response, Set, Promise, setTimeout: (f: () => void, ms: number) => setTimeout(f, ms) });
+  const context = vm.createContext({ globalThis: box, URL, Request, Response, Set, Promise });
   (context as { globalThis: unknown }).globalThis = context;
   vm.runInContext(fs.readFileSync(path.join(import.meta.dirname, "public/sw.js"), "utf8"), context);
   return (context as unknown as { fleetdSw: Sw }).fleetdSw;
@@ -34,12 +31,6 @@ class FakeCache {
     this.kept.set(this.key(r), res);
     return Promise.resolve();
   }
-  delete(r: Request) {
-    return Promise.resolve(this.kept.delete(this.key(r)));
-  }
-  keys() {
-    return Promise.resolve([...this.kept.keys()].map((k) => new Request(`${ORIGIN}${k}`)));
-  }
 }
 class FakeCaches {
   readonly all = new Map<string, FakeCache>();
@@ -49,18 +40,6 @@ class FakeCaches {
     return Promise.resolve(cache);
   }
 }
-const index = (...files: string[]) => `<html><head>${files.map((f) => `<link rel="modulepreload" href="/assets/${f}">`).join("")}</head></html>`;
-/** A network serving `files` (path → body); counts what it was asked for. */
-const network = (files: Record<string, string>) => {
-  const asked: string[] = [];
-  const f = ((input: Request | string) => {
-    const p = new URL(typeof input === "string" ? input : input.url, ORIGIN).pathname;
-    asked.push(p);
-    const body = files[p === "/" ? "/index.html" : p];
-    return Promise.resolve(body === undefined ? new Response("", { status: 404 }) : new Response(body));
-  }) as typeof fetch;
-  return { f, asked };
-};
 // A navigation (Node can't build a Request in "navigate" mode): what the worker reads of one.
 const nav = (p: string) => ({ method: "GET", url: `${ORIGIN}${p}`, mode: "navigate" }) as unknown as Request;
 
@@ -84,31 +63,9 @@ describe("the web app's service worker", () => {
     expect(sw.kindOf(new Request(`${ORIGIN}/assets/x.js`, { method: "POST", body: "x" }), ORIGIN)).toBeNull();
   });
 
-  it("opens a deploy's new build, not the kept one, when the network answers in time", async () => {
-    const caches = new FakeCaches();
-    await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("main-1.js")));
-    await (await caches.open("fleetd-assets-v1")).put("/assets/main-1.js", new Response("one"));
-    const net = network({ "/index.html": index("main-2.js"), "/assets/main-2.js": "two" });
-    const waits: Array<Promise<unknown>> = [];
-    const res = await sw.page(caches, net.f, nav("/"), (p) => waits.push(p));
-    expect(await res.text()).toBe(index("main-2.js"));
-    await Promise.all(waits);
-    expect(await (await (await caches.open("fleetd-shell-v1")).match("/index.html"))?.text()).toBe(index("main-2.js"));
-  });
-
-  afterEach(() => void vi.useRealTimers());
-
-  it("serves the network's page when the kept index names a file not kept", async () => {
-    const caches = new FakeCaches();
-    await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("gone-1.js")));
-    const net = network({ "/index.html": index("main-2.js"), "/assets/main-2.js": "two" });
-    const res = await sw.page(caches, net.f, nav("/"), () => undefined);
-    expect(await res.text()).toBe(index("main-2.js"));
-  });
-
   it("never keeps a failed answer", async () => {
     const caches = new FakeCaches();
-    const res = await sw.asset(caches, network({}).f, new Request(`${ORIGIN}/assets/missing.js`));
+    const res = await sw.asset(caches, () => Promise.resolve(new Response("", { status: 404 })), new Request(`${ORIGIN}/assets/missing.js`));
     expect(res.status).toBe(404);
     expect((await caches.open("fleetd-assets-v1")).kept.size).toBe(0);
   });

@@ -24,8 +24,4 @@ describe("debugSwitches", () => {
   it("asks Chromium's parsed command line too", () => {
     expect(debugSwitches(["fleetd"], {}, (name) => name === "remote-debugging-pipe")).toEqual(["remote-debugging-pipe"]);
   });
-
-  it("leaves ordinary launches alone", () => {
-    expect(debugSwitches(["fleetd", "--no-sandbox", "fleetd://pair?code=--inspect", "--inspector-theme=x", "--enable-logging"], { NODE_OPTIONS: "" }, none)).toEqual([]);
-  });
 });

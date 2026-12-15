@@ -2,8 +2,7 @@
 // package the app ships, with its licence files whole, and the native libraries React Native builds in. Shipped means
 // in the JavaScript bundle (the source map of `expo export` lists each file it holds) or linked into the native build
 // (expo-modules-autolinking), never a build tool the app only depends on. It writes src/notices.json, each licence
-// text once; src/notices.test.ts fails when a listed package's version moved or a new dependency isn't listed, so run
-// it again after changing dependencies:
+// text once. Run it again after changing dependencies:
 //
 //   npm run notices
 import { execFileSync } from "node:child_process";

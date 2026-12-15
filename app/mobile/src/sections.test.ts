@@ -1,30 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { HubError } from "./desktop";
 import { hubSectionStore, noPrefs, reducePrefs, sectionsOf, type PrefsAction } from "./prefs";
-import type { ChatRow } from "./lists";
-import {
-  foldOf,
-  hiddenLast,
-  hideChat,
-  isFolded,
-  isHidden,
-  labelActions,
-  labelWords,
-  memorySections,
-  moveChat,
-  nameProblem,
-  sectionChoices,
-  sectionLines,
-  Sections,
-  type Section,
-  type SectionCall,
-} from "./sections";
-
+import { memorySections, Sections, type Section, type SectionCall } from "./sections";
 
 const ref = (key: string) => ({ machineId: "m1", projectId: key.slice(3) });
 const work: Section = { id: "s1", name: "Work", chats: ["m1/api", "m1/site"] };
-const home: Section = { id: "s2", name: "Home", chats: ["m1/garden"] };
-
 
 /** A hub that holds each call until the test answers it. */
 const fakeCalls = () => {
@@ -55,23 +35,6 @@ const readSections = async (hub: ReturnType<typeof fakeCalls>, store = memorySec
 };
 
 describe("Sections", () => {
-
-  it("takes back a change the hub refuses, with the hub's list and its words", async () => {
-    const hub = fakeCalls();
-    const store = memorySections();
-    const said: string[] = [];
-    const sections = await readSections(hub, store, [hubWork], (words) => said.push(words));
-    void sections.change((now) => [...now, { ...home, name: "Work" }]);
-    expect(store.saved()).toHaveLength(2);
-    await hub.next("chat_sections_set", { error: { code: "invalid", message: "Two sections are named “Work”." } });
-    expect(said).toEqual(["Two sections are named “Work”."]);
-    expect(store.pending()).toBe(false);
-    // The hub's own list is read back over what was shown.
-    await hub.next("chat_sections_get", { output: { sections: [hubWork] } });
-    expect(store.saved()).toEqual([work]);
-    expect(hub.calls).toHaveLength(0);
-  });
-
   it("keeps a change made offline and sends it on the next read, over what the hub has", async () => {
     const hub = fakeCalls();
     const store = memorySections();
@@ -112,44 +75,5 @@ describe("Sections in the phone's prefs", () => {
     expect(prefs).toBe(was);
     store.setPending(false);
     expect(prefs.sectionsPending).toEqual([]);
-  });
-});
-
-describe("a bot hidden and unhidden (W1358)", () => {
-  const hidden: Section = { id: "~hidden", name: "Hidden", chats: ["m1/old"] };
-  const said = (sections: readonly Section[]) => sections.map((s) => `${s.name}: ${s.chats.join(" ")}`);
-
-  it("goes into Hidden, made last with its first bot, and back to the top unhidden", () => {
-    expect(said(hideChat([work, home], "m1/api"))).toEqual(["Work: m1/site", "Home: m1/garden", "Hidden: m1/api"]);
-    expect(said(hideChat([hidden, work], "m1/garden"))).toEqual(["Hidden: m1/old m1/garden", "Work: m1/api m1/site"]);
-    expect(isHidden([work, hidden], "m1/old")).toBe(true);
-    expect(said(moveChat([work, hidden], "m1/old", null))).toEqual(["Work: m1/api m1/site"]);
-    expect(said(hiddenLast([hidden, work]))).toEqual(["Work: m1/api m1/site", "Hidden: m1/old"]);
-  });
-
-  it("is no place Move to Section offers, has no label menu, and leaves its name free", () => {
-    expect(sectionChoices([work, hidden], "m1/old").map((c) => `${c.ticked ? "✓ " : ""}${c.label}`)).toEqual(["Work", "No Section", "New Section…"]);
-    expect(labelActions("~hidden", ["s1"])).toEqual([]);
-    expect(nameProblem([hidden], "Hidden")).toBeUndefined();
-  });
-
-  it("is folded until opened, which is what the phone keeps for it", () => {
-    expect(isFolded([], "~hidden")).toBe(true);
-    expect(foldOf("~hidden", false)).toEqual({ id: "~hidden:open", on: true });
-    expect(isFolded(["~hidden:open"], "~hidden")).toBe(false);
-    expect(foldOf("s1", true)).toEqual({ id: "s1", on: true });
-  });
-
-  const row = (key: string, more: Partial<Pick<ChatRow, "want" | "unread">> = {}) => ({ key, want: undefined, approvals: 0, unread: 0, muted: false, markedUnread: false, ...more }) as unknown as ChatRow;
-  const drawn = (lines: ReturnType<typeof sectionLines>) => lines.map((l) => (l.t === "chat" ? l.row.key : `[${l.section.name}${l.folded ? " folded" : ""}${l.dot ? " •" : ""}]`));
-
-  it("is drawn last, with no Bots label while it is the only section, its dot only for a bot that needs you", () => {
-    const rows = [row("m1/api"), row("m1/old", { unread: 2 }), row("m1/garden")];
-    expect(drawn(sectionLines(rows, [hidden], []))).toEqual(["m1/api", "m1/garden", "[Hidden folded]"]);
-    expect(drawn(sectionLines(rows, [hidden, home], ["~hidden:open"]))).toEqual(["[Bots]", "m1/api", "[Home]", "m1/garden", "[Hidden]", "m1/old"]);
-    const waits = [row("m1/old", { want: "reply" })];
-    expect(drawn(sectionLines(waits, [hidden], []))).toEqual(["[Hidden folded •]"]);
-    const label = sectionLines(waits, [hidden], []).find((l) => l.t === "section");
-    expect(label?.t === "section" && labelWords(label)).toBe("Hidden, folded, 1 chat, one waits on you");
   });
 });

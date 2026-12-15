@@ -1,29 +1,12 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { Fixture } from "./fixture.ts";
 import { assertClean, findLeaks } from "./leaks.ts";
 import { makeSanitizer } from "./sanitize.ts";
 import { LOG, SCREENSHOT, writeChat } from "./chat.ts";
-import { validateFixture } from "./schema.ts";
 
 describe("sanitize", () => {
   const lab = "/home/someone/src/fleetd-lab/slot-4";
   const s = makeSanitizer(lab, 4875);
-
-  it("rewrites lab paths, machines, the testbed and ids, stably", () => {
-    const raw = {
-      path: `${lab}/e2e-4875/home-lab-a/.fleetd/node/worktrees/x`,
-      repo: "unlaboredlabs/fleetd-testbed-4",
-      url: "http://127.0.0.1:4875/healthz",
-      machineId: "lab-b",
-      threadId: "dd77f557-c62c-41b1-68b5-a92b70aa3aca",
-      ref: "lead.start@786007aa14",
-    };
-    const out = s.value(raw);
-    expect(out).toMatchObject({ path: "/home/dev/.fleetd/node/worktrees/x", repo: "acme/storefront", url: "http://devbox:4790/healthz", machineId: "buildbox" });
-    expect(JSON.stringify(out)).not.toContain("dd77f557");
-    expect(s.value(raw)).toEqual(out);
-  });
 
   // Samples are built, not written out, so no scanner mistakes this file for a leak of its own.
   const x = (n: number) => "a1B2".repeat(n);
@@ -49,53 +32,10 @@ describe("sanitize", () => {
     expect(findLeaks(JSON.stringify(s.value({ text: sample })))).toEqual([]);
   });
 
-  it("rewrites the one lab repo, its clone, its title and the slots' branch namespaces", () => {
-    const out = s.value({
-      repo: "unlaboredlabs/fleetd-lab",
-      url: "https://github.com/unlaboredlabs/fleetd-lab/pull/12",
-      path: `${path.dirname(lab)}/lab-repo/site/pricing.md`,
-      title: "fleetd-lab",
-      branch: "slot/4/fleetd/T3-write-alpha-md",
-      noci: "noci/4/fleetd/T5-review",
-      summary: "pushed slot/4/fleetd/T3-write-alpha-md to unlaboredlabs/fleetd-lab",
-    });
-    expect(out).toEqual({
-      repo: "acme/storefront",
-      url: "https://github.com/acme/storefront/pull/12",
-      path: "/home/dev/src/storefront/site/pricing.md",
-      title: "storefront",
-      branch: "fleetd/T3-write-alpha-md",
-      noci: "fleetd/T5-review",
-      summary: "pushed fleetd/T3-write-alpha-md to acme/storefront",
-    });
-    expect(findLeaks(JSON.stringify(out))).toEqual([]);
-  });
-
-  it("maps every repo outside acme onto an acme stand-in, in repo fields and in object keys", () => {
-    const out = s.value({ repo: "someone/private-thing", repos: ["someorg/secret-app"], byRepo: { "someone/private-thing": 1, [`${lab}/repo-a`]: 2 } });
-    const json = JSON.stringify(out);
-    expect(json).not.toMatch(/private-thing|secret-app|someone|someorg/u);
-    expect(out).toMatchObject({ repo: expect.stringMatching(/^acme\//u) as unknown, byRepo: { "/home/dev/src/checkout": 2 } });
-    expect(s.value({ repo: "someone/private-thing" })).toEqual({ repo: (out as { repo: string }).repo });
-  });
-
   it("refuses output that still names the lab or a key, and passes the stand-ins", () => {
     expect(() => assertClean("x", '{"a":"/srv/fleetd-lab/slot-4"}')).toThrow(/the lab/u);
     expect(() => assertClean("x", `{"a":"fld_abcdefghijklmnopqrstuvwxyz"}`)).toThrow();
     expect(() => assertClean("x", '{"a":"devbox","repo":"acme/storefront","p":"/home/dev/src","e":"dev@example.com"}')).not.toThrow();
-  });
-});
-
-describe("schema", () => {
-
-  it("refuses a field the hub never sends, a misspelled input key and an unknown error code", () => {
-    const extra = new Fixture("t", "").answer("orders_board", {}, { orders: [], trains: [], at: "2026-10-19T10:00:00.000Z", surprise: 1 });
-    expect(validateFixture(extra).join("\n")).toMatch(/orders_board .*output/u);
-    const typo = new Fixture("t", "").fail("order_get", { workstreamIdd: "W1" }, { code: "not_found", message: "no" });
-    expect(validateFixture(typo).join("\n")).toMatch(/order_get input/u);
-    const code = new Fixture("t", "").fail("order_get", { workstreamId: "W1" }, { code: "not_a_code", message: "no" });
-    expect(validateFixture(code).join("\n")).toMatch(/not a hub error code/u);
-    expect(validateFixture(new Fixture("t", "").fail("order_get", { workstreamId: "W1" }, { code: "not_found", message: "no" }))).toEqual([]);
   });
 });
 

@@ -55,6 +55,3 @@ const withAppIntents = (config) => {
 };
 
 module.exports = withAppIntents;
-module.exports.addSources = addSources;
-module.exports.withRefresh = withRefresh;
-module.exports.SOURCES = SOURCES;

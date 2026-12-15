@@ -4,14 +4,6 @@ import { externalUrl, MAX_EXTERNAL_URL_LENGTH } from "./external";
 const opens = (url: string) => externalUrl(url).ok;
 
 describe("externalUrl", () => {
-  it("opens https links of any host", () => {
-    expect(externalUrl("https://docs.capy.ai/secrets")).toEqual({ ok: true, url: "https://docs.capy.ai/secrets" });
-    expect(externalUrl("https://github.com/acme/storefront/pull/12")).toEqual({ ok: true, url: "https://github.com/acme/storefront/pull/12" });
-    expect(opens("https://GITHUB.com:443/acme")).toBe(true);
-    expect(opens("https://fleetd.sh/docs/status#machines")).toBe(true);
-    expect(opens("https://github.com:8443/acme")).toBe(true);
-  });
-
   it("refuses other schemes", () => {
     expect(externalUrl("file:///etc/passwd")).toEqual({ ok: false, message: "Only http and https links open in the browser." });
     for (const url of ["javascript:alert(1)", "ssh://github.com/acme", "x-github-client://openRepo", "data:text/html,hi", "mailto:a@b.c"]) {

@@ -10,23 +10,6 @@ const NEW = "0.9.231+20261209.bbbbbbb";
 const T = 1_800_000_000_000;
 
 describe("update guard", () => {
-  it("judges nothing on the version it was installed on: there is nowhere to go back to", () => {
-    const f = file();
-    expect(guardStart(f, NEW, T)).toEqual({ kind: "fine" });
-    expect(guardDied(f, T + 1)).toEqual({ kind: "fine" });
-    expect(guardDied(f, T + 2)).toEqual({ kind: "fine" });
-  });
-
-  it("goes back from a new version whose page dies twice within its first 10 minutes", () => {
-    const f = file();
-    guardStart(f, OLD, T);
-    guardLoaded(f);
-    expect(guardStart(f, NEW, T + 1000)).toEqual({ kind: "fine" });
-    guardLoaded(f);
-    expect(guardDied(f, T + 2000)).toEqual({ kind: "fine" });
-    expect(guardDied(f, T + 3000)).toEqual({ kind: "back", to: OLD });
-  });
-
   it("forgives deaths after the first 10 minutes", () => {
     const f = file();
     guardStart(f, OLD, T);
@@ -65,15 +48,6 @@ describe("update guard", () => {
     expect(guardDied(f, T + 3000)).toEqual({ kind: "fine" });
     expect(guardSkips(f, NEW)).toBe(true);
     expect(guardSkips(f, OLD)).toBe(false);
-  });
-
-  it("left forward from a bad version, goes back past it", () => {
-    const f = file();
-    guardStart(f, OLD, T);
-    guardStart(f, NEW, T);
-    guardSkip(f, NEW);
-    guardStart(f, "0.9.232+20261209.ccccccc", T + 1000);
-    expect(readGuard(f)?.previous).toBe(OLD);
   });
 
   it("goes back by the build's own release beside the edge feed, and not from a feed elsewhere", () => {

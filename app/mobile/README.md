@@ -6,7 +6,13 @@ GitHub, is in [docs/site/src/content/docs/mobile.md](../../docs/site/src/content
 In this directory, with Node 24: `npm ci`, then `npm run typecheck` and `npm test` (vitest), which CI's `mobile`
 job runs. The phone's JavaScript engine (Hermes) lacks some newer built-ins, such as
 `Array.prototype.toSorted`: check a new one before using it (`src/hermes.test.ts`). After adding or moving a dependency,
-`npm run notices` writes the open-source notices Settings shows (`src/notices.json`); `npm test` fails until it has.
+`npm run notices` writes the open-source notices Settings shows (`src/notices.json`).
+
+After changing the desktop bot artwork, regenerate the iOS share sheet's copy from this directory:
+
+```sh
+bun -e 'import { botLookSwift } from "./plugins/share-extension/botLookSwift"; process.stdout.write(botLookSwift())' > plugins/share-extension/BotLook.swift
+```
 
 ## On a simulator
 

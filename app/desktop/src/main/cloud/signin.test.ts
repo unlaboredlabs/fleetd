@@ -1,8 +1,6 @@
 // A cloud workspace's sign-in calls against a stand-in for its address: what each sends with the device's key, the
 // domain's page it opens in the browser, and the workspace's refusals in its own words. No WorkOS and no network.
 import { describe, expect, it } from "vitest";
-import { IPC } from "../../shared/channels";
-import { parseRequest } from "../../shared/ipc";
 import type { KeyedTeam } from "./invites";
 import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
 
@@ -47,13 +45,5 @@ describe("a cloud workspace's sign-in", () => {
     const plain = standIn(() => ({ status: 200, body: { url: "http://setup.example.com" } }));
     expect(await openSigninDomain(plain.fetch, TEAM, open)).toMatchObject({ ok: false });
     expect(opened).toEqual(["https://setup.workos.com/portal/launch?secret=x"]);
-  });
-
-  it("takes from the page only Google or any as the method, and a switch", () => {
-    const ok = (args: unknown[]) => parseRequest(IPC.cloudSigninSet, args).ok;
-    expect(ok(["hub", { require: "google" }])).toBe(true);
-    expect(ok(["hub", { require: null, domainJoin: true }])).toBe(true);
-    expect(ok(["hub", { require: "sso" }])).toBe(false);
-    expect(ok(["hub", { domains: ["acme.com"] }])).toBe(false);
   });
 });

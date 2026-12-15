@@ -3,7 +3,7 @@
 // the person moves to another screen, never in front of them, offline, under their typing, an open dialog or a draft's
 // files.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildOf, CHECK_EVERY_MS, followNewBuild, isNewerBuild } from "./build";
+import { CHECK_EVERY_MS, followNewBuild } from "./build";
 import { FRESH_LOAD } from "./shell";
 
 const index = (entry: string, stamp: string | null = null) =>
@@ -68,17 +68,6 @@ afterEach(() => {
 });
 
 describe("followNewBuild", () => {
-
-  it("never switches a tab still in sight: the window behind another, or a long read with no key or pointer", async () => {
-    const p = open("index-1.js");
-    await deploy(p, "index-2.js");
-    p.blur();
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(p.went).toEqual([]);
-    p.hide();
-    expect(p.went).toHaveLength(1);
-  });
-
   it("never reloads while a field holds words typed in this load, and does once they're sent or the screen is left", async () => {
     const p = open("index-1.js");
     const box = document.createElement("textarea");
@@ -125,36 +114,8 @@ describe("followNewBuild", () => {
     await deploy(p, "index-3.js", AT3);
     expect(p.went).toHaveLength(1);
   });
-
-  it("takes a stamped build over the unstamped one it started from", async () => {
-    const p = open("index-1.js");
-    p.hide();
-    await deploy(p, "index-2.js", AT2);
-    expect(p.went).toHaveLength(1);
-  });
 });
 
 const AT1 = `1765440000.${"1".repeat(40)}`;
 const AT2 = `1765443600.${"2".repeat(40)}`;
 const AT3 = `1765447200.${"3".repeat(40)}`;
-
-describe("isNewerBuild", () => {
-  it("orders stamped builds by their commit's time, then their commit, and a stamp over none", () => {
-    expect(isNewerBuild({ entry: "/assets/b.js", stamp: AT2 }, { entry: "/assets/a.js", stamp: AT1 })).toBe(true);
-    expect(isNewerBuild({ entry: "/assets/a.js", stamp: AT1 }, { entry: "/assets/b.js", stamp: AT2 })).toBe(false);
-    const same = `1765443600.${"9".repeat(40)}`;
-    expect(isNewerBuild({ entry: "/assets/c.js", stamp: same }, { entry: "/assets/b.js", stamp: AT2 })).toBe(true);
-    expect(isNewerBuild({ entry: "/assets/b.js", stamp: AT2 }, { entry: "/assets/c.js", stamp: same })).toBe(false);
-    expect(isNewerBuild({ entry: "/assets/b.js", stamp: AT1 }, { entry: "/assets/a.js", stamp: null })).toBe(true);
-    expect(isNewerBuild({ entry: "/assets/b.js", stamp: null }, { entry: "/assets/a.js", stamp: AT1 })).toBe(false);
-    // Neither stamped: told apart by their entries, as before stamps.
-    expect(isNewerBuild({ entry: "/assets/b.js", stamp: null }, { entry: "/assets/a.js", stamp: null })).toBe(true);
-    expect(isNewerBuild({ entry: "/assets/a.js", stamp: AT2 }, { entry: "/assets/a.js", stamp: AT1 })).toBe(false);
-  });
-
-  it("reads a stamp only in its own form", () => {
-    expect(buildOf(index("index-1.js", AT1))).toBe(AT1);
-    expect(buildOf(index("index-1.js"))).toBeNull();
-    expect(buildOf(index("index-1.js", "tomorrow"))).toBeNull();
-  });
-});

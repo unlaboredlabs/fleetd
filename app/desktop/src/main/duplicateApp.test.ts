@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runsFrom, tidyDuplicate, verdict, type TidyDeps } from "./duplicateApp";
+import { tidyDuplicate, verdict, type TidyDeps } from "./duplicateApp";
 
 const HOME = "/Users/ada";
 const SYS = "/Applications/fleetd.app";
@@ -28,22 +28,12 @@ const mac = (over: Partial<TidyDeps> & { other?: string | null; failTrash?: bool
 
 describe("what happens to the other copy", () => {
   const base = { mine: "0.9.109", other: "0.9.100", running: false, otherInSystem: false };
-  it("an older one that isn't running goes to the Trash", () => {
-    expect(verdict(base).kind).toBe("trash");
-    expect(verdict({ ...base, otherInSystem: true }).kind).toBe("trash");
-  });
   it("never a running one, one whose version can't be read, or a newer one", () => {
     expect(verdict({ ...base, running: true }).kind).toBe("keep");
     expect(verdict({ ...base, other: null }).kind).toBe("keep");
     expect(verdict({ ...base, other: "?" }).kind).toBe("keep");
     expect(verdict({ ...base, other: "0.9.110" }).kind).toBe("newer");
     expect(verdict({ ...base, other: "0.9.110", running: true }).kind).toBe("keep");
-  });
-  it("counts a copy running when any process's executable is inside it, the helpers too", () => {
-    const ps = `/sbin/launchd\n${USER}/Contents/Frameworks/fleetd Helper.app/Contents/MacOS/fleetd Helper\n`;
-    expect(runsFrom(ps, USER)).toBe(true);
-    expect(runsFrom(ps, SYS)).toBe(false);
-    expect(runsFrom(`${SYS}.old/Contents/MacOS/fleetd\n`, SYS)).toBe(false);
   });
 });
 

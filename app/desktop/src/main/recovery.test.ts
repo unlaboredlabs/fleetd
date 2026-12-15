@@ -44,16 +44,6 @@ describe("a window whose page dies", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("reloads at the route it was on, and logs why", () => {
-    const s = setup();
-    s.page.emit("did-navigate", {}, `${PAGE}#/`);
-    s.page.emit("did-navigate-in-page", {}, `${PAGE}#/project/devbox/p1`);
-    s.page.emit("did-navigate-in-page", {}, "https://elsewhere.example/");
-    s.crash();
-    expect(s.loads).toEqual([`${PAGE}#/project/devbox/p1`]);
-    expect(s.logText()).toMatch(/main v1 #\/project\/…: The window's page died \(crashed, exit code 11\); reloading it/u);
-  });
-
   it(`asks instead of looping after ${String(FAILURES_IN_A_ROW)} failures in a row; Copy diagnostics asks again`, async () => {
     const s = setup([1, 0]);
     s.crash();

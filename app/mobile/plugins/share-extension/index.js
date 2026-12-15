@@ -152,7 +152,4 @@ const withShareExtension = (config) => {
 };
 
 module.exports = withShareExtension;
-module.exports.addShareTarget = addShareTarget;
-module.exports.findTarget = findTarget;
 module.exports.TARGET = TARGET;
-module.exports.SOURCES = SOURCES;

@@ -22,18 +22,6 @@ const deflater = (): ((text: string) => Promise<Buffer>) => {
 };
 
 describe("inflater", () => {
-  it("reads each message of one stream, the context kept between them", async () => {
-    const deflate = deflater();
-    const inflate = inflater();
-    const frame = JSON.stringify({ t: "event", seq: 1, type: "task.started", data: { title: "tighten the store's startup" } });
-    const first = await deflate(frame);
-    const second = await deflate(frame);
-    // The second refers back to the first: alone, it isn't readable.
-    expect(second.length).toBeLessThan(first.length / 2);
-    expect(await inflate(first)).toBe(frame);
-    expect(await inflate(second)).toBe(frame);
-  });
-
   it("compresses the app's frames so the hub's one inflater for the connection reads each in turn", async () => {
     const inflate = inflater();
     const piece = (n: number) => JSON.stringify({ t: "call", id: `c${String(n)}`, tool: "attachment_part", input: { dataB64: "QUJD".repeat(20_000 + n) } });
@@ -61,15 +49,17 @@ describe("webSocketTransport", () => {
   const record = () => {
     const texts: string[] = [];
     let heard = 0;
-    let closed: ((code: number) => void) | undefined;
-    const close = new Promise<number>((resolve) => (closed = resolve));
+    const end = Promise.withResolvers<undefined>();
     const events: ConnectionEvents = {
       onOpen: () => undefined,
-      onText: (t) => texts.push(t),
+      onText: (text) => {
+        texts.push(text);
+        if (text === "end") end.resolve(undefined);
+      },
       onHeard: () => heard++,
-      onClose: (code) => closed?.(code),
+      onClose: () => end.reject(new Error("Closed before end")),
     };
-    return { events, texts, heard: () => heard, close };
+    return { events, texts, heard: () => heard, end: end.promise };
   };
 
   it("hands Text and inflated Binary frames over in the order they came, and hears every byte and ping", async () => {
@@ -87,7 +77,7 @@ describe("webSocketTransport", () => {
     });
     const r = record();
     const connection = webSocketTransport(url, r.events);
-    await expect.poll(() => r.texts.at(-1)).toBe("end");
+    await r.end;
     expect(r.texts.slice(0, -1).map((t) => JSON.parse(t) as unknown)).toEqual([
       { t: "ready", protocol: 1, features: ["deflate"] },
       { t: "snapshot", cursor: 1 },

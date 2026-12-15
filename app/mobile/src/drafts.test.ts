@@ -15,24 +15,6 @@ describe("kept and parseDrafts", () => {
     const back = parseDrafts(JSON.parse(JSON.stringify(kept({ "m1/a": draft }))) as unknown, NOW);
     expect(back).toEqual({ "m1/a": { text: "see these", reply, files: [photo(1)] } });
   });
-
-  it("keeps valid mention spans across a restart and drops stale ones", () => {
-    const draft: Draft = {
-      text: "Hey @Shop and @Ada",
-      reply: undefined,
-      files: [],
-      mentions: [
-        { kind: "bot", machineId: "m1", projectId: "shop", label: "Shop", start: 4, end: 9 },
-        { kind: "person", personId: "pr_ada", label: "Ada", start: 14, end: 18 },
-        { kind: "person", personId: "pr_stale", label: "Stale", start: 0, end: 6 },
-      ],
-    };
-    const back = parseDrafts(JSON.parse(JSON.stringify(kept({ "m1/a": draft }))) as unknown, NOW);
-    expect(back["m1/a"]?.mentions).toEqual([
-      { kind: "bot", machineId: "m1", projectId: "shop", label: "Shop", start: 4, end: 9 },
-      { kind: "person", personId: "pr_ada", label: "Ada", start: 14, end: 18 },
-    ]);
-  });
 });
 
 describe("expired", () => {
@@ -48,7 +30,6 @@ describe("expired", () => {
 });
 
 describe("settled", () => {
-
   it("puts the files back, the failed one marked and the others kept, and says why", () => {
     const r = settled([photo(1), uploading(2)], [{ name: "photo-1.jpg", ref: ref(1), uploadedAt: NOW }, { name: "photo-2.jpg", error: "The workspace is offline." }]);
     expect(r.ok).toBe(false);

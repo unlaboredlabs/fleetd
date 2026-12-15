@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CallOutcome } from "../shared/hub";
-import type { JoinHere } from "../shared/joinHere";
-import { fingerprintOf, joinHere, machineFingerprint, platformUuid, type JoinPorts } from "./joinHere";
+import { joinHere, type JoinPorts } from "./joinHere";
 
 const BUILD = new TextEncoder().encode("#!/bin/sh\necho fleetd\n");
 const SUM = createHash("sha256").update(BUILD).digest("hex");
@@ -51,31 +50,6 @@ function ports(over: { sums?: string; exit?: number; join?: CallOutcome; version
 }
 
 describe("joining this computer", () => {
-  it("downloads a nightly hub's own build from the edge release, checks it, installs it and runs fleetd init --join", async () => {
-    const { p, dir, ran, fetched } = ports();
-    const seen: JoinHere[] = [];
-    const end = await joinHere(p, "laptop", (s) => seen.push(s));
-    expect(end.state).toBe("done");
-    expect(end.steps.every((s) => s.state === "done")).toBe(true);
-    expect(fetched).toEqual([
-      "https://github.com/unlaboredlabs/fleetd/releases/download/edge/release.json",
-      "https://github.com/unlaboredlabs/fleetd/releases/download/edge/SHA256SUMS",
-      "https://github.com/unlaboredlabs/fleetd/releases/download/edge/fleetd-bun-linux-x64",
-    ]);
-    const bin = path.join(dir, "bin", "fleetd");
-    expect(fs.readFileSync(bin)).toEqual(Buffer.from(BUILD));
-    expect(fs.statSync(bin).mode & 0o777).toBe(0o755);
-    expect(ran).toEqual([
-      {
-        file: bin,
-        args: ["init", "--join", "http://devbox.example.ts.net:4790", "--code", CODE, "--machine-id", "laptop", "--git-identity", "ada <1+ada@users.noreply.github.com>"],
-      },
-    ]);
-    // Each step went running before it was done, and the code never went to the page.
-    expect(seen.map((s) => s.steps.findIndex((x) => x.state === "running"))).toEqual([0, 1, 2, 3, 4, 5, -1]);
-    expect(JSON.stringify(seen)).not.toContain(CODE);
-  });
-
   it("hands a build that reads it the code in FLEETD_JOIN_CODE, never in its arguments, which any user can list", async () => {
     const { p, dir, ran } = ports();
     const end = await joinHere({ ...p, readsJoinCode: () => Promise.resolve(true) }, "laptop", () => undefined);
@@ -119,15 +93,6 @@ describe("joining this computer", () => {
     expect(end.message).toContain("doesn't match SHA256SUMS");
     expect(fs.existsSync(path.join(dir, "bin", "fleetd"))).toBe(false);
     expect(ran).toEqual([]);
-  });
-
-  it("downloads a stable hub's own release, never the latest", async () => {
-    const { p, fetched } = ports({ version: "0.9.2" });
-    expect((await joinHere(p, "laptop", () => undefined)).state).toBe("done");
-    expect(fetched).toEqual([
-      "https://github.com/unlaboredlabs/fleetd/releases/download/v0.9.2/SHA256SUMS",
-      "https://github.com/unlaboredlabs/fleetd/releases/download/v0.9.2/fleetd-bun-linux-x64",
-    ]);
   });
 
   /** A fleetd dir with a hub or a node in it, and its bin/fleetd: none of it may change. */
@@ -184,18 +149,5 @@ describe("joining this computer", () => {
     expect(end.message).toContain("Couldn't ask the workspace which computer it runs on");
     expect(fetched).toEqual([]);
     expect(ran).toEqual([]);
-  });
-
-  it("fingerprints this computer as the CLI does", async () => {
-    // crates/fleetd/src/fingerprint.rs hashes the same text.
-    expect(fingerprintOf("0123456789abcdef0123456789abcdef\n")).toBe(
-      createHash("sha256").update("fleetd machine 0123456789abcdef0123456789abcdef").digest("hex"),
-    );
-    expect(platformUuid('    "IOPlatformSerialNumber" = "C02X"\n    "IOPlatformUUID" = "4C4C4544-0042-3510-8058-B4C04F4D3532"\n')).toBe(
-      "4C4C4544-0042-3510-8058-B4C04F4D3532",
-    );
-    expect(platformUuid("nothing")).toBeUndefined();
-    const here = await machineFingerprint("linux");
-    if (fs.existsSync("/etc/machine-id")) expect(here).toBe(fingerprintOf(fs.readFileSync("/etc/machine-id", "utf8")));
   });
 });

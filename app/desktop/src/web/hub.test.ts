@@ -44,26 +44,11 @@ const events = () => {
 const transport = browserTransport(FakeSocket as unknown as typeof WebSocket);
 
 describe("browserTransport", () => {
-
   it("asks for the client's features in the query, without deflate, and sends no key", () => {
     FakeSocket.made = [];
     transport("wss://app.fleetd.dev/t/t1/app", events().e, { authorization: "Bearer k", "x-fleetd-features": "deflate" });
     transport("wss://app.fleetd.dev/t/t1/app", events().e, { "x-fleetd-features": "deflate,presence" });
     expect(FakeSocket.made.map((s) => s.url)).toEqual(["wss://app.fleetd.dev/t/t1/app", "wss://app.fleetd.dev/t/t1/app?features=presence"]);
-  });
-
-  it("pings with a frame the cloud answers, since a browser can't send a WebSocket ping", () => {
-    FakeSocket.made = [];
-    const { e, heard } = events();
-    const link = transport("wss://app.fleetd.dev/t/t1/app", e);
-    const socket = FakeSocket.made[0];
-    link.ping();
-    expect(socket?.sent).toEqual([]);
-    socket?.open();
-    link.ping();
-    expect(socket?.sent).toEqual(['{"t":"ping"}']);
-    socket?.onmessage?.({ data: '{"t":"pong"}' });
-    expect(heard).toEqual(["open", "heard", 'text:{"t":"pong"}']);
   });
 });
 

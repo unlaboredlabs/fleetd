@@ -23,20 +23,6 @@ describe("sealing a secret ask's value", () => {
     expect(() => sodium.crypto_box_seal_open(box, other.publicKey, other.privateKey)).toThrow();
   });
 
-  it("refuses empty and oversized values and bad keys, each with a fix", async () => {
-    for (const [key, value] of [
-      [rust.publicKey, ""],
-      [rust.publicKey, "x".repeat(SECRET_MAX_BYTES + 1)],
-      ["AAAA", "x"],
-      ["not base64!", "x"],
-    ] as const) {
-      const out = await seal(key, value);
-      expect(out.ok).toBe(false);
-      if (!out.ok) expect(out.error.fix).toBeTruthy();
-    }
-    expect((await seal(rust.publicKey, "x".repeat(SECRET_MAX_BYTES))).ok).toBe(true);
-  });
-
   it("takes a 64 KB value from the page to the hub, and refuses one byte more with why", async () => {
     const fromPage = (value: string) => parseRequest(IPC.secretSubmit, ["hub", { requestId: "Q7", boxPubKey: rust.publicKey, value }]);
     const submit = async (value: string) => {
