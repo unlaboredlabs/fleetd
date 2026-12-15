@@ -191,8 +191,10 @@ for (const c of [
     await t.local.call("session_start", { purpose: "p" }, "boxed");
     const [begun, thread] = timings[0]!;
     expect(thread).toBe("boxed");
-    expect(Object.keys(begun).sort()).toEqual(["fastPath", "fastPathMs", "followMs", "launchMs", "pageCheckMs", "restoreMs", "startMs"]);
+    expect(Object.keys(begun).sort()).toEqual(["fastPath", "fastPathMs", "followMs", "launchMs", "pageCheckMs", "policyMs", "recordingOpenMs", "restoreMs", "signinsMs", "startMs"]);
     expect(begun.fastPath).toBe(c.fastPath);
+    // The restore's three parts run side by side: none takes longer than it.
+    for (const part of ["signinsMs", "policyMs", "recordingOpenMs"]) expect(begun[part]).toBeLessThanOrEqual(begun.restoreMs!);
     const asked = said.find((m) => typeof m === "object" && m !== null && "driver" in m) as { driver: { path: string; control: string; gen: number } };
     expect(asked.driver.path).toStartWith("/devtools/browser/");
     expect(asked.driver.control).toBe("agent");
