@@ -109,7 +109,7 @@ const PROJECTS: ReadonlyArray<{ readonly title: string; readonly picture?: reado
     {
       title: "QA",
       status: "Test plan",
-      chat: [["Plan the dev block.", '```fleetd-block\n{"v":1,"kind":"ask","question":"How big should the dev block be?","options":["Lean","Full","Full, run 3 at a time"]}\n```']],
+      chat: [["Plan the dev block.", 'I recommend one run per tool to start.\n\n```fleetd-block\n{"v":1,"kind":"ask","question":"How big should the dev block be?","options":["Lean","Full","Full, run 3 at a time"]}\n```']],
     },
   ] as const : []),
   {
