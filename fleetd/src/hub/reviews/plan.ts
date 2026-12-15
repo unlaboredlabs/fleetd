@@ -1,5 +1,5 @@
 // Shared by the two trains. A slot is a lead assignment, not a provider, a vote or a suggestion.
-import type { AiModel, ReviewSlot } from "../../shared/contracts.ts";
+import type { AiModel, ModelChip, ReviewSlot } from "../../shared/contracts.ts";
 import { companyOf, tierOf } from "../../shared/ai_models.ts";
 import { changedLines } from "../../shared/diff.ts";
 import type { StoredFinding } from "./council_view.ts";
@@ -13,6 +13,7 @@ export type ReviewDecision = {
   number: number;
   headSha: string;
   request: string;
+  requestedBy?: string;
   action: "plan" | "retry" | "fix" | "recheck";
   reviewers?: Reviewer[];
   groups?: { ids: string[] }[];
@@ -99,6 +100,7 @@ export type Slot = Reviewer & {
 };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
+  chips?: ModelChip[];
   generation?: string;
   amended?: true;
   retained?: StoredFinding[];

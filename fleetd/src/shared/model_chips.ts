@@ -30,5 +30,5 @@ export function chipMismatch(chips: readonly ModelChip[], pick: ModelChip): stri
 
 export function chipInstructions(chips: readonly ModelChip[]): string {
   if (!chips.length) return "";
-  return `Model chips in order: ${chips.map(label).join(", ")}. Follow the sentence to assign them. Set requestedBy to this message id when briefing, including when steering an existing order before spawning. Every spawn and reviewer must match one exactly: model, reasoning (reviewer: effort) and speed. Omit speed for standard.`;
+  return `Model chips in order: ${chips.map(label).join(", ")}. Follow the sentence to assign them. Set requestedBy to this message id when briefing, including when steering an existing order before spawning. For a new review request on an existing PR, set review_plan.requestedBy to this message id. Every spawn and reviewer must match one exactly: model, reasoning (reviewer: effort) and speed. Omit speed for standard.`;
 }

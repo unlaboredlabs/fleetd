@@ -1,12 +1,14 @@
 // The lead's `change_enqueue`, and the review calls `review_verdict` and
 // `review_read` (serve/wire.rs `CheckCalls`), registered in the lead-call registry.
 import { ToolError } from "../../shared/errors.ts";
+import { unambiguousChips } from "../../shared/model_chips.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
 import type { ReviewDecision } from "../reviews/plan.ts";
 import { requireChangeOrders, requireOrderAccount } from "../leads/order_account.ts";
-import { bindReviewers, reviewChips } from "../leads/chips.ts";
+import { bindReviewers, orderChips, reviewChips } from "../leads/chips.ts";
+import { askedBy } from "../leads/requested_by.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
@@ -74,9 +76,20 @@ export function registerLeadCalls(hub: Hub): void {
   calls.register("review_plan", (caller, call) => {
     if (caller.agent.kind !== "lead") throw new ToolError("forbidden", "Only the bot's lead can answer a review request.");
     const decision = call as unknown as ReviewDecision;
-    return trainArea(hub).reviews.decide(caller.projectRef, decision, change => {
+    return trainArea(hub).reviews.decide(caller.projectRef, decision, (change, run) => {
       requireChangeOrders(hub, caller.projectRef, change);
-      if (decision.reviewers) decision.reviewers = bindReviewers(reviewChips(hub, change), decision.reviewers);
+      const first = decision.action === "plan" && !run.slots.length;
+      if (decision.requestedBy && !first) throw new ToolError("invalid", "Only the first review plan can name requestedBy.");
+      if (!decision.reviewers) return;
+      const chips = run.chips ?? reviewChips(hub, change);
+      if (first && decision.requestedBy && decision.requestedBy !== "writer") {
+        const request = askedBy(hub, change.projectRef, decision.requestedBy).message;
+        if (!request.chips?.length) throw new ToolError("invalid", "Cite the message with the review chips or use requestedBy: writer.");
+        run.chips = request.chips;
+      } else if (first && !decision.requestedBy && !unambiguousChips([chips, orderChips(hub, change.workstreamId)])) {
+        throw new ToolError("invalid", "The order's model chips changed. Give requestedBy: the review message id, or 'writer' for the original assignment.");
+      }
+      decision.reviewers = bindReviewers(run.chips ?? chips, decision.reviewers);
     });
   });
   calls.register("review_choose", (caller, call) => leadReviewChoose(hub, caller, call));

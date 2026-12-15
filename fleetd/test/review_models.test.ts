@@ -10,6 +10,7 @@ import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { bindInput, inputOrigin } from "../src/hub/leads/inputs.ts";
 import { bindChips, bindReviewers, orderChips, reviewChips } from "../src/hub/leads/chips.ts";
+import { registerLeadCalls as registerBrief } from "../src/hub/leads/calls.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -440,6 +441,45 @@ async function sharedReview() {
   return { ...setup, change };
 }
 
+
+for (const source of ["plain", "high", "unrelated"] as const) {
+  test(`first review plan distinguishes a chip request from the ${source} writer's assignment`, async () => {
+    const { l: fixture, hub, ports, host, tasks, lead, order, decide } = sharedSetup();
+    try {
+      const { workstreamId } = order;
+      const high = pair[0]!;
+      const medium = { ...high, effort: "medium" as const };
+      if (source !== "plain") bindChips(hub, workstreamId, [high]);
+      ports.spawnProfile = (project, ask) => spawnProfile(hub, project, ask);
+      const writer = await tasks.spawn(lead, { workstreamId, title: "Login", kind: "write", prompt: "Fix login", model: high.model, reasoning: high.effort });
+      const { k: kit } = fixture;
+      kit.host.task = id => host.task(id) ?? kit.host.tasks.get(id);
+      kit.host.assignedReviewers = () => undefined;
+      kit.host.offeredModels = () => [{ id: high.model, name: "Opus", company: "claude", efforts: ["medium", "high"], defaultEffort: "high" }];
+      const prUrl = kit.pr(32, writer.branch!, { "a.ts": "export const a = 1;\n" });
+      const change = await kit.train.enqueue(PROJECT, { taskId: writer.taskId, prUrl });
+      const person = { personId: "p-owner", name: "Ola" };
+      turnFor(hub, PROJECT, person);
+      const { message } = chat(hub).add(PROJECT, { author: "human", person, delivery: "turn", chips: [medium],
+        text: source === "unrelated" ? "Write docs with Opus medium" : "Review this PR with Opus medium" });
+      answering(hub, PROJECT, message);
+      registerBrief(hub);
+      await leadCalls(hub).handler("brief_create")!(lead, { op: "brief_create", workstreamId, requestedBy: message.messageId,
+        brief: { goal: "Login", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } });
+      expect(orderChips(hub, workstreamId)).toEqual([medium]);
+      expect(reviewChips(hub, change)).toEqual(source === "plain" ? [] : [high]);
+      await expect(decide(fixture.decide("plan", { reviewers: [high] }))).rejects.toThrow("requestedBy");
+      const requestedBy = source === "unrelated" ? "writer" : message.messageId;
+      const [wanted, wrong] = source === "unrelated" ? [high, medium] : [medium, high];
+      await expect(decide(fixture.decide("plan", { requestedBy, reviewers: [wrong] }))).rejects.toThrow("model chips");
+      await decide(fixture.decide("plan", { requestedBy, reviewers: [wanted] }));
+      const run = fixture.run();
+      expect(run.slots[0]).toMatchObject({ ...wanted, mandate: "exact" });
+      if (source !== "unrelated") expect(run.chips).toEqual([medium]);
+      expect(ports.launches.at(-1)?.request.chip).toEqual(wanted);
+    } finally { hub.shutdown.abort(); }
+  });
+}
 
 test("train reviewers start on a shared order's own account after the writer's completion wake", async () => {
   const { l, hub, ports, host, tasks, lead, order } = sharedSetup();

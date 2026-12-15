@@ -8,6 +8,7 @@ import { requireChangeOrders } from "../leads/order_account.ts";
 import { reviewChips, requireChip } from "../leads/chips.ts";
 import { administrator } from "../people/tools.ts";
 import { trainArea } from "../train/index.ts";
+import { runOf } from "./run.ts";
 
 function owner(hub: Hub, caller: Caller) {
   const device = caller.kind === "human" && caller.person ? hub.auth.keys.get(caller.keyId) : undefined;
@@ -37,7 +38,7 @@ export async function amendReview(hub: Hub, caller: Caller, input: ReviewAmendIn
   owner(hub, caller);
   await trainArea(hub).reviews.amend(input, change => {
     authorize(hub, caller, change);
-    const chips = reviewChips(hub, change);
+    const chips = runOf(hub.db.conn, change.changeId)?.chips ?? reviewChips(hub, change);
     for (const reviewer of input.reviewers) requireChip(chips, reviewer, "Reviewer");
   }, (change, before, after, supersededChoice) => {
     const target = `${change.repo}#${change.prNumber}`;

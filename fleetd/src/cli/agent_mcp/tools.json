@@ -2172,9 +2172,10 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Plan, retry failed slots, fix (group duplicates) or recheck with reason (request may be an open must-fix id). Keep mandates.",
+   "description": "Plan, retry, fix (group duplicates) or recheck with reason (request may be an open must-fix id). Keep mandates.",
    "inputSchema": {
     "properties": {
+     "requestedBy": { "type": "string", "pattern": "^(writer|m[1-9][0-9]*)$" },
      "repo": {
       "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
       "type": "string"

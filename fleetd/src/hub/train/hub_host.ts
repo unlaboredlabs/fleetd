@@ -243,7 +243,7 @@ export class HubHost implements TrainHost {
 
   async spawnReview(spawn: ReviewSpawn): Promise<TaskView> {
     let reviewProfile = spawn.profile;
-    const chips = reviewChips(this.hub, spawn);
+    const chips = spawn.chips ?? reviewChips(this.hub, spawn);
     const checker = spawn.screens && chips[0];
     if (checker) {
       reviewProfile = this.profileFor(pinned({ model: checker.model, reasoning: checker.effort ?? defaultEffortOf(checker.model), ...speedFlags(checker.speed) }, true));
