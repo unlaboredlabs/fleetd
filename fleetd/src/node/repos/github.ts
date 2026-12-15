@@ -72,7 +72,7 @@ export const GIT_TOKEN_ENV = "FLEETD_GIT_TOKEN";
 
 /** A token GitHub takes (an App's, a person's, a PAT), not one of the placeholders an order holds while it has none
  * (shared/github_placeholders.ts, hub/github_app/session_rules.ts). */
-export const isGithubToken = (t: string | undefined): t is string => t !== undefined && /^(gh[opsu]_|github_pat_)[A-Za-z0-9_]+$/.test(t);
+export const isGithubToken = (t: string | undefined): t is string => t !== undefined && /^(?:ghs_[A-Za-z0-9_.-]+|(?:gh[opu]_|github_pat_)[A-Za-z0-9_]+)$/.test(t);
 
 /**
  * `env` for a git that talks to a remote. On the runner, GitHub answered by its kept tokens alone. Elsewhere, given
