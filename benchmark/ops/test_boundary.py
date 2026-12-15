@@ -1,10 +1,12 @@
 import asyncio
+import io
 import json
 from pathlib import Path
 import socket
 import ssl
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -84,8 +86,9 @@ class SetupTests(unittest.TestCase):
             (root / "config").write_text(json.dumps(CONFIG))
             trial = unittest.mock.Mock()
             trial.read_text.return_value = "2 acme/next\n"
-            trial.stat.return_value = unittest.mock.Mock(st_uid=1000, st_mode=0o644)
-            with patch.multiple(boundary, BASE=root, UNITS=root, TRIAL=trial, CONFIG=root / "config"), \
+            trial.stat.return_value = unittest.mock.Mock(st_uid=1000, st_mode=0o600)
+            trial.lstat.return_value = unittest.mock.Mock(st_uid=1000, st_gid=0, st_mode=0o100640)
+            with patch.multiple(boundary, BASE=root, UNITS=root, TRIAL=trial, REQUEST=trial, CONFIG=root / "config"), \
                     patch.object(boundary.os, "geteuid", return_value=0), patch.object(boundary, "install"), \
                     patch("builtins.print"), \
                     patch.object(boundary, "account_exists", return_value=True), patch.object(boundary, "enroll") as enroll, \
@@ -93,6 +96,58 @@ class SetupTests(unittest.TestCase):
                 boundary.apply(CONFIG, True, "1 acme/first")
                 enroll.assert_not_called()
                 trial.write_text.assert_not_called()
+
+
+class ExportTests(unittest.TestCase):
+    def test_request_must_match_current_trial(self):
+        trial = "42 acme/current\n"
+        self.assertEqual(boundary.export_order("42 W7\n", trial), ("42", "W7"))
+        for request in ("41 W7", "42 7", "42 W0", "42 W7\n42 W8", "42 ../../etc/passwd"):
+            with self.assertRaises(SystemExit):
+                boundary.export_order(request, trial)
+
+    def test_transfer_requires_regular_files_and_fixed_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp)
+            for name, file in ((b"../escape", __file__), (b"extra.json", __file__), (b"000001.jsonl", "/dev/null")):
+                reader, writer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                with reader, writer, open(file, "rb") as source:
+                    socket.send_fds(writer, [name], [source.fileno()])
+                    writer.close()
+                    with self.assertRaises(SystemExit):
+                        boundary.receive_files(reader, stage)
+            self.assertEqual(list(stage.iterdir()), [])
+
+    def test_owner_gets_exact_bytes_or_a_separate_gap_report(self):
+        class Gaps(Exception):
+            pass
+
+        def collect(node_home, order, destination):
+            destination.mkdir(mode=0o700)
+            (destination / "manifest.json").write_bytes(b"{}\n")
+            if order == "W1":
+                raise Gaps()
+            (destination / "000001.jsonl").write_bytes(b'{"turn":1}\r\n')
+
+        mapper = SimpleNamespace(collect=collect, Gaps=Gaps)
+        with tempfile.TemporaryDirectory() as temp, patch.object(boundary, "LOGS", Path(temp)), \
+                patch.object(boundary, "TRIAL", Path(temp) / "trial"), patch.object(boundary, "become"), \
+                patch.dict(boundary.sys.modules, bench_sessions=mapper), patch("builtins.print"), \
+                patch.object(boundary.os, "getuid", return_value=boundary.UID):
+            boundary.TRIAL.write_text("42 acme/current\n")
+            output = boundary.LOGS / "42.transcripts"
+            with patch.object(boundary.sys, "stdin", io.StringIO("42 W1\n")), self.assertRaisesRegex(SystemExit, "incomplete"):
+                boundary.export()
+            self.assertFalse(output.exists())
+            self.assertEqual(len(list(boundary.LOGS.glob("42.transcripts.gaps*/manifest.json"))), 1)
+            with patch.object(boundary.sys, "stdin", io.StringIO("42 W2\n")):
+                boundary.export()
+            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((output / "000001.jsonl").read_bytes(), b'{"turn":1}\r\n')
+            for path in output.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with patch.object(boundary.sys, "stdin", io.StringIO("42 W2\n")), self.assertRaisesRegex(SystemExit, "already"):
+                boundary.export()
 
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
