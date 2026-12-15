@@ -94,8 +94,7 @@ test("an agents' Mac gives one conditional login step on the phone and in the ap
   expect(await mac.pushed()).toEqual(["aa11"]);
   const [, message] = mac.lastBody();
   expect(message).toContain("If it restarted");
-  expect(message).toContain("Screen Sharing");
-  expect(message).toContain("Remote Login");
+  expect(message).toMatch(/Remote Login .*Screen Sharing.*or sign in at the Mac\. Work resumes automatically\.$/);
   expect(tool(mac.hub, "devbox")?.note).toBe(message);
   expect(macSetup("devbox", true, undefined)).toMatchObject([{ id: "devbox/mac_login", message }]);
   expect(machineOnline(machines.machineGet("devbox")!, undefined).fix).toBeUndefined();

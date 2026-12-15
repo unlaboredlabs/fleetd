@@ -10,6 +10,6 @@ export const SWEEP_EVERY_MS = 30_000;
 /** `machine.down`'s summary: `away` ms offline. */
 export const downSummary = (name: string, away: number) => `${name} has been offline for ${durationText(away)}`;
 export const macLoginSummary = (name: string) =>
-  `${name} is offline. If it restarted, sign in once through Screen Sharing. If FileVault is locked, unlock it first with Remote Login on a supported Mac.`;
+  `${name} is offline. If it restarted, unlock FileVault if needed with Remote Login (SSH), then sign in through Screen Sharing, or sign in at the Mac. Work resumes automatically.`;
 /** `machine.back`'s summary, after `away` ms offline. */
 export const backSummary = (name: string, away: number) => `${name} is back online after ${durationText(away)}`;
