@@ -156,6 +156,29 @@ test("only a falling must-fix count extends the cap, one round at a time", async
   expect(k.host.wakes).toEqual([expect.stringContaining("review_choose")]);
 });
 
+test("review_read explains a duplicate Opus slot after a usage limit, including after retry", async () => {
+  const { k, start, change, reviews, decide } = lab();
+  k.host.picked[1]!.model = "gemini-4-neon";
+  Object.assign(k.host, { reviewFallback: () => ({ picks: [], models: k.host.offeredModels() }) });
+  await start();
+  Object.assign(k.host.tasks.get("T51")!, { state: "idle", parked: true });
+  await reviews.again(change());
+  const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+  const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
+  const checkFailure = async (taskId: string) => {
+    Object.assign(k.host.tasks.get(taskId)!, { state: "failed", resultTail: "Stopped" });
+    await reviews.again(change());
+    const read = reviewRead(hub, lead, { pr: change().prUrl });
+    if (!("prs" in read)) throw new Error("Expected a short review");
+    expect(read.prs[0]!.decision).toHaveProperty("reviewers", [
+      pair[0], { ...pair[0], substitutedFor: "gemini-4-neon", substitutionReason: "usage limit" },
+    ]);
+  };
+  await checkFailure("T52");
+  await reviews.decide(PROJECT, decide("retry"));
+  await checkFailure("T53");
+});
+
 test("usage and credit outages replace only discretionary reviewers at equal effort, once", async () => {
   const { k, start, reviews, run, report, change } = lab();
   Object.assign(k.host, { reviewFallback: () => ({ picks: pair.map(pick => pick.model), models: k.host.offeredModels() }) });
@@ -170,6 +193,7 @@ test("usage and credit outages replace only discretionary reviewers at equal eff
   await reviews.again(first);
   expect(k.host.spawns.slice(3).map(s => [s.model, s.reasoning])).toEqual([[pair[1]!.model, "high"], [pair[1]!.model, "high"]]);
   expect(k.host.task("T50")?.state).toBe("cancelled");
+  expect(run().slots[1]).toMatchObject({ substitutedFor: pair[0]!.model, substitutionReason: "out of credits" });
   expect(run().slots[2]).toMatchObject({ taskId: "T52", mandate: "required" });
   await report("T53");
   await report("T54");
