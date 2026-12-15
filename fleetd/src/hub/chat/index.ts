@@ -61,6 +61,7 @@ import {
   visibleChatSql,
   waiters,
   waitingIn,
+  waitingQuestions,
   waitsFor,
 } from "./rules.ts";
 import { personRemovedWake } from "./lead_text.ts";
@@ -1038,7 +1039,7 @@ export class Chat {
       r.machineId,
       r.projectId,
     ).filter(isWaitingChatItem);
-    const questions = waitingIn(this.asked(r), []).filter((message) => !message.vaultImport);
+    const questions = waitingQuestions(this.asked(r));
     const all = [...cards, ...questions].sort((first, second) => first.seq - second.seq);
     const range = all.filter(({ seq }) => (before === undefined || seq < before) && (after === undefined || seq > after));
     const messages = after === undefined ? range.slice(-limit) : range.slice(0, limit);

@@ -79,7 +79,8 @@ const PR_PROTECT = new RegExp(`\\[[^\\]\\n]*\\]\\([^)\\n]*\\)|${PROTECT.source}`
  * Markdown with its PR mentions as links to `href` (the PR in the panel). Code is left alone; a written link or URL to
  * a GitHub PR keeps its words and goes to the panel instead of the browser, where the PR's view has Open on GitHub.
  */
-export function prLinks(md: string, href: (pr: PrKey) => string): string {
+export function prLinks(md: string, href: (pr: PrKey) => string, simple = false): string {
+  if (simple) return md;
   const pull = (url: string): string | undefined => {
     const m = PR_URL.exec(url);
     return m === null ? undefined : href({ repo: m[1] ?? "", number: Number(m[2]) });

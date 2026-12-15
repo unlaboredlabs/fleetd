@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { requestsForMe } from "../../app/desktop/src/shared/simpleBot.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import type { ChatHistoryOutput } from "../src/shared/contracts.ts";
@@ -24,6 +25,29 @@ test("Simple is a reversible, per-bot choice that survives node refreshes", asyn
     expect(store(hub).projectGet(second)?.simpleMode).toBe(false);
     await change(false);
     expect(store(hub).projectGet(PROJECT)).toEqual(initial);
+  } finally {
+    done();
+  }
+});
+
+test("answering one choice leaves the other choices at their original reply targets", () => {
+  const { hub, done } = testHub();
+  try {
+    const thread = chat(hub);
+    const choice = (question: string) => '```fleetd-block\n' + JSON.stringify({ v: 1, kind: "ask", question, options: ["Yes", "No"] }) + '\n```';
+    const { messageId } = thread.add(PROJECT, { author: "lead", text: [choice("Add milk?"), choice("Add sugar?")].join("\n\n") }).message;
+    const other = thread.add(PROJECT, { author: "lead", text: choice("A biscuit?") }).message;
+    const pending = () => requestsForMe(undefined, [], undefined, false, thread.waitingPage(PROJECT, undefined, undefined, 50).messages)
+      .map(({ title, part }) => [title, part]);
+    expect(pending()).toEqual([["Add milk?", 0], ["Add sugar?", 1], ["A biscuit?", 0]]);
+    thread.add(PROJECT, { author: "human", text: "Yes", replyTo: { messageId, part: 0 } });
+    expect(pending()).toEqual([["Add sugar?", 1], ["A biscuit?", 0]]);
+    thread.add(PROJECT, { author: "human", text: "No", replyTo: { messageId: other.messageId, part: 0 } });
+    expect(pending()).toEqual([["Add sugar?", 1]]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(true);
+    thread.add(PROJECT, { author: "human", text: "Yes", replyTo: { messageId, part: 1 } });
+    expect(pending()).toEqual([]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(false);
   } finally {
     done();
   }
