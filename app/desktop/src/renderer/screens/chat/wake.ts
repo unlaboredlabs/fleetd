@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { activeTransientStatus, latestLeadAt, pickTransientStatus, transientStatusExpiryMs, type TransientStatus } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { resendsOf, retrying } from "../../src/data/chat";
 import { useData, useToolQuery } from "../../src/data/react";
@@ -38,11 +38,7 @@ const sendingTo = (s: DataState, key: ProjectKey) => {
 };
 
 /** The hub's word on why the lead doesn't have your newest message (leadWaitingFor), until the lead writes after it. */
-const leadWaitingOf = (s: DataState, key: ProjectKey): string | undefined => {
-  const chat = s.chats[key];
-  const newest = chat?.messages.findLast((m) => m.author === "human" || m.author === "lead");
-  return newest?.author === "human" ? leadWaitingFor(newest, chat?.leadWaiting[newest.messageId]) : undefined;
-};
+const newestOf = (s: DataState, key: ProjectKey) => s.chats[key]?.messages.findLast((m) => m.author === "human" || m.author === "lead");
 
 /** The wait in `key`'s chat now, for its bot in lists and the chat's title; `writing`: its lead's reply streams. */
 export function useWake(key: ProjectKey, writing = false): Wake | undefined {
@@ -62,7 +58,7 @@ export function useChatWake(key: ProjectKey, writing = false): Wake | undefined 
  * last known to be on your newest message (the chat opened after the link dropped) is yours too.
  */
 export function useOwnTurnIn(key: ProjectKey): boolean {
-  const wake = useChatWake(key) !== undefined;
+  const wake = chatWake({ ...useWakeIn(key, false), orderWait: undefined }) !== undefined;
   const held = useData((s) => selectLeadAtWork(key)(s) === "held" && waitingFor(s.chats[key]?.messages, false));
   const working = useData((s) => selectLeadAtWork(key)(s) !== undefined);
   return useOwnTurn(wake || held, working);
@@ -85,7 +81,10 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const idleAt = useData((s) => s.chatStates[key]?.leadIdleAt);
   const ended = useData((s) => endedAt(s.chatStates[key]?.leadIdleAt, s.chatTurnEnds?.[key]));
   const waitEndedAt = useData((s) => waitEndedAtOf(s.chatStates[key]?.waitEndedAt, s.chatWaitEnds?.[key]));
-  const leadWaiting = useData((s) => leadWaitingOf(s, key));
+  const newest = useData((s) => newestOf(s, key));
+  const leadWaiting = useData((s) => (newest?.author === "human" ? leadWaitingFor(newest, s.chats[key]?.leadWaiting[newest.messageId]) : undefined));
+  const payerWait = newest?.author === "human" ? newest.payerWait : undefined;
+  const orderWait = useData((s) => idleWait(s.chats[key]?.messages, s.chatStates[key]?.orderWait));
   const skew = useData((s) => s.live.skewMs ?? 0);
   const noMachineOnline = useData((s) => {
     const eligible = Object.values(s.machines).filter((m) => m.agentsMac !== true);
@@ -116,8 +115,8 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const isCold = cold.see(key, working, activity, landed);
   const stale = asked !== undefined && staleAt === asked;
   return useMemo(
-    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, waitEndedAt, followUp, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
-    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, waitEndedAt, followUp, idleAt, held, blocked, blockedWhy, stale, offline],
+    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, waitEndedAt, followUp, idleKnown: idleAt !== undefined, held, payerWait, orderWait, blocked, blockedWhy, stale, offline }),
+    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, waitEndedAt, followUp, idleAt, held, payerWait, orderWait, blocked, blockedWhy, stale, offline],
   );
 }
 
