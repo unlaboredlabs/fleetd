@@ -1,5 +1,6 @@
 /* Structured `@mention` chips inside parsed chat bubbles: loaded with MarkdownBody, out of the first chat load. */
-.mention[data-mention] {
+.mention[data-mention],
+.mention[data-model-chip] {
   display: inline;
   padding: 0 4px;
   border-radius: var(--radius-xs);

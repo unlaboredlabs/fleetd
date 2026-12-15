@@ -26,6 +26,21 @@
   user-select: none;
 }
 
+.models {
+  position: absolute;
+  left: var(--space-4);
+  bottom: calc(100% + var(--space-1));
+  width: min(320px, 94%);
+  max-height: min(300px, 42vh);
+  overscroll-behavior: contain;
+}
+
+.next {
+  margin-left: auto;
+  flex: none;
+  color: var(--quiet);
+}
+
 .groupGap {
   margin-top: var(--space-1);
   padding-top: var(--space-2);

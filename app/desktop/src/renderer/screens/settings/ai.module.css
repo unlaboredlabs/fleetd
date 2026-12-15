@@ -23,6 +23,10 @@
   width: 220px;
 }
 
+.presetName {
+  width: 132px;
+}
+
 /* Use an API key: the quiet way beside Sign in, a link in the quiet colour a step smaller, its own when pointed at. */
 .useKey.useKey {
   margin-right: var(--space-2);

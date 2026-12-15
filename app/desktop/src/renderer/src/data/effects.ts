@@ -162,7 +162,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   const reply = type === "chat.message" && (dataField(event, "author") ?? "lead") === "lead" && dataField(event, "state") !== "streaming";
   if ((type === "thread.failed" || type === "thread.completed" || reply) && pWhere !== undefined) out.push(forProject("ai_picks_get"));
   // A model switched on or off, or a model ID added, in Settings › AI: its lists, and the menus that offer them.
-  if (type === "ai_models.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_picks_get" });
+  if (type === "ai_models.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_picks_get" }, { tool: "ai_chip_catalog" });
   if (type === "lead.started" || type === "project.settings" || type === "ai_picks.changed") out.push({ tool: "profiles_list" });
   // A vault item made, changed, moved or deleted, or used (an audit row): the Vault's lists, the open item and its
   // activity; a card's label shows in Payments too.

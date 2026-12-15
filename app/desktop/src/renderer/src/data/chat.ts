@@ -14,7 +14,7 @@
 // latest page replaces it (or, at launch, it came from the disk cache, cache.ts).
 import type { HubError } from "../../../shared/hub";
 import { isChatVisible } from "../../../shared/chatActivity";
-import type { AttachmentRef, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
+import type { AttachmentRef, ChatChip, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
 
 /**
  * How many messages a chat keeps as live ones arrive; older ones are paged back in from history. Paging back only
@@ -256,6 +256,7 @@ export interface ChatSend {
   readonly skills?: readonly string[];
   /** Bots and teammates `@mentioned` alongside the text, kept for optimistic bubbles and resends. */
   readonly mentions?: readonly ChatMention[];
+  readonly chips?: readonly ChatChip[];
   /** An earlier call was cut off: the hub may hold it, so it is never called "not sent". */
   readonly reached?: boolean;
   /**
@@ -352,6 +353,7 @@ export interface ChatItem {
   readonly leadWaiting?: string | undefined;
   /** Structured `@mentions` carried by this message (optimistic while sending, or from the hub). */
   readonly mentions?: readonly ChatMention[] | undefined;
+  readonly chips?: readonly ChatChip[] | undefined;
   /** A send's reply, while the hub doesn't have it yet: the bubble it answers (the hub's is `message.replyTo`). */
   readonly replyTo?: ChatReplyTo | undefined;
   /** The hub's message: inline items, migrated history and the rest of its fields. */
@@ -382,6 +384,7 @@ const messageItem = (m: ChatMessage, chat: Chat, answered = false): ChatItem => 
   delivery: m.delivery,
   leadWaiting: answered ? undefined : chat.leadWaiting[m.messageId],
   ...(m.mentions !== undefined && m.mentions.length > 0 ? { mentions: m.mentions } : {}),
+  ...(m.chips?.length ? { chips: m.chips } : {}),
   message: m,
 });
 
@@ -396,6 +399,7 @@ const sendItem = (r: ChatSend): ChatItem => ({
   error: r.state.t === "failed" ? r.state.error : undefined,
   clientRequestId: r.clientRequestId,
   ...(r.mentions !== undefined && r.mentions.length > 0 ? { mentions: r.mentions } : {}),
+  ...(r.chips?.length ? { chips: r.chips } : {}),
   ...(r.replyTo !== undefined ? { replyTo: r.replyTo } : {}),
 });
 
@@ -408,7 +412,7 @@ const sendItem = (r: ChatSend): ChatItem => ({
 export const resendsOf = (sends: readonly ChatSend[], messages: readonly ChatMessage[], retrying: boolean): ReadonlySet<string> => {
   if (!retrying || sends.length === 0) return noIds;
   const last = messages.findLast((m) => m.author === "human" || m.author === "lead");
-  if (last?.author !== "human" || (last.attachments?.length ?? 0) > 0 || last.text.trim() === "") return noIds;
+  if (last?.author !== "human" || last.chips?.length || (last.attachments?.length ?? 0) > 0 || last.text.trim() === "") return noIds;
   const again = sends.filter(
     (r) =>
       r.state.t !== "failed" &&
@@ -416,6 +420,7 @@ export const resendsOf = (sends: readonly ChatSend[], messages: readonly ChatMes
       r.attachments.length === 0 &&
       r.now !== true &&
       r.replyTo === undefined &&
+      !r.chips?.length &&
       (r.skills?.length ?? 0) === 0 &&
       (r.mentions?.length ?? 0) === 0,
   );

@@ -244,7 +244,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   useEffect(() => {
     if (active && away && older && !halted) loadOlder();
   }, [active, away, older, halted, loadOlder]);
-  const recall = useMemo(() => items?.findLast((i) => isMine(i, me) && i.text.trim() !== "")?.text, [items, me]);
+  const recall = useMemo(() => items?.findLast((i) => isMine(i, me) && i.text.trim() !== ""), [items, me]);
   // Once you send, the chat follows the newest message instead.
   const target = shown?.id ?? (sent === 0 ? message : undefined);
   // A notification or cross-bot link pointing at a message older than the latest page: jump straight to its window.
@@ -687,7 +687,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             <ChatComposer
               project={project}
               autoFocus
-              recall={recall}
+              recall={recall?.text}
+              recallChips={recall?.chips}
               onSent={onSent}
               replyTo={replyTo}
               onCancelReply={cancelReply}

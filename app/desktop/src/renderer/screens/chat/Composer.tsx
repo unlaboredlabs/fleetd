@@ -16,9 +16,12 @@ interface ProjectRef {
 
 import { ArrowUp, Check, Paperclip, Reply, RotateCw, Square, X } from "lucide-react";
 import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { AttachmentRef, ChatMention } from "../../../shared/contracts";
+import type { AttachmentRef, ChatChip, ChatMention, ModelChip } from "../../../shared/contracts";
 import type { DraftMention, MentionEdit } from "../../../shared/mentions";
-import type { MentionBridge, MentionMirror } from "./MentionPicker";
+import type { MentionBridge } from "./MentionPicker";
+import { useModelPicker } from "./ModelPicker";
+import { editChips, inlineChips, shiftChips, type DraftChip, type ReplacedSelection } from "./modelChips";
+import marks from "./mentionPicker.module.css";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
@@ -41,17 +44,28 @@ const IN_CHAT = '[data-screen="chat"], [data-screen^="chat."]';
 
 // A picture's square and the `@` mention picker come after the first chat, once the app is idle.
 const PictureChipView = preloadable(() => import("./PictureChip").then((m) => m.PictureChip));
-let MentionMirrorLoaded: typeof MentionMirror | undefined;
-const MentionPickerView = preloadable(() =>
-  import("./MentionPicker").then((m) => {
-    MentionMirrorLoaded = m.MentionMirror;
-    return m.MentionPicker;
-  }),
-);
+const MentionPickerView = preloadable(() => import("./MentionPicker").then((m) => m.MentionPicker));
 preloadWhenIdle(PictureChipView);
 preloadWhenIdle(MentionPickerView);
 
 const MENTIONS_FEATURE = "chat_mentions";
+
+function markedText(text: string, mentions: readonly DraftMention[], chips: readonly DraftChip[] = []) {
+  const runs: ReactNode[] = [];
+  let cursor = 0;
+  for (const span of [...mentions, ...chips].sort((left, right) => left.start - right.start)) {
+    if (span.start < cursor || span.end > text.length) continue;
+    runs.push(text.slice(cursor, span.start));
+    runs.push(
+      <mark key={span.start} className={marks.mentionMark} data-composer-mention={"target" in span ? span.target.kind : undefined} data-composer-chip={"model" in span ? span.model : undefined}>
+        {text.slice(span.start, span.end)}
+      </mark>,
+    );
+    cursor = span.end;
+  }
+  runs.push(text.slice(cursor), text.endsWith("\n") ? "\u200b" : null);
+  return runs;
+}
 
 /** A folder among the dropped items: that's a project to add, not a file for the lead. */
 const hasFolder = (data: DataTransfer): boolean =>
@@ -64,6 +78,7 @@ export interface ChatComposerProps {
   autoFocus?: boolean;
   /** Your newest message's words, which ↑ brings back into an empty box. */
   recall?: string | undefined;
+  recallChips?: readonly ChatChip[] | undefined;
   /** The bubble your next message answers. */
   replyTo?: ReplyTarget | undefined;
   onCancelReply?: () => void;
@@ -105,7 +120,7 @@ const fallbackChatMentions = (mentions: readonly DraftMention[]): ChatMention[] 
       : { kind: "person", personId: m.target.personId, name: m.target.name },
   );
 
-export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top, active = true }: ChatComposerProps) {
+export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFocus, recall, recallChips, replyTo, onCancelReply, top, active = true }: ChatComposerProps) {
   const projectKey = keyOf(project);
   const [draft, setDraft, drafts] = useComposerDraft(projectKey);
   const draftMentions = draft.mentions ?? NO_MENTIONS;
@@ -134,6 +149,23 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       return { ...rest, text: edit.text, ...(edit.mentions.length > 0 ? { mentions: edit.mentions } : { mentions: undefined }) };
     });
   };
+  const replaceChip = (start: number, end: number, chip?: ModelChip, label = "") => {
+    const current = drafts.get(projectKey);
+    if (chip && (current.chips?.length ?? 0) >= 32) {
+      setDraft((draft) => ({ ...draft, error: "A message can have up to 32 model picks." }));
+      return;
+    }
+    const text = current.text.slice(0, start) + label + current.text.slice(end);
+    const caret = start + label.length;
+    const chips = editChips(current.text, text, current.chips ?? [], caret);
+    if (chip) chips.push({ ...chip, start, end: caret });
+    chips.sort((left, right) => left.start - right.start);
+    pendingCaret.current = { text, caret };
+    setMentionCaret(caret);
+    const mentions = current.mentions && mentionBridge.current?.reconcile(current.text, text, current.mentions);
+    setDraft(({ error: _error, ...rest }) => ({ ...rest, text, chips, mentions }));
+  };
+  const models = useModelPicker(replaceChip);
   const skills = useSkillPicker(
     project,
     draft.liveText,
@@ -175,17 +207,18 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   }, [active, autoFocus, projectKey]);
   // Attach native input/change listeners directly on the textarea so plain typing bypasses React's ChangeEventPlugin,
   // restoreControlledState (defaultValue mutation), and SelectEventPlugin completely.
-  const onNativeInputRef = useRef<(el: HTMLTextAreaElement) => void>(() => {});
+  const onNativeInputRef = useRef<(el: HTMLTextAreaElement, event: Event, replaced?: ReplacedSelection) => void>(() => {});
   const onNativeSelectRef = useRef<(el: HTMLTextAreaElement) => void>(() => {});
   useLayoutEffect(() => {
-    onNativeInputRef.current = (el: HTMLTextAreaElement) => {
+    onNativeInputRef.current = (el, event, replaced) => {
+      models.input(el, event);
       const text = el.value;
       const curMentions = drafts.get(projectKey).mentions ?? NO_MENTIONS;
       const hasDollar = text.includes("$");
       const hasAt = mentionsServed && text.includes("@");
       if (curMentions.length === 0 && !hasAt && !hasDollar && (draft.pendingMentions?.length ?? 0) === 0) {
         if (draft.hasDollar) skills.track(el);
-        drafts.type(projectKey, text);
+        drafts.type(projectKey, text, undefined, draft.chips?.length ? el.selectionStart : undefined, replaced);
         return;
       }
       const prevText = drafts.get(projectKey).text;
@@ -195,7 +228,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
         setMentionCaret(el.selectionStart);
         mentionBridge.current?.track(el, nextMentions);
       }
-      drafts.type(projectKey, text, nextMentions);
+      drafts.type(projectKey, text, nextMentions, el.selectionStart, replaced);
     };
     onNativeSelectRef.current = (el: HTMLTextAreaElement) => {
       if (draft.hasDollar || el.value.includes("$")) skills.track(el);
@@ -205,17 +238,28 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       }
     };
   });
+  const hasChips = !!draft.chips?.length;
   useEffect(() => {
     const el = box.current;
     if (el === null) return;
-    const onInput = () => onNativeInputRef.current(el);
+    let replaced: ReplacedSelection | undefined;
+    const beforeInput = ({ inputType }: InputEvent) => {
+      const { selectionStart: start, selectionEnd: end } = el;
+      replaced = start < end && inputType !== "historyUndo" && inputType !== "historyRedo" ? { start, end } : undefined;
+    };
+    const onInput = (event: Event) => {
+      onNativeInputRef.current(el, event, event.type === "input" ? replaced : undefined);
+      replaced = undefined;
+    };
+    if (hasChips) el.addEventListener("beforeinput", beforeInput);
     el.addEventListener("input", onInput);
     el.addEventListener("change", onInput);
     return () => {
+      el.removeEventListener("beforeinput", beforeInput);
       el.removeEventListener("input", onInput);
       el.removeEventListener("change", onInput);
     };
-  }, [projectKey]);
+  }, [projectKey, hasChips]);
   const trackSelection = mountMentionPicker || draft.hasDollar;
   useEffect(() => {
     const el = box.current;
@@ -293,6 +337,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
         ? (mentionBridge.current?.toChatMentions(curMentions) ?? fallbackChatMentions(curMentions))
         : (current.pendingMentions ?? []);
     const keepMentions = curMentions;
+    const chips = shiftChips(current.chips ?? [], current.text.trimStart().length - current.text.length);
+    models.close();
     setDraft(() => ({ text: "", attached: [] }));
     onSent?.(replyTo !== undefined);
     // The quote stays in the text for every client; the hub gives the lead the whole bubble `replyTo` names.
@@ -305,13 +351,14 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       ...(now ? { now } : {}),
       ...(named.length > 0 ? { skills: named } : {}),
       ...(sentMentions.length > 0 ? { mentions: sentMentions } : {}),
+      ...(chips.length ? { chips: shiftChips(chips, text.length - checked.text.length) } : {}),
     };
     if (files.length === attached.length) return void chat.send(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) });
     // Some still upload: it shows as sending with the files up so far, and goes once the rest are; if one fails, it is
     // back in the box saying so.
     const id = crypto.randomUUID();
     chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id);
-    void drafts.whenUploaded(projectKey, checked.text, attached, keepMentions).then((all) => {
+    void drafts.whenUploaded(projectKey, checked.text, attached, keepMentions, chips).then((all) => {
       if (all === undefined) chat.discard(projectKey, id);
       else void chat.release(projectKey, id, all);
     });
@@ -323,6 +370,17 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   }, [replyTo]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (models.onKeyDown(e)) return;
+    if ((e.key === "Backspace" || e.key === "Delete") && !e.nativeEvent.isComposing && draft.chips?.length) {
+      const { selectionStart, selectionEnd } = e.currentTarget;
+      const pos = selectionStart - (e.key === "Backspace" ? 1 : 0);
+      const hit = selectionStart === selectionEnd && draft.chips.find((chip) => chip.start <= pos && pos < chip.end);
+      if (hit) {
+        e.preventDefault();
+        replaceChip(hit.start, hit.end);
+        return;
+      }
+    }
     if (mentionBridge.current?.onKeyDown(e) === true) return;
     if (skills.onKeyDown(e)) return;
     // Fast path for normal typing keys: avoid cloning React's SyntheticEvent unless Escape/ArrowUp/Enter was pressed.
@@ -335,7 +393,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     }
     if (recall !== undefined && recallsOn(key, drafts.get(projectKey))) {
       e.preventDefault();
-      setDraft((d) => ({ ...d, text: recall, mentions: undefined }));
+      setDraft((d) => ({ ...d, text: recall, mentions: undefined, chips: inlineChips(recall, recallChips) }));
       return;
     }
     const how = composerSendOn(key, working === true);
@@ -466,6 +524,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
           </Suspense>
         ) : null}
         {skills.popup}
+        {models.popup}
         <div role="status" className={c.note}>
           {said !== undefined ? (
             <Text size="xs" tone="danger">
@@ -542,10 +601,13 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
           />
         </div>
         <div className={c.editor}>
-          {draftMentions.length > 0 && MentionMirrorLoaded !== undefined ? (
-            <MentionMirrorLoaded mirrorRef={mirror} text={draft.liveText} mentions={draftMentions} />
+          {draftMentions.length > 0 || draft.chips?.length ? (
+            <div ref={mirror} className={marks.mirror} dir="auto" aria-hidden="true" data-mention-mirror="">
+              {markedText(draft.liveText, draftMentions, draft.chips)}
+            </div>
           ) : null}
           <textarea
+            {...models.aria}
             ref={box}
             className={c.input}
             // Its words come back after a reload (drafts.ts): typing here alone never holds an update back (held.ts).
@@ -559,6 +621,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;
             }}
             onKeyDown={onKeyDown}
+            onBlur={models.close}
+            onMouseDown={models.close}
             onPaste={onPaste}
           />
         </div>
@@ -618,7 +682,7 @@ export function MessageReceipt({ project, item, latest = false }: { project: Pro
     if (crid === undefined) return;
     if (a === "resend") return void chat.retry(projectKey, crid);
     // The words, files and structured mentions go back in the box (after any already there); the message goes.
-    if (a === "edit") drafts.restore(projectKey, item.text, item.attachments, item.mentions);
+    if (a === "edit") drafts.restore(projectKey, item.text, item.attachments, item.mentions, item.chips);
     chat.discard(projectKey, crid);
   };
   return (

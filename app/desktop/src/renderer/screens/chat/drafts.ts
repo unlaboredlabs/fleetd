@@ -6,7 +6,8 @@
 import { useCallback, useRef } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { ATTACHMENT_MAX_BYTES, CHAT_TEXT_MAX, type AttachmentMime, type AttachmentRef, type ChatMention } from "../../../shared/contracts";
+import { ATTACHMENT_MAX_BYTES, CHAT_TEXT_MAX, type AttachmentMime, type AttachmentRef, type ChatChip, type ChatMention } from "../../../shared/contracts";
+import { editChips, inlineChips, shiftChips, type DraftChip, type ReplacedSelection } from "./modelChips";
 import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
@@ -32,6 +33,7 @@ export interface Attached {
 
 export interface Draft {
   readonly text: string;
+  readonly chips?: readonly DraftChip[] | undefined;
   readonly attached: readonly Attached[];
   /** Chosen `@` mentions in `text` (by `[start, end)` span), kept across navigation. */
   readonly mentions?: readonly DraftMention[] | undefined;
@@ -54,7 +56,7 @@ export interface Drafts {
    * Updates `key`'s typed text (and clears any stale error) without bumping the external-change revision: the
    * composer's uncontrolled textarea already shows the text, so normal prose keystrokes avoid re-rendering React.
    */
-  type(key: string, text: string, mentions?: readonly DraftMention[]): void;
+  type(key: string, text: string, mentions?: readonly DraftMention[], caret?: number, replaced?: ReplacedSelection): void;
   /** Revision incremented only when `key`'s draft changes externally (send, recall, restore, mention, cross-tab sync). */
   externalRev(key: string): number;
   /** Subscribes to plain-prose text changes that bypassed the Zustand store; returns unsubscribe. */
@@ -66,13 +68,13 @@ export interface Drafts {
   /** A file whose upload failed, uploaded again in its place. */
   retry(key: string, local: number): void;
   /** A message that didn't go, back in the box: its words after any already there, and its files, already uploaded. */
-  restore(key: string, text: string, files: readonly AttachmentRef[], mentions?: readonly ChatMention[]): void;
+  restore(key: string, text: string, files: readonly AttachmentRef[], mentions?: readonly ChatMention[], chips?: readonly ChatChip[]): void;
   /**
    * A message sent while some of `attached` still uploaded, its files once each has: all uploaded, their references in
    * order; else undefined, and the message is back in the box (`text` and its files, a failed one with Try again)
    * saying which didn't upload.
    */
-  whenUploaded(key: string, text: string, attached: readonly Attached[], mentions?: readonly DraftMention[]): Promise<readonly AttachmentRef[] | undefined>;
+  whenUploaded(key: string, text: string, attached: readonly Attached[], mentions?: readonly DraftMention[], chips?: readonly DraftChip[]): Promise<readonly AttachmentRef[] | undefined>;
   /** Whether a file is still uploading, in a box or for a message sent. */
   busy(): boolean;
 }
@@ -124,8 +126,16 @@ const isSendableText = (text: string): boolean => {
   return n > 0 && n <= CHAT_TEXT_MAX;
 };
 
-export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Record<string, string>> = {}): Drafts {
-  const store = createStore<State>(() => Object.fromEntries(Object.entries(saved).map(([k, text]) => [k, { text, attached: [] }])));
+type Saved = string | { text: string; chips: DraftChip[] };
+const unpack = (saved: Saved) => typeof saved === "string" ? { text: saved, chips: undefined } : saved;
+
+const appended = (draft: Draft, text: string, chips: readonly DraftChip[] = []) => {
+  const prefix = draft.text.trim() === "" ? "" : `${draft.text}\n\n`;
+  return { text: prefix + text, chips: [...(draft.chips ?? []), ...shiftChips(chips, prefix.length)] };
+};
+
+export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Record<string, Saved>> = {}): Drafts {
+  const store = createStore<State>(() => Object.fromEntries(Object.entries(saved).map(([key, value]) => [key, { ...unpack(value), attached: [] }])));
   const extRevs = new Map<string, number>();
   const liveTexts = new Map<string, string>();
   const textListeners = new Set<() => void>();
@@ -146,7 +156,8 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       const live = liveTexts.get(key);
       if (live !== undefined) liveTexts.delete(key);
       const prev = live === undefined ? base : { ...(base ?? emptyDraft), text: live };
-      const d = next(prev ?? emptyDraft);
+      let d = next(prev ?? emptyDraft);
+      if (prev?.chips?.length && prev.chips === d.chips && prev.text !== d.text) d = { ...d, chips: editChips(prev.text, d.text, prev.chips) };
       if (d === base && live === undefined) return s;
       if (external && d.text !== (prev?.text ?? "")) {
         extRevs.set(key, (extRevs.get(key) ?? 0) + 1);
@@ -159,7 +170,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       return { ...s, [key]: d };
     }, true);
   const set = (key: string, next: (now: Draft) => Draft) => write(key, next, true);
-  const type = (key: string, text: string, mentions?: readonly DraftMention[]) => {
+  const type = (key: string, text: string, mentions?: readonly DraftMention[], caret?: number, replaced?: ReplacedSelection) => {
     // Ultra-fast path for plain-prose typing: when no UI-visible composer flag (sendable, @, $, mentions, error)
     // changed, keep text in liveTexts without touching Zustand or notifying React subscribers at all.
     if (mentions === undefined) {
@@ -167,6 +178,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       if (
         stored !== undefined &&
         stored.error === undefined &&
+        !stored.chips?.length &&
         (stored.mentions?.length ?? 0) === 0 &&
         (stored.pendingMentions?.length ?? 0) === 0 &&
         isSendableText(text) === isSendableText(stored.text) &&
@@ -184,9 +196,9 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       key,
       (d) => {
         const nextMentions = mentions === undefined ? d.mentions : mentions.length > 0 ? mentions : undefined;
-        if (d.text === text && d.error === undefined && d.mentions === nextMentions) return d;
+        if (!replaced && d.text === text && d.error === undefined && d.mentions === nextMentions) return d;
         const { error: _e, ...rest } = d;
-        return { ...rest, text, ...(nextMentions === undefined ? { mentions: undefined } : { mentions: nextMentions }) };
+        return { ...rest, text, chips: d.chips?.length ? editChips(d.text, text, d.chips, caret, replaced) : undefined, mentions: nextMentions };
       },
       false,
     );
@@ -236,14 +248,14 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
     externalRev,
     onTextChange,
     allTexts,
-    restore: (key, text, files, mentions) =>
+    restore: (key, text, files, mentions, chips) =>
       set(key, (d) => {
         const room = Math.max(0, MAX_ATTACHMENTS - d.attached.length);
         const left = files.length - room;
         const pending = mentions !== undefined && mentions.length > 0 ? [...(d.pendingMentions ?? []), ...mentions] : d.pendingMentions;
         return {
           ...d,
-          text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
+          ...appended(d, text, inlineChips(text, chips)),
           attached: [...d.attached, ...files.slice(0, room).map((ref): Attached => ({ local: nextLocal++, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref } }))],
           ...(pending !== undefined && pending.length > 0 ? { pendingMentions: pending } : {}),
           ...(left > 0 ? { error: `A message carries at most ${MAX_ATTACHMENTS} files; ${left} of its files didn’t fit.` } : {}),
@@ -303,7 +315,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       );
     },
     busy: () => uploading.size > 0,
-    whenUploaded: async (key, text, attached, mentions) => {
+    whenUploaded: async (key, text, attached, mentions, chips) => {
       const files = new Map(attached.map((a) => [a.local, uploading.get(a.local)?.file ?? a.file] as const));
       // An upload that threw rather than answered failed like one the workspace refused, its file kept to try again.
       const ups = await Promise.all(attached.map(async (a) => a.upload ?? uploading.get(a.local)?.done.catch((): Upload => ({ ok: false, message: "It stopped before the workspace had it." }))));
@@ -314,7 +326,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
         const nextMentions = mergedMentions(d, mentions);
         return {
           ...d,
-          text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
+          ...appended(d, text, chips),
           ...(nextMentions === undefined ? {} : { mentions: nextMentions }),
           attached: [
             ...d.attached,
@@ -337,11 +349,19 @@ const STORAGE_KEY = "fleetd.drafts.v1";
 /** Writes wait for typing to pause; quitting writes at once. */
 const SAVE_AFTER_MS = 300;
 
-export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, string> => {
+export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, Saved> => {
   try {
     const parsed: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "{}");
     if (typeof parsed !== "object" || parsed === null) return {};
-    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === "string" && e[1] !== ""));
+    const saved: Record<string, Saved> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "string" && value !== "") saved[key] = value;
+      else if (value && typeof value === "object" && "text" in value && typeof value.text === "string" && "chips" in value && Array.isArray(value.chips)) {
+        const chips = inlineChips(value.text, value.chips.filter((chip: unknown): chip is ChatChip => chip !== null && typeof chip === "object" && "model" in chip && typeof chip.model === "string"));
+        saved[key] = { text: value.text, chips };
+      }
+    }
+    return saved;
   } catch {
     return {};
   }
@@ -355,7 +375,10 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
   const write = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    const texts = drafts.allTexts();
+    const texts: Record<string, Saved> = drafts.allTexts();
+    for (const [key, draft] of Object.entries(drafts.store.getState())) {
+      if (draft.chips?.length) texts[key] = { text: draft.text, chips: [...draft.chips] };
+    }
     const json = JSON.stringify(texts);
     if (json === last) return;
     last = json;
@@ -382,7 +405,7 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
   };
   drafts.onTextChange(schedule);
   drafts.store.subscribe((next, prev) => {
-    if (Object.keys(next).length === Object.keys(prev).length && Object.entries(next).every(([k, d]) => prev[k]?.text === d.text)) return;
+    if (Object.keys(next).length === Object.keys(prev).length && Object.entries(next).every(([k, d]) => prev[k]?.text === d.text && prev[k].chips === d.chips)) return;
     schedule();
   });
   return () => {
@@ -401,9 +424,9 @@ export function followDrafts(drafts: Drafts, target: Pick<Window, "addEventListe
     const before = readSaved({ getItem: () => e.oldValue });
     const after = readSaved({ getItem: () => e.newValue });
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      if (before[k] === after[k]) continue;
-      const text = after[k] ?? "";
-      drafts.set(k, (d) => (d.text === text ? d : { ...d, text, mentions: undefined }));
+      if (JSON.stringify(before[k]) === JSON.stringify(after[k])) continue;
+      const { text, chips } = unpack(after[k] ?? "");
+      drafts.set(k, (d) => (d.text === text && JSON.stringify(d.chips) === JSON.stringify(chips) ? d : { ...d, text, chips, mentions: undefined }));
     }
   };
   target.addEventListener("storage", on);
@@ -451,6 +474,7 @@ export function useDraft(key: string): [Draft, (next: (now: Draft) => Draft) => 
  * re-rendering completely while the native `<textarea>` handles keystrokes directly.
  */
 export interface ComposerDraftView {
+  readonly chips: readonly DraftChip[] | undefined;
   /** Live text when `@`, `$`, or structured mentions are active; empty string during plain-prose fast typing. */
   readonly liveText: string;
   readonly hasAt: boolean;
@@ -473,7 +497,7 @@ export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: 
     const hasAt = text.includes("@");
     const hasDollar = text.includes("$");
     const hasMentions = (d.mentions?.length ?? 0) > 0 || (d.pendingMentions?.length ?? 0) > 0;
-    const liveText = hasAt || hasDollar || hasMentions ? text : "";
+    const liveText = hasAt || hasDollar || hasMentions || d.chips?.length ? text : "";
     const trimmedLen = text.trim().length;
     const sendable = trimmedLen > 0 && trimmedLen <= CHAT_TEXT_MAX;
     const rev = drafts.externalRev(key);
@@ -487,6 +511,7 @@ export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: 
       cached.view.sendable === sendable &&
       cached.view.attached === d.attached &&
       cached.view.mentions === d.mentions &&
+      cached.view.chips === d.chips &&
       cached.view.pendingMentions === d.pendingMentions &&
       cached.view.error === d.error &&
       cached.view.rev === rev
@@ -500,6 +525,7 @@ export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: 
       sendable,
       attached: d.attached,
       mentions: d.mentions,
+      chips: d.chips,
       pendingMentions: d.pendingMentions,
       error: d.error,
       rev,

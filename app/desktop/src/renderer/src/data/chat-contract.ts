@@ -4,6 +4,7 @@ export type {
   AttachmentRef,
   ChatActivityEventData,
   ChatActivityKind,
+  ChatChip,
   ChatDelta,
   ChatHistoryInput,
   ChatHistoryOutput,

@@ -40,6 +40,7 @@ function screenAccounts(dir: string, machineHome: string, personId: string) {
     const db = new DatabaseSync(path.join(dir, "hub/hub.sqlite"));
     try {
       const save = db.prepare("INSERT INTO claude_accounts (account, data) VALUES (?, ?) ON CONFLICT(account) DO UPDATE SET data = excluded.data");
+      save.run("openai", JSON.stringify({ updatedAt: connectedAt, sealedOn: [] }));
       plans.forEach(({ account, fingerprint }, index) => {
         const held = project >= plans.length || project === index;
         save.run(account, JSON.stringify({ connectedAt, sealedOn: held ? [{ machineId: MACHINE, fingerprint }] : [] }));
