@@ -90,6 +90,12 @@ export function macPaneArgs(url: string): string[] | undefined {
   }
 }
 
+export function hasDisplay(): boolean {
+  const { cg } = open();
+  const display = cg.CGMainDisplayID();
+  return display !== 0 && cg.CGDisplayPixelsWide(display) > 0 && cg.CGDisplayPixelsHigh(display) > 0;
+}
+
 export class MacScreen implements Screen {
   async openPane(url: string): Promise<void> {
     const args = macPaneArgs(url);

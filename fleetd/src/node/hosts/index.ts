@@ -93,17 +93,17 @@ export function macDiskBlocked(freeBytes: number, floor = MAC_DISK_FLOOR): Block
 
 /**
  * The agents' Mac's own screen, on the agents' Mac only (`agentsMac`): ready while the node's user is on the Mac's
- * screen, unlocked, with Screen Recording and Accessibility allowed.
+ * screen, with Screen Recording and Accessibility allowed.
  */
 export function macScreen(agentsMac: boolean, blocked: () => Blocked | undefined = macBlocked, supported = process.platform === "darwin"): HostCheck {
   let c: HostCheck;
   if (!supported || !agentsMac) c = check("mac", "unsupported", "the Mac screen is the agents' Mac's own");
   else {
-    // What stands in the way now (node/desktop/mac `blocked`): the session off the screen or locked, a grant missing.
+    // What stands in the way now (node/desktop/mac `blocked`): the session off the screen or a grant missing.
     const why = blocked();
     c = why
       ? fixed(check("mac", "missing", why.message), why.fix)
-      : check("mac", undefined, "the node's session is on the Mac's screen, unlocked, with Screen Recording and Accessibility");
+      : check("mac", undefined, "the node's session has Screen Recording and Accessibility; use headless app actions while locked");
   }
   return withIdle(c, MAC_IDLE_MINUTES);
 }
