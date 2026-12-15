@@ -73,6 +73,16 @@
   grid-area: aside;
   background: var(--panel);
 }
+@media (max-width: 700px) {
+  .frame:has(> .aside:not([inert]) [data-simple-panel]) > :not(.aside) { visibility: hidden; }
+  .aside:has([data-simple-panel]) {
+    position: absolute;
+    grid-area: auto;
+    inset: 0;
+    z-index: 3;
+  }
+  .aside [data-simple-panel] { width: 100%; }
+}
 
 /* The sidebar runs flush down the window's left edge, top to bottom, set apart from the chat by its own cool tone and
    one hairline drawn inside its edge, so it stays flush and the line takes no width. Its
