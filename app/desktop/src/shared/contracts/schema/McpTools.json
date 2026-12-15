@@ -11274,6 +11274,12 @@
         "person_set.output": {
           "$ref": "#/$defs/PersonSetOutput"
         },
+        "mac_unlock.input": {
+          "$ref": "#/$defs/MacUnlockInput"
+        },
+        "mac_unlock.output": {
+          "$ref": "#/$defs/MacUnlockOutput"
+        },
         "phone_set.input": {
           "$ref": "#/$defs/PhoneSetInput"
         },
@@ -12290,6 +12296,8 @@
         "person_remove.output",
         "person_set.input",
         "person_set.output",
+        "mac_unlock.input",
+        "mac_unlock.output",
         "phone_set.input",
         "phone_set.output",
         "pr_diff.input",
@@ -15473,6 +15481,35 @@
         "title"
       ],
       "type": "object"
+    },
+    "MacUnlockAct": {
+      "type": "string",
+      "enum": ["status", "pair", "unpair", "begin", "answer"]
+    },
+    "MacUnlockInput": {
+      "type": "object",
+      "properties": {
+        "act": { "$ref": "#/$defs/MacUnlockAct" },
+        "machineId": { "$ref": "defs.json#/$defs/MachineId" },
+        "peerId": { "$ref": "defs.json#/$defs/MachineId" },
+        "key": { "type": "string", "maxLength": 44 },
+        "sealed": { "type": "string", "maxLength": 1500 }
+      },
+      "required": ["machineId", "act"]
+    },
+    "MacUnlockState": {
+      "type": "string",
+      "enum": ["unpaired", "paired", "unsupported", "setup", "unreachable", "unverified", "locked", "retry", "expired", "accepted", "unknown"]
+    },
+    "MacUnlockOutput": {
+      "type": "object",
+      "properties": {
+        "state": { "$ref": "#/$defs/MacUnlockState" },
+        "peerId": { "$ref": "defs.json#/$defs/MachineId" },
+        "peers": { "type": "array", "items": { "$ref": "defs.json#/$defs/MachineId" } },
+        "key": { "type": "string", "maxLength": 44 }
+      },
+      "required": ["state"]
     },
     "PhoneSetInput": {
       "properties": {

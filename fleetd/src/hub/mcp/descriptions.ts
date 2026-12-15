@@ -3,6 +3,7 @@
 
 /** `[name, description]`, in the table's order. */
 export const DESCRIPTIONS: [name: string, description: string][] = [
+  ["mac_unlock", "Human workspace admins only. Pair a trusted local machine for FileVault, or unlock the disk in the app. Never send or ask for a password in chat."],
   ["ai_chip_catalog", "The workspace's available chat models, reasoning efforts and optional speeds. A person's chat_send chips bind agents and reviewers to these choices."],
   ["ai_presets_get", "List your saved chat model presets."],
   ["ai_preset_add", "Save a named chat model, effort and speed in your settings. Returns your presets."],

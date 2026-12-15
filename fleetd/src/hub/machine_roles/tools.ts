@@ -12,6 +12,7 @@ import { bestWorker } from "../projects/discover.ts";
 import { store } from "../store/hub_store.ts";
 import { retentionOn } from "../browser/store.ts";
 import { isAgentsMac, tool } from "./mac.ts";
+import { macUnlock } from "./mac_unlock.ts";
 import { entry, rolesOn, runners, setRoles, setToolOn } from "./places.ts";
 import { register as registerScreens } from "./screens.ts";
 import { phoneOf, register as registerPhone } from "./iphone.ts";
@@ -22,6 +23,7 @@ import { tellSims } from "../mac_tool/index.ts";
 export function register(tools: Registry): void {
   tools.add("machine_roles", machineRoles);
   tools.add("machine_roles_set", machineRolesSet);
+  tools.add("mac_unlock", macUnlock);
   registerScreens(tools);
   registerPhone(tools);
 }

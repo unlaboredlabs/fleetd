@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
+import { MAC_UNLOCK } from "../shared/mac_unlock.ts";
+import { MacUnlock } from "./mac_unlock/index.ts";
 import { runNodeAction } from "./actions/index.ts";
 import { ended as macEnded, host as macHost, isOwnMac, phoneAct } from "./mac_tool/index.ts";
 import { Node } from "./api.ts";
@@ -641,6 +643,7 @@ export async function startNode(
   const roots = config.cmdRoots ?? [homeDir()];
   const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey };
   const gated = new GatedRuns(home, config.machineId);
+  const macUnlock = new MacUnlock();
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((r) => (resolveDone = r));
   let enrolled: ((machineId: string) => void) | undefined;
@@ -743,6 +746,11 @@ export async function startNode(
           macHost(node).phone?.setOn((frame as unknown as NodeAction).phone === true);
           return void ctx.send({ t: "node_action_result", id: String(frame.id ?? ""), ok: true, message: `${sims ?? "the default number of"} simulators at once` });
         }
+        if (frame.action === MAC_UNLOCK && !config.runner) {
+          const action = frame as unknown as NodeAction;
+          return void macUnlock.run(ctx.hubId, action.unlock, isAgentsMac(config)).then((result) =>
+            ctx.send({ t: "node_action_result", id: action.id, ok: true, message: JSON.stringify(result) }));
+        }
         // A Mac's real iPhone: a person's act from the Phone tab.
         if (frame.action === "mac_phone" && (isAgentsMac(config) || isOwnMac(node))) {
           return void ctx.send({ t: "node_action_result", ...phoneAct(node, frame as unknown as NodeAction) });
@@ -827,7 +835,7 @@ export async function startNode(
   };
 
   const hb = node.area("hb");
-  const own = config.runner ? [...CAPABILITIES.filter((c) => !NOT_ON_RUNNER.includes(c)), CAP_RUNNER] : CAPABILITIES;
+  const own = config.runner ? [...CAPABILITIES.filter((c) => !NOT_ON_RUNNER.includes(c)), CAP_RUNNER] : [...CAPABILITIES, MAC_UNLOCK];
   // What the last hello listed: an area's capabilities that changed since go to the hub in a new hello.
   let hello: string[] = [];
   node.area("caps").onChanged(() => {

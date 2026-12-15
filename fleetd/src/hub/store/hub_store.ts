@@ -45,6 +45,7 @@ export const MACHINE_TABLES = [
   "node_keys",
   "enroll_tokens",
   "machine_roles",
+  "mac_unlock",
   "share_links",
   "slot_machine_caps",
   "slot_claims",
@@ -190,6 +191,7 @@ function forgetMachine(db: HubDb, m: string): number {
   for (const table of MACHINE_TABLES) if (table !== "queued_writes") n += conn.query(`DELETE FROM ${table} WHERE machine_id = ?`).run(m).changes;
   for (const sql of [
     "DELETE FROM project_checkouts WHERE run_machine_id = ?1",
+    "DELETE FROM mac_unlock WHERE peer_id = ?1",
     "DELETE FROM session_places WHERE origin_machine = ?1 OR runner_id = ?1",
   ]) {
     n += conn.query(sql).run(m).changes;

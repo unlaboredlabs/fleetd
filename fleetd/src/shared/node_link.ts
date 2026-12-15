@@ -445,6 +445,7 @@ export type NodeActionKind =
   | "mac_ended"
   | "mac_sims"
   | "mac_phone"
+  | "mac_unlock"
   | "git_identity";
 
 /** The build a node updates to. With `build` and `sha256`, the build's own release and its checksums (the rollout's
@@ -456,6 +457,7 @@ export type NodeUpdate = { version: string; channel: HubChannel | "nightly"; fla
 export type NodeAction = {
   id: string;
   action: NodeActionKind;
+  unlock?: import("./mac_unlock.ts").UnlockAction;
   sink?: string;
   update?: NodeUpdate;
   claude?: string;

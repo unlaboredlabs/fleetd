@@ -154,6 +154,7 @@ export async function main(argv: string[]): Promise<number> {
     // Every argument after these is theirs, `--help` too.
     if (command === "mac") return await (await import("./mac_tool.ts")).run(rest);
     if (command === "mac-job") return await (await import("../node/mac_tool/job.ts")).main(rest);
+    if (command === "mac-unlock-peer") return await (await import("../node/mac_unlock/ssh.ts")).main();
     if (command === "agent-device") return await (await import("./agent_device.ts")).run(rest);
     if (command === "build-slot") return await (await import("../node/build_slots.ts")).main(rest);
     if (command === "heavy-slot" || command === "check-slot") return await (await import("../node/heavy_slots.ts")).main(rest);
