@@ -21,6 +21,8 @@ test("the quick read answers without asking the bot's machine; the full one asks
   expect(quick).toMatchObject({ title: "Web", workspaceRoot: "/home/me/src/web" });
   expect(quick.worktrees).toBeUndefined();
   expect(quick.worktreesUnknown).toBeUndefined();
+  expect(quick.ownMachinesOnly).toBeUndefined();
+  expect(await k.refused(person, "project_settings_set", { ...web, ownMachinesOnly: true })).toBe("invalid");
 
   const full = (await k.ok(person, "project_settings_get", web)).settings;
   expect(asked()).toBe(1);

@@ -31,7 +31,7 @@ export function Computer(props: {
   const { project, settings, title, repo, reveal } = props;
   useSectionShown("settings.bot.computer", settings !== undefined, SETTINGS_READ);
   const cloud = useHub().cloud === true;
-  const options = settings && repo === undefined ? pickOptions(settings, cloud) : null;
+  const options = settings && !settings.ownMachinesOnly && repo === undefined ? pickOptions(settings, cloud) : null;
   const commands = settings?.setup.commands?.length ?? 0;
   const image = settings?.image;
   const showImage = image && (image.state !== "none" || (commands > 0 && image.where !== undefined));

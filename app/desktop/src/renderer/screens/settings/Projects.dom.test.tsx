@@ -279,9 +279,32 @@ const dialog = () => {
 
 describe("Settings → Bots", () => {
 
+  it("keeps just this bot on its own machine and restores its hosted choices when switched off", async () => {
+    const automatic = { ...settings, computers: [{ kind: "boat", cpu: 2, memGb: 4, label: "2 CPU" }], ownMachinesOnly: false };
+    answers = [automatic];
+    await render();
+    const toggle = () => {
+      const label = [...document.querySelectorAll("label")].find((item) => item.textContent === "Use only this bot's machine");
+      const control = label && document.getElementById(label.htmlFor);
+      if (!control) throw new Error("no machine switch");
+      return control;
+    };
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(document.querySelector('[aria-label="Runs on"]')).not.toBeNull();
+    for (const ownMachinesOnly of [true, false]) {
+      answers = [{ ...automatic, ownMachinesOnly }];
+      await click(toggle());
+      await settle();
+      expect(calls.filter((call) => call.tool === "project_settings_set").at(-1)?.input).toEqual({ machineId: "devbox", projectId: "p1", ownMachinesOnly });
+      expect(toggle().getAttribute("aria-checked")).toBe(String(ownMachinesOnly));
+      expect(document.querySelector('[aria-label="Runs on"]') === null).toBe(ownMachinesOnly);
+    }
+  });
+
   it("shows a secret by its fingerprint only, and no read-only Worktrees row", async () => {
     await render();
     const text = document.body.textContent;
+    expect(text).not.toContain("Use only this bot's machine");
     expect(text).toContain("https://staging.example");
     expect(text).toContain("secret · 5ec2e7a1");
     expect(text).not.toContain("2 there now");

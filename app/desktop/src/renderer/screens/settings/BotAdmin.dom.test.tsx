@@ -24,7 +24,7 @@ const page = projectPage({
     if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [], userServers: true } });
     return undefined;
   },
-  settings: () => ({ ...SETTINGS, worktrees: { dir: "/home/w/.fleetd/worktrees", worktrees: [] }, mergeRules: { itself: ["docs"], person: [] } }),
+  settings: () => ({ ...SETTINGS, ownMachinesOnly: false, worktrees: { dir: "/home/w/.fleetd/worktrees", worktrees: [] }, mergeRules: { itself: ["docs"], person: [] } }),
 });
 async function render(as: HubRole | null, merges: "people" | "fleetd" = "people") {
   role = as;
@@ -52,6 +52,7 @@ it("lets a member archive but not delete the bot from General", async () => {
   role = "member";
   await page.render(projectSnapshot({}, 1, AT));
   expect(find("Delete bot…")).toBeUndefined();
+  expect(section("Models & limits")?.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
   // The rest of the bot stays theirs: archiving it, for one.
   expect(find("Archive bot")?.disabled).toBe(false);
 });
