@@ -19,9 +19,9 @@ export function paneFor(check: MacCheck): MacPane | undefined {
     case "command_line_tools": case "homebrew": case "tailscale": return check.id as MacPane;
     case "xcode": return check.command?.includes("macappstore:") === true ? "app_store" : "xcode";
     case "ios_runtime": return check.command === undefined ? undefined : "ios_runtime";
-    case "tools": if (!check.message.includes("CocoaPods")) return undefined;
-      return check.command?.includes("brew.sh") === true ? "homebrew" : "cocoapods";
-    case "cocoapods": return check.message.includes("Homebrew isn’t installed") || check.command?.includes("brew.sh") === true ? "homebrew" : "cocoapods";
+    case "tools": case "cocoapods":
+      if (check.id === "tools" && !check.message.includes("CocoaPods")) return undefined;
+      return check.command?.includes("Homebrew/install/") || check.command?.includes("brew.sh") ? "homebrew" : "cocoapods";
     case "keep_awake": return "energy";
     default: return undefined;
   }

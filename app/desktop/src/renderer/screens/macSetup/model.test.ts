@@ -32,6 +32,8 @@ it("isolates this Mac’s checks, leaves restart to the notice, and never execut
   expect(pane).toBe("developer");
   expect(pane && remoteFix(pane)).toMatchObject({ command: 'sudo /usr/sbin/DevToolsSecurity -enable && sudo /usr/sbin/dseditgroup -o edit -a "$(id -un)" -t user _developer' });
   expect(paneFor({ id: "ios_runtime", state: "warn", message: "Waiting for Xcode" })).toBeUndefined();
+  expect(paneFor({ id: "cocoapods", state: "warn", message: "Missing", command: "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" })).toBe("homebrew");
+  expect(paneFor({ id: "cocoapods", state: "warn", message: "Missing", command: "/opt/homebrew/bin/brew install cocoapods" })).toBe("cocoapods");
   expect(remoteFix("xcode", "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'")).toEqual({ command: "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'" });
   expect(remoteFix("xcode", "sudo xcode-select -s '/Applications/Xcode.app/Contents/Developer'; other")).toEqual({ command: "open -a Xcode" });
   expect(remoteFix("xcode", "sudo xcodebuild -license accept")).toEqual({ command: "sudo xcodebuild -license && sudo xcodebuild -runFirstLaunch" });
