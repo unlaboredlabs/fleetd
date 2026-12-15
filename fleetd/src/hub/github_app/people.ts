@@ -8,7 +8,7 @@
 // and refresh token of that GitHub account, those of anyone else here who links the same account too.
 import type { GithubAccount, GithubApp, PersonId } from "../../shared/contracts.ts";
 import { isoMs } from "../train/seams.ts";
-import { GithubError, type GithubApps } from "./index.ts";
+import { GithubError, type GithubApps, type ScopedUser } from "./index.ts";
 import { SESSION_MARGIN_MS } from "./session_rules.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -213,28 +213,79 @@ export async function userToken(
   return { token: got.token, expiresMs: got.expiresMs };
 }
 
-/** Revokes the person's token at GitHub (best effort) and forgets it. True when GitHub confirmed the revoke. */
+/** One call to `/applications/{client_id}/token…` with the App's client (basic auth), its body JSON. */
+function clientCall(apps: GithubApps, c: { app: GithubApp; secret: string }, method: string, path: string, body: unknown): Promise<Response> {
+  return fetch(`${apps.endpoints().api}/applications/${c.app.clientId}${path}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${c.app.clientId}:${c.secret}`).toString("base64")}`,
+      accept: "application/vnd.github+json",
+      "content-type": "application/json",
+      "user-agent": "fleetd",
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+/**
+ * The person's token `raw` (from `userToken`) narrowed to `repos` (`owner/name`, all one owner's) with GitHub's
+ * `POST /applications/{client_id}/token/scoped`: what a bot's agents get, so it reaches that bot's repositories alone
+ * while what they open is still the person's. Permissions stay the App's. Kept per person and repositories while it
+ * lasts, and revoked with their `disconnect`; GitHub refusing it fails, never handing on `raw`.
+ */
+export async function scopedUserToken(
+  apps: GithubApps,
+  person: PersonId,
+  raw: { token: string; expiresMs: number },
+  repos: string[],
+): Promise<{ token: string; expiresMs: number }> {
+  const owner = repos[0]?.split("/")[0] ?? fail("no repository to limit the token to");
+  const names = [...new Set(repos.filter((r) => r.split("/")[0]!.toLowerCase() === owner.toLowerCase()).map((r) => r.split("/")[1]!))].sort();
+  const key = `${owner}/${names.join(",")}`.toLowerCase();
+  const now = apps.nowMs();
+  const mine = apps.scopedUsers.get(person) ?? new Map<string, ScopedUser>();
+  for (const [t, s] of mine) {
+    if (s.expiresMs <= now) mine.delete(t);
+    else if (s.key === key && s.raw === raw.token && s.expiresMs - now > SESSION_MARGIN_MS) return { token: t, expiresMs: s.expiresMs };
+  }
+  const c = client(apps) ?? fail("This workspace's GitHub App was removed");
+  let answer: Response;
+  try {
+    answer = await clientCall(apps, c, "POST", "/token/scoped", { access_token: raw.token, target: owner, repositories: names });
+  } catch (error) {
+    return fail(`GitHub can't be reached: ${(error as Error).message}`);
+  }
+  const body = ((await answer.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+  if (!answer.ok) {
+    const message = typeof body.message === "string" && body.message !== "" ? body.message : `HTTP ${answer.status}`;
+    return fail(`GitHub refused to limit the token to ${owner}'s ${names.join(", ")} (${answer.status}): ${message}`);
+  }
+  const token = typeof body.token === "string" && body.token !== "" ? body.token : fail("GitHub sent no limited token");
+  const ends = typeof body.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
+  const expiresMs = Number.isFinite(ends) ? Math.min(ends, raw.expiresMs) : raw.expiresMs;
+  mine.set(token, { key, raw: raw.token, expiresMs });
+  apps.scopedUsers.set(person, mine);
+  return { token, expiresMs };
+}
+
+/**
+ * Revokes the person's token at GitHub (best effort), and each one narrowed from it for their bots' agents, and forgets
+ * it. True when GitHub confirmed the revoke of their own.
+ */
 export async function disconnect(apps: GithubApps, person: PersonId): Promise<boolean> {
   return apps.accounts.run(async () => {
     const k = kept(apps, person);
+    const scoped = [...(apps.scopedUsers.get(person)?.keys() ?? [])];
+    apps.scopedUsers.delete(person);
     if (!k) return false;
     let revoked = false;
     try {
       const c = client(apps);
       const token = c ? apps.open(k.access) : undefined;
       if (c && token !== undefined) {
-        const answer = await fetch(`${apps.endpoints().api}/applications/${c.app.clientId}/token`, {
-          method: "DELETE",
-          headers: {
-            authorization: `Basic ${Buffer.from(`${c.app.clientId}:${c.secret}`).toString("base64")}`,
-            accept: "application/vnd.github+json",
-            "content-type": "application/json",
-            "user-agent": "fleetd",
-          },
-          body: JSON.stringify({ access_token: token }),
-          signal: AbortSignal.timeout(30_000),
-        });
-        revoked = answer.ok;
+        revoked = (await clientCall(apps, c, "DELETE", "/token", { access_token: token })).ok;
+        await Promise.all(scoped.map((t) => clientCall(apps, c, "DELETE", "/token", { access_token: t }).catch(() => undefined)));
       }
     } catch {
       revoked = false;
