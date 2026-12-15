@@ -127,6 +127,13 @@ test("the Mac keeps quiet folders through Monitor, CI, helper and lead waits, th
     };
     const monitor = task("build");
     const ci = task("checks");
+    const build = join(root, ci, "DerivedData");
+    mkdirSync(build);
+    writeFileSync(join(root, ci, ".used"), "");
+    utimesSync(join(root, ci, ".used"), 1, 1);
+    const managed = host(mac.node);
+    managed.freeBytes = () => 22e9;
+    managed.listOpenFiles = async () => `p10\0n${build}/app.o\0`;
     const asking = task("question");
     const waiting = task("helper");
     const helper = TaskRecords.create(hub.db.conn, {
@@ -141,11 +148,16 @@ test("the Mac keeps quiet folders through Monitor, CI, helper and lead waits, th
       stale: false, asOf: createdAt, lastProgressAt: createdAt, watchingUntil: isoMs(clock.ms + 60_000),
     } });
     hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms) VALUES (?, ?, ?)").run(ci, "https://github.com/acme/app/pull/7", clock.ms);
+    expect(TaskRecords.endedSince(hub.db.conn, createdAt.slice(0, 10), isoMs(clock.ms), ci, "runner")).toEqual([]);
     link.answer = async (_, frame) => ended(mac.node, frame as unknown as NodeAction);
     const kept = (taskId: string) => existsSync(join(root, taskId));
     await tellEnded(hub);
+    expect(existsSync(build)).toBe(true);
+    managed.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+    await tellEnded(hub);
     const active = [monitor, ci, asking, waiting, running];
     expect(active.filter(kept)).toEqual(active);
+    expect(existsSync(build)).toBe(false);
     expect(finished.filter(kept)).toEqual([]);
     clock.ms += 60_001;
     hub.db.conn.query("DELETE FROM ci_waits WHERE task_id = ?").run(ci);

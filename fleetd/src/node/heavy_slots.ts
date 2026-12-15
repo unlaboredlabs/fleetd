@@ -28,6 +28,7 @@ import * as buildSlots from "./build_slots.ts";
 import { runInherited, take, writeWrapper } from "./build_slots.ts";
 import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
+import { reserveMacDisk } from "./mac_tool/disk.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
 import { agentsSlice, sliceCgroupPath } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
@@ -346,10 +347,22 @@ export async function main(argv: string[]): Promise<number> {
   // Held in this process only, never handed to the run's children: a server a test leaves running can't keep it.
   const env = { ...process.env, [HELD]: "1", [OLD.held]: "1" };
   let stopWatch: Promise<(() => void) | undefined> | undefined;
-  const code = cap
-    ? await runInherited(cap[0]!, [...cap.slice(1), bin, ...args], env, (pid) => (stopWatch = watchRun(home, pid)))
-    : await runInherited(bin, args, env);
-  (await stopWatch)?.();
-  for (const fd of slot ?? []) closeSync(fd);
-  return code;
+  let release: (() => void) | undefined;
+  try {
+    if (sized !== undefined && bin === "/usr/bin/xcodebuild") {
+      try {
+        release = reserveMacDisk(home, "build");
+      } catch (error) {
+        process.stderr.write(`fleetd: ${(error as Error).message}\n`);
+        return 1;
+      }
+    }
+    return cap
+      ? await runInherited(cap[0]!, [...cap.slice(1), bin, ...args], env, (pid) => (stopWatch = watchRun(home, pid)))
+      : await runInherited(bin, args, env);
+  } finally {
+    release?.();
+    for (const fd of slot ?? []) closeSync(fd);
+    (await stopWatch)?.();
+  }
 }

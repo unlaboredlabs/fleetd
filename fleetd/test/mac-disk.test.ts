@@ -27,6 +27,7 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
+import { reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -55,6 +56,31 @@ function folder(root: string, name: string, usedMs = 0, now = Date.now()): strin
 }
 
 const caller = (task: string) => ({ machineId: "devbox", projectId: "p1", taskId: task, threadId: `t-${task}` });
+
+test("the Mac's build slots and simulator boots share reservations across processes and release them at exit", async () => {
+  const { home } = mac();
+  const disk = join(import.meta.dir, "../src/node/mac_tool/disk.ts");
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { reserveMacDisk } from ${JSON.stringify(disk)};
+    reserveMacDisk(${JSON.stringify(home)}, "build", () => 30e9);
+    console.log("held");
+    await Bun.stdin.text();
+  `], { stdin: "pipe", stdout: "pipe" });
+  try {
+    const { value } = await child.stdout.getReader().read();
+    expect(new TextDecoder().decode(value).trim()).toBe("held");
+    expect(() => reserveMacDisk(home, "build", () => 30e9)).toThrow("7.0 GB reserved");
+    expect(() => reserveMacDisk(home, "boot", () => 30e9)).toThrow("7.0 GB reserved");
+    const release = reserveMacDisk(home, "boot", () => 31e9);
+    expect(() => reserveMacDisk(home, "boot", () => 31e9)).toThrow("11.0 GB reserved");
+    release();
+  } finally {
+    await child.stdin.end();
+    await child.exited;
+  }
+  reserveMacDisk(home, "build", () => 27e9)();
+  expect(() => reserveMacDisk(home, "build", () => 27e9 - 1)).toThrow("floor");
+});
 
 async function confirmEnded(host: Host, tasks: string[], now = Date.now()): Promise<string[]> {
   const gone: string[] = [];
@@ -644,6 +670,14 @@ test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and 
   const xcShim = join(home.dir, "xcrun");
   writeFileSync(xcShim, XCRUN.replaceAll("/usr/bin/xcrun", realXc));
   chmodSync(xcShim, 0o755);
+
+  mkdirSync(join(taskDir, "bin"));
+  symlinkSync(xbShim, join(taskDir, "bin/xcodebuild"));
+  const wrapped = Bun.spawnSync([xcShim, "xcodebuild", "build", "-scheme", "Example"], {
+    env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir, FLEETD_MAC_BUILD_SLOT: "/bin/echo" },
+    stdout: "pipe",
+  });
+  expect(wrapped.stdout.toString()).toContain(`${realXb} build -scheme Example`);
 
   const r2 = Bun.spawnSync([xcShim, "simctl", "create", "ArtSim", "iPhone-17"], {
     env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir },

@@ -26,7 +26,6 @@ import {
   readSync,
   realpathSync,
   rmSync,
-  statfsSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -61,6 +60,9 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker } from "./job.ts";
+import { FLOOR, freeBytes } from "./disk.ts";
+
+export { FLOOR };
 
 /** A non-task session's folder untouched for this many days goes, as does a build of Xcode's own DerivedData. */
 export const FOLDER_DAYS = 3;
@@ -68,9 +70,6 @@ export const FOLDER_DAYS = 3;
 export const LOW_FREE = 30e9;
 /** ...until it has this much free again, so one freed cache doesn't leave it at the edge for the next build. */
 export const ROOM_FREE = 50e9;
-/** Under this much free, even after freeing what it could, a step that writes (a job, a push, a simulator) is refused:
- * a cold iOS build writes gigabytes, and a job whose log can't be written dies before its command starts. */
-export const FLOOR = 20e9;
 /** A cache touched within this long may be a build's that runs now: it is never freed for room. */
 export const CACHE_IDLE = 3600_000;
 /** An ended task's folder a step used within this long stays until the hub's next word: the task may have gone on. */
@@ -169,6 +168,10 @@ exec /usr/bin/xcodebuild "$@"
  */
 export const XCRUN = `#!/bin/sh
 # fleetd: in a job on the agents' Mac, simctl's "booted" is this agent's own simulator ($FLEETD_MAC_SIM), never another agent's.
+if [ "$1" = xcodebuild ] && [ -n "$FLEETD_MAC_BUILD_SLOT" ]; then
+  shift
+  exec "$FLEETD_MAC_DIR/bin/xcodebuild" "$@"
+fi
 at=xcrun
 skip=
 sub=
@@ -688,7 +691,8 @@ export class Host {
   /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
   cacheHome: string | undefined;
   managedNode?: string;
-  inspectGradle = inspectGradle;
+  inspectGradle = inspectMac;
+  listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -698,10 +702,7 @@ export class Host {
   private readonly ready = new Set<string>();
   private readonly removing = new Map<string, PromiseWithResolvers<void>>();
   /** The free bytes on the disk that holds `path`. */
-  freeBytes: (path: string) => number = (path) => {
-    const s = statfsSync(path);
-    return s.bavail * s.bsize;
-  };
+  freeBytes = freeBytes;
   /** Where a job's log stops growing (LOG_MAX; tests set less). */
   logMax = LOG_MAX;
   /** The command that holds a job (job.ts): this binary's `mac-job`, or job.ts itself from source. */
@@ -1182,7 +1183,7 @@ export class Host {
   }
 
   /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
-  async prepareEnded(tasks: string[], now = Date.now()): Promise<string[]> {
+  async prepareEnded(tasks: string[], now = Date.now(), ciBuilds: string[] = []): Promise<string[]> {
     this.ready.clear();
     await Promise.all([...this.removing.values()].map((removal) => removal.promise));
     const busy = this.busy();
@@ -1206,12 +1207,21 @@ export class Host {
       for (const t of allEnded) this.prunedEnded.add(t);
     }
     for (const name of names) this.ready.add(name);
+    if (ciBuilds.length && this.free() < LOW_FREE) {
+      for (const name of ciBuilds) {
+        if (!TASK_ID.test(name) || busy.has(name) || this.inUse(name)) continue;
+        const dir = join(this.root, name);
+        if ((usedAt(dir) ?? now) > now - ENDED_QUIET || !existsSync(join(dir, "DerivedData"))) continue;
+        this.ready.add(`build:${name}`);
+        names.push(name);
+      }
+    }
     return names;
   }
 
   /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
-  async ended(name: string, now = Date.now()): Promise<string[]> {
-    if (!this.ready.delete(name) || this.inUse(name)) return [];
+  async ended(name: string, now = Date.now(), buildOnly = false): Promise<string[]> {
+    if (!TASK_ID.test(name) || !this.ready.delete(buildOnly ? `build:${name}` : name) || this.inUse(name)) return [];
     const removal = Promise.withResolvers<void>();
     this.removing.set(name, removal);
     try {
@@ -1219,6 +1229,18 @@ export class Host {
         const dir = join(this.root, name);
         if (this.busyJobs().size || (usedAt(dir) ?? now) > now - ENDED_QUIET) return false;
         for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
+        if (buildOnly) {
+          if (this.free() >= LOW_FREE || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
+          const build = join(dir, "DerivedData");
+          for (const path of [dir, build]) {
+            const info = await lstat(path);
+            if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+          }
+          const files = await this.listOpenFiles();
+          if (!files?.includes("\0n/") || files.toLowerCase().includes(realpathSync(build).toLowerCase())) return false;
+          await rm(build, { recursive: true, force: true });
+          return true;
+        }
         this.jobs.delete(name);
         this.sims?.end(name);
         if (this.managedNode) await reapEndedNode(dir, this.managedNode);
@@ -1226,6 +1248,10 @@ export class Host {
         return true;
       });
       if (!removed) return [];
+      if (buildOnly) {
+        console.info(`${new Date().toISOString()} INFO the Mac removed idle DerivedData while ${name} waits on CI elsewhere`);
+        return [`${name}/DerivedData`];
+      }
       console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
       return await pruneMirrors(this.root, [name]);
     } catch (error) {
@@ -1608,13 +1634,13 @@ async function emptyDirContents(dir: string): Promise<boolean> {
   return removed;
 }
 
-async function inspectGradle(argv: string[]): Promise<string | undefined> {
+async function inspectMac(argv: string[]): Promise<string | undefined> {
   const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return code === 0 && !stderr ? stdout : undefined;
 }
 
-async function clearIdleGradle(home: string, inspect = inspectGradle): Promise<boolean> {
+async function clearIdleGradle(home: string, inspect = inspectMac): Promise<boolean> {
   const gradle = join(home, ".gradle");
   const cache = join(gradle, "caches");
   for (const dir of [gradle, cache]) {
@@ -1630,7 +1656,7 @@ async function clearIdleGradle(home: string, inspect = inspectGradle): Promise<b
 }
 
 export type RelieveOptions = {
-  inspectGradle?: typeof inspectGradle;
+  inspectGradle?: typeof inspectMac;
   /** Home directory on the agents' Mac where REBUILDABLE_CACHES live (absent on a person's own Mac). */
   cacheHome?: string;
   /** Prunes unavailable simulators (`xcrun simctl delete unavailable`); returns true when any were removed. */
