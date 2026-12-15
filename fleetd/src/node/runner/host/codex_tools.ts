@@ -14,10 +14,11 @@ type Wire = Record<string, any>;
 type Policy = { deny: string[]; allow: string[]; ask: string[]; approval: boolean; allowedOnly?: boolean };
 type Call = { toolName: string; input: unknown; summary: string; target?: string };
 type Ask = { id: string | number; call: Call; result: (allow: boolean) => unknown };
-type Open = { item: ThreadItem; wire: Wire; name: string };
+/** `reply`: the model's reply the call came in, counted from 0 within the turn. */
+type Open = { item: ThreadItem; wire: Wire; name: string; reply: number };
 /** A tool's result the model's next request carries: which tool, how long, and its first and last `SCANNED / 2`
  * characters, which only a refused request has scanned for credential-shaped values (`lastRequestLine`). */
-export type SentResult = { tool: string; chars: number; head: string; tail: string };
+export type SentResult = { tool: string; chars: number; head: string; tail: string; reply: number };
 /** The most of one result `lastRequestLine` scans: the scan's cost grows faster than its text, and a tool's output
  * can run to megabytes. */
 const SCANNED = 16_000;
@@ -121,10 +122,19 @@ export class CodexTools {
   readonly #open = new Map<string, Open>();
   readonly #asks = new Map<string, Ask>();
   calls = 0;
-  /** The results since the model's last reply, which its next request sends: diagnostics for a request it refuses. */
+  /** The results its next request sends: diagnostics for a request the provider refuses. */
   pending: SentResult[] = [];
+  /** The model's replies that have ended this turn. */
+  #replies = 0;
 
   constructor(readonly runId: string, readonly policy: Policy, readonly spans: SpanBuilder) {}
+
+  /** The model's reply ended. Codex runs a call while the reply that makes it still streams, so a quick one can end
+   * before it: a result of this reply's calls goes in the next request and stays; the earlier replies' have gone out. */
+  replied(): void {
+    this.pending = this.pending.filter((r) => r.reply >= this.#replies);
+    this.#replies++;
+  }
 
   running(): string | null {
     return this.#open.values().next().value?.item.title ?? null;
@@ -137,7 +147,7 @@ export class CodexTools {
       const desc = describe(wire);
       if (!desc) return;
       const item: ThreadItem = { id, runId: this.runId, title: headUtf16(desc.title, 500), kind: desc.kind, status: "running", startedAt: now.at, updatedAt: now.at };
-      open = { item, wire, name: desc.name };
+      open = { item, wire, name: desc.name, reply: this.#replies };
       this.calls++;
       this.spans.toolUse(id, desc.name, desc.input, now.ms);
       if (!done) {
@@ -151,7 +161,7 @@ export class CodexTools {
     const failed = wire.status === "declined" || (wire.status === "failed" && exit === undefined) || wire.error != null || wire.result?.isError === true;
     const text = output(wire);
     const half = SCANNED / 2;
-    this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "" });
+    this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "", reply: open.reply });
     const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
     let kind = open.item.kind;
     if (kind.type === "tool") kind = { ...kind, ...result };

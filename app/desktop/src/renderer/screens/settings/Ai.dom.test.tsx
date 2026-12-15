@@ -205,6 +205,8 @@ it("adds Google's API key in place, sealed by main, then reads it as connected a
   const calls: Call[] = [];
   await render(calls);
   await click(buttonIn(row("google"), "Use an API key"));
+  expect(shown("google")).toContain("Owners, admins and members can use this key.");
+  expect(shown("google")).not.toContain("free $1");
   const field = row("google").querySelector<HTMLInputElement>("input[aria-label='Google Antigravity API key']");
   if (field === null) throw new Error("no key field");
   type(field, "AIzaSy-team");
@@ -263,6 +265,8 @@ it("turns members' use of the workspace keys off from a keyed row's menu", async
   expect(shown("claude")).toBe("ClaudeAPI keySign in");
   await pick(buttonIn(row("claude"), "Claude's menu"), "Members can use workspace keys");
   expect(calls.find((c) => c.tool === "claude_settings_set")?.input).toEqual({ membersUseHubApi: false });
+  await click(buttonIn(row("openai"), "Use an API key"));
+  expect(shown("openai")).toContain("Only owners and admins can use this key.");
 });
 
 it("Account shows only personal plans and never tries to add on a single-account hub", async () => {

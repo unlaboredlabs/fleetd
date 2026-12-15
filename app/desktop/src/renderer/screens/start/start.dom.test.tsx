@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-util";
-import { useAddUi } from "../projects/store";
+import { addUi, useAddUi } from "../projects/store";
 import { writeKept } from "./kept";
 import { useStart } from "./state";
 
@@ -84,6 +84,11 @@ it("makes a bot with no repo, pins no model, and says why it wasn't made, with T
   await render(() => answer(), calls);
   expect(owner().start).toEqual({ at: "todo" });
 
+  act(() => {
+    seen.start?.actions.onPick?.("sam-dev/notes");
+    seen.start?.actions.onMerges?.("fleetd");
+  });
+  act(() => seen.start?.actions.onPick?.(null));
   await act(async () => {
     seen.start?.actions.onStart?.();
     await Promise.resolve();
@@ -95,6 +100,7 @@ it("makes a bot with no repo, pins no model, and says why it wasn't made, with T
   expect(adds[0]?.input).toMatchObject({ create: true, title: "first-bot" });
   expect(adds[0]?.input).not.toHaveProperty("machineId");
   expect(adds[0]?.input).not.toHaveProperty("leadProfile");
+  expect(addUi().merges).toBeUndefined();
   expect(calls.some((c) => c.tool === "profile_create" || c.tool === "profile_update")).toBe(false);
   expect(owner().start).toEqual({ at: "todo", error: "The disk is full. Free some space on devbox." });
 

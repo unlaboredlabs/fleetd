@@ -96,4 +96,13 @@ describe("no model connected", () => {
     expect(heldWords({ blocked: "No machine is online" })).toBe("The lead can’t start now: no machine is online.");
     expect(heldWords({ blocked: "GitHub access is missing" })).toBe("The lead can’t start now: GitHub access is missing.");
   });
+
+  test("a send held for a model gives way to work without waiting for the answer", () => {
+    const held = heldWords({ leadWaiting: "Connect a model to start. Your message goes in by itself once one is connected." });
+    const wake = chatWake(at({ waiting: true, held }));
+    expect(wake).toEqual({ phase: "held", reason: "Connect a model to start." });
+    expect(wake && wakeWords(wake, T)?.words).toBe("Connect a model to start. Your message will send automatically.");
+    expect(chatWake(at({ waiting: true, held, working: true }))).toEqual({ phase: "thinking" });
+    expect(chatWake(at({ waiting: true, held: "Waiting for devbox.", working: true }))?.phase).toBe("held");
+  });
 });
