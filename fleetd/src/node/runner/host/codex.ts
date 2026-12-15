@@ -386,8 +386,7 @@ export class CodexDriver {
       case "thread/tokenUsage/updated": {
         const update = turn.usage.update(p.tokenUsage ?? {});
         if (!update) break;
-        // The model answered: what ran since goes in its next request.
-        turn.tools.pending = [];
+        turn.tools.replied();
         this.#lastUsage = p.tokenUsage.total;
         this.#message(turn, now);
         this.#spans.stream({ type: "message_delta", usage: { output_tokens: update.output, output_tokens_details: { thinking_tokens: update.reasoning } } }, now.ms);

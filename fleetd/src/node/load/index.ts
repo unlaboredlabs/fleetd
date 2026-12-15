@@ -3,7 +3,10 @@
 // The screens' health (hosts, android, ios, desktop, mac) is the screens' modules' to add (`extra`).
 import { availableParallelism, loadavg } from "node:os";
 import { readFileSync, statfsSync } from "node:fs";
-import type { LoginLimit, NodeDisk, NodeLoad } from "../../shared/contracts.ts";
+import { join } from "node:path";
+import type { LoginLimit, NodeLoad } from "../../shared/contracts.ts";
+import type { NodeDisk } from "../../shared/node_link.ts";
+import { mounted } from "../worktree/clone.ts";
 import { readConfig } from "../config.ts";
 import { memTotal } from "../build_slots.ts";
 import { read as network } from "./network.ts";
@@ -64,14 +67,26 @@ function memory(): Memory | undefined {
   }
 }
 
-function disk(home: string, minFreeGb?: number): NodeDisk | undefined {
+function disk(path: string, minFreeGb?: number): NodeDisk | undefined {
   try {
-    const s = statfsSync(home);
+    const s = statfsSync(path);
     const total = s.blocks * s.bsize;
     return { freeBytes: s.bavail * s.bsize, totalBytes: total, minFreeBytes: minFreeBytes(total, minFreeGb) };
   } catch {
     return undefined;
   }
+}
+
+function limitingDisk(home: string, minFreeGb?: number): NodeDisk | undefined {
+  const scratch = disk(home, minFreeGb);
+  try {
+    if (!mounted(home)) return scratch;
+    const volume = disk(join(home, "worktrees", ".cow"), minFreeGb);
+    if (volume && (!scratch || volume.freeBytes - volume.minFreeBytes <= scratch.freeBytes - scratch.minFreeBytes))
+      return { ...volume, volume: "worktrees", other: scratch && { ...scratch, volume: "home" } };
+    if (scratch) return { ...scratch, volume: "home", other: volume && { ...volume, volume: "worktrees" } };
+  } catch {}
+  return scratch;
 }
 
 /** Reads the machine now; undefined when its figures can't be read. */
@@ -93,7 +108,7 @@ export function read(limits: LoginLimit[], home: string, extra?: (load: NodeLoad
   const pct = mem && usedPct(mem);
   if (pct !== undefined) load.memUsedPct = pct;
   if (mem) load.memTotalBytes = mem.total;
-  const d = disk(home, config?.minFreeGb);
+  const d = limitingDisk(home, config?.minFreeGb);
   if (d) load.disk = d;
   const net = network();
   if (net) load.network = net;

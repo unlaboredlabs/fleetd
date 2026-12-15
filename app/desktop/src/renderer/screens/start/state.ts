@@ -341,7 +341,7 @@ export function useStart(
         ? { at: "done", login: me.login }
         : kept.github === "requested"
           ? { at: "requested" }
-          : { at: "todo", ...(githubError === undefined ? {} : { error: githubError }) };
+          : { at: "todo", ...(connected ? { signedIn: true } : {}), ...(githubError === undefined ? {} : { error: githubError }) };
   const wantRepos = page && admin && githubStep.at === "done" && kept.repo === undefined;
   const [repos, setRepos] = useState<{ readonly list: readonly CloudRepo[] | null; readonly problem?: string; readonly none?: true; readonly truncated?: true }>({ list: null });
   const [query, setQuery] = useState("");
@@ -446,7 +446,7 @@ export function useStart(
       picked === null ? null : path !== undefined ? { kind: "folder", path, machineId: on } : { kind: "clone", repo: picked },
       {
         ...(picked === null ? {} : { intro: true as const }),
-        ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
+        ...(picked !== null && merges === "fleetd" ? { merges: "fleetd" as const } : {}),
         ...(picked === null ? { name: NO_REPO_NAME } : {}),
       },
     );
@@ -473,7 +473,7 @@ export function useStart(
       ? {
           who: "teammate",
           team: hub.label,
-          github: githubStep,
+          github: bots.some(({ project }) => project.repos?.some((repo) => repo.repoKey !== undefined)) ? githubStep : { at: "skipped" },
           projects: bots.map((r) => ({ key: r.key, name: r.project.title, busy: r.working, line: projectLine(r.running, r.working, r.project.lastActivityAt, now) })),
         }
       : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, model, run, start, merges };

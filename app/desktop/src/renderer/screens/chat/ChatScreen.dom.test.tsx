@@ -50,7 +50,9 @@ const mount = async (
   const answers: Readonly<Record<string, unknown>> = {
     status_get: { rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...row }] },
     orders_board: { orders: [] },
-    // Get started's count, which Connect reads (start/state).
+    claude_accounts_get: { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [] },
+    openai_status: { keyIn: [] },
+    usage_status: { machines: [] },
     antigravity_status: { machines: [] },
     ...(at.hubInfo === undefined ? {} : { hub_info: at.hubInfo }),
     ...(at.dms === undefined ? {} : { agent_messages: { messages: [], total: at.dms, more: false } }),
@@ -167,12 +169,20 @@ it("opens the machine from the blocked pill while its machine is offline, for an
 });
 
 it("says Connect a model, with Connect, when no model is what blocks it: never Open machine for a machine that is fine", async () => {
-  window.location.hash = "";
-  await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded" });
+  window.location.hash = "#/project/devbox/storefront";
+  const send = await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded", open: true, hubInfo: { admin: true } });
   expect(line()).toBe("Blocked: Connect a model to start" + "Connect");
   for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
-  act(() => host.querySelector<HTMLButtonElement>("[data-attention] button")?.click());
-  expect(["start", "settings"]).toContain(parseHash(window.location.hash).id);
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>("[data-attention] button")?.click();
+    await vi.dynamicImportSettled();
+  });
+  expect(window.location.hash).toBe("#/project/devbox/storefront");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Claude");
+  send(event(2, "chat.waiting", { projectRef: project, needsYou: false, lastSeq: 1, leadWorking: true }));
+  expect(line()).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(calls.some(([tool]) => tool === "chat_send")).toBe(false);
   // A bot that has said nothing yet says it on its card, Connect under it, and no starters to send into the block.
   act(() => root?.unmount());
   await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded", messages: [], open: true });

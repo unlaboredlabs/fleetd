@@ -4,7 +4,7 @@
 // `xcrun simctl` and Xcode stay as they were. Each agent keeps its own agent-device home and state, and its config
 // names its simulator by udid.
 import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { mkdirPrivate } from "../../config.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { agentEnv, binDir as androidBin, entry, LENT, packageDir, PAUSED, sessionDir, VERSION } from "../agent_device.ts";
@@ -33,6 +33,21 @@ export function runnerDir(home: string): string {
   return join(pkg, ".tmp/fleetd-runner");
 }
 
+export function runnerSdk(home: string, path: string): string | undefined {
+  if (dirname(path) !== join(runnerDir(home), "Build/Products")) return undefined;
+  return /^AgentDeviceRunner_.*iphonesimulator(\d+(?:\.\d+)*)-[\w-]+\.xctestrun$/.exec(basename(path))?.[1];
+}
+
+export function cachedXctestrun(home: string): string | undefined {
+  try {
+    const cache = JSON.parse(readFileSync(join(runnerDir(home), ".agent-device-runner-cache.json"), "utf8"));
+    const path = cache.artifacts?.xctestrunPath;
+    if (cache.sdkName === "iphonesimulator" && typeof cache.sdkVersion === "string" && typeof path === "string" &&
+        runnerSdk(home, path) === cache.sdkVersion && statSync(path).isFile()) return path;
+  } catch {}
+  return undefined;
+}
+
 /**
  * While an agent's own agent-device starts its XCTest runner, this file holds the pid of the `prepare` doing it, and
  * the wrapper waits for it to end before it runs anything.
@@ -48,10 +63,13 @@ export const startingPath = (home: string, thread: string) => join(home, "sessio
 export function wrapperScript(entryPath: string, home: string, xctestrun?: string, clones = defaultSet()): string {
   const quote = (p: string) => p.replaceAll("'", "'\\''");
   const runner = quote(runnerDir(home));
+  const sdk = xctestrun && runnerSdk(home, xctestrun);
   const external = xctestrun
-    ? `AGENT_DEVICE_IOS_XCTESTRUN_FILE='${quote(xctestrun)}'\n` +
+    ? `if [ -f '${quote(xctestrun)}' ]${sdk ? ` && [ "$(xcrun --sdk iphonesimulator --show-sdk-version)" = '${sdk}' ]` : ""}; then\n` +
+      `AGENT_DEVICE_IOS_XCTESTRUN_FILE='${quote(xctestrun)}'\n` +
       `AGENT_DEVICE_IOS_XCTEST_DERIVED_DATA_PATH='${runner}'\n` +
-      "export AGENT_DEVICE_IOS_XCTESTRUN_FILE AGENT_DEVICE_IOS_XCTEST_DERIVED_DATA_PATH\n"
+      "export AGENT_DEVICE_IOS_XCTESTRUN_FILE AGENT_DEVICE_IOS_XCTEST_DERIVED_DATA_PATH\n" +
+      "else\nunset AGENT_DEVICE_IOS_XCTESTRUN_FILE AGENT_DEVICE_IOS_XCTEST_DERIVED_DATA_PATH\nfi\n"
     : "";
   return (
     "#!/bin/sh\n" +
@@ -102,6 +120,8 @@ export function installWrapper(home: string, xctestrun?: string): string {
  * beside it with one start's port (`AgentDeviceRunner.env.*`).
  */
 export function builtXctestrun(home: string): string {
+  const cached = cachedXctestrun(home);
+  if (cached) return cached;
   const root = runnerDir(home);
   let best: { at: number; path: string } | undefined;
   const dirs = [root];

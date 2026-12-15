@@ -21,7 +21,7 @@ export const STARTERS = [
 
 /** A bot with no repo has no code or CI to ask about. */
 export const NO_REPO_STARTERS = [
-  "Tell me what you can do for me here.",
+  "Draft a launch checklist.",
   "Research something and write it up for me.",
   "Plan a project with me, step by step.",
 ] as const;
@@ -58,9 +58,7 @@ export function EmptyChat({
       : "Connect a model to start"
     : reading && repo
       ? `Reading ${title === "" ? "the repo" : title}…`
-      : title === ""
-        ? "What should the lead do?"
-        : `What should the lead do in ${title}?`;
+      : "What would you like to do?";
   return (
     <div className={s.empty} data-entry="empty">
       <div className={s.emptyBody}>

@@ -156,6 +156,29 @@ test("only a falling must-fix count extends the cap, one round at a time", async
   expect(k.host.wakes).toEqual([expect.stringContaining("review_choose")]);
 });
 
+test("review_read explains a duplicate Opus slot after a usage limit, including after retry", async () => {
+  const { k, start, change, reviews, decide } = lab();
+  k.host.picked[1]!.model = "gemini-4-neon";
+  Object.assign(k.host, { reviewFallback: () => ({ picks: [], models: k.host.offeredModels() }) });
+  await start();
+  Object.assign(k.host.tasks.get("T51")!, { state: "idle", parked: true });
+  await reviews.again(change());
+  const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+  const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
+  const checkFailure = async (taskId: string) => {
+    Object.assign(k.host.tasks.get(taskId)!, { state: "failed", resultTail: "Stopped" });
+    await reviews.again(change());
+    const read = reviewRead(hub, lead, { pr: change().prUrl });
+    if (!("prs" in read)) throw new Error("Expected a short review");
+    expect(read.prs[0]!.decision).toHaveProperty("reviewers", [
+      pair[0], { ...pair[0], substitutedFor: "gemini-4-neon", substitutionReason: "usage limit" },
+    ]);
+  };
+  await checkFailure("T52");
+  await reviews.decide(PROJECT, decide("retry"));
+  await checkFailure("T53");
+});
+
 test("usage and credit outages replace only discretionary reviewers at equal effort, once", async () => {
   const { k, start, reviews, run, report, change } = lab();
   Object.assign(k.host, { reviewFallback: () => ({ picks: pair.map(pick => pick.model), models: k.host.offeredModels() }) });
@@ -170,6 +193,7 @@ test("usage and credit outages replace only discretionary reviewers at equal eff
   await reviews.again(first);
   expect(k.host.spawns.slice(3).map(s => [s.model, s.reasoning])).toEqual([[pair[1]!.model, "high"], [pair[1]!.model, "high"]]);
   expect(k.host.task("T50")?.state).toBe("cancelled");
+  expect(run().slots[1]).toMatchObject({ substitutedFor: pair[0]!.model, substitutionReason: "out of credits" });
   expect(run().slots[2]).toMatchObject({ taskId: "T52", mandate: "required" });
   await report("T53");
   await report("T54");
@@ -546,6 +570,43 @@ test("the train retries a failed shared-account launch but keeps the other revie
   expect(fixture.run().slots.map(slot => slot.taskId)).toEqual(["T50", "T52"]);
   await fixture.report("T52");
   expect(openFindings(fixture.run())).toHaveLength(1);
+});
+
+for (const wait of ["a Monitor (tests)", "wait_ci on https://github.com/acme/shop/actions/runs/123"]) {
+  test(`a reviewer waiting on ${wait} can report when it wakes`, async () => {
+    const { k, start, change, run, reviews, report } = lab();
+    k.host.picked.length = 1;
+    await start();
+    const reviewer = k.host.tasks.get("T50")!;
+    reviewer.state = "done";
+    k.host.waits.set("T50", wait);
+    await reviews.handle({ seq: 1, eventType: "task.completed", data: { taskId: "T50" } });
+    expect(run().slots[0]!.failure).toBeUndefined();
+    expect(run().pending).toBeUndefined();
+    expect(reviews.gateReady(change())).toBe(false);
+
+    k.host.waits.delete("T50");
+    reviewer.state = "running";
+    await report("T50");
+    expect(reviews.gateReady(change())).toBe(true);
+    expect(k.host.spawns).toHaveLength(1);
+  });
+}
+
+test("a reviewer whose Monitor is lost without waking it still fails for the missing verdict", async () => {
+  const fixture = lab();
+  const { k, start, change, run } = fixture;
+  k.host.picked.length = 1;
+  await start();
+  k.host.tasks.get("T50")!.state = "done";
+  k.host.waits.set("T50", "a Monitor");
+  await fixture.reviews.again(change());
+  expect(run().pending).toBeUndefined();
+  k.host.waits.delete("T50");
+  fixture.restart();
+  await fixture.reviews.again(change());
+  expect(run().pending?.kind).toBe("failure");
+  expect(run().slots[0]!.failure).toBe("Review ended without a verdict.");
 });
 
 for (const state of ["failed", "done", "cancelled"]) {

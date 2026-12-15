@@ -569,6 +569,12 @@ test("a usage pause queues the task; the disk guard holds only new agents", asyn
   k.ports.usagePaused = undefined;
   k.ports.pausedWhy = "Paused new agents: 3 GB free on lab-a";
   expect((await k.spawn("B")).queuedReason).toBe("Paused new agents: 3 GB free on lab-a");
+  k.ports.pausedWhy = undefined;
+  k.thread("machine.guard", "", { paused: false });
+  await k.t.sweep();
+  await k.t.startsRecorded();
+  expect(k.t.get("T2")?.state).toBe("running");
+  k.hub.shutdown.abort();
 });
 
 test("the nightly sweep removes old worktrees, keeps one holding work and tells once, and gives up after a week", async () => {

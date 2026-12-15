@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex.ts";
+import { roleAllowed, roleAsk } from "../../src/node/runner/claude_spec.ts";
+import { promptVerdict } from "../../src/hub/project_lead/prompt_rules.ts";
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
 import { actionsOf, applyThreadEvent, newView, toAction } from "../../src/hub/executor/thread_view.ts";
 import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
@@ -255,6 +257,24 @@ test("command and each patch path are fenced, including shell quoting, with no p
   expect(s.events.at(-1)?.Item).toMatchObject({ status: "completed", kind: { type: "command", exitCode: 2, output: "denied" } });
 });
 
+test("the lead's gated MCP tools reach fleetd and a resource registration waits for the bot's decision", () => {
+  const lead = session({ ask: roleAsk("lead", "approval-required"), allow: roleAllowed("lead", "approval-required") });
+  lead.start();
+  const call = (id: number, tool: string, input: Wire) => {
+    lead.event("item/started", { item: { type: "mcpToolCall", id: tool, server: "fleetd", tool, arguments: input } });
+    return lead.event("mcpServer/elicitation/request", { serverName: "fleetd", mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params: input } }, id);
+  };
+  for (const [id, tool] of ["gated_run", "purchase_request", "fill_credential", "request_takeover"].entries()) {
+    expect(call(id, tool, {})?.replies).toMatchObject([{ id, result: { action: "accept" } }]);
+  }
+  const input = { site: "developer.example", button: "Register", does: "Registers the approved Demo Widgets App Group to share snapshots" };
+  expect(call(89, "confirm_step", input)?.replies).toEqual([]);
+  const request = lead.events.at(-1)?.PermissionRequest;
+  expect(request).toMatchObject({ tool_name: "mcp__fleetd__confirm_step", input });
+  expect(promptVerdict(request.tool_name, request.input, undefined)).toMatchObject({ ask: { action: "confirm" } });
+  expect(lead.driver.answer(request.request_id, { behavior: "allow" }, "human", systemNow())?.replies).toMatchObject([{ id: 89, result: { action: "accept" } }]);
+});
+
 test("MCP asks beat allowed server, cancellation closes prompts; gateway and monitor results keep their real names and inputs", () => {
   const s = session();
   s.start();
@@ -486,13 +506,22 @@ test("a replacement Codex receives the right first retry and keeps the remaining
 test("a blocked request's failure says what it carried, by tool, size and key-like position, never the value", () => {
   const s = session({ approval: false });
   s.start();
-  // Answered before: that result went in an earlier request.
-  s.event("item/completed", { item: { type: "commandExecution", id: "old", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "a.ts" } });
+  // The first reply's call: its result went in the second request, which the model answered.
+  const old = { type: "commandExecution", id: "old", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "a.ts" };
+  s.event("item/started", { item: { ...old, status: "inProgress" } });
+  s.event("item/completed", { item: old });
   s.event("thread/tokenUsage/updated", threadUsage(1));
+  s.event("thread/tokenUsage/updated", threadUsage(2));
   const token = `ghp_${"x".repeat(36)}`;
   const env = `build ok\nGITHUB_TOKEN=${token}\n`;
-  s.event("item/completed", { item: { type: "commandExecution", id: "env", command: `echo ${token}`, status: "completed", exitCode: 0, aggregatedOutput: env } });
-  s.event("item/completed", { item: { type: "mcpToolCall", id: "m", server: "fleetd", tool: "agents", arguments: {}, result: { content: [{ type: "text", text: "none" }] } } });
+  const envItem = { type: "commandExecution", id: "env", command: `echo ${token}`, status: "completed", exitCode: 0, aggregatedOutput: env };
+  const m = { type: "mcpToolCall", id: "m", server: "fleetd", tool: "agents", arguments: {}, result: { content: [{ type: "text", text: "none" }] } };
+  s.event("item/started", { item: { ...envItem, status: "inProgress", aggregatedOutput: null } });
+  s.event("item/started", { item: { ...m, status: "inProgress", result: null } });
+  // Codex runs calls while their reply streams: a quick one ends before the reply's usage, and still goes in the next request.
+  s.event("item/completed", { item: envItem });
+  s.event("thread/tokenUsage/updated", threadUsage(3));
+  s.event("item/completed", { item: m });
   const blocked = JSON.stringify({ error: { message: "Request blocked.", type: "invalid_request_error", code: "invalid_request_error" } });
   s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: `stream disconnected before completion: ${blocked}` } });
   s.finish("failed");

@@ -226,7 +226,7 @@ function CloudApp({ app, me, back }: { app: GithubApp; me: GithubAccount | undef
         )
       }
     >
-      {installs.length === 0 ? null : <Installs app={app} />}
+      {installs.length > 0 ? <Installs app={app} /> : connect ? null : <Text size="sm">Signed in to GitHub. No repositories connected.</Text>}
       <div className={s.links}>
         {busy === "connect" && !onWeb() ? (
           <Button variant="ghost" onClick={() => void window.fleetd.github.cancel()}>
@@ -239,7 +239,7 @@ function CloudApp({ app, me, back }: { app: GithubApp; me: GithubAccount | undef
           </Button>
         ) : (
           <Button variant={installs.length === 0 ? "primary" : "secondary"} icon={<ExternalLink size={14} />} disabled={busy !== null} onClick={() => void install()}>
-            {installs.length === 0 ? "Install it on repositories" : "Install on more repositories"}
+            {installs.length === 0 ? "Choose repositories" : "Install on more repositories"}
           </Button>
         )}
         {installs.length === 0 ? null : (

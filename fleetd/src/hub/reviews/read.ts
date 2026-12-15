@@ -17,7 +17,7 @@ import type { ReviewFinding } from "./verdict_input.ts";
 import type { ReviewItem } from "./findings.ts";
 import type { Lane } from "./panel_rules.ts";
 import { runOf } from "./run.ts";
-import { asFinding, openFindings, roster, scopedVerdict, type Run } from "./plan.ts";
+import { asFinding, openFindings, readRoster, scopedVerdict, type Run } from "./plan.ts";
 import { ChangeRecords, parsePrUrl } from "../train/records.ts";
 import { getCouncil } from "./council_store.ts";
 import { reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
@@ -63,7 +63,7 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: ReviewReadCall) {
         const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run.headSha && choice.patchId === run.patchId;
         const open = reviewer ? run.earlier : waived ? [] : openFindings(run);
         const decision = !task && run.pending && run.headSha === change.headSha ? {
-          repo: change.repo, number: change.prNumber, headSha: run.headSha, ...run.pending, reviewers: roster(run.slots),
+          repo: change.repo, number: change.prNumber, headSha: run.headSha, ...run.pending, reviewers: readRoster(run.slots),
         } : undefined;
         const reviews = reviewer ? [] : latest(hub.db, pr, { run });
         return { pr, reviews, open, ...(decision ? { decision } : {}), ...(people.length ? { people } : {}) };
