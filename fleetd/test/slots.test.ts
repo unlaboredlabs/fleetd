@@ -386,6 +386,37 @@ describe("board", () => {
     expect(board.state().perMachine[0]?.diskRoom).toBe(2);
   });
 
+  test("own machines only rechecks a continuation granted before retry, even after its box disappears", () => {
+    const bot = project_("bench", "devbox");
+    for (const live of [true, false]) {
+      const board = new Board(1, [], [], []);
+      board.setHosted([{ provider: "boat", max: 1 }]);
+      const beat = (now: number, places: Record<string, string>) => {
+        board.tick(now);
+        board.observeMachine("devbox", "devbox", { cap: 2, why: "test" }, 2, ["boat"], places, [], now);
+      };
+      beat(100_000, { previous: "boat" });
+      board.acquire("busy", bot, "work", true);
+      const retry = () => board.acquire("resume", bot, "work", true, undefined, "previous");
+      expect(retry().granted).toBe(false);
+      board.release("busy");
+      board.evaluate();
+      expect(board.placeOfThread("devbox", "previous")).toBe("boat");
+      board.setOwnMachinesOnly(bot, true);
+      if (!live) beat(110_000, {});
+      expect(retry().granted).toBe(!live);
+      expect(board.placeOf("resume")).toBe(live ? undefined : LOCAL);
+      expect(board.placeOfThread("devbox", "previous")).toBeUndefined();
+      if (live) {
+        beat(110_000, {});
+        board.evaluate();
+      }
+      board.bind("resume", "devbox", "previous");
+      expect(board.placeOfThread("devbox", "previous")).toBe(LOCAL);
+      expect(board.state().perMachine[0]?.diskRoom).toBe(1);
+    }
+  });
+
   test("own machines only waits for a live hosted continuation even with a skewed node clock", () => {
     const bot = project_("bench", "devbox");
     const board = new Board(undefined, [], [], []);
@@ -412,6 +443,7 @@ describe("board", () => {
     expect(board.acquire("existing", bot, "work", true)).toEqual(GRANTED);
     board.bind("existing", "devbox", "thread");
     board.setOwnMachinesOnly(bot, true);
+    expect(board.acquire("existing", bot, "work", true)).toEqual(GRANTED);
     expect(board.placeOf("existing")).toBe("boat");
     expect(board.acquire("fresh", bot, "work", true).granted).toBe(false);
     board.observe("devbox", "thread", false);

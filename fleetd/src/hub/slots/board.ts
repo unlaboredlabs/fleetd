@@ -179,6 +179,7 @@ export class Board {
   private claims_: Claim[];
   /** Same-machine sends waiting to reclaim a released slot. Not a binding until the grant. */
   private readonly continuing = new WeakMap<Claim, string>();
+  private readonly launched = new WeakSet<Claim>();
   private readonly uncertainCheckouts = new WeakMap<Machine, Set<string>>();
   /** A reservation lasts until a disk sample covers its live local thread, or SETTLE_MS for older nodes. */
   private starts: [holder: string, machine: MachineId, granted: number, seenThread?: string][] = [];
@@ -866,6 +867,7 @@ export class Board {
   /** Holds claim `i`'s slot; a new agent's start counts against its machine's disk room until it settles. */
   private grant(i: number): void {
     const c = this.claims_[i] as Claim;
+    this.launched.delete(c);
     c.place = this.freePlace(c, claimMachine(c)) ?? LOCAL;
     c.state = "held";
     this.stamp(c);
@@ -883,11 +885,13 @@ export class Board {
     if (i >= 0) {
       const c = this.claims_[i] as Claim;
       if (c.state === "held") {
-        if (c.threadId !== undefined || !this.ownMachinesOnly(projectRef)) return GRANTED;
+        if (this.launched.has(c) || !this.ownMachinesOnly(projectRef)) return GRANTED;
+        continuingThread ??= c.threadId;
         const homeGrant = claimMachine(c) === projectRef.machineId && (c.place ?? LOCAL) === LOCAL;
         if (homeGrant && run === undefined && !this.hostedContinuation(projectRef.machineId, continuingThread)) return GRANTED;
         this.starts = this.starts.filter(([id]) => id !== holder);
         c.state = "queued";
+        delete c.threadId;
         delete c.place;
         delete c.size;
       }
@@ -930,6 +934,7 @@ export class Board {
     const c = this.claims_[i];
     if (c && claimMachine(c) === machineId) {
       c.threadId = threadId;
+      this.launched.add(c);
       this.save(i);
     }
   }
@@ -970,6 +975,7 @@ export class Board {
         this.stamp(c);
       }
       c.state = "held";
+      this.launched.add(c);
       this.save(i);
       return false;
     }
@@ -985,6 +991,7 @@ export class Board {
     const c = this.claims_[i];
     if (!c) return;
     c.state = running ? "held" : "idle";
+    if (running) this.launched.add(c);
     this.save(i);
   }
 
