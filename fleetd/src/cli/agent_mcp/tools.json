@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: spawn all independent writers this turn; set reviewers per instructions. Match the person's model chips exactly: model, reasoning (reviewer: effort) and speed. Omit speed for Standard. Review needs pr. repo defaults to the PR's or bot's. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. Results wake you.",
+   "description": "Start an agent. title: outcome, no ids. Spawn independent writers together. Set reviewers per instructions. Match model chips exactly. Review needs pr. Full board queues. Results wake you.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -23,7 +23,7 @@
       "type": "string"
      },
      "notDuplicateOf": {
-      "description": "The ids it was refused for (`T12`, `C7`).",
+      "description": "Refused ids (T12, C7).",
       "items": {
        "maxLength": 300,
        "minLength": 1,
@@ -35,14 +35,14 @@
       "type": "array"
      },
      "notDuplicateWhy": {
-      "description": "One line; kept in the hub's log.",
+      "description": "Why distinct, logged.",
       "maxLength": 200,
       "minLength": 1,
       "pattern": "^[^\\r\\n]*$",
       "type": "string"
      },
      "paths": {
-      "description": "Files a writer will change (`app/theme.ts`, `app/settings/**`), matched against work in flight.",
+      "description": "Files a writer will change (app/theme.ts, app/settings/**).",
       "items": {
        "maxLength": 500,
        "minLength": 1,
