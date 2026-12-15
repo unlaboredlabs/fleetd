@@ -18,6 +18,8 @@ import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, type ProjectSummary, type TodoItem } from "../../desktop";
 import { heldForMe, heldValue } from "../../botMemory";
+import { approvals, mine } from "../../lists";
+import { keyOf } from "../../projectKey";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Avatar } from "../../ui/Avatar";
@@ -143,6 +145,15 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const v = info.value;
   // Memory lines waiting for this person's OK, as an owner or admin.
   const heldCount = heldForMe(state.chatStates[key]?.openItems, state.me);
+  const pending = approvals(state.requests).filter((request) => keyOf(request.projectRef) === key && mine(request, state.me));
+  const first = pending[0];
+  const memory = (
+    <ListRow
+      title="Memory"
+      {...(heldCount > 0 ? { value: heldValue(heldCount), issue: "warning" } : {})}
+      {...(live ? { onPress: () => navigation.navigate("Memory", { key }) } : {})}
+    />
+  );
 
   // The chat's search: the bar's words and the filters, the hits for them, and the day sheet.
   const searchable = findPinsShown(state.hub);
@@ -287,7 +298,18 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         ) : null}
       </View>
 
-      {attention.length > 0 ? <ListSection header="Needs attention" plain>{attention.map(agentRow)}</ListSection> : null}
+      {first !== undefined || heldCount > 0 || attention.length > 0 ? (
+        <ListSection header="Needs attention" plain>
+          {first === undefined ? null : (
+            <ListRow
+              title={pending.length === 1 ? "1 approval waiting" : `${pending.length} approvals waiting`}
+              onPress={() => navigation.navigate("Chat", { key, requestId: first.requestId, tap: Date.now() })}
+            />
+          )}
+          {heldCount > 0 ? memory : null}
+          {attention.map(agentRow)}
+        </ListSection>
+      ) : null}
       {active.length > 0 ? <ListSection header={allWorking ? "Working" : "Active agents"} plain>{active.map(agentRow)}</ListSection> : null}
       {idle.length > 0 || finished.length > 0 || dms || v?.agents?.length === 0 || (v?.agents === undefined && info.reading) ? (
         <ListSection header="Agents" plain>
@@ -324,12 +346,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
 
       <ListSection header="Bot" plain>
         <ListRow title="Who merges" value={mergesOf(p) === "people" ? "You" : "fleetd"} {...(live ? { onPress: () => navigation.navigate("WhoMerges", { key }) } : {})} />
-        {/* Bot memory and recent memory changes (with Undo): always reachable here, with an amber count while held rules wait for an admin's OK. */}
-        <ListRow
-          title="Memory"
-          {...(heldCount > 0 ? { value: heldValue(heldCount), issue: "warning" } : {})}
-          {...(live ? { onPress: () => navigation.navigate("Memory", { key }) } : {})}
-        />
+        {heldCount === 0 ? memory : null}
         {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
         <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
         {artifactsShown(state.hub) ? <ListRow title="Artifacts" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}

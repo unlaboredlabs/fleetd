@@ -93,6 +93,8 @@ describe("Agents", () => {
   it.each([
     ["waiting on wait_ci for https://github.com/org/repo/pull/2949 (until it merges)", "Waiting on #2949 to merge"],
     ["waiting on wait_ci for https://github.com/org/repo/actions/runs/4953", "Waiting on CI"],
+    ["waiting on wait_ci for https://github.com/org/merge/pull/42", "Waiting on CI"],
+    ["waiting on wait_ci for https://github.com/org/repo/pull/42, https://github.com/org/repo/pull/7 (until it merges)", "Waiting on #7 to merge"],
     ['waiting on its Monitor "pre-push checks" in its box', "Running checks"],
     ['waiting on its Monitor "npm run build > build.log"', "Building"],
     ['waiting on its Monitor "./something.sh" in its box', "Waiting for a background job"],
@@ -104,6 +106,12 @@ describe("Agents", () => {
       state: "done", createdAt: "2026-12-15T09:00:00Z", taskId: "worker", workstreamId: "order", attempt: 1,
       kind: "write", prompt: "", projectRef: idle.projectRef, title: idle.title,
     })).toBe(expected);
+  });
+
+  it("keeps the machine, slot count and retry time without the hub's labels", () => {
+    expect(agentStatus({ status: "queued", statusReason: "machine cap: 2 of 2 running on devbox (Max agents)" })).toBe("devbox, 2 of 2 busy");
+    expect(agentStatus({ status: "queued", statusReason: "machine devbox is offline" })).toBe("Waiting for devbox to reconnect");
+    expect(agentStatus({ status: "parked", statusReason: "rate-limited by your proxy: resumes 14:05" })).toBe("Proxy limit, resumes 14:05 UTC");
   });
 
   it("shows a plain step and keeps the original action for its detail page", () => {

@@ -7,7 +7,7 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentRow, BrowserSession, HubError, Task, ThreadRef, WorkStep } from "../../desktop";
-import { changeStat, changeTotals } from "../../desktop";
+import { changeStat, changeTotals, ranFor } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -125,7 +125,8 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
   const live = row !== undefined && !hasEnded(row) && ended === undefined;
   const title = row?.title ?? task?.title ?? route.params.title;
   const reviewer = task?.kind === "review" || row?.role === "reviewer" || row?.role === "qa";
-  const model = agentModel(row ?? task ?? {}, reviewer);
+  const model = agentModel(reviewer && (ended?.modelName || ended?.model) ? ended : row ?? task ?? {}, reviewer);
+  const elapsed = row?.status === "idle" && ended !== undefined ? ranFor(ended) : undefined;
   const line = agentHeadline(row, ended);
   const watching = screens.find((s) => s.state === "live");
   const recorded = screens.filter((s) => s.state === "recorded");
@@ -163,7 +164,7 @@ export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
       ) : null}
       {ended === undefined ? null : (
         <>
-          <ListSection header="Report">
+          <ListSection header="Report" {...(elapsed === undefined ? {} : { footer: `Ran for ${elapsed}` })}>
             <View style={styles.text}>
               {ended.result === undefined || ended.result.tail.trim() === "" ? (
                 <Text style={[type.body, { color: t.secondary }]}>It left no report.</Text>

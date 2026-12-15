@@ -37,12 +37,13 @@ export const endedLine = (task: Pick<Task, "state" | "startedAt" | "endedAt" | "
 };
 
 const idleWords = (reason: string): string => {
-  if (/until it merges|\bmerge\b/iu.test(reason)) {
-    const number = /\/pull\/(\d+) \(until it merges\)/iu.exec(reason)?.[1] ?? /(?:\/pull\/|#)(\d+)/u.exec(reason)?.[1];
-    return number === undefined ? "Waiting for a merge" : `Waiting on #${number} to merge`;
-  }
-  if (/wait_ci|\bCI\b|\/actions\/runs\//iu.test(reason)) return "Waiting on CI";
+  const merge = /\/pull\/(\d+) \(until it merges\)/iu.exec(reason);
+  if (merge !== null) return `Waiting on #${merge[1]} to merge`;
+  if (/until it merges/iu.test(reason)) return "Waiting for a merge";
+  if (/wait_ci|\/actions\/runs\//iu.test(reason)) return "Waiting on CI";
+  if (/\bmerge\b/iu.test(reason)) return "Waiting for a merge";
   if (/pre-?push|\b(checks?|tests?|typecheck|lint)\b/iu.test(reason)) return "Running checks";
+  if (/\bCI\b/u.test(reason)) return "Waiting on CI";
   if (/\bbuild/iu.test(reason)) return "Building";
   if (/\bdeploy/iu.test(reason)) return "Waiting for deployment";
   if (/\bbenchmark/iu.test(reason)) return "Running a benchmark";
@@ -60,13 +61,20 @@ export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "liv
   const reason = row.statusReason ?? "";
   if (row.status === "idle") return idleWords(reason);
   if (row.status === "queued") {
-    if (/is offline/u.test(reason)) return "Waiting for the computer to reconnect";
+    const offline = /^machine (\S+) is offline$/u.exec(reason);
+    if (offline) return `Waiting for ${offline[1]} to reconnect`;
+    const disk = /^disk: no room for another agent on (.+?) until/u.exec(reason);
+    if (disk) return `Waiting for disk space on ${disk[1]}`;
     if (/^disk:/u.test(reason)) return "Waiting for disk space";
-    if (/^(machine cap|fleet cap|Max agents):/u.test(reason)) return "Waiting for a free slot";
+    const cap = /^(?:machine cap|fleet cap|Max agents): (\d+ of \d+) running(?: on (.+?) \()?/u.exec(reason);
+    if (cap) return `${cap[2] ?? "Waiting for a slot"}, ${cap[1]} busy`;
+    const hosted = /(?:hosted sandboxes|fleetd's computers) are full: (\d+ of \d+)/u.exec(reason);
+    if (hosted) return `Waiting for a computer, ${hosted[1]} busy`;
   }
   if (row.status === "parked") {
+    const why = reason.startsWith("proxy has no account") ? "No proxy account" : reason.includes("your proxy") ? "Proxy limit" : "Usage limit";
     const next = /(?:resumes|checking again at) \d\d:\d\d/u.exec(reason)?.[0];
-    if (next !== undefined) return `Usage limit, ${next} UTC`;
+    return next === undefined ? `${why}, retrying shortly` : `${why}, ${next} UTC`;
   }
   const activity = row.live?.activity?.activity;
   if (row.status === "working" && activity !== undefined && activity.kind !== "starting") return plainStep(activityLabel(activity) ?? "Working");
