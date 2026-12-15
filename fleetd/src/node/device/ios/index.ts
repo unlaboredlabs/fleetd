@@ -149,7 +149,7 @@ export function simWaiting(waiting: Waiting): ToolError {
   return simWords(new ToolError("failed", message, fix));
 }
 
-type Prep = { at: "ready"; pool: Pool } | { at: "wanted" } | { at: "preparing" } | { at: "starting" } | { at: "missing"; why: string; atMs: number };
+type Prep = { at: "ready"; pool: Pool } | { at: "wanted" } | { at: "deferred" } | { at: "preparing" } | { at: "starting" } | { at: "missing"; why: string; atMs: number };
 
 /** How long after making the golden failed a start hears why instead of making it again: a waiting `mac sim start`
  * asks every few seconds, and each try boots a simulator and builds agent-device's runner. */
@@ -183,7 +183,7 @@ export class Simulators {
   setBlock(reason: MacCheck | undefined): void {
     const previous = this.blocked;
     this.blocked = reason;
-    if (!previous || reason) return;
+    if (reason || (!previous && this.prep.at !== "deferred")) return;
     if (this.prep.at === "wanted" && optedIn(this.config) && !this.options.lazy) this.beginPrepare();
     this.refill();
   }
@@ -247,7 +247,7 @@ export class Simulators {
   /** Starts making the golden, once. */
   private beginPrepare(): void {
     if (this.blocked) return;
-    if (this.prep.at !== "wanted" && this.prep.at !== "missing") return;
+    if (this.prep.at !== "wanted" && this.prep.at !== "missing" && this.prep.at !== "deferred") return;
     this.prep = { at: "preparing" };
     writeState(this.home, { preparing: true });
     const before = this.options.beforePrepare ?? (async () => {});
@@ -266,7 +266,7 @@ export class Simulators {
       (golden) => {
         writeState(this.home, { preparing: false });
         if (!golden) {
-          this.prep = { at: "wanted" };
+          this.prep = { at: "deferred" };
           return;
         }
         this.templates = new Templates(templatesPath(this.home));
@@ -307,7 +307,7 @@ export class Simulators {
 
   /** Whether the Mac is making its golden (a start found none for its agent-device, and makes one again). */
   preparing(): boolean {
-    return this.prep.at === "preparing";
+    return this.prep.at === "preparing" || this.prep.at === "deferred";
   }
 
   usable(): boolean {
@@ -336,6 +336,7 @@ export class Simulators {
 
   /** Boots the warm clone again where there is room for it now (a simulator went). */
   refill(): void {
+    if (this.prep.at === "deferred") this.beginPrepare();
     if (this.prep.at === "ready") this.prep.pool.refill();
   }
 

@@ -13,7 +13,7 @@ import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/d
 import { DeviceTemps, Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
-import { reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { tempHome } from "./helpers.ts";
@@ -259,20 +259,26 @@ test("a fresh Mac defers its first simulator build until setup is ready", async 
   expect(builds).toBe(1);
 });
 
-test("another boot delays making the golden without recording a failed boot", async () => {
+test("a named start keeps its turn while a wrapped boot delays the golden, and a healthy check retries it", async () => {
   const { dir: home, done } = tempHome();
   cleanups.push(done);
-  let busy = true;
+  const free = () => 100e9;
   const simulators = new Simulators(home, { enabled: true, warm: 0 }, {
     prepare: async () => writeGolden(home),
   });
-  simulators.reserveBoot = () => busy ? undefined : () => {};
-  await simulators.start();
-  await until(() => !simulators.preparing());
-  expect(simulators.usable()).toBe(false);
-  busy = false;
-  expect(() => simulators.lendOrWait()).toThrow("still making");
-  await until(() => simulators.usable());
+  simulators.reserveBoot = () => reserveMacBoot(home, free, "requested");
+  const sims = new MacSims(home, simulators, 4);
+  const release = reserveMacBoot(home, free, "wrapper");
+  try {
+    await simulators.start();
+    expect(await sims.start(agent("T1"), DUO.deviceTypeName, true)).toMatchObject({ step: "sim_queued", place: 1 });
+    expect(sims.queue.names(Date.now())).toEqual(["T1"]);
+    expect(simulators.usable()).toBe(false);
+  } finally {
+    release();
+  }
+  simulators.setBlock(undefined);
+  await until(() => simulators.startable());
 });
 
 test("the managed pool waits for fresh Developer Tools access and Xcode before warming, then resumes", async () => {
