@@ -243,13 +243,14 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   } catch (error) {
     console.warn(`vault: variables not brought up to date before a launch: ${(error as Error).message}`);
   }
+  const usageBot = options.usageProjectRef ?? r;
   const tagged = hub.db.conn
     .query("SELECT 1 FROM project_env WHERE machine_id = ? AND project_id = ? AND name = 'CLIPROXY_USAGE_TAGS' AND kind = 'plain' AND value = '1'")
-    .get(r.machineId, r.projectId);
+    .get(usageBot.machineId, usageBot.projectId);
   if (tagged) {
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     if (!link(hub).can(m, CAP_USAGE_TAGS)) throw ExecutorError.failed(m, "launch", "This machine cannot tag model usage. Update its node and retry.");
-    call.usageBotId = r.projectId;
+    call.usageBotId = usageBot.projectId;
   }
   if (call.exactModel && !link(hub).can(m, CAP_EXACT_MODEL)) {
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
