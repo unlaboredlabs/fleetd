@@ -60,7 +60,7 @@ export interface ChatActions {
    */
   send(
     key: ProjectKey,
-    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; mentions?: readonly ChatMention[] },
+    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; mentions?: readonly ChatMention[]; chips?: ChatSend["chips"] },
     clientRequestId?: string,
   ): Promise<SendOutcome>;
   /**
@@ -69,7 +69,7 @@ export interface ChatActions {
    */
   hold(
     key: ProjectKey,
-    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; mentions?: readonly ChatMention[] },
+    input: Parameters<ChatActions["send"]>[1],
     clientRequestId: string,
   ): void;
   /** A held message's files are all up: it goes with them, in its place. Undefined when it was taken back meanwhile. */
@@ -248,6 +248,7 @@ export const createChatActions = (
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
       ...(row.skills !== undefined && row.skills.length > 0 ? { skills: [...row.skills] } : {}),
       ...(row.mentions !== undefined && row.mentions.length > 0 ? { mentions: mentionInputs(row.mentions) } : {}),
+      ...(row.chips?.length ? { chips: [...row.chips] } : {}),
       // The person's zone, so their lead reads when they wrote on their clock and schedules in it.
       ...zone(),
     };
@@ -298,6 +299,7 @@ export const createChatActions = (
     ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
     ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
     ...(input.mentions !== undefined && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
+    ...(input.chips?.length ? { chips: input.chips } : {}),
   });
 
   const hold: ChatActions["hold"] = (key, input, clientRequestId) => putRow(key, { ...rowFor(clientRequestId, input), uploading: true });

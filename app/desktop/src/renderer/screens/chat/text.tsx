@@ -10,6 +10,8 @@ import { botNamed } from "../../../shared/artifactTarget";
 import type { ProjectSummary } from "../../../shared/contracts";
 import { useDataIf } from "../../src/data/react";
 import type { DataState } from "../../src/data/store";
+import type { ChatItem } from "../../src/data/chat";
+import { inlineChips } from "./modelChips";
 import { codeRuns, machineCode, prLinks } from "./format";
 import s from "./view.module.css";
 
@@ -68,18 +70,36 @@ export const Message = memo(function Message({
   project,
   blocks = true,
   mentions,
+  chipMessage,
 }: {
   text: string;
   project?: ProjectKey | undefined;
   blocks?: boolean;
   mentions?: readonly MarkdownMention[] | undefined;
+  chipMessage?: ChatItem | undefined;
 }) {
   const { machineId, projectId } = project ?? {};
   // Only subscribe to `st.projects` when the message actually links an artifact: otherwise activity updates across
   // other bots would re-render every mounted bubble.
   const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
-  const md = useMemo(() => source(text, machineId, projectId, bots), [text, machineId, projectId, bots]);
-  return <Markdown source={md} blocks={blocks} breaks mentions={mentions} />;
+  const md = useMemo(() => {
+    const format = (words: string) => source(words, machineId, projectId, bots);
+    if (!chipMessage) return { source: format(text) };
+    const offset = chipMessage.text.length - text.length;
+    let cursor = 0;
+    let out = "";
+    const chips = [];
+    for (const chip of inlineChips(chipMessage.text, chipMessage.chips)) {
+      if (chip.start < offset) continue;
+      out += format(text.slice(cursor, chip.start - offset));
+      const start = out.length;
+      cursor = chip.end - offset;
+      out += text.slice(chip.start - offset, cursor);
+      chips.push({ start, end: out.length });
+    }
+    return { source: out + format(text.slice(cursor)), chips };
+  }, [text, machineId, projectId, bots, chipMessage]);
+  return <Markdown {...md} blocks={blocks} breaks mentions={mentions} />;
 });
 
 /** One line of words with its `code` runs set as code, its PR links, and fleetd's ids as chips: no block markdown. */

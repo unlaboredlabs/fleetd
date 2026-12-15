@@ -14,7 +14,7 @@ import { refOf, splitRefs, type Ref } from "../../../shared/refs";
 import { cx } from "../lib/cx";
 import { RefMark } from "../text/Refs";
 import { Code, InlineCode, Unshown } from "./Code";
-import type { MarkdownMention } from "./Markdown";
+import type { MarkdownMention, MarkdownProps } from "./Markdown";
 import s from "./Markdown.module.css";
 import ms from "./MarkdownMentions.module.css";
 
@@ -24,7 +24,37 @@ interface Node {
   value?: string;
   url?: string;
   children?: Node[];
+  position?: { start: { offset: number }; end: { offset: number } };
+  data?: { hName: string; hProperties: Record<string, string> };
 }
+
+const markChips = (source: string, chips: NonNullable<MarkdownProps["chips"]>) => () => (tree: Node) => {
+  const walk = (node: Node) => {
+    if (!node.children) return;
+    node.children = node.children.flatMap((child): Node[] => {
+      if (child.type !== "text" || !child.position || !child.value) {
+        walk(child);
+        return [child];
+      }
+      const parts: Node[] = [];
+      const from = child.position.start.offset;
+      let cursor = 0;
+      for (const { start, end } of chips) {
+        if (start < from || end > child.position.end.offset) continue;
+        const label = source.slice(start, end);
+        const at = child.value.startsWith(label, start - from) ? start - from : child.value.length - (child.position.end.offset - start);
+        if (at < cursor || !child.value.startsWith(label, at)) continue;
+        if (cursor < at) parts.push({ type: "text", value: child.value.slice(cursor, at) });
+        parts.push({ type: "modelChip", children: [{ type: "text", value: label }], data: { hName: "span", hProperties: { className: cx(ms.mention), "data-model-chip": "" } } });
+        cursor = at + label.length;
+      }
+      if (cursor === 0) return [child];
+      if (cursor < child.value.length) parts.push({ type: "text", value: child.value.slice(cursor) });
+      return parts;
+    });
+  };
+  walk(tree);
+};
 
 /**
  * Each line break inside a paragraph shows as one, as a chat writes it (remark-breaks' rule, and the phone's bubbles):
@@ -362,15 +392,17 @@ export default function MarkdownBody({
   blocks = true,
   breaks = false,
   mentions,
+  chips,
   reports = false,
 }: {
   source: string;
   blocks?: boolean;
   breaks?: boolean;
   mentions?: readonly MarkdownMention[] | undefined;
+  chips?: MarkdownProps["chips"];
   reports?: boolean;
 }) {
-  const parts = useMemo(() => markdownBlocks(source), [source]);
+  const parts = useMemo(() => chips?.length ? [] : markdownBlocks(source), [source, chips]);
   const hasRaf = typeof requestAnimationFrame === "function";
   const [shown, setShown] = useState(() => (hasRaf && parts.length > INITIAL_BLOCKS ? INITIAL_BLOCKS : parts.length));
   const [prevParts, setPrevParts] = useState(parts);
@@ -393,5 +425,6 @@ export default function MarkdownBody({
   }, [limit, parts.length]);
   // By position: a streaming message only grows at its end, so every block before the last keeps its key and text.
   const slice = limit < parts.length ? parts.slice(0, limit) : parts;
+  if (chips?.length) return <ReactMarkdown remarkPlugins={[remarkGfm, markChips(source, chips), softBreaks, mentionLinks(mentions ?? []), refLinks]} components={componentsWithMentions(blocks, mentions, reports)} skipHtml>{source}</ReactMarkdown>;
   return slice.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} mentions={mentions} reports={reports} />);
 }

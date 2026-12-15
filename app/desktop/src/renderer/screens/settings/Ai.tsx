@@ -9,7 +9,8 @@ import { Check, MoreHorizontal } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
-import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { Presets } from "./Presets";
 import { CallError } from "../../src/data/queries";
 import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput, Tooltip } from "../../ui";
 import { useNow } from "../live";
@@ -102,6 +103,7 @@ const signOutWords = (team: boolean) =>
 
 export function AiPage() {
   const live = useLive();
+  const chips = useData((state) => state.features.includes("ai_chips"));
   return (
     <div className={s.scroll} data-screen="settings.ai">
       <div className={s.column}>
@@ -109,6 +111,7 @@ export function AiPage() {
         <SettingsSection title="Providers" reveal="ai">
           <CompanyList />
         </SettingsSection>
+        {live && chips ? <Presets /> : null}
         {live ? <WorkspaceModels /> : null}
         {live ? <AiModels /> : null}
       </div>

@@ -170,6 +170,23 @@ describe("a draft after quitting", () => {
     expect(readSaved({ getItem: () => JSON.stringify({ "devbox/api": 3, "devbox/web": "ok" }) })).toEqual({ "devbox/web": "ok" });
   });
 
+  it("keeps picked spans through reload and edit, never inferring them from identical typed or pasted words", () => {
+    const storage = memory();
+    const drafts = createDrafts(layer);
+    const flush = persistDrafts(drafts, storage);
+    const bot = "devbox/api";
+    const chip = { model: "astra", start: 0, end: 5 };
+    drafts.restore(bot, "Astra", [], [], [chip]);
+    drafts.type(bot, "Astra Astra", undefined, 6);
+    flush();
+    const restored = createDrafts(layer, readSaved(storage));
+    expect(restored.get(bot).chips).toEqual([{ ...chip, start: 6, end: 11 }]);
+    restored.restore(bot, "Astra", [], [], [chip]);
+    expect(restored.get(bot).chips).toEqual([{ ...chip, start: 6, end: 11 }, { ...chip, start: 13, end: 18 }]);
+    restored.type(bot, "Astra Asta\n\nAstra", undefined, 9);
+    expect(restored.get(bot).chips).toEqual([{ ...chip, start: 12, end: 17 }]);
+  });
+
   it("keeps plain-prose typing out of Zustand notifications while staying synchronous in get and allTexts", () => {
     const d = createDrafts(layer);
     const storeCalls = vi.fn();
