@@ -7,6 +7,8 @@ import { checkLine, checkTitle, paneFor, remoteFix } from "../macSetup/checks";
 import { GroupNote, SettingsRow, SettingsSection } from "../settings/parts";
 import { navigate } from "../shell/navigation";
 
+export const MAC_RECOVERY = "unlock FileVault if needed with Remote Login (SSH), then sign in through Screen Sharing. Work resumes automatically.";
+
 export function MacChecklist({ machineId, checks, screen }: { machineId: string; checks: readonly MacCheck[]; screen: boolean }) {
   const layer = useDataLayer();
   const project = useData(selectProjects)?.[0];
@@ -74,6 +76,7 @@ export function MacChecklist({ machineId, checks, screen }: { machineId: string;
       {view && pending.some((check) => { const pane = paneFor(check); return pane && "url" in remoteFix(pane); }) ? <GroupNote>Opens the Mac in {project.title}’s recorded view. End it before entering passwords.</GroupNote> : null}
       {pending.map(row)}
       {showReady ? checks.filter((check) => check.state === "ok").map(row) : null}
+      <GroupNote>After a restart, {MAC_RECOVERY}</GroupNote>
       {error && pending.length > 0 ? <GroupNote tone="danger">{error} Use SSH instead.</GroupNote> : null}
     </SettingsSection>
   );

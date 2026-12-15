@@ -205,9 +205,27 @@ const click = async (b: HTMLElement) => {
   await settle();
 };
 
+it("only shows the Mac’s conditional login notice while offline, then replaces it with fresh checks", async () => {
+  const notice = "laptop is offline. If it restarted, unlock FileVault with Remote Login (SSH), then sign in through Screen Sharing. Work resumes automatically.";
+  machines = [{ ...machine("laptop", "offline"), agentsMac: true }];
+  checks = [check("mac_login", "fail", notice), check("mac_developer", "fail", "Stale")];
+  await render(<MachinePage machineId="laptop" />);
+  expect(host.textContent).toContain(notice);
+  expect(host.textContent).not.toContain("Copy SSH command");
+  act(() => frame({ t: "live", frame: { at: AT, full: true, lanes: [], machines: [{
+    machineId: "laptop", name: "laptop", asOf: AT, running: 0, status: "online",
+    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: [{ id: "developer", message: "Enabled", state: "ok" }] } },
+  }] } }));
+  await settle();
+  expect(host.textContent).not.toContain(notice);
+  expect(host.textContent).toContain("All checks passed");
+  expect(host.textContent).toContain("After a restart, unlock FileVault");
+  expect(host.textContent).toContain("Work resumes automatically.");
+});
+
 it("updates the Mac checklist from the heartbeat without a doctor rerun, and keeps the remote grant command scoped", async () => {
   const copied: string[] = [];
-  vi.spyOn(window.fleetd, "copy").mockImplementation(async (value) => { copied.push(value); });
+  vi.spyOn(window.fleetd, "copy").mockImplementation((value) => { copied.push(value); return Promise.resolve(); });
   machines = [{ ...machine("laptop"), agentsMac: true }];
   checks = [check("mac_accessibility", "fail", "Denied"), check("mac_screen_recording", "ok", "Allowed")];
   await render(<MachinePage machineId="laptop" />);
@@ -227,6 +245,7 @@ it("updates the Mac checklist from the heartbeat without a doctor rerun, and kee
 });
 
 it("opens a person’s Mac screen at the exact notifications pane without running a machine-supplied command", async () => {
+  const input = vi.spyOn(window.fleetd.hub, "input");
   const projectRef = { machineId: "devbox", projectId: "storefront" };
   await render(<MacChecklist machineId="laptop" screen checks={[{ id: "notifications", state: "warn", message: "Denied", command: "untrusted input" }]} />, [
     { ...projectRef, title: "storefront", workspaceRoot: "/srv/storefront", lastActivityAt: AT, threads: { running: 0, waiting: 0, idle: 0, failed: 0 } },
@@ -236,7 +255,7 @@ it("opens a person’s Mac screen at the exact notifications pane without runnin
   expect(host.textContent).toContain("recorded view");
   await click(button("Open on Mac"));
   expect(calls.find((call) => call.tool === "screen_open")?.input).toEqual({ projectRef, machineId: "laptop", kind: "mac", wait: false });
-  expect(window.fleetd.hub.input).toHaveBeenCalledWith(expect.anything(), "screen1", { kind: "navigate", url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=sh.fleetd.app" });
+  expect(input).toHaveBeenCalledWith(expect.anything(), "screen1", { kind: "navigate", url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=sh.fleetd.app" });
   expect(window.location.hash).toContain("screen1");
 });
 

@@ -28,7 +28,7 @@ import { revealNext } from "../settings/search";
 import { MachineCap } from "../settings/Agents";
 import { machinePause } from "../settings/claudeModel";
 import { MachineRole } from "../settings/MachineRoles";
-import { DangerButton, GroupNote, PageFrame, PageHead, PlaceMark, SettingsRow, SettingsSection } from "../settings/parts";
+import { DangerButton, GroupNote, Notice, PageFrame, PageHead, PlaceMark, SettingsRow, SettingsSection } from "../settings/parts";
 import { AntigravityRow, SignInForm } from "../settings/GoogleSignIn";
 import { machineMark } from "../settings/placesModel";
 import { MachinePhoneRows } from "../settings/Phone";
@@ -38,7 +38,7 @@ import { fixPlace, MACHINE_WAIT_MS, needsOf, problemsOf, removeHint, REPAIR_LINE
 import { PauseNotice } from "./PauseNotice";
 import { RemoveMachine } from "./RemoveMachine";
 import { machineChecks } from "../macSetup/checks";
-import { MacChecklist } from "./MacChecklist";
+import { MacChecklist, MAC_RECOVERY } from "./MacChecklist";
 import { useServes } from "./role";
 import s from "../settings/settings.module.css";
 import a from "./admin.module.css";
@@ -110,6 +110,8 @@ export function MachinePage({ machineId }: { machineId: string }) {
   const needs = machine === undefined ? undefined : needsOf(machine, checks.data?.checks, nowMs);
   const paused = machine === undefined ? null : machinePause(usage, nowMs);
   const mac = live?.load?.mac?.checks ?? machineChecks(checks.data?.checks ?? [], machineId);
+  const login = mine?.find((check) => check.id === `${machineId}/mac_login` && check.status === "fail");
+  const isMac = machine?.agentsMac === true || roles?.mac !== undefined || mac.length > 0 || login !== undefined;
   return (
     <PageFrame.Provider value={frame}>
       <div className={s.scroll} data-screen="settings.hub.machine">
@@ -148,7 +150,9 @@ export function MachinePage({ machineId }: { machineId: string }) {
           {repair === undefined ? null : <AddMachine open={repair} closed onClose={() => setRepair(undefined)} />}
           {/* Its usage pause, only while it lasts, with the chat's Resume: no paused bot's chat is needed to lift it. */}
           {paused === null ? null : <PauseNotice machineId={machineId} line={paused} />}
-          {machine && machine.status !== "offline" && (machine.agentsMac === true || roles?.mac !== undefined || mac.length > 0) ? (
+          {machine && isMac ? machine.status === "offline" ? (
+            <Notice tone="warning">{login?.message ?? `If this Mac restarted, ${MAC_RECOVERY}`}</Notice>
+          ) : (
             <MacChecklist key={machineId} machineId={machineId} checks={mac} screen={roles?.hosts?.some((host) => host.host === "mac" && host.ready) === true} />
           ) : null}
           {/* Only what is wrong: nothing while its checks pass, load, or wait for the hub. */}

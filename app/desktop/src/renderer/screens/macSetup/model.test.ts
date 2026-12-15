@@ -25,10 +25,12 @@ it("keeps bootstrap grants and the toolchain together, then waits for a new chec
 
 it("isolates this Mac’s checks, leaves restart to the notice, and never executes a check’s command", () => {
   const rows = machineChecks(["mac/mac_login", "mac/mac_developer", "another/mac_tools", "mac/online"].map((id) => ({
-    id, scope: "machine", machineId: id.split("/")[0]!, status: "fail", message: "Fix", fix: { kind: "manual", label: "Try", command: "untrusted input" },
+    id, scope: "machine", machineId: id.slice(0, id.indexOf("/")), status: "fail", message: "Fix", fix: { kind: "manual", label: "Try", command: "untrusted input" },
   })), "mac");
   expect(rows.map((row) => row.id)).toEqual(["developer"]);
-  expect(remoteFix(paneFor(rows[0]!)!)).toEqual({ command: expect.stringMatching(/^sudo .*DevToolsSecurity/u) });
+  const pane = rows[0] && paneFor(rows[0]);
+  expect(pane).toBe("developer");
+  expect(pane && remoteFix(pane)).toMatchObject({ command: 'sudo /usr/sbin/DevToolsSecurity -enable && sudo /usr/sbin/dseditgroup -o edit -a "$(id -un)" -t user _developer' });
   expect(paneFor({ id: "ios_runtime", state: "warn", message: "Waiting for Xcode" })).toBeUndefined();
   expect(remoteFix("xcode", "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'")).toEqual({ command: "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'" });
   expect(remoteFix("xcode", "sudo xcode-select -s '/Applications/Xcode.app/Contents/Developer'; other")).toEqual({ command: "open -a Xcode" });
