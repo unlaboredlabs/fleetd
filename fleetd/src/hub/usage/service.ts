@@ -25,6 +25,7 @@ import {
   type ParkedThread,
   type Resumed,
   resumedEvent,
+  resumedEvents,
   splitLogin,
   type ThreadKey,
   UsageState,
@@ -261,7 +262,7 @@ export class Usage {
     return { threadId: p.thread.threadId, kind: p.kind, limitSeq: p.limitSeq, ...(p.taskId !== undefined ? { taskId: p.taskId } : {}) };
   }
 
-  /** Sends "continue" in priority order and reports it in one usage.resumed event. Returns how many went out. */
+  /** Sends "continue" in priority order and reports each delivery in usage.resumed. Returns how many went out. */
   private async resumeThreads(login: string, list: ParkedThread[], breakerCleared: boolean, by: string): Promise<number> {
     const sent: Resumed[] = [];
     const moving = by === "account";
@@ -270,8 +271,7 @@ export class Usage {
       if (moving && (r || !this.deps.stillParked(p))) this.state.take(p.thread);
       if (r) sent.push(r);
     }
-    const event = resumedEvent(login, isoMs(this.nowMs()), sent, breakerCleared, by);
-    if (event) this.emit(event);
+    for (const event of resumedEvents(login, isoMs(this.nowMs()), sent, breakerCleared, by)) this.emit(event);
     return sent.length;
   }
 
