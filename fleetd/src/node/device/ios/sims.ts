@@ -175,10 +175,11 @@ export class MacSims {
     const blocked = this.simulators.blocked;
     if (blocked) {
       this.queue.leave(agent.name);
+      const step = blocked.fix && blocked.command ? `${blocked.fix}: ${blocked.command}\n` : "Check the Mac in Settings › Machines. ";
       throw new ToolError(
         "failed",
         `The agents' Mac can't run iOS simulators yet: ${blocked.message}`,
-        "Check the Mac in Settings › Machines. Simulator warmup resumes automatically when the checks pass.",
+        `${step}Simulator warmup resumes automatically when the checks pass.`,
       );
     }
     // Its start before is still booting its simulator (its `mac` gave up waiting for the answer): no second one.
