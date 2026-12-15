@@ -417,6 +417,10 @@ await withFactory(
         ok(`busy: ${String(BUSY_BOTS)} more bots`);
       }
 
+      if (process.argv.includes("--screen-check")) {
+        const { checks } = await must("doctor_list", { machineId: "mac", rerun: true });
+        check(checks.some(({ id }: { id: string }) => id === "mac/mac_screen_lock"), "sample Mac joined and reported its checks");
+      }
       const hub = descendants(process.pid).find((p) => p.cmdline.includes("hub") && p.cmdline.includes("start"));
       const lab = { hubUrl: f.hubUrl, fleetdHome: f.dir, hubPid: hub?.pid, nodePid: f.nodePid(), pid: process.pid };
       fs.writeFileSync(path.join(runDir, "lab.json"), `${JSON.stringify(lab, null, 2)}\n`);
@@ -430,5 +434,5 @@ await withFactory(
       await client.close().catch(() => undefined);
     }
   },
-  { host },
+  { host, sampleMac: process.argv.includes("--screen-check") },
 );
