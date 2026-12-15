@@ -366,10 +366,18 @@ function startHousekeeping(node: Node, h: Host, macScreen = true): void {
   housekeeping.set(h, [setInterval(clean, SWEEP_EVERY), setInterval(write, ACTIVITY_EVERY)]);
 }
 
-/** `node_action` mac_ended: the tasks the hub says ended; their folders here go (host.ts `ended`). */
+/** `mac_ended`: report candidates first; only a fresh confirmation for one task can remove its folder. */
 export async function ended(node: Node, action: NodeAction): Promise<NodeActionResult> {
-  const gone = await host(node).ended(action.tasks ?? []);
-  if (gone.length > 0) console.info(`${new Date().toISOString()} INFO the Mac removed ended tasks' folders: ${gone.join(", ")}`);
+  if (action.waitsChecked !== true) return { id: action.id, ok: false, message: "Mac folders kept: the workspace didn't check for waiting tasks" };
+  const tasks = action.tasks ?? [];
+  if (action.confirmed !== true) {
+    const readyTasks = await host(node).prepareEnded(tasks);
+    const message = `the Mac checked ${tasks.length} ended tasks after excluding waits, ${readyTasks.length} folders ready for confirmation`;
+    console.info(`${new Date().toISOString()} INFO ${message}`);
+    return { id: action.id, ok: true, message, readyTasks };
+  }
+  if (tasks.length !== 1) return { id: action.id, ok: false, message: "Confirm one task at a time" };
+  const gone = await host(node).ended(tasks[0]!);
   return { id: action.id, ok: true, message: gone.length === 0 ? "no ended task's folder here" : `removed ${gone.join(", ")}` };
 }
 

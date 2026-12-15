@@ -480,10 +480,12 @@ export type NodeAction = {
    * machine there under its id. The node enrols, then links to that hub from its next start; it answers ok once enrolled.
    */
   rejoin?: { hub: string; code: string };
-  /** `mac_ended`, to the agents' Mac: tasks that ended (done, failed or cancelled), whose folders on the Mac go once
-   * nothing used them for a while. An older node answers that it doesn't know the action, and sweeps them after its
-   * FOLDER_DAYS. */
+  /** `mac_ended`, to the agents' Mac: tasks that ended (done, failed or cancelled). */
   tasks?: string[];
+  /** The hub excluded tasks still waiting. Older hubs send unchecked lists, which the Mac ignores. */
+  waitsChecked?: true;
+  /** `mac_ended`: the hub rechecked this single task after the Mac returned `readyTasks`. */
+  confirmed?: true;
   /** `git_identity`: the commit author for the node's agents, from the workspace's linked GitHub account
    * (`login <id+login@users.noreply.github.com>`), as it links and when it changes. */
   identity?: { name: string; email: string };
@@ -510,6 +512,8 @@ export type NodeActionResult = {
   id: string;
   ok: boolean;
   message: string;
+  /** `mac_ended`: quiet folders ready for individual confirmation, not yet removed. */
+  readyTasks?: string[];
   probe?: NodeProbe;
   stage?: string;
   login_url?: string;

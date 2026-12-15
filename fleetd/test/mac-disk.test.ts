@@ -1,6 +1,6 @@
 // The agents' Mac keeps room (W827, Nov 22: 1.1 GB left and every iOS build failing; W890, Nov 26: 127 MB left and
-// every `mac run` dying on its own log): ended tasks' folders go when the hub says so, what they left running ends,
-// builds land in the agent's own DerivedData, caches and idle folders go while the disk is short, a step that writes
+// every `mac run` dying on its own log): ended tasks' folders go when the hub says so and their jobs have ended,
+// builds land in the agent's own DerivedData, caches and idle sessions go while the disk is short, a step that writes
 // makes room first and is refused plainly under the floor, job logs are capped, and the doctor warns.
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -52,7 +52,13 @@ function folder(root: string, name: string, usedMs = 0, now = Date.now()): strin
 
 const caller = (task: string) => ({ machineId: "devbox", projectId: "p1", taskId: task, threadId: `t-${task}` });
 
-test("the hub's word that tasks ended removes their folders, ending their jobs and simulators, never one outside ~/work", async () => {
+async function confirmEnded(host: Host, tasks: string[], now = Date.now()): Promise<string[]> {
+  const gone: string[] = [];
+  for (const task of await host.prepareEnded(tasks, now)) gone.push(...await host.ended(task, now));
+  return gone;
+}
+
+test("an ended list spares a quiet running job and the next mac command still finds it", async () => {
   const { host, root } = mac();
   const now = Date.now();
   // T2 left a background job running and T3 a simulator; T4 was used a minute ago (its task may have gone on).
@@ -70,13 +76,58 @@ test("the hub's word that tasks ended removes their folders, ending their jobs a
   folder(root, "T4", 60_000, now);
   // The agents' shared cache, which the job made.
   expect(existsSync(join(root, ".cache"))).toBe(true);
-  expect(await host.ended(["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual(["T1", "T2", "T3"]);
-  expect(readdirSync(root).sort()).toEqual([".cache", "T4"]);
-  // Its job was signalled (fleetd's own process group), and its simulator given back.
-  expect(host.activity().jobs).toEqual([]);
-  expect(ended).toEqual(["T1", "T2", "T3"]);
+  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual(["T1", "T3"]);
+  expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
+  const [status] = await host.step(host.agent(caller("T2")), { step: "ps" });
+  expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
+  expect(ended).toEqual(["T1", "T3"]);
   // T4's goes at the hub's next word, once nothing used it for ENDED_QUIET.
-  expect(await host.ended(["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
+  expect(await confirmEnded(host, ["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
+});
+
+test("neither age nor disk pressure removes a quiet task's work without the hub's word", async () => {
+  const { host, root } = mac();
+  const now = Date.now();
+  for (const [name, age] of [["T1", 4 * DAY], ["T2", 2 * 3600_000], ["T3", 60_000]] as const) {
+    const dir = folder(root, name, age, now);
+    mkdirSync(join(dir, "repo"));
+    mkdirSync(join(dir, "tmp"));
+    writeFileSync(join(dir, "tmp", "script"), "keep");
+  }
+  host.freeBytes = () => FLOOR - 1;
+  expect(await host.housekeep(now)).toEqual([]);
+  for (const name of ["T1", "T2", "T3"]) {
+    expect(existsSync(join(root, name, "repo"))).toBe(true);
+    expect(existsSync(join(root, name, "DerivedData/Build/app.o"))).toBe(true);
+    expect(existsSync(join(root, name, "tmp/script"))).toBe(true);
+  }
+});
+
+test("a mac command during the artifact sweep keeps the folder even if the task was ended when the sweep began", async () => {
+  const { host, root } = mac();
+  const now = Date.now();
+  const dir = folder(root, "T1", DAY, now);
+  writeFileSync(join(dir, ".derived-data"), `${join(dir, "DerivedData")}\n`);
+  host.pruneTaskSims = async () => {
+    host.agent(caller("T1"));
+    return [];
+  };
+  expect(await confirmEnded(host, ["T1"], now)).toEqual([]);
+  expect(existsSync(join(dir, "DerivedData/Build/app.o"))).toBe(true);
+});
+
+test("an adopted background job keeps its folder when a Monitor times out and the hub reports an end", async () => {
+  const { host, root } = mac();
+  await host.step(host.agent(caller("T1")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  host.stop();
+  const next = new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
+  cleanups.push(() => next.stop());
+  next.adoptJobs();
+  const dir = folder(root, "T1", 2 * ENDED_QUIET);
+  expect(await confirmEnded(next, ["T1"])).toEqual([]);
+  expect(existsSync(join(dir, "jobs/1.json"))).toBe(true);
+  const [status] = await next.step(next.agent(caller("T1")), { step: "ps" });
+  expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
 });
 
 test("at the node's start the job logs an older node left without their records go; the agents' work stays", () => {
@@ -91,14 +142,16 @@ test("at the node's start the job logs an older node left without their records 
   expect(host.activity().jobs).toEqual([]);
 });
 
-test("the sweep keeps a folder nothing touched for FOLDER_DAYS while its agent still runs a job there", async () => {
+test("the age sweep removes only idle non-task sessions", async () => {
   const { root } = mac();
   const now = Date.now();
+  const idle = crypto.randomUUID();
+  const busy = crypto.randomUUID();
+  folder(root, idle, 4 * DAY, now);
+  folder(root, busy, 4 * DAY, now);
   folder(root, "T1", 4 * DAY, now);
-  folder(root, "T2", 4 * DAY, now);
-  folder(root, "T3", 0, now);
-  expect(await sweep(root, 3, now, new Set(["T2"]))).toEqual(["T1"]);
-  expect(readdirSync(root).sort()).toEqual(["T2", "T3"]);
+  expect(await sweep(root, 3, now, new Set([busy]))).toEqual([idle]);
+  expect(readdirSync(root).sort()).toEqual(["T1", busy].sort());
 });
 
 test("an older node's folder without .used goes by its own time, a node's start keeps that time, and a folder that isn't fleetd's never goes", async () => {
@@ -111,14 +164,16 @@ test("an older node's folder without .used goes by its own time, a node's start 
   };
   old("T2970");
   old("my-project");
+  const session = crypto.randomUUID();
+  old(session);
   // A node's start drops an older node's job logs and leaves the folder's time as it was (it made the folder new for ever before).
   mkdirSync(join(root, "T2970", "jobs"));
   writeFileSync(join(root, "T2970", "jobs", "1.log"), "x");
   utimesSync(join(root, "T2970"), (now - 10 * DAY) / 1000, (now - 10 * DAY) / 1000);
   new Host(root, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32)))).adoptJobs();
   expect(readdirSync(join(root, "T2970", "jobs"))).toEqual([]);
-  expect(await sweep(root, 3, now)).toEqual(["T2970"]);
-  expect(readdirSync(root)).toEqual(["my-project"]);
+  expect(await sweep(root, 3, now)).toEqual([session]);
+  expect(readdirSync(root).sort()).toEqual(["T2970", "my-project"]);
 });
 
 test("relieve frees rebuildable caches and unavailable simulators below the floor, never user files, Xcode archives, or symlinked caches", async () => {
@@ -150,7 +205,8 @@ test("relieve frees rebuildable caches and unavailable simulators below the floo
   mkdirSync(join(home, "Library/Caches"), { recursive: true });
   symlinkSync(join(home, "personal-yarn"), join(home, "Library/Caches/Yarn"));
   // Recent non-busy agent DerivedData (touched 5 min ago, within CACHE_IDLE): freed by emergency pass below FLOOR.
-  folder(root, "T9", 5 * 60_000, now);
+  const session = crypto.randomUUID();
+  folder(root, session, 5 * 60_000, now);
 
   let prunedSims = 0;
   const gone = await relieve(root, xcodeData, new Set(), () => FLOOR - 1e9, now, {
@@ -169,7 +225,7 @@ test("relieve frees rebuildable caches and unavailable simulators below the floo
   expect(gone).toContain("pnpm store");
   expect(gone).toContain("npm cache");
   expect(gone).toContain("bun cache");
-  expect(gone).toContain("T9/DerivedData");
+  expect(gone).toContain(`${session}/DerivedData`);
   expect(gone).toContain("DerivedData/MyApp-abc");
   expect(gone).not.toContain("Homebrew cache");
   expect(gone).not.toContain("Yarn cache");
@@ -184,7 +240,7 @@ test("relieve frees rebuildable caches and unavailable simulators below the floo
   expect(readdirSync(join(home, "Library/pnpm/store"))).toEqual([]);
   expect(readdirSync(join(home, ".npm/_cacache"))).toEqual([]);
   expect(readdirSync(join(home, ".bun/install/cache"))).toEqual([]);
-  expect(readdirSync(join(root, "T9/DerivedData"))).toEqual([]);
+  expect(readdirSync(join(root, session, "DerivedData"))).toEqual([]);
 });
 
 test("relieve stops once ROOM_FREE is reached", async () => {
@@ -379,7 +435,7 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
 
   host.pruneTaskSims = (tasks, recorded, keep) => pruneTaskSimulators(tasks, recorded, keep, fakeXcrun);
 
-  expect(await host.ended(["T12"], now)).toEqual(["T12"]);
+  expect(await confirmEnded(host, ["T12"], now)).toEqual(["T12"]);
 
   // T12's folder, custom DerivedData, and task-named DerivedData are gone.
   expect(existsSync(t1Dir)).toBe(false);

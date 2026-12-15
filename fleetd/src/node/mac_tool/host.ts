@@ -8,8 +8,8 @@
 // On a Mac that runs agents itself (`own`, its machine's id), its own agents' steps carry their worktree: their jobs
 // run there, with no push, and their pulls read from it; a step from any other machine never names one.
 // What agents do on the Mac goes to the menu bar (`activity`, ./activity.ts). A task's folder goes, with its snapshot
-// in the mirror and what it left running there, once the hub says the task ended (`ended`), else once nothing touched
-// it for FOLDER_DAYS (`sweep`); build caches and idle agents' folders go while the disk is short (`relieve`), and a
+// in the mirror, only once the hub says the task ended (`ended`) and its jobs have ended. Only non-task sessions'
+// folders age out or go with the build caches while the disk is short (`relieve`), and a
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
 import { createHash } from "node:crypto";
 import {
@@ -60,7 +60,7 @@ import {
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker } from "./job.ts";
 
-/** An agent's folder nothing touched for this many days goes, and so does a build of Xcode's own DerivedData. */
+/** A non-task session's folder untouched for this many days goes, as does a build of Xcode's own DerivedData. */
 export const FOLDER_DAYS = 3;
 /** Below this much free space the Mac frees build caches, oldest first (the Mac's menu bar warns below it too). */
 export const LOW_FREE = 30e9;
@@ -686,6 +686,8 @@ export class Host {
   pruneTaskSims: ((tasks: string[], recorded: RecordedSim[], protectedUdids: Set<string>) => Promise<string[]>) | undefined;
   /** Ended task ids whose name-based DerivedData/simulator prune already ran when no folder remained. */
   private readonly prunedEnded = new Set<string>();
+  private readonly ready = new Set<string>();
+  private readonly removing = new Map<string, PromiseWithResolvers<void>>();
   /** The free bytes on the disk that holds `path`. */
   freeBytes: (path: string) => number = (path) => {
     const s = statfsSync(path);
@@ -793,6 +795,7 @@ export class Host {
     const named = caller.taskId ?? caller.threadId;
     const name = safePart(named);
     if (!name) throw refuse(`${named} can't name a folder`);
+    if (this.removing.has(name)) throw refuse("The Mac is removing this task's previous folder", "try again once cleanup finishes");
     const project = safePart(caller.projectId);
     if (!project) throw refuse("the bot's id can't name a folder");
     const dir = join(this.root, name);
@@ -1119,6 +1122,7 @@ export class Host {
       const dir = join(this.root, t);
       for (const dd of readRecordedDerivedData(dir)) {
         const norm = dd.replace(/\/+$/, "");
+        if (norm.startsWith(`${dir}/`)) continue;
         if (!keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
           await rm(dd, { recursive: true, force: true }).catch(() => undefined);
         }
@@ -1147,28 +1151,26 @@ export class Host {
     }
   }
 
-  /**
-   * The hub's word that these tasks ended (`node_action` mac_ended): their folders go, with their snapshots, their
-   * per-task DerivedData and any simulators they created, and what they left running there ends first (a background
-   * Metro, a simulator: fleetd's own jobs and clones, nothing else). One a step used within ENDED_QUIET stays for the
-   * next word: its task may have gone on since the hub looked.
-   */
-  async ended(tasks: string[], now = Date.now()): Promise<string[]> {
+  private inUse(name: string): boolean {
+    return this.removing.has(name) || [...(this.jobs.get(name)?.jobs.values() ?? [])].some((job) => job.exit === undefined);
+  }
+
+  /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
+  async prepareEnded(tasks: string[], now = Date.now()): Promise<string[]> {
+    this.ready.clear();
+    await Promise.all([...this.removing.values()].map((removal) => removal.promise));
     const busy = this.busy();
     const names: string[] = [];
     const orphanTasks: string[] = [];
     for (const t of tasks) {
+      if (!TASK_ID.test(t) || this.inUse(t)) continue;
       // The phone is the Mac's only one: a task that ended lets it go at once, however lately it used it.
       this.phone?.end(t, "its task ended");
-      if (safePart(t) !== t) continue;
       if (!existsSync(join(this.root, t))) {
-        if (TASK_ID.test(t) && !busy.has(t) && !this.prunedEnded.has(t)) orphanTasks.push(t);
+        if (!busy.has(t) && !this.prunedEnded.has(t)) orphanTasks.push(t);
         continue;
       }
-      if ((usedAt(join(this.root, t)) ?? 0) > now - ENDED_QUIET) continue;
-      for (const job of this.jobs.get(t)?.jobs.keys() ?? []) this.kill(t, job);
-      this.jobs.delete(t);
-      this.sims?.end(t);
+      if ((usedAt(join(this.root, t)) ?? now) > now - ENDED_QUIET) continue;
       names.push(t);
     }
     const allEnded = [...names, ...orphanTasks];
@@ -1177,11 +1179,34 @@ export class Host {
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
-    return removeFolders(this.root, names);
+    for (const name of names) this.ready.add(name);
+    return names;
   }
 
-  /** The Mac's upkeep: folders nothing touched for FOLDER_DAYS and old builds in Xcode's own DerivedData go, then
-   * rebuildable caches and idle folders while the disk is short of LOW_FREE. What went, by name. One runs at a time:
+  /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
+  async ended(name: string, now = Date.now()): Promise<string[]> {
+    if (!this.ready.delete(name) || this.inUse(name)) return [];
+    const dir = join(this.root, name);
+    if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return [];
+    const removal = Promise.withResolvers<void>();
+    this.removing.set(name, removal);
+    try {
+      this.jobs.delete(name);
+      this.sims?.end(name);
+      await rm(dir, { recursive: true, force: true });
+      console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
+      return await pruneMirrors(this.root, [name]);
+    } catch (error) {
+      console.warn(`${new Date().toISOString()} WARN the Mac couldn't remove ended task's folder ${name}: ${String(error)}`);
+      return [];
+    } finally {
+      this.removing.delete(name);
+      removal.resolve();
+    }
+  }
+
+  /** The Mac's upkeep: old non-task sessions and builds in Xcode's own DerivedData go, then rebuildable caches
+   * and idle non-task sessions while the disk is short of LOW_FREE. What went, by name. One runs at a time:
    * a caller while it runs gets its answer. */
   private housekeepWithBytes(now = Date.now()): Promise<{ gone: string[]; freedBytes: number }> {
     this.keeping ??= (async () => {
@@ -1189,7 +1214,7 @@ export class Host {
       const busy = this.busy();
       const busyJobs = this.busyJobs();
       const old = now - FOLDER_DAYS * 86_400_000;
-      const stale = (await folders(this.root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
+      const stale = (await sessionFolders(this.root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
       if (stale.length > 0) await this.pruneTasksArtifacts(stale, stale);
       const gone = await removeFolders(this.root, stale);
       if (this.xcodeData) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
@@ -1353,9 +1378,8 @@ function usedAt(dir: string): number | undefined {
   }
 }
 
-/** The agents' folders under `root` (never a dot's: the mirrors, the shared cache), each with when a step last
- * touched it (`usedAt`; one that isn't fleetd's is left alone), least recently first. */
-async function folders(root: string): Promise<{ name: string; used: number }[]> {
+/** Only non-task sessions are candidates for local cleanup. Neither age nor disk pressure tells us a task ended. */
+async function sessionFolders(root: string): Promise<{ name: string; used: number }[]> {
   let names: string[];
   try {
     names = await readdir(root);
@@ -1364,31 +1388,36 @@ async function folders(root: string): Promise<{ name: string; used: number }[]> 
   }
   const out: { name: string; used: number }[] = [];
   for (const name of names) {
-    if (name.startsWith(".")) continue;
+    if (name.startsWith(".") || TASK_ID.test(name)) continue;
     const used = usedAt(join(root, name));
     if (used !== undefined) out.push({ name, used });
   }
   return out.sort((a, b) => a.used - b.used);
 }
 
-/** Removes the agents' folders under `root` nothing touched for `days` (by their `.used`), with their snapshots in the
+/** Removes non-task sessions under `root` nothing touched for `days` (by their `.used`), with their snapshots in the
  * mirrors, but none of `busy`'s. Off the event loop throughout (Rust runs it in `spawn_blocking`): a big folder's
  * removal or a mirror's `git gc` never stalls the node's link. */
 export async function sweep(root: string, days: number, now = Date.now(), busy: Set<string> = new Set()): Promise<string[]> {
   const old = now - days * 86_400_000;
   return removeFolders(
     root,
-    (await folders(root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name),
+    (await sessionFolders(root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name),
   );
 }
 
-/** Removes the agents' folders `names` under `root`, with their snapshots in the mirrors. */
-export async function removeFolders(root: string, names: string[]): Promise<string[]> {
+/** Removes non-task sessions under `root`, with their snapshots in the mirrors. */
+async function removeFolders(root: string, names: string[]): Promise<string[]> {
   const gone: string[] = [];
   for (const name of names) {
+    if (TASK_ID.test(name)) continue;
     await rm(join(root, name), { recursive: true, force: true });
     gone.push(name);
   }
+  return pruneMirrors(root, gone);
+}
+
+async function pruneMirrors(root: string, gone: string[]): Promise<string[]> {
   if (gone.length === 0) return gone;
   let mirrors: string[];
   try {
@@ -1485,7 +1514,7 @@ export type RelieveOptions = {
  * (CoreSimulator caches/logs, CocoaPods, pnpm, npm, bun, Homebrew, SwiftPM, Xcode cache, etc.), idle agents' folders
  * (FREED), and the agents' shared cache. When still below FLOOR, also frees recent DerivedData for non-busy agents
  * (and Xcode's own DerivedData and `.cache` while no job is running) so the Mac cannot deadlock on recent caches.
- * `busy`'s folders are never touched. What went, by name.
+ * Task folders and `busy`'s folders are never touched. What went, by name.
  */
 export async function relieve(
   root: string,
@@ -1515,7 +1544,7 @@ export async function relieve(
     await rm(join(xcodeData!, b.name), { recursive: true, force: true });
     note(`DerivedData/${b.name}`);
   }
-  const allNonBusy = (await folders(root)).filter((f) => !busy.has(f.name));
+  const allNonBusy = (await sessionFolders(root)).filter((f) => !busy.has(f.name));
   const idleAgents = allNonBusy.filter((f) => f.used < idle);
   for (const f of idleAgents) {
     if (free() >= ROOM_FREE) return gone;
