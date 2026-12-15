@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start an agent. title: outcome, no ids. Spawn independent writers together. Set reviewers per instructions. Match model chips exactly. Review needs pr. Full board queues. Results wake you.",
+   "description": "Start independent writers together. title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd's computers only.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -53,6 +53,7 @@
       "minItems": 1,
       "type": "array"
      },
+     "placement": { "type": "string", "enum": ["hosted"] },
      "pr": {
       "type": "string"
      },
@@ -3163,6 +3164,7 @@
    "/paths/*": {
     "expected": "a string"
    },
+   "/placement": { "variants": ["hosted"], "expected": "string or map" },
    "/pr": {
     "expected": "a string",
     "pattern": "expected an absolute http:// or https:// URL, got {got}"
