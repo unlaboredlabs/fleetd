@@ -19,6 +19,7 @@ export type Kept = {
   issueOrdersOff?: true;
   /** A person turned its check-changes-on-screens switch on; absent: off. */
   proofByUse?: true;
+  simpleMode?: true;
   /** fleetd's merge train merges its PRs; absent: people do, the default. */
   merges?: "fleetd";
   /** Its PRs merge, then verify; absent: test, then merge, the default. */
@@ -35,6 +36,7 @@ type KeptRow = {
   avatar_shape: string | null;
   issue_orders: number | null;
   proof_by_use: number | null;
+  simple_mode: number | null;
   merges: string | null;
   merge_mode: string | null;
   review_level: string | null;
@@ -48,6 +50,7 @@ function keptFromRow(row: KeptRow): Kept {
   if (row.avatar_shape !== null) out.avatarShape = row.avatar_shape;
   if (row.issue_orders === 0) out.issueOrdersOff = true;
   if (row.proof_by_use === 1) out.proofByUse = true;
+  if (row.simple_mode === 1) out.simpleMode = true;
   if (mergerOf(row.merges) === "fleetd") out.merges = "fleetd";
   if (modeOf(row.merge_mode) === "verify_after") out.mergeMode = "verify_after";
   return out;
@@ -57,7 +60,7 @@ function keptFromRow(row: KeptRow): Kept {
 export function kept(db: Database, r: ProjectRef): Kept | undefined {
   const row = db
     .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, merges, merge_mode, review_level FROM project_settings
+      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings
          WHERE machine_id = ? AND project_id = ?`,
     )
     .get(r.machineId, r.projectId);
@@ -68,7 +71,7 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
 export function keptAll(db: Database): Map<string, Kept> {
   const rows = db
     .query<KeptRow & { machine_id: string; project_id: string }, []>(
-      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, merges, merge_mode, review_level FROM project_settings`,
+      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings`,
     )
     .all();
   const out = new Map<string, Kept>();
@@ -117,6 +120,13 @@ export function setProofByUse(db: Database, r: ProjectRef, on: boolean): void {
     `INSERT INTO project_settings (machine_id, project_id, proof_by_use) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET proof_by_use = excluded.proof_by_use`,
   ).run(r.machineId, r.projectId, on ? 1 : null);
+}
+
+export function setSimpleMode(db: Database, ref: ProjectRef, on: boolean): void {
+  db.query(
+    `INSERT INTO project_settings (machine_id, project_id, simple_mode) VALUES (?1, ?2, ?3)
+       ON CONFLICT (machine_id, project_id) DO UPDATE SET simple_mode = excluded.simple_mode`,
+  ).run(ref.machineId, ref.projectId, on ? 1 : null);
 }
 
 /** Turns the bot's cheap-helpers switch on or off; off, the default, is kept as none. */

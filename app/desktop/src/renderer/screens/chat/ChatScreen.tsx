@@ -277,6 +277,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const who = useMemo(() => ({ people: [...names].map(([personId, name]) => ({ personId, name })), me }), [names, me]);
   const title = data.title ?? "";
   const summary = useData((d) => d.projects[key]);
+  const simple = summary?.simpleMode === true;
   // Its bot: what the bar says, and done for a moment after the lead's turn ends.
   const turnUntil = useData((d) => leadTurnUntil(d, key));
   const skew = useData((d) => d.live.skewMs ?? 0);
@@ -350,7 +351,12 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       });
     }
   }, [layer, key, toEnd]);
-  useGoTo(project, useCallback((id: string) => goTo(id, false), [goTo]));
+  const panel = usePanelHandle();
+  useGoTo(project, useCallback((id: string, reply?: ReplyTarget) => {
+    if (simple && panel?.shown && window.matchMedia("(max-width: 700px)").matches) panel.toggle();
+    if (reply) setReplyTo(reply);
+    goTo(id, false);
+  }, [goTo, panel, simple]));
   // Back where the reader was before a reload or an update's restart (keptPlace.ts), once the chat is read: the same
   // line at the top, read around it when it is far back. A link to a message opens there instead.
   const placeTaken = useRef(false);
@@ -487,6 +493,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const actions = useMemo(
     (): BubbleActions => ({
       project,
+      simple,
       me,
       send: (text) => {
         onSent();
@@ -501,10 +508,9 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       seen: active ? seen : undefined,
       pins: pinActions,
     }),
-    [project, me, onSent, layer, key, mark, active, lookAt, seen, pinActions],
+    [project, simple, me, onSent, layer, key, mark, active, lookAt, seen, pinActions],
   );
 
-  const panel = usePanelHandle();
   const findOn = findPins && view !== undefined && !data.missing;
   // Its settings left the top bar for the panel's tab row; ⌘K reaches them from anywhere in the chat too.
   const settingsShown = summary !== undefined && !data.missing;
@@ -552,7 +558,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             disabled: !stoppable,
             items: () => (
               <ContextMenuItem icon={<Square />} onSelect={stopLead}>
-                Stop the lead and its agents
+                {simple ? `Stop ${title}` : "Stop the lead and its agents"}
               </ContextMenuItem>
             ),
           }}
@@ -562,8 +568,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               : {
                   onPress: panel.toggle,
                   pressed: panel.shown,
-                  label: `${title}: ${panel.shown ? "hide" : "show"} its agents, PRs and checklist`,
-                  tip: `${panel.shown ? "Hide" : "Show"} agents, PRs and checklist · ${display("panel.toggle", window.fleetd.platform)}${stoppable ? " · Right-click to stop the lead" : ""}`,
+                  label: `${title}: ${panel.shown ? "hide" : "show"} ${simple ? "tasks and reminders" : "its agents, PRs and checklist"}`,
+                  tip: `${panel.shown ? "Hide" : "Show"} ${simple ? "tasks and reminders" : "agents, PRs and checklist"} · ${display("panel.toggle", window.fleetd.platform)}${stoppable && !simple ? " · Right-click to stop the lead" : ""}`,
                   opens: "panel",
                   controls: "project-panel",
                 }
@@ -647,7 +653,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           // conversation by design (data-floats, for the QA checks).
           <div ref={island} className={s.island} data-floats="" data-glide="stretch">
             <div className={s.band} data-band="">
-              {active ? (
+              {active && !simple ? (
                 <Boundary part="the status bar">
                   <Island project={project} warning={warning} />
                 </Boundary>
@@ -664,7 +670,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                 {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf)}</StatusChip> : null}
                 {active ? (
                   <AttentionLine
-                    waiting={barWaiting}
+                    waiting={simple && panel?.shown && barWaiting?.question ? undefined : barWaiting}
                     // As the held chip says: a held chat doesn't say what the project is now.
                     blocked={view?.held === true ? undefined : data.blocked}
                     which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}

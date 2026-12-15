@@ -1,0 +1,118 @@
+import { ArrowLeft, ArrowUpRight, CircleDashed, FileText, Pin, Repeat2, Settings } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
+import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
+import { projectKey } from "../../src/data/store";
+import { Button } from "../../ui";
+import { useHubRole } from "../admin/role";
+import { quoteOf } from "../chat/bubbles";
+import { goToMessage, usePins } from "../chat/pins/pins";
+import { chatScreens } from "../chat/screenRows";
+import { useNow } from "../live/clock";
+import { navigate } from "../shell/navigation";
+import { usePanelHandle } from "../shell/panel";
+import { listView, panelRoute, type ProjectKey } from "../shell/routes";
+import styles from "./simple.module.css";
+
+export function SimplePanel({ project, files }: { project: ProjectKey; files: boolean }) {
+  const key = projectKey(project);
+  const panel = usePanelHandle();
+  const { chat, call } = useDataLayer();
+  const live = useData((store) => store.fresh);
+  const ready = useData((store) => !store.chatSends[key]?.some((send) => send.state.t === "sending"));
+  const state = useData((store) => store.chatStates[key]);
+  const messages = useData((store) => store.chats[key]?.messages);
+  const screensOn = useData((store) => store.features.includes("browser_sessions"));
+  const name = useData((store) => store.projects[key]?.title);
+  const { me, administers, pending } = useHubRole();
+  const projectRef = { machineId: project.machineId, projectId: project.projectId };
+  const waiting = useQuery({
+    queryKey: ["waiting", key, waitingKey(state, messages ?? [])],
+    queryFn: async () => (await readWaiting(projectRef, (input) => call("chat_history", input))) ?? null,
+    enabled: live,
+    gcTime: 0,
+  });
+  const board = useToolQuery("orders_board", { projectRef });
+  const scheduled = useToolQuery("automation_list", { projectRef });
+  const sessions = useToolQuery("browser_sessions", { projectRef }, { enabled: screensOn });
+  const screens = sessions.data?.sessions ?? [];
+  const pins = usePins(project);
+  const orders = board.data?.orders.filter((order) => order.state === "open") ?? [];
+  const upcomingTasks = upcoming(scheduled.data?.automations ?? [], useNow(true, 60_000));
+  const requests = requestsForMe(state, messages ?? [], me?.personId, administers, waiting.data ?? undefined);
+  const takeovers = chatScreens(screens);
+  const count = requests.length + takeovers.length;
+  const failed = waiting.isError || waiting.data === null || (screensOn && sessions.isError);
+  const loaded = live && waiting.data && (!screensOn || sessions.data) && !pending;
+  return (
+    <div className={styles.page} data-simple="">
+      <div className={styles.mobile}>
+        <Button variant="quiet" icon={<ArrowLeft />} onClick={panel?.toggle}>Back to chat</Button>
+      </div>
+      <Button className={styles.settings} variant="quiet" iconOnly aria-label="Bot settings" onClick={() => navigate({ id: "settings", tab: "projects", for: key })}><Settings /></Button>
+      {failed ? <p role="alert">Some requests couldn’t load. Check the chat.</p> : null}
+      {count ? (
+        <section aria-live="polite" className={styles.needs}>
+          <h2><span className={styles.dot} />Needs you{count > 1 ? ` (${String(count)})` : ""}</h2>
+          {requests.map((request) => (
+            <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
+              <span>{request.title}</span>
+              {request.context ? <small>{request.context}</small> : null}
+              {request.options?.length ? (
+                <div className={styles.choices}>
+                  {request.options.map((text, index) => (
+                    <Button key={index} variant="secondary" disabled={!live || !ready || pending} onClick={() => {
+                      void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
+                      if (window.matchMedia("(max-width: 700px)").matches) panel?.toggle();
+                    }}>{text}</Button>
+                  ))}
+                </div>
+              ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
+                id: request.id, part: request.part, quote: quoteOf(request.title),
+              })}>{request.action} <ArrowUpRight /></Button>}
+            </div>
+          ))}
+          {takeovers.map(({ id }) => (
+            <button type="button" className={styles.request} key={id} onClick={() => navigate(panelRoute(project, { tab: "sessions", session: id }))}>
+              <span>{screens.find((screen) => screen.sessionId === id)?.takeoverReason ?? "A screen needs your help"}</span><small>Open screen <ArrowUpRight /></small>
+            </button>
+          ))}
+        </section>
+      ) : null}
+      {orders.length > 0 ? (
+        <section>
+          <h2>In progress</h2>
+          {orders.map((order) => <div key={order.workstreamId} className={styles.row}><CircleDashed /><span>{order.title}</span></div>)}
+        </section>
+      ) : null}
+      {upcomingTasks.length > 0 ? (
+        <section>
+          <h2>Coming up</h2>
+          {upcomingTasks.map(({ entry, day, time, repeats }) => (
+            <details key={entry.automationId}>
+              <summary className={styles.scheduled}>
+                <span>{time}<small>{day}</small></span>
+                <span>{entry.name}{repeats ? <Repeat2 aria-label="Repeats" /> : null}</span>
+              </summary>
+              <div className={styles.detail}>
+                {entry.prompt !== entry.name ? <p>{entry.prompt}</p> : null}
+                <Button variant="link" onClick={() => navigate({ id: "settings", tab: "automations", for: key })}>Manage schedule</Button>
+              </div>
+            </details>
+          ))}
+        </section>
+      ) : null}
+      {board.isError || scheduled.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
+      {loaded && !count && !orders.length && !upcomingTasks.length && board.data && scheduled.data ? (
+        <section><h2>Nothing pending</h2><p>Ask {name} to set a reminder or help plan a trip. You’ll see it here.</p></section>
+      ) : null}
+      {files || pins.length ? (
+        <section>
+          <h2>Saved</h2>
+          {files ? <Button variant="quiet" icon={<FileText />} onClick={() => navigate(panelRoute(project, listView("artifacts")))}>Files and reports</Button> : null}
+          {pins.length ? <Button variant="quiet" icon={<Pin />} onClick={() => navigate(panelRoute(project, listView("pinned")))}>Pinned messages</Button> : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}

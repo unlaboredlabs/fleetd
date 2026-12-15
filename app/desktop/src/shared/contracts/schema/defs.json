@@ -4235,6 +4235,9 @@
           "description": "Whether its changes are checked on screens before they merge (off unless a person turned it on), from the hub: its\nleads write user steps into briefs only while it is on. Absent from an older hub.",
           "type": "boolean"
         },
+        "simpleMode": {
+          "type": "boolean"
+        },
         "createdBy": {
           "$ref": "#/$defs/ProjectCreator",
           "description": "The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it\nwas recorded."

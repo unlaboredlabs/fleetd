@@ -200,10 +200,12 @@ export const waiting = (hub: Hub, r: ProjectRef) =>
   ).filter((s) => s.takeoverReason !== undefined);
 
 /** A project's sessions, newest first. */
-export const list = (hub: Hub, r: ProjectRef, limit: number) =>
+export const list = (hub: Hub, r: ProjectRef, limit: number, waitingFirst = false) =>
   rows(
     hub.db.conn,
-    "SELECT data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2 ORDER BY started_ms DESC LIMIT ?3",
+    `SELECT data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2 ORDER BY
+       ${waitingFirst ? "(state = 'live' AND json_extract(data, '$.takeoverReason') IS NOT NULL AND json_extract(data, '$.control') NOT IN ('human', 'handing_back')) DESC," : ""}
+       started_ms DESC LIMIT ?3`,
     r.machineId,
     r.projectId,
     limit,

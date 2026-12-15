@@ -130,6 +130,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "projects.picture", label: "Bot icon", tab: "projects", keywords: ["avatar", "photo", "image", "picture", "face"] },
   { key: "projects.look", label: "Bot shape and color", tab: "projects", keywords: ["avatar", "color", "colour", "shape", "bot", "pebble", "ghost", "kitty", "bunny", "toast", "palette"] },
   { key: "projects.name", label: "Bot name", tab: "projects", keywords: ["rename", "title"] },
+  { key: "projects.simple", label: "Simple", tab: "projects", keywords: ["assistant", "requests", "reminders"] },
   { key: "projects.repos", label: "Repos", tab: "projects", keywords: ["repo", "repository", "remote", "base branch", "checkout", "preview", "folder"] },
   { key: "projects.env", label: "Environment variables", tab: "projects", keywords: ["env", ".env", "secrets", "api key", "token", "variables"] },
   {
