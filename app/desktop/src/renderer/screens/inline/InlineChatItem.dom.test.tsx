@@ -141,10 +141,11 @@ const settle = () => act(async () => {
 });
 
 describe("secure sign-in", () => {
-  const form = async (connected: boolean, code = false) => {
+  const form = async (connected: boolean | "revoked", code = false, domain = "shop.example") => {
     const ref = "op://Fleet/Shop";
     const candidate = { ref, title: "Shop", vault: "Fleet", kind: "login", sites: ["shop.example"] };
     const hub = fakeHub((tool) => {
+      if (tool === "vault_import_search" && connected === "revoked") return Promise.resolve({ ok: true, output: { items: [], error: "invalid service account token" } });
       const output = tool === "onepassword_get" ? (connected ? { token: {} } : {})
         : tool === "vault_import_search" ? { items: [candidate, { ...candidate, ref: "op://Fleet/Other", title: "Other", sites: ["notshop.example"] }] }
         : { items: [{ kind: "login", itemId: "V1", meta: { fields: ["username", "password"] } }] };
@@ -156,7 +157,7 @@ describe("secure sign-in", () => {
       root.render(
         <UiProvider>
           <DataProvider layer={createDataLayer(hub.hub)}>
-            <SignInForm key={String(code)} title="Shop" domain="shop.example" why="Upload the build" asks={code ? ["otp"] : ["username", "password"]} code={code} busy={false} failed={undefined} onClose={vi.fn()} onSubmit={submit} />
+            <SignInForm key={String(code)} title="Shop" domain={domain} why="Upload the build" asks={code ? ["otp"] : ["username", "password"]} code={code} busy={false} failed={undefined} onClose={vi.fn()} onSubmit={submit} />
           </DataProvider>
         </UiProvider>,
       );
@@ -183,14 +184,24 @@ describe("secure sign-in", () => {
     expect(document.body.textContent).toContain("Email or username");
   });
 
-  it("searches the domain, imports only the chosen login and submits its ID for sealing", async () => {
-    const { calls, submit } = await form(true);
+  it("lets the person replace a rejected token in the same form", async () => {
+    await form("revoked");
+    await clickDialog(dialogButton("Pick from 1Password"));
+    expect(document.querySelector('input[aria-label="Service account token"]')?.getAttribute("type")).toBe("password");
+    expect(dialogButton("Connect 1Password").disabled).toBe(true);
+    expect(document.body.textContent).not.toContain("invalid service account token");
+    await clickDialog(dialogButton("Enter by hand"));
+    expect(document.body.textContent).toContain("Email or username");
+  });
+
+  it("searches a subdomain, imports the chosen parent-site login and submits its ID for sealing", async () => {
+    const { calls, submit } = await form(true, false, "login.shop.example");
     await clickDialog(dialogButton("Pick from 1Password"));
     expect(document.body.textContent).not.toContain("Other");
     await clickDialog(dialogButton("Shop · Fleet"));
     expect(calls).toEqual([
       { tool: "onepassword_get", input: {} },
-      { tool: "vault_import_search", input: { query: "shop.example", kinds: ["login"] } },
+      { tool: "vault_import_search", input: { query: "login.shop.example", kinds: ["login"] } },
       { tool: "vault_import", input: { refs: ["op://Fleet/Shop"] } },
     ]);
     expect(submit).toHaveBeenCalledWith({ onePasswordItemId: "V1" }, false);

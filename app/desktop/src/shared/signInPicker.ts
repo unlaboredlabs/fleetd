@@ -1,4 +1,5 @@
 import type { Call, PickedSignIn, VaultImportCandidate } from "./contracts";
+import { onSite } from "./contracts/vaultSite";
 
 export type { PickedSignIn };
 export type SignInPicker =
@@ -19,9 +20,8 @@ async function searchLogins(call: Call, domain: string): Promise<SignInPicker> {
   if (!account.ok) return { step: "failed", problem: searchProblem };
   if (!account.output.token) return { step: "connect" };
   const found = await call("vault_import_search", { query: domain, kinds: ["login"] }, options);
-  if (!found.ok || found.output.error) return { step: "failed", problem: searchProblem };
-  const host = domain.toLowerCase();
-  const items = found.output.items.filter((item) => item.kind === "login" && item.sites?.some((site) => host === site.toLowerCase() || host.endsWith(`.${site.toLowerCase()}`)));
+  if (!found.ok || found.output.error) return { step: "connect", problem: "Couldn’t search 1Password. Try connecting again or enter the login by hand." };
+  const items = found.output.items.filter((item) => item.kind === "login" && item.sites?.some((site) => onSite(domain, site)));
   return { step: "choose", items };
 }
 

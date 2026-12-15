@@ -90,7 +90,15 @@ async function cards() {
 // The kinds fleetd's vault imports, by 1Password category.
 const IMPORTS = ["Login", "Password", "CreditCard", "Identity"];
 
-// The items a vault import may take whose title or website has `query` in it: overviews only, never a value.
+function parentSite(url, host) {
+  try {
+    const site = new URL(url.includes("://") ? url : `https://${url}`).hostname.toLowerCase();
+    return site.includes(".") && host.endsWith(`.${site}`);
+  } catch {
+    return false;
+  }
+}
+
 async function search(query) {
   vaults ??= await client.vaults.list();
   const want = String(query ?? "").toLowerCase();
@@ -100,7 +108,9 @@ async function search(query) {
     const all = items.get(vault.id);
     for (const item of all.filter((i) => IMPORTS.includes(i.category))) {
       const sites = (item.websites ?? []).map((w) => w.url).filter(Boolean);
-      if (want && ![item.title, ...sites].some((t) => String(t).toLowerCase().includes(want))) continue;
+      if (want && ![item.title, ...sites].some((t) => String(t).toLowerCase().includes(want))) {
+        if (!["Login", "Password"].includes(item.category) || !sites.some((url) => parentSite(url, want))) continue;
+      }
       const plain = (s) => !/[/?\r\n]/.test(s);
       const vaultPart = plain(vault.title) && vaults.filter((v) => v.title === vault.title).length === 1 ? vault.title : vault.id;
       const itemPart = plain(item.title) && all.filter((i) => i.title === item.title).length === 1 ? item.title : item.id;
