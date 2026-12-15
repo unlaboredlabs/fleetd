@@ -349,7 +349,17 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
   nodeLine(list, added.machineId, added, `joined ${hub.trim()}`);
   notes(list, said);
   if (opts.mac) {
-    // The node's own checks as they stand, the app's setup window's rows: the permissions are allowed there.
+    if (process.platform === "darwin" && !added.runByHand && ui.interactive) {
+      const { grantsCommand } = await import("../../node/agents_mac/grants.ts");
+      const { readHealth } = await import("../../node/agents_mac/common.ts");
+      const home = added.layout.nodeHome;
+      for (const [ask, name] of [["accessibility", "Accessibility"], ["screen_recording", "Screen Recording"], ["screen_capture", "direct screen capture"]] as const) {
+        const check = readHealth(home)?.health.checks.find((row) => row.id === ask);
+        if (check?.state === "ok") continue;
+        if (!(await ui.offerToRun(list, `Ask macOS for ${name}? Approve in Apple Screen Sharing before continuing.`))) break;
+        if (await grantsCommand({ home, ask })) break;
+      }
+    }
     macRows(list, hubNameOf(hub.trim()));
     return workerEnd(list, "This Mac is the agents' Mac now.", true);
   }

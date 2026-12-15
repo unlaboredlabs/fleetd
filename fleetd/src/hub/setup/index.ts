@@ -302,48 +302,44 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         parts: [
           part(
             "Xcode, once",
-            "In Terminal on the Mac, in the account it joins from (yours is fine). Xcode itself comes from the App " +
+            "In Terminal or over SSH, in the account it joins from (yours is fine). Xcode itself comes from the App " +
               "Store, and an iOS simulator runtime with xcodebuild -downloadPlatform iOS. Without Xcode yet, the Mac " +
               "still joins: only iOS simulators wait, and its Xcode check says what to do. CocoaPods (for pod install " +
               "and expo prebuild) comes from Homebrew: brew install cocoapods; its tools check gives the exact line, " +
               "Homebrew's own install first where there is none.",
             [],
-            [command("In Terminal on the Mac", MAC_ADMIN_BLOCK, "Each line says why. It never pipes anything from the network into sudo.")],
+            [command("In Terminal or over SSH", MAC_ADMIN_BLOCK, "Each line says why. It never pipes anything from the network into sudo.")],
           ),
           part(
-            "Join, at the Mac's screen",
-            "Paste the join line in Terminal on the Mac, logged in at its screen: macOS lets fleetd run only inside " +
-              "that login, so su and ssh won't do. It installs fleetd for that account and joins as the agents' Mac: a " +
+            "Join the Mac",
+            "No display? Enable Apple Screen Sharing once, in person or through device management (MDM). " +
+              "Sign in through Screen Sharing. Paste the join line in Terminal or over SSH as that user. It joins as a " +
               `tool every bot's agents use, which runs no claude and no lead and takes no secret. ${settingsPath()} › ` +
               "Machines › Add machine › A Mac for agents makes the line with its one-time code; if this Mac runs fleetd " +
-              "already, give it that machine's name, and the line replaces it. After a restart, log that account in " +
-              "again: with FileVault on, macOS logs no one in by itself.",
+              "already, give it that machine's name, and the line replaces it. After a restart, follow the sign-in notice on the machine page.",
             [],
             [
               command(
-                "In Terminal, logged in at the Mac's screen",
+                "In Terminal or over SSH as the signed-in user",
                 `curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=<code> sh -s -- --join ${base} --machine-id mac${macFlags(version)}`,
                 `Or on the workspace's machine: fleetd pair --worker mac, then add${macFlags(version)} to the line it prints.`,
               ),
             ],
           ),
           part(
-            "Two clicks at the Mac",
-            "Turn on fleetd in Accessibility and in Screen Recording, so agents can drive the Mac's apps and you can " +
-              "watch them. Joining opens each pane and waits for it, and fleetd restarts itself within seconds to " +
-              "use each permission. macOS may ask for an administrator's name and password: type it in that System " +
-              "Settings dialog at the Mac itself, never through fleetd's view of its screen. macOS asks again from time " +
-              "to time; the check says when.",
+            "Allow remote control",
+            "In Screen Sharing, turn on fleetd in Accessibility and Screen Recording, then allow direct capture if asked. " +
+              "Follow the live checks on the Mac’s machine page. Never type passwords into fleetd’s recorded view.",
             [],
             [
               command(
-                "Accessibility, at the Mac",
-                'open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"',
-                "In Terminal there: it opens the pane. Turn on fleetd there.",
+                "Accessibility, over SSH",
+                "fleetd node grants --ask accessibility",
+                "If the prompt didn’t appear, ask again as the signed-in user.",
               ),
               command(
-                "Screen Recording, at the Mac",
-                'open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"',
+                "Screen Recording, over SSH",
+                "fleetd node grants --ask screen_recording",
                 "The same for Screen Recording.",
               ),
             ],

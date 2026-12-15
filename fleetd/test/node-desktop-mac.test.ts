@@ -4,10 +4,20 @@
 import { afterEach, expect, test } from "bun:test";
 import { answer, command, install, launchedPid, listedApp, snapshotApp, split, COMMAND_TIMEOUT, OUTPUT_CHARS } from "../src/node/desktop/mac/agent_desktop.ts";
 import { needs } from "../src/node/desktop/mac/index.ts";
+import { macPaneArgs } from "../src/node/desktop/mac/screen.ts";
 import { type DesktopCall } from "../src/node/desktop/session.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
+
+test("a person's Mac setup navigation only opens the exact approved destinations", () => {
+  const pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+  expect(macPaneArgs(pane)).toEqual([pane]);
+  expect(macPaneArgs("https://tailscale.com/download/mac")).toEqual(["-a", "Tailscale"]);
+  for (const other of ["file:///tmp/app", "https://example.com", "-a", `${pane}&more`, "", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) {
+    expect(macPaneArgs(other)).toBeUndefined();
+  }
+});
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });

@@ -8,8 +8,6 @@ export type Row = { title: string; state: "done" | "waiting" | "needs_you" | "fa
 /** A link still dialing after this long, or lost for this long, is said as not reached. */
 export const STALL_MS = 20_000;
 
-const IN_APP = "In the fleetd app on this Mac, press Allow next to it";
-
 /** What only the person does, in the app's setup window: the two grants and macOS's screen capture prompt. */
 const PERSON = new Set(["accessibility", "screen_recording", "screen_capture"]);
 
@@ -28,7 +26,10 @@ const TITLES: Readonly<Record<string, string>> = {
   accessibility: "Accessibility",
   screen_recording: "Screen Recording",
   screen_capture: "Screen capture",
-  gui_session: "Login on screen",
+  gui_session: "Mac login",
+  notifications: "Notifications",
+  local_network: "Local Network",
+  automation: "Automation",
   keep_awake: "Stays awake",
   screen_lock: "Screen lock",
   tools: "Agent tools",
@@ -61,7 +62,7 @@ export function setupRows(home: string, hubName: string, now = Date.now()): Row[
     else if (PERSON.has(check.id)) {
       // Screen capture waits for Screen Recording until that's on: nothing to do for it yet.
       if (check.state === "unknown") rows.push({ title, state: "waiting", detail: check.message });
-      else rows.push({ title, state: "needs_you", detail: check.message, fix: IN_APP });
+      else rows.push({ title, state: "needs_you", detail: check.message, fix: `Run fleetd node grants --ask ${check.id} over SSH, then allow fleetd in Apple Screen Sharing` });
     } else rows.push({ title, state: check.state === "fail" ? "failed" : "waiting", detail: check.message, ...(check.fix ? { fix: check.fix } : {}) });
   }
   return rows;

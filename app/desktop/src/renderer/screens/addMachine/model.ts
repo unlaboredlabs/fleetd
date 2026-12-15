@@ -240,7 +240,7 @@ export const macCodeState = (
 
 export const macCodeWords = (state: MacCodeState, machineId: string, expiresAt: string): string =>
   ({
-    joined: `${machineId} joined. The Mac's window finishes the setup: two permissions, then a Test.`,
+    joined: `${machineId} joined. Follow the live checks to finish setup.`,
     used: `The Mac took the code and is joining as ${machineId}… Should its window say setup stopped, make a new code.`,
     stalled: `The Mac took the code but ${machineId} never joined, so setup stopped there. Make a new one.`,
     expired: "This code expired before the Mac used it. Make a new one.",

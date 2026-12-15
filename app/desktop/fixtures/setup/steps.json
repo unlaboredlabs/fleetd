@@ -353,12 +353,12 @@
       "parts": [
         {
           "links": [],
-          "note": "In Terminal on the Mac, in the account it joins from (yours is fine). Xcode itself comes from the App Store, and an iOS simulator runtime with xcodebuild -downloadPlatform iOS. Without Xcode yet, the Mac still joins: only iOS simulators wait, and its Xcode check says what to do. CocoaPods (for pod install and expo prebuild) comes from Homebrew: brew install cocoapods; its tools check gives the exact line, Homebrew's own install first where there is none.",
+          "note": "In Terminal or over SSH, in the account it joins from (yours is fine). Xcode itself comes from the App Store, and an iOS simulator runtime with xcodebuild -downloadPlatform iOS. Without Xcode yet, the Mac still joins: only iOS simulators wait, and its Xcode check says what to do. CocoaPods (for pod install and expo prebuild) comes from Homebrew: brew install cocoapods; its tools check gives the exact line, Homebrew's own install first where there is none.",
           "title": "Xcode, once",
           "values": [
             {
               "command": true,
-              "label": "In Terminal on the Mac",
+              "label": "In Terminal or over SSH",
               "note": "Each line says why. It never pipes anything from the network into sudo.",
               "value": "# Xcode's licence and its system components, which only an admin can accept and install. Skipped while no Xcode is\n# selected yet: setup's Xcode check then says the one command that installs or selects it.\nd=\"$(xcode-select -p 2>/dev/null)\" && test -x \"$d/usr/bin/xcodebuild\" && sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch\n# Simulators and debugging with no password prompt, for this account.\nsudo DevToolsSecurity -enable\nsudo dseditgroup -o edit -a \"$(id -un)\" -t user _developer"
             }
@@ -366,12 +366,12 @@
         },
         {
           "links": [],
-          "note": "Paste the join line in Terminal on the Mac, logged in at its screen: macOS lets fleetd run only inside that login, so su and ssh won't do. It installs fleetd for that account and joins as the agents' Mac: a tool every bot's agents use, which runs no claude and no lead and takes no secret. Settings › Workspace › Machines › Add machine › A Mac for agents makes the line with its one-time code; if this Mac runs fleetd already, give it that machine's name, and the line replaces it. After a restart, log that account in again: with FileVault on, macOS logs no one in by itself.",
-          "title": "Join, at the Mac's screen",
+          "note": "No display? Enable Apple Screen Sharing once, in person or through device management (MDM). Sign in through Screen Sharing. Paste the join line in Terminal or over SSH as that user. It joins as a tool every bot's agents use, which runs no claude and no lead and takes no secret. Settings › Workspace › Machines › Add machine › A Mac for agents makes the line with its one-time code; if this Mac runs fleetd already, give it that machine's name, and the line replaces it. After a restart, follow the sign-in notice on the machine page.",
+          "title": "Join the Mac",
           "values": [
             {
               "command": true,
-              "label": "In Terminal, logged in at the Mac's screen",
+              "label": "In Terminal or over SSH as the signed-in user",
               "note": "Or on the workspace's machine: fleetd pair --worker mac, then add --mac to the line it prints.",
               "value": "curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=<code> sh -s -- --join http://devbox:4790 --machine-id mac --mac"
             }
@@ -379,20 +379,20 @@
         },
         {
           "links": [],
-          "note": "Turn on fleetd in Accessibility and in Screen Recording, so agents can drive the Mac's apps and you can watch them. Joining opens each pane and waits for it, and fleetd restarts itself within seconds to use each permission. macOS may ask for an administrator's name and password: type it in that System Settings dialog at the Mac itself, never through fleetd's view of its screen. macOS asks again from time to time; the check says when.",
-          "title": "Two clicks at the Mac",
+          "note": "In Screen Sharing, turn on fleetd in Accessibility and Screen Recording, then allow direct capture if asked. Follow the live checks on the Mac’s machine page. Never type passwords into fleetd’s recorded view.",
+          "title": "Allow remote control",
           "values": [
             {
               "command": true,
-              "label": "Accessibility, at the Mac",
-              "note": "In Terminal there: it opens the pane. Turn on fleetd there.",
-              "value": "open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\""
+              "label": "Accessibility, over SSH",
+              "note": "If the prompt didn’t appear, ask again as the signed-in user.",
+              "value": "fleetd node grants --ask accessibility"
             },
             {
               "command": true,
-              "label": "Screen Recording, at the Mac",
+              "label": "Screen Recording, over SSH",
               "note": "The same for Screen Recording.",
-              "value": "open \"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\""
+              "value": "fleetd node grants --ask screen_recording"
             }
           ]
         },

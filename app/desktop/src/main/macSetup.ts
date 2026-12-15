@@ -27,6 +27,7 @@ import type { MacActivity, MacBehind, MacDisk, MacMenuBarRead } from "../shared/
 import { compareVersions, isEdge } from "../shared/pairing";
 import { assetFor, installBuild, joinCode, thisComputer, type JoinPorts } from "./joinHere";
 import { probe, type Fetch } from "./pairing/hubHttp";
+import { appReporter, repair } from "./macPermissions";
 
 /** fleetd's port: a hub on the tailnet is looked for there. */
 export const HUB_PORT = 4790;
@@ -34,18 +35,6 @@ const FIND_TIMEOUT_MS = 1500;
 const TRADE_TIMEOUT_MS = 15_000;
 /** Peers asked at once, at most: a big tailnet is asked about its first ones online. */
 const MAX_PEERS = 48;
-
-export const PANE_URLS: Readonly<Record<MacPane, string>> = {
-  accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-  screen_recording: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-  screen_capture: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-  // The node's Xcode check gives the same link (agents_mac/xcode.rs).
-  app_store: "macappstore://apps.apple.com/app/id497799835",
-  // Prevent automatic sleeping when the display is off (agents_mac/checks.ts ENERGY_PANE).
-  energy: "x-apple.systempreferences:com.apple.Energy-Settings.extension",
-  // Require password after screen saver begins or display is turned off (agents_mac/checks.ts LOCK_PANE).
-  lock_screen: "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
-};
 
 export interface MacSetupPorts extends Pick<JoinPorts, "download" | "run" | "readsJoinCode" | "fleetdDir" | "fingerprint" | "baseOverride" | "platform" | "arch"> {
   readonly fetch: Fetch;
@@ -56,6 +45,7 @@ export interface MacSetupPorts extends Pick<JoinPorts, "download" | "run" | "rea
   /** A file's text and when it was last written, or undefined when there is none. */
   readFile(file: string): Promise<{ readonly text: string; readonly writtenAt: number } | undefined>;
   openPane(url: string): Promise<void>;
+  appChecks?: ReturnType<typeof appReporter>;
   now(): number;
   /** Who this app is on the hub at `hubUrl`: signed in as an admin (or owner), as a member, or not signed in there. */
   hubRole(hubUrl: string): Promise<HubBehind["who"]>;
@@ -345,6 +335,12 @@ export async function readHealth(ports: MacSetupPorts, hubUrl: string | undefine
       // Half-written: the next read has it.
     }
   }
+  if (health && ports.appChecks) {
+    const { checks } = health;
+    const grantsReady = ["accessibility", "screen_recording"].every((id) => checks.some((check) => check.id === id && check.state === "ok"));
+    const app = await ports.appChecks(hubUrl, answers, grantsReady);
+    health = { ...health, checks: [...checks.filter((check) => !["automation", "local_network", "notifications"].includes(check.id)), ...app] };
+  }
   return { health, writtenAt: file?.writtenAt ?? null, checkedAt: checked?.writtenAt ?? null, now: ports.now(), hubAnswers: answers, hubBehind, macBehind, link: parseLink(linkFile?.text) };
 }
 
@@ -590,8 +586,7 @@ export class MacSetup {
   /** A grant: the node asks macOS for it (its prompt, and fleetd in the list), then the CLI opens its pane. Else the link. */
   async openPane(pane: MacPane): Promise<MacRestartOutcome> {
     if (pane === "accessibility" || pane === "screen_recording" || pane === "screen_capture") return askGrant(this.#ports, pane);
-    await this.#ports.openPane(PANE_URLS[pane]);
-    return { ok: true };
+    return repair(this.#ports, pane);
   }
 
   restart(): Promise<MacRestartOutcome> {
@@ -640,6 +635,7 @@ export const realMacPorts = (
   extra: Pick<MacSetupPorts, "knownHubs" | "openPane" | "hubRole" | "updateHub">,
 ): MacSetupPorts => ({
   ...join,
+  ...(join.platform === "darwin" ? { appChecks: appReporter(join.fleetdDir) } : {}),
   disk: async (dir) => {
     const s = await fs.statfs(dir);
     return { freeBytes: s.bavail * s.bsize, totalBytes: s.blocks * s.bsize };

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Copy, Ellipsis, Hammer, Monitor, Smartphone } from "lucide-react";
 import type { MacMenuBarRead } from "../../../shared/macMenuBar";
-import type { MacSetupFailure } from "../../../shared/macSetup";
+import { PANE_LABEL, type MacSetupFailure } from "../../../shared/macSetup";
 import { HubScope, useData, useDataLayer, useHubs } from "../../src/data/react";
 import { selectLiveAgents, selectProjects } from "../../src/data/selectors";
 import { Button, copyText, Text, toast } from "../../ui";
@@ -319,8 +319,6 @@ function Check({ row }: { row: HealthRow }) {
   );
 }
 
-const FIX_LABEL = { restart: "Restart fleetd", grant: "Allow in System Settings", open: "Open the App Store" } as const;
-
 function FixLine({ fix }: { fix: Fix }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<MacSetupFailure | null>(null);
@@ -366,7 +364,7 @@ function FixLine({ fix }: { fix: Fix }) {
   return (
     <div className={s.actions}>
       <Button size="sm" variant="secondary" disabled={busy} onClick={run}>
-        {busy && fix.kind === "restart" ? "Restarting…" : fix.kind === "open" && fix.pane === "energy" ? "Open Energy settings" : fix.kind === "open" && fix.pane === "lock_screen" ? "Open Lock Screen settings" : FIX_LABEL[fix.kind]}
+        {busy ? "Working…" : fix.kind === "restart" ? "Restart fleetd" : PANE_LABEL[fix.pane]}
       </Button>
       {failure === null ? null : (
         <div role="alert">
