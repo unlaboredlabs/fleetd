@@ -7,6 +7,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clone, type Progress } from "../../src/node/actions/clone.ts";
+import { type CallContext, nodeCall } from "../../src/node/actions/calls.ts";
+import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { withGithubTokens } from "../../src/node/repos/github.ts";
 import { cloneToken } from "../../src/hub/projects/discover.ts";
 import type { Hub } from "../../src/hub/api/hub.ts";
@@ -160,12 +162,22 @@ test("git given the workspace's token asks GitHub with it, not the machine's own
     expect(JSON.stringify(Object.entries(env).filter(([k]) => k.startsWith("GIT_CONFIG_")))).not.toContain("ghs_workspace");
     return r.stdout.toString();
   };
-  const said = fill("ghs_workspace");
-  expect(said).toContain("username=x-access-token");
-  expect(said).toContain("password=ghs_workspace");
-  expect(said).not.toContain("machine-login");
+  for (const token of ["ghs_workspace", "ghs_123_header.payload.sig-nature"]) {
+    const said = fill(token);
+    expect(said).toContain("username=x-access-token");
+    expect(said).toContain(`password=${token}`);
+    expect(said).not.toContain("machine-login");
+  }
   expect(fill(undefined)).toContain("password=machine-login");
   expect(fill("fleetd-github-token-not-renewed-ask-your-lead")).toContain("password=machine-login");
+});
+
+test("a clone with an unreadable or invalid workspace token refuses before asking git", async () => {
+  const boxKey = loadOrCreateBoxKey(home);
+  const ctx: CallContext = { home, boxKey, claudeBin: "", projectRoot: () => home, sessionCwd: () => undefined, runnerEnv: () => ({}), send: () => {} };
+  const run = (token: string) => nodeCall(ctx, { op: "repo_clone", addId: "add", url: "https://github.com/acme/storefront", dest: "relative", token });
+  await expect(run("unreadable")).rejects.toThrow("relink");
+  await expect(run(Buffer.from(boxKey.seal(Buffer.from("invalid"))).toString("base64"))).rejects.toThrow("GitHub App");
 });
 
 test("the token stays out of the clone: its config keeps the plain URL and no helper", async () => {
