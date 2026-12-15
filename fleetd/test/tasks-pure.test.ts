@@ -6,6 +6,7 @@ import { headRead, SETTLE_MS } from "../src/hub/tasks/ci_wait.ts";
 import { forWriter, judge } from "../src/hub/tasks/duplicates.ts";
 import { death, decide, machineMoveNotice, queuedReason, refused, staleThreadsOn, type Action } from "../src/hub/tasks/recovery.ts";
 import { parseMs } from "../src/hub/store/time.ts";
+import { codexFailure } from "../src/node/runner/host/codex_usage.ts";
 import type { TaskRecovery, WorkMatch } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
 
@@ -18,6 +19,27 @@ const resume = (a: Action): TaskRecovery => {
 const dueIn = (r: TaskRecovery) => (parseMs(r.nextAt as string) as number) - NOW;
 
 describe("recovery", () => {
+  test("Codex stream disconnects use bounded network recovery", () => {
+    for (const message of [
+      "[other] stream disconnected before completion: request_timeout: stream error: stream disconnected before completion: stream closed before response.completed",
+      "stream disconnected before completion",
+      "request_timeout",
+      "stream closed before response.completed",
+    ]) {
+      const error = codexFailure({ message, codexErrorInfo: "other" }, false, NOW);
+      const disconnected = failed({ error, endCause: "failed" });
+      const first = resume(decide(disconnected, undefined, false, NOW, 0, 1));
+      expect(error.class).toBe("network");
+      expect(decide(disconnected, first, false, NOW, 0, 1).kind).toBe("escalate");
+    }
+  });
+
+  test("a Codex stream wrapper alone does not make permanent failures recoverable", () => {
+    for (const reason of ["invalid_api_key", "insufficient_quota", "usage_limit_reached", "invalid_request_error"]) {
+      const error = codexFailure({ message: `stream disconnected before completion: ${reason}` }, false, NOW);
+      expect(decide(failed({ error }), undefined, false, NOW, 0, 3).kind).toBe("escalate");
+    }
+  });
 
   test("an exit resumes after a minute, the same exit twice escalates, and a stall's signature is where it is stuck", () => {
     const d = failed({ endCause: "exited", error: { class: "process_exited", message: "killed by signal 9" } }, "Ran cargo test");
