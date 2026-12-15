@@ -81,6 +81,42 @@ test("a hidden step that fails twice holds the merge and goes to the writer once
   expect(k.host.sends.filter(([to]) => to === "T7").length).toBe(1);
 });
 
+test("a failed check holds the same head only while its steps are unchanged", async () => {
+  const steps: UserStep[] = [{ text: "Open Settings" }];
+  const { k, checks, reviewers, reviews, verdict } = lab(steps);
+  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
+  const change = await k.enqueue(7);
+  await verdict(reviewers()[0]!, change.headSha);
+  const failTwice = async () => {
+    const failed: Finding[] = [{ severity: "blocking", claim: "Step 1: the page is blank" }];
+    await verdict(checks().at(-1)!, change.headSha, failed);
+    await verdict(checks().at(-1)!, change.headSha, failed);
+    expect(k.change(7).lastError).toStartWith(SCREENS_HOLD);
+  };
+  await failTwice();
+  steps[0] = { text: "Open Settings" };
+  await k.train.step(change.repo);
+  expect(k.change(7).lastError).toStartWith(SCREENS_HOLD);
+  expect(checks()).toHaveLength(2);
+
+  steps[0] = { text: "Open General" };
+  await k.train.step(change.repo);
+  expect(checks()).toHaveLength(3);
+  expect(k.change(7).lastError).toContain("waits for its check on screens");
+  await failTwice();
+
+  steps[0] = { text: "Open General", hidden: true };
+  await k.train.step(change.repo);
+  expect(checks()).toHaveLength(5);
+  await failTwice();
+
+  steps.length = 0;
+  expect(reviews.gateReady(k.change(7))).toBe(true);
+  expect((await reviews.again(k.change(7))).kind).toBe("ready");
+  expect(k.change(7).lastError).toBeUndefined();
+  expect(checks()).toHaveLength(6);
+});
+
 test("a step that fails once in two tries holds nothing, and says so on the PR, with its clip for members", async () => {
   const { k, checks, reviewers, verdict, body } = lab();
   // fleetd cloud's host: its web app's route to the check's desktop, which only members open.
