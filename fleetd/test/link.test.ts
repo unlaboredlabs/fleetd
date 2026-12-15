@@ -1,4 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { link, NodeCommandError } from "../src/hub/link/index.ts";
 import { MAX_MACHINE_NAME } from "../src/hub/link/server.ts";
@@ -9,6 +11,7 @@ import { FakeNode, nodeKey } from "./fake-node.ts";
 import { NodeIdentity } from "../src/node/identity.ts";
 import { runNode, type LinkContext } from "../src/node/link/index.ts";
 import { deflateBomb, hubHome } from "./helpers.ts";
+import { key, kit } from "./work-kit.ts";
 
 const home = hubHome();
 const { hub, tools } = build(home.dir, { host: "127.0.0.1", port: 0 });
@@ -85,6 +88,39 @@ test("an enroll token links once; the machine is online once its runner answers"
   });
   again.close();
   await again.closed;
+});
+
+test("the first held turn can use the workspace key when the node reports logged in before acknowledging the save", async () => {
+  const workspace = kit();
+  const local = serve(workspace.hub, workspace.tools, 0);
+  const machineId = "devbox";
+  const { token } = workspace.hub.auth.nodes.createEnrollToken(machineId, "test");
+  const node = new FakeNode(`ws://127.0.0.1:${local.port}/node/link`, { machineId, enrollToken: token, capabilities: ["claude_accounts"], runner: "logged_out" });
+  try {
+    const request = (op: string) => node.next((frame) => frame.t === "session_call" && (frame.call as { op: string }).op === op);
+    node.send({ t: "session_reply", id: (await request("subscribe")).id, result: { ok: { kind: "done" } } });
+    await executors(workspace.hub).awaitLive(machineId);
+    await until(() => store(workspace.hub).machineGet(machineId)?.status === "degraded");
+    workspace.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_aaaaaaaa', 'Ann', 'owner', 0)");
+    const owner = key("admin", { human: true, person: { personId: "p_aaaaaaaa", name: "Ann" } });
+    const accounts = new ClaudeAccountStore(workspace.hub.db);
+    const firstReady = Promise.withResolvers<unknown>();
+    link(workspace.hub).onReady((id, ready) => {
+      if (ready) firstReady.resolve(accounts.setup().runsOn({ hub: true }, id));
+    });
+    const saving = workspace.ok(owner, "claude_hub_api_set", { sealed: [{ machineId, sealed: Buffer.alloc(60, 1).toString("base64") }] });
+    const save = await request("claude_account_secret");
+    node.options.runner = "logged_in";
+    node.send({ t: "machine_event", seq: 1, at: new Date().toISOString(), event: { type: "runner_info", runner: "claude", supported: "*", versionOk: true, login: "logged_in" } });
+    node.send({ t: "session_reply", id: save.id, result: { ok: { kind: "claude_account_saved", fingerprint: "ab12cd34" } } });
+    await saving;
+    expect(await firstReady.promise).toEqual({ kind: "account", account: { kind: "hub" } });
+  } finally {
+    node.close();
+    workspace.hub.shutdown.abort();
+    await stop(local);
+    workspace.hub.db.close();
+  }
 });
 
 test("a hello's name is kept to a name's length, however long the node sends it", async () => {

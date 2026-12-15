@@ -228,6 +228,7 @@ export class Link {
   private readonly readyBy = new Map<string, boolean>();
   /** The runner's verdict as its link's last check found it (undefined: usable); absent until that check answers. */
   private readonly runnerBy = new Map<string, RunnerVerdict | undefined>();
+  private readonly pendingAccounts = new Set<string[]>();
   /** The cause the last machine.degraded carried, while one did. */
   private readonly causes = new Map<string, DegradedCause>();
   /** Machines git can't reach GitHub from, as the landing scanner last found. */
@@ -343,6 +344,14 @@ export class Link {
   /** Whether the machine is linked and announced online: what an offline queue waits for. */
   ready(machineId: string): boolean {
     return this.links.has(machineId) && this.readyBy.get(machineId) === true;
+  }
+
+  deferReadyUntilAccountSaved(machines: string[]): () => void {
+    this.pendingAccounts.add(machines);
+    return () => {
+      this.pendingAccounts.delete(machines);
+      for (const id of machines) if (!this.ready(id) && !this.runnerBy.get(id)) this.settle(id);
+    };
   }
 
   /** Called when a machine's readiness changes (`set_runner_ready`). */
@@ -1021,6 +1030,9 @@ export class Link {
   private settle(machineId: string): void {
     if (!this.links.has(machineId) || !this.runnerBy.has(machineId)) return;
     const runner = this.runnerBy.get(machineId);
+    if (!runner && !this.ready(machineId)) {
+      for (const machines of this.pendingAccounts) if (machines.includes(machineId)) return;
+    }
     const network = this.networkProblem(machineId);
     if (runner !== undefined) {
       this.setReady(machineId, false);
