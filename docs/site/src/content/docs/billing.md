@@ -8,7 +8,8 @@ workspace you run yourself has no billing at all.
 
 ## Where {#where}
 
-Owners and admins open **Settings › Administration › Billing** in the desktop, web or phone app. It shows:
+Owners and admins open **Settings › Administration › Billing** in the desktop or web app. On a phone, use the web app
+to manage billing. The Billing page shows:
 
 - **Plan**: your plan, with **Pick a plan** or **Change plan**.
 - **Credits**: what's left, with **Add credits**.
