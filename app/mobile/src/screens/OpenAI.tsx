@@ -8,6 +8,7 @@ import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, V
 import type { OpenaiStatusOutput } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, keyOf, keyWords, sealEach } from "../claude";
 import { useHub } from "../hubContext";
+import { useModelSetup } from "./useModelSetup";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
@@ -17,6 +18,7 @@ import { confirmDestructive, errorWords, Problem, useRead } from "./manage/parts
 const TEST_MS = 120_000;
 
 export function OpenAI() {
+  const { fromSettings, connected } = useModelSetup();
   const t = useTheme();
   const { session, state } = useHub();
   const status = useRead(() => session.call("openai_status", {}), [session]);
@@ -60,8 +62,10 @@ export function OpenAI() {
     setEndpoint(null);
     status.reload();
     setBusy("test");
-    if (await test()) haptics.success();
-    else haptics.warning();
+    if (await test()) {
+      haptics.success();
+      connected();
+    } else haptics.warning();
     setBusy(null);
   };
   const remove = () =>
@@ -110,7 +114,7 @@ export function OpenAI() {
       refreshControl={<RefreshControl refreshing={false} onRefresh={status.reload} tintColor={t.secondary} />}
     >
       <ListSection header="Workspace API Key" {...(words.footer === undefined ? {} : { footer: words.footer })}>
-        {field({ value: shown, onChangeText: setEndpoint, placeholder: "Endpoint (OpenAI's own)", label: "Endpoint" })}
+        {fromSettings || key?.endpoint ? field({ value: shown, onChangeText: setEndpoint, placeholder: "Endpoint (OpenAI's own)", label: "Endpoint" }) : null}
         {field({ value: typed, onChangeText: setTyped, placeholder: key === undefined ? "API Key" : "New API Key", label: "API key", secure: true })}
         <ListRow
           title={busy === "save" ? "Saving…" : busy === "test" ? "Testing…" : "Save and Test"}
@@ -123,7 +127,6 @@ export function OpenAI() {
           <ListRow
             title={busy === "test" ? "Testing…" : "Test"}
             value={works ? "Works" : undefined}
-            valueColor={t.success}
             {...(busy === null ? { onPress: () => void (setBusy("test"), setProblem(undefined), test().then(() => setBusy(null))) } : {})}
             chevron={false}
           />

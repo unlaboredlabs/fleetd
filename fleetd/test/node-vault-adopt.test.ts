@@ -193,6 +193,8 @@ test("1Password import: a search lists titles, kinds and sites only; a read seal
     ],
   });
   expect((await ok("vault_import_search", { personId: person, query: "shop.devbox" })).items.map((i: { ref: string }) => i.ref)).toEqual(["op://Personal/Shop"]);
+  expect((await ok("vault_import_search", { personId: person, query: "login.shop.devbox.test", kinds: ["login"] })).items).toEqual([all.items[0]]);
+  expect((await ok("vault_import_search", { personId: person, query: "notshop.devbox.test", kinds: ["login"] })).items).toEqual([]);
   expect((await ok("vault_import_search", { personId: person, query: "", kinds: ["card"] })).items.map((i: { ref: string }) => i.ref)).toEqual(["op://Personal/Visa"]);
 
   const read = await ok("vault_import_read", { personId: person, refs: ["op://Personal/Shop", "op://Personal/Visa", "op://Personal/Home", "op://Personal/Shop manual"], to });

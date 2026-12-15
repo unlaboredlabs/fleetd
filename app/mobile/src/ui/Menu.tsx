@@ -115,7 +115,7 @@ export function Menu({
                 </Text>
               </View>
             )}
-            {items.map((item, i) => (
+            {items.map((item) => (
               <Pressable
                 key={item.label}
                 accessibilityRole="menuitem"
@@ -125,7 +125,7 @@ export function Menu({
                   if (item.presents === true) setTimeout(item.onPress, GONE_MS);
                   else item.onPress();
                 }}
-                style={({ pressed }) => [styles.row, (i > 0 || title !== undefined) && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.separator }, pressed && { backgroundColor: t.fill }]}
+                style={({ pressed }) => [styles.row, pressed && { backgroundColor: t.fill }]}
               >
                 <Text style={[type.body, styles.label, { color: item.destructive === true ? t.danger : t.label }]} numberOfLines={1}>
                   {item.label}

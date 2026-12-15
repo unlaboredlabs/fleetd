@@ -44,7 +44,7 @@ export function Heatmap({ block }: { block: ReportHeatmap }) {
     }
   };
   const value = at === undefined ? undefined : block.values[at.r]?.[at.c];
-  const words = at === undefined ? "" : `${block.rows[at.r] ?? ""} · ${block.columns[at.c] ?? ""}`;
+  const words = at === undefined ? "" : `${block.rows[at.r] ?? ""}, ${block.columns[at.c] ?? ""}`;
   const shown = value === undefined ? "" : value === null ? "No data" : formatFull(value, block.unit);
   const step = (by: number) =>
     setAt((a) => {

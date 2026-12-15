@@ -697,6 +697,10 @@ export class Session {
         }
       } catch (e) {
         if (this.closed) return;
+        if (this.kind === "mac") {
+          await Bun.sleep(2_000);
+          continue;
+        }
         console.warn(`desktop ${this.id}: the screen is not read: ${(e as Error).message}`);
         this.setNote(`the screen stopped being read: ${(e as Error).message}`);
         return;

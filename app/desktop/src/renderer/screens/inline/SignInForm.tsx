@@ -1,9 +1,12 @@
 // The form a sign-in card opens (InlineChatItem.tsx's SignInItem): a chunk of its own, since the first chat draws it
 // only once a card is opened.
-import { Eye, EyeOff } from "lucide-react";
-import { useState } from "react";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { useRef, useState } from "react";
 import type { SignInField } from "../../../shared/contracts";
+import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../../shared/signInPicker";
+import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Checkbox, cx, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
+import { boxesOf } from "../settings/claudeModel";
 import { Exact, marks } from "./Exact";
 import { authenticatorProblem, signInReady, signInSend, type SignInDraft } from "./request";
 import s from "./InlineChatItem.module.css";
@@ -21,15 +24,42 @@ export function SignInForm(props: {
   busy: boolean;
   failed: string | undefined;
   onClose: () => void;
-  onSubmit: (values: SignInDraft, save: boolean) => void;
+  onSubmit: (values: SignInDraft | PickedSignIn, save: boolean) => void;
 }) {
+  const { hub, call } = useDataLayer();
+  const machines = useData((state) => state.machines);
+  const [picker, setPicker] = useState<SignInPicker>();
+  const [token, setToken] = useState("");
+  const [imported, setImported] = useState(false);
+  const generation = useRef(0);
   const [values, setValues] = useState<SignInDraft>({});
   const [shown, setShown] = useState(false);
   const [save, setSave] = useState(true);
-  const ready = signInReady(props.asks, values);
+  const ready = picker?.step === "code" ? !!values.otp?.trim() : signInReady(props.asks, values);
   const secretProblem = authenticatorProblem(values.totp ?? "");
+  const submitPicked = (picked: PickedSignIn) => {
+    setImported(true);
+    props.onSubmit(picked, false);
+  };
+  const actions = () => {
+    const current = generation.current;
+    return loginPicker({
+      call,
+      domain: props.domain,
+      asksCode: props.asks.includes("otp"),
+      connect: async (value) => (await window.fleetd.secret.onePassword(hub, { token: value, boxes: boxesOf(machines) })).ok,
+      update: (next) => {
+        if (current !== generation.current) return;
+        setToken("");
+        setPicker(next);
+      },
+      submit: submitPicked,
+    });
+  };
   const send = (): void => {
     if (!ready || props.busy) return;
+    if (picker?.step === "code") return submitPicked({ onePasswordItemId: picker.itemId, otp: values.otp ?? "" });
+    setImported(false);
     const out = signInSend(props.asks, values, save, props.code);
     props.onSubmit(out.values, out.save);
   };
@@ -38,7 +68,10 @@ export function SignInForm(props: {
     <Dialog
       open
       onOpenChange={(o) => {
-        if (!o) props.onClose();
+        if (!o && picker?.step !== "importing") {
+          generation.current++;
+          props.onClose();
+        }
       }}
       title={marks(props.title)}
       description={
@@ -50,7 +83,9 @@ export function SignInForm(props: {
           {marks(props.why)}
         </>
       }
-      footer={
+      footer={picker && picker.step !== "code" ? (
+        <Button variant="ghost" disabled={picker.step === "importing" || picker.step === "connecting"} onClick={() => { generation.current++; setToken(""); setPicker(undefined); }}>Enter by hand</Button>
+      ) : (
         <>
           <Text size="xs" tone="quiet" className={cx(s.signInNote)}>
             The agent never sees what you type.
@@ -59,67 +94,97 @@ export function SignInForm(props: {
             {props.busy ? "Filling in…" : "Submit"}
           </Button>
         </>
-      }
+      )}
     >
-      <form
-        className={s.signInForm}
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send();
-        }}
-      >
-        {props.asks.map((f, i) => (
-          <Field key={f} label={FIELD_WORDS[f]}>
-            {f === "password" ? (
-              <span className={s.reveal}>
+      {picker && picker.step !== "code" ? (
+        <div className={s.signInForm}>
+          {picker.step === "choose" ? (
+            <>
+              <Text size="sm" tone="quiet">{picker.items.length ? PICK_NOTE : <>No logins found for <Exact text={props.domain} ltr /> in 1Password.</>}</Text>
+              {picker.items.map((item) => (
+                <Button key={item.ref} size="md" icon={<KeyRound />} title={`${item.title} · ${item.vault}`} onClick={() => void actions().pick(item.ref)}>
+                  <Exact text={item.title} /> · <Exact text={item.vault} />
+                </Button>
+              ))}
+            </>
+          ) : picker.step === "connect" ? (
+            <>
+              <Field label="1Password service account token" description={CONNECT_NOTE} error={picker.problem}>
+                <SecretInput autoFocus mono aria-label="Service account token" placeholder="ops_…" value={token} onChange={(event) => setToken(event.target.value)} />
+              </Field>
+              <Button variant="primary" size="md" disabled={!token.trim()} onClick={() => void actions().connect(token)}>Connect 1Password</Button>
+              <Button variant="link" onClick={() => void window.fleetd.openExternal(SERVICE_ACCOUNTS)}>1Password service accounts</Button>
+            </>
+          ) : picker.step === "failed" ? (
+            <Text size="sm" tone="danger">{picker.problem}</Text>
+          ) : <Text size="sm" tone="quiet">{picker.step === "searching" ? "Searching 1Password…" : picker.step === "connecting" ? "Connecting…" : "Importing…"}</Text>}
+        </div>
+      ) : (
+        <form
+          className={s.signInForm}
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            send();
+          }}
+        >
+          {props.code ? null : picker ? (
+            <Text size="sm">Saved <Exact text={picker.title} /> to the team vault. Enter the code to sign in.</Text>
+          ) : (
+            <Button size="md" icon={<KeyRound />} disabled={props.busy} onClick={() => void actions().search()}>Pick from 1Password</Button>
+          )}
+          {(picker ? ["otp" as const] : props.asks).map((f, i) => (
+            <Field key={f} label={FIELD_WORDS[f]}>
+              {f === "password" ? (
+                <span className={s.reveal}>
+                  <Input
+                    type={shown ? "text" : "password"}
+                    autoComplete="off"
+                    autoFocus={i === 0}
+                    disabled={props.busy}
+                    value={values[f] ?? ""}
+                    onChange={set(f)}
+                  />
+                  <Button variant="quiet" iconOnly aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} className={s.revealButton} onClick={() => setShown((v) => !v)}>
+                    {shown ? <EyeOff /> : <Eye />}
+                  </Button>
+                </span>
+              ) : (
                 <Input
-                  type={shown ? "text" : "password"}
-                  autoComplete="off"
+                  type="text"
+                  autoComplete={f === "otp" ? "one-time-code" : "off"}
+                  inputMode={f === "otp" ? "numeric" : undefined}
                   autoFocus={i === 0}
                   disabled={props.busy}
                   value={values[f] ?? ""}
                   onChange={set(f)}
                 />
-                <Button variant="quiet" iconOnly aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} className={s.revealButton} onClick={() => setShown((v) => !v)}>
-                  {shown ? <EyeOff /> : <Eye />}
-                </Button>
-              </span>
-            ) : (
-              <Input
-                type="text"
-                autoComplete={f === "otp" ? "one-time-code" : "off"}
-                inputMode={f === "otp" ? "numeric" : undefined}
-                autoFocus={i === 0}
-                disabled={props.busy}
-                value={values[f] ?? ""}
-                onChange={set(f)}
-              />
-            )}
-          </Field>
-        ))}
-        <Field
-          label="Authenticator secret (optional)"
-          description={
-            props.code
-              ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
-              : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself."
-          }
-          error={secretProblem}
-        >
-          <SecretInput aria-label="authenticator secret" disabled={props.busy} value={values.totp ?? ""} onChange={set("totp")} />
-        </Field>
-        {props.code ? null : <Checkbox label="Securely save to Vault" checked={save} disabled={props.busy} onCheckedChange={(c) => setSave(c === true)} />}
-        {props.failed === undefined ? null : (
-          <p role="alert" className={s.outcome}>
-            <Text size="sm" tone="danger">
-              {props.failed}
-            </Text>
-          </p>
-        )}
-        {/* Enter in a field submits. */}
-        <button type="submit" hidden aria-hidden tabIndex={-1} />
-      </form>
+              )}
+            </Field>
+          ))}
+          {!picker && props.asks.includes("otp") ? <Field
+            label="Authenticator secret (optional)"
+            description={
+              props.code
+                ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
+                : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself."
+            }
+            error={secretProblem}
+          >
+            <SecretInput aria-label="authenticator secret" disabled={props.busy} value={values.totp ?? ""} onChange={set("totp")} />
+          </Field> : null}
+          {picker ? <Button variant="ghost" disabled={props.busy} onClick={() => setPicker(undefined)}>Enter by hand</Button> : props.code ? null : <Checkbox label="Securely save to Vault" checked={save} disabled={props.busy} onCheckedChange={(c) => setSave(c === true)} />}
+          {props.failed === undefined ? null : (
+            <p role="alert" className={s.outcome}>
+              <Text size="sm" tone="danger">
+                {imported ? "The login was imported but couldn’t fill this form. Try another login or enter it by hand." : props.failed}
+              </Text>
+            </p>
+          )}
+          {/* Enter in a field submits. */}
+          <button type="submit" hidden aria-hidden tabIndex={-1} />
+        </form>
+      )}
     </Dialog>
   );
 }

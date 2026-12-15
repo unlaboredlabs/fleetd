@@ -5,10 +5,11 @@ import { createContext, useContext, useMemo, useRef, useSyncExternalStore } from
 import type { AccountPreview } from "./accountDelete";
 import type { BillingFailure, Got } from "./billing";
 import type { KeptHub, SavedAccount } from "./cloud/account";
-import type { AgentProviderId, PairFailure, SkillOrigin } from "./desktop";
+import type { AgentProviderId, CouncilGroup, PairFailure, SkillOrigin } from "./desktop";
 import type { WorkspaceUsageCounts } from "../../desktop/src/shared/contracts";
 import type { OnSignedIn } from "./screens/Cloud";
 import type { AgentMessage } from "./screens/dms/model";
+import type { AgentLine } from "./screens/manage/model";
 import type { VaultItemSummary, VaultKind } from "./screens/vault/types";
 import type { Filter } from "./lists";
 import type { Session } from "./session";
@@ -174,7 +175,7 @@ export type ChatInfoParams = {
   /** How its risky actions are approved, and what ran without asking (Approvals.tsx). */
   Approvals: { key: Key };
   /** What it remembers, with who taught each line, and the lines held for an admin's OK (BotMemory.tsx). */
-  Memory: { key: Key };
+  Memory: { key: Key; page?: "Always on" | "Recent changes" | "Waiting for an admin"; topic?: string };
   /** Who merges its PRs, and its risk rules (WhoMerges.tsx). */
   WhoMerges: { key: Key };
   /** All that ran without asking, read in pages as it scrolls (ApprovedLog.tsx). */
@@ -200,8 +201,13 @@ export type ChatInfoParams = {
   ComputerLog: { log: string };
   /** A PR, from its card in the chat (screens/pr): its review as one verdict. `title` shows until pr_get answers. */
   Pr: { key: Key; repo: string; number: number; title?: string | undefined };
+  ReviewNotes: { group: CouncilGroup };
+  ApprovalDetails: { requestId: string };
+  TurnSteps: { key: Key; since?: number | undefined };
   /** One of its agents (screens/agent): at work, or once it ended, the record the workspace kept of it. */
+  AgentGroup: { key: Key; group: "Idle" | "Finished"; agents: readonly AgentLine[] };
   Agent: { key: Key; laneId: string; taskId?: string | undefined; title: string };
+  AgentStep: { title: string; detail: string };
 } & VaultParams;
 /**
  * The Vault's screens (screens/vault), in Settings for the team's logins, cards and addresses, and in a project's
@@ -223,6 +229,7 @@ export type ChatInfoProps<T extends keyof ChatInfoParams> = CompositeScreenProps
 /** Settings, a stack of its own from the avatar on Chats (App.tsx SettingsScreens), and what it pushes. */
 export type SettingsParams = {
   Settings: undefined;
+  ConnectModel: undefined;
   /** The person's devices on the workspace, from a new sign-in's notification, to sign one out (tapped.ts devicesStack). */
   Devices: undefined;
   /** The hub's Claude API key and its endpoint, for admins: the chats list's first run › Anthropic. */

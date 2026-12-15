@@ -268,7 +268,7 @@ export function FileBubble({ chatKey, attachmentId, name, mime, bytes, mine }: {
   const ink = mine ? t.onAccentDeep : t.label;
   const fill = mine ? t.accentDeep : t.bubble;
   const glyph = GLYPHS[glyphOf(mime)];
-  const meta = failed !== undefined ? `Couldn't be read: ${failed.message} Tap to try again.` : bytes > 0 ? `${kindOf(mime)} · ${fileSize(bytes)}` : kindOf(mime);
+  const meta = failed !== undefined ? `Couldn't be read: ${failed.message} Tap to try again.` : bytes > 0 ? `${kindOf(mime)}, ${fileSize(bytes)}` : kindOf(mime);
   return (
     <Pressable
       accessibilityRole="button"

@@ -1,8 +1,7 @@
 // Settings, behind the person's avatar on Chats: only what a person needs on the go, in the desktop Settings' document
-// look (List.tsx plain sections: hairlines on the page's own ground). Top to bottom:
+// look (List.tsx plain sections). Top to bottom:
 // - Account: the person (their picture or initials, which a tap offers to give or take away a photo; their name, changed
-//   in place; their role), the paired workspace with a dot for how its link is (its words to VoiceOver, and beside it
-//   while it isn't live), Pair Again once it refused this phone, and Disconnect where it does something the account's
+//   in place; their role), the workspace and its connection, Pair Again once it refused this phone, and Disconnect where it does something the account's
 //   Sign Out doesn't (team.ts disconnectShown); then the workspaces this phone keeps and the fleetd account (Cloud.tsx).
 // - Notifications: the desktop's three switches for this phone (notifySwitches.ts), where the workspace keeps them, and
 //   Send a test; until iOS allows them, the one row that asks, or opens iOS Settings once refused there.
@@ -11,9 +10,6 @@
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
 // - A foot line: this app's version (a newer build waiting, in blue: TestFlight, appBuild.ts) and About (fleetd.sh's
 //   Privacy Policy, Terms of Service and Support, App Store 5.1.1(i), and the Open Source Licences).
-// Everything else (connections, machines, providers, usage, memory, share links, a restart, workspace setup) is the
-// desktop's and the web's; Devices is a new sign-in notification's, and Billing and the providers' pages the chats list's
-// first run's.
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useState } from "react";
@@ -162,8 +158,8 @@ export function Settings() {
         </View>
         <ListRow
           title={paired.hubName}
-          titleDot={{ color: { live: t.success, busy: t.warning, down: t.tertiary }[tone], label: statusOf(hub.phase) }}
-          {...(tone === "live" ? {} : { value: statusOf(hub.phase) })}
+          value={statusOf(hub.phase)}
+          issue={tone === "down" ? "warning" : undefined}
         />
         {/* Refused (revoked on the workspace): its alert's Not Now leaves the way back here, as its Pair Again does. */}
         {hub.phase === "refused" ? <ListRow title={pairAgainTitle(DEVICE)} onPress={() => forget()} chevron={false} /> : null}
@@ -194,8 +190,9 @@ export function Settings() {
           />
         ))}
       </ListSection>
-      {vaultShown(hub) || paired.cloud === true ? (
+      {vaultShown(hub) || paired.cloud === true || state.admin === true ? (
         <ListSection plain>
+          {state.admin === true ? <ListRow title="Connect a model" onPress={() => navigation.navigate("ConnectModel")} /> : null}
           {vaultShown(hub) ? <ListRow title="Vault" onPress={() => navigation.navigate("Vault")} /> : null}
           {paired.cloud === true ? <ListRow title="Agent connector" onPress={() => navigation.navigate("AgentConnector")} /> : null}
         </ListSection>
@@ -216,7 +213,7 @@ export function Settings() {
         )}
         <Text style={[type.footnote, { color: t.secondary }]}>
           <Text selectable>fleetd {appVersion()}</Text>
-          {"  ·  "}
+          {"    "}
           <Text style={{ color: t.link }} accessibilityRole="link" onPress={() => navigation.navigate("About")} suppressHighlighting={false}>
             About
           </Text>

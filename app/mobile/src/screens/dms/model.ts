@@ -31,8 +31,7 @@ export const isNote = (m: Pick<AgentMessage, "toBot">): boolean => m.toBot === t
 /** What became of a note: there is no recipient to have a receipt. */
 export const NOTE_OUTCOME = "Its agents see it in their list of agents. It doesn't start any of them working.";
 
-/** Who to whom: "T2573 → T2577, T2580", or "T2573 → the bot" for a note. */
-export const route = (m: Pick<AgentMessage, "from" | "to" | "toBot">): string => `${m.from.taskId} → ${isNote(m) ? "the bot" : m.to.map((r) => r.taskId).join(", ")}`;
+export const route = (m: Pick<AgentMessage, "from" | "to" | "toBot">): string => `${m.from.title ?? m.from.taskId} → ${isNote(m) ? "the bot" : m.to.map((r) => r.title ?? r.taskId).join(", ")}`;
 
 /** Its opening words on one line: the row cuts them at two. */
 export const opening = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0, 300);
@@ -77,18 +76,7 @@ export const rowOutcome = (m: Pick<AgentMessage, "to" | "toBot">): string => {
       if (outcome === "held") return `Waiting to reach ${who}`;
       return `${outcomeWord(outcome)} to ${who}`;
     })
-    .join(" · ");
-};
-
-/** The glyph its outcome shows with: a quiet mark, never a badge. */
-export type DmGlyph = "delivered" | "held" | "woke" | "notWoken" | "refused";
-export const glyphOf = (m: Pick<AgentMessage, "to">): DmGlyph => {
-  const all = m.to.map((r) => r.outcome);
-  if (all.includes("refused")) return "refused";
-  if (all.includes("not_woken")) return "notWoken";
-  if (all.includes("held") || all.includes("queued")) return "held";
-  if (all.includes("woke")) return "woke";
-  return "delivered";
+    .join(", ");
 };
 
 /** For VoiceOver: a row read out as a sentence. */

@@ -12,7 +12,7 @@ it("does not claim the visible plan is the whole history when every slot is open
     call: async (tool: string) => ({ ok: true, output: tool === "checklist_get" ? { items, truncated: true } : { prs: [] } }),
   } as unknown as Hub;
   const info = await readInfo(hub, projectRef, 0, has);
-  expect(checklist(info.checklist ?? [], info.checklistTruncated).summary).toBe("50 open · Some completed items aren’t shown");
+  expect(checklist(info.checklist ?? [], info.checklistTruncated).summary).toBe("50 open. Some completed items aren’t shown");
   expect(checklist(info.checklist ?? []).summary).toBe("0 of 50 done");
 });
 

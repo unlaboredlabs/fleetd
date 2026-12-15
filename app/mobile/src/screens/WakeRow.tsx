@@ -1,20 +1,21 @@
 // The bot in the reply's place, the desktop's own (screens/chat/WakeRow.tsx, its shared/wake.ts): from your send, and
 // for as long as its lead works (but while its reply's words stream in where it sat), the bot at the thread's end with
 // one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how long its turn has run
-// ("Editing index.html · 0:42"), never dots. A tap on the line opens the turn's last few steps under it, and a second
-// folds them. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
+// ("Editing index.html  0:42"). A tap opens Recent Steps. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
 // beside it that rises out as the next rises in (Swap; ui/motion.ts swapLeave). A failed try slumps, with one plain
 // reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
 // tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
 // message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
 // (WakeSlot; its timing, shared/wakeHold.ts).
+import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { useEffect, useState, type ReactNode } from "react";
-import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import {
   activityLabel,
   askedAt,
   atWork,
+  needsModel,
   plainStep,
   restartNote,
   resumeNote,
@@ -32,7 +33,7 @@ import {
   type TransientStatus,
   type Wake,
 } from "../desktop";
-import { shallowEqual, useHubSelect, useSession } from "../hubContext";
+import { shallowEqual, useHubSelect, useSession, type ChatInfoProps, type RootParams } from "../hubContext";
 import { refOf, type Key } from "../store";
 import { codeRuns, leadActivityOf } from "../turn";
 import { mono, space, type, useTheme } from "../theme";
@@ -72,7 +73,32 @@ export function WakeRow({
     return <ActivityStatusRow status={status} title={title} picture={picture} />;
   }
   if (wake === undefined) return null;
+  if (wake.phase === "held" && needsModel(wake.reason)) return <ModelWait title={title} picture={picture} />;
   return <WokenRow chatKey={chatKey} wake={wake} status={status} title={title} picture={picture} />;
+}
+
+function ModelWait({ title, picture }: { title: string; picture: Pictured | undefined }) {
+  const theme = useTheme();
+  const navigation = useNavigation<NavigationProp<RootParams>>();
+  const admin = useHubSelect((state) => state.admin);
+  const reduce = useReduceMotion();
+  return (
+    <Animated.View style={styles.row} entering={FadeIn.duration(reduce ? 0 : 360)}>
+      <Avatar name={title} size={BOT_SIZE} picture={picture} bot="idle" />
+      <Pressable
+        style={{ flex: 1 }}
+        accessibilityRole={admin ? "button" : "text"}
+        disabled={!admin}
+        onPress={() => {
+          haptics.tap();
+          navigation.navigate("Settings", { screen: "ConnectModel" });
+        }}
+      >
+        <Text style={[type.subhead, { color: admin ? theme.link : theme.label }]}>{admin ? "Connect a model to start." : "Ask a workspace owner or admin to connect a model."}</Text>
+        <Text style={[type.footnote, { color: theme.secondary }]}>Your message will send automatically.</Text>
+      </Pressable>
+    </Animated.View>
+  );
 }
 
 /** Transient `chat.activity` status under the lead's bubble while the lead is idle or after a wait-ending event. */
@@ -80,14 +106,13 @@ function ActivityStatusRow({ status, title, picture }: { status: TransientStatus
   const t = useTheme();
   const reduce = useReduceMotion();
   const pose = status.tone === "danger" ? "error" : "idle";
-  const color = status.tone === "danger" ? t.danger : status.tone === "warning" ? t.warning : t.secondary;
   return (
     <Animated.View entering={FadeIn.duration(reduce ? 0 : 280)}>
       <View style={styles.row} accessibilityRole="text" accessibilityLabel={status.label}>
         <Avatar name={title} size={BOT_SIZE} picture={picture} bot={pose} />
         <View style={styles.words}>
           <Swap id={`activity:${status.label}`} reduce={reduce}>
-            <Text style={[type.subhead, { color }]} numberOfLines={2}>
+            <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
               {status.label}
             </Text>
           </Swap>
@@ -155,7 +180,7 @@ function WokenRow({
   const said = reason ?? workingLine(wake, doing, since, now);
   const atStep = working && reason === undefined && said !== undefined;
   const activityLabelNow = atStep && status !== undefined && status.endsWait !== true ? status.label : undefined;
-  const [open, setOpen] = useState(false);
+  const navigation = useNavigation<NavigationProp<RootParams>>();
   // "Writing… 42 words" counts on in place: its line swaps only for the next step, never for each word.
   const key =
     activityLabelNow !== undefined
@@ -174,24 +199,23 @@ function WokenRow({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`${activityLabelNow ?? plainStep(said.words)}. The lead’s steps this turn`}
-              accessibilityState={{ expanded: open }}
               hitSlop={space.sm}
               onPress={() => {
                 haptics.tap();
-                setOpen((o) => !o);
+                navigation.navigate("ChatInfo", { screen: "TurnSteps", params: { key: chatKey, since } });
               }}
               style={({ pressed }) => [styles.line, pressed && { backgroundColor: t.fill }]}
             >
               <Swap id={key} reduce={reduce}>
-                <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={1}>
+                <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
                   {activityLabelNow !== undefined ? activityLabelNow : <Runs text={said.words} />}
                 </Text>
               </Swap>
-              {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{` · ${said.count}`}</Text>}
+              {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{`  ${said.count}`}</Text>}
             </Pressable>
           ) : (
             <Swap id={key} reduce={reduce}>
-              <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={2}>
+              <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
                 {said.words}
                 {said.count === undefined ? null : <Text style={{ color: t.tertiary }}>{`  ${said.count}`}</Text>}
               </Text>
@@ -202,7 +226,6 @@ function WokenRow({
           {wake.phase === "held" && paused !== undefined ? <ResumeUsage key={paused} machineId={paused} /> : null}
         </View>
       </View>
-      {open && atStep ? <TurnSteps chatKey={chatKey} since={since} now={now} doing={doing} /> : null}
     </Animated.View>
   );
 }
@@ -269,7 +292,11 @@ function Runs({ text }: { text: string }) {
  * when the link or the app is back. A read that failed says why, with Try again, under the steps it had (none in full
  * voice then, as they may no longer be current); one that comes back empty shows what it does now.
  */
-function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number | undefined; now: number; doing: string | undefined }) {
+export function TurnSteps({ route }: ChatInfoProps<"TurnSteps">) {
+  const { key: chatKey, since } = route.params;
+  const activity = useHubSelect((state) => leadActivityOf(state, chatKey));
+  const doing = activity === undefined || activity.kind === "starting" ? undefined : activityLabel(activity);
+  const now = Date.now() + (useHubSelect((state) => state.skewMs) ?? 0);
   const t = useTheme();
   const session = useSession();
   // The live link itself, not just whether one is live: back from behind, a fresh link can take over from the old one
@@ -316,18 +343,18 @@ function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number
     </Pressable>
   );
   return (
-    <Animated.View entering={FadeIn.duration(200)} style={styles.steps}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.steps}>
       {view.t === "reading" ? (
         <Text style={[type.footnote, { color: t.secondary }]}>Reading its steps…</Text>
       ) : view.t === "failed" ? null : shown.length === 0 && stale === undefined ? (
-        <Text style={[type.footnote, { color: t.secondary }]}>{doing ?? "Thinking"}</Text>
+        <Text style={[type.subhead, { color: t.secondary }]}>{doing === undefined ? "No steps yet" : plainStep(doing)}</Text>
       ) : (
         // Steps whose refresh failed are no longer current: none in full voice, and why under them.
         shown.map((step, i) => (
           <View key={`${String(i)}:${step.text}`} style={styles.step}>
-            <Text style={[type.footnote, styles.stepText, { color: i === shown.length - 1 && stale === undefined ? t.label : t.secondary }]} numberOfLines={1}>
+            <Text style={[type.body, styles.stepText, { color: i === shown.length - 1 && stale === undefined ? t.label : t.secondary }]}>
               <Runs text={step.text} />
-              {step.failed === undefined ? null : <Text style={{ color: t.danger }}>{` · ${step.failed}`}</Text>}
+              {step.failed === undefined ? null : <Text style={{ color: t.quiet }}>{`, ${step.failed}`}</Text>}
             </Text>
             {since === undefined ? null : <Text style={[type.footnote, styles.count, { color: t.tertiary }]}>{turnClock(Math.min(step.at, now) - since)}</Text>}
           </View>
@@ -341,7 +368,7 @@ function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number
           {retry}
         </View>
       )}
-    </Animated.View>
+    </ScrollView>
   );
 }
 
@@ -369,7 +396,7 @@ function TryAgain({ chatKey, wake, now }: { chatKey: Key; wake: Extract<Wake, { 
           });
         }}
       >
-        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>{tryAgainLabel(wake, now)}</Text>
+        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>{tryAgainLabel(wake, now).replace(" · ", " in ")}</Text>
       </Pressable>
       {note === undefined ? null : (
         <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">
@@ -465,7 +492,7 @@ const styles = StyleSheet.create({
   count: { fontVariant: ["tabular-nums"] },
   code: { fontFamily: mono, fontSize: 13 },
   // Under the line, from the words' edge: the bot's width and the gap beside it.
-  steps: { marginLeft: BOT_SIZE + space.sm + 2, marginTop: space.xs, marginBottom: space.xs, gap: 6 },
+  steps: { padding: space.lg, gap: space.xl },
   step: { flexDirection: "row", alignItems: "baseline", gap: space.md },
   stepText: { flexShrink: 1, flexGrow: 1 },
   act: { fontWeight: "600", fontVariant: ["tabular-nums"] },

@@ -5,6 +5,7 @@
 // hub with a vault, it's only where items are imported from: fills use the vault.
 import { useState } from "react";
 import type { OnePasswordTest, OnePasswordToken } from "../../../shared/contracts";
+import { SERVICE_ACCOUNTS } from "../../../shared/signInPicker";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
@@ -20,7 +21,7 @@ import { RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
 
 /** 1Password's page that makes a service account (hub/setup's ONEPASSWORD_NEW). */
-export const SERVICE_ACCOUNTS = "https://start.1password.com/developer-tools/infrastructure-secrets/serviceaccount/";
+export { SERVICE_ACCOUNTS };
 /** The node may install the 1Password SDK on its first Test (up to 3 minutes), then asks 1Password. */
 const TEST_MS = 240_000;
 

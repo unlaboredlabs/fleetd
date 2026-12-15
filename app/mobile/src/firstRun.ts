@@ -107,8 +107,8 @@ export const firstRunSteps = (
     done: where,
   });
   const provider = providers.anthropic || providers.openai || providers.google;
-  steps.push({ id: "provider", title: provider ? "Provider Connected" : "Connect a Provider", detail: provider ? undefined : "Anthropic, OpenAI or Google, for its agents.", done: provider });
-  steps.push({ id: "bot", title: "Start a Bot", detail: "Make one, and its chat shows up here.", done: false });
+  steps.push({ id: "provider", title: provider ? "Model connected" : "Connect a model", detail: provider ? undefined : "Anthropic, OpenAI or Google", done: provider });
+  steps.push({ id: "bot", title: "Start a bot", detail: undefined, done: false });
   return steps;
 };
 

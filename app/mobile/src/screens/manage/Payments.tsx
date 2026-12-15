@@ -171,7 +171,7 @@ export function Payments({ route }: ChatInfoProps<"Payments">) {
           ) : (
             view.purchases.map((e) => {
               const line = purchaseLine(e);
-              return <ListRow key={e.requestId} title={line.shop} detail={`${listTime(e.askedAt, now)} · ${purchaseState(e)}`} value={line.amount} />;
+              return <ListRow key={e.requestId} title={line.shop} detail={`${listTime(e.askedAt, now)}, ${purchaseState(e)}`} value={line.amount} />;
             })
           )}
         </ListSection>

@@ -2,6 +2,7 @@
 // call; these say in the desktop's words what a delete does.
 import { deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
+import { agentStatus, hasEnded, recentlyEnded } from "../agent/model";
 
 /** A machine by its name; on a fleetd cloud team, its hosted runner is fleetd's computers, not a machine of the team's. */
 export const machineName = (machines: readonly Machine[], machineId: string, cloud = false): string =>
@@ -19,19 +20,6 @@ export const offFooter = (off: OffReason, admin: boolean, ask: string | null, cl
 export const subtitle = (p: ProjectSummary, _machine?: string): string => {
   const repos = p.repos?.length ?? 0;
   return repos > 1 ? `${String(repos)} repos` : repos === 1 ? "1 repo" : "Bot";
-};
-
-const STATUS: Record<AgentRow["status"], string> = {
-  queued: "Queued",
-  starting: "Starting",
-  working: "Working",
-  stalled: "Stalled",
-  idle: "Idle",
-  done: "Done",
-  failed: "Failed",
-  cancelled: "Stopped",
-  waiting: "Waiting for you",
-  parked: "Paused at the usage limit",
 };
 
 /** What an agent or task ran on, as the hub says it: its model's short name (`modelName`, from hubs with Leads and
@@ -69,14 +57,14 @@ export const modelWords = (r: RanOn): string => {
 };
 
 /** Its model and level as every screen words them (runModel); a review without a recorded run says so (reviewModel). */
-export const agentModel = (a: AgentRow): string =>
-  a.role === "reviewer" || a.role === "qa" ? reviewModel({ ...a, modelName: modelWords(a) }) : runModel(a, modelWords(a));
+export const agentModel = (run: RanOn & { role?: AgentRow["role"]; effort?: string | undefined; threadRef?: unknown }, reviewer = run.role === "reviewer" || run.role === "qa"): string => {
+  const name = modelWords(run);
+  return (reviewer ? reviewModel({ ...run, modelName: name }) : runModel(run, name)).replace(" · ", " ");
+};
 
-/** An ended agent's line under its title: what it ran on, then when it ended ("Opus 5.5 · high, ended 14:05"). */
+/** An ended agent's line under its title: what it ran on, then when it ended. */
 export const endedDetail = (model: string, at: string | undefined): string | undefined =>
   at === undefined ? (model === "" ? undefined : model) : model === "" ? `Ended ${at}` : `${model}, ended ${at}`;
-
-const ENDED = new Set<AgentRow["status"]>(["done", "failed", "cancelled"]);
 
 export type Tone = "accent" | "warning" | "danger" | "quiet";
 
@@ -88,24 +76,38 @@ export interface AgentLine {
   /** The model it runs on, by its short name ("Opus 5.5"); "" when the hub doesn't say. */
   readonly model: string;
   readonly status: string;
-  readonly tone: Tone;
+  readonly state: AgentRow["status"];
+  readonly endedAt?: string | undefined;
 }
 
-const statusTone = (s: AgentRow["status"]): Tone => (s === "working" || s === "starting" ? "accent" : s === "waiting" || s === "stalled" || s === "parked" ? "warning" : s === "failed" ? "danger" : "quiet");
+const agentLine = (row: AgentRow): AgentLine => ({
+  id: row.laneId,
+  taskId: row.taskId,
+  title: row.role === "lead" ? "Lead" : row.title.replace(/^review #/u, "Review #"),
+  model: agentModel(row),
+  state: row.status,
+  status: agentStatus(row),
+  endedAt: row.endedAt,
+});
 
 /** What runs now, the lead first, then the rest as the hub lists them; ended ones are left out (recentlyEnded lists them). */
 export const agentLines = (agents: readonly AgentRow[]): AgentLine[] =>
   agents
-    .filter((a) => !ENDED.has(a.status))
+    .filter((a) => !hasEnded(a))
     .sort((a, b) => Number(b.role === "lead") - Number(a.role === "lead"))
-    .map((a) => ({
-      id: a.laneId,
-      taskId: a.taskId,
-      title: a.role === "lead" ? "Lead" : a.title,
-      model: agentModel(a),
-      status: a.statusReason !== undefined && a.status !== "working" ? `${STATUS[a.status]}: ${a.statusReason}` : STATUS[a.status],
-      tone: statusTone(a.status),
-    }));
+    .map(agentLine);
+
+export const agentGroups = (agents: readonly AgentRow[], nowMs: number) => {
+  const attention: AgentLine[] = [];
+  const active: AgentLine[] = [];
+  const idle: AgentLine[] = [];
+  for (const agent of agentLines(agents)) {
+    if (agent.state === "idle") idle.push(agent);
+    else if (agent.state === "waiting" || agent.state === "stalled" || agent.state === "parked") attention.push(agent);
+    else active.push(agent);
+  }
+  return { attention, active, idle, finished: recentlyEnded(agents, nowMs).map(agentLine) };
+};
 
 const PHASE: Record<OrderCard["phase"], string> = {
   waiting_on_you: "Needs you",
@@ -174,7 +176,7 @@ const ORDER: Record<TodoItem["state"], number> = { doing: 0, todo: 1, done: 2 };
 export const checklist = (items: readonly TodoItem[], truncated = false): Checklist => {
   const sorted = [...items].sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.id - b.id);
   const done = items.filter((i) => i.state === "done").length;
-  const summary = truncated ? `${String(items.length - done)} open · Some completed items aren’t shown` : `${String(done)} of ${String(items.length)} done`;
+  const summary = truncated ? `${String(items.length - done)} open. Some completed items aren’t shown` : `${String(done)} of ${String(items.length)} done`;
   return {
     items: sorted.slice(0, CHECKLIST_SHOWN),
     ...(items.length === 0 ? {} : { summary }),

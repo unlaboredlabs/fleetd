@@ -99,12 +99,11 @@ export function PinnedSheet({
             <Text style={[type.subhead, styles.none, { color: t.secondary }]}>No Pinned Messages</Text>
           ) : (
             <View style={[styles.group, { backgroundColor: t.cell }]}>
-              {pins.map((pin, i) => {
+              {pins.map((pin) => {
                 const who = whoOf(pin, me, title);
                 const by = pinnedByLine(pin, me, listTime(pin.pinnedAt, now));
                 return (
                   <View key={pin.messageId}>
-                    {i === 0 ? null : <View style={[styles.separator, { backgroundColor: t.separator }]} />}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`${who}, ${pinLine(pin)}. ${by}`}
@@ -153,7 +152,6 @@ const styles = StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: space.lg, paddingRight: space.sm, paddingVertical: space.sm },
   list: { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.xxl },
   group: { borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
   row: { gap: 2, paddingHorizontal: space.lg, paddingVertical: 11 },
   rowTop: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
   who: { flex: 1, fontWeight: "600" },

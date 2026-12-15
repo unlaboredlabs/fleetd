@@ -108,7 +108,10 @@ function ChatInfo() {
       <InfoStack.Screen name="Watcher" getComponent={() => (require("./Watching") as typeof import("./Watching")).Watcher} options={pushed(t, "")} />
       <InfoStack.Screen name="Approvals" getComponent={() => (require("./Approvals") as typeof import("./Approvals")).Approvals} options={pushed(t, "Approvals")} />
       <InfoStack.Screen name="WhoMerges" getComponent={() => (require("./WhoMerges") as typeof import("./WhoMerges")).WhoMerges} options={pushed(t, "Who Merges")} />
-      <InfoStack.Screen name="Memory" getComponent={() => (require("./BotMemory") as typeof import("./BotMemory")).BotMemory} options={pushed(t, "Memory")} />
+      <InfoStack.Screen name="Memory" getComponent={() => (require("./BotMemory") as typeof import("./BotMemory")).BotMemory} options={({ route }) => pushed(t, route.params.topic ?? route.params.page ?? "Memory")} />
+      <InfoStack.Screen name="ReviewNotes" getComponent={() => (require("../pr/Council") as typeof import("../pr/Council")).ReviewNotes} options={pushed(t, "Review Notes")} />
+      <InfoStack.Screen name="ApprovalDetails" getComponent={() => (require("../ApprovalCard") as typeof import("../ApprovalCard")).ApprovalDetails} options={{ ...pushed(t, "Approval"), ...backTo(t, () => root.goBack()) }} />
+      <InfoStack.Screen name="TurnSteps" getComponent={() => (require("../WakeRow") as typeof import("../WakeRow")).TurnSteps} options={{ ...pushed(t, "Recent Steps"), ...backTo(t, () => root.goBack()) }} />
       <InfoStack.Screen name="ApprovedLog" getComponent={() => (require("./ApprovedLog") as typeof import("./ApprovedLog")).ApprovedLog} options={pushed(t, "Ran Without Asking")} />
       <InfoStack.Screen name="Payments" getComponent={() => (require("./Payments") as typeof import("./Payments")).Payments} options={pushed(t, "Payments")} />
       <InfoStack.Screen name="Skills" getComponent={() => (require("./Skills") as typeof import("./Skills")).Skills} options={pushed(t, "Skills")} />
@@ -121,7 +124,9 @@ function ChatInfo() {
       <InfoStack.Screen name="ArtifactVersions" getComponent={() => (require("../artifacts/ArtifactVersions") as typeof import("../artifacts/ArtifactVersions")).ArtifactVersions} options={pushed(t, "Versions")} />
       <InfoStack.Screen name="Dms" getComponent={() => (require("../dms/Dms") as typeof import("../dms/Dms")).Dms} options={pushed(t, "DMs Between Agents")} />
       <InfoStack.Screen name="Dm" getComponent={() => (require("../dms/Dm") as typeof import("../dms/Dm")).Dm} options={pushed(t, "DM")} />
+      <InfoStack.Screen name="AgentGroup" getComponent={() => (require("./Info") as typeof import("./Info")).AgentGroup} options={({ route }) => pushed(t, route.params.group)} />
       <InfoStack.Screen name="Agent" getComponent={() => (require("../agent/Agent") as typeof import("../agent/Agent")).Agent} options={pushed(t, "Agent")} />
+      <InfoStack.Screen name="AgentStep" getComponent={() => (require("../agent/Agent") as typeof import("../agent/Agent")).AgentStep} options={pushed(t, "Step")} />
       <InfoStack.Screen name="Pr" getComponent={() => (require("../pr/Pr") as typeof import("../pr/Pr")).Pr} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
       <InfoStack.Screen name="Computer" getComponent={() => (require("./Computer") as typeof import("./Computer")).Computer} options={pushed(t, "Computer")} />
       <InfoStack.Screen name="ComputerLog" getComponent={() => (require("./Computer") as typeof import("./Computer")).ComputerLog} options={pushed(t, "Log")} />

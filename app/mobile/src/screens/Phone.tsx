@@ -11,7 +11,7 @@ import type { HubError, MachinePhone, MachineRolesEntry, PhoneAct, PhoneHolder }
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { connectionWords, isPhone, phoneMacs, phoneStatus } from "../phone";
 import { endedSessions } from "../screen";
-import { space, type, useTheme, type Palette } from "../theme";
+import { space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { ListRow, ListSection } from "../ui/List";
@@ -95,7 +95,6 @@ export function Phone({ navigation, route }: NativeStackScreenProps<RootParams, 
   );
 }
 
-const toneOf = (t: Palette, tone: ReturnType<typeof phoneStatus>["tone"]): string => (tone === "success" ? t.success : tone === "warning" ? t.warning : tone === "danger" ? t.danger : t.tertiary);
 
 /** One Mac's phone: how it stands, the setup left, who holds it, who waits, and what this person can do. */
 function MacPhone({
@@ -113,12 +112,11 @@ function MacPhone({
   onOpen: (sessionId: string) => void;
   onDone: () => void;
 }) {
-  const t = useTheme();
   const session = useSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);
   const status = phoneStatus(phone, mac.online);
-  const words = [phone.model, phone.os === undefined ? undefined : `iOS ${phone.os}`, connectionWords(phone)].filter((w) => w !== undefined).join(" · ");
+  const words = [phone.model, phone.os === undefined ? undefined : `iOS ${phone.os}`, connectionWords(phone)].filter((w) => w !== undefined).join(", ");
   const left = phone.checks.filter((c) => !c.ok);
   const holder = phone.holder;
   const mine = holder?.you === true;
@@ -143,7 +141,7 @@ function MacPhone({
   return (
     <>
       <ListSection header={mac.name} {...(phone.problem === undefined ? {} : { footer: phone.problem })}>
-        <ListRow icon="phone" title={phone.name ?? "No iPhone plugged in"} detail={words} value={status.word} valueDot={toneOf(t, status.tone)} />
+        <ListRow icon="phone" title={phone.name ?? "No iPhone plugged in"} detail={words} value={status.word} issue={status.tone === "warning" || status.tone === "danger" ? status.tone : undefined} />
         {holder === undefined ? null : <Holder holder={holder} now={now} sessionId={watchable(holder.sessionId)} onOpen={onOpen} />}
         {holder === undefined || mine ? null : <ListRow title="End the lend" detail="The next in line gets the iPhone." onPress={() => void act("end")} chevron={false} off={busy} />}
         {mine || taken || waiting ? (
@@ -189,7 +187,7 @@ function Holder({ holder, now, sessionId, onOpen }: { holder: PhoneHolder; now: 
   const who = holder.you === true ? "You" : holder.title;
   const line = [holder.since === undefined ? undefined : `since ${bubbleTime(holder.since, now)}`, holder.app, holder.paused === true ? "a person has control" : undefined]
     .filter((w) => w !== undefined)
-    .join(" · ");
+    .join(", ");
   const body = (
     <View style={styles.holder}>
       {sessionId === undefined ? null : (

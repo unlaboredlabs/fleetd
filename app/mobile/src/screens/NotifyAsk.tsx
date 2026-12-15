@@ -3,15 +3,16 @@
 // opened), never straight after sign-in, a sheet says what notifications bring and asks; only Turn On Notifications brings iOS's prompt, and a yes registers the device with
 // the workspace. Not Now is kept, so the sheet never comes back by itself: Settings' Notifications row asks later.
 // Never shown while notifications were already answered, either way.
+import type { NavigationContainerRef } from "@react-navigation/native";
 import * as Notifications from "expo-notifications";
 import { File, Paths } from "expo-file-system";
 import { useEffect, useRef, useState } from "react";
 import { Modal, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEVICE } from "../device";
-import { useHubSelect, useSession } from "../hubContext";
+import { useHubSelect, useSession, type RootParams } from "../hubContext";
 import { askNotifications } from "../notifications";
-import { worthNotifying } from "../notifyWhen";
+import { notificationPlace, worthNotifying, type NotificationPlace } from "../notifyWhen";
 import { space, type, useTheme } from "../theme";
 import { Being } from "../ui/Being";
 import { Button } from "../ui/Button";
@@ -33,16 +34,26 @@ const keepAnswer = (): void => {
     .catch(() => undefined);
 };
 
-export function NotifyAsk() {
+export function NotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const session = useSession();
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const opened = useRef(Date.now());
+  const [place, setPlace] = useState<NotificationPlace>("before");
+  useEffect(() => {
+    const read = () => {
+      if (!nav.isReady()) return;
+      const screen = nav.getRootState()?.routes.at(-1)?.name;
+      setPlace((previous) => notificationPlace(previous, screen));
+    };
+    read();
+    return nav.addListener("state", read);
+  }, [nav]);
   const due = useHubSelect((st) => st.hub.phase === "live" && worthNotifying(st, opened.current)) === true;
   useEffect(() => {
-    if (!due || keptAnswer() || process.env.EXPO_PUBLIC_FLEETD_SCREENS === "1") return;
+    if (place !== "left" || !due || keptAnswer() || process.env.EXPO_PUBLIC_FLEETD_SCREENS === "1") return;
     let on = true;
     // A moment after it came, so the reply or the question shows first.
     const timer = setTimeout(() => {
@@ -56,7 +67,7 @@ export function NotifyAsk() {
       on = false;
       clearTimeout(timer);
     };
-  }, [due]);
+  }, [due, place]);
   const close = () => {
     keepAnswer();
     setShown(false);
@@ -73,7 +84,7 @@ export function NotifyAsk() {
         close();
       });
   };
-  if (!shown) return null;
+  if (!shown || place !== "left") return null;
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
       <SheetRoom style={[styles.sheet, { backgroundColor: t.bg, paddingBottom: insets.bottom + space.lg }]}>

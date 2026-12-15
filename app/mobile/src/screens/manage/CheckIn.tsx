@@ -50,7 +50,7 @@ export function CheckIn({ chatKey, live }: { chatKey: string; live: boolean }) {
         <ListRow
           title={CHECKIN_TITLE}
           icon="calendar"
-          {...(on ? { detail: ["Daily at 09:00", last].filter(Boolean).join(" · ") } : {})}
+          {...(on ? { detail: ["Daily at 09:00", last].filter(Boolean).join(", ") } : {})}
           accessory={<Switch value={on} disabled={!live || locked || busy} onValueChange={(v) => void toggle(v)} accessibilityLabel={CHECKIN_TITLE} />}
         />
       </ListSection>

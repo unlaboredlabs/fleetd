@@ -42,7 +42,7 @@ export function NewProject({ navigation }: Props) {
   // Who merges its PRs, picked on the line over Create: You (people) unless the person lets fleetd merge them.
   const [merges, setMerges] = useState<"people" | "fleetd">("people");
   const mergesNow = useRef(merges);
-  mergesNow.current = merges;
+  mergesNow.current = repos.length === 0 ? "people" : merges;
 
   // The bot and its repos, as the desktop makes them: messages in, its calls out.
   const flow = useRef<CreateState>({ ...initialCreate, live: state.hub.phase === "live" });
@@ -262,13 +262,15 @@ export function NewProject({ navigation }: Props) {
           <ActivityIndicator color={t.secondary} />
         </View>
       ) : null}
-      <MergesLine
-        merges={merges}
-        onFlip={() => {
-          haptics.select();
-          setMerges((now) => (now === "people" ? "fleetd" : "people"));
-        }}
-      />
+      {repos.length === 0 ? null : (
+        <MergesLine
+          merges={merges}
+          onFlip={() => {
+            haptics.select();
+            setMerges((now) => (now === "people" ? "fleetd" : "people"));
+          }}
+        />
+      )}
       <Problem text={refused ?? (live ? block : NOT_CONNECTED)} />
       {found.value?.ok === false && adding !== null ? <Problem text={`Nothing found to suggest: ${errorWords(found.value.error)}`} /> : null}
       {d !== null && d.problems.length > 0 && adding !== null && list.length === 0 ? <Note>{d.problems.map((p) => errorWords(p)).join(" ")}</Note> : null}

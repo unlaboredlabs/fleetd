@@ -14,6 +14,7 @@ import type { WorktreeSetup } from "../../shared/contracts.ts";
 import type { Plan } from "./setup.ts";
 import { git } from "./index.ts";
 import { INSTALLS } from "./lockfiles.ts";
+import { recordOutputs } from "./outputs.ts";
 
 export const KEEP = 2;
 /** A warm target older than this is pruned: its dependencies are likely stale by then. */
@@ -150,7 +151,10 @@ export async function take(home: string, root: string, worktree: string): Promis
       return false;
     }
   });
-  if (got) await touch(worktree);
+  if (got) {
+    await recordOutputs(worktree).catch(console.warn);
+    await touch(worktree);
+  }
   return got;
 }
 

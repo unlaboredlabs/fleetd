@@ -104,9 +104,13 @@ the CocoaPods check shows the command to run:
 /opt/homebrew/bin/brew install cocoapods
 ```
 
-### Keep it awake {#awake}
+### Working while locked {#awake}
 
-Keep the screen lock and FileVault on. In **Energy**, turn on **Prevent automatic sleeping when the display is off**.
+fleetd keeps the Mac awake, not the display. Builds, simulators and shell jobs don't need an unlocked screen.
+Agents can use `agent_desktop` to read an app's accessibility tree and act on its controls without moving the pointer.
+Physical clicks, keys and screenshots need an unlocked display. Keep your screen lock and FileVault on.
+In **Energy**, turn on **Prevent automatic sleeping when the display is off**.
+
 After a restart, follow the sign-in notice on the machine page. A locked disk must be unlocked before fleetd can start.
 
 ### A user of its own {#own-user}
@@ -308,7 +312,7 @@ The Mac's page, the menu bar icon on the Mac and `fleetd doctor` show what's wro
 | Developer tools | The [Xcode block](#xcode) |
 | Xcode | Install it from the App Store, or select it with `sudo xcode-select -s` |
 | iOS runtime | `xcodebuild -downloadPlatform iOS` |
-| Screen lock, sleep | [Keep it awake](#awake) |
+| Screen lock, sleep | [Working while locked](#awake) |
 | Notifications | Allow fleetd in System Settings › Notifications |
 | Local Network | For a local workspace, check fleetd in Privacy & Security › Local Network and check the connection |
 | Automation, Full Disk Access | Not required: fleetd uses Accessibility and its own files. Leave these off. |

@@ -28,8 +28,8 @@ export function PrCard({ repo, number, title, onOpen }: { repo: string; number: 
       {({ pressed }) => (
         <Card style={[styles.card, pressed && styles.pressed]}>
           <View style={styles.top}>
-            <View style={[styles.tile, { backgroundColor: t.success }]}>
-              <Icon name="pr" size={18} color="#FFFFFF" weight="semibold" />
+            <View style={[styles.tile, { backgroundColor: t.fillQuiet }]}>
+              <Icon name="pr" size={18} color={t.label} weight="semibold" />
             </View>
             <View style={styles.grow}>
               <Text style={[type.subhead, styles.strong, { color: t.label }]} numberOfLines={2}>
@@ -42,13 +42,8 @@ export function PrCard({ repo, number, title, onOpen }: { repo: string; number: 
             <Icon name="chevron" size={14} color={t.tertiary} weight="semibold" />
           </View>
           {facts === undefined ? null : (
-            <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={2} testID="pr-card-facts">
-              {facts.parts.map((f, i) => (
-                <Text key={i} style={f.tone === "warning" ? { color: t.warning } : f.tone === "danger" ? { color: t.danger } : undefined}>
-                  {i === 0 ? "" : " · "}
-                  {f.text}
-                </Text>
-              ))}
+            <Text style={[type.footnote, { color: t.quiet }]} numberOfLines={1} testID="pr-card-facts">
+              {facts.parts.map((fact) => fact.text).join(", ").replace(/ · /gu, ", ")}
             </Text>
           )}
           {first === undefined || state.hub.phase !== "live" ? null : (

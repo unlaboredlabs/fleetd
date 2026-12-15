@@ -42,7 +42,7 @@ const told = (hub: HubState, restart: Restart | null, update: HubUpdateData | un
   const at = updatedAt(restart, update, now);
   if (at === undefined) return null;
   const to = restart?.t === "updated" ? restart.to : hub.phase === "live" ? hub.version : update?.to;
-  return { kind: "current", title: "Updated", ...(to === undefined ? {} : { detail: `fleetd ${versionLabel(to)}` }), rows: [], updatedAt: at };
+  return { kind: "current", title: "Updated", ...(to === undefined ? {} : { detail: `fleetd ${versionLabel(to).replace(/ · /gu, " ")}` }), rows: [], updatedAt: at };
 };
 
 /**
@@ -76,5 +76,5 @@ export const updateSection = ({ admin, hub, machines, run, flow, ready, auto, re
  */
 export const shortVersion = (version: string): string => {
   const [channel, when] = versionLabel(version).split(" · ");
-  return channel === "Edge" && when !== undefined ? `Edge · ${when.replace(/ UTC$/u, "")}` : (channel ?? version);
+  return channel === "Edge" && when !== undefined ? `Edge ${when.replace(/ UTC$/u, "")}` : (channel ?? version);
 };

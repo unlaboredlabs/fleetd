@@ -40,6 +40,7 @@ import { useBeside, useStrip } from "../ui/pane";
 import { SheetRoom } from "../ui/StripRoom";
 import { linkStatus } from "../link";
 import { chatStatus } from "../chatStatus";
+import { chatStarters } from "../chatView";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs } from "../prefsStore";
@@ -1002,7 +1003,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
               ListHeaderComponent={listHeader}
-              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} code={(project?.repos?.length ?? 0) > 0} onPick={(s) => now.current.send(s)} /> })}
+              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={chatStarters(project?.repos)} onPick={(s) => now.current.send(s)} /> })}
               // The list is upside down: its footer is the top, under the clear header.
               ListFooterComponent={listFooter}
               renderItem={renderRow}
@@ -1128,15 +1129,12 @@ const SHEET_GONE_MS = 350;
 const stopId = (): string => `stop-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
 /** A chat with nothing in it yet: who it is, and a few things to say to start. Turned upright: the list is upside down. */
-function EmptyThread({ picture, title, code, onPick }: { picture: Pictured | undefined; title: string; code: boolean; onPick: (text: string) => void }) {
+function EmptyThread({ picture, title, starters, onPick }: { picture: Pictured | undefined; title: string; starters: readonly string[]; onPick: (text: string) => void }) {
   const t = useTheme();
-  // A project with no repo yet starts on what it can do for you; one with repos, on its code.
-  const starters = code ? ["What are you working on?", "Show me the open pull requests", "What failed in CI?"] : ["What can you do for me?", "Remind me every Friday to plan my week", "How are my projects going?"];
   return (
     <View style={styles.emptyThread}>
       <Avatar name={title} size={88} picture={picture} />
-      <Text style={[type.title2, { color: t.label }]}>{title}</Text>
-      <Text style={[type.subhead, styles.center, { color: t.secondary }]}>{code ? "Tell the lead what to work on, or start with one of these." : "Ask it anything, or start with one of these."}</Text>
+      <Text style={[type.title3, styles.center, { color: t.label }]}>What would you like to do?</Text>
       <View style={styles.starters}>
         {starters.map((s) => (
           <Pressable
@@ -2089,7 +2087,7 @@ function PreviewCard({ name, label, port }: { name: string; label: string | unde
       .finally(() => setBusy(false));
   };
   const title = label ?? (port === undefined ? "Preview" : `Preview of port ${String(port)}`);
-  const line = busy ? (restart ? "Restarting…" : "Opening…") : stopped !== undefined ? "Preview stopped" : port === undefined ? "Open Preview" : `Port ${String(port)} · Open Preview`;
+  const line = busy ? (restart ? "Restarting…" : "Opening…") : stopped !== undefined ? "Preview stopped" : port === undefined ? "Open Preview" : `Open Preview on Port ${String(port)}`;
   return (
     <Pressable
       accessibilityRole={restart ? "button" : "link"}

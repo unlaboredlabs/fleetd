@@ -23,7 +23,7 @@ export const approvedRows = (rows: ReadonlyArray<ApprovedRow>, now: Clock, open:
       <ListRow
         key={`${e.at}-${String(i)}`}
         title={e.what.replace(/`/gu, "")}
-        detail={`${listTime(e.at, now)} · ${logWhy(e)}`}
+        detail={`${listTime(e.at, now)}, ${logWhy(e)}`}
         {...(times === undefined ? {} : { value: times })}
         {...(messageId === undefined ? {} : { onPress: () => open(messageId) })}
       />
@@ -77,9 +77,9 @@ export function ApprovedLog({ navigation, route }: ChatInfoProps<"ApprovedLog">)
       {pages === undefined ? (
         first.value === undefined ? <ActivityIndicator style={{ marginTop: space.xl }} color={t.secondary} /> : null
       ) : (
-        <ListSection footer="Each action the safety check let through, or that ran in YOLO mode, newest first, with the reason.">
+        <ListSection plain>
           {pages.log.length === 0
-            ? [<ListRow key="none" title="Nothing yet" valueColor={t.secondary} />]
+            ? [<ListRow key="none" title="Nothing yet" />]
             : approvedRows(foldApproved(pages.log), now, (messageId) => navigation.navigate("Chat", { key, messageId }))}
         </ListSection>
       )}

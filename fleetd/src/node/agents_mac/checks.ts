@@ -6,6 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import type { LocalTailscale } from "../../shared/tailnet_local.ts";
 import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
+import { parse as consoleUsers } from "../desktop/mac/console.ts";
 import { clip, health, type MacCheck, type MacCheckId, type MacHealth, user } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import type { ToolsState } from "./tools.ts";
@@ -81,7 +82,7 @@ export function run(probe: Probe): MacHealth {
     tools(probe.tools()),
     cocoapods(probe.pods()),
     keepAwake(probe.awake(), sleepMinutes(probe.run("pmset", ["-g"]))),
-    screenLock(lockDelay(probe.run("sysadminctl", ["-screenLock", "status"])), consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
+    screenLock(consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
     ...tailscaleChecks(probe.tailscale()),
   ]);
 }
@@ -325,44 +326,18 @@ export function cocoapods(pods: Pods): MacCheck {
   );
 }
 
-/** System Settings › Lock Screen, where "Require password after screen saver begins or display is turned off" is. */
-export const LOCK_PANE = "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension";
-
-/** `sysadminctl -screenLock status`: the seconds before macOS asks for the password once the display is off (0: at
- * once), null when it never does, undefined unread. */
-export function lockDelay(ran: Ran): number | null | undefined {
-  if (/screenLock is off/u.test(ran.out)) return null;
-  const m = /screenLock delay is (\d+) seconds/u.exec(ran.out);
-  if (m) return Number(m[1]);
-  return /screenLock (delay )?is immediate/u.test(ran.out) ? 0 : undefined;
-}
-
 /** Whether the Mac's screen is locked now, from `ioreg -n Root -d1 -a` (IOConsoleLocked); undefined unread. */
 export function consoleLocked(ran: Ran): boolean | undefined {
+  try {
+    const active = consoleUsers(ran.out).find((session) => session.onConsole);
+    if (active) return active.locked;
+  } catch {}
   const m = /<key>IOConsoleLocked<\/key>\s*<(true|false)\/>/u.exec(ran.out);
   return m ? m[1] === "true" : undefined;
 }
 
-/**
- * The lock screen: while it shows, apps' new windows don't, and agents' clicks and keys land on it (Nov 22, the Mac
- * mini locked 5 min after its display went off). Locked now, it fails until someone unlocks it; a password asked
- * after the display goes off warns, with the one switch that stops it.
- */
-export function screenLock(delay: number | null | undefined, locked: boolean | undefined): MacCheck {
-  if (locked === true) {
-    return check("screen_lock", "fail", "The Mac's screen is locked, so apps' windows don't show and agents' clicks land on the lock screen.", {
-      label: "Unlock it at the Mac or over Screen Sharing, then set Require password to Never in System Settings › Lock Screen",
-    });
-  }
-  if (delay !== null && delay !== undefined) {
-    const when = delay === 0 ? "as soon as" : `${String(Math.round(delay / 60))} min after`;
-    return check("screen_lock", "warn", `The screen locks ${when} the display turns off, and agents' windows and clicks stop at the lock screen.`, {
-      label: "Set Require password after screen saver begins or display is turned off to Never in System Settings › Lock Screen",
-      command: `open "${LOCK_PANE}"`,
-    });
-  }
-  if (delay === null) return check("screen_lock", "ok", "The screen never locks by itself.");
-  return check("screen_lock", "unknown", "The node couldn't read the lock screen's setting.");
+export function screenLock(locked: boolean | undefined): MacCheck {
+  return check("screen_lock", "ok", `${locked ? "Locked. " : ""}Builds, simulators and headless app actions can run with the screen locked. Display input waits for unlock.`);
 }
 
 /** System Settings › Energy, where a desktop Mac's "Prevent automatic sleeping" is. */
@@ -471,7 +446,7 @@ export async function readMac(held: string | undefined, tools: ToolsState, tails
   const has = (name: string) => HOMEBREW_BINS.map((bin) => `${bin}/${name}`).find((p) => existsSync(p));
   const pod = has("pod");
   // The Mac's sleep and lock settings and whether it is locked now, read back by their checks from the recorded runs.
-  const settings = Promise.all([go("pmset", ["-g"]), go("sysadminctl", ["-screenLock", "status"]), go("ioreg", ["-n", "Root", "-d1", "-a"])]);
+  const settings = Promise.all([go("pmset", ["-g"]), go("ioreg", ["-n", "Root", "-d1", "-a"])]);
   const [selected, , , console, podRan] = await Promise.all([
     go("xcode-select", ["-p"]),
     go("dseditgroup", ["-o", "checkmember", "-m", who, "_developer"]),

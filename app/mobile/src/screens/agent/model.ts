@@ -1,7 +1,7 @@
 // One agent's page on the phone (Agent.tsx), from the workspace's answers: its head line while it works and once it
 // ends, its steps as rows, and which of a bot's agents its Info lists. Pure, so the tests pin them; the finished
 // words are the desktop's (shared/finished.ts).
-import { changeStat, doingWords, endedWord, fileParts, ranFor, sentenceCase, type AgentRow, type Task, type WorkStep } from "../../desktop";
+import { activityLabel, changeStat, endedWord, fileParts, plainStep, ranFor, sentenceCase, stepLabel, type AgentRow, type Task, type WorkStep } from "../../desktop";
 
 /** Its report as its page lays it out: its words, and each file or picture it put in the chat (chat_file) as a card. */
 export type ReportPiece =
@@ -29,30 +29,75 @@ export const reportPieces = (result: NonNullable<Task["result"]>): readonly Repo
 const ENDED = new Set<AgentRow["status"]>(["done", "failed", "cancelled"]);
 export const hasEnded = (row: Pick<AgentRow, "status">): boolean => ENDED.has(row.status);
 
-/** Its head's line once it ended: "Finished · ran 12m 40s", "Stopped". */
 export const endedLine = (task: Pick<Task, "state" | "startedAt" | "endedAt" | "createdAt">): string | undefined => {
   const word = endedWord(task.state);
   if (word === undefined) return undefined;
   const ran = ranFor(task);
-  return ran === undefined ? word : `${word} · ran ${ran}`;
+  return ran === undefined ? word : `${word} in ${ran}`;
 };
 
-/** What it does now, in a sentence: "Editing `app.ts`" as "Editing app.ts"; undefined when nothing is known. */
-export const nowWords = (row: Pick<AgentRow, "live">): string | undefined => {
-  const a = row.live?.activity?.activity;
-  return a === undefined ? undefined : sentenceCase(doingWords(a)).replace(/`/gu, "");
+const idleWords = (reason: string): string => {
+  const merge = /\/pull\/(\d+) \(until it merges\)/iu.exec(reason);
+  if (merge !== null) return `Waiting on #${merge[1]} to merge`;
+  if (/until it merges/iu.test(reason)) return "Waiting for a merge";
+  if (/wait_ci|\/actions\/runs\//iu.test(reason)) return "Waiting on CI";
+  if (/\bmerge\b/iu.test(reason)) return "Waiting for a merge";
+  if (/pre-?push|\b(checks?|tests?|typecheck|lint)\b/iu.test(reason)) return "Running checks";
+  if (/\bCI\b/u.test(reason)) return "Waiting on CI";
+  if (/\bbuild/iu.test(reason)) return "Building";
+  if (/\bdeploy/iu.test(reason)) return "Waiting for deployment";
+  if (/\bbenchmark/iu.test(reason)) return "Running a benchmark";
+  if (/\bMonitor/iu.test(reason)) return "Waiting for a background job";
+  if (/^its box is still up/iu.test(reason)) return "Still running on fleetd’s computers";
+  return "Idle";
 };
 
-/** A step as a row: what it said, or what it did (its verb, then the command or path in full). */
+const STATUS = {
+  queued: "Queued", starting: "Starting", working: "Working", stalled: "Stalled", idle: "Idle",
+  done: "Finished", failed: "Failed", cancelled: "Stopped", waiting: "Waiting for you", parked: "Paused at the usage limit",
+};
+
+export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "live">): string => {
+  const reason = row.statusReason ?? "";
+  if (row.status === "idle") return idleWords(reason);
+  if (row.status === "queued") {
+    const offline = /^machine (\S+) is offline$/u.exec(reason);
+    if (offline) return `Waiting for ${offline[1]} to reconnect`;
+    const disk = /^disk: no room for another agent on (.+?) until/u.exec(reason);
+    if (disk) return `Waiting for disk space on ${disk[1]}`;
+    if (/^disk:/u.test(reason)) return "Waiting for disk space";
+    const cap = /^(?:machine cap|fleet cap|Max agents): (\d+ of \d+) running(?: on (.+?) \()?/u.exec(reason);
+    if (cap) return `${cap[2] ?? "Waiting for a slot"}, ${cap[1]} busy`;
+    const hosted = /(?:hosted sandboxes|fleetd's computers) are full: (\d+ of \d+)/u.exec(reason);
+    if (hosted) return `Waiting for a computer, ${hosted[1]} busy`;
+    if (/wait_ci|\bMonitor\b/u.test(reason)) return idleWords(reason);
+    const words = plainStep(reason).replace(/https?:\/\/\S+/giu, "").replace(/\s*·\s*/gu, ", ").trim();
+    if (words) return sentenceCase(words.replace(/^waits for a sign-in:/u, "Waiting for sign-in:"));
+  }
+  if (row.status === "parked") {
+    const why = reason.startsWith("proxy has no account") ? "No proxy account" : reason.includes("your proxy") ? "Proxy limit" : "Usage limit";
+    const next = /(?:resumes|checking again at) \d\d:\d\d/u.exec(reason)?.[0];
+    return next === undefined ? `${why}, retrying shortly` : `${why}, ${next} UTC`;
+  }
+  const activity = row.live?.activity?.activity;
+  if (row.status === "working" && activity !== undefined && activity.kind !== "starting") return plainStep(activityLabel(activity) ?? "Working");
+  return STATUS[row.status];
+};
+
+export const agentHeadline = (row: AgentRow | undefined, ended: Task | undefined): string | undefined => {
+  if (row?.status === "idle") return agentStatus(row);
+  if (ended !== undefined) return endedLine(ended);
+  return row === undefined ? undefined : agentStatus(row);
+};
+
 export interface StepRowWords {
   readonly id: string;
   readonly title: string;
   readonly detail?: string;
   readonly failed: boolean;
+  readonly failure?: string | undefined;
   readonly said: boolean;
 }
-
-const VERB: Record<string, readonly [string, string]> = { command: ["Running", "Ran"], file_change: ["Editing", "Edited"], tool_call: ["Using", "Used"] };
 
 export const stepRow = (step: WorkStep): StepRowWords | undefined => {
   if (step.kind === "message") {
@@ -63,11 +108,9 @@ export const stepRow = (step: WorkStep): StepRowWords | undefined => {
   const a = step.action;
   const summary = a.summary.trim();
   if (summary === "") return undefined;
-  const [running, done] = VERB[a.kind] ?? ["", ""];
-  const failed = a.failed ? (a.exitCode === undefined ? " · failed" : ` · failed, exit ${String(a.exitCode)}`) : "";
-  if (a.kind === "file_change") return { id: step.id, title: `${a.status === "running" ? running : done} ${fileParts(summary).name}${failed}`, detail: summary, failed: a.failed, said: false };
-  if (running === "") return { id: step.id, title: summary, failed: a.failed, said: false };
-  return { id: step.id, title: `${a.status === "running" ? running : done}${failed}`, detail: summary, failed: a.failed, said: false };
+  const label = stepLabel(step);
+  const title = label === undefined ? (a.status === "running" ? "Working" : "Worked") : plainStep(label.text);
+  return { id: step.id, title, ...(title === summary ? {} : { detail: summary }), failed: a.failed, failure: label?.failed, said: label?.prose === true && !a.failed };
 };
 
 /** A changed file as a row: its name, its folder, its lines. */
@@ -76,9 +119,8 @@ export const fileRow = (f: { path: string; additions: number; deletions: number 
   return { title: name, detail: dir === "" ? undefined : dir, value: changeStat(f.additions, f.deletions) || "binary" };
 };
 
-/** The agents a bot's Info lists under the working ones: those that ended in the last day, newest first, at most 5. */
+/** All the agents that ended in the last day, newest first. */
 export const recentlyEnded = (agents: readonly AgentRow[], nowMs: number): AgentRow[] =>
   agents
     .filter((a) => a.role !== "lead" && hasEnded(a) && a.taskId !== undefined && nowMs - Date.parse(a.endedAt ?? "") < 86_400_000)
-    .sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? ""))
-    .slice(0, 5);
+    .sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? ""));

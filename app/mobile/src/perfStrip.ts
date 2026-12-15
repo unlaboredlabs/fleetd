@@ -29,6 +29,6 @@ export function stripOf(now: PerfNow | undefined, kind: Kind): Strip {
   const cpu = value("CPU");
   const brief = [now === undefined ? undefined : `${String(now.viewer.drawn)}/s`, value("Round trip"), cpu === undefined ? undefined : `CPU ${cpu}`]
     .filter((x) => x !== undefined)
-    .join(" · ");
+    .join(", ");
   return { verdict: verdictOf(now, MAX_FPS), brief, rows };
 }

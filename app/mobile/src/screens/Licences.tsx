@@ -23,7 +23,7 @@ const updateWords = (): string => {
   if (!Updates.isEnabled) return "Off";
   if (Updates.isEmbeddedLaunch || Updates.createdAt === null) return "Built in";
   const made = Updates.createdAt.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  return Updates.updateId === null ? made : `${made} · ${Updates.updateId.slice(0, 8)}`;
+  return Updates.updateId === null ? made : `${made}, ${Updates.updateId.slice(0, 8)}`;
 };
 
 /** The build, as TestFlight and the App Store name it, "0.9.214 (214)": from its own Info.plist, never the
@@ -55,7 +55,7 @@ export function About({ navigation }: SettingsProps<"About">) {
       </ListSection>
       <ListSection header="Open Source Licences" footer="fleetd itself is under the MIT licence.">
         {notices.packages.map((p) => (
-          <ListRow key={p.name} title={p.name} detail={`${p.version} · ${p.license || "Licence not stated"}`} onPress={() => navigation.navigate("Licence", { name: p.name })} />
+          <ListRow key={p.name} title={p.name} detail={`${p.version}, ${p.license || "Licence not stated"}`} onPress={() => navigation.navigate("Licence", { name: p.name })} />
         ))}
       </ListSection>
       <ListSection header="Built into React Native">

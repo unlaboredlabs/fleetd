@@ -12,6 +12,7 @@ import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
 import { GoogleSignIn } from "./GoogleSignIn";
+import { useModelSetup } from "./useModelSetup";
 import { machineName } from "./manage/model";
 import { confirmDestructive, errorWords, Problem, useRead } from "./manage/parts";
 
@@ -31,6 +32,11 @@ export function Google() {
   const t = useTheme();
   const { state, paired } = useHub();
   const google = useGoogle();
+  const { connected } = useModelSetup();
+  const signedIn = () => {
+    google.reload();
+    connected();
+  };
   if (google.reading) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
   const keyIn = google.status?.keyIn ?? [];
   return (
@@ -42,7 +48,7 @@ export function Google() {
       refreshControl={<RefreshControl refreshing={false} onRefresh={google.reload} tintColor={t.secondary} />}
     >
       {google.machines.map((m) => (
-        <GoogleSignIn key={m.machineId} machineId={m.machineId} name={machineName(state.machines, m.machineId, paired.cloud === true)} signedIn={m.signedIn} onSigned={google.reload} />
+        <GoogleSignIn key={m.machineId} machineId={m.machineId} name={machineName(state.machines, m.machineId, paired.cloud === true)} signedIn={m.signedIn} onSigned={signedIn} />
       ))}
       <GeminiKeySection teamKey={google.status?.teamKey} onSaved={google.reload} />
       {keyIn.length === 0 ? null : (
@@ -61,6 +67,7 @@ export function Google() {
  * machine's box key before it leaves the phone (gemini_key_set), and its endpoint; Remove once it is set.
  */
 function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined; onSaved: () => void }) {
+  const { fromSettings, connected } = useModelSetup();
   const t = useTheme();
   const { session, state } = useHub();
   const [key, setKey] = useState("");
@@ -89,6 +96,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
     setKey("");
     setEndpoint(null);
     onSaved();
+    connected();
   };
   const remove = () =>
     confirmDestructive({
@@ -128,7 +136,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
     <>
       <ListSection header="Gemini API Key" {...(words.footer === undefined ? {} : { footer: words.footer })}>
         {field({ value: key, onChangeText: setKey, placeholder: teamKey === undefined ? "API Key" : "New API Key", label: "Gemini API key", secure: true })}
-        {field({ value: shown, onChangeText: setEndpoint, placeholder: "Endpoint (Google's own)", label: "Gemini endpoint" })}
+        {fromSettings || teamKey?.endpoint ? field({ value: shown, onChangeText: setEndpoint, placeholder: "Endpoint (Google's own)", label: "Gemini endpoint" }) : null}
         <ListRow title={busy === "save" ? "Saving…" : "Save"} {...(busy === null && changed ? { onPress: () => void save() } : {})} chevron={false} />
         {teamKey === undefined ? null : <ListRow title={busy === "remove" ? "Removing…" : "Remove"} destructive {...(busy === null ? { onPress: remove } : {})} chevron={false} />}
       </ListSection>
