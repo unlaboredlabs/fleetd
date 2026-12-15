@@ -259,6 +259,22 @@ test("a fresh Mac defers its first simulator build until setup is ready", async 
   expect(builds).toBe(1);
 });
 
+test("another boot delays making the golden without recording a failed boot", async () => {
+  const { dir: home, done } = tempHome();
+  cleanups.push(done);
+  let busy = true;
+  const simulators = new Simulators(home, { enabled: true, warm: 0 }, {
+    prepare: async () => writeGolden(home),
+  });
+  simulators.reserveBoot = () => busy ? undefined : () => {};
+  await simulators.start();
+  await until(() => !simulators.preparing());
+  expect(simulators.usable()).toBe(false);
+  busy = false;
+  expect(() => simulators.lendOrWait()).toThrow("still making");
+  await until(() => simulators.usable());
+});
+
 test("the managed pool waits for fresh Developer Tools access and Xcode before warming, then resumes", async () => {
   const { setup, simulators, sims, runners } = await mac({ warm: 1, checking: true, freeBytes: () => LOW_FREE + 4e9 });
   await until(() => simulators.usable());

@@ -255,7 +255,7 @@ export class Simulators {
       this.options.prepare ?? ((home: string, type?: string) => before().then(() => prepare(home, type, this.simctl, this.clones)));
     const prepareGolden = async () => {
       const release = this.reserveBoot?.(false);
-      if (this.reserveBoot && !release) throw new Error("Another simulator is booting on this Mac.");
+      if (this.reserveBoot && !release) return undefined;
       try {
         return await make(this.home, this.config.deviceType);
       } finally {
@@ -265,6 +265,10 @@ export class Simulators {
     void prepareGolden().then(
       (golden) => {
         writeState(this.home, { preparing: false });
+        if (!golden) {
+          this.prep = { at: "wanted" };
+          return;
+        }
         this.templates = new Templates(templatesPath(this.home));
         this.ready(golden);
       },
