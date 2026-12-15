@@ -16,13 +16,21 @@ export function mountedUnder(path: string, mounts: string[]): boolean {
 async function dockerRuntimeAbsent(): Promise<boolean> {
   if (process.platform !== "linux" && process.platform !== "darwin") return false;
   if (process.platform === "linux" && /\bhidepid=(?!0\b|off\b)/.test(readFileSync("/proc/self/mountinfo", "utf8"))) return false;
-  const snapshot = await exec(["ps", "-A", "-ww", "-o", "pid=,comm="], 10_000);
+  const snapshot = await exec(["ps", "-A", "-ww", "-o", "pid=,ppid=,comm="], 10_000);
   if (snapshot.error) return false;
-  const seen = new Set<number>();
+  const seen = new Map<number, { parent: number; name: string }>();
   for (const row of snapshot.stdout.trim().split("\n")) {
-    const match = /^\s*(\d+)\s+(.+)$/.exec(row);
-    if (!match || /containerd-shim|com\.docker\.(back|vmm|virtualization|driver)|hyperkit|qemu-system-|com\.apple\.Virtualization\.VirtualMachine/i.test(row)) return false;
-    seen.add(Number(match[1]));
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(row);
+    if (!match) return false;
+    seen.set(Number(match[1]), { parent: Number(match[2]), name: basename(match[3]!.trim()) });
+  }
+  for (const { parent, name } of seen.values()) {
+    if (process.platform === "darwin") {
+      if (/^com\.docker\.(backend|vmm|virtualization|driver)(\.|$)/i.test(name)) return false;
+    } else if (/^(containerd-shim(-.*)?|runc)$/.test(name)) {
+      const owner = seen.get(parent);
+      if (!owner || parent === 1 || owner.name === "containerd" || owner.name === "dockerd") return false;
+    }
   }
   return seen.has(1) && seen.has(process.pid);
 }

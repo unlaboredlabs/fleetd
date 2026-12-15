@@ -13,7 +13,7 @@ test("a bind mount holds the whole checkout but not a similarly named one", () =
   expect(mountedUnder("/work/devbox", ["/work/devbox-2/data"])).toBe(false);
 });
 
-test("an unavailable Docker API permits cleanup only when no live runtime can hold a bind", async () => {
+test("an unavailable Docker API keeps possible bind holders but an unrelated QEMU guest permits cleanup", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
@@ -25,26 +25,35 @@ test("an unavailable Docker API permits cleanup only when no live runtime can ho
     process.env.PATH = `${home.dir}:${saved}`;
     const docker = join(home.dir, "docker");
     const ps = join(home.dir, "ps");
-    const idle = `#!/bin/sh\necho '1 init'\necho '${process.pid} bun'\n`;
+    const idle = `#!/bin/sh\necho '1 0 init'\necho '${process.pid} 1 bun'\n`;
     writeFileSync(docker, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await protectStorage(dir);
     writeFileSync(docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' >&2\nexit 1\n");
+    writeFileSync(ps, `${idle}echo '42 1 qemu-system-x86'\n`, { mode: 0o755 });
+    await protectStorage(dir);
     for (const snapshot of [
-      `${idle}echo '42 containerd-shim'`,
-      `${idle}echo '42 /Applications/Docker.app/Contents/MacOS/com.docker.backend'`,
-      `${idle}echo '42 com.apple.Virtualization.VirtualMachine'`,
-      "#!/bin/sh\necho '42 bun'",
+      ...(process.platform === "darwin" ? [
+        `${idle}echo '42 1 /Applications/Docker.app/Contents/MacOS/com.docker.backend'`,
+        `${idle}echo '42 1 com.docker.virtualization'`,
+      ] : [
+        `${idle}echo '42 41 containerd-shim'\necho '41 1 containerd'`,
+        `${idle}echo '42 1 containerd-shim'`,
+        `${idle}echo '42 41 containerd-shim'`,
+        `${idle}echo '41 1 dockerd'\necho '42 41 runc'`,
+      ]),
+      "#!/bin/sh\necho '42 1 bun'",
       "#!/bin/sh\nexit 1",
     ]) {
       writeFileSync(ps, snapshot, { mode: 0o755 });
       await expect(storage.dropScratch("session:ended")).rejects.toThrow("verify storage with docker");
       expect(existsSync(dir)).toBe(true);
     }
-    writeFileSync(ps, idle);
+    writeFileSync(ps, `${idle}echo '41 1 emulator'\necho '42 41 runc'\necho '43 1 hyperkit'\necho '44 1 com.apple.Virtualization.VirtualMachine'\n`);
     await protectStorage(dir);
     writeFileSync(docker, `#!/bin/sh\nif [ "$1" = ps ]; then echo running; else echo '${JSON.stringify([{ Type: "bind", Source: join(dir, "data") }])}'; fi\n`);
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("mounted");
     writeFileSync(docker, "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n");
+    writeFileSync(ps, `${idle}echo '42 1 qemu-system-x86'\n`);
     await storage.dropScratch("session:ended");
     expect(existsSync(dir)).toBe(false);
   } finally {
