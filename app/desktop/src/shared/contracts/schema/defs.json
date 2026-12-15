@@ -1763,6 +1763,9 @@
         "block": {
           "$ref": "#/$defs/ChatBlock"
         },
+        "dismissed": {
+          "type": "boolean"
+        },
         "end": {
           "maximum": 9007199254740991,
           "minimum": 0,

@@ -171,6 +171,10 @@ export function personRemovedWake(fromName: string, toName: string, count: numbe
   return `- ${oneLine(fromName)} was removed from the workspace, so ${what} waiting on them now waits on ${oneLine(toName)}. Let ${oneLine(toName)} know briefly in your own words.`;
 }
 
+export function dismissedAskWake(question: string): string {
+  return `This question was dismissed without an answer. Don't wait for it or treat it as approval.\n${quoted(question)}`;
+}
+
 /** Wake line when repeated agent vault fills were refused on a site. */
 export function vaultRefusalWake(label: string | undefined, site: string): string {
   return `- An agent tried repeatedly to fill ${oneLine(label ?? "a vault item")} on ${oneLine(site)}, and fleetd refused it. Let the person know briefly in your own words if they should check it.`;

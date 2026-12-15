@@ -64,7 +64,7 @@ import {
   waitingQuestions,
   waitsFor,
 } from "./rules.ts";
-import { personRemovedWake } from "./lead_text.ts";
+import { dismissedAskWake, personRemovedWake } from "./lead_text.ts";
 import { ownerOn } from "../people/store.ts";
 
 /** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
@@ -1529,6 +1529,24 @@ export class Chat {
     const over = Math.max(others.length + 1 - CHAT_NUDGES_MAX, 0);
     for (const old of others.slice(0, over)) this.clearNudge(old, "replaced");
     return { reason, at: this.nowTs() };
+  }
+
+  dismissAsk(message: ChatMessage, part: number): boolean {
+    const { projectRef, messageId } = message;
+    const waiting = waitingQuestions(this.asked(projectRef)).find((candidate) => candidate.messageId === messageId);
+    const card = waiting?.parts?.[part];
+    if (card?.block?.kind !== "ask" || card.dismissed) return false;
+    const changed = this.update(messageId, (current) => {
+      const target = current.parts?.[part];
+      if (target?.block?.kind !== "ask" || target.dismissed) return false;
+      target.dismissed = true;
+      current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
+      return true;
+    });
+    if (!changed) return false;
+    this.announce(changed);
+    leadWakes(this.hub).trigger(projectRef, { kind: "line", line: "event", text: dismissedAskWake(card.block.question) });
+    return true;
   }
 
   /** The nudge no longer waits: seen, dismissed or replaced. False when it wasn't waiting. */

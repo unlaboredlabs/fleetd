@@ -31,11 +31,11 @@ describe("the chat's rows", () => {
     const asks = separate ? [ask("a", 1), ask("b", 1)] : [ask("b", 2)];
     const replyTo = { messageId: "b", part: separate ? 0 : 1 };
     const untargeted = rows([...asks, item("c", "human", at(19, 10), { text: "Red" })]);
-    expect(untargeted.some((row) => row.kind === "message" && row.answered)).toBe(false);
+    expect(untargeted.flatMap((row) => row.kind === "message" ? Object.values(row.answered ?? {}) : [])).toEqual(["Answered", "Answered"]);
     for (const reply of [{ replyTo }, { message: { replyTo } as ChatMessage }]) {
       const result = rows([...asks, item("c", "human", at(19, 10), { text: "Red", ...reply })]);
       const answered = result.flatMap((row) => row.kind === "message" && row.answered ? [[row.item.id, row.answered]] : []);
-      expect(answered).toEqual([["b", { [replyTo.part]: "Red" }]]);
+      expect(answered).toEqual([["b", { [replyTo.part]: "You answered: Red" }]]);
     }
   });
 

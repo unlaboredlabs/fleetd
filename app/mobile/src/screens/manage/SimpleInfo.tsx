@@ -6,6 +6,7 @@ import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
 import { space, TOUCH, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
+import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
 import { artifactsShown } from "../artifacts/model";
 import { useNow } from "../time";
@@ -72,6 +73,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
                     <Text style={[type.subhead, styles.label, { color: theme.accent }]}>{option}</Text>
                   </Pressable>
                 )) : <Button kind="plain" label={request.action} onPress={() => open(request.id)} />}
+                {request.options?.length ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
               </View>
             </View>
           ))}

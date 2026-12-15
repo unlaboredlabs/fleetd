@@ -62,7 +62,7 @@ const messageEvent = (seq: number, m: ChatMessage, carry = true): HubFrame =>
   });
 const err = (code: string): Answer => ({ ok: false, error: { code, message: code } });
 
-const connected = async (batch?: Batch) => {
+const connected = async (batch?: Batch, initial = [msg(1), msg(2)]) => {
   const fake = fakeHub();
   const layer = createDataLayer(fake.hub, Date.now, undefined, batch);
   layer.start();
@@ -70,7 +70,7 @@ const connected = async (batch?: Batch) => {
   fake.send(snapshot(1));
   layer.chat.open(KEY);
   await Promise.resolve();
-  fake.of("chat_history")[0]?.answer(page([msg(1), msg(2)], { moreBefore: true, needsYou: true }));
+  fake.of("chat_history")[0]?.answer(page(initial, { moreBefore: true, needsYou: true }));
   await vi.waitFor(() => expect(selectChat(KEY)(layer.store.getState())).toBeDefined());
   return { fake, layer };
 };
@@ -81,6 +81,28 @@ const items = (layer: Awaited<ReturnType<typeof connected>>["layer"]) =>
 afterEach(() => vi.useRealTimers());
 
 describe("chat history", () => {
+  it.each(["latest compact", "window compact", "window embedded"])("updates a dismissed ask in the visible chat: %s", async (mode) => {
+    const part = { start: 0, end: 4, block: { v: 1, kind: "ask" as const, question: "How big?" } };
+    const ask = msg(3, { parts: [part] });
+    const far = mode.startsWith("window");
+    const { fake, layer } = await connected(undefined, [far ? msg(153) : ask]);
+    if (far) {
+      const jump = layer.chat.jump(KEY, ask.messageId);
+      fake.of("chat_history").at(-1)?.answer({ ok: true, output: { messages: [ask], moreBefore: true, moreAfter: true } });
+      await jump;
+    }
+    const changed = { ...ask, updatedAt: "2026-10-19T10:01:00.000Z", parts: [{ ...part, dismissed: true }] };
+    const embedded = mode.endsWith("embedded");
+    fake.send(messageEvent(2, changed, embedded));
+    if (!embedded) {
+      await Promise.resolve();
+      const read = fake.of("chat_history").at(-1);
+      expect(read?.input).toMatchObject({ after: 2, limit: 1 });
+      read?.answer(page([changed]));
+    }
+    await vi.waitFor(() => expect(selectChat(KEY)(layer.store.getState())?.items.at(-1)?.message?.parts?.[0]?.dismissed).toBe(true));
+    if (far) expect(layer.store.getState().chats[KEY]?.messages.map((message) => message.seq)).toEqual([153]);
+  });
 
   it("a message the hub takes while the chat is held shows in it, not nowhere", async () => {
     const { fake, layer } = await connected();

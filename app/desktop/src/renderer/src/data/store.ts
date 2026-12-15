@@ -31,9 +31,9 @@ import {
 import { WAKE_QUIET_MS, type HubFrame, type HubState, type BrowserFrame } from "../../../shared/hub";
 import { isChatVisible, type TransientStatus } from "../../../shared/chatActivity";
 import { compareVersions } from "../../../shared/pairing";
-import { applyDelta, emptyChat, heldChat, mergeLive, settleSends, type Chat, type ChatSend, type ChatWindow } from "./chat";
+import { applyDelta, emptyChat, heldChat, mergeChatUpdate, settleSends, type Chat, type ChatSend, type ChatWindow } from "./chat";
 import type { AgentRow, ScreenThumb } from "../../../shared/contracts";
-import { CHAT_EVENTS, type ChatDelta, type ProjectChatState } from "./chat-contract";
+import { CHAT_EVENTS, type ChatDelta, type ChatMessage, type ProjectChatState } from "./chat-contract";
 import { ordersNamed } from "./effects";
 
 /** The H.264 frames kept for the decoder between two renders: a second's worth at 60 fps, far more than one render's. */
@@ -379,6 +379,20 @@ const heldChats = (chats: DataState["chats"]): DataState["chats"] => {
   return out;
 };
 
+export function withChatMessage(state: DataState, key: ProjectKey, message: ChatMessage): DataState {
+  const chat = state.chats[key];
+  const window = state.chatWindows?.[key];
+  const updated = chat && mergeChatUpdate(chat, window, message);
+  const sends = state.chatSends[key];
+  const settled = sends === undefined ? undefined : settleSends(sends, [message]);
+  return {
+    ...state,
+    chats: updated && updated.chat !== chat ? { ...state.chats, [key]: updated.chat } : state.chats,
+    chatWindows: updated?.window && updated.window !== window ? { ...state.chatWindows, [key]: updated.window } : state.chatWindows,
+    chatSends: settled === undefined || settled === sends ? state.chatSends : { ...state.chatSends, [key]: settled },
+  };
+}
+
 /** The chat events: messages into an opened chat, the person's sends settled, the lead's waiting/working state, and transient activity status. */
 const applyChatEvent = (s: DataState, event: HubEvent, nowMs: number): DataState => {
   switch (event.type) {
@@ -395,17 +409,10 @@ const applyChatEvent = (s: DataState, event: HubEvent, nowMs: number): DataState
       if (message === undefined) {
         // Too big for the event: read it by seq, unless the chat already has this copy or a newer one.
         const held = chat?.messages.find((m) => m.messageId === data.messageId);
-        if (chat === undefined || (held !== undefined && held.state === data.state)) return base;
+        if (chat === undefined || (held !== undefined && held.state === data.state && !held.parts?.some((part) => part.block?.kind === "ask" && !part.dismissed))) return base;
         return chat.missing.includes(data.seq) ? base : { ...base, chats: { ...base.chats, [key]: { ...chat, missing: [...chat.missing, data.seq] } } };
       }
-      const sends = base.chatSends[key];
-      const settled = sends === undefined ? undefined : settleSends(sends, [message]);
-      return {
-        ...base,
-        // Into a chat that is open, its latest page landed or on its way.
-        chats: chat !== undefined ? { ...base.chats, [key]: mergeLive(chat, message) } : base.chats,
-        chatSends: settled === undefined || settled === sends ? base.chatSends : { ...base.chatSends, [key]: settled },
-      };
+      return withChatMessage(base, key, message);
     }
     case CHAT_EVENTS.waiting: {
       const state = eventData<"chat.waiting">(event as HubEventOf<"chat.waiting">);
