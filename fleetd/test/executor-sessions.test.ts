@@ -111,7 +111,7 @@ test("an attached checkout keeps its writer tools whether or not its owner tags 
     const call = frame.call as SessionLaunch;
     reply(frame, { kind: "launched", summary: summary(call.sessionId, { projectId: checkout.projectId }) });
     await pending;
-    expect(call.mcp?.servers.map(server => server.name)).toContain("crm");
+    expect(call.mcp?.servers?.map(server => server.name)).toContain("crm");
     expect(call.usageBotId).toBe(tagged ? owner.projectId : undefined);
   }
 });
