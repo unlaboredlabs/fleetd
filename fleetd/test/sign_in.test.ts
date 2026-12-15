@@ -12,6 +12,7 @@ import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start as startLeads } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { putToken } from "../src/hub/onepassword/index.ts";
 import { answer, found } from "../src/hub/project_lead/bridge.ts";
 import { writeQueue } from "../src/hub/queue/index.ts";
 import { steerTasks } from "../src/hub/steer/index.ts";
@@ -92,6 +93,54 @@ test("no vault login: the form opens as a request sealed to the hub's key, once 
   expect((await open({ username: "#email", password: "#pw" })).requestId).toBe(opened.requestId!);
   // No field: refused before anything opens.
   expect((await refused(open({}))).message).toContain("at least one field");
+});
+
+async function importLogin(domain = SITE.domain, secret?: string) {
+  const ref = "op://Fleet/Shop";
+  putToken(k.hub.db, k.owner.personId, { sealedOn: [{ machineId: M, fingerprint: "abcd1234" }], savedAt: new Date(0).toISOString() });
+  k.node.onepassword = {
+    items: [{ ref, title: "Shop", kind: "login", vault: "Fleet", sites: [domain] }],
+    read: { [ref]: { title: "Shop", sites: [`https://${domain}/login`], login: { username: USER, password: PASSWORD, totp: secret } } },
+  };
+  const found = await k.call<{ items: { ref: string }[] }>(k.ownerDevice, "vault_import_search", { query: SITE.domain, kinds: ["login"] });
+  const imported = await k.call<{ items: { itemId: string }[] }>(k.ownerDevice, "vault_import", { refs: [found.items[0]!.ref] });
+  expect(JSON.stringify({ found, imported })).not.toContain(PASSWORD);
+  return imported.items[0]!.itemId;
+}
+
+test("a picked login fills from the sealed import, stays in the vault, and a later code gets its own request", async () => {
+  const { requestId } = await open({ username: "#email", password: "#pw" });
+  const onePasswordItemId = await importLogin();
+  const result = await submit(requestId!, { onePasswordItemId }, false);
+  expect(delivered[0]!.plain).toEqual({ username: USER, password: PASSWORD });
+  expect(logins()).toHaveLength(1);
+  const request = approvals(k.hub).get(requestId!)!;
+  expect(request.secureInput!.signIn!.saved?.itemId).toBe(onePasswordItemId);
+  const visible = JSON.stringify({ result, request, outcome: requestOutcome(request), woken });
+  for (const value of [USER, PASSWORD]) expect(visible).not.toContain(value);
+  expect((await open({ password: "#pw" }, S2)).vault?.itemId).toBe(onePasswordItemId);
+  const later = await open({ otp: "#code" });
+  expect(approvals(k.hub).get(later.requestId!)!.secureInput!.signIn!.fields).toEqual(["otp"]);
+  await submit(later.requestId!, { otp: CODE }, false);
+  expect(delivered[1]!.plain).toEqual({ otp: CODE });
+});
+
+test("a pick only fills requested fields, with the login’s code or a supplied code", async () => {
+  const first = await open({ password: "#pw", otp: "#code" });
+  const second = await open({ password: "#pw", otp: "#code" }, S2);
+  const onePasswordItemId = await importLogin(SITE.domain, "JBSWY3DPEHPK3PXP");
+  await submit(first.requestId!, { onePasswordItemId }, false);
+  expect(delivered[0]!.plain).toEqual({ password: PASSWORD, otp: totpCode("JBSWY3DPEHPK3PXP", k.clock.now()) });
+  await submit(second.requestId!, { onePasswordItemId, otp: CODE }, false);
+  expect(delivered[1]!.plain).toEqual({ password: PASSWORD, otp: CODE });
+});
+
+test("a login imported for another site cannot answer a sign-in", async () => {
+  const { requestId } = await open({ password: "#pw" });
+  const onePasswordItemId = await importLogin("other.example");
+  await expect(submit(requestId!, { onePasswordItemId }, false)).rejects.toThrow("can't fill");
+  expect(delivered).toHaveLength(0);
+  expect(approvals(k.hub).get(requestId!)!.state).toBe("open");
 });
 
 async function taskForm() {

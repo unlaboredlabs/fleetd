@@ -7,6 +7,7 @@ import { ChevronDown, ChevronRight, KeyRound } from "lucide-react";
 import { createContext, Fragment, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInForm, ToolPreview } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
+import type { PickedSignIn } from "../../../shared/signInPicker";
 import { Button, Code, cx, InlineCode, Input, preloadable, preloadWhenIdle, Text } from "../../ui";
 import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { Exact, HiddenWarning, marks } from "./Exact";
@@ -365,7 +366,7 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
   const code = codeOnly(signIn.fields);
   const sealTo = item.sealTo;
 
-  const submit = (values: SignInDraft, save: boolean): void => {
+  const submit = (values: SignInDraft | PickedSignIn, save: boolean): void => {
     if (sealTo === undefined || !live || busy) return;
     run("fill", async () => {
       const out = await window.fleetd.secret.submit(layer.hub, { requestId: item.requestId, boxPubKey: sealTo, value: JSON.stringify(values), save });

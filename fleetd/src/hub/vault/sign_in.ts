@@ -24,6 +24,9 @@ import {
   fieldsOf,
   loginSpec,
   loginTarget,
+  pickedItemId,
+  pickedLogin,
+  pickedValues,
   type SaveCandidate,
   saves,
   secretOnly,
@@ -143,7 +146,10 @@ function personCaller(by: SignInBy): Caller {
 export function relaySignIn(hub: Hub, r: HumanRequest, sealed: string, nodeBox: string, by: SignInBy): SignInRelay {
   const input = r.secureInput;
   if (!input?.signIn) throw new ToolError("invalid", `${r.requestId} is no sign-in form.`);
-  const values = signInValues(openToHub(hub, sealed), input.signIn.fields);
+  const raw = openToHub(hub, sealed);
+  const fields = input.signIn.fields;
+  const picked = pickedItemId(raw) === undefined ? undefined : pickedLogin(raw, vault(hub).usable(), input.site.domain, fields);
+  const values = picked ? pickedValues(raw, vault(hub).store.open(picked), fields) : signInValues(raw, fields);
   const plain = Buffer.from(JSON.stringify(signInFill(values, input.signIn.fields, hub.clock.now())), "utf8");
   let forNode: string;
   try {
@@ -155,6 +161,7 @@ export function relaySignIn(hub: Hub, r: HumanRequest, sealed: string, nodeBox: 
   return {
     forNode,
     save: () => {
+      if (picked) return { saved: { itemId: picked.itemId, label: picked.label } };
       if (!saves(by.save, values)) return {};
       try {
         const vt = vault(hub);

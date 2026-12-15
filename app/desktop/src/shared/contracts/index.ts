@@ -7,6 +7,7 @@ import type {
   HubEventType,
   KnownHubEventType,
   ToolMap,
+  VaultItemId,
 } from "./contracts";
 
 export type * from "./contracts";
@@ -15,6 +16,8 @@ export * from "./contracts";
 export type ToolName = keyof ToolMap;
 export type ToolInput<T extends ToolName> = ToolMap[T]["input"];
 export type ToolOutput<T extends ToolName> = ToolMap[T]["output"];
+
+export type PickedSignIn = { onePasswordItemId: VaultItemId; otp?: string };
 
 export type TypedCallOutcome<T extends ToolName> =
   | { readonly ok: true; readonly output: ToolOutput<T> }

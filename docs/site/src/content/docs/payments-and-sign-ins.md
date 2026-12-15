@@ -32,10 +32,13 @@ When an agent's browser reaches a sign-in page, it fills the login from the [Vau
 vault has no login for that site:
 
 1. The chat shows a card: **Sign in to** the site, with its address, and **Open**.
-2. Open it on the desktop, the web app or your phone. Enter the email or username and the password.
-3. Leave **Securely save to Vault** ticked to keep the login for next time, then click **Submit**.
+2. Open it on the desktop, the web app or your phone. **Pick from 1Password** finds logins for the site's domain.
+   If you haven't connected 1Password, paste your service account token in the form to connect. Choosing a login
+   imports it into the team vault and fills the page.
+3. Or enter the email or username and password by hand. Leave **Securely save to Vault** ticked to keep the login
+   for next time, then click **Submit**.
 
-fleetd types it into the page's fields on that site and submits the form. If the site then asks for a code it texted
+fleetd submits the form on that site. A code field appears only when the site asks for one. If it later asks for a code it texted
 or emailed you, a second card asks for it the same way. Never in the chat. For a code from an authenticator app, add
 the site's **Authenticator secret** in the form instead: saved with the login, fleetd fills the
 [codes itself](/docs/vault#authenticator) from then on.

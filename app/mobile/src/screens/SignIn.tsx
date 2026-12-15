@@ -4,16 +4,18 @@
 // makes the site's codes itself; in a code's form it stands in for the code. What is typed is sealed on the phone to the workspace's own key and goes with secret_submit; the workspace
 // fills it into the agent's page and, saved, keeps the login in the team vault for that site. It never enters the chat.
 // Dismiss ends it for good with nothing filled (sign_in_dismiss), and the agent that asked carries on without it.
+import { getRandomBytes } from "expo-crypto";
 import { type ComponentRef, useRef, useState } from "react";
-import { Alert, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
-import type { SecretRequestItem, SignInField } from "../desktop";
+import { Alert, Keyboard, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
+import { boxesOf, sealEach } from "../claude";
+import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SecretRequestItem, type SignInField, type SignInPicker } from "../desktop";
 import { useHub } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { Button } from "../ui/Button";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { PRESSED_OPACITY } from "../ui/motion";
-import { ListSection } from "../ui/List";
+import { ListRow, ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { errorWords } from "./manage/parts";
 import { codeOnly, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, withdrawnOutcome } from "./signInModel";
@@ -53,11 +55,12 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
     );
   }
   const sealTo = item.sealTo;
-  const submit = async (values: SignInDraft, save: boolean): Promise<string | undefined> => {
+  const submit = async (values: SignInDraft | PickedSignIn, save: boolean): Promise<string | undefined> => {
     if (sealTo === undefined) return "This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine.";
     const sealed = sealToHub(values, sealTo);
     if (sealed === null) return "The workspace's encryption key didn't arrive, so nothing was sent. Try again.";
     const r = await session.call("secret_submit", { requestId: item.requestId, sealed, save });
+    if (!r.ok && "onePasswordItemId" in values) return "The login was imported but couldn’t fill this form. Try another login or enter it by hand.";
     if (!r.ok) return r.error.code === "invalid" ? "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat." : errorWords(r.error);
     const next = (r.output as { next?: unknown }).next;
     filled.current = signInOutcome(signIn.fields, typeof next === "string" && next.includes("saved to the vault as"));
@@ -139,9 +142,13 @@ function SignInSheet(props: {
   onClose: () => void;
   /** iOS: the sheet has gone. */
   onDismissed: () => void;
-  onSubmit: (values: SignInDraft, save: boolean) => Promise<string | undefined>;
+  onSubmit: (values: SignInDraft | PickedSignIn, save: boolean) => Promise<string | undefined>;
 }) {
   const t = useTheme();
+  const { session, state } = useHub();
+  const [picker, setPicker] = useState<SignInPicker>();
+  const [token, setToken] = useState("");
+  const generation = useRef(0);
   const [values, setValues] = useState<SignInDraft>({});
   const [shown, setShown] = useState(false);
   const [save, setSave] = useState(true);
@@ -153,6 +160,9 @@ function SignInSheet(props: {
   // iOS offers to save a password into the person's own keychain when a sheet goes with one typed in it: the fields
   // are emptied on the native side first, and the sheet closes a moment after, whether it was sent or cancelled.
   const close = () => {
+    generation.current++;
+    setToken("");
+    setPicker(undefined);
     for (const input of inputs.current.values()) input.clear();
     Keyboard.dismiss();
     setValues({});
@@ -161,12 +171,12 @@ function SignInSheet(props: {
     setProblem(undefined);
     setTimeout(props.onClose, CLEAR_MS);
   };
-  const send = async () => {
-    if (!ready || busy) return;
+  const send = async (picked?: PickedSignIn) => {
+    if ((!picked && !ready) || busy) return;
     haptics.tap();
     setBusy(true);
     setProblem(undefined);
-    const out = signInSend(props.asks, values, save, props.code);
+    const out = picked ? { values: picked, save: false } : signInSend(props.asks, values, save, props.code);
     const why = await props.onSubmit(out.values, out.save);
     setBusy(false);
     if (why !== undefined) {
@@ -175,6 +185,28 @@ function SignInSheet(props: {
     }
     haptics.success();
     close();
+  };
+  const actions = () => {
+    const current = generation.current;
+    return loginPicker({
+      call: (tool, input, options) => session.call(tool, input, options?.timeoutMs),
+      domain: props.domain,
+      asksCode: props.asks.includes("otp"),
+      connect: async (value) => {
+        const boxes = boxesOf(state.machines);
+        return boxes.length > 0 && (await session.call("onepassword_set", { sealed: sealEach(value, boxes, getRandomBytes) })).ok;
+      },
+      update: (next) => {
+        if (current !== generation.current) return;
+        Keyboard.dismiss();
+        setProblem(undefined);
+        setToken("");
+        setPicker(next);
+      },
+      submit: (picked) => {
+        if (current === generation.current) void send(picked);
+      },
+    });
   };
   const field = (f: SignInField, i: number) => {
     // iOS offers a strong password, or the person's own saved one, for a username beside a secure field, and to save
@@ -192,7 +224,7 @@ function SignInSheet(props: {
       autoCapitalize: "none",
       autoCorrect: false,
       spellCheck: false,
-      autoFocus: i === 0,
+      autoFocus: i === 0 && !busy,
       editable: !busy,
       selectionColor: t.accent,
       accessibilityLabel: WORDS[f],
@@ -227,46 +259,82 @@ function SignInSheet(props: {
               {props.domain} · {props.why}
             </Text>
           </View>
-          <ListSection footer="The agent never sees what you type.">{props.asks.map(field)}</ListSection>
-          <ListSection
-            header="Authenticator secret (optional)"
-            footer={
-              secretProblem ??
-              (props.code
-                ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
-                : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself.")
-            }
-          >
-            <View style={styles.field}>
-              <TextInput
-                ref={(r) => {
-                  if (r === null) inputs.current.delete("totp");
-                  else inputs.current.set("totp", r);
-                }}
-                value={values.totp ?? ""}
-                onChangeText={(v) => setValues((was) => ({ ...was, totp: v }))}
-                placeholder="Setup key or otpauth:// link"
-                placeholderTextColor={t.tertiary}
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                editable={!busy}
-                selectionColor={t.accent}
-                accessibilityLabel="Authenticator secret"
-                secureTextEntry
-                textContentType="oneTimeCode"
-                autoComplete="off"
-                style={[type.body, styles.input, { color: t.label }]}
-              />
-            </View>
-          </ListSection>
-          {props.code ? null : (
-            <ListSection>
-              <View style={styles.field}>
-                <Text style={[type.body, styles.grow, { color: t.label }]}>Securely save to Vault</Text>
-                <Switch value={save} onValueChange={setSave} disabled={busy} accessibilityLabel="Securely save to Vault" />
-              </View>
-            </ListSection>
+          {picker ? (
+            <>
+              {picker.step === "choose" ? (
+                <ListSection header="1Password" footer={picker.items.length ? PICK_NOTE : `No logins found for ${props.domain}.`}>
+                  {picker.items.map((item) => <ListRow key={item.ref} title={item.title} detail={item.vault} icon="credential" onPress={() => void actions().pick(item.ref)} />)}
+                </ListSection>
+              ) : picker.step === "connect" ? (
+                <>
+                  <ListSection header="Connect 1Password" footer={CONNECT_NOTE}>
+                    <View style={styles.field}>
+                      <TextInput value={token} onChangeText={setToken} placeholder="Service account token (ops_…)" accessibilityLabel="Service account token" placeholderTextColor={t.tertiary} secureTextEntry autoCapitalize="none" autoCorrect={false} autoComplete="off" textContentType="oneTimeCode" style={[type.body, styles.input, { color: t.label }]} />
+                    </View>
+                  </ListSection>
+                  {picker.problem ? <Text style={[type.footnote, styles.problem, { color: t.danger }]}>{picker.problem}</Text> : null}
+                  <View style={styles.actions}>
+                    <Button label="Connect 1Password" disabled={!token.trim()} onPress={() => void actions().connect(token)} />
+                    <Button label="1Password service accounts" kind="plain" onPress={() => void Linking.openURL(SERVICE_ACCOUNTS)} />
+                  </View>
+                </>
+              ) : picker.step === "code" ? (
+                <>
+                  <ListSection header={picker.title}>{field("otp", 0)}</ListSection>
+                  <View style={styles.actions}>
+                    <Button label="Submit" disabled={!values.otp?.trim() || busy} onPress={() => void send({ onePasswordItemId: picker.itemId, otp: values.otp ?? "" })} />
+                  </View>
+                </>
+              ) : picker.step === "failed" ? (
+                <Text style={[type.body, styles.problem, { color: t.danger }]}>{picker.problem}</Text>
+              ) : <Button label={picker.step === "searching" ? "Searching 1Password…" : picker.step === "connecting" ? "Connecting…" : "Importing…"} kind="plain" busy onPress={() => undefined} />}
+              <Button label="Enter by hand" kind="plain" disabled={busy || picker.step === "importing" || picker.step === "connecting"} onPress={() => { generation.current++; setToken(""); setPicker(undefined); }} />
+            </>
+          ) : (
+            <>
+              {props.code ? null : <View style={styles.pick}><Button label="Pick from 1Password" icon="credential" kind="tinted" disabled={busy} onPress={() => void actions().search()} /></View>}
+              <ListSection footer="The agent never sees what you type.">{props.asks.map(field)}</ListSection>
+              {props.asks.includes("otp") ? <ListSection
+                header="Authenticator secret (optional)"
+                footer={
+                  secretProblem ??
+                  (props.code
+                    ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
+                    : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself.")
+                }
+              >
+                <View style={styles.field}>
+                  <TextInput
+                    ref={(r) => {
+                      if (r === null) inputs.current.delete("totp");
+                      else inputs.current.set("totp", r);
+                    }}
+                    value={values.totp ?? ""}
+                    onChangeText={(v) => setValues((was) => ({ ...was, totp: v }))}
+                    placeholder="Setup key or otpauth:// link"
+                    placeholderTextColor={t.tertiary}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    editable={!busy}
+                    selectionColor={t.accent}
+                    accessibilityLabel="Authenticator secret"
+                    secureTextEntry
+                    textContentType="oneTimeCode"
+                    autoComplete="off"
+                    style={[type.body, styles.input, { color: t.label }]}
+                  />
+                </View>
+              </ListSection> : null}
+              {props.code ? null : (
+                <ListSection>
+                  <View style={styles.field}>
+                    <Text style={[type.body, styles.grow, { color: t.label }]}>Securely save to Vault</Text>
+                    <Switch value={save} onValueChange={setSave} disabled={busy} accessibilityLabel="Securely save to Vault" />
+                  </View>
+                </ListSection>
+              )}
+            </>
           )}
           {problem === undefined ? null : (
             <Text style={[type.footnote, styles.problem, { color: t.danger }]} accessibilityRole="alert">
@@ -274,7 +342,7 @@ function SignInSheet(props: {
             </Text>
           )}
           <View style={styles.actions}>
-            <Button label="Submit" size="large" disabled={!ready || busy} busy={busy} onPress={() => void send()} />
+            {picker ? null : <Button label="Submit" size="large" disabled={!ready || busy} busy={busy} onPress={() => void send()} />}
             <Button label="Cancel" kind="plain" size="large" disabled={busy} onPress={close} />
           </View>
         </ScrollView>
@@ -300,4 +368,5 @@ const styles = StyleSheet.create({
   input: { flex: 1, paddingVertical: 11 },
   problem: { marginHorizontal: space.xl, marginTop: space.sm },
   actions: { gap: space.sm, marginHorizontal: space.lg, marginTop: space.xl },
+  pick: { marginHorizontal: space.lg, marginTop: space.sm },
 });

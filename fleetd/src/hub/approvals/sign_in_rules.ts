@@ -114,6 +114,35 @@ export function vaultLogin(rows: readonly ItemRow[], domain: string, fields: rea
     .sort((a, b) => b.updatedMs - a.updatedMs)[0];
 }
 
+export function pickedItemId(raw: unknown): string | undefined {
+  return raw && typeof raw === "object" && "onePasswordItemId" in raw && typeof raw.onePasswordItemId === "string" ? raw.onePasswordItemId : undefined;
+}
+
+const pickedCode = (raw: unknown) => (raw && typeof raw === "object" && "otp" in raw && typeof raw.otp === "string" ? raw.otp.trim() : "");
+
+export function pickedLogin(raw: unknown, rows: readonly ItemRow[], domain: string, fields: readonly SignInField[]): ItemRow {
+  const id = pickedItemId(raw);
+  const row = rows.find((item) => item.itemId === id);
+  const needed = pickedCode(raw) ? fields.filter((field) => field !== "otp") : fields;
+  if (!row || row.meta.source?.kind !== "1password" || !vaultLogin([row], domain, needed)) {
+    throw new ToolError("invalid", "That 1Password login can't fill this form. Choose another login or enter it by hand.");
+  }
+  return row;
+}
+
+export function pickedValues(raw: unknown, loginFields: Readonly<Record<string, string | undefined>>, fields: readonly SignInField[]): SignInBox {
+  const values: SignInBox = {};
+  for (const field of fields) {
+    if (field === "otp" && pickedCode(raw)) values.otp = pickedCode(raw);
+    else {
+      const key = vaultField(field);
+      const value = loginFields[key];
+      if (value !== undefined) values[key] = value;
+    }
+  }
+  return signInValues(values, fields);
+}
+
 /**
  * Whether the vault's login is passed over for the person's form: asked again for a username or password this browser
  * session was already given for the site (from the vault, or from a form), the site refused it, so the person is
