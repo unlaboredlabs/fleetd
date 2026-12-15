@@ -39,6 +39,7 @@ import {
 import { hashToken } from "./relay.ts";
 import { CALL_WAIT, CANCEL_WAIT, DEVICE_WAIT, START_WAIT } from "./screen_rules.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+import { machineRun } from "./run.ts";
 
 export { CALL_WAIT, CANCEL_WAIT, DEVICE_WAIT, START_WAIT } from "./screen_rules.ts";
 
@@ -50,6 +51,7 @@ export const noMacFix = (): string =>
 export function registerLeadCalls(hub: Hub): void {
   const calls = leadCalls(hub);
   calls.setHosts((runner, thread) => callerOf(hub, runner, thread));
+  calls.register("machine_run", (caller, call) => machineRun(hub, caller, call));
   calls.register("session_route", (caller, call) => route(hub, caller, call as unknown as SessionRouteCall));
   calls.register("session_step", (caller, call) => step(hub, caller, call as unknown as SessionStepCall));
 }

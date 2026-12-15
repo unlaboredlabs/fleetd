@@ -158,6 +158,7 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "build-slot") return await (await import("../node/build_slots.ts")).main(rest);
     if (command === "heavy-slot" || command === "check-slot") return await (await import("../node/heavy_slots.ts")).main(rest);
     if (command === "session-host") return (await import("./session_host.ts")).run(rest);
+    if (command === "machine-shell") return (await import("../node/cmd/machine.ts")).shell(rest);
     if (command === "sandbox-guest") return (await import("../node/sandbox/guest.ts")).main(rest);
     if (command === "mcp-probe") return await (await import("./mcp_probe.ts")).run(rest);
     if (command === "github-token") return await (await import("./github_token.ts")).run(rest);
