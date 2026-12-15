@@ -1,11 +1,39 @@
 // Set up this Mac for agents' steps (model.ts): the code, a replace to confirm, the join, the grants, the Test.
 import { describe, expect, it } from "vitest";
 import type { MacFound } from "../../../shared/macSetup";
-import { initial, reduce, type Event, type State } from "./model";
+import { initial, reduce, setupRows, type Event, type State } from "./model";
+import { machineChecks, paneFor, remoteFix } from "./checks";
 
 const FOUND: MacFound = { hubUrl: "http://devbox:4790", hubName: "devbox", machineId: "mac", existing: false, here: { kind: "none" } };
 const run = (events: Event[], from: State = initial): State => events.reduce(reduce, from);
 const typed = (code: string): Event => ({ type: "code", value: code });
+
+it("keeps bootstrap grants and the toolchain together, then waits for a new check and never calls a warning ready", () => {
+  const rows = (state: string, checkedAt: number) => setupRows({
+    step: "check", found: FOUND, since: 1, restarting: false, grantedAt: 20,
+    read: { writtenAt: 30, checkedAt, now: 31, hubBehind: null, hubAnswers: true, health: { user: "dev", checks: [
+      { id: "accessibility", state, message: "Access" }, { id: "screen_recording", state: "ok", message: "OK" },
+      { id: "developer", state, message: "Developers" }, { id: "xcode", state: state === "fail" ? "warn" : state, message: "License", command: "sudo xcodebuild -license accept" },
+    ] } },
+  }, 31);
+  expect(rows("fail", 30).filter((row) => row.action).map((row) => row.action)).toEqual([
+    { kind: "grant", pane: "accessibility" }, { kind: "open", pane: "developer" }, { kind: "open", pane: "xcode" },
+  ]);
+  expect(rows("ok", 20).at(-1)?.state).toBe("running");
+  expect(rows("ok", 30).every((row) => row.state === "done")).toBe(true);
+});
+
+it("isolates this Mac’s checks, leaves restart to the notice, and never executes a check’s command", () => {
+  const rows = machineChecks(["mac/mac_login", "mac/mac_developer", "another/mac_tools", "mac/online"].map((id) => ({
+    id, scope: "machine", machineId: id.split("/")[0]!, status: "fail", message: "Fix", fix: { kind: "manual", label: "Try", command: "untrusted input" },
+  })), "mac");
+  expect(rows.map((row) => row.id)).toEqual(["developer"]);
+  expect(remoteFix(paneFor(rows[0]!)!)).toEqual({ command: expect.stringMatching(/^sudo .*DevToolsSecurity/u) });
+  expect(paneFor({ id: "ios_runtime", state: "warn", message: "Waiting for Xcode" })).toBeUndefined();
+  expect(remoteFix("xcode", "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'")).toEqual({ command: "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'" });
+  expect(remoteFix("xcode", "sudo xcode-select -s '/Applications/Xcode.app/Contents/Developer'; other")).toEqual({ command: "open -a Xcode" });
+  expect(remoteFix("xcode", "sudo xcodebuild -license accept")).toEqual({ command: "sudo xcodebuild -license && sudo xcodebuild -runFirstLaunch" });
+});
 
 describe("the code", () => {
   it("submits only six digits, once", () => {

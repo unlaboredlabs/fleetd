@@ -37,6 +37,8 @@ import { toHash } from "../shell/routes";
 import { fixPlace, MACHINE_WAIT_MS, needsOf, problemsOf, removeHint, REPAIR_LINE, repairOf, statusWords, type Problem } from "./machines";
 import { PauseNotice } from "./PauseNotice";
 import { RemoveMachine } from "./RemoveMachine";
+import { machineChecks } from "../macSetup/checks";
+import { MacChecklist } from "./MacChecklist";
 import { useServes } from "./role";
 import s from "../settings/settings.module.css";
 import a from "./admin.module.css";
@@ -107,6 +109,7 @@ export function MachinePage({ machineId }: { machineId: string }) {
   const problems = checks.data === undefined ? [] : problemsOf(checks.data.checks, machineId);
   const needs = machine === undefined ? undefined : needsOf(machine, checks.data?.checks, nowMs);
   const paused = machine === undefined ? null : machinePause(usage, nowMs);
+  const mac = live?.load?.mac?.checks ?? machineChecks(checks.data?.checks ?? [], machineId);
   return (
     <PageFrame.Provider value={frame}>
       <div className={s.scroll} data-screen="settings.hub.machine">
@@ -145,6 +148,9 @@ export function MachinePage({ machineId }: { machineId: string }) {
           {repair === undefined ? null : <AddMachine open={repair} closed onClose={() => setRepair(undefined)} />}
           {/* Its usage pause, only while it lasts, with the chat's Resume: no paused bot's chat is needed to lift it. */}
           {paused === null ? null : <PauseNotice machineId={machineId} line={paused} />}
+          {machine && machine.status !== "offline" && (machine.agentsMac === true || roles?.mac !== undefined || mac.length > 0) ? (
+            <MacChecklist key={machineId} machineId={machineId} checks={mac} screen={roles?.hosts?.some((host) => host.host === "mac" && host.ready) === true} />
+          ) : null}
           {/* Only what is wrong: nothing while its checks pass, load, or wait for the hub. */}
           {machine === undefined ? null : checks.error ? (
             <SettingsSection>

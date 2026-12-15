@@ -38,8 +38,13 @@ const CHECKS = [
   ["developer", "ada is in _developer and Developer Mode is on."],
   ["xcode", "Xcode 26.1 is selected, its licence accepted."],
   ["ios_runtime", "iOS 26.1 is installed."],
-  ["gui_session", "ada is at the Mac's screen."],
-  ["tools", "Installing agent-device and agent-desktop…"],
+  ["gui_session", "ada is signed in."],
+  ["tools", "Agent tools installed."],
+  ["command_line_tools", "Command Line Tools installed."],
+  ["cocoapods", "CocoaPods installed."],
+  ["tailscale", "Connected to the workspace."],
+  ["automation", "Not needed."],
+  ["notifications", "Notifications allowed."],
   ["keep_awake", "The Mac stays awake while fleetd runs."],
 ] as const;
 
@@ -94,21 +99,20 @@ const ATTENTION: ReadonlyArray<object> = [
   },
   {
     id: "screen_lock",
-    state: "fail",
-    message: "The Mac's screen is locked, so apps' windows don't show and agents' clicks land on the lock screen.",
-    fix: "Unlock it at the Mac or over Screen Sharing, then set Require password to Never in System Settings › Lock Screen",
+    state: "ok",
+    message: "Screen locked. Builds and simulators keep running.",
   },
   {
     id: "screen_recording",
     state: "fail",
     message: "macOS stopped counting fleetd's Screen Recording with the update to 0.9.2, so you and agents can't see the Mac's screen.",
-    fix: "In Terminal at the Mac, then turn fleetd off and on again in System Settings › Privacy & Security › Screen Recording, which this opens once macOS has asked",
+    fix: "Turn fleetd off and on again in Privacy & Security › Screen Recording.",
     command: "fleetd node grants --ask screen_recording",
   },
   {
-    id: "tools",
+    id: "cocoapods",
     state: "warn",
-    message: "Node.js 22.12.0, agent-device 0.11.2 and agent-desktop 0.4.0 are in. CocoaPods isn't installed, so pod install and expo prebuild --platform ios don't run; everything else works.",
+    message: "CocoaPods isn’t installed.",
     fix: "In your own (admin) account's Terminal",
     command: "/opt/homebrew/bin/brew install cocoapods",
   },
@@ -155,7 +159,7 @@ export const fixtureMacPorts = (mac: string | undefined = process.env["FLEETD_FI
       ...CHECKS.slice(6).map(([id, message]) =>
         id === "tools" && opened === "busy"
           ? { id, state: "ok", message: "Node.js 22.12.0, agent-device 0.11.2 and agent-desktop 0.4.0 are in. CocoaPods 1.16.2." }
-          : { id, state: id === "tools" ? "unknown" : "ok", message },
+          : { id, state: "ok", message },
       ),
     ],
   });

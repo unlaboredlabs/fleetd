@@ -6,6 +6,7 @@
 // running it would ship the app without them (extraResources skips a missing file without a word). A zip without
 // them fails the pack here instead.
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
 /** What the hook reads of electron-builder's context. */
@@ -33,4 +34,12 @@ export const copyElectronLicences = (context: ExtractContext): void => {
   copyFileSync(chromium, join(into, "LICENSES.chromium.html"));
 };
 
-export const afterExtract = (context: ExtractContext): void => copyElectronLicences(context);
+export const afterExtract = (context: ExtractContext): void => {
+  copyElectronLicences(context);
+  if (context.electronPlatformName !== "darwin") return;
+  execFileSync("/usr/bin/clang", [
+    "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-bundle", "-undefined", "dynamic_lookup",
+    "-fobjc-arc", "-framework", "UserNotifications", "-framework", "Foundation", "-I", join(process.execPath, "../../include/node"),
+    "build/macNotifications.m", "-o", join(licencesDir(context), "..", "macNotifications.node"),
+  ]);
+};

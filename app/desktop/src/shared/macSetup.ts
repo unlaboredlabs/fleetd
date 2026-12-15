@@ -101,8 +101,29 @@ export type MacHubUpdateOutcome = { readonly ok: true } | { readonly ok: false; 
 
 /** What setup opens on the Mac: a System Settings pane (screen_capture: macOS's prompt whether fleetd may capture the
  * screen directly, shown again, beside the Screen Recording pane), or Xcode's page in the App Store. */
-export const MAC_PANES = ["accessibility", "screen_recording", "screen_capture", "app_store", "energy", "lock_screen"] as const;
+export const MAC_PANES = ["accessibility", "screen_recording", "screen_capture", "app_store", "energy", "automation", "local_network", "notifications", "developer", "command_line_tools", "xcode", "ios_runtime", "cocoapods", "homebrew", "tailscale"] as const;
 export type MacPane = (typeof MAC_PANES)[number];
+
+export const PANE_URLS = {
+  accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+  screen_recording: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+  screen_capture: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+  automation: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+  local_network: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+  notifications: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=sh.fleetd.app",
+  energy: "x-apple.systempreferences:com.apple.Energy-Settings.extension",
+  app_store: "macappstore://apps.apple.com/app/id497799835",
+  homebrew: "https://brew.sh/",
+  tailscale: "https://tailscale.com/download/mac",
+} as const;
+
+export const PANE_LABEL: Record<MacPane, string> = {
+  accessibility: "Allow", screen_recording: "Allow", screen_capture: "Allow", automation: "Allow", local_network: "Allow", notifications: "Allow",
+  developer: "Enable access", command_line_tools: "Install tools", xcode: "Open Xcode", app_store: "Get Xcode", ios_runtime: "Install iOS",
+  cocoapods: "Install CocoaPods", homebrew: "Get Homebrew", tailscale: "Open Tailscale", energy: "Open Energy",
+};
+
+export const DEVELOPER_COMMAND = 'sudo /usr/sbin/DevToolsSecurity -enable && sudo /usr/sbin/dseditgroup -o edit -a "$(id -un)" -t user _developer';
 
 export type MacRestartOutcome = { readonly ok: true } | { readonly ok: false; readonly failure: MacSetupFailure };
 
