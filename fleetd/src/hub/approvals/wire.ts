@@ -81,6 +81,7 @@ export function linkNodes(hub: Hub): ApprovalNodes {
     async resumeGated(m, requestId, timeoutSec) {
       const port = nodePort(hub);
       const saved = new Requests(hub.db).record(requestId);
+      if (saved?.gatedMachine === null) throw new NodeCommandError("old", `${m} was removed`);
       if (saved?.request.taskGated && (!saved.route || saved.route.machineId !== m || !port.can(m, CAP_GATED_TASK_RUN) ||
           saved.route.enrollment !== enrolledIdentity(hub, m))) {
         throw new NodeCommandError("old", "the linked computer changed or no longer supports this command");

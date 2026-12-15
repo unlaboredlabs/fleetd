@@ -16,14 +16,14 @@ export type NewRequest = SharedRequest & { taskRoute?: TaskRoute; gatedMachine?:
 
 // The node binding is private. On downgrade there is no legacy `gated` payload to run:
 // an older reader drops taskGated and the kind rule refuses its write.
-function encode(request: HumanRequest, route?: TaskRoute, gatedMachine?: string): string {
-  if (!route && !request.taskGated) return JSON.stringify(gatedMachine ? { ...request, gatedMachine } : request);
+function encode(request: HumanRequest, route?: TaskRoute, gatedMachine?: string | null): string {
+  if (!route && !request.taskGated) return JSON.stringify(gatedMachine !== undefined ? { ...request, gatedMachine } : request);
   if (!route || !request.taskGated) throw new RequestStoreError("invalid", request.requestId, "missing linked command target");
   return JSON.stringify({ ...request, taskRoute: route });
 }
 
-export function readRequest(data: string): { request: HumanRequest; route?: TaskRoute; gatedMachine?: string } {
-  const { taskRoute, gatedMachine, ...request } = JSON.parse(data) as HumanRequest & { taskRoute?: TaskRoute; gatedMachine?: string };
+export function readRequest(data: string): { request: HumanRequest; route?: TaskRoute; gatedMachine?: string | null } {
+  const { taskRoute, gatedMachine, ...request } = JSON.parse(data) as HumanRequest & { taskRoute?: TaskRoute; gatedMachine?: string | null };
   return { request, route: taskRoute, gatedMachine };
 }
 

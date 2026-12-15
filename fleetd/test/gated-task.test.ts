@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
 import { chatItem } from "../src/hub/approvals/outcome.ts";
+import { NodeCommandError as ApprovalNodeError } from "../src/hub/approvals/ports.ts";
 import { canonical, kindRule } from "../src/hub/approvals/store.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { showRequest } from "../src/hub/chat/flow.ts";
@@ -267,6 +268,19 @@ test("the lead hears whether the writer was offline or its folder probe timed ou
   expect(k.a.list({ kind: "approval", limit: 1 })).toEqual([]);
 });
 
+test.each(["running", "finished"])("a reconnecting %s writer names the machine still synchronizing before any probe", async (state) => {
+  const k = setup("hosted");
+  if (state === "finished") k.finish();
+  const executor = executors(k.hub);
+  const caughtUp = executor.caughtUp;
+  executor.caughtUp = (machine) => machine === writer.machineId ? undefined : caughtUp(machine);
+  expect(await k.ask()).toMatchObject({ error: { message: expect.stringContaining("devbox hasn't synchronized") } });
+  expect(k.delivered).toEqual([]);
+  executor.caughtUp = caughtUp;
+  await k.pending();
+  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
+});
+
 test("denial is final, even when the writer is offline", async () => {
   const k = setup();
   const { input } = await k.pending();
@@ -436,6 +450,31 @@ test("a hosted lead's plain command runs on the bot's own computer", async () =>
   expect(k.delivered).toEqual(["home:gated_run"]);
   expect(r.text).toContain("on home in /home/me/shop");
   expect(k.ran).toMatchObject([{ cwd: "/home/me/shop", projectId: "shop" }]);
+});
+
+test.each(["before approval", "during relink"])("a replacement using the home machine ID %s cannot inherit an approval", async (when) => {
+  const k = setup("hosted");
+  const enroll = (key: string) => k.hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES (?, ?)").run(bot.machineId, key);
+  enroll("original");
+  const r = await k.a.gatedRun(bot, { ...cmd, timeoutSec: 60 });
+  const replace = () => {
+    k.hub.auth.nodes.revokeNode(bot.machineId);
+    store(k.hub).machineRemove(bot.machineId);
+    enroll("replacement");
+    project(k.hub, bot);
+  };
+  if (when === "before approval") replace();
+  else {
+    const send = k.a.deps.nodes.runGated;
+    k.a.deps.nodes.runGated = async () => {
+      k.a.deps.nodes.runGated = send;
+      throw new ApprovalNodeError("offline", "reconnecting");
+    };
+    k.a.deps.sleep = async () => replace();
+  }
+  await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
+  expect(await k.wake).toMatchObject({ state: "failed", evidence: expect.stringContaining("home") });
+  expect(k.delivered).toEqual([]);
 });
 
 test("the target survives a clipped summary and a change of lead computer", async () => {

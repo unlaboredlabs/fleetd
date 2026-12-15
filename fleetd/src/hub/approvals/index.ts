@@ -856,20 +856,13 @@ export class Approvals {
     const id = r.requestId;
     const target = this.deps.hub.runTarget?.(project);
     const machine = project.machineId;
-    const askedOn = this.deps.requests.record(id)?.gatedMachine;
-    const matches = askedOn === undefined ? r.text.startsWith(`Run ${shownArgv(spec.argv)} on ${machine} in `) : askedOn === machine;
-    if (!matches || (target && target.machineId !== machine)) {
-      const error = `The card didn't confirm ${machine}. Ask for a new approval.`;
-      await this.deps.hub.wakeRequest(this.settle(r, { outputTail: "", timedOut: false, error }));
-      return;
-    }
     const nodeProjectId = target?.projectId ?? project.projectId;
     const by = r.answeredBy ?? "";
     const cwd = spec.cwd ?? target?.workspaceRoot ?? (await this.deps.hub.workspaceRoot(project));
     // Marks it in flight, so after a hub restart before the result arrives it is asked of the node, never run again.
     this.quietly(() => this.note(id, `${RUNNING} ${machine}, approved by ${by}`));
     let ran: GatedOutcome;
-    if (cwd === undefined || (target && !target.workspaceRoot)) {
+    if (cwd === undefined || (target && (!target.workspaceRoot || target.machineId !== machine))) {
       ran = { outputTail: "", timedOut: false, error: "the bot has no workspace on record" };
     } else {
       const input: Record<string, unknown> = { argv: spec.argv, cwd, timeoutSec: spec.timeoutSec, requestId: id, projectId: nodeProjectId };
@@ -877,7 +870,7 @@ export class Approvals {
       if (r.workstreamId) input.orderId = r.workstreamId;
       if (spec.secretEnv !== undefined) input.secretEnv = this.orderNames(r, spec.secretEnv);
       try {
-        ran = await this.runOnceLinked(machine, input);
+        ran = await this.runOnceLinked(machine, id, input);
         if (ran.error !== undefined && spec.secretEnv !== undefined) ran = await this.undelivered(machine, spec.secretEnv, ran);
       } catch (e) {
         const err = e instanceof NodeCommandError ? e : new NodeCommandError("failed", String(e));
@@ -941,9 +934,16 @@ export class Approvals {
 
   /** Runs an approved command on `machine`'s node. Offline, nothing was sent: a node restarting (an update) gets
    * OFFLINE_WAIT_MS to link again, and past it the offline error is thrown. */
-  private async runOnceLinked(machine: string, input: Record<string, unknown>): Promise<GatedOutcome> {
+  private async runOnceLinked(machine: string, id: string, input: Record<string, unknown>): Promise<GatedOutcome> {
     const deadline = this.deps.clock.now() + OFFLINE_WAIT_MS;
     for (;;) {
+      const saved = this.deps.requests.record(id);
+      const askedOn = saved?.gatedMachine;
+      if (askedOn === null) return { outputTail: "", timedOut: false, error: `${machine} was removed. Ask for a new approval.` };
+      const request = saved?.request;
+      if (!request?.gated || (askedOn === undefined ? !request.text.startsWith(`Run ${shownArgv(request.gated.argv)} on ${machine} in `) : askedOn !== machine)) {
+        return { outputTail: "", timedOut: false, error: `The card didn't confirm ${machine}. Ask for a new approval.` };
+      }
       try {
         return await this.deps.nodes.runGated(machine, input);
       } catch (e) {

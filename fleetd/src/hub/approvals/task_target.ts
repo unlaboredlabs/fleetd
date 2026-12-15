@@ -52,7 +52,8 @@ function taskTarget(hub: Hub, bot: ProjectRef, orderId: string, taskId: string) 
   if (machine.status !== "online" || !nodePort(hub).linked(machineId)) throw unavailable(`${machineId} isn't connected. Try again when it's online.`);
   if (!nodePort(hub).can(machineId, CAP_GATED_TASK_RUN)) throw unavailable(`Update fleetd on ${machineId} to run a command in this agent's folder.`);
   const thread = executors(hub).synchronizedThread(task.threadRef)?.summary;
-  if (!thread || thread.machineId !== machineId || thread.threadId !== threadId || TaskRecords.byThread(db, task.threadRef)?.task.taskId !== taskId) throw unavailable();
+  if (!thread) throw unavailable(`${machineId} hasn't synchronized the agent's session yet. Try again once it has.`);
+  if (thread.machineId !== machineId || thread.threadId !== threadId || TaskRecords.byThread(db, task.threadRef)?.task.taskId !== taskId) throw unavailable();
   if (thread.status !== "completed" && (finished || thread.status !== "running")) throw unavailable(`The agent's session on ${machineId} doesn't match its task state.`);
   const found = task.repoId ? repos.get(db, task.repoId) : undefined;
   if (task.repoId && (!found || !same(found.project, bot))) throw unavailable();
