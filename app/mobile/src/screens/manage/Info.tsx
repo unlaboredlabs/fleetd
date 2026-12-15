@@ -10,7 +10,7 @@
 // payments, vault, skills, check-in and browser sign-ins are the desktop's and the web's.
 import { StackActions, useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { asks, HAS_ORDER, HAS_WORDS, NO_QUERY, othersOf, toggleHas, WHEN_WORDS, type FindFrom, type FindQuery, type FindWhen } from "../../chatFind";
 import { findPinsShown } from "../../messagePins";
@@ -18,8 +18,10 @@ import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, type ProjectSummary, type TodoItem } from "../../desktop";
 import { heldForMe, heldValue } from "../../botMemory";
+import { approvals, mine } from "../../lists";
+import { keyOf } from "../../projectKey";
 import { useHub, type ChatInfoProps } from "../../hubContext";
-import { space, type, useTheme, type Palette } from "../../theme";
+import { space, type, useTheme } from "../../theme";
 import { Avatar } from "../../ui/Avatar";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
@@ -27,8 +29,7 @@ import { ListRow, ListSection } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
-import { recentlyEnded } from "../agent/model";
-import { agentLines, agentModel, checklist, endedDetail, deleteBlocked, deleteWords, machineName, openChanges, subtitle, type DeleteWords, type Tone } from "./model";
+import { agentGroups, checklist, endedDetail, deleteBlocked, deleteWords, machineName, openChanges, subtitle, type AgentLine, type DeleteWords } from "./model";
 import { errorWords, Problem, useBotLocked } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
@@ -75,7 +76,30 @@ const useInfo = (key: string, read: (part: (got: InfoRead) => void) => Promise<I
   return { value, reading, reload };
 };
 
-const toneColor = (t: Palette, tone: Tone): string => (tone === "accent" ? t.accent : tone === "warning" ? t.warning : tone === "danger" ? t.danger : t.secondary);
+export function AgentGroup({ navigation, route }: ChatInfoProps<"AgentGroup">) {
+  const { key, group, agents } = route.params;
+  const now = useNow();
+  const theme = useTheme();
+  return (
+    <FlatList
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={styles.history}
+      data={agents}
+      keyExtractor={(agent) => agent.id}
+      ListHeaderComponent={group === "Finished" ? <Text style={[type.subhead, { color: theme.secondary }]}>Last 24 hours</Text> : undefined}
+      renderItem={({ item }) => (
+        <ListRow
+          title={item.title}
+          detail={group === "Idle" ? item.status : endedDetail(item.model, item.endedAt === undefined ? undefined : listTime(item.endedAt, now))}
+          status
+          value={group === "Finished" && item.state !== "done" ? item.status : undefined}
+          issue={item.state === "failed" ? "danger" : undefined}
+          onPress={() => navigation.push("Agent", { key, laneId: item.id, taskId: item.taskId, title: item.title })}
+        />
+      )}
+    />
+  );
+}
 
 export function Info({ navigation, route }: ChatInfoProps<"Info">) {
   const t = useTheme();
@@ -121,6 +145,15 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const v = info.value;
   // Memory lines waiting for this person's OK, as an owner or admin.
   const heldCount = heldForMe(state.chatStates[key]?.openItems, state.me);
+  const pending = approvals(state.requests).filter((request) => keyOf(request.projectRef) === key && mine(request, state.me));
+  const first = pending[0];
+  const memory = (
+    <ListRow
+      title="Memory"
+      {...(heldCount > 0 ? { value: heldValue(heldCount), issue: "warning" } : {})}
+      {...(live ? { onPress: () => navigation.navigate("Memory", { key }) } : {})}
+    />
+  );
 
   // The chat's search: the bar's words and the filters, the hits for them, and the day sheet.
   const searchable = findPinsShown(state.hub);
@@ -183,8 +216,17 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       </>
     );
   }
-  const agents = agentLines(v?.agents ?? []);
-  const ended = recentlyEnded(v?.agents ?? [], now.nowMs);
+  const { attention, active, idle, finished } = agentGroups(v?.agents ?? [], now.nowMs);
+  const allWorking = active.length > 0 && active.every((agent) => agent.state === "working");
+  const agentRow = (agent: AgentLine) => (
+    <ListRow
+      key={agent.id}
+      title={agent.title}
+      detail={allWorking && agent.status === "Working" ? undefined : agent.status}
+      status
+      onPress={() => navigation.push("Agent", { key, laneId: agent.id, taskId: agent.taskId, title: agent.title })}
+    />
+  );
   const list = checklist(v?.checklist ?? [], v?.checklistTruncated);
   const changes = openChanges(v?.prs ?? []);
 
@@ -243,49 +285,44 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           accessibilityLabel={editable ? "Edit icon" : p.title}
           style={({ pressed }) => pressed && styles.pressed}
         >
-          <Avatar name={p.title} size={96} picture={p} />
+          <Avatar name={p.title} size={60} picture={p} />
         </Pressable>
-        <Pressable disabled={!editable} onPress={editIcon} hitSlop={8} accessible={false} importantForAccessibility="no" style={({ pressed }) => pressed && styles.pressed}>
-          <Text style={[type.subhead, { color: editable ? t.accent : t.tertiary }]}>Edit</Text>
-        </Pressable>
-        <Text style={[type.title2, styles.center, { color: t.label }]} selectable>
-          {p.title}
-        </Text>
-        <Text style={[type.subhead, styles.center, { color: t.secondary }]}>{subtitle(p, machine)}</Text>
+        <View style={styles.fill}>
+          <Text style={[type.title2, { color: t.label }]} selectable>{p.title}</Text>
+          <Text style={[type.subhead, { color: t.quiet }]}>{subtitle(p, machine)}</Text>
+        </View>
+        {editable ? (
+          <Pressable onPress={editIcon} hitSlop={8} accessible={false} importantForAccessibility="no" style={({ pressed }) => pressed && styles.pressed}>
+            <Text style={[type.subhead, { color: t.accent }]}>Edit</Text>
+          </Pressable>
+        ) : null}
       </View>
 
-      <ListSection header="Agents" plain>
-        {v?.agents === undefined && info.reading ? (
-          <ListRow title="Reading…" accessory={spinner} />
-        ) : agents.length === 0 ? (
-          <ListRow title="Nothing running" valueColor={t.secondary} />
-        ) : (
-          agents.map((a) => (
+      {first !== undefined || heldCount > 0 || attention.length > 0 ? (
+        <ListSection header="Needs attention" plain>
+          {first === undefined ? null : (
             <ListRow
-              key={a.id}
-              title={a.title}
-              detail={a.model === "" ? undefined : a.model}
-              value={a.status}
-              valueColor={toneColor(t, a.tone)}
-              onPress={() => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title })}
+              title={pending.length === 1 ? "1 approval waiting" : `${pending.length} approvals waiting`}
+              onPress={() => navigation.navigate("Chat", { key, requestId: first.requestId, tap: Date.now() })}
             />
-          ))
-        )}
-        {ended.map((a) => (
-          <ListRow
-            key={a.laneId}
-            title={a.title}
-            detail={endedDetail(agentModel(a), a.endedAt === undefined ? undefined : listTime(a.endedAt, now))}
-            value={a.status === "done" ? "Finished" : a.status === "failed" ? "Failed" : "Stopped"}
-            valueColor={a.status === "failed" ? t.danger : t.secondary}
-            onPress={() => navigation.navigate("Agent", { key, laneId: a.laneId, taskId: a.taskId, title: a.title })}
-          />
-        ))}
-        {dms ? <ListRow key="dms" title="DMs between agents" value={countValue(v?.dms)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
-      </ListSection>
+          )}
+          {heldCount > 0 ? memory : null}
+          {attention.map(agentRow)}
+        </ListSection>
+      ) : null}
+      {active.length > 0 ? <ListSection header={allWorking ? "Working" : "Active agents"} plain>{active.map(agentRow)}</ListSection> : null}
+      {idle.length > 0 || finished.length > 0 || dms || v?.agents?.length === 0 || (v?.agents === undefined && info.reading) ? (
+        <ListSection header="Agents" plain>
+          {v?.agents === undefined && info.reading ? spinner : null}
+          {idle.length > 0 ? <ListRow title={`${idle.length} idle`} onPress={() => navigation.push("AgentGroup", { key, group: "Idle", agents: idle })} /> : null}
+          {finished.length > 0 ? <ListRow title={`${finished.length} finished`} onPress={() => navigation.push("AgentGroup", { key, group: "Finished", agents: finished })} /> : null}
+          {v?.agents?.length === 0 ? <ListRow title="Nothing running" /> : null}
+          {dms ? <ListRow title="DMs between agents" value={countValue(v?.dms)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
+        </ListSection>
+      ) : null}
 
       {list.items.length === 0 ? null : (
-        <ListSection header="To-do" plain {...(list.summary === undefined ? {} : { footer: list.more > 0 ? `${list.summary} · ${String(list.more)} more in the desktop app` : list.summary })}>
+        <ListSection header="To-do" plain {...(list.summary === undefined ? {} : { footer: list.more > 0 ? `${list.summary}, ${String(list.more)} more in the desktop app` : list.summary })}>
           {list.items.map((item) => (
             <ChecklistRow key={item.id} item={item} />
           ))}
@@ -309,12 +346,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
 
       <ListSection header="Bot" plain>
         <ListRow title="Who merges" value={mergesOf(p) === "people" ? "You" : "fleetd"} {...(live ? { onPress: () => navigation.navigate("WhoMerges", { key }) } : {})} />
-        {/* Bot memory and recent memory changes (with Undo): always reachable here, with an amber count while held rules wait for an admin's OK. */}
-        <ListRow
-          title="Memory"
-          {...(heldCount > 0 ? { value: heldValue(heldCount), valueDot: t.warning } : {})}
-          {...(live ? { onPress: () => navigation.navigate("Memory", { key }) } : {})}
-        />
+        {heldCount === 0 ? memory : null}
         {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
         <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
         {artifactsShown(state.hub) ? <ListRow title="Artifacts" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}
@@ -391,9 +423,9 @@ function ChecklistRow({ item }: { item: TodoItem }) {
   const done = item.state === "done";
   return (
     <View style={styles.item}>
-      <Icon name={done ? "check" : "unchecked"} size={20} color={done ? t.success : item.state === "doing" ? t.accent : t.tertiary} />
+      <Icon name={done ? "check" : "unchecked"} size={20} color={t.tertiary} />
       <Text style={[type.body, styles.fill, { color: done ? t.secondary : t.label }]}>{item.text}</Text>
-      {item.state === "doing" ? <Text style={[type.footnote, { color: t.accent }]}>Doing</Text> : null}
+      {item.state === "doing" ? <Text style={[type.footnote, { color: t.quiet }]}>In progress</Text> : null}
     </View>
   );
 }
@@ -401,8 +433,8 @@ function ChecklistRow({ item }: { item: TodoItem }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   loading: { marginTop: 64 },
-  hero: { alignItems: "center", gap: 6, paddingTop: space.lg, paddingHorizontal: space.xl },
-  center: { textAlign: "center" },
+  hero: { flexDirection: "row", alignItems: "center", gap: space.md, paddingTop: space.lg, paddingHorizontal: space.lg },
+  history: { paddingTop: space.md, paddingHorizontal: space.lg, paddingBottom: space.xxl },
   pressed: { opacity: 0.6 },
   // In the To-do's plain section: flush with its label, as its rows are.
   item: { flexDirection: "row", alignItems: "center", gap: space.md, paddingVertical: 11, minHeight: 44 },

@@ -39,7 +39,7 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
       navigation.setParams({ version: n === versions[0]?.version ? undefined : n });
     };
     const label = (x: ArtifactVersion) => `Version ${String(x.version)}`;
-    const detail = (x: ArtifactVersion) => `${x.by} · ${listTime(x.at, now)}`;
+    const detail = (x: ArtifactVersion) => `${x.by}, ${listTime(x.at, now)}`;
     navigation.setOptions({
       title: v?.artifact.title ?? "",
       ...(Platform.OS === "ios"

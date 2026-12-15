@@ -25,7 +25,7 @@ export const myDevices = (devices: readonly AgentKeyInfo[], me: string | undefin
         .map((d) => ({
           keyId: d.keyId,
           name: d.name,
-          detail: d.lastUsedAt === undefined ? `Signed in ${when(d.createdAt)}` : `Signed in ${when(d.createdAt)} · last used ${when(d.lastUsedAt)}`,
+          detail: d.lastUsedAt === undefined ? `Signed in ${when(d.createdAt)}` : `Signed in ${when(d.createdAt)}, last used ${when(d.lastUsedAt)}`,
           here: d.keyId === thisDevice,
         }));
 

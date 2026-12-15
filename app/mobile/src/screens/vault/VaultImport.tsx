@@ -121,7 +121,7 @@ export function VaultImport() {
               <CheckRow
                 key={h.ref}
                 title={h.title}
-                detail={h.imported !== undefined ? "Already in the vault" : [h.sites?.[0], h.vault].filter((x) => x !== undefined && x !== "").join(" · ")}
+                detail={h.imported !== undefined ? "Already in the vault" : [h.sites?.[0], h.vault].filter((x) => x !== undefined && x !== "").join(", ")}
                 checked={ticked.has(h.ref)}
                 disabled={busy || h.imported !== undefined}
                 onPress={() => toggle(h.ref)}

@@ -32,13 +32,13 @@ const formatWord = (f: ArtifactFormat): string => (f === "md" ? "Markdown" : f =
 
 /** A row's line: its format, who published it, when, and its version once there is more than one. */
 export const rowLine = (v: ArtifactVersion, when: string): string =>
-  [formatWord(v.format), v.by, when, ...(v.version > 1 ? [`Version ${String(v.version)}`] : [])].join(" · ");
+  [formatWord(v.format), v.by, when, ...(v.version > 1 ? [`Version ${String(v.version)}`] : [])].join(", ");
 
 /** A file's line: its kind, size and when it was sent. */
-export const fileLine = (f: ChatFile, when: string): string => [kindOf(f.mime), fileSize(f.bytes), when].join(" · ");
+export const fileLine = (f: ChatFile, when: string): string => [kindOf(f.mime), fileSize(f.bytes), when].join(", ");
 
 /** The chat card's line: its format, the version it published once past the first, and who. */
-export const cardLine = (p: ArtifactPublished): string => [formatWord(p.format), ...(p.version > 1 ? [`Version ${String(p.version)}`] : []), p.by].join(" · ");
+export const cardLine = (p: ArtifactPublished): string => [formatWord(p.format), ...(p.version > 1 ? [`Version ${String(p.version)}`] : []), p.by].join(", ");
 
 /**
  * A link's artifact, version and the chat it is in, or undefined for any other link: the chat `key`'s own, or another
@@ -91,7 +91,7 @@ export type ReportsState = { readonly kind: "reading" } | { readonly kind: "read
 export const linkedCard = (l: LinkedReport, reports: ReportsState): { title: string; format: ArtifactFormat; line: string | undefined } => {
   const fromLink = l.words === "" || l.words.startsWith("artifact:") ? l.name : l.words;
   if (reports.kind === "reading") return { title: fromLink, format: "md", line: undefined };
-  if (reports.kind === "unknown") return { title: fromLink, format: "md", line: l.version === undefined ? "Report" : `Report · Version ${String(l.version)}` };
+  if (reports.kind === "unknown") return { title: fromLink, format: "md", line: l.version === undefined ? "Report" : `Report, Version ${String(l.version)}` };
   const newest = reports.list.get(l.name)?.newest;
   if (newest === undefined) return { title: fromLink, format: "md", line: "Not in this bot's reports" };
   return { title: newest.title, format: newest.format, line: linkedLine(newest, l.version) };
@@ -99,7 +99,7 @@ export const linkedCard = (l: LinkedReport, reports: ReportsState): { title: str
 
 /** A linked report's card line: its format, the version the link named (else the newest past its first), and who. */
 export const linkedLine = (v: ArtifactVersion, named: number | undefined): string =>
-  [formatWord(v.format), ...(named !== undefined ? [`Version ${String(named)}`] : v.version > 1 ? [`Version ${String(v.version)}`] : []), v.by].join(" · ");
+  [formatWord(v.format), ...(named !== undefined ? [`Version ${String(named)}`] : v.version > 1 ? [`Version ${String(v.version)}`] : []), v.by].join(", ");
 
 /** What an artifact's page may do: run its own inline scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [

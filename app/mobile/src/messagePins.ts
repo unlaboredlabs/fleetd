@@ -37,4 +37,4 @@ export const isPinned = (pins: readonly ChatMessagePin[] | undefined, messageId:
 
 /** Who pinned it and when, under its line in the sheet: "Pinned by Ada · 9:41". */
 export const pinnedByLine = (pin: Pick<ChatMessagePin, "pinnedBy">, me: string | undefined, when: string): string =>
-  `Pinned by ${pin.pinnedBy.personId === me ? "you" : pin.pinnedBy.name} · ${when}`;
+  `Pinned by ${pin.pinnedBy.personId === me ? "you" : pin.pinnedBy.name} at ${when}`;

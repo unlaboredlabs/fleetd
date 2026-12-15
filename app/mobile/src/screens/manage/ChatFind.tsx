@@ -144,7 +144,7 @@ export function FindView({
       )}
       {!asks(query) ? (
         <View style={[styles.group, { backgroundColor: t.cell }]}>
-          <Suggestion icon="calendar" label="Pick a Day" onPress={onPickDay} first />
+          <Suggestion icon="calendar" label="Pick a Day" onPress={onPickDay} />
           {SUGGESTED.map((s) => (
             <Suggestion key={s.has} icon={s.icon} label={HAS_WORDS[s.has] ?? s.has} onPress={() => setQuery(toggleHas(query, s.has))} />
           ))}
@@ -188,11 +188,10 @@ export function FindView({
   );
 }
 
-function Suggestion({ icon, label, onPress, first = false }: { icon: IconName; label: string; onPress: () => void; first?: boolean }) {
+function Suggestion({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
   const t = useTheme();
   return (
     <View>
-      {first ? null : <View style={[styles.separator, styles.tiledSeparator, { backgroundColor: t.separator }]} />}
       <Pressable
         accessibilityRole="button"
         onPress={() => {
@@ -213,7 +212,6 @@ function HitRow({ hit, first, last, who, when, onPress }: { hit: ChatFindHit; fi
   const pieces = markedPieces(hit.text, hit.marks);
   return (
     <View style={[styles.hitCell, { backgroundColor: t.cell }, first && styles.groupTop, last && styles.groupBottom]}>
-      {first ? null : <View style={[styles.separator, { backgroundColor: t.separator }]} />}
       <Pressable accessibilityRole="button" accessibilityLabel={`${who}, ${when}: ${hit.text}`} accessibilityHint="Opens the chat at this message" onPress={onPress}>
         {({ pressed }) => (
           <View style={[styles.hit, pressed && { backgroundColor: t.fillQuiet }]}>
@@ -337,8 +335,6 @@ const styles = StyleSheet.create({
   token: { flexDirection: "row", alignItems: "center", gap: 6, height: 32, borderRadius: 16, borderCurve: "continuous", paddingLeft: 12, paddingRight: 10 },
   group: { marginHorizontal: space.lg, marginTop: space.md, borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
   suggestion: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
-  tiledSeparator: { marginLeft: space.lg + 18 + space.md },
   count: { paddingHorizontal: space.lg + space.lg, paddingTop: space.md, paddingBottom: 7 },
   hitCell: { marginHorizontal: space.lg, overflow: "hidden" },
   groupTop: { borderTopLeftRadius: shape.group, borderTopRightRadius: shape.group, marginTop: space.xs },

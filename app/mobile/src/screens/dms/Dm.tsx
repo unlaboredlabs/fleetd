@@ -11,8 +11,8 @@ import { ListRow, ListSection } from "../../ui/List";
 import { Names } from "../../ui/Names";
 import { useNow } from "../time";
 import { readDms } from "./api";
-import { OutcomeGlyph, useDmsChanged } from "./Dms";
-import { glyphOf, isNote, NOTE_OUTCOME, outcomeWord, type AgentMessage, type DmReceipt } from "./model";
+import { useDmsChanged } from "./Dms";
+import { isNote, NOTE_OUTCOME, outcomeWord, type AgentMessage, type DmReceipt } from "./model";
 
 /** When a receipt came: its clock time today, else its day and clock time. */
 const receiptTime = (at: string, clock: Clock): string => {
@@ -70,10 +70,7 @@ function ReceiptRow({ receipt: r, when }: { receipt: DmReceipt; when: string | u
         </Text>
         {when === undefined ? null : <Text style={[type.subhead, { color: t.secondary }]}>{when}</Text>}
       </View>
-      <View style={styles.outcome}>
-        <OutcomeGlyph glyph={glyphOf({ to: [r] })} size={13} />
-        <Text style={[type.subhead, styles.grow, { color: t.label }]}>{outcomeWord(r.outcome)}</Text>
-      </View>
+      <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>{outcomeWord(r.outcome)}</Text>
       {r.detail === undefined || r.detail.trim() === "" ? null : <Text style={[type.footnote, { color: t.secondary }]}><Names text={r.detail} /></Text>}
     </View>
   );
@@ -83,6 +80,5 @@ const styles = StyleSheet.create({
   text: { paddingHorizontal: space.lg, paddingVertical: 12 },
   receipt: { gap: 2, paddingHorizontal: space.lg, paddingVertical: 11 },
   top: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  outcome: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 },
   grow: { flex: 1 },
 });

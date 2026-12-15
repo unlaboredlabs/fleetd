@@ -196,7 +196,7 @@ function Setup({ project: p, target, gen, onLog }: { project: ProjectSummary; ta
               key={row.title}
               title={row.title}
               value={row.value}
-              valueColor={row.tone === "danger" ? t.danger : t.secondary}
+              issue={row.tone === "danger" ? "danger" : undefined}
               {...(row.tone === "busy" ? { accessory: <ActivityIndicator color={t.secondary} /> } : {})}
               {...(row.log === undefined ? {} : { onPress: () => onLog(row.log ?? "") })}
             />

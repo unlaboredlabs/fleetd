@@ -93,7 +93,7 @@ export function GoogleSignIn({ machineId, name, signedIn, onSigned }: { machineI
     <>
       <ListSection header={name}>
         {step.step === "signed" ? (
-          <ListRow title="Google" value={`Signed In · ${step.plan}`} />
+          <ListRow title="Google" value={`Signed in with ${step.plan}`} />
         ) : step.step === "url" || step.step === "finishing" ? (
           <>
             <ListRow title="Open Google Sign-In" onPress={() => void Linking.openURL(step.url)} />

@@ -49,7 +49,7 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
       <View style={styles.outcome} accessible accessibilityLabel={`${settled}, ${input.label}`}>
         <Icon name={filledIn ? "check" : "close"} size={13} color={filledIn ? t.success : t.secondary} />
         <Text style={[type.footnote, styles.outcomeText, { color: t.secondary }]} numberOfLines={1}>
-          {settled} · {input.label}
+          {settled}, {input.label}
         </Text>
       </View>
     );
@@ -105,7 +105,7 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
             {input.label}
           </Text>
           <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={2}>
-            {input.site.domain} · {code ? "Asks for the code it sent you" : "Opens a secure form"}
+            {input.site.domain}, {code ? "Asks for the code it sent you" : "Opens a secure form"}
           </Text>
           {sealTo === undefined ? <Text style={[type.footnote, { color: t.warning }]}>Update fleetd on the workspace's machine to fill this in here.</Text> : null}
         </View>
@@ -256,7 +256,7 @@ function SignInSheet(props: {
           <View style={styles.head}>
             <Text style={[type.title3, { color: t.label }]}>{props.title}</Text>
             <Text style={[type.subhead, { color: t.secondary }]}>
-              {props.domain} · {props.why}
+              {props.domain}, {props.why}
             </Text>
           </View>
           {picker ? (

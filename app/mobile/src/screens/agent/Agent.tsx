@@ -7,7 +7,7 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentRow, BrowserSession, HubError, Task, ThreadRef, WorkStep } from "../../desktop";
-import { changeStat, changeTotals, reviewModel, runModel } from "../../desktop";
+import { changeStat, changeTotals, ranFor } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -16,27 +16,24 @@ import { ListRow, ListSection } from "../../ui/List";
 import { Markdown } from "../../ui/Markdown";
 import { FileBubble } from "../../ui/Media";
 import { Names } from "../../ui/Names";
-import { modelWords } from "../manage/model";
+import { agentModel } from "../manage/model";
 import { errorWords, FieldRow, Problem } from "../manage/parts";
 import { readRow, readScreens, readSteps, readTask, steerAgent, stopAgent } from "./api";
-import { endedLine, fileRow, hasEnded, nowWords, reportPieces, stepRow } from "./model";
+import { agentHeadline, endedLine, fileRow, hasEnded, reportPieces, stepRow } from "./model";
 
 const newId = (): string => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
-const STATUS: Record<AgentRow["status"], string> = {
-  queued: "Queued",
-  starting: "Starting",
-  working: "Working",
-  stalled: "Stalled",
-  idle: "Idle",
-  done: "Finished",
-  failed: "Failed",
-  cancelled: "Stopped",
-  waiting: "Waiting for you",
-  parked: "Paused at the usage limit",
-};
+export function AgentStep({ route }: ChatInfoProps<"AgentStep">) {
+  const theme = useTheme();
+  return (
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.text}>
+      <Text style={[type.headline, { color: theme.label }]}>{route.params.title}</Text>
+      <Text selectable style={[type.body, { color: theme.secondary }]}>{route.params.detail}</Text>
+    </ScrollView>
+  );
+}
 
-export function Agent({ route }: ChatInfoProps<"Agent">) {
+export function Agent({ route, navigation }: ChatInfoProps<"Agent">) {
   const t = useTheme();
   const nav = useNavigation<{ navigate: (screen: "Screen", params: { key: string; sessionId: string }) => void }>();
   const { state, session } = useHub();
@@ -128,9 +125,10 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   const live = row !== undefined && !hasEnded(row) && ended === undefined;
   const title = row?.title ?? task?.title ?? route.params.title;
   const reviewer = task?.kind === "review" || row?.role === "reviewer" || row?.role === "qa";
-  const model = reviewer ? reviewModel(ended ?? row ?? task ?? {}) : runModel(row ?? task ?? {}, modelWords(row ?? task ?? {}));
-  const line = ended !== undefined ? endedLine(ended) : row !== undefined ? STATUS[row.status] : undefined;
-  const tone = ended?.state === "failed" ? t.danger : ended?.state === "done" ? t.success : live && row.status === "waiting" ? t.warning : t.secondary;
+  const model = agentModel(reviewer && (ended?.modelName || ended?.model) ? ended : row ?? task ?? {}, reviewer);
+  const elapsed = row?.status === "idle" && ended !== undefined ? ranFor(ended) : undefined;
+  const line = agentHeadline(row, ended);
+  const queueReason = row?.status === "queued" && ended === undefined && line !== "Queued" ? line : undefined;
   const watching = screens.find((s) => s.state === "live");
   const recorded = screens.filter((s) => s.state === "recorded");
   const files = ended?.result?.files ?? [];
@@ -148,18 +146,16 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   return (
     <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: space.xxl }}>
       <View style={styles.head}>
-        {model === "" ? null : <Text style={[type.caption, { color: t.secondary }]}>{model}</Text>}
         <Text style={[type.title3, { color: t.label }]} selectable>
           {title}
         </Text>
-        {line === undefined ? null : <Text style={[type.subhead, { color: tone }]}>{line}</Text>}
+        {line === undefined ? null : <Text numberOfLines={1} style={[type.subhead, { color: t.quiet }]}>{queueReason === undefined ? line : "Queued"}</Text>}
+        {model === "" ? null : <Text style={[type.footnote, { color: t.secondary }]}>{model}</Text>}
+        {queueReason === undefined ? null : <Text style={[type.body, { color: t.secondary }]} selectable>{queueReason}</Text>}
       </View>
       {live ? (
         <>
-          <ListSection header="Now">
-            <ListRow title={nowWords(row) ?? STATUS[row.status]} />
-            {watching === undefined ? null : <ListRow title="Watch its screen" icon="eye" onPress={() => nav.navigate("Screen", { key, sessionId: watching.sessionId })} />}
-          </ListSection>
+          {watching === undefined ? null : <ListSection plain><ListRow title="Watch its screen" icon="eye" onPress={() => nav.navigate("Screen", { key, sessionId: watching.sessionId })} /></ListSection>}
           {taskId === undefined ? null : <Steer taskId={taskId} />}
           {taskId === undefined || row.role === "lead" ? null : (
             <View style={styles.stop}>
@@ -170,7 +166,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
       ) : null}
       {ended === undefined ? null : (
         <>
-          <ListSection header="Report">
+          <ListSection header="Report" {...(elapsed === undefined ? {} : { footer: `Ran for ${elapsed}` })}>
             <View style={styles.text}>
               {ended.result === undefined || ended.result.tail.trim() === "" ? (
                 <Text style={[type.body, { color: t.secondary }]}>It left no report.</Text>
@@ -186,7 +182,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
             </View>
           </ListSection>
           {files.length === 0 ? null : (
-            <ListSection header={`Files Changed · ${String(files.length)}`} {...(totals === "" ? {} : { footer: `${totals} lines` })}>
+            <ListSection header={`Files Changed (${files.length})`} {...(totals === "" ? {} : { footer: `${totals} lines` })}>
               {files.map((f) => {
                 const r = fileRow(f);
                 return <ListRow key={f.path} title={r.title} detail={r.detail} value={r.value} />;
@@ -210,7 +206,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
         </>
       )}
       <Problem text={error === null ? undefined : `Not read: ${errorWords(error)}`} />
-      <ListSection header="Steps">
+      <ListSection header="Steps" plain>
         {steps === undefined && error !== null ? (
           <ListRow title="Try Again" onPress={() => void reload()} chevron={false} />
         ) : steps === undefined ? (
@@ -224,13 +220,20 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
             ...(steps.before === undefined ? [] : [<ListRow key="earlier" title="Earlier Steps" onPress={() => void earlier()} chevron={false} />]),
             ...rows.map((r) =>
               r.said ? (
-                <View key={r.id} style={styles.text}>
+                <View key={r.id} style={styles.prose}>
                   <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={6} selectable>
                     <Names text={r.title} />
                   </Text>
                 </View>
               ) : (
-                <ListRow key={r.id} title={r.title} detail={r.detail} detailColor={r.failed ? t.danger : undefined} />
+                <ListRow
+                  key={r.id}
+                  title={r.title}
+                  detail={r.failure}
+                  status
+                  issue={r.failed ? "danger" : undefined}
+                  {...(r.detail === undefined ? {} : { onPress: () => navigation.push("AgentStep", { title: r.title, detail: r.detail ?? "" }) })}
+                />
               ),
             ),
           ]
@@ -281,5 +284,6 @@ function Steer({ taskId }: { taskId: string }) {
 const styles = StyleSheet.create({
   head: { gap: 2, paddingHorizontal: space.lg + space.xs, paddingTop: space.md, paddingBottom: space.sm },
   text: { paddingHorizontal: space.lg, paddingVertical: 12, gap: space.sm },
+  prose: { paddingVertical: space.md },
   stop: { paddingHorizontal: space.lg, marginTop: space.sm },
 });

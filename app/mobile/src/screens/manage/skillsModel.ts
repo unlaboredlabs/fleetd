@@ -95,7 +95,7 @@ export const rowLine = (s: Skill, clock: Clock, meName: string | undefined): str
   const changed = s.changed;
   const used = s.lastUsedAt;
   if (used !== undefined && (changed === undefined || Date.parse(used) > Date.parse(changed.at))) return `Used ${ago(used, clock)}`;
-  if (changed !== undefined) return `${changed.version === 1 ? "Made" : "Changed"} by ${whoOf(changed, meName)} · ${ago(changed.at, clock)}`;
+  if (changed !== undefined) return `${changed.version === 1 ? "Made" : "Changed"} by ${whoOf(changed, meName)}, ${ago(changed.at, clock)}`;
   if (s.install !== undefined) return `From ${s.install.source}`;
   if (s.origin === "global") return "Workspace-wide";
   return undefined;
@@ -104,7 +104,7 @@ export const rowLine = (s: Skill, clock: Clock, meName: string | undefined): str
 /** A version's row in its history: its why (or what happened), and who and when. */
 export const versionLine = (v: SkillVersion, clock: Clock, meName: string | undefined): { readonly title: string; readonly detail: string } => ({
   title: v.why ?? (v.author === "person" ? "Edited" : v.version === 1 ? "Saved" : "Changed"),
-  detail: `${capital(whoOf(v, meName))} · ${ago(v.at, clock)}`,
+  detail: `${capital(whoOf(v, meName))}, ${ago(v.at, clock)}`,
 });
 
 /** Its SKILL.md split: the frontmatter's fields (name, description) and the steps under it. */
@@ -141,7 +141,7 @@ export const isOff = (s: Pick<Skill, "origin" | "install" | "off">): boolean => 
 export const sourceLine = (s: Skill, title: string, versions: number): string => {
   const kind = kindOf(s);
   const where = kind === "own" ? `Made by ${title}` : s.install !== undefined ? `Installed from ${s.install.source}` : kind === "installed" ? "Workspace-wide" : (s.path ?? "In its folder");
-  return versions > 1 ? `${where} · ${String(versions)} versions` : where;
+  return versions > 1 ? `${where}, ${String(versions)} versions` : where;
 };
 
 export type DiffChunk = { readonly t: "line"; readonly line: DiffLine; readonly ix: number } | { readonly t: "fold"; readonly from: number; readonly count: number };

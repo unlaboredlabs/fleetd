@@ -123,7 +123,6 @@ export function OpenAI() {
           <ListRow
             title={busy === "test" ? "Testing…" : "Test"}
             value={works ? "Works" : undefined}
-            valueColor={t.success}
             {...(busy === null ? { onPress: () => void (setBusy("test"), setProblem(undefined), test().then(() => setBusy(null))) } : {})}
             chevron={false}
           />

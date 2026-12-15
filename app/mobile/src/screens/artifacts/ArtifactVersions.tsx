@@ -41,7 +41,7 @@ export function ArtifactVersions({ navigation, route }: ChatInfoProps<"ArtifactV
             <ListRow
               key={v.version}
               title={`Version ${String(v.version)}`}
-              detail={`${v.by} · ${listTime(v.at, now)}`}
+              detail={`${v.by}, ${listTime(v.at, now)}`}
               chevron={false}
               {...(v.version === (shown ?? newest) ? { accessory: <Icon name="check" size={20} color={t.accent} /> } : {})}
               onPress={() => {

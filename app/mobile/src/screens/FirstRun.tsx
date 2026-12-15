@@ -183,9 +183,9 @@ function Where({ computers, onBilling }: { computers: ComputersChoice | null; on
   const tailscale = ts !== undefined && !(ts.status === "off" && ts.problem !== undefined);
   return (
     <>
-      <ListSection header="Your Own Machine · Free" footer="Run it in a terminal on a Mac or Linux computer of yours. It installs fleetd and joins this workspace.">
+      <ListSection header="Your Own Machine (Free)" footer="Run it in a terminal on a Mac or Linux computer of yours. It installs fleetd and joins this workspace.">
         {line === null ? (
-          <ListRow title={join.error === undefined ? "Making a line…" : "No line yet"} {...(join.error === undefined ? {} : { detail: join.error, detailColor: t.danger })} chevron={false} />
+          <ListRow title={join.error === undefined ? "Making a line…" : "No line yet"} {...(join.error === undefined ? {} : { detail: join.error, issue: "danger" })} chevron={false} />
         ) : (
           <View style={styles.line}>
             <Text style={[styles.code, { color: t.label }]} selectable>
@@ -214,7 +214,7 @@ function Where({ computers, onBilling }: { computers: ComputersChoice | null; on
       </ListSection>
       {computers === null ? null : (
         <ListSection header="fleetd's Computers" {...(tailscale && (ts.status === "off" || ts.status === "failed") ? { footer: "Have private services on your Tailscale network? Connect Tailscale so agents on fleetd's computers can reach them." } : {})}>
-          <ListRow title={computers.title} detail={computers.message ?? "fleetd starts a computer for each bot while its agents work."} {...(computers.message === undefined ? {} : { detailColor: t.warning })} onPress={onBilling} />
+          <ListRow title={computers.title} detail={computers.message ?? "fleetd starts a computer for each bot while its agents work."} {...(computers.message === undefined ? {} : { issue: "warning" })} onPress={onBilling} />
           {tailscale ? <TailscaleRow state={ts} admin={state.admin === true} reload={tailnet.reload} /> : null}
         </ListSection>
       )}

@@ -2089,7 +2089,7 @@ function PreviewCard({ name, label, port }: { name: string; label: string | unde
       .finally(() => setBusy(false));
   };
   const title = label ?? (port === undefined ? "Preview" : `Preview of port ${String(port)}`);
-  const line = busy ? (restart ? "Restarting…" : "Opening…") : stopped !== undefined ? "Preview stopped" : port === undefined ? "Open Preview" : `Port ${String(port)} · Open Preview`;
+  const line = busy ? (restart ? "Restarting…" : "Opening…") : stopped !== undefined ? "Preview stopped" : port === undefined ? "Open Preview" : `Open Preview on Port ${String(port)}`;
   return (
     <Pressable
       accessibilityRole={restart ? "button" : "link"}

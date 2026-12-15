@@ -19,7 +19,7 @@ describe("myDevices", () => {
     const devices = [key("k1", "ada"), key("k2", "bob"), key("k3", "ada", { lastUsedAt: "2026-11-05T09:00:00.000Z" }), key("k4", "ada", { revokedAt: "2026-11-06T00:00:00.000Z" }), key("k5", "ada")];
     expect(myDevices(devices, "ada", "k3", when)).toEqual([
       { keyId: "k5", name: "Device k5", detail: "Signed in 11-05", here: false },
-      { keyId: "k3", name: "Device k3", detail: "Signed in 11-03 · last used 11-05", here: true },
+      { keyId: "k3", name: "Device k3", detail: "Signed in 11-03, last used 11-05", here: true },
       { keyId: "k1", name: "Device k1", detail: "Signed in 11-01", here: false },
     ]);
     // The hub's own order is left as it was.

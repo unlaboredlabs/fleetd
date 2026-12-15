@@ -1,8 +1,9 @@
 // A PR's review as one verdict, as the desktop's PR page draws it (its words are the desktop's, councilWords.ts): the
-// line a person reads, a chip per model (✓ or ✗), when the review stopped for a person why in one line and the
+// line a person reads, a row per reviewer, when the review stopped for a person why in one line and the
 // choices, then what must be fixed (fixed ones marked so), what became a follow-up task, and the notes, folded.
-import { useState } from "react";
-import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import type { ChatInfoProps } from "../../hubContext";
 import { choiceWords, councilGroups, laneName, laneWords, placeOf, type CouncilGroup, type PrCouncil, type PrCouncilChoice, type PrCouncilFinding } from "../../desktop";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -27,7 +28,6 @@ export function Council({
 }) {
   const t = useTheme();
   const groups = councilGroups(council.findings);
-  const needsYou = council.verdict === "needs-you";
   return (
     <View style={styles.council}>
       <View style={styles.head}>
@@ -36,22 +36,16 @@ export function Council({
         </Text>
         <Text style={[type.footnote, styles.tabular, { color: t.secondary }]}>{roundWords(council)}</Text>
       </View>
-      <View style={[styles.rule, { backgroundColor: t.separator }]} />
-      <Text style={[type.headline, { color: needsYou ? t.warning : t.label }]} testID="pr-verdict">
-        {council.line}
+      <Text style={[type.headline, { color: t.label }]} testID="pr-verdict">
+        {council.line.replace(/ · /gu, ", ")}
       </Text>
       {council.lanes.length === 0 ? null : (
         <View style={styles.lanes} accessibilityLabel="Reviewers">
           {council.lanes.map((l, slot) => (
-            <View key={l.taskId ?? slot} style={[styles.lane, { backgroundColor: t.fillQuiet }]} accessible accessibilityLabel={`${laneName(l)}: ${laneWords(l)}`}>
-              {l.verdict === "approved" ? (
-                <Symbol ios="checkmark" android="check" size={11} color={t.label} weight="semibold" />
-              ) : l.verdict === "blocked" ? (
-                <Symbol ios="xmark" android="close" size={11} color={t.danger} weight="semibold" />
-              ) : (
-                <View style={[styles.wait, { borderColor: t.tertiary }]} />
-              )}
-              <Text style={[type.footnote, { color: t.label }]}>{laneName(l)}</Text>
+            <View key={l.taskId ?? slot} style={styles.lane} accessible>
+              <Text style={[type.subhead, styles.grow, { color: t.label }]}>{laneName(l).replace(/ · /gu, " ")}</Text>
+              {l.verdict === "blocked" ? <Symbol ios="xmark" android="close" size={11} color={t.danger} weight="semibold" /> : null}
+              <Text style={[type.footnote, { color: t.quiet }]} numberOfLines={1}>{laneWords(l).replace(/ · /gu, ", ")}</Text>
             </View>
           ))}
         </View>
@@ -108,26 +102,31 @@ function Group({ group }: { group: CouncilGroup }) {
   );
 }
 
-/** Notes, folded: a row with their count until tapped. */
+export function ReviewNotes({ route }: ChatInfoProps<"ReviewNotes">) {
+  return (
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.notes}>
+      <Group group={route.params.group} />
+    </ScrollView>
+  );
+}
+
 function Notes({ group }: { group: CouncilGroup }) {
   const t = useTheme();
-  const [open, setOpen] = useState(false);
-  if (open) return <Group group={group} />;
+  const navigation = useNavigation<ChatInfoProps<"Pr">["navigation"]>();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${group.title}, ${String(group.findings.length)}`}
-      accessibilityState={{ expanded: false }}
       onPress={() => {
         haptics.tap();
-        setOpen(true);
+        navigation.push("ReviewNotes", { group });
       }}
       style={({ pressed }) => [styles.groupHead, styles.folded, pressed && styles.pressed]}
       testID="pr-notes"
     >
       <Text style={[type.subhead, styles.strong, { color: t.label }]}>{group.title}</Text>
       <Text style={[type.subhead, styles.grow, styles.tabular, { color: t.secondary }]}>{String(group.findings.length)}</Text>
-      <Icon name="chevronDown" size={13} color={t.tertiary} weight="semibold" />
+      <Icon name="chevron" size={13} color={t.tertiary} weight="semibold" />
     </Pressable>
   );
 }
@@ -157,7 +156,7 @@ function Finding({ f }: { f: PrCouncilFinding }) {
           <Text style={[type.footnote, { color: t.secondary }]}>
             {meta.parts.map((p, i) => (
               <Text key={i}>
-                {i === 0 ? "" : " · "}
+                {i === 0 ? "" : ", "}
                 <Text style={p.link === true ? { color: t.link } : undefined}>{p.text}</Text>
               </Text>
             ))}
@@ -180,13 +179,12 @@ function Finding({ f }: { f: PrCouncilFinding }) {
 const styles = StyleSheet.create({
   council: { gap: space.md },
   head: { flexDirection: "row", alignItems: "baseline" },
-  rule: { height: StyleSheet.hairlineWidth, marginTop: -space.sm },
   grow: { flex: 1 },
   strong: { fontWeight: "600" },
   tabular: { fontVariant: ["tabular-nums"] },
-  lanes: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  lane: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
-  wait: { width: 9, height: 9, borderRadius: 4.5, borderWidth: 1.5 },
+  lanes: { gap: space.sm },
+  lane: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  notes: { padding: space.lg },
   ask: { gap: space.md, padding: space.md, borderRadius: 12 },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   group: { gap: space.sm, marginTop: space.sm },

@@ -85,12 +85,11 @@ export function Picker({ ask, now }: { ask: Pick<Asked, "email" | "list" | "pick
           </Text>
           <Text style={[type.subhead, { color: t.secondary }]}>{`Signed in as ${ask.email}`}</Text>
           <View style={[styles.group, { backgroundColor: t.cell }]} accessibilityRole="radiogroup" accessibilityLabel="Workspace">
-            {ask.list.map((w, i) => (
+            {ask.list.map((w) => (
               <View key={w.hub}>
-                {i === 0 ? null : <View style={[styles.separator, { backgroundColor: t.separator }]} />}
                 <Row
                   w={w}
-                  facts={workspaceFacts(w, at)}
+                  facts={workspaceFacts(w, at).replace(/ · /gu, ", ")}
                   tag={w === top && w.usedMs !== undefined ? "Last used" : undefined}
                   checked={chosen === w.hub}
                   onPick={() => {
@@ -155,7 +154,6 @@ const styles = StyleSheet.create({
   scroll: { paddingHorizontal: space.lg, paddingTop: space.xxl, paddingBottom: space.lg },
   column: { width: "100%", maxWidth: COLUMN, alignSelf: "center", gap: space.sm },
   group: { marginTop: space.lg, borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
   row: { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: shape.row, paddingHorizontal: space.lg, paddingVertical: space.md },
   grow: { flex: 1, gap: 2 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: space.sm },

@@ -147,7 +147,6 @@ export function Claude() {
         <ListSection footer={waitingOn ? `${line} Finish signing in to Tailscale.` : line}>
           <ListRow
             title={busy === "tailscale" ? "Connecting…" : ts?.status === "login" ? "Open Tailscale Sign-In" : ts?.status === "approve" ? "Open Tailscale" : "Connect Tailscale"}
-            valueColor={t.warning}
             {...(busy === null && ts?.status !== "starting" ? { onPress: connectTailscale } : {})}
             chevron={false}
           />
@@ -158,7 +157,6 @@ export function Claude() {
           <ListRow
             title={busy === "test" ? "Testing…" : "Test"}
             value={works ? "Works" : undefined}
-            valueColor={t.success}
             {...(busy === null ? { onPress: () => void (setBusy("test"), setProblem(undefined), test().then(() => setBusy(null))) } : {})}
             chevron={false}
           />
