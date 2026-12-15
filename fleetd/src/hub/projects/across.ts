@@ -36,7 +36,11 @@ export function botNamed(hub: Hub, name: string): ProjectSummary {
 
 /** Whether every person who sees `reader` sees `source` too: each live person key reading one machine reads the other. */
 export function peopleSee(hub: Hub, reader: ProjectRef, source: ProjectRef): boolean {
-  if (reader.machineId === source.machineId) return true;
+  return machineAccess(hub, reader, source.machineId, "read");
+}
+
+export function machineAccess(hub: Hub, reader: ProjectRef, machine: string, role: "read" | "operate"): boolean {
+  if (reader.machineId === machine) return true;
   const rows = hub.db.conn
     .query<KeyRow, []>(
       `SELECT k.key_id, k.name, k.kind, k.prefix, k.grants, k.created_ms, k.last_used_ms, k.revoked_ms,
@@ -47,7 +51,8 @@ export function peopleSee(hub: Hub, reader: ProjectRef, source: ProjectRef): boo
     .all();
   return rows.every((row) => {
     const key = info(row);
-    return !allows(key, "read", reader.machineId) || allows(key, "read", source.machineId);
+    if (allows(key, "read", reader.machineId) && !allows(key, "read", machine)) return false;
+    return role === "read" || !allows(key, "operate", reader.machineId) || allows(key, "operate", machine);
   });
 }
 

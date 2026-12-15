@@ -1253,6 +1253,18 @@
       ],
       "type": "object"
     },
+    "MachineRunCall": {
+      "properties": {
+        "machine": { "$ref": "defs.json#/$defs/MachineId" },
+        "command": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "cwd": { "type": "string", "pattern": "^/" },
+        "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 1800 },
+        "background": { "type": "boolean" },
+        "handle": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["machine"],
+      "type": "object"
+    },
     "GatedRunCall": {
       "description": "`gated_run`: a request storing exactly this command, shown in chat with Approve / Deny; the project's node runs it\nonce a human approves, and the result arrives in a wake.",
       "properties": {
@@ -1830,6 +1842,14 @@
           "required": [
             "op"
           ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MachineRunCall",
+          "properties": {
+            "op": { "const": "machine_run", "type": "string" }
+          },
+          "required": ["op"],
           "type": "object"
         },
         {

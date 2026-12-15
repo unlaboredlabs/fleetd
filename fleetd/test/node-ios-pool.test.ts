@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { cloneHome, type Golden, goldenPath } from "../src/node/device/ios/pool.ts";
+import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
 import { Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
@@ -233,6 +233,36 @@ async function mac(
 }
 
 const agent = (name: string) => ({ name, project: "p1" });
+
+test("a full Mac retires shutdown secondary templates but keeps the golden and a held clone", async () => {
+  const { dir: home, done } = tempHome();
+  cleanups.push(done);
+  fakeAgentDevice(home);
+  writeGolden(home);
+  const udid = crypto.randomUUID();
+  writeFileSync(templatesPath(home), JSON.stringify([{ udid, kind: IPAD }]));
+  const set = join(home, "sims", setDir(home).replaceAll("/", "_"));
+  mkdirSync(set, { recursive: true });
+  writeFileSync(join(set, udid), `Shutdown ${IPAD.deviceType}\n`);
+  let free = FLOOR;
+  const managed = await mac({ home, warm: 1, freeBytes: () => free });
+  const { sims, simulators, stand } = managed;
+  await until(() => simulators.own() !== undefined);
+  await sims.enforce();
+  expect(simulators.own()?.has(udid)).toBe(true);
+  const held = await startWaiting(managed, "T1");
+  if (held.step !== "sim_start") throw new Error("no simulator");
+  free = FLOOR - 1;
+  const remove = simulators.simctl.delete.bind(simulators.simctl);
+  simulators.simctl.delete = async () => { throw new Error("simctl timed out"); };
+  await sims.enforce();
+  expect(simulators.own()?.has(udid)).toBe(true);
+  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([{ udid, kind: IPAD }]);
+  simulators.simctl.delete = remove;
+  await sims.enforce();
+  expect(stand.all().map((device) => device.udid).sort()).toEqual([GOLDEN, held.udid].sort());
+  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([]);
+});
 
 test("disk pressure stops speculative refills but keeps held and requested simulators, then warming resumes", async () => {
   let free = LOW_FREE;
