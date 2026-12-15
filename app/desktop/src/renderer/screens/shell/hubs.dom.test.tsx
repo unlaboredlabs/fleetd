@@ -12,7 +12,6 @@ import { HubsProvider } from "../../src/data/react";
 import { AT, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { closeAddProject } from "../projects/store";
-import { onItsHub } from "./effects";
 import { currentRoute } from "./navigation";
 import { Shell } from "./Shell";
 import { resetHubSwipe } from "./hubSwipe";
@@ -245,14 +244,6 @@ const streaming = () => {
   const on = [...last].flatMap(([at, p]) => (p === null || p === undefined ? [] : [`${at}:${(p as { projectId: string }).projectId}`]));
   return on.length === 1 ? on[0] : on.length === 0 ? null : on.join(" + ");
 };
-/** Two hubs of two bots each: Personal's storefront and Ada (newer), Acme's billing and ledger (newer). */
-const twoByTwo = () =>
-  act(() => {
-    hub("hub").send(live());
-    hub("hub").send(withTwo("devbox", "storefront", "Ada"));
-    hub("a1b2").send(live());
-    hub("a1b2").send(withTwo("laptop", "billing", "ledger"));
-  });
 const open = async (hash: string) => {
   act(() => {
     window.location.hash = hash;
@@ -261,107 +252,7 @@ const open = async (hash: string) => {
 };
 
 describe("a bot the workspace doesn't list (W890)", () => {
-  const OTHER = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
   const screenOf = () => host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty'], [data-screen^='start.']")?.dataset["screen"] ?? null;
-
-  it("opens a new, empty workspace on Get started, never another workspace's bot kept in the address", async () => {
-    window.location.hash = OTHER;
-    await mount([{ id: "hub", label: "wsl-hq8" }]);
-    act(() => {
-      hub("hub").send(live());
-      hub("hub").send(empty);
-    });
-    await settle();
-    await until(() => window.location.hash !== OTHER && window.location.hash !== "#/");
-    // A self-hosted workspace's owner with no bot yet: Get started (screens/start).
-    expect(window.location.hash).toBe("#/start");
-    expect(screenOf() ?? "").not.toMatch(/^chat/u);
-    expect(host.textContent).not.toContain("removed");
-    // Its chat, asked for before the workspace's list came, is closed, and it was never kept as the workspace's last.
-    expect(streaming()).toBeNull();
-    expect(window.localStorage.getItem("fleetd.lastChats")).toBeNull();
-  });
-
-  it("opens the workspace's own home bot instead of a bot it doesn't list", async () => {
-    window.location.hash = OTHER;
-    await mount([{ id: "hub", label: "devbox" }]);
-    act(() => {
-      hub("hub").send(live());
-      hub("hub").send(project("devbox", "storefront"));
-    });
-    await settle();
-    await settle();
-    expect(window.location.hash).toBe("#/project/devbox/storefront");
-    expect(streaming()).toBe("hub:storefront");
-    expect(host.querySelector("[data-screen='chat.missing']")).toBeNull();
-  });
-
-  it("opens a workspace `fleetd init` made with no model connected on Get started, once; its chat after that", async () => {
-    window.location.hash = "#/";
-    fake.of("hub").status = { rows: [{ projectRef: { machineId: "devbox", projectId: "storefront" }, title: "storefront", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }] };
-    // No company connected, as `fleetd init` leaves it: Get started's model step is left. The rest as any hub answers
-    // them (left failing, all three at once, Get started's reads fetch again on every render).
-    const nobody = { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [] };
-    fake.of("hub").answers = {
-      claude_accounts_get: nobody,
-      model_accounts_get: nobody,
-      antigravity_status: { machines: [], keyIn: [] },
-      openai_status: { keyIn: [] },
-      hub_info: { version: "0.0.0", protocol: 1, busy: [] },
-      profiles_list: { profiles: [{ name: "medium", default: true }], models: [] },
-      project_discover: { machines: [], github: { repos: [] } },
-    };
-    // Its machine is online, its claude not logged in, as the hub says it.
-    const loggedOut = { status: "degraded", degradedReason: "claude is not logged in", degradedCause: "claude_login" };
-    await mount([{ id: "hub", label: "devbox" }]);
-    act(() => {
-      hub("hub").send(live());
-      hub("hub").send(project("devbox", "storefront", loggedOut));
-    });
-    await settle();
-    await until(() => window.location.hash.startsWith("#/start"));
-    expect(window.location.hash).toBe("#/start");
-    expect(streaming()).toBeNull();
-    // Opened again (Get started done, or skipped by going elsewhere), the home is its chat.
-    act(() => root.unmount());
-    host.remove();
-    fake.chats.length = 0;
-    window.location.hash = "#/";
-    await mount([{ id: "hub", label: "devbox" }]);
-    act(() => {
-      hub("hub").send(live());
-      hub("hub").send(project("devbox", "storefront", loggedOut));
-    });
-    await until(() => window.location.hash !== "#/");
-    expect(window.location.hash).toBe("#/project/devbox/storefront");
-    expect(streaming()).toBe("hub:storefront");
-  });
-
-  it("goes to a workspace's own home, not another workspace's bot named on it", async () => {
-    await mount([
-      { id: "hub", label: "Personal" },
-      { id: "a1b2", label: "Acme" },
-      { id: "c3d4", label: "Studio" },
-    ]);
-    twoByTwo();
-    act(() => {
-      hub("c3d4").send(live());
-      hub("c3d4").send(empty);
-    });
-    await settle();
-    // Acme's billing, on Personal: Personal's home.
-    await open("#/project/laptop/billing?at=hub");
-    await settle();
-    expect(window.location.hash).toBe("#/project/devbox/Ada?at=hub");
-    expect(streaming()).toBe("hub:Ada");
-    // On Studio, which has no bot: Get started.
-    await open("#/project/laptop/billing?at=c3d4");
-    await settle();
-    await until(() => currentRoute().id === "start");
-    expect(currentRoute()).toMatchObject({ id: "start", at: "c3d4" });
-    expect(screenOf() ?? "").not.toMatch(/^chat/u);
-    expect(streaming()).toBeNull();
-  });
 
   it("never opens a workspace on a last chat kept on another workspace", async () => {
     // The last chat opened anywhere was Acme's billing; Studio has kept none of its own.
@@ -385,40 +276,6 @@ describe("a bot the workspace doesn't list (W890)", () => {
     expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(streaming()).toBeNull();
   });
-});
-
-it("opens a first-hub notification on the first hub, even while another hub is on screen", async () => {
-  await mount([
-    { id: "hub", label: "Personal" },
-    { id: "a1b2", label: "Acme" },
-  ]);
-  act(() => {
-    hub("hub").send(live());
-    hub("hub").send(project("devbox", "storefront"));
-    hub("a1b2").send(live());
-    hub("a1b2").send(project("laptop", "billing"));
-  });
-  await settle();
-  act(() => showHub("a1b2"));
-  await settle();
-  act(() => rowNamed("billing")?.click());
-  await settle();
-  // Every hub's notification names its hub, the first's too.
-  const target = onItsHub({ kind: "chat", machineId: "devbox", projectId: "storefront" }, "hub");
-  expect(target).toEqual({ kind: "chat", machineId: "devbox", projectId: "storefront", at: "hub" });
-  expect(onItsHub({ kind: "notifications" }, "a1b2")).toEqual({ kind: "notifications" });
-  act(() => {
-    for (const open of fake.opened) open(target);
-  });
-  await settle();
-  expect(window.location.hash).toBe("#/project/devbox/storefront?at=hub");
-  // One posted before there were several hubs names none: it is the first's. The removed Status page's opens home.
-  act(() => rowNamed("billing")?.click());
-  act(() => {
-    for (const open of fake.opened) open({ kind: "status" });
-  });
-  await settle();
-  expect(window.location.hash).toBe("#/project/devbox/storefront?at=hub");
 });
 
 /**

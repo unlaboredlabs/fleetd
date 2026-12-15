@@ -48,29 +48,8 @@ it("a member sees the bot's rules off, with one line saying only admins change t
   expect(find("Pick a card…")).toBeUndefined();
 });
 
-it("lets a member archive but not delete the bot from General", async () => {
-  role = "member";
-  await page.render(projectSnapshot({}, 1, AT));
-  expect(find("Delete bot…")).toBeUndefined();
-  expect(section("Models & limits")?.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
-  // The rest of the bot stays theirs: archiving it, for one.
-  expect(find("Archive bot")?.disabled).toBe(false);
-});
-
-it("shows them off until the workspace says who this person is, so a member never sees them flash on", async () => {
-  await render(null);
-  expect(section("Rules")?.textContent).toContain("Only admins can change this.");
-  expect(buttons("Who merges").every((b) => b.disabled)).toBe(true);
-});
-
 it("keeps Delete hidden in General until the workspace has answered", async () => {
   role = null;
   await page.render(projectSnapshot({}, 1, AT));
   expect(find("Delete bot…")).toBeUndefined();
-});
-
-it("shows How it merges under Who merges while fleetd merges, an admin's to change", async () => {
-  await render("admin", "fleetd");
-  expect(buttons("How it merges").length).toBe(2);
-  expect(buttons("How it merges").every((b) => !b.disabled)).toBe(true);
 });

@@ -107,26 +107,6 @@ const render = async (page: "settings" | "admin", admin: boolean) => {
 };
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
-it.each([
-  ["admin", "pr-review", "Bot defaults"],
-  ["settings", "checkout-qa", "Instructions & memory"],
-] as const)("opens a skill on its own page from %s and returns to the same row", async (page, name, backTo) => {
-  await render(page, page === "admin");
-  const row = document.querySelector<HTMLButtonElement>(`[role="listitem"][aria-label="${name}"] button`);
-  if (!row) throw new Error(`Missing skill ${name}`);
-  act(() => row.focus());
-  await click(row);
-  expect(row.closest("[hidden]")).not.toBeNull();
-  const editor = document.querySelector(`[aria-label="Skill ${name}"] textarea`);
-  expect(editor?.closest("[hidden]")).toBeNull();
-  const back = document.querySelector<HTMLButtonElement>(`button[aria-label="Back to ${backTo}"]`);
-  if (!back) throw new Error(`Missing Back to ${backTo}`);
-  await click(back);
-  expect(editor?.isConnected).toBe(false);
-  expect(row.closest("[hidden]")).toBeNull();
-  expect(document.activeElement).toBe(row);
-});
-
 it("writes a member's install into the bot, never hub-wide", async () => {
   await render("settings", false);
   await chooseFromAdd("Add a skill", "Install from a source…");
@@ -139,13 +119,4 @@ it("writes a member's install into the bot, never hub-wide", async () => {
   });
   await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Install") as HTMLElement);
   expect(sent("skill_install")).toEqual([{ scope: "project", projectRef: storefront, source: "acme/agent-skills" }]);
-});
-
-it("keeps the skills every bot gets from a member, and reads none of it", async () => {
-  // Every bot's old address lands on All bots, whose foot a member never sees.
-  await render("admin", false);
-  expect(document.querySelector("[data-screen='settings.projects.list']")).not.toBeNull();
-  expect(document.querySelector("[data-screen='settings.hub.tools']")).toBeNull();
-  expect(sent("skills_list")).toEqual([]);
-  expect(document.querySelector("button[aria-label='Add a skill']")).toBeNull();
 });

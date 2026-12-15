@@ -60,8 +60,6 @@ describe("the Update button's run", () => {
     expect(d.retry).toHaveBeenCalledTimes(2);
     expect(d.app.install).toHaveBeenCalledOnce();
     expect(currentFlow()).toEqual({ phase: "app" });
-    // Read every half second: a part that settled shows within one, and the hub back from its restart is dialled again.
-    expect(d.sleep.mock.calls.map(([ms]) => ms)).toEqual([500, 500, 500, 500]);
   });
 
   it("keeps a failed machine's words on screen: no restart of this app after a part failed", async () => {

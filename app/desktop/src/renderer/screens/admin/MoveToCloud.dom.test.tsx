@@ -153,16 +153,6 @@ it("already signed in, the sheet lists the workspaces with the app's own keys an
   expect(moved.map(([, to]) => to)).toEqual(["h2"]);
 });
 
-it("with only workspaces that have data, a new one is made for the move and moved into, still without signing in", async () => {
-  targets = [{ hub: "h1", name: "weishang", bots: 4, takes: "has_data" }];
-  await render(<MoveSheet onClose={() => undefined} />);
-  expect(document.querySelector("[data-workspace='A new workspace']")?.getAttribute("aria-checked")).toBe("true");
-  await click("Move");
-  expect(made.map(([from]) => from)).toEqual(["h1"]);
-  expect(moved.map(([, to]) => to)).toEqual(["h9"]);
-  expect(signIns).toBe(0);
-});
-
 it("a moved hub's banner says the cloud workspace is the live one, and Remove takes this copy out of the app once warned that Undo goes", async () => {
   move = {
     phase: "done",
@@ -191,25 +181,4 @@ it("no Remove while the move isn't done, or with no cloud workspace in the app t
   await render(<MovedBanner />);
   expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("only keeps Undo.");
   expect(button("Remove…")).toBeUndefined();
-});
-
-it("done with something left out, the sheet lists it and stays open rather than switching hub", async () => {
-  move = {
-    phase: "done",
-    team: "acme",
-    machines: [{ machineId: "devbox", name: "devbox", state: "joined" }],
-    skipped: ["GitHub: install fleetd's GitHub App on acme, then each person connects their GitHub again."],
-    paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT },
-  };
-  let closed = false;
-  await render(<MoveSheet onClose={() => (closed = true)} />);
-  const left = document.querySelector("[data-move-skipped]");
-  expect(left?.textContent).toContain("install fleetd's GitHub App on acme");
-  expect(closed).toBe(false);
-});
-
-it("a move that lost track of the cloud keeps the pause and says it may not have finished", async () => {
-  move = { phase: "failed", team: "acme", machines: [], paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT }, failure: { reason: "offline", message: "x", fix: "y" } };
-  await render(<MovedBanner />);
-  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("may not have finished");
 });

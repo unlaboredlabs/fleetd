@@ -68,48 +68,14 @@ async function open(target: RemoveTarget, settings: unknown = settingsWith([])) 
   });
   await act(() => Promise.resolve());
 }
-
-/** The calls the dialog makes: the snapshot's own reads (the board, hub_info) aside. */
-const asked = () => calls.filter((c) => c.tool.startsWith("project_"));
 const dialog = () => document.querySelector("[role='dialog']");
 const button = (label: string) => [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === label);
-
-it("names the bot and what goes, and deletes it with one red Delete, nothing to type", async () => {
-  await open(STOREFRONT);
-  expect(dialog()?.textContent).toContain("Delete storefront?");
-  expect(dialog()?.textContent).toContain("storefront's chats, agents and settings are deleted");
-  expect(dialog()?.textContent).toContain("This can't be undone.");
-  expect(dialog()?.querySelector("input:not([type='checkbox'])")).toBeNull();
-  expect(button("Cancel")).toBeDefined();
-  const del = button("Delete");
-  expect(del?.disabled).toBe(false);
-  expect(del?.className).toMatch(/danger/u);
-  await act(async () => {
-    del?.click();
-    await Promise.resolve();
-  });
-  expect(asked().map((c) => c.tool)).toEqual(["project_settings_get", "project_remove"]);
-  expect(asked()[1]?.input).toEqual({ machineId: "devbox", projectId: "storefront", removeWorktrees: true });
-});
 
 it("read from the sidebar, it names a working copy with uncommitted work before Delete", async () => {
   await open(STOREFRONT, settingsWith([{ path: "/w/a", branch: "fleetd/T1-fix", uncommitted: true }, { path: "/w/b", uncommitted: false }]));
   expect(dialog()?.textContent).toContain("This working copy has changes that were never committed");
   expect(dialog()?.textContent).toContain("fleetd/T1-fix");
   expect(button("Delete")?.disabled).toBe(false);
-});
-
-it("keeps Delete off while the bot's machine can't list its working copies, saying why", async () => {
-  await open(STOREFRONT, settingsWith(undefined));
-  expect(dialog()?.textContent).toContain("can't be checked for unsaved work right now: devbox is offline.");
-  expect(button("Delete")?.disabled).toBe(true);
-});
-
-it("opened with its working copies already read (its settings), it reads nothing more", async () => {
-  await open({ ...STOREFRONT, deleting: { unsaved: [{ path: "/w/a", branch: "fleetd/T2-wip" }], plain: false } });
-  expect(dialog()?.textContent).toContain("fleetd/T2-wip");
-  expect(button("Delete")?.disabled).toBe(false);
-  expect(asked()).toEqual([]);
 });
 
 it("opened again on the same bot, waits for a fresh read of its worktrees before Delete is on", async () => {

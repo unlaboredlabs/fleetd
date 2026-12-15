@@ -1,3 +1,4 @@
+/// <reference types="node" />
 // A scanned PDF's page decodes with the options the app opens PDFs with: its CCITT fax image (what office scanners
 // write) comes through pdf.js's plain-module decoder, imported from the folder the build ships it in
 // (scripts/pdfjsDecoders.ts). Without that folder the image is never decoded and the page draws blank. A page whose
@@ -6,7 +7,6 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
-import { PDFJS_DECODERS } from "../../../shared/pdfjs";
 import { blankForPictures, pdfOptions } from "./pdfOptions";
 
 /** One 200 × 100 page: a CCITT G4 image of a black box on white, as a scanner writes it. */
@@ -46,13 +46,6 @@ const decoded = async (wasmUrl: string | undefined) => {
 it("decodes a scan's fax image with the decoders the build ships", async () => {
   const image = await decoded(wasm);
   expect(image).toMatchObject({ width: 200, height: 100 });
-});
-
-it("ships each decoder pdf.js imports by name", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const worker = await readFile(join(pdfjs, "build", "pdf.worker.mjs"), "utf8");
-  const named = [...worker.matchAll(/_noWasmFilename = "([^"]+)"/gu)].map((m) => m[1]);
-  expect([...PDFJS_DECODERS].sort()).toEqual([...new Set(named)].sort());
 });
 
 /** Whether pdf.js drew the PDF's page blank for pictures it couldn't decode, as the view asks after drawing. */

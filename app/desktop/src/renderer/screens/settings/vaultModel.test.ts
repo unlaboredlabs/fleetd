@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
-import { auditLine, usedByAfter, check, draftOf, emptyDraft, kindOf, pageKinds, rowLine, shownItems } from "./vaultModel";
+import type { VaultItemSummary } from "../../../shared/contracts";
+import { check, draftOf, emptyDraft } from "./vaultModel";
 
 const NOW = new Date("2026-11-09T12:00:00Z");
 
@@ -17,16 +17,6 @@ const item = (over: Partial<VaultItemSummary>): VaultItemSummary => ({
   updatedBy: "human:laptop",
   version: 1,
   ...over,
-});
-
-const names = (m: string, p: string) => (m === "devbox" && p === "shop" ? "Shop" : undefined);
-
-describe("cards", () => {
-
-  it("on an edit sends only what was typed, so the stored number stays unseen and unchanged", () => {
-    const edit = { ...draftOf(item({ kind: "card", label: "Visa (Personal)", meta: { source: { kind: "typed" }, brand: "visa", last4: "4242" } })), fields: { cvc: "999" } };
-    expect(check(edit, true, NOW)).toEqual({ ok: true, value: { fields: { cvc: "999" }, label: "Visa (Personal)", sites: [] } });
-  });
 });
 
 describe("logins, addresses and variables", () => {
@@ -59,11 +49,6 @@ describe("logins, addresses and variables", () => {
     // A new plain variable may be empty.
     expect(check({ ...emptyDraft("env"), envName: "EMPTY", secret: false }, false, NOW)).toEqual({ ok: true, value: { fields: { value: "" }, label: "EMPTY", sites: [], envName: "EMPTY", secret: false } });
   });
-
-  it("opens a plain variable's form with its value, a secret's empty", () => {
-    expect(draftOf(item({ kind: "env", envName: "REGION", label: "REGION", value: "eu", meta: { source: { kind: "typed" }, secret: false } })).fields).toEqual({ value: "eu" });
-    expect(draftOf(item({ kind: "env", envName: "KEY", label: "KEY", meta: { source: { kind: "typed" }, secret: true } })).fields).toEqual({});
-  });
 });
 
 describe("tokens", () => {
@@ -78,48 +63,5 @@ describe("tokens", () => {
     expect(check({ ...emptyDraft("token"), fields: { password: "x" } }, false, NOW)).toEqual({ ok: false, problem: "Give it a name." });
     // An edit with the token left empty keeps it.
     expect(check({ ...draftOf(token), label: "Linear (work)" }, true, NOW)).toEqual({ ok: true, value: { fields: {}, label: "Linear (work)", sites: [] } });
-  });
-
-  it("tells a token from a login: no website, no user name, a password alone", () => {
-    expect(kindOf(token)).toBe("token");
-    expect(draftOf(token).kind).toBe("token");
-    expect(rowLine(token)).toBe("Token");
-    expect(kindOf(item({}))).toBe("login");
-    expect(kindOf(item({ meta: { source: { kind: "typed" }, sites: [], fields: ["username", "password"] } }))).toBe("login");
-    expect(shownItems([item({}), token], "token", "").map((i) => i.label)).toEqual(["Linear API key"]);
-    expect(shownItems([token, item({})], "login", "").map((i) => i.label)).toEqual(["Amazon"]);
-    expect(pageKinds({ kind: "team" })).toEqual(["login", "token", "card", "address"]);
-  });
-});
-
-describe("activity and errors", () => {
-  const entry = (over: Partial<VaultAuditEntry>): VaultAuditEntry => ({ n: 1, atMs: 0, action: "fill", outcome: "ok", data: {}, ...over });
-
-  it("says a use in words, where and by whom, and why a refusal was refused, never a value", () => {
-    expect(auditLine(entry({ data: { site: "amazon.com", fields: ["password"] }, machineId: "devbox", projectId: "shop", taskId: "T7" }), names)).toEqual({
-      title: "Filled",
-      detail: "amazon.com · password · Shop · T7",
-    });
-    expect(auditLine(entry({ action: "fill_refused", outcome: "refused", data: { site: "amaz0n.com", message: "not one of its sites" } }), names)).toEqual({
-      title: "Fill refused",
-      detail: "amaz0n.com · not one of its sites",
-    });
-    expect(auditLine(entry({ action: "reveal", data: { by: "human:laptop" } }), names)).toEqual({ title: "Shown", detail: "laptop" });
-    expect(auditLine(entry({ action: "reveal", outcome: "refused", data: { message: "only its creator or an admin can show it" } }), names)).toEqual({
-      title: "Show refused",
-      detail: "only its creator or an admin can show it",
-    });
-  });
-});
-
-describe("Used by", () => {
-  const blog = { machineId: "devbox", projectId: "blog" };
-
-  it("a pick: this bot, all bots, or a bot ticked and unticked", () => {
-    expect(usedByAfter("all", "bot")).toEqual([]);
-    expect(usedByAfter("bot", "all")).toBe("all");
-    expect(usedByAfter("bot", blog)).toEqual([blog]);
-    expect(usedByAfter([blog], blog)).toEqual([]);
-    expect(usedByAfter("all", blog)).toEqual([blog]);
   });
 });

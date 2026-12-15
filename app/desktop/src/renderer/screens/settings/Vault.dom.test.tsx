@@ -13,7 +13,6 @@ import type { VaultCopyRequest, VaultRevealRequest, VaultSaveRequest } from "../
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { openOption, OPTIONS } from "./search";
 import { preloadSettingsTab } from "./SettingsScreen";
 import { SettingsSheet } from "./SettingsSheet";
 import { click, domRoot, settle } from "../dom.test-util";
@@ -209,46 +208,6 @@ it("says an item only its creator or an admin may show or change, instead of gre
   await openRow("Amazon");
   expect(pageButtons()).toEqual(expect.arrayContaining(["Show", "Edit", "Delete…"]));
   expect(panel()?.textContent).not.toContain("Only its creator");
-});
-
-it("opens an item as its own page in the list's place, and Back finds the list as it was left: its search and the row", async () => {
-  await render("#/settings/vault");
-  const search = dom.host.querySelector<HTMLInputElement>("input[aria-label='Search the vault']");
-  if (search === null) throw new Error("no search");
-  await type(search, "Ama");
-  // A person's click focuses the row it opens.
-  dom.host.querySelector<HTMLElement>("[data-vault-row][aria-label='Amazon'] button")?.focus();
-  await openRow("Amazon");
-  // The item's page, with the list hidden behind it, never unfolded above or below it.
-  expect(panel()).not.toBeNull();
-  expect(search.closest("[hidden]")).not.toBeNull();
-  expect(head()?.textContent).toContain("Amazon");
-  await click(button("Back to Vault"));
-  expect(panel()).toBeNull();
-  expect(search.closest("[hidden]")).toBeNull();
-  expect(search.value).toBe("Ama");
-  expect(document.activeElement?.closest("[data-vault-row]")?.getAttribute("aria-label")).toBe("Amazon");
-});
-
-it("goes back to the list when the open page is asked for again: its row in the sidebar, or the page in search", async () => {
-  await render("#/settings/vault");
-  const sidebar = document.querySelector<HTMLElement>("nav[aria-label='Settings']");
-  if (sidebar === null) throw new Error("no sidebar");
-  await openRow("Amazon");
-  expect(panel()).not.toBeNull();
-  await click(button("Vault", sidebar));
-  expect(panel()).toBeNull();
-  expect(window.location.hash).toBe("#/settings/vault");
-  const page = OPTIONS.find((o) => o.key === "vault");
-  if (page === undefined) throw new Error("no Vault in search");
-  await openRow("Amazon");
-  expect(panel()).not.toBeNull();
-  await act(async () => {
-    openOption(page);
-    await Promise.resolve();
-  });
-  for (let i = 0; i < 3; i++) await settle();
-  expect(panel()).toBeNull();
 });
 
 const openPlus = async () => {

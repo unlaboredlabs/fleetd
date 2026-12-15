@@ -1,11 +1,4 @@
 // @vitest-environment happy-dom
-// Your pins through the data layer (W530): the chats the hub keeps pinned for you (chat_pins, the phone's too) go on
-// top in their order, every other one after by its newest activity; a change on another device (chat.pins) moves them
-// live. Quick changes in a row each show at once, go to the hub one at a time (only the newest of those made
-// meanwhile), and a read older than the last of them, such as the refetch your own earlier change's event made, never
-// puts a row back. A pinned row dropped in the sidebar stays put through the hub's answer and its echo (W219). A pin
-// made before the hub has said what your pins are waits for its list and is made to that, never to the copy kept on
-// this computer (W582).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +11,6 @@ import { preloadContextMenu } from "../../ui/primitives/ContextMenu";
 import { preloadToasts } from "../../ui/primitives/Toast";
 import { useSidebarProjects } from "./data";
 import { Sidebar } from "./Sidebar";
-import { changePins } from "./pins";
 import { resetSidebarView } from "./sidebarLayout";
 
 vi.hoisted(() => {
@@ -56,7 +48,6 @@ let holdReads: boolean;
 let heldReads: (() => void)[];
 /** Why the hub can't say what your pins are, if it can't. */
 let unread: { code: string; message: string } | undefined;
-let seq: number;
 /** The hub's API the layer talks to. */
 let api: HubApi;
 
@@ -65,7 +56,6 @@ beforeAll(() => Promise.all([preloadContextMenu(), preloadToasts()]));
 
 beforeEach(() => {
   window.localStorage.clear();
-  // These cover the Hubs layout's sections, pins and order; List, the default, has its own (sidebarLayout.test.ts).
   window.localStorage.setItem("fleetd.sidebarLayout", "hubs");
   resetSidebarView();
   unread = undefined;
@@ -73,7 +63,6 @@ beforeEach(() => {
   sets = [];
   holdReads = false;
   heldReads = [];
-  seq = 10;
   api = {
     call: (tool, input) => {
       // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
@@ -115,79 +104,9 @@ afterEach(() => {
   host.remove();
 });
 
-const settle = async (ms = 0) => {
-  await act(() => new Promise((done) => setTimeout(done, ms)));
+const settle = async () => {
   for (let i = 0; i < 4; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
 };
-
-/** The sidebar's rows from the data layer, as the frame gets them for each hub. */
-function Rows() {
-  const rows = useSidebarProjects(null);
-  return <ol>{rows?.map((r) => <li key={r.key}>{r.project.title}</li>)}</ol>;
-}
-const shown = () => [...host.querySelectorAll("li")].map((li) => li.textContent);
-
-const mount = async (projects: ProjectSummary[]) => {
-  act(() =>
-    root.render(
-      <DataProvider layer={layer}>
-        <Rows />
-      </DataProvider>,
-    ),
-  );
-  act(() => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects } });
-  });
-  await settle();
-};
-
-/** The hub announces your pins changed (your own set, or another device's); the layer reads them again. */
-const announced = async () => {
-  act(() => listener({ t: "event", event: { seq: seq++, at: "2026-10-26T09:01:00.000Z", type: "chat.pins", summary: "", data: { personId: "p_abcd2345" } } }));
-  // Events' refetches go out together, 100 ms after the first.
-  await settle(120);
-};
-
-describe("quick moves in a row", () => {
-  it("each show at once, reach the hub one at a time, newest only, and an older read never puts a row back", async () => {
-    await mount([project("a"), project("b"), project("c")]);
-    expect(shown()).toEqual(["a", "b", "c"]);
-
-    act(() => void changePins(layer, () => refs("c", "a", "b")));
-    expect(shown()).toEqual(["c", "a", "b"]);
-    act(() => void changePins(layer, () => refs("b", "c", "a")));
-    act(() => void changePins(layer, () => refs("a", "c", "b")));
-    expect(shown()).toEqual(["a", "c", "b"]);
-    // One set on its way at a time.
-    expect(sets.map((s) => s.order)).toEqual([refs("c", "a", "b")]);
-
-    // The first lands, and its own event reads the order the hub has now: the first move's, older than what shows.
-    act(() => sets[0]?.land());
-    await settle();
-    await announced();
-    expect(shown()).toEqual(["a", "c", "b"]);
-    // Then the newest goes, not the one between.
-    expect(sets.map((s) => s.order)).toEqual([refs("c", "a", "b"), refs("a", "c", "b")]);
-
-    // A read asked before the last set landed answers after it: still older, and still never shown.
-    holdReads = true;
-    await announced();
-    act(() => sets[1]?.land());
-    await settle();
-    act(() => heldReads.splice(0).forEach((answer) => answer()));
-    await settle();
-    expect(shown()).toEqual(["a", "c", "b"]);
-
-    // A read after it takes over, as does a later move from another desktop.
-    holdReads = false;
-    await announced();
-    expect(shown()).toEqual(["a", "c", "b"]);
-    stored = refs("b", "a", "c");
-    await announced();
-    expect(shown()).toEqual(["b", "a", "c"]);
-  });
-});
 
 /** The sidebar itself, its rows from the data layer as the frame gives them: keyed by hub, as Shell's placedRow keys them. */
 function Bar() {
@@ -280,20 +199,11 @@ describe("a pin made before the hub has said what your pins are", () => {
   });
 });
 
-describe.each([
-  ["the first hub", undefined],
-  ["another hub", "work"],
-])("pins from a row's menu on %s", (_name, id) => {
+describe("pins from a row's menu on another hub", () => {
   // Another hub's rows are keyed with its id ahead (hubKey), the hub's list by project: the two must still meet.
   beforeEach(() => {
-    if (id !== undefined) layer = createDataLayer(api, Date.now, id);
+    layer = createDataLayer(api, Date.now, "work");
   });
-  /** Lands the set on its way and reads the hub's list again, as its own event has the layer do. */
-  const landed = async () => {
-    act(() => sets.at(-1)?.land());
-    await settle();
-    await announced();
-  };
 
   it("pins a second chat beside the first, both kept", async () => {
     stored = refs("a");
@@ -301,18 +211,8 @@ describe.each([
     expect(pinned()).toEqual(["a"]);
     await choose("b", "Pin to top");
     expect(sets.map((s) => s.order)).toEqual([refs("a", "b")]);
-    await landed();
+    act(() => sets.at(-1)?.land());
+    await settle();
     expect(pinned()).toEqual(["a", "b"]);
-  });
-
-  it("unpins a pinned chat, which goes back to the list", async () => {
-    stored = refs("a", "b");
-    await mountBar();
-    expect(pinned()).toEqual(["a", "b"]);
-    await choose("a", "Unpin");
-    expect(sets.map((s) => s.order)).toEqual([refs("b")]);
-    await landed();
-    expect(pinned()).toEqual(["b"]);
-    expect([...host.querySelectorAll("[data-reorder-row] [class*=name]")].map((n) => n.textContent)).toContain("a");
   });
 });

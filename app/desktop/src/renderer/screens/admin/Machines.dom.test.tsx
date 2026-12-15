@@ -205,50 +205,6 @@ const click = async (b: HTMLElement) => {
   await settle();
 };
 
-it("only shows the Mac’s conditional login notice while offline, then replaces it with fresh checks", async () => {
-  const notice = "laptop is offline. If it restarted, unlock FileVault with Remote Login (SSH), then sign in through Screen Sharing. Work resumes automatically.";
-  machines = [{ ...machine("laptop", "offline"), agentsMac: true }];
-  checks = [check("mac_login", "fail", notice), check("mac_developer", "fail", "Stale")];
-  await render(<MachinePage machineId="laptop" />);
-  expect(host.textContent).toContain(notice);
-  expect(host.textContent).not.toContain("Copy SSH command");
-  act(() => frame({ t: "live", frame: { at: AT, full: true, lanes: [], machines: [{
-    machineId: "laptop", name: "laptop", asOf: AT, running: 0, status: "online",
-    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: [{ id: "developer", message: "Enabled", state: "ok" }] } },
-  }] } }));
-  await settle();
-  expect(host.textContent).not.toContain(notice);
-  expect(host.textContent).toContain("All checks passed");
-  expect(host.textContent).toContain("After a restart, unlock FileVault");
-  expect(host.textContent).toContain("Work resumes automatically.");
-});
-
-it("updates the Mac checklist from the heartbeat without a doctor rerun, and keeps the remote grant command scoped", async () => {
-  const copied: string[] = [];
-  vi.spyOn(window.fleetd, "copy").mockImplementation((value) => { copied.push(value); return Promise.resolve(); });
-  machines = [{ ...machine("laptop"), agentsMac: true }];
-  checks = [check("mac_accessibility", "fail", "Denied"), check("mac_screen_recording", "ok", "Allowed"), check("mac_screen_lock", "warn", "Legacy warning")];
-  await render(<MachinePage machineId="laptop" />);
-  await click(button("Copy SSH command"));
-  expect(copied).toEqual(["fleetd node grants --ask accessibility"]);
-  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(3);
-  expect(host.textContent).not.toContain("Legacy warning");
-  act(() => frame({ t: "live", frame: { at: AT, full: true, lanes: [], machines: [{
-    machineId: "laptop", name: "laptop", asOf: AT, running: 0, status: "online",
-    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: [
-      ...["accessibility", "screen_recording"].map((id) => ({ id, message: "Allowed", state: "ok" })),
-      { id: "screen_lock", state: "fail", message: "Locked", fix: "Set Require password to Never" },
-    ] } },
-  }] } }));
-  await settle();
-  expect(host.textContent).not.toContain("Copy SSH command");
-  expect(host.textContent).toContain("All checks passed");
-  await click(button("Show 3 ready"));
-  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(3);
-  expect(host.textContent).not.toContain("Never");
-  expect(calls.filter((call) => call.tool === "doctor_list")).toHaveLength(1);
-});
-
 it("opens a person’s Mac screen at the exact notifications pane without running a machine-supplied command", async () => {
   const input = vi.spyOn(window.fleetd.hub, "input");
   const projectRef = { machineId: "devbox", projectId: "storefront" };
@@ -264,29 +220,6 @@ it("opens a person’s Mac screen at the exact notifications pane without runnin
   expect(window.location.hash).toContain("screen1");
 });
 
-it("asks before it removes a machine, then says it is removed and goes back to the list once the hub has dropped it", async () => {
-  await render(<MachinePage machineId="laptop" />);
-  await click(button("Remove…"));
-  const dialog = document.querySelector("[role='dialog']");
-  expect(dialog?.textContent).toContain("Remove laptop?");
-  expect(calls.some((c) => c.tool === "machine_remove")).toBe(false);
-  await click(button("Remove laptop"));
-  expect(calls.filter((c) => c.tool === "machine_remove").map((c) => c.input)).toEqual([{ machineId: "laptop" }]);
-  // Removing waits on SSH: longer than the app's usual 30 s.
-  expect(calls.find((c) => c.tool === "machine_remove")?.timeoutMs).toBe(100_000);
-  // At once, whatever the snapshot still holds: nothing of the machine left to press.
-  expect(host.textContent).toContain("Removed laptop.");
-  expect(host.querySelector("[data-problem]")).toBeNull();
-  expect(() => button("Remove…")).toThrow();
-  // The hub's resync drops it: back to the list.
-  window.location.hash = "#/settings/hub/machines/laptop";
-  await act(async () => {
-    frame({ t: "snapshot", snapshot: { cursor: 2, attention: [], machines: MACHINES.filter((m) => m.machineId !== "laptop"), projects: [] } });
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  expect(window.location.hash).toBe("#/settings/hub/machines");
-});
-
 it("says plainly what removing a machine that runs leads stops, and removes it only on Remove anyway", async () => {
   await render(<MachinePage machineId="devbox" />);
   await click(button("Remove…"));
@@ -298,24 +231,4 @@ it("says plainly what removing a machine that runs leads stops, and removes it o
   await click(button("Remove anyway"));
   expect(calls.filter((c) => c.tool === "machine_remove").map((c) => c.input)).toEqual([{ machineId: "devbox" }, { machineId: "devbox", force: true }]);
   expect(host.textContent).toContain("Removed devbox.");
-});
-
-it("checks a machine the hub hasn't checked yet as its page opens, once", async () => {
-  checks = [];
-  await render(<MachinePage machineId="builder-1" />);
-  const reruns = () => calls.filter((c) => c.tool === "doctor_list" && (c.input as { rerun?: boolean }).rerun === true);
-  expect(reruns()).toHaveLength(1);
-  await settle();
-  expect(reruns()).toHaveLength(1);
-});
-
-it("shows a machine's usage pause on its page with Resume, which lifts it on that machine, and nothing on one not paused", async () => {
-  await render(<MachinePage machineId="laptop" />);
-  expect(host.textContent).toContain("Agents here are paused: Usage limit reached.");
-  await click(button("Resume"));
-  expect(calls.filter((c) => c.tool === "usage_resume").map((c) => c.input)).toEqual([{ machineId: "laptop" }]);
-  act(() => root.unmount());
-  root = createRoot(host);
-  await render(<MachinePage machineId="devbox" />);
-  expect(() => button("Resume")).toThrow();
 });

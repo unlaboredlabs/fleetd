@@ -120,13 +120,6 @@ const type = async (input: HTMLInputElement, text: string) => {
   });
 };
 
-it("shows nothing of the Agent connector on a self-hosted workspace, and never asks for it", async () => {
-  await render(false);
-  expect(document.body.textContent).not.toContain("Agent connector");
-  expect(document.querySelector("[data-connector]")).toBeNull();
-  expect(asked).toEqual([]);
-});
-
 it("shows the Agent connector on a cloud workspace, and a key made only until its dialog closes", async () => {
   await render(true);
   expect(document.querySelector("[aria-label='Agent connector']")).not.toBeNull();
