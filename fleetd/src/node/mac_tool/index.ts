@@ -29,7 +29,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { reserveMacDisk } from "./disk.ts";
+import { reserveMacBoot } from "./disk.ts";
 import { FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
@@ -187,7 +187,10 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
     simulators.setBlock(blocksSimulators(setup.health()));
     sims.diskRoom = () => h.free() >= LOW_FREE;
     sims.diskFull = () => h.free() < FLOOR;
-    simulators.reserveBoot = () => reserveMacDisk(node.home, "boot", () => h.free());
+    simulators.reserveBoot = (ahead) => {
+      if (ahead && sims.queue.names(Date.now()).length) return undefined;
+      return reserveMacBoot(node.home, () => h.free(), ahead ? "ahead" : "requested");
+    };
   }
   sims.screens = simScreens(node, simctlTools(simulators.clones, join(iosDir(node.home), "shots")));
   const screens = sims.screens;

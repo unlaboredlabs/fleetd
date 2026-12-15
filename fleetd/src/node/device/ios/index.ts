@@ -176,7 +176,7 @@ export type SimulatorsOptions = {
 
 /** The Mac's iOS simulators: its golden, and the warm pool agents' `mac sim start` lends from. */
 export class Simulators {
-  reserveBoot?: () => () => void;
+  reserveBoot: Pool["reserveBoot"];
   private prep: Prep = { at: "wanted" };
   blocked: MacCheck | undefined;
 
@@ -254,7 +254,8 @@ export class Simulators {
     const make =
       this.options.prepare ?? ((home: string, type?: string) => before().then(() => prepare(home, type, this.simctl, this.clones)));
     const prepareGolden = async () => {
-      const release = this.reserveBoot?.();
+      const release = this.reserveBoot?.(false);
+      if (this.reserveBoot && !release) throw new Error("Another simulator is booting on this Mac.");
       try {
         return await make(this.home, this.config.deviceType);
       } finally {
@@ -433,7 +434,8 @@ export class Simulators {
     // the warm clone wanted least, or the one still booting, gives way to it.
     if (!this.room(pool.pooled(), false)) await pool.shed();
     let lent;
-    const release = this.reserveBoot?.();
+    const release = this.reserveBoot?.(false);
+    if (this.reserveBoot && !release) return { waiting: pool.refills.wait(Date.now()) };
     try {
       lent = await pool.make(kind);
     } catch (e) {

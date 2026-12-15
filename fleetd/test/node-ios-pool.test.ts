@@ -13,6 +13,7 @@ import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/d
 import { DeviceTemps, Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
+import { reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { tempHome } from "./helpers.ts";
@@ -194,7 +195,7 @@ class Gate {
 
 /** The agents' Mac's simulators on a stand-in: `budget` at once, macOS's memory pressure as `pressure` says. */
 async function mac(
-  opts: { budget?: number; warm?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void>; checking?: boolean } = {},
+  opts: { budget?: number; warm?: number; memory?: number; pressure?: () => number; freeBytes?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void>; checking?: boolean } = {},
 ) {
   let home = opts.home;
   if (!home) {
@@ -231,7 +232,7 @@ async function mac(
     cleanups.push(() => stop(node));
     return { home, stand, simulators, sims, runners, setup };
   }
-  const sims = new MacSims(home, simulators, opts.budget ?? 4, () => 64 * 2 ** 30, opts.pressure ?? (() => 1));
+  const sims = new MacSims(home, simulators, opts.budget ?? 4, () => opts.memory ?? 64 * 2 ** 30, opts.pressure ?? (() => 1));
   await simulators.start();
   return { home, stand, simulators, sims, runners };
 }
@@ -259,7 +260,7 @@ test("a fresh Mac defers its first simulator build until setup is ready", async 
 });
 
 test("the managed pool waits for fresh Developer Tools access and Xcode before warming, then resumes", async () => {
-  const { setup, simulators, sims, runners } = await mac({ warm: 1, checking: true, freeBytes: () => LOW_FREE + 1 });
+  const { setup, simulators, sims, runners } = await mac({ warm: 1, checking: true, freeBytes: () => LOW_FREE + 4e9 });
   await until(() => simulators.usable());
   expect(simulators.startable()).toBe(false);
   expect(simulators.pooled()).toBe(0);
@@ -330,7 +331,7 @@ test("below the floor only old, unopened simulator temps absent from both comple
   expect(existsSync(link)).toBe(true);
 });
 
-test("an in-flight clone reserves disk against another simulator boot", async () => {
+test("an in-flight clone reserves disk against a build and queues another simulator boot", async () => {
   const gate = new Gate(false);
   const managed = await mac({ warm: 0, budget: 3, freeBytes: () => 26e9, gate });
   const { sims, simulators } = managed;
@@ -338,7 +339,8 @@ test("an in-flight clone reserves disk against another simulator boot", async ()
   expect(await sims.start(agent("T1"), undefined, true)).toMatchObject({ step: "sim_queued" });
   await until(() => gate.inFlight === 1);
   try {
-    await expect(simulators.lendType(IPAD.deviceTypeName)).rejects.toThrow("reserved");
+    expect(() => reserveMacDisk(managed.home, "build", () => 30e9)).toThrow("4.0 GB reserved");
+    expect(await simulators.lendType(IPAD.deviceTypeName)).toHaveProperty("waiting");
   } finally {
     gate.release();
   }
@@ -388,15 +390,71 @@ test("a full Mac retires shutdown secondary templates but keeps the golden and a
   expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([]);
 });
 
+test("reclaiming a spare across the 30 GB line does not start another boot on each sweep", async () => {
+  let free = LOW_FREE + 4e9;
+  const managed = await mac({ warm: 1, budget: 4, freeBytes: () => free });
+  const { sims, simulators, runners } = managed;
+  await until(() => simulators.warm() === 1);
+  free = LOW_FREE - 1;
+  await sims.enforce();
+  expect(simulators.pooled()).toBe(0);
+  free = LOW_FREE + 4e9 - 1;
+  await sims.enforce();
+  await sims.enforce();
+  expect(simulators.pooled()).toBe(0);
+  expect(runners).toHaveLength(1);
+  expect(await startWaiting(managed, "T1")).toMatchObject({ step: "sim_start" });
+  expect(simulators.pooled()).toBe(0);
+  free++;
+  await sims.enforce();
+  await until(() => simulators.warm() === 1);
+});
+
+test("a named start waits behind a warm boot even with abundant disk", async () => {
+  const gate = new Gate(false);
+  const { sims, simulators, stand } = await mac({ warm: 2, budget: 4, freeBytes: () => 100e9, gate });
+  await until(() => gate.inFlight === 1);
+  try {
+    expect(await sims.start(agent("T1"), IPAD.deviceTypeName, true)).toMatchObject({ step: "sim_queued" });
+    expect(stand.booted()).toHaveLength(1);
+  } finally {
+    gate.release();
+  }
+  await until(() => simulators.warm() === 1);
+  expect(simulators.pooled()).toBe(1);
+  expect(await sims.start(agent("T1"), IPAD.deviceTypeName, true)).toMatchObject({ step: "sim_start" });
+});
+
+test("16 GiB pays for two speculative slots including holds but still admits four requested simulators", async () => {
+  let pressure = 1;
+  const managed = await mac({ budget: 4, warm: 3, memory: 16 * 2 ** 30, pressure: () => pressure });
+  const { sims, simulators } = managed;
+  cleanups.push(() => sims.shutdown());
+  await until(() => simulators.warm() >= 2);
+  expect(simulators.pooled()).toBe(2);
+  await startWaiting(managed, "T1");
+  expect(simulators.pooled()).toBe(1);
+  pressure = 2;
+  await sims.enforce();
+  expect(simulators.pooled()).toBe(0);
+  await startWaiting(managed, "T2");
+  pressure = 1;
+  await sims.enforce();
+  expect(simulators.pooled()).toBe(0);
+  await startWaiting(managed, "T3");
+  await startWaiting(managed, "T4");
+  expect(sims.held.size).toBe(4);
+});
+
 test("disk pressure stops speculative refills but keeps held and requested simulators, then warming resumes", async () => {
-  let free = LOW_FREE;
+  let free = LOW_FREE + 4e9;
   const m = await mac({ warm: 3, budget: 4, freeBytes: () => free });
-  await until(() => m.simulators.warm() === 3);
+  await until(() => m.simulators.warm() === 2);
   free = FLOOR;
   const held = await m.sims.start(agent("T1"));
   expect(held.step).toBe("sim_start");
   // Taking one normally refills it at once. The periodic sweep should retire only unasked spares.
-  expect(m.simulators.pooled()).toBe(2);
+  expect(m.simulators.pooled()).toBe(1);
   free = 19.3e9;
   await m.sims.enforce();
   expect(m.simulators.pooled()).toBe(0);
@@ -414,10 +472,12 @@ test("disk pressure stops speculative refills but keeps held and requested simul
   free = FLOOR;
   expect(await m.sims.start(agent("T2"))).toMatchObject({ step: "sim_start" });
   expect(m.simulators.pooled()).toBe(0);
-  free = LOW_FREE;
+  free = LOW_FREE + 4e9;
   await m.sims.enforce();
-  await until(() => m.simulators.warm() === 2);
   expect(m.sims.inUse()).toBe(2);
+  expect(m.simulators.pooled()).toBe(0);
+  m.sims.end("T2");
+  await until(() => m.simulators.warm() === 1);
 });
 
 test("a simulator an agent gives back is wiped: deleted with its home, and the next agent gets a fresh clone", async () => {
