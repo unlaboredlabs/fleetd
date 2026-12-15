@@ -261,4 +261,88 @@ describe("box-browser-rtc", () => {
     await srv.closed;
     chromeServer.close();
   });
+
+  test("serves the agent's CDP next to Chrome on the holder's word, answers it there, and stops at a seal", async () => {
+    const chromeReceived: { id?: number; method?: string }[] = [];
+    const chromeServer = createServer((s) => {
+      let buf: Buffer = Buffer.alloc(0);
+      s.on("data", (chunk: Buffer) => {
+        buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+        for (let nul = buf.indexOf(0); nul !== -1; nul = buf.indexOf(0)) {
+          const msg = buf.subarray(0, nul).toString("utf8");
+          buf = buf.subarray(nul + 1);
+          if (!msg) continue;
+          const parsed = JSON.parse(msg) as { id?: number; method?: string };
+          chromeReceived.push(parsed);
+          if (parsed.id !== undefined) s.write(`${JSON.stringify({ id: parsed.id, result: { product: "FakeChrome" } })}\0`);
+        }
+      });
+    });
+    await new Promise<void>((r) => chromeServer.listen(0, "127.0.0.1", r));
+    const srv = await serveBrowserRtc({
+      chromePort: (chromeServer.address() as { port: number }).port,
+      port: 0,
+      cookie: "c",
+      sessionId: "Btest2",
+      peer: () => new RTCPeerConnection({ iceServers: [] }),
+    });
+    const holder = connect({ host: "127.0.0.1", port: srv.port });
+    const holderCdp: string[] = [];
+    const envelopes: Record<string, unknown>[] = [];
+    let wake: (() => void) | undefined;
+    let hBuf: Buffer = Buffer.alloc(0);
+    holder.on("data", (chunk: Buffer) => {
+      hBuf = hBuf.length ? Buffer.concat([hBuf, chunk]) : chunk;
+      while (hBuf.length >= 4 && hBuf.length >= 4 + hBuf.readUInt32BE(0)) {
+        const len = hBuf.readUInt32BE(0);
+        const body = hBuf.subarray(4, 4 + len);
+        hBuf = hBuf.subarray(4 + len);
+        if (body[0] === 1) holderCdp.push(body.subarray(1).toString("utf8"));
+        else envelopes.push(JSON.parse(body.subarray(1).toString("utf8")) as Record<string, unknown>);
+        wake?.();
+      }
+    });
+    const envelope = async (pick: (m: Record<string, unknown>) => boolean) => {
+      for (let i = 0; i < 200; i++) {
+        const m = envelopes.find(pick);
+        if (m) return (envelopes.splice(envelopes.indexOf(m), 1), m);
+        await Promise.race([new Promise<void>((r) => (wake = r)), Bun.sleep(20)]);
+      }
+      throw new Error("no such envelope");
+    };
+    try {
+      holder.write("c\n");
+      await envelope((m) => m.ready === true);
+      const control = (m: unknown) => holder.write(pack(2, Buffer.from(JSON.stringify(m), "utf8")));
+      // Only the agent's own browser path.
+      control({ driver: { path: "/json/version" } });
+      expect((await envelope((m) => "driver" in m)).driver).toEqual({});
+      const path = "/devtools/browser/t2.sig";
+      control({ driver: { path, own: { sessions: [], targets: [] }, control: "agent" } });
+      const port = ((await envelope((m) => "driver" in m)).driver as { port: number }).port;
+      expect(port).toBeGreaterThan(0);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+      const answer = new Promise<Record<string, unknown>>((r) => (ws.onmessage = (e) => r(JSON.parse(String(e.data)) as Record<string, unknown>)));
+      const closed = new Promise<void>((r) => (ws.onclose = () => r()));
+      await new Promise<void>((r) => (ws.onopen = () => r()));
+      ws.send(JSON.stringify({ id: 3, method: "Browser.getVersion" }));
+      expect(await answer).toEqual({ id: 3, result: { product: "FakeChrome" } });
+      // Chrome's answer to the driver went to it alone.
+      expect(holderCdp.some((m) => m.includes("FakeChrome"))).toBe(false);
+      expect(await envelope((m) => m.used === true)).toEqual({ used: true });
+      control({ driverCounts: true });
+      expect((await envelope((m) => "driver" in m)).driver).toEqual({ counts: { localCommands: 1, upstreamCommands: 0, localRefusals: 0 } });
+      // A fill: nothing more runs here, and no new driver starts; off, its socket closes.
+      control({ sealed: true });
+      control({ driverOff: true });
+      await closed;
+      control({ driver: { path } });
+      expect((await envelope((m) => "driver" in m)).driver).toEqual({});
+    } finally {
+      holder.destroy();
+      srv.stop();
+      await srv.closed;
+      chromeServer.close();
+    }
+  });
 });

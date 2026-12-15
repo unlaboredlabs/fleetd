@@ -466,12 +466,28 @@ export class Session implements GuardSession {
         return undefined;
       // Handed back: the agent's first command takes control again and sees the page as the person left it.
       case "handing_back":
-        this.controlNow = "agent";
-        this.heldUntil = 0;
-        this.onControl?.("agent");
+        this.takeBack();
         return undefined;
       default:
         return PAUSED;
+    }
+  }
+
+  /** The agent's first command after a person handed control back takes it (here, or in its box's driver). */
+  takeBack(): void {
+    if (this.controlNow !== "handing_back") return;
+    this.controlNow = "agent";
+    this.heldUntil = 0;
+    this.onControl?.("agent");
+  }
+
+  /** Which target each of the driver's sessions is on (null: detached), as its driver in the box saw them attach
+   * (box_driver.ts): what `outgoing` learns of them on the proxy here. */
+  driverTargetsSeen(seen: [string, string | null][]): void {
+    for (const [session, target] of seen) {
+      if (typeof session !== "string") continue;
+      if (typeof target === "string") this.driverTargets.set(session, target);
+      else this.driverTargets.delete(session);
     }
   }
 
