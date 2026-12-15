@@ -2486,7 +2486,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Open a browser session: a fresh Chrome, signed in to the sites your bot signed into before (its saved sign-ins, kept sealed in the workspace for this bot alone, on any computer), thrown away at session_end, recorded. Drive it with the agent-browser CLI in Bash, already pointed at it: no --cdp, no browser of your own. purpose: one line on what for. kind android: a fresh Android 15 emulator, driven with agent-device (no --serial or --platform). kind linux_desktop: a fresh Linux desktop (1280x800, xterm), driven with desktop. kind mac: the agents' Mac's own screen, shared, driven with desktop and agent-desktop; it ends after 5 idle minutes. An iOS simulator runs on a Mac: `mac sim start` (mac --help); kind ios says how, or how to add a Mac. A real iPhone plugged into the Mac, where a person allowed it: `mac phone start`, one agent at a time.",
+   "description": "Open recorded Chrome with your bot's sealed sign-ins. Use agent-browser in Bash (no --cdp or own browser). Give a one-line purpose. android: Android 15 emulator, agent-device (no --serial or --platform). linux_desktop: 1280x800 xterm via desktop. mac: shared Mac via desktop and agent-desktop, ends after 5 idle minutes. On Mac: `mac sim start` (ios explains setup), `mac phone start` for an approved attached iPhone, one agent at a time.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -2511,6 +2511,29 @@
     "required": [
      "purpose"
     ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "browser_check",
+   "op": "browser_check",
+   "lead": true,
+   "worker": true,
+   "browser": true,
+   "description": "Check the newest browser tab after a click, submit or navigation. Give the main heading, exact URL, visible field id/name (never its value), or link text or rel:next. Omit expected to read the heading or URL. A human check offers takeover; stop there.",
+   "inputSchema": {
+    "properties": {
+     "kind": {
+      "enum": ["heading", "url", "field", "link"],
+      "type": "string"
+     },
+     "expected": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+     }
+    },
+    "required": ["kind"],
     "type": "object"
    }
   },
@@ -2610,7 +2633,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Close your browser session: its sign-ins are saved for your bot's next sessions (merged with its other sessions', newest first; saved every few minutes too), the browser is thrown away, and its recording goes to the workspace.",
+   "description": "Discard the browser and send its recording to the workspace. Sign-ins save for your bot now and every few minutes, newest wins.",
    "inputSchema": {
     "type": "object"
    }
@@ -2621,7 +2644,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Ask a person to take your browser over for what a form can't do: a captcha, a passkey, a device approval, a judgement call; a login: request_sign_in. reason: what they should do, in one line; they watch the page live. Carry on or end your turn; while they drive, agent-browser answers that a person has control; you are told when they hand it back, and the page is as they left it.",
+   "description": "Ask the person to take control for a captcha, passkey, device approval or judgment call (login: request_sign_in). Give a one-line instruction. Stop driving; carry on elsewhere or end your turn. Hand-back wakes you.",
    "inputSchema": {
     "properties": {
      "reason": {
@@ -4037,6 +4060,15 @@
     "expected": "string or map"
    },
    "/purpose": {
+    "expected": "a string"
+   }
+  },
+  "browser_check": {
+   "/kind": {
+    "variants": ["heading", "url", "field", "link"],
+    "expected": "string or map"
+   },
+   "/expected": {
     "expected": "a string"
    }
   },

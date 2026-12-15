@@ -7,6 +7,9 @@ const words = (result: Record<string, unknown>) => String(browserResult({ result
 
 test("session_start and session_end say what the node said of the bot's sign-ins, and nothing when it said nothing", () => {
   const start = words({ op: "session_start", sessionId: "B1", startMs: 640, signins: "Your bot has no saved sign-ins yet: a site you sign in to now opens signed in in its next sessions." });
+  expect(start).toContain("browser_check with the expected destination");
+  expect(start).toContain("Snapshot only if unclear");
+  expect(start).toContain("never repeat a sensitive action");
   expect(start).toEndWith("End it with session_end when done. Your bot has no saved sign-ins yet: a site you sign in to now opens signed in in its next sessions.");
   const end = words({ op: "session_end", sessionId: "B1", files: [{ file: "actions", bytes: 1 }], signins: "Its sign-ins were not saved: the workspace's vault is locked.", note: "its agent's session ended" });
   expect(end).toBe(
