@@ -44,6 +44,18 @@ describe("Open on your phone", () => {
     expect(opened).toEqual([]);
     expect(fake.sessions.size).toBe(0);
   });
+
+  it("a used or expired code is refused and pairs no additional device", async () => {
+    await fake.team("acme", ["ada@example.com"]);
+    const grant = fake.phoneGrant("acme", "ada@example.com");
+    expect((await handoffSignIn(ports(), grant)).ok).toBe(true);
+    expect(await handoffSignIn(ports(), grant)).toMatchObject({ ok: false, failure: { code: "handoff_refused" } });
+    const late = fake.phoneGrant("acme", "ada@example.com");
+    const now = Date.now();
+    fake.now = () => now + 2 * 60_000 + 1;
+    expect(await handoffSignIn(ports(), late)).toMatchObject({ ok: false, failure: { code: "handoff_refused" } });
+    expect(fake.keys).toHaveLength(1);
+  });
 });
 
 describe("the QR code's link", () => {

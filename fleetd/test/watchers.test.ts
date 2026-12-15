@@ -14,9 +14,19 @@ afterEach(() => {
 
 type Launched = { machineId: string; input: LaunchInput; options: LaunchOptions };
 
-function setup() {
+async function launchWatcher(kind: "main_ci" | "other") {
   const t = testHub(START);
   cleanup = t.done;
+  const { hub } = t;
+  hub.db.conn
+    .query("INSERT INTO repos (machine_id, project_id, checkout_machine_id, checkout_project_id, name, repo_key, base) VALUES (?, ?, ?, ?, 'shop', 'github.com/acme/shop', 'main')")
+    .run(PROJECT.machineId, PROJECT.projectId, PROJECT.machineId, PROJECT.projectId);
+  const sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+  const evidence: Record<string, unknown> = {
+    "repos/acme/shop/commits/main": { sha },
+    [`repos/acme/shop/commits/${sha}/check-runs`]: { check_runs: [{ id: 1, name: "test", status: "completed", conclusion: "failure" }] },
+    [`repos/acme/shop/commits/${sha}/status`]: { statuses: [] },
+  };
   const launched: Launched[] = [];
   const ports: WatcherPorts = {
     launch: async (machineId, input, options) => {
@@ -26,14 +36,12 @@ function setup() {
     stop: async () => {},
     text: async () => undefined,
     cost: async () => undefined,
-    github: async () => ({ ok: false, status: 404, message: "Not Found" }),
+    github: async (path) => {
+      const key = Object.keys(evidence).find((prefix) => path.startsWith(prefix));
+      return key === undefined ? { ok: false, status: 404, message: "Not Found" } : { ok: true, value: evidence[key] };
+    },
   };
-  watchers(t.hub).port = ports;
-  return { ...t, launched };
-}
-
-test("a custom watcher gets WebFetch, WebSearch and nothing that writes", async () => {
-  const { hub, launched } = setup();
+  watchers(hub).port = ports;
   const [automation] = automations(hub).create({
     projectRef: PROJECT,
     name: "",
@@ -42,11 +50,22 @@ test("a custom watcher gets WebFetch, WebSearch and nothing that writes", async 
     webhook: true,
     by: "human",
     confirmed: true,
-    watch: { kind: "other", every: "hour" },
+    watch: { kind, every: "hour" },
   });
   await automations(hub).run(automation.automationId, { kind: "manual", by: "human" });
   await automations(hub).settled();
   await watchers(hub).settled();
-  const { options } = launched[0]!;
+  return launched[0]!;
+}
+
+test("a preset watcher with failed check evidence gets no tools or user servers", async () => {
+  const { input, options } = await launchWatcher("main_ci");
+  expect(options.onlyTools).toEqual([]);
+  expect(options.mcp).toEqual({ userServers: false, servers: [] });
+  expect(input.runtimeMode).toBe("approval-required");
+});
+
+test("a custom watcher gets WebFetch, WebSearch and nothing that writes", async () => {
+  const { options } = await launchWatcher("other");
   expect(options.onlyTools).toEqual(["WebFetch", "WebSearch"]);
 });

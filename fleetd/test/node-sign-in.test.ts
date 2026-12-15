@@ -52,11 +52,11 @@ async function embeddedLogin() {
   const page = await client.page();
   await client.ok("Page.navigate", { url: shell.site }, page);
   await client.until(page, "document.title", "Sign in");
-  const embed = (url: string, sandbox = false) => client.evaluate(page, `document.body.replaceChildren(); {
+  const embed = (url: string, delay = 0, sandbox = false) => client.evaluate(page, `document.body.replaceChildren(); setTimeout(() => {
     const widget = document.createElement('iframe'); widget.src = ${JSON.stringify(url)};
     if (${sandbox}) widget.sandbox = '';
     widget.onload = () => document.title = 'Embedded'; document.body.append(widget);
-  }`);
+  }, ${delay})`);
   return { browser, client, page, login, shell, embed, sessionId: opened.result!.sessionId };
 }
 
@@ -85,11 +85,21 @@ for (const crossSite of [true, false]) {
   });
 }
 
+test.skipIf(!chrome)("request_sign_in waits for the login widget on another port to mount", async () => {
+  const { browser, embed, login } = await embeddedLogin();
+  browser.answers.set("sign_in_open", () => ({ requestId: "Q1", state: "open" }));
+  await embed(login.site, 350);
+  const asked = await browser.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox" }, username: "input#email", why: "Embedded login" });
+  expect(asked.error).toBeUndefined();
+  expect(asked.result?.requestId).toBe("Q1");
+  expect(login.bodies).toEqual([]);
+});
+
 test.skipIf(!chrome)("a sandboxed frame with an opaque origin cannot receive credentials even at the item's URL", async () => {
   const { browser, client, page, embed, login } = await embeddedLogin();
   const ref = "op://Team/Shop/username";
   browser.broker.credentials.vaultFor = fakeVault({ [ref]: USER }, [login.site]).vaultFor;
-  await embed(login.site, true);
+  await embed(login.site, 0, true);
   await client.until(page, "document.title", "Embedded");
   const refused = await browser.call("fill_credential", { ref, target: "#email", submit: false });
   expect(refused.error?.message).toContain("no field on the page matches");

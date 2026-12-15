@@ -242,6 +242,22 @@ test("a turn that ended waiting on a person, a usage reset, a Monitor or CI is l
   n.end();
 });
 
+test("a thread whose machine link dropped and came back is watched afresh, not stalled for the gap", async () => {
+  const n = await standIn();
+  await n.set("s1", running("r1"));
+  await n.link();
+  await n.minutes(8);
+  n.drop();
+  await n.minutes(30);
+  expect(n.stalls()).toEqual([]);
+  await n.link();
+  await n.minutes(9);
+  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
+  await n.minutes(1);
+  expect(n.stalls().length).toBe(1);
+  n.end();
+});
+
 test("a hub restarted under runs in flight stalls none on its first checks", async () => {
   const n = await standIn();
   // Runs that started hours before this hub did, on a node that links after the first check.
