@@ -51,7 +51,7 @@ export function tellSims(hub: Hub, m: string): void {
   );
 }
 
-/** How far back `tellEnded` looks: past it the Mac's own sweep (FOLDER_DAYS of no use) has removed the folder. */
+/** How far back `tellEnded` repeats an end to catch a Mac that was offline. */
 export const ENDED_DAYS = 7;
 /** How long the Mac may take removing them: a folder with a big build in it takes a while. */
 const ENDED_WAIT = 120_000;
@@ -67,11 +67,12 @@ export async function tellEnded(hub: Hub): Promise<void> {
     .filter((m) => m.status !== "offline" && (m.agentsMac === true || link(hub).can(m.machineId, CAP_OWN_MAC)))
     .map((m) => m.machineId);
   if (macs.length === 0) return;
-  const tasks = TaskRecords.endedSince(hub.db.conn, isoMs(hub.clock.now() - ENDED_DAYS * 86_400_000));
+  const now = hub.clock.now();
+  const tasks = TaskRecords.endedSince(hub.db.conn, isoMs(now - ENDED_DAYS * 86_400_000), isoMs(now));
   if (tasks.length === 0) return;
   await Promise.all(
     macs.map((m) =>
-      request(hub, m, { t: "node_action", action: "mac_ended", tasks }, ENDED_WAIT).catch((e: unknown) =>
+      request(hub, m, { t: "node_action", action: "mac_ended", tasks, waitsChecked: true }, ENDED_WAIT).catch((e: unknown) =>
         console.info(`ended tasks' folders not sent to ${m}: ${(e as Error).message ?? String(e)}`),
       ),
     ),

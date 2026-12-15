@@ -368,8 +368,10 @@ function startHousekeeping(node: Node, h: Host, macScreen = true): void {
 
 /** `node_action` mac_ended: the tasks the hub says ended; their folders here go (host.ts `ended`). */
 export async function ended(node: Node, action: NodeAction): Promise<NodeActionResult> {
-  const gone = await host(node).ended(action.tasks ?? []);
-  if (gone.length > 0) console.info(`${new Date().toISOString()} INFO the Mac removed ended tasks' folders: ${gone.join(", ")}`);
+  if (action.waitsChecked !== true) return { id: action.id, ok: false, message: "Mac folders kept: the workspace didn't check for waiting tasks" };
+  const tasks = action.tasks ?? [];
+  const gone = await host(node).ended(tasks);
+  console.info(`${new Date().toISOString()} INFO the Mac checked ${tasks.length} ended tasks after excluding waits, removed ${gone.length} folders`);
   return { id: action.id, ok: true, message: gone.length === 0 ? "no ended task's folder here" : `removed ${gone.join(", ")}` };
 }
 
