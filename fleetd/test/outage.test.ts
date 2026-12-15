@@ -5,6 +5,8 @@ import { afterAll, expect, test } from "bun:test";
 import { openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import { Follow, step, type PushPayload } from "../src/hub/push/index.ts";
 import { sweep } from "../src/hub/outage/index.ts";
+import { machineOnline, macSetup } from "../src/hub/doctor/checks.ts";
+import { tool } from "../src/hub/machine_roles/mac.ts";
 import { updates } from "../src/hub/update/tools.ts";
 import { people } from "../src/hub/people/store.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -80,6 +82,35 @@ async function world() {
   set("online", "machine.online");
   return { hub, clock, set, wait, logged, pushed, lastBody };
 }
+
+test("an agents' Mac gives one conditional login step on the phone and in the app, and clears on reconnect", async () => {
+  const mac = await world();
+  const machines = store(mac.hub);
+  machines.machineUpsert({ ...machines.machineGet("devbox")!, agentsMac: true });
+  mac.set("offline", "machine.offline");
+  mac.wait(MINUTE);
+  expect(await mac.pushed()).toEqual([]);
+  mac.wait(MINUTE);
+  expect(await mac.pushed()).toEqual(["aa11"]);
+  const [, message] = mac.lastBody();
+  expect(message).toContain("If it restarted");
+  expect(message).toContain("Screen Sharing");
+  expect(message).toContain("Remote Login");
+  expect(tool(mac.hub, "devbox")?.note).toBe(message);
+  expect(macSetup("devbox", true, undefined)).toMatchObject([{ id: "devbox/mac_login", message }]);
+  expect(machineOnline(machines.machineGet("devbox")!, undefined).fix).toBeUndefined();
+  mac.set("offline", "machine.offline");
+  mac.wait(15 * MINUTE);
+  expect(mac.logged("machine.down")).toBe(1);
+  mac.set("online", "machine.online");
+  mac.wait(MINUTE);
+  expect(mac.logged("machine.back")).toBe(1);
+  expect(await mac.pushed()).toEqual([]);
+  expect(macSetup("devbox", false, undefined)).toEqual([]);
+  mac.set("offline", "machine.offline");
+  mac.wait(2 * MINUTE);
+  expect(await mac.pushed()).toEqual(["aa11"]);
+});
 
 test("a machine offline past ten minutes pages its admins once and says when it is back", async () => {
   const w = await world();

@@ -288,6 +288,8 @@ export class NodeCommands {
 function defaultWait(frame: HubFrame): number {
   const t = frame.t as HubToNodeTag;
   switch (t) {
+    case "machine_run":
+      return Number(frame.timeoutSec) + 5;
     case "cmd_check":
     case "gated_run":
     case "gated_task_run":

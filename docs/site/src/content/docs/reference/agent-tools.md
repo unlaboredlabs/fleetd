@@ -91,6 +91,7 @@ Each tool below says when only one of them gets it.
 
 - <span id="request_secret"></span>`request_secret`: Ask you for a secret, such as an API key. It sees only a fingerprint. Lead only.
 - <span id="request_withdraw"></span>`request_withdraw`: Take back a request it no longer needs. Lead only.
+- <span id="machine_run"></span>`machine_run`: Run a shell command on a linked computer without an approval. Activity shows the command and exit. A background command returns a handle to read later. Lead only.
 - <span id="gated_run"></span>`gated_run`: Run a risky command on the lead's computer, once you approve it. A folder does not select a computer. Lead only.
 - <span id="gated_task_run"></span>`gated_task_run`: Ask to run a command in a writer's folder on a linked computer. The writer may have finished if the order is open and the folder still exists. Check the computer, folder and command before approving. Denying runs nothing. Lead only.
 - <span id="confirm_step"></span>`confirm_step`: Click a final Confirm or Submit on a site, by the bot's approval mode. Lead only.

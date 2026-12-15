@@ -15,6 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { type Body, callToolWith, check, descendants, fleetdCommand, type Lead, leadIn, type LeadOut, log, ok, type ProcInfo, sharedCaches, sleep, stillRuns, until, waitEventWith } from "../harness.ts";
 import { createProject, type Project, stateDiff, treeBytes } from "./project.ts";
+import { sampleMac } from "./mac.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MACHINE = "factory-a";
@@ -186,7 +187,7 @@ export async function startHub(dir: string, host = "127.0.0.1"): Promise<Factory
  * `body` ends. `host` is the address the hub listens on (default 127.0.0.1; the phone lab gives the tailnet's).
  * `hub`: run on that hub instead of starting one, the node joining it as `machine` (default MACHINE).
  */
-export async function withFactory(dir: string, body: (f: Factory) => Promise<void>, opts: { readonly host?: string; readonly hub?: FactoryHub; readonly machine?: string } = {}) {
+export async function withFactory(dir: string, body: (f: Factory) => Promise<void>, opts: { readonly host?: string; readonly hub?: FactoryHub; readonly machine?: string; readonly sampleMac?: boolean } = {}) {
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
   const procs: Array<Proc> = [];
   /** Processes the node started (sessions, their tools), recorded before each stop so none outlives the run. */
@@ -208,6 +209,7 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
 
   let client: Client | undefined;
   let person: Client | undefined;
+  let mac: WebSocket | undefined;
   let own: Awaited<ReturnType<typeof startHub>> | undefined;
   try {
     if (opts.hub === undefined) own = await startHub(dir, opts.host);
@@ -406,8 +408,10 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
         };
       },
     };
+    if (opts.sampleMac && own) mac = await sampleMac(own);
     await body(factory);
   } finally {
+    mac?.close();
     await person?.close().catch(() => undefined);
     await client?.close().catch(() => undefined);
     const nodePid = live(`node-${machine}`)?.child.pid;

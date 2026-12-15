@@ -58,6 +58,8 @@ import { protect } from "./oom.ts";
 import { moveKeptProfiles } from "./own_homes.ts";
 import { uploads } from "./uploads.ts";
 import { settingsPath } from "../shared/settings_path.ts";
+import { machineCommand, machineFailure } from "./cmd/machine.ts";
+import type { MachineRun } from "../shared/node_link.ts";
 
 export const NODE_USAGE = `  node join --workspace <url> (--token <token> | --token-file <file|->) --machine <id>
             [--home <dir>] [--enroll-only] [--claude-config-dir <dir>]
@@ -75,11 +77,11 @@ const runnerNoCommands = (): string =>
 
 /** What the hub's runner leaves out of the core's capabilities: installing, signing in to or updating a Claude Code or
  * fleetd of its machine's (its boxes have their own, and it updates with the hub that starts it). */
-const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN];
+const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN, CAP.MACHINE_RUN];
 
 /** Every capability the Bun node lists in its hello: what its modules take. */
 export const CAPABILITIES = [
-  CAP.SECRET_SINK_CHECK,
+  CAP.SECRET_SINK_CHECK, CAP.MACHINE_RUN,
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.EXACT_MODEL, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
@@ -669,6 +671,10 @@ export async function startNode(
     switch (frame.t) {
       case "lead_result":
         return relay.resolve(frame as unknown as LeadResultFrame);
+      case "machine_run":
+        if (config.runner) return ctx.send({ t: "machine_result", ...machineFailure(String(frame.id), runnerNoCommands()) });
+        void machineCommand(frame as unknown as MachineRun, fleetd, ctx.signal).then((result) => ctx.send({ t: "machine_result", ...result }), logFailed("machine_run"));
+        return;
       case "cmd_check":
         // The hub's runner runs nothing on the machine it is on: commands go to a computer of the team's.
         if (config.runner) return ctx.send({ t: "cmd_result", ...notRunResult(String(frame.id ?? ""), `${REFUSED}${runnerNoCommands()}`) });
