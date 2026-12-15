@@ -688,6 +688,7 @@ export class Host {
   /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
   cacheHome: string | undefined;
   managedNode?: string;
+  inspectGradle = inspectGradle;
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -714,6 +715,7 @@ export class Host {
   /** The upkeep under way, which every caller shares (`housekeep`). */
   private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
   private readonly cacheTurns = new Map<string, Promise<unknown>>();
+  private readonly desktops = new Set<string>();
 
   constructor(
     /** `~/work`: each agent's folder, and `.mirrors/` of each project's snapshots. */
@@ -1255,7 +1257,8 @@ export class Host {
       if (this.xcodeData && !busyJobs.size) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
       gone.push(
         ...(await relieve(this.root, this.xcodeData, busy, this.freeBytes, now, {
-          cacheHome: this.cacheHome,
+          cacheHome: this.desktops.size ? undefined : this.cacheHome,
+          inspectGradle: this.inspectGradle,
           pruneUnavailableSims: this.pruneUnavailableSims,
           busyJobs,
         })),
@@ -1268,6 +1271,16 @@ export class Host {
 
   housekeep(now = Date.now()): Promise<string[]> {
     return this.housekeepWithBytes(now).then((r) => r.gone);
+  }
+
+  holdDesktop(id: string): Promise<void> {
+    return inTurn(this.cacheTurns, "shared", async () => {
+      this.desktops.add(id);
+    });
+  }
+
+  releaseDesktop(id: string): void {
+    this.desktops.delete(id);
   }
 
   /** Free bytes where the agents' folders are; unknown reads as plenty. */
