@@ -110,7 +110,7 @@ const HOMEBREW_BINS = ["/opt/homebrew/bin", "/usr/local/bin"];
 const buildArgs = (tool: string) => `
 # fleetd: each agent's builds keep their own DerivedData on the agents' Mac ($FLEETD_MAC_DERIVED_DATA), and wait
 # their turn for one of its build slots.
-builds=
+dd_supported=
 compiles=
 runs=
 settings=
@@ -134,11 +134,11 @@ for a in "$@"; do
     -jobs)
       jobs=1 ;;
     test-without-building)
-      builds=1; runs=1 ;;
+      runs=1 ;;
     build|build-for-testing|test|analyze|archive|clean|docbuild|-resolvePackageDependencies)
-      builds=1; compiles=1 ;;
-    -workspace|-project|-scheme|-target|-alltargets)
-      builds=1 ;;
+      compiles=1 ;;
+    -scheme|-xctestrun|-testProductsPath)
+      dd_supported=1 ;;
   esac
 done
 if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
@@ -148,8 +148,8 @@ if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
   esac
   printf '%s\\n' "$dd_abs" >> "$FLEETD_MAC_DIR/.derived-data" 2>/dev/null || true
 fi
-if [ -n "$builds" ] || [ -n "$settings" ]; then
-  [ -n "$own" ] || set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
+if [ -n "$dd_supported" ] && [ -z "$own" ]; then
+  set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
 fi
 # Its settings, read where its builds go (expo run:ios finds the app by them), never wait for a slot.
 [ -z "$settings" ] || exec ${tool} "$@"

@@ -650,6 +650,14 @@ test("SDK-qualified and implicit builds wait for admission, unlike Xcode queries
   expect(run(XCRUN, "--sdk", "iphonesimulator", "xcodebuild", "test-without-building")).toBe(0);
 });
 
+test("SDK-qualified target builds take a slot without a scheme-only DerivedData option", () => {
+  const args = ["--sdk", "iphonesimulator", "xcodebuild", "-project", "Example.xcodeproj", "-target", "Example", "build"];
+  const admitted = Bun.spawnSync(["/bin/sh", "-c", XCRUN, "shim", ...args], {
+    env: { FLEETD_MAC_BUILD_SLOT: "/bin/echo", FLEETD_MAC_DERIVED_DATA: "/agent/DerivedData" },
+  });
+  expect(admitted.stdout.toString().trim()).toBe(`/usr/bin/xcrun ${args.join(" ")}`);
+});
+
 test("simctl boots hold a disk reservation through bootstatus, including custom device sets", () => {
   const home = tempHome();
   cleanups.push(home.done);
