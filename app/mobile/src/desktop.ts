@@ -151,6 +151,7 @@ export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/h
 export { BOT_ADMIN_ONLY, botLocked, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
 export { RUNNER_ID } from "../../desktop/src/shared/providers";
 export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/shared/signInWait";
+export { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../desktop/src/shared/signInPicker";
 export { artifactTarget, botNamed } from "../../desktop/src/shared/artifactTarget";
 export { settingsPath } from "../../desktop/src/shared/settingsPages";
 export { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../desktop/src/shared/pairing";

@@ -12,7 +12,10 @@ import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { preloadDialog } from "../../ui/primitives/Dialog";
+import { button as dialogButton, click as clickDialog, fakeHub } from "../dom.test-util";
 import { InlineChatItem } from "./InlineChatItem";
+import { SignInForm } from "./SignInForm";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -135,6 +138,63 @@ const click = async (b: HTMLButtonElement) => {
 };
 const settle = () => act(async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
+});
+
+describe("secure sign-in", () => {
+  const form = async (connected: boolean, code = false) => {
+    const ref = "op://Fleet/Shop";
+    const candidate = { ref, title: "Shop", vault: "Fleet", kind: "login", sites: ["shop.example"] };
+    const hub = fakeHub((tool) => {
+      const output = tool === "onepassword_get" ? (connected ? { token: {} } : {})
+        : tool === "vault_import_search" ? { items: [candidate, { ...candidate, ref: "op://Fleet/Other", title: "Other", sites: ["notshop.example"] }] }
+        : { items: [{ kind: "login", itemId: "V1", meta: { fields: ["username", "password"] } }] };
+      return Promise.resolve({ ok: true, output });
+    });
+    const submit = vi.fn();
+    await act(async () => {
+      await preloadDialog();
+      root.render(
+        <UiProvider>
+          <DataProvider layer={createDataLayer(hub.hub)}>
+            <SignInForm key={String(code)} title="Shop" domain="shop.example" why="Upload the build" asks={code ? ["otp"] : ["username", "password"]} code={code} busy={false} failed={undefined} onClose={vi.fn()} onSubmit={submit} />
+          </DataProvider>
+        </UiProvider>,
+      );
+    });
+    return { submit, calls: hub.calls };
+  };
+
+  it("asks for no code or authenticator on a password form; a later code form asks for the code without a password", async () => {
+    await form(false);
+    expect(document.querySelectorAll('input:not([type="checkbox"])')).toHaveLength(2);
+    expect(document.body.textContent).not.toMatch(/Code|Authenticator/);
+    await form(false, true);
+    expect(document.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull();
+    expect(document.body.textContent).not.toMatch(/Pick from|Email or username|Password/);
+  });
+
+  it("offers an inline connection when disconnected and preserves manual entry", async () => {
+    const { calls } = await form(false);
+    await clickDialog(dialogButton("Pick from 1Password"));
+    expect(dialogButton("Connect 1Password").disabled).toBe(true);
+    expect(document.querySelector('input[aria-label="Service account token"]')?.getAttribute("type")).toBe("password");
+    expect(calls.map((entry) => entry.tool)).toEqual(["onepassword_get"]);
+    await clickDialog(dialogButton("Enter by hand"));
+    expect(document.body.textContent).toContain("Email or username");
+  });
+
+  it("searches the domain, imports only the chosen login and submits its ID for sealing", async () => {
+    const { calls, submit } = await form(true);
+    await clickDialog(dialogButton("Pick from 1Password"));
+    expect(document.body.textContent).not.toContain("Other");
+    await clickDialog(dialogButton("Shop · Fleet"));
+    expect(calls).toEqual([
+      { tool: "onepassword_get", input: {} },
+      { tool: "vault_import_search", input: { query: "shop.example", kinds: ["login"] } },
+      { tool: "vault_import", input: { refs: ["op://Fleet/Shop"] } },
+    ]);
+    expect(submit).toHaveBeenCalledWith({ onePasswordItemId: "V1" }, false);
+  });
 });
 
 describe("a linked command", () => {
