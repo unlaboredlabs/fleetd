@@ -189,23 +189,23 @@ function SignInSheet(props: {
   const actions = () => {
     const current = generation.current;
     return loginPicker({
-    call: (tool, input, options) => session.call(tool, input, options?.timeoutMs),
-    domain: props.domain,
-    asksCode: props.asks.includes("otp"),
-    connect: async (value) => {
-      const boxes = boxesOf(state.machines);
-      return boxes.length > 0 && (await session.call("onepassword_set", { sealed: sealEach(value, boxes, getRandomBytes) })).ok;
-    },
-    update: (next) => {
-      if (current !== generation.current) return;
-      Keyboard.dismiss();
-      setProblem(undefined);
-      setToken("");
-      setPicker(next);
-    },
-    submit: (picked) => {
-      if (current === generation.current) void send(picked);
-    },
+      call: (tool, input, options) => session.call(tool, input, options?.timeoutMs),
+      domain: props.domain,
+      asksCode: props.asks.includes("otp"),
+      connect: async (value) => {
+        const boxes = boxesOf(state.machines);
+        return boxes.length > 0 && (await session.call("onepassword_set", { sealed: sealEach(value, boxes, getRandomBytes) })).ok;
+      },
+      update: (next) => {
+        if (current !== generation.current) return;
+        Keyboard.dismiss();
+        setProblem(undefined);
+        setToken("");
+        setPicker(next);
+      },
+      submit: (picked) => {
+        if (current === generation.current) void send(picked);
+      },
     });
   };
   const field = (f: SignInField, i: number) => {
@@ -291,50 +291,50 @@ function SignInSheet(props: {
               <Button label="Enter by hand" kind="plain" disabled={busy || picker.step === "importing" || picker.step === "connecting"} onPress={() => { generation.current++; setToken(""); setPicker(undefined); }} />
             </>
           ) : (
-          <>
-          {props.code ? null : <View style={styles.pick}><Button label="Pick from 1Password" icon="credential" kind="tinted" disabled={busy} onPress={() => void actions().search()} /></View>}
-          <ListSection footer="The agent never sees what you type.">{props.asks.map(field)}</ListSection>
-          {props.asks.includes("otp") ? <ListSection
-            header="Authenticator secret (optional)"
-            footer={
-              secretProblem ??
-              (props.code
-                ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
-                : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself.")
-            }
-          >
-            <View style={styles.field}>
-              <TextInput
-                ref={(r) => {
-                  if (r === null) inputs.current.delete("totp");
-                  else inputs.current.set("totp", r);
-                }}
-                value={values.totp ?? ""}
-                onChangeText={(v) => setValues((was) => ({ ...was, totp: v }))}
-                placeholder="Setup key or otpauth:// link"
-                placeholderTextColor={t.tertiary}
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                editable={!busy}
-                selectionColor={t.accent}
-                accessibilityLabel="Authenticator secret"
-                secureTextEntry
-                textContentType="oneTimeCode"
-                autoComplete="off"
-                style={[type.body, styles.input, { color: t.label }]}
-              />
-            </View>
-          </ListSection> : null}
-          {props.code ? null : (
-            <ListSection>
-              <View style={styles.field}>
-                <Text style={[type.body, styles.grow, { color: t.label }]}>Securely save to Vault</Text>
-                <Switch value={save} onValueChange={setSave} disabled={busy} accessibilityLabel="Securely save to Vault" />
-              </View>
-            </ListSection>
-          )}
-          </>
+            <>
+              {props.code ? null : <View style={styles.pick}><Button label="Pick from 1Password" icon="credential" kind="tinted" disabled={busy} onPress={() => void actions().search()} /></View>}
+              <ListSection footer="The agent never sees what you type.">{props.asks.map(field)}</ListSection>
+              {props.asks.includes("otp") ? <ListSection
+                header="Authenticator secret (optional)"
+                footer={
+                  secretProblem ??
+                  (props.code
+                    ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
+                    : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself.")
+                }
+              >
+                <View style={styles.field}>
+                  <TextInput
+                    ref={(r) => {
+                      if (r === null) inputs.current.delete("totp");
+                      else inputs.current.set("totp", r);
+                    }}
+                    value={values.totp ?? ""}
+                    onChangeText={(v) => setValues((was) => ({ ...was, totp: v }))}
+                    placeholder="Setup key or otpauth:// link"
+                    placeholderTextColor={t.tertiary}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    editable={!busy}
+                    selectionColor={t.accent}
+                    accessibilityLabel="Authenticator secret"
+                    secureTextEntry
+                    textContentType="oneTimeCode"
+                    autoComplete="off"
+                    style={[type.body, styles.input, { color: t.label }]}
+                  />
+                </View>
+              </ListSection> : null}
+              {props.code ? null : (
+                <ListSection>
+                  <View style={styles.field}>
+                    <Text style={[type.body, styles.grow, { color: t.label }]}>Securely save to Vault</Text>
+                    <Switch value={save} onValueChange={setSave} disabled={busy} accessibilityLabel="Securely save to Vault" />
+                  </View>
+                </ListSection>
+              )}
+            </>
           )}
           {problem === undefined ? null : (
             <Text style={[type.footnote, styles.problem, { color: t.danger }]} accessibilityRole="alert">
