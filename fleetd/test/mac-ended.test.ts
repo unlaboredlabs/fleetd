@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { Hub } from "../src/hub/api/hub.ts";
 import { link, NodeCommands } from "../src/hub/link/index.ts";
 import { tellEnded } from "../src/hub/mac_tool/index.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
 import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
@@ -173,10 +176,12 @@ test("a writer's start and the Mac's final folder confirmation cannot be in flig
   }
 });
 
-for (const delivery of ["during disconnect", "after reconnect"]) {
+for (const delivery of ["during disconnect", "after reconnect", "before hub restart"]) {
   test(`a Mac confirmation delivered ${delivery} cannot delete a running writer's folder`, async () => {
-    const { hub, clock, t: service, lead, w: order } = tasksKit();
+    const { hub, clock, t: service, lead, w: order, ports } = tasksKit();
     const mac = testNode();
+    let active = hub;
+    let removal: ReturnType<typeof ended> | undefined;
     try {
       addMachine(hub, "devbox", { agentsMac: true });
       const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
@@ -186,6 +191,9 @@ for (const delivery of ["during disconnect", "after reconnect"]) {
       });
       const dir = join(host(mac.node).root, taskId);
       mkdirSync(dir, { recursive: true });
+      if (delivery === "before hub restart") {
+        for (let index = 0; index < 500; index++) mkdirSync(join(dir, String(index)));
+      }
       utimesSync(dir, 1, 1);
       const commands = new NodeCommands();
       link(hub).request = commands.request.bind(commands);
@@ -198,22 +206,36 @@ for (const delivery of ["during disconnect", "after reconnect"]) {
         const action = frame as unknown as NodeAction;
         if (!action.confirmed) return deliver(action);
         buffered = action;
+        if (delivery === "before hub restart") removal = ended(mac.node, action);
         queueMicrotask(detach);
         return true;
       });
       await tellEnded(hub);
       expect(buffered).toBeDefined();
       expect((await service.message(lead, taskId, "verify the build")).state).toBe("queued");
-      const removal = delivery === "during disconnect" ? ended(mac.node, buffered!) : undefined;
+      if (delivery === "during disconnect") removal = ended(mac.node, buffered!);
+      let current = service;
+      if (delivery === "before hub restart") {
+        hub.shutdown.abort();
+        active = new Hub(hub.config, hub.db, clock);
+        slots(active).observeMachine(P.machineId, P.machineId, { cpus: 16, load1: 0.5, memTotalBytes: 32 * 1024 ** 3 });
+        current = active.area("tasks", () => new Tasks(active, ports));
+        current.retrySoon();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(current.get(taskId)?.state).toBe("queued");
+        link(active).request = commands.request.bind(commands);
+      }
       commands.attach("devbox", 2, (frame) => deliver(frame as unknown as NodeAction));
-      await tellEnded(hub);
-      await until(() => service.get(taskId)?.state === "running");
+      await tellEnded(active);
+      await until(() => current.get(taskId)?.state === "running");
+      expect(active.db.conn.query("SELECT task_id FROM mac_removals").all()).toEqual([]);
       if (removal) await removal;
       else await ended(mac.node, buffered!);
       expect(existsSync(dir)).toBe(delivery === "after reconnect");
     } finally {
+      await removal;
       mac.done();
-      hub.shutdown.abort();
+      active.shutdown.abort();
       hub.db.close();
     }
   });
