@@ -14,9 +14,9 @@ import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
 import type { FollowUp } from "../checklist/follow_up.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
-import { leadMoved, type Whose } from "../claude_accounts/index.ts";
+import { forLead as accountForLead, leadMoved, type Whose } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
-import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
+import { forLaunch, leadMoved as modelLeadMoved, providerOf } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
 import { latestRun, missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
@@ -346,6 +346,19 @@ export class Leads {
       const out = await this.startWith(r, first, input);
       return out.launched ? { kind: "started", lead: out.lead } : { kind: "running", lead: out.lead };
     } catch (error) {
+      if (first && input && error instanceof ToolError && (error instanceof UsageRefusal || error.code === "failed")) {
+        const payer = turnPayer(this.hub, r, input);
+        const machine = error instanceof UsageRefusal ? error.machine : this.runMachineOf(r);
+        if (payer && machine) {
+          const model = this.launchProfile(r, machine).model;
+          const account = providerOf(model)
+            ? forLaunch(this.hub.db, model, undefined, machine, () => "runs", payer)
+            : accountForLead(this.hub.db, () => "runs", r, machine, payer);
+          if (account && "message" in account && (error instanceof UsageRefusal || error.message.endsWith(account.message))) {
+            return heldBy(new ToolError("invalid", account.message, account.fix));
+          }
+        }
+      }
       // Every refusal holds the message, as Rust's `LeadError`: an executor's or store's too.
       return heldBy(error instanceof ToolError ? error : new ToolError("failed", error instanceof Error ? error.message : String(error)));
     }

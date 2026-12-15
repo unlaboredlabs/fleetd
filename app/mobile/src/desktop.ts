@@ -221,6 +221,7 @@ export {
   askedAt,
   ColdTurns,
   heldWords,
+  idleWait,
   leadWaitingFor,
   replied,
   restartNote,

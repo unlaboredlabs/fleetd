@@ -11,7 +11,7 @@
 // reason and a Try again that counts down to the start's own retry.
 // Pure, so both apps draw the same states (app/mobile through its src/desktop.ts).
 import type { BotState } from "./bot";
-import type { Activity, StartStep } from "./contracts";
+import type { Activity, ChatMessage, StartStep } from "./contracts";
 import { clockAt, startsAgain } from "./startsAgain";
 
 export type Wake =
@@ -74,6 +74,8 @@ export interface WakeIn {
   readonly followUp?: boolean | undefined;
   /** The hub's word that the lead doesn't have it (`heldWords` of chat_send's leadWaiting): said even while it works. */
   readonly held?: string | undefined;
+  readonly payerWait?: string | undefined;
+  readonly orderWait?: string | undefined;
   /** Why the bot can't start (`heldWords` of Status's blocked reason): said only while its lead isn't at work. */
   readonly blocked?: string | undefined;
   /** That message came longer than START_STALE_MS ago on the hub's clock: a lead that hasn't started on it never will. */
@@ -170,6 +172,9 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
 /** The lead is idle after a turn that ended since your message: a quiet one, as that turn had it. */
 const quietEnd = (i: WakeIn): boolean => !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
 
+export const idleWait = (messages: readonly ChatMessage[] | undefined, orderWait: string | undefined): string | undefined =>
+  messages?.findLast((message) => message.author === "human" && message.delivery === "queued" && message.payerWait)?.payerWait ?? orderWait;
+
 /** Your newest message waits on a reply: none has come, no wait-ending activity fired after it, and no turn has ended
  * quietly on it since (or one did and the hub's ask again is still due). */
 const personWaits = (i: WakeIn): boolean => {
@@ -185,6 +190,8 @@ const personWaits = (i: WakeIn): boolean => {
  * (wakeOf), as the island over the composer does.
  */
 export const chatWake = (i: WakeIn): Wake | undefined => {
+  if (i.payerWait && i.waiting) return { phase: "held", reason: i.payerWait };
+  if (i.orderWait && !i.working && !i.writing && !personWaits(i)) return { phase: "held", reason: i.orderWait };
   if (!personWaits(i)) return undefined;
   const w = wakeOf(i);
   return wakeShown(w) ? w : undefined;
