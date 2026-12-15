@@ -144,6 +144,12 @@ export class Session implements GuardSession {
   /** Closes the driver's socket: at the session's end, so its next command connects again and hears why. */
   private dropDriver: (() => void) | undefined;
 
+  /** The in-box driver sealed (box_driver.ts `seal`): the events from now on wait for the agent's connection, on its
+   * way here, unless one is here already. */
+  holdForProxy(): void {
+    if (!this.driver) this.cdp.holdProxyEvents();
+  }
+
   /** The driver's listener of its answers and the events it may see, and its socket's close: one at a time. */
   proxyTo(fn: ((message: Record<string, unknown>) => void) | undefined, close?: () => void): void {
     this.driver = fn;
@@ -468,12 +474,28 @@ export class Session implements GuardSession {
         return undefined;
       // Handed back: the agent's first command takes control again and sees the page as the person left it.
       case "handing_back":
-        this.controlNow = "agent";
-        this.heldUntil = 0;
-        this.onControl?.("agent");
+        this.takeBack();
         return undefined;
       default:
         return PAUSED;
+    }
+  }
+
+  /** The agent's first command after a person handed control back takes it (here, or in its box's driver). */
+  takeBack(): void {
+    if (this.controlNow !== "handing_back") return;
+    this.controlNow = "agent";
+    this.heldUntil = 0;
+    this.onControl?.("agent");
+  }
+
+  /** Which target each of the driver's sessions is on (null: detached), as its driver in the box saw them attach
+   * (box_driver.ts): what `outgoing` learns of them on the proxy here. */
+  driverTargetsSeen(seen: [string, string | null][]): void {
+    for (const [session, target] of seen) {
+      if (typeof session !== "string") continue;
+      if (typeof target === "string") this.driverTargets.set(session, target);
+      else this.driverTargets.delete(session);
     }
   }
 

@@ -120,3 +120,96 @@ test("a hosted agent's browser runs in its box and stays on its own node, which 
   expect(routes.length).toBeGreaterThan(0);
   expect(broker.live("plain")).toBeUndefined();
 });
+
+/** A box's bridge that can run the agent's driver (box_rtc_link.ts), or one from before that can't. */
+function fakeLink(canDrive: boolean) {
+  const said: unknown[] = [];
+  const link = {
+    transport: fakeBrowser(),
+    watch() {},
+    controlTo() {},
+    rtc() {},
+    closePeers() {},
+    record() {},
+    recordPort() {},
+    sealed(on: boolean) {
+      said.push({ sealed: on });
+    },
+    url() {},
+    flush() {},
+    drop() {},
+    async driver(start: unknown) {
+      said.push({ driver: start });
+      return canDrive ? 41234 : undefined;
+    },
+    driverUpstream(port: number) {
+      said.push({ driverUpstream: port });
+    },
+    driverOff() {
+      said.push("driverOff");
+    },
+    async driverCounts() {
+      return { localCommands: 5, upstreamCommands: 1, localRefusals: 0 };
+    },
+  };
+  return { link, said };
+}
+
+for (const c of [
+  { name: "a guest and bridge that can", canDrive: true, redirect: true, fastPath: 1 },
+  { name: "a guest from before redirects", canDrive: true, redirect: false, fastPath: 0 },
+  { name: "a bridge from before drivers", canDrive: false, redirect: true, fastPath: 0 },
+]) {
+  test(`a hosted agent's commands run next to its Chrome only where the box can: ${c.name}`, async () => {
+    const t = testNode();
+    const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
+    cleanups.push(async () => {
+      await broker.shutdown();
+      t.done();
+    });
+    const timings: [Record<string, number>, string][] = [];
+    const host = (broker as unknown as { host: { boxDriverPort?: { driver: number }; browserTiming?: (t: Record<string, number>, thread: string) => void } }).host;
+    host.boxDriverPort = { driver: 9333 };
+    host.browserTiming = (timing, thread) => timings.push([timing, thread]);
+    const redirects: [number, number | null][] = [];
+    const box: ScreenBox = {
+      run: async () => ({ exitCode: 0, outputTail: "", timedOut: false }),
+      write: async () => {},
+      dial: async () => Promise.reject(new Error("ECONNREFUSED")),
+      redirect: async (port: number, to: number | null) => {
+        if (!c.redirect) throw new Error("no such op: redirect");
+        redirects.push([port, to]);
+        return to === null ? null : 45678;
+      },
+    };
+    broker.boxed = (thread) => (thread === "boxed" ? { box } : undefined);
+    const { link, said } = fakeLink(c.canDrive);
+    broker.inBox = async () => ({ cdp: new Cdp(fakeBrowser()), rtcLink: link });
+    await t.local.call("session_start", { purpose: "p" }, "boxed");
+    const [begun, thread] = timings[0]!;
+    expect(thread).toBe("boxed");
+    expect(Object.keys(begun).sort()).toEqual(["fastPath", "fastPathMs", "followMs", "launchMs", "pageCheckMs", "restoreMs", "startMs"]);
+    expect(begun.fastPath).toBe(c.fastPath);
+    const asked = said.find((m) => typeof m === "object" && m !== null && "driver" in m) as { driver: { path: string; control: string; gen: number } };
+    expect(asked.driver.path).toStartWith("/devtools/browser/");
+    expect(asked.driver.control).toBe("agent");
+    // Its ids are its connection generation's own (box_driver.ts `driverFirstId`).
+    expect(asked.driver.gen).toBeNumber();
+    if (c.fastPath) {
+      expect(redirects).toEqual([[9333, 41234]]);
+      expect(said).toContainEqual({ driverUpstream: 45678 });
+    } else {
+      // Every command stays on the proxy here, as before.
+      expect(said).toContain("driverOff");
+      expect(said.some((m) => typeof m === "object" && m !== null && "driverUpstream" in m)).toBe(false);
+    }
+    await t.local.call("session_end", {}, "boxed");
+    const end = timings.find(([t]) => "endMs" in t)![0];
+    expect(Object.keys(end).sort()).toEqual(["capturesMs", "closeMs", "endMs", "localCommands", "localRefusals", "recordingMs", "saveMs", "upstreamCommands"]);
+    if (c.fastPath) {
+      expect(end.localCommands).toBe(5);
+      // The box's port goes to the proxy here alone again.
+      expect(redirects.at(-1)).toEqual([9333, null]);
+    } else expect(end.localCommands).toBe(0);
+  });
+}
