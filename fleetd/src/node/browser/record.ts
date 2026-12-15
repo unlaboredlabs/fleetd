@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Subprocess } from "bun";
 import type { BrowserAction } from "../../shared/contracts.ts";
 import type { Scrub } from "../mask.ts";
+import { discard, storageAt } from "../storage.ts";
 import { RECORDING_FILES, RECORDING_PART_BYTES } from "../../shared/screens_wire.ts";
 import { FPS, GIVE_UP_MS, H264Video, type HubCall, type Meta, MkvVideo, type Recording, type RecordingStore, report, Steps as KeptSteps, type VideoWriter } from "./recording.ts";
 
@@ -43,9 +44,13 @@ export const recordingsDir = (home: string) => join(home, "browser", "recordings
 
 export function writeMeta(dir: string, meta: Meta): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const storage = storageAt(dir);
+  storage?.claim(dir, "recording", `recording:${meta.sessionId}`);
   const next = join(dir, "session.json.next");
   writeFileSync(next, JSON.stringify(meta), { mode: 0o600 });
   renameSync(next, join(dir, "session.json"));
+  if (meta.endedAt) storage?.recording.delete(dir);
+  else storage?.recording.add(dir);
 }
 
 export function readMeta(dir: string): Meta | undefined {
@@ -224,7 +229,7 @@ export async function upload(hub: HubCall, dir: string): Promise<void> {
     if (said(e, "again from offset 0")) rmSync(join(dir, SENT), { force: true });
     throw e;
   }
-  rmSync(dir, { recursive: true, force: true });
+  discard(dir);
 }
 
 /** A recording that couldn't reach the hub in GIVE_UP_MS: reported lost, why, and its folder goes. */
@@ -233,21 +238,7 @@ export async function giveUp(hub: HubCall, dir: string, why: string): Promise<vo
   if (meta) {
     await hub(meta.threadId, meta.cwd, "browser_session", report({ ...meta, note: why }, "lost", "agent", []));
   }
-  rmSync(dir, { recursive: true, force: true });
-}
-
-/** A recording folder this new with no ended session file may be a session still opening (upload.rs `OPENING`). */
-export const OPENING_MS = 5 * 60_000;
-
-/** Whether the folder or its session file changed this recently. */
-function changedWithin(dir: string, ms: number, now: number): boolean {
-  return [dir, join(dir, "session.json")].some((p) => {
-    try {
-      return now - statSync(p).mtimeMs < ms;
-    } catch {
-      return false;
-    }
-  });
+  discard(dir);
 }
 
 /**
@@ -265,12 +256,15 @@ export function waitingIn(root: string, live: string[], now = Date.now()): strin
   for (const name of names) {
     if (live.includes(name)) continue;
     const dir = join(root, name);
+    const storage = storageAt(dir);
+    if (name.startsWith(".fleetd-trash-") || storage?.recording.has(dir)) continue;
     const meta = readMeta(dir);
-    if (!meta?.endedAt && changedWithin(dir, OPENING_MS, now)) continue;
     if (!meta) {
-      rmSync(dir, { recursive: true, force: true });
+      if (storage?.entry(dir)?.kind === "recording") discard(dir);
       continue;
     }
+    if (meta.sessionId !== name) continue;
+    try { storage?.claim(dir, "recording", `recording:${name}`); } catch { continue; }
     if (!meta.endedAt) {
       try {
         writeMeta(dir, { ...meta, endedAt: new Date(now).toISOString(), note: "the node stopped during this session; its video may end early" });

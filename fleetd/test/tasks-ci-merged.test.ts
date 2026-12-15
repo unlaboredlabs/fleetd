@@ -10,6 +10,23 @@ import { P, tasksKit, until } from "./tasks-kit.ts";
 const PR = "https://github.com/acme/shop/pull/7";
 const PR2 = "https://github.com/acme/shop/pull/8";
 
+test("a node's ledger corrects a stale removal receipt only after the current task's leases end", async () => {
+  const kit = await ended();
+  try {
+    await kit.waitMerged(PR);
+    kit.hub.db.conn.run("UPDATE tasks SET worktree = 'removed'");
+    await kit.t.reconcileStorage(P.machineId, ["s1"]);
+    expect(kit.ports.removed).toEqual([]);
+    kit.hub.db.conn.run("DELETE FROM ci_waits");
+    await kit.t.reconcileStorage("devbox", ["s1"]);
+    expect(kit.ports.removed).toEqual([]);
+    await kit.t.reconcileStorage(P.machineId, ["s1", "s1"]);
+    expect(kit.ports.removed).toEqual([{ machineId: P.machineId, threadId: "s1" }]);
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
 /** GitHub as the test sets it: each target's read, running until set; each PR's way to merging, pending until set. */
 class Reads implements CiReads {
   reads = new Map<string, Read>();

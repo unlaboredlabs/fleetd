@@ -53,6 +53,7 @@ export type SessionLocal = {
   baseRef?: string;
   branch?: string;
   pushedHead?: string;
+  pushedBranch?: string;
   started: boolean;
   pid?: number;
   pidStart?: string;

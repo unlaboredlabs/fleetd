@@ -297,32 +297,35 @@ async function safeIndex(path: string): Promise<boolean> {
   return !["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG", "index.lock"].some((file) => entry(join(admin, file)));
 }
 
-export const releasePushed = (root: string, path: string, branch: string): Promise<string | undefined> =>
+const onTaskBranch = async (path: string, branch: string) => {
+  const actual = await currentBranch(path);
+  return actual?.startsWith(`${branch}-`) && /^[1-9][0-9]*$/.test(actual.slice(branch.length + 1)) ? actual : branch;
+};
+
+export const pushedHead = (root: string, path: string, expected: string): Promise<{ branch: string; head: string } | undefined> =>
   serial(root, async () => {
+    const branch = await onTaskBranch(path, expected);
     if (!(await removable(root, path, branch))) return;
     const name = await remote(path);
     const head = await refSha(path, "HEAD");
     if (!name || !head || head !== await refSha(path, `refs/remotes/${name}/${branch}`)) return;
-    if (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none"])) return head;
-    if (!(await safeIndex(path))) return head;
-    if (await refSha(path, "HEAD") !== head) return;
-    await git(root, [...REMOVE, path]);
-    requireAbsent(path);
-    return head;
+    return { branch, head };
   });
 
 /** Removes the worktree, and its branch only when `baseRef` contains it; refuses while it holds work found nowhere
  * else. Whether the branch was deleted. */
-export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string): Promise<boolean> =>
+export const remove = (root: string, path: string, branch: string, baseRef: string, pushedHead?: string, pushedBranch = branch): Promise<boolean> =>
   serial(root, async () => {
-    if (!(await removable(root, path, branch))) return false;
-    if (await uncommitted(path)) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
+    const actual = await onTaskBranch(path, branch);
+    if (!(await removable(root, path, actual))) return false;
+    if (await uncommitted(path) || !(await safeIndex(path))) throw new KeptWork(`${KEPT}${path}: ${UNCOMMITTED}`);
     const unpushed = (await git(path, ["rev-list", "--count", "HEAD", "--not", "--remotes", baseRef])).trim();
     if (!/^\d+$/.test(unpushed)) throw new GitError(`${path} not removed: cannot verify its commits`);
-    if (unpushed !== "0" && (!pushedHead || !(await safeIndex(path)) || pushedHead !== await refSha(path, "HEAD")))
+    if (unpushed !== "0" && (actual !== pushedBranch || !pushedHead || pushedHead !== await refSha(path, "HEAD")))
       throw new KeptWork(`${KEPT}${path}: ${unpushed} commit(s) ${UNPUSHED}`);
     await git(root, [...REMOVE, path]);
     requireAbsent(path);
+    if (actual !== branch) return false;
     const merged = (await branchExists(root, branch)) && (await tryGit(root, ["merge-base", "--is-ancestor", branch, baseRef])) !== undefined;
     if (merged) await git(root, ["branch", "-D", branch]);
     return merged;

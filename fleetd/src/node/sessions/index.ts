@@ -15,6 +15,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
+import { Storage } from "../storage.ts";
+import { protectStorage } from "../storage_guard.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
@@ -438,32 +440,7 @@ export const relayServer = (fleetd: string[], sock: string, sessionId: string) =
 const scratchName = (sessionId: string) => createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
 /** The session whose scratch dir `row` uses: the one it took over (`scratchOf`), else its own. */
 const scratchOwner = (row: SessionRow) => row.local.scratchOf ?? row.summary.sessionId;
-
-/** How long after its last change a session with no worktree keeps its scratch dir through the node's starts: as long
- * as the hub keeps an ended task's worktree by default (`policy.worktree_days`). */
-export const SCRATCH_KEEP_MS = 3 * 86_400_000;
-
-/** The scratch dirs (their names under `tmp/`) the node's start keeps: those of every session that may still come back
- * to it, between turns or with its process gone. One whose process ran on through the restart (`live`) keeps it; one
- * with a worktree while the worktree stays (the hub has it removed once its task can't come back: its PR merged with
- * nothing waiting, or the nightly sweep); one without for SCRATCH_KEEP_MS after its last change. */
-export function scratchKept(rows: SessionRow[], live: Set<string>, now: number): Set<string> {
-  const kept = (r: SessionRow) =>
-    live.has(r.summary.sessionId) || (r.local.baseRef ? !!r.summary.worktreePath : now - Date.parse(r.summary.updatedAt) < SCRATCH_KEEP_MS);
-  return new Set(rows.filter(kept).map((r) => scratchName(scratchOwner(r))));
-}
-
-/** `fleetd mac`'s transfer dir for a session (mac_tool/client.ts `scratch`): it holds only a push or pull under way. */
-const macScratch = (sessionId: string) => `mac-${sessionId.slice(0, 12).replace(/[^A-Za-z0-9-]/g, "")}`;
-
-/** Of the entries under `tmp/`, those the node's start removes: only what the node made itself and no session may come
- * back to. A session's scratch dir not kept (scratchKept), and the mac transfer dir of a session whose process didn't
- * run on through the restart. Anything else there (a folder agents share) is theirs, and stays. */
-export function scratchSwept(names: string[], rows: SessionRow[], live: Set<string>, now: number): string[] {
-  const kept = scratchKept(rows, live, now);
-  const mac = new Set(rows.filter((r) => !live.has(r.summary.sessionId)).map((r) => macScratch(r.summary.sessionId)));
-  return names.filter((name) => (/^[0-9a-f]{16}$/.test(name) && !kept.has(name)) || mac.has(name));
-}
+const storageOwner = (row: SessionRow) => `session:${scratchOwner(row)}`;
 
 /** One live session's process, through its host. */
 type Live = {
@@ -617,9 +594,21 @@ export class SessionService {
   /** Withdraws waiting on claude's answer, by run id. */
   #withdrawWaiters = new Map<string, (cancelled: boolean) => void>();
 
+  readonly storage: Storage;
+  #storageTimer?: ReturnType<typeof setInterval>;
+
+  storageOwners(): string[] {
+    return this.storage.sessions().map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
+  }
+
+  #releaseRetired(): Promise<void> {
+    return this.storage.releaseRetired((id) => this.#live.has(id) || this.#spawning.has(id) || this.#settingUp.has(id) || keepsOpen(hostDir(this.home, id), this.#now()));
+  }
+
   private constructor(store: NodeStore, config: SessionConfig) {
     this.store = store;
     this.config = config;
+    this.storage = new Storage(config.home, store.db);
   }
 
   /** Opens the service over `<home>/sessions.sqlite`, settling what a previous node left: sessions whose host still
@@ -687,24 +676,28 @@ export class SessionService {
     if (vmLeft) console.log(`${nowIso()} INFO removed what local VMs left on this machine {"entries":${vmLeft}}`);
     const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted });
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
-    // A killed node's scratch dirs: each stays while a session may still come back to it (scratchKept), and what
-    // isn't fleetd's stays always (scratchSwept).
-    const names = existsSync(join(config.home, "tmp")) ? readdirSync(join(config.home, "tmp")) : [];
-    let swept = 0;
-    for (const name of scratchSwept(names, service.store.sessions(), adopted, Date.now())) {
-      try {
-        await rm(join(config.home, "tmp", name), { recursive: true, force: true });
-        swept++;
-      } catch {}
-    }
-    // An agent's own home (../agent_home.ts) is kept and removed as its scratch dir is.
-    const homes = existsSync(join(config.home, "homes")) ? readdirSync(join(config.home, "homes")) : [];
-    for (const name of scratchSwept(homes, service.store.sessions(), adopted, Date.now())) {
-      try {
-        await rm(agentHomeDir(config.home, name), { recursive: true, force: true });
-      } catch {}
-    }
-    if (swept) console.log(`${nowIso()} INFO removed scratch dirs a previous node left {"swept":${swept}}`);
+    const storage = service.storage;
+    await storage.reconcile(true);
+    const temp = process.env.TMPDIR;
+    if (temp?.startsWith(join(config.home, "own-tmp") + "/") && /^[a-f0-9-]{36}$/.test(temp.split("/").at(-1)!))
+      storage.claim(temp, "node-temp", `node:${process.pid}`);
+    service.store.tx(() => {
+      for (const row of service.store.sessions()) {
+        const owner = storageOwner(row);
+        const name = scratchName(scratchOwner(row));
+        const paths = [[join(config.home, "tmp", name), "scratch"], [agentHomeDir(config.home, name), "home"]] as const;
+        for (const [path, kind] of paths) {
+          if (existsSync(path) && !storage.entry(path)) {
+            try { storage.claim(path, kind, owner); } catch (error) { console.warn(`Storage kept ${path}: ${error}`); }
+          }
+        }
+        if (row.local.baseRef && existsSync(row.local.cwd) && !storage.entry(row.local.cwd)) {
+          try { storage.claim(row.local.cwd, "worktree", owner); } catch (error) { console.warn(`Storage kept ${row.local.cwd}: ${error}`); }
+        }
+      }
+    });
+    await service.#releaseRetired().catch(console.warn);
+    service.#storageTimer = setInterval(() => void storage.reconcile().then(() => service.#releaseRetired()).catch(console.warn), 60_000);
     const partials = removePartials(homeDir());
     if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
     service.#reaper = setInterval(() => service.#reap(), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
@@ -951,7 +944,9 @@ export class SessionService {
    * undefined for one in a hosted box, whose home is the box's, and where agents get none (Windows). */
   #agentHome(row: SessionRow): string | undefined {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined) return undefined;
-    return prepareAgentHome(agentHomeDir(this.home, scratchName(scratchOwner(row))), this.#userHome());
+    const dir = prepareAgentHome(agentHomeDir(this.home, scratchName(scratchOwner(row))), this.#userHome());
+    this.storage.claim(dir, "home", storageOwner(row));
+    return dir;
   }
 
   /** What a session's `env.sh` sets its commands' HOME with, ahead of the bot's and the order's variables. A lead
@@ -1531,6 +1526,10 @@ export class SessionService {
     const workers = ids.filter((row) => row.local.role === "worker").map((row) => hostDir(this.home, row.summary.sessionId));
     const worktreeDirs = [join(this.home, "worktrees", projectId)];
     if (clone.mounted(this.home)) worktreeDirs.push(join(this.home, "worktrees", ".cow", projectId));
+    if (erase) this.store.tx(() => {
+      for (const [owner, rows] of Map.groupBy(ids, storageOwner)) this.storage.retire(owner, rows.map((row) => row.summary.sessionId));
+      this.store.forgetSessions(projectId);
+    });
     void (async () => {
       for (const dir of workers) {
         try {
@@ -1539,6 +1538,7 @@ export class SessionService {
           console.warn(`${nowIso()} WARN a removed bot's agent's place wasn't ended: ${(error as Error).message} {"project":"${projectId}"}`);
         }
       }
+      if (erase && !this.#stopping) await this.#releaseRetired().catch(console.warn);
       try {
         if (removeWorktrees && project) {
           for (const dir of worktreeDirs) {
@@ -1554,7 +1554,6 @@ export class SessionService {
         console.warn(`${nowIso()} WARN a removed bot's files weren't all removed: ${(error as Error).message} {"project":"${projectId}"}`);
       }
     })();
-    if (erase) this.store.forgetSessions(projectId);
     // Its browser profile from before, not imported yet, goes with it (its sign-ins in the workspace go with the bot
     // there).
     try {
@@ -1728,6 +1727,7 @@ export class SessionService {
       const lost = await this.#lostWorktree(taken);
       if (lost && taken.local.branch) {
         await worktree.restore(taken.local.workspaceRoot, taken.local.cwd, taken.local.branch, lost);
+        this.storage.forget(taken.local.cwd);
         console.log(`${nowIso()} INFO recreated a lost worktree to take over {"sessionId":"${id}","from":"${lost.kind}"}`);
         recreatedFrom = lost.kind;
         // Rebuilt, it has none of what setup made there before.
@@ -1753,6 +1753,7 @@ export class SessionService {
       mkdirPrivate(cwd);
     }
     stages.done("worktree");
+    if (baseRef) this.storage.claim(cwd, "worktree", taken ? storageOwner(taken) : `session:${id}`);
     const at = nowIso();
     const profile = launch.profile ?? claude.profileOf(launch.model ?? "", launch.effort ?? "high");
     const own = claude.profileModel(profile);
@@ -2266,6 +2267,8 @@ export class SessionService {
       .then(() => {
         stages.done("spawn lock");
         return this.#spawn(id, stages, ahead);
+      }).finally(() => {
+        if (this.#spawning.get(id) === next) this.#spawning.delete(id);
       });
     this.#spawning.set(id, next);
     return next;
@@ -2751,6 +2754,7 @@ export class SessionService {
     }
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
     mkdirPrivate(scratch);
+    this.storage.claim(scratch, "scratch", storageOwner(row));
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
     // The screens' areas: an agent's session gets their tools' variables and skills (Rust's browser SessionHooks).
     const pluginDirs = prepared.pluginDir ? [prepared.pluginDir] : [];
@@ -3538,6 +3542,8 @@ export class SessionService {
       throw invalid("The resumed review checkout is not at the assigned head.");
     }
     if (recreated) {
+      this.storage.forget(row.local.cwd);
+      this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
       setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }
@@ -3614,6 +3620,7 @@ export class SessionService {
     for (const [k, v] of vars) if (exportable(k) && !(k in env)) env[k] = v;
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
     mkdirPrivate(scratch);
+    this.storage.claim(scratch, "scratch", storageOwner(row));
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
     const commands = plan.commands ?? [];
     const startedAt: string[] = [];
@@ -4046,6 +4053,7 @@ export class SessionService {
     const checkRemoval = () => {
       if (!removeWorktree) return;
       const session = this.#session(id);
+      if (this.storage.held(storageOwner(session))) throw invalid(`session ${id} is still in use`);
       if (clone.onVolume(this.home, session.local.cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${session.local.cwd}`);
       if (session.summary.worktreePath && (!session.local.baseRef || session.summary.worktreePath !== session.local.cwd))
         throw invalid(`session ${id} not removed: cannot verify its working folder`);
@@ -4131,35 +4139,29 @@ export class SessionService {
     if (removeWorktree === "release") {
       const { workspaceRoot, cwd, branch } = row.local;
       if (branch && !this.#live.has(id)) {
-        const pushed = await worktree.releasePushed(workspaceRoot, cwd, branch);
-        if (pushed) this.update(id, (change) => void (change.row.local.pushedHead = pushed));
+        await this.#rememberPush(id, workspaceRoot, cwd, branch);
       }
       return { kind: "done" };
     }
-    // A session's scratch goes with its worktree, or with its process when it has none.
-    const dropScratch = async () => {
-      const name = scratchName(scratchOwner(row));
-      await rm(join(this.home, "tmp", name), { recursive: true, force: true });
-      // Its own home goes with it (../agent_home.ts).
-      await rm(agentHomeDir(this.home, name), { recursive: true, force: true });
-    };
-    if (!row.local.baseRef) await dropScratch();
+    if (this.#live.has(id) || this.#settingUp.has(id) || this.#spawning.has(id)) throw invalid(`session ${id} is still running`);
+    if (removeWorktree || !row.local.baseRef) {
+      try { await this.storage.dropScratch(storageOwner(row)); } catch (error) {
+        console.warn(`Storage kept scratch for ${id}: ${error}`);
+      }
+    }
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;
+      await protectStorage(cwd, true);
+      checkRemoval();
       let deleted = false;
       if (branch) {
-        try {
-          deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead);
-        } catch (error) {
-          if (error instanceof worktree.KeptWork) await dropScratch();
-          throw error;
-        }
+        deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead, row.local.pushedBranch);
       } else {
         // Its build goes on to the next reader of the checkout.
         await worktree.removeDetached(workspaceRoot, cwd, baseRef, () => warm.give(this.home, workspaceRoot, cwd, warm.keep(this.home)));
       }
       worktree.requireAbsent(cwd);
-      await dropScratch();
+      this.storage.forget(cwd);
       this.update(id, (c) => {
         delete c.row.summary.worktreePath;
         if (deleted) delete c.row.summary.branch;
@@ -4466,6 +4468,18 @@ export class SessionService {
     return this.midStep();
   }
 
+  async #rememberPush(id: string, root: string, cwd: string, branch: string): Promise<void> {
+    const pushed = await worktree.pushedHead(root, cwd, branch);
+    if (!pushed || this.#stopping) return;
+    const row = this.store.session(id);
+    if (!row || row.local.cwd !== cwd || row.local.superseded) return;
+    if (row.local.pushedHead === pushed.head && row.local.pushedBranch === pushed.branch) return;
+    this.update(id, (change) => {
+      change.row.local.pushedHead = pushed.head;
+      change.row.local.pushedBranch = pushed.branch;
+    });
+  }
+
   /**
    * Serializes checkpoint + push per session so a hosted box's checkpoint never races with an in-flight push, and never
    * pushes a mid-rebase or wrong-branch commit.
@@ -4498,6 +4512,7 @@ export class SessionService {
         if (!(await boxReadyToPush(id, branch))) return;
       }
       const outcome = await pushTaskBranch(cwd, branch, row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined);
+      if (opts?.fromTurnEnd || outcome === "pushed") await this.#rememberPush(id, row.local.workspaceRoot, cwd, branch);
       if (outcome === "pushed") {
         console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${branch}"}`);
       }
@@ -4529,6 +4544,8 @@ export class SessionService {
     for (const wait of this.#retryWaits.values()) clearTimeout(wait.timer);
     await Promise.all([...this.#live.values()].map((live) => live.link.detach()));
     this.#live.clear();
+    clearInterval(this.#storageTimer);
+    await this.storage.close();
     this.store.close();
   }
 
@@ -4543,6 +4560,7 @@ export class SessionService {
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */
   async stopAll(): Promise<void> {
+    clearInterval(this.#storageTimer);
     this.#stopping = true;
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
@@ -4556,5 +4574,6 @@ export class SessionService {
       const dir = hostDir(this.home, id);
       await placeAt(dir).stop(dir);
     }
+    await this.storage.close();
   }
 }

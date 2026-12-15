@@ -3,9 +3,10 @@
 // saved it elsewhere, and the hub hears its name, size and when it finished with the session (`downloads`), so the
 // person sees it on the screen's card and can put it in the chat (`browser_download_send`, which reads it here with
 // `read_download`). The files stay a day after the screen ends, then go.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { ScreenDownload } from "../../shared/contracts.ts";
+import { discard, storageAt } from "../storage.ts";
 
 /** How long a screen's downloads stay after it ends. */
 export const DOWNLOADS_KEPT_MS = 24 * 60 * 60_000;
@@ -44,6 +45,7 @@ export class Downloads {
     private readonly now: () => Date = () => new Date(),
   ) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    storageAt(dir)?.claim(dir, "downloads", `downloads:${basename(dir)}`);
   }
 
   list(): ScreenDownload[] {
@@ -113,7 +115,7 @@ export function sweepDownloads(home: string, live: readonly string[], now: numbe
     if (open.has(id)) continue;
     const dir = join(root, id);
     try {
-      if (now - statSync(dir).mtimeMs >= DOWNLOADS_KEPT_MS) rmSync(dir, { recursive: true, force: true });
+      if (now - statSync(dir).mtimeMs >= DOWNLOADS_KEPT_MS) discard(dir);
     } catch {
       // Gone meanwhile.
     }

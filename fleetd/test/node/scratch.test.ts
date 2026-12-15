@@ -104,7 +104,7 @@ test("an offline checkout volume cannot be treated as a lost or already removed 
   }
 });
 
-test("an ended writer releases its pushed checkout but resumes at its tip with scratch intact", async () => {
+test("an idle writer keeps its checkout until confirmed ended, then resumes at the pushed tip", async () => {
   const kit = await nodeKit();
   try {
     await kit.launch("writer", "first");
@@ -118,15 +118,20 @@ test("an ended writer releases its pushed checkout but resumes at its tip with s
     expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
     const head = git(path, "rev-parse", "HEAD").stdout;
     expect((await kit.call("stop", { sessionId: "writer", idle: true })).result).toEqual({ ok: { kind: "done" } });
-    expect(existsSync(path)).toBe(false);
+    expect(existsSync(path)).toBe(true);
     await kit.reopen();
     writeFileSync(join(kit.repo, "unrelated"), "not the writer's change");
     expect((await kit.call("changes", { sessionId: "writer" })).result).toMatchObject({ ok: { paths: ["feature"] } });
     expect(readFileSync(draft, "utf8")).toBe("keep");
+    expect(kit.service.storageOwners()).toContain("writer");
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(draft)).toBe(false);
+    expect(kit.service.storageOwners()).not.toContain("writer");
     expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
     await until("the resumed writer", kit.done("writer", "next"));
     expect(git(path, "rev-parse", "HEAD").stdout).toBe(head);
-    expect(readFileSync(draft, "utf8")).toBe("keep");
+    expect(kit.service.storageOwners()).toContain("writer");
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -176,12 +181,13 @@ test.each(["unpushed", "ignored", "dirty"])("an ended writer keeps its %s work a
   }
 });
 
-test("the final sweep remembers a pushed tip after pruning but never accepts a later commit", async () => {
+test.each(["fleetd/T1-feature", "fleetd/T1-feature-2"])("remembers the exact pushed tip of %s after pruning but never accepts a later commit", async (branch) => {
   const kit = await nodeKit();
   try {
     await kit.launch("writer", "first");
     await until("the writer", kit.done("writer", "first"));
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    if (branch.endsWith("-2")) expect(git(path, "switch", "-c", branch).status).toBe(0);
     expect(git(path, "commit", "-qm", "work", "--allow-empty").status).toBe(0);
     expect(git(path, "push", "-q", "origin", "HEAD").status).toBe(0);
     const tip = git(path, "rev-parse", "HEAD").stdout.trim();
@@ -189,7 +195,8 @@ test("the final sweep remembers a pushed tip after pruning but never accepts a l
     writeFileSync(join(path, "target/output"), "build");
     await kit.call("stop", { sessionId: "writer", idle: true });
     await kit.reopen();
-    expect(git(path, "update-ref", "-d", "refs/remotes/origin/fleetd/T1-feature").status).toBe(0);
+    expect(kit.service.store.session("writer")!.local.pushedBranch).toBe(branch);
+    expect(git(path, "update-ref", "-d", `refs/remotes/origin/${branch}`).status).toBe(0);
     expect(git(path, "commit", "-qm", "never pushed", "--allow-empty").status).toBe(0);
     const remove = () => kit.call("stop", { sessionId: "writer", removeWorktree: true });
     expect((await remove()).result).toMatchObject({ err: { code: "git" } });
@@ -202,7 +209,7 @@ test("the final sweep remembers a pushed tip after pruning but never accepts a l
     expect(git(path, "restore", "Cargo.lock").status).toBe(0);
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(path)).toBe(false);
-    expect(git(kit.repo, "rev-parse", "refs/heads/fleetd/T1-feature").stdout.trim()).toBe(tip);
+    expect(git(kit.repo, "rev-parse", `refs/heads/${branch}`).stdout.trim()).toBe(tip);
   } finally {
     await kit.service.stopAll();
     kit.home.done();
@@ -232,7 +239,7 @@ test.each(["uncommitted changes", "1 commit(s) not pushed"])("a removal refused 
   }
 });
 
-test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive removal and restart until registration is restored", async (kind) => {
+test.each(["writer", "reader"])("an unregistered %s checkout survives until registration is restored without retaining disposable scratch", async (kind) => {
   const kit = await nodeKit();
   try {
     const branch = "fleetd/T1-feature";
@@ -252,7 +259,7 @@ test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive
     expect((await remove()).result).toMatchObject({ err: { code: "git" } });
     await kit.reopen();
     expect(kit.service.store.session("first")?.summary.worktreePath).toBe(path);
-    expect(readFileSync(draft, "utf8")).toBe("work");
+    expect(existsSync(draft)).toBe(false);
     if (kind === "reader") expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
     else expect(git(kit.repo, "show-ref", "--verify", `refs/heads/${branch}`).status).toBe(0);
     renameSync(saved, admin);
@@ -267,7 +274,7 @@ test.each(["writer", "reader"])("an unregistered %s checkout and scratch survive
   }
 });
 
-test("a dirty detached checkout keeps staged and hidden untracked drafts, scratch and warm build", async () => {
+test("a dirty detached checkout keeps staged and hidden untracked drafts and warm build, not scratch", async () => {
   const kit = await nodeKit();
   try {
     await kit.launch("reader", "run", { type: "detached", baseRef: "main" });
@@ -282,7 +289,7 @@ test("a dirty detached checkout keeps staged and hidden untracked drafts, scratc
     expect(kit.service.store.session("reader")?.summary.worktreePath).toBe(path);
     expect(readFileSync(join(path, "draft"), "utf8")).toBe("work");
     expect(readFileSync(join(path, "target", "output"), "utf8")).toBe("build");
-    expect(existsSync(kit.scratch("reader"))).toBe(true);
+    expect(existsSync(kit.scratch("reader"))).toBe(false);
     expect(git(path, "restore", "--staged", "draft").status).toBe(0);
     expect(git(path, "config", "--local", "status.showUntrackedFiles", "no").status).toBe(0);
     expect(git(path, "status", "--porcelain").stdout).toBe("");
@@ -326,7 +333,7 @@ PATH=\${PATH#*:} exec git "$@"
     process.env.PATH = search;
     expect(kit.service.store.session("first")?.summary.worktreePath).toBe(path);
     expect(existsSync(path)).toBe(true);
-    expect(readFileSync(draft, "utf8")).toBe("work");
+    expect(existsSync(draft)).toBe(false);
     if (failure === "another commit") expect(git(path, "switch", "--detach", "main").status).toBe(0);
     else if (failure === "another branch") expect(git(path, "switch", kind === "reader" ? "--detach" : "fleetd/T1-feature").status).toBe(0);
     else expect(existsSync(join(kit.home.dir, "git.called"))).toBe(true);

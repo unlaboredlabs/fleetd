@@ -3,6 +3,7 @@ import type { Hub } from "../api/hub.ts";
 import { doctor } from "../doctor/index.ts";
 import { executors } from "../executor/index.ts";
 import { leadWiring } from "../leads/ports.ts";
+import { link } from "../link/index.ts";
 import { registerLeadCalls as registerLedger } from "../ledger/calls.ts";
 import { capHooks } from "../slots/cap.ts";
 import { steerTasks } from "../steer/index.ts";
@@ -37,6 +38,12 @@ const sleep = (hub: Hub) => (ms: number) =>
 export function start(hub: Hub): void {
   registerLedger(hub);
   const t = tasks(hub);
+  const reconciling = new Set<string>();
+  link(hub).on("hb", (machineId, frame) => {
+    if (!Array.isArray(frame.storage) || reconciling.has(machineId)) return;
+    reconciling.add(machineId);
+    void t.reconcileStorage(machineId, frame.storage).catch(console.warn).finally(() => reconciling.delete(machineId));
+  });
   registerLeadCalls(hub);
   // cap_set's "pause the extras" (cap.rs `pause_extras`).
   capHooks(hub).pauseExtras = (r, maxAgents) => t.pauseExtras(r, maxAgents);

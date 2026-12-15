@@ -1,0 +1,203 @@
+import type { Database } from "bun:sqlite";
+import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { open, readdir, rm } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
+import { protectStorage } from "./storage_guard.ts";
+
+type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profile" | "held-profile" | "recording" | "downloads";
+type Entry = { path: string; owner: string; kind: Kind; identity: string; trash: string | null };
+
+const nodes = new Map<string, Storage>();
+
+export function storageAt(path: string): Storage | undefined {
+  for (let dir = resolve(path); dir !== dirname(dir); dir = dirname(dir)) {
+    const node = nodes.get(dir);
+    if (node) return node;
+  }
+  return undefined;
+}
+
+function identity(path: string): string | undefined {
+  const info = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+  if (!info) return;
+  if (!info.isDirectory()) throw new Error(`Not an owned directory: ${path}`);
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}:${realpathSync(dirname(path))}`;
+}
+
+async function writableDirectories(dir: string, device: number): Promise<void> {
+  const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const info = await handle.stat();
+    if (info.dev !== device || info.uid !== process.getuid?.()) return;
+    if ((info.mode & 0o700) !== 0o700) await handle.chmod((info.mode & 0o777) | 0o700);
+  } finally {
+    await handle.close();
+  }
+  for (const child of await readdir(dir, { withFileTypes: true })) {
+    if (child.isDirectory()) await writableDirectories(join(dir, child.name), device);
+  }
+}
+
+async function removeTrash(path: string, expected: string): Promise<void> {
+  try {
+    await rm(path, { recursive: true, force: true });
+  } catch (error) {
+    if (!["EACCES", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "") || identity(path) !== expected) throw error;
+    await writableDirectories(path, lstatSync(path).dev);
+    await rm(path, { recursive: true, force: true });
+  }
+}
+
+export class Storage {
+  readonly recording = new Set<string>();
+  private readonly draining = new Map<string, Promise<void>>();
+  private cursor = "";
+
+  constructor(readonly home: string, readonly db: Database) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS storage_paths (
+        path TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, identity TEXT NOT NULL, trash TEXT UNIQUE
+      );
+      CREATE INDEX IF NOT EXISTS storage_by_owner ON storage_paths(owner);
+      CREATE TABLE IF NOT EXISTS storage_leases (
+        owner TEXT NOT NULL, holder TEXT NOT NULL, PRIMARY KEY(owner, holder)
+      );
+      CREATE TABLE IF NOT EXISTS storage_ended (owner TEXT PRIMARY KEY, sessions TEXT NOT NULL);
+    `);
+    nodes.set(resolve(home), this);
+  }
+
+  async close(): Promise<void> {
+    if (nodes.get(resolve(this.home)) === this) nodes.delete(resolve(this.home));
+    await Promise.allSettled(this.draining.values());
+  }
+
+  entries(owner?: string): Entry[] {
+    return owner === undefined ? this.db.query<Entry, []>("SELECT * FROM storage_paths").all()
+      : this.db.query<Entry, [string]>("SELECT * FROM storage_paths WHERE owner = ?").all(owner);
+  }
+
+  entry(path: string): Entry | null {
+    return this.db.query<Entry, [string]>("SELECT * FROM storage_paths WHERE path = ?").get(path);
+  }
+
+  claim(path: string, kind: Kind, owner: string): void {
+    if (!resolve(path).startsWith(`${resolve(this.home)}/`) || realpathSync(dirname(path)) !== join(realpathSync(this.home), relative(this.home, dirname(path))))
+      throw new Error(`Not an owned parent: ${path}`);
+    const id = identity(path);
+    if (!id) return;
+    const previous = this.entry(path);
+    if (previous) {
+      if (previous.identity !== id || previous.trash || previous.kind !== kind || previous.owner !== owner)
+        throw new Error(`Storage owner changed for ${path}`);
+      return;
+    }
+    this.db.run("INSERT INTO storage_paths(path, owner, kind, identity) VALUES (?, ?, ?, ?)", [path, owner, kind, id]);
+  }
+
+  lease(owner: string, holder: string): void {
+    this.db.run("INSERT OR IGNORE INTO storage_leases VALUES (?, ?)", [owner, holder]);
+  }
+
+  release(holder: string): void {
+    this.db.run("DELETE FROM storage_leases WHERE holder = ?", [holder]);
+  }
+
+  retire(owner: string, sessions: string[]): void {
+    this.db.run("INSERT OR REPLACE INTO storage_ended VALUES (?, ?)", [owner, JSON.stringify(sessions)]);
+  }
+
+  async dropScratch(owner: string): Promise<void> {
+    const kept: unknown[] = [];
+    for (const entry of this.entries(owner)) {
+      if (entry.kind !== "scratch" && entry.kind !== "home") continue;
+      try {
+        if (!entry.trash) await protectStorage(entry.path);
+        await this.erase(entry.path);
+      } catch (error) {
+        kept.push(error);
+      }
+    }
+    if (kept.length) throw kept[0];
+  }
+
+  async releaseRetired(live: (id: string) => boolean): Promise<void> {
+    for (const { owner, sessions } of this.db.query<{ owner: string; sessions: string }, []>("SELECT * FROM storage_ended").all()) {
+      if (this.held(owner) || (JSON.parse(sessions) as string[]).some(live)) continue;
+      try { await this.dropScratch(owner); } catch (error) {
+        console.warn(`Storage kept ${owner}: ${error}`);
+        continue;
+      }
+      this.db.run("DELETE FROM storage_ended WHERE owner = ?", [owner]);
+    }
+  }
+
+  held(owner: string): boolean {
+    return !!this.db.query("SELECT 1 FROM storage_leases WHERE owner = ? LIMIT 1").get(owner);
+  }
+
+  forget(path: string): void {
+    this.db.run("DELETE FROM storage_paths WHERE path = ? AND trash IS NULL", [path]);
+  }
+
+  sessions(limit = 32): string[] {
+    const rows = this.db.query<{ owner: string }, [string, number]>(`
+      SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
+      ORDER BY owner LIMIT ?`).all(this.cursor, limit);
+    this.cursor = rows.length === limit ? rows.at(-1)!.owner : "";
+    return rows.map(({ owner }) => owner.slice("session:".length));
+  }
+
+  private detach(entry: Entry): string | undefined {
+    const { path, owner, kind } = entry;
+    if (kind === "worktree" || this.held(owner)) throw new Error(`${path} still held by ${owner}`);
+    if (entry.trash && identity(entry.trash) === entry.identity) {
+      this.db.run("UPDATE storage_paths SET path = trash WHERE path = ?", [path]);
+      return entry.trash;
+    }
+    const id = identity(path);
+    if (!id) {
+      this.db.run("DELETE FROM storage_paths WHERE path = ?", [path]);
+      return;
+    }
+    if (id !== entry.identity) throw new Error(`Storage path replaced: ${path}`);
+    const trash = entry.trash ?? join(dirname(path), `.fleetd-trash-${crypto.randomUUID()}`);
+    if (identity(trash)) throw new Error(`Storage destination occupied: ${trash}`);
+    this.db.run("UPDATE storage_paths SET trash = ? WHERE path = ?", [trash, path]);
+    renameSync(path, trash);
+    this.db.run("UPDATE storage_paths SET path = trash WHERE path = ?", [path]);
+    return trash;
+  }
+
+  async erase(path: string): Promise<void> {
+    const running = this.draining.get(path);
+    if (running) return running;
+    const entry = this.entry(path);
+    if (!entry) return;
+    const trash = this.detach(entry);
+    if (!trash) return;
+    const done = removeTrash(trash, entry.identity).then(() => {
+      this.db.run("DELETE FROM storage_paths WHERE trash = ?", [trash]);
+    }).finally(() => this.draining.delete(trash));
+    this.draining.set(trash, done);
+    return done;
+  }
+
+  async reconcile(start = false): Promise<void> {
+    for (const entry of this.entries()) {
+      try {
+        if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {
+          await this.erase(entry.path);
+        } else if (!identity(entry.path)) this.forget(entry.path);
+      } catch (error) {
+        console.warn(`Storage kept ${entry.path}: ${error}`);
+      }
+    }
+  }
+}
+
+export function discard(path: string): void {
+  const storage = storageAt(path);
+  if (!storage) return rmSync(path, { recursive: true, force: true });
+  void storage.erase(path).catch((error) => console.warn(`Storage kept ${path}: ${error}`));
+}

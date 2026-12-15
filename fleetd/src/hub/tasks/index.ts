@@ -2785,13 +2785,30 @@ export class Tasks {
   private stopIdle(task: Task): void {
     const thread = task.threadRef;
     if (!thread) return;
-    if (task.kind === "write" && task.state === "done" && this.db.query(
-      "SELECT 1 FROM requests WHERE state IN ('open', 'approved') AND json_extract(data, '$.taskGated.taskId') = ? LIMIT 1",
-    ).get(task.taskId)) return;
+    if (!this.canRelease(task.taskId)) return;
     spawnInBackground(
       "closing an ended task's agent",
       this.ports.stopIdle(thread).catch((error) => console.warn(`ended task's agent not closed (${task.taskId}):`, portError(error).message)),
     );
+  }
+
+  canRelease(taskId: TaskId): boolean {
+    return !this.wakeDue(taskId) && TaskRecords.endedSince(this.db, "", this.nowIso(), taskId).length === 1 && !this.db.query(
+      "SELECT 1 FROM requests WHERE state IN ('open', 'approved') AND json_extract(data, '$.taskGated.taskId') = ? LIMIT 1",
+    ).get(taskId);
+  }
+
+  async reconcileStorage(machineId: MachineId, owners: unknown[]): Promise<void> {
+    for (const id of new Set(owners.slice(0, 32))) {
+      if (typeof id !== "string") continue;
+      const task = TaskRecords.byThreadId(this.db, id)?.task;
+      if (!task || task.threadRef?.machineId !== machineId || task.threadRef.threadId !== id || !this.canRelease(task.taskId)) continue;
+      try {
+        await this.removeEndedWorktree(task);
+      } catch (error) {
+        console.info(`Storage kept ${id}: ${portError(error).message}`);
+      }
+    }
   }
 
   /** Has the node stop a task's agent and delete its worktree, off the lock; one it can't is left for the nightly sweep. */
