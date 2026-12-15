@@ -81,7 +81,8 @@ export function useModelPicker(apply: (start: number, end: number, chip: ModelCh
     if (index === 0 && option?.parentElement) option.parentElement.scrollTop = 0;
     else option?.scrollIntoView({ block: "nearest" });
   }, [index, picker?.step]);
-  if (picker && (!available || (ready && !rows.length))) setPicker(undefined);
+  const refreshingEmptyCatalog = !catalog.data?.models.length && catalog.isFetching;
+  if (picker && (!available || (ready && !rows.length && !refreshingEmptyCatalog))) setPicker(undefined);
 
   const close = () => { if (picker) setPicker(undefined); };
   const input = (box: HTMLTextAreaElement, event: Event) => {

@@ -1,6 +1,7 @@
 import type { AiChipModel, ChatChip, ModelChip } from "../../../shared/contracts";
 
 export type DraftChip = ChatChip & { start: number; end: number };
+export type ReplacedSelection = { start: number; end: number };
 
 export const chipText = (name: string, chip: ModelChip) => [name, chip.effort, chip.speed].filter(Boolean).join(" ");
 
@@ -22,12 +23,13 @@ export const inlineChips = (text: string, chips?: readonly ChatChip[]): DraftChi
 export const shiftChips = (chips: readonly DraftChip[], offset: number): DraftChip[] =>
   chips.map((chip) => ({ ...chip, start: chip.start + offset, end: chip.end + offset }));
 
-export function editChips(before: string, after: string, chips: readonly DraftChip[], caret = after.length): DraftChip[] {
+export function editChips(before: string, after: string, chips: readonly DraftChip[], caret = after.length, replaced?: ReplacedSelection): DraftChip[] {
   const delta = after.length - before.length;
   let start = 0;
-  while (start < Math.min(caret, caret - delta, before.length) && before[start] === after[start]) start++;
+  const limit = Math.min(caret, caret - delta, replaced?.start ?? before.length);
+  while (start < limit && before[start] === after[start]) start++;
   let end = before.length;
-  while (end > start && end + delta > start && before[end - 1] === after[end + delta - 1]) end--;
+  while (end > (replaced?.end ?? start) && end + delta > start && before[end - 1] === after[end + delta - 1]) end--;
   return chips.flatMap((chip) => {
     if (chip.end <= start) return [chip];
     if (chip.start >= end) return shiftChips([chip], delta);

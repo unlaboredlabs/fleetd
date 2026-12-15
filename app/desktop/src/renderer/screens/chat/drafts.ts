@@ -7,7 +7,7 @@ import { useCallback, useRef } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { ATTACHMENT_MAX_BYTES, CHAT_TEXT_MAX, type AttachmentMime, type AttachmentRef, type ChatChip, type ChatMention } from "../../../shared/contracts";
-import { editChips, inlineChips, shiftChips, type DraftChip } from "./modelChips";
+import { editChips, inlineChips, shiftChips, type DraftChip, type ReplacedSelection } from "./modelChips";
 import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
@@ -56,7 +56,7 @@ export interface Drafts {
    * Updates `key`'s typed text (and clears any stale error) without bumping the external-change revision: the
    * composer's uncontrolled textarea already shows the text, so normal prose keystrokes avoid re-rendering React.
    */
-  type(key: string, text: string, mentions?: readonly DraftMention[], caret?: number): void;
+  type(key: string, text: string, mentions?: readonly DraftMention[], caret?: number, replaced?: ReplacedSelection): void;
   /** Revision incremented only when `key`'s draft changes externally (send, recall, restore, mention, cross-tab sync). */
   externalRev(key: string): number;
   /** Subscribes to plain-prose text changes that bypassed the Zustand store; returns unsubscribe. */
@@ -170,7 +170,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       return { ...s, [key]: d };
     }, true);
   const set = (key: string, next: (now: Draft) => Draft) => write(key, next, true);
-  const type = (key: string, text: string, mentions?: readonly DraftMention[], caret?: number) => {
+  const type = (key: string, text: string, mentions?: readonly DraftMention[], caret?: number, replaced?: ReplacedSelection) => {
     // Ultra-fast path for plain-prose typing: when no UI-visible composer flag (sendable, @, $, mentions, error)
     // changed, keep text in liveTexts without touching Zustand or notifying React subscribers at all.
     if (mentions === undefined) {
@@ -196,9 +196,9 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       key,
       (d) => {
         const nextMentions = mentions === undefined ? d.mentions : mentions.length > 0 ? mentions : undefined;
-        if (d.text === text && d.error === undefined && d.mentions === nextMentions) return d;
+        if (!replaced && d.text === text && d.error === undefined && d.mentions === nextMentions) return d;
         const { error: _e, ...rest } = d;
-        return { ...rest, text, chips: d.chips?.length ? editChips(d.text, text, d.chips, caret) : undefined, mentions: nextMentions };
+        return { ...rest, text, chips: d.chips?.length ? editChips(d.text, text, d.chips, caret, replaced) : undefined, mentions: nextMentions };
       },
       false,
     );

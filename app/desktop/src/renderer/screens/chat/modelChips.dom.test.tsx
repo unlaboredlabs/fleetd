@@ -50,6 +50,7 @@ async function mount({ settings = false, quote }: { settings?: boolean; quote?: 
   const box = dom.host.querySelector("textarea");
   if (!box) throw new Error("Missing chat composer");
   const type = (data: string, inputType = "insertText") => act(() => {
+    box.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, data, inputType }));
     const caret = box.selectionStart + data.length;
     box.setRangeText(data);
     box.setSelectionRange(caret, caret);
@@ -59,6 +60,30 @@ async function mount({ settings = false, quote }: { settings?: boolean; quote?: 
   const rows = () => [...dom.host.querySelectorAll('[role="option"]')].map((row) => row.textContent);
   return { box, type, key, rows, calls: fake.calls, layer };
 }
+
+it("refreshes a cached empty catalogue on the next slash", async () => {
+  const { type, rows, layer } = await mount();
+  layer.queryClient.setQueryData(["call", "ai_chip_catalog", {}], { models: [] });
+  layer.queryClient.setQueryData(["call", "ai_presets_get", {}], { presets: [] });
+  await settle();
+  type("/");
+  await vi.waitFor(() => expect(rows()).toContain("Astra"));
+});
+
+it.each(["Review with Opus high", "Implement with Opus high", "Implement with Opus high today"])("drops chips inside a selection replaced with %s", async (replacement) => {
+  const { box, type, key, rows, calls } = await mount();
+  type("Implement with ");
+  type("/");
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  key("Enter");
+  expect(dom.host.querySelector("[data-composer-chip]")).not.toBeNull();
+  box.select();
+  type(replacement, "insertFromPaste");
+  key("Enter");
+  const sent = calls.find(({ tool }) => tool === "chat_send")?.input as ChatSendInput;
+  expect(sent.text).toBe(replacement);
+  expect(sent.chips).toBeUndefined();
+});
 
 it("only opens on an inserted slash at a word boundary and closes on Escape or no matches", async () => {
   const { box, type, key, rows, calls } = await mount();

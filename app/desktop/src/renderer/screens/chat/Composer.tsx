@@ -20,7 +20,7 @@ import type { AttachmentRef, ChatChip, ChatMention, ModelChip } from "../../../s
 import type { DraftMention, MentionEdit } from "../../../shared/mentions";
 import type { MentionBridge } from "./MentionPicker";
 import { useModelPicker } from "./ModelPicker";
-import { editChips, inlineChips, shiftChips, type DraftChip } from "./modelChips";
+import { editChips, inlineChips, shiftChips, type DraftChip, type ReplacedSelection } from "./modelChips";
 import marks from "./mentionPicker.module.css";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useDataLayer } from "../../src/data/react";
@@ -207,10 +207,10 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   }, [active, autoFocus, projectKey]);
   // Attach native input/change listeners directly on the textarea so plain typing bypasses React's ChangeEventPlugin,
   // restoreControlledState (defaultValue mutation), and SelectEventPlugin completely.
-  const onNativeInputRef = useRef<(el: HTMLTextAreaElement, event: Event) => void>(() => {});
+  const onNativeInputRef = useRef<(el: HTMLTextAreaElement, event: Event, replaced?: ReplacedSelection) => void>(() => {});
   const onNativeSelectRef = useRef<(el: HTMLTextAreaElement) => void>(() => {});
   useLayoutEffect(() => {
-    onNativeInputRef.current = (el: HTMLTextAreaElement, event: Event) => {
+    onNativeInputRef.current = (el, event, replaced) => {
       models.input(el, event);
       const text = el.value;
       const curMentions = drafts.get(projectKey).mentions ?? NO_MENTIONS;
@@ -218,7 +218,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       const hasAt = mentionsServed && text.includes("@");
       if (curMentions.length === 0 && !hasAt && !hasDollar && (draft.pendingMentions?.length ?? 0) === 0) {
         if (draft.hasDollar) skills.track(el);
-        drafts.type(projectKey, text, undefined, draft.chips?.length ? el.selectionStart : undefined);
+        drafts.type(projectKey, text, undefined, draft.chips?.length ? el.selectionStart : undefined, replaced);
         return;
       }
       const prevText = drafts.get(projectKey).text;
@@ -228,7 +228,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
         setMentionCaret(el.selectionStart);
         mentionBridge.current?.track(el, nextMentions);
       }
-      drafts.type(projectKey, text, nextMentions, el.selectionStart);
+      drafts.type(projectKey, text, nextMentions, el.selectionStart, replaced);
     };
     onNativeSelectRef.current = (el: HTMLTextAreaElement) => {
       if (draft.hasDollar || el.value.includes("$")) skills.track(el);
@@ -238,17 +238,28 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       }
     };
   });
+  const hasChips = !!draft.chips?.length;
   useEffect(() => {
     const el = box.current;
     if (el === null) return;
-    const onInput = (event: Event) => onNativeInputRef.current(el, event);
+    let replaced: ReplacedSelection | undefined;
+    const beforeInput = () => {
+      const { selectionStart: start, selectionEnd: end } = el;
+      replaced = start < end ? { start, end } : undefined;
+    };
+    const onInput = (event: Event) => {
+      onNativeInputRef.current(el, event, event.type === "input" ? replaced : undefined);
+      replaced = undefined;
+    };
+    if (hasChips) el.addEventListener("beforeinput", beforeInput);
     el.addEventListener("input", onInput);
     el.addEventListener("change", onInput);
     return () => {
+      el.removeEventListener("beforeinput", beforeInput);
       el.removeEventListener("input", onInput);
       el.removeEventListener("change", onInput);
     };
-  }, [projectKey]);
+  }, [projectKey, hasChips]);
   const trackSelection = mountMentionPicker || draft.hasDollar;
   useEffect(() => {
     const el = box.current;
