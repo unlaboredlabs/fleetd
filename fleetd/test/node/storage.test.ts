@@ -13,7 +13,7 @@ test("a bind mount holds the whole checkout but not a similarly named one", () =
   expect(mountedUnder("/work/devbox", ["/work/devbox-2/data"])).toBe(false);
 });
 
-test("an empty Docker inventory before an outage cannot authorize removal during the outage", async () => {
+test("an unavailable Docker API permits cleanup only when no live runtime can hold a bind", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
@@ -24,16 +24,27 @@ test("an empty Docker inventory before an outage cannot authorize removal during
     storage.claim(dir, "scratch", "session:ended");
     process.env.PATH = `${home.dir}:${saved}`;
     const docker = join(home.dir, "docker");
+    const ps = join(home.dir, "ps");
+    const idle = `#!/bin/sh\necho '1 init'\necho '${process.pid} bun'\n`;
     writeFileSync(docker, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await protectStorage(dir);
-    for (const error of ["connect: connection refused", "permission denied"]) {
-      writeFileSync(docker, `#!/bin/sh\necho '${error}' >&2\nexit 1\n`);
+    writeFileSync(docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' >&2\nexit 1\n");
+    for (const snapshot of [
+      `${idle}echo '42 containerd-shim'`,
+      `${idle}echo '42 /Applications/Docker.app/Contents/MacOS/com.docker.backend'`,
+      `${idle}echo '42 com.apple.Virtualization.VirtualMachine'`,
+      "#!/bin/sh\necho '42 bun'",
+      "#!/bin/sh\nexit 1",
+    ]) {
+      writeFileSync(ps, snapshot, { mode: 0o755 });
       await expect(storage.dropScratch("session:ended")).rejects.toThrow("verify storage with docker");
       expect(existsSync(dir)).toBe(true);
     }
+    writeFileSync(ps, idle);
+    await protectStorage(dir);
     writeFileSync(docker, `#!/bin/sh\nif [ "$1" = ps ]; then echo running; else echo '${JSON.stringify([{ Type: "bind", Source: join(dir, "data") }])}'; fi\n`);
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("mounted");
-    writeFileSync(docker, "#!/bin/sh\nexit 0\n");
+    writeFileSync(docker, "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n");
     await storage.dropScratch("session:ended");
     expect(existsSync(dir)).toBe(false);
   } finally {

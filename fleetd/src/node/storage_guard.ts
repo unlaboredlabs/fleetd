@@ -13,9 +13,29 @@ export function mountedUnder(path: string, mounts: string[]): boolean {
   return mounts.some((mount) => mount === path || mount.startsWith(`${path}/`));
 }
 
+async function dockerRuntimeAbsent(): Promise<boolean> {
+  if (process.platform !== "linux" && process.platform !== "darwin") return false;
+  if (process.platform === "linux" && /\bhidepid=(?!0\b|off\b)/.test(readFileSync("/proc/self/mountinfo", "utf8"))) return false;
+  const snapshot = await exec(["ps", "-A", "-ww", "-o", "pid=,comm="], 10_000);
+  if (snapshot.error) return false;
+  const seen = new Set<number>();
+  for (const row of snapshot.stdout.trim().split("\n")) {
+    const match = /^\s*(\d+)\s+(.+)$/.exec(row);
+    if (!match || /containerd-shim|com\.docker\.(back|vmm|virtualization|driver)|hyperkit|qemu-system-|com\.apple\.Virtualization\.VirtualMachine/i.test(row)) return false;
+    seen.add(Number(match[1]));
+  }
+  return seen.has(1) && seen.has(process.pid);
+}
+
 async function dockerBinds(): Promise<string[]> {
   if (!Bun.which("docker") && !existsSync("/var/run/docker.sock") && !existsSync(join(homeDir(), ".docker/run/docker.sock"))) return [];
-  const ids = (await output(["docker", "ps", "--quiet", "--no-trunc"])).trim().split(/\s+/).filter(Boolean);
+  const listing = await exec(["docker", "ps", "--quiet", "--no-trunc"], 30_000);
+  if (listing.error) {
+    if (!await dockerRuntimeAbsent()) throw new Error("Could not verify storage with docker");
+    console.info("Storage skipped the unavailable Docker API: no container shims or Docker VM running");
+    return [];
+  }
+  const ids = listing.stdout.trim().split(/\s+/).filter(Boolean);
   const paths = new Set<string>();
   if (ids.length) {
     const lines = await output(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
