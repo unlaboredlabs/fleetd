@@ -102,6 +102,19 @@ class Trial(unittest.TestCase):
             with self.assertRaisesRegex(vm_node.Stop, "timed out"):
                 self.supervisor.wait_online(NAME, "0.9.526")
 
+    def test_wait_for_cloud_to_clear_claude_login_before_setting_placement(self):
+        degraded = {**ONLINE, "status": "degraded", "degradedCause": "claude_login"}
+        self.supervisor.call.side_effect = [
+            {"projects": [], "machines": [degraded]},
+            {"projects": [], "machines": [ONLINE]},
+            {"provided": True, "linux": "ours_only"},
+        ]
+        with patch("time.sleep"):
+            self.supervisor.wait_online(NAME, "0.9.526")
+        self.assertEqual(self.supervisor.call.call_args_list, [
+            call("fleetd_status"), call("fleetd_status"), call("sandbox_where_set", linux="ours_only"),
+        ])
+
     def test_pin_and_checksum_before_execution(self):
         binary = self.root / "fleetd"
         binary.write_bytes(b"not the pinned build")
