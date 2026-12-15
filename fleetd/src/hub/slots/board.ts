@@ -197,6 +197,7 @@ export class Board {
   private remoteCheckouts = false;
   /** Each bot's pick of its agents' computer; a bot with none is placed as above. */
   private computers: [ProjectRef, ComputerPick][] = [];
+  private ownOnly: ProjectRef[] = [];
   /** Where each new agent may start; default anywhere. In memory only: its embedder sets it at startup. */
   private fresh: FreshEligibility = anyPlace;
 
@@ -322,6 +323,15 @@ export class Board {
 
   computerOf(r: ProjectRef): ComputerPick | undefined {
     return this.computers.find(([x]) => same(x, r))?.[1];
+  }
+
+  setOwnMachinesOnly(r: ProjectRef, on: boolean): void {
+    this.ownOnly = this.ownOnly.filter((ref) => !same(ref, r));
+    if (on) this.ownOnly.push({ ...r });
+  }
+
+  ownMachinesOnly(r: ProjectRef): boolean {
+    return this.ownOnly.some((ref) => same(ref, r));
   }
 
   /** The size a held claim's computer is started at: its bot's pick, where the claim is placed at it; undefined: the
@@ -454,6 +464,10 @@ export class Board {
     if (!this.runsAgents(m)) return undefined;
     const localFree = this.localRoom(m);
     const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];
+    if (this.ownMachinesOnly(c.projectRef)) {
+      if (m !== c.projectRef.machineId || (live !== undefined && live !== LOCAL)) return undefined;
+      return localFree && (any || this.suits(c, LOCAL)) ? LOCAL : undefined;
+    }
     if (live !== undefined && live !== LOCAL) return live;
     if (live === LOCAL) return localFree ? LOCAL : undefined;
     const suits = (p: string) => any || this.suits(c, p);
@@ -612,22 +626,26 @@ export class Board {
 
   /** The project's max agents: its own once a person sets it, else the default. */
   maxAgentsOf(r: ProjectRef): number {
-    return this.ownMax(r) ?? this.defaultMax(r.machineId);
+    return this.ownMax(r) ?? this.defaultMax(r);
   }
 
   private ownMax(r: ProjectRef): number | undefined {
     return this.maxAgents.find(([s]) => same(s, r))?.[1];
   }
 
+  private projectCap(r: ProjectRef): number {
+    return this.ownMachinesOnly(r) ? this.ownCap(r.machineId) : this.machineCap(r.machineId);
+  }
+
   /** A project's max until a person sets one: its machine's cap, within the fleet cap. */
-  private defaultMax(m: MachineId): number {
-    const machine = this.machineCap(m);
+  private defaultMax(r: ProjectRef): number {
+    const machine = this.projectCap(r);
     return this.cap_ === undefined ? machine : Math.min(this.cap_, machine);
   }
 
   maxSource(r: ProjectRef): MaxSource {
     if (this.ownMax(r) !== undefined) return { kind: "project" };
-    if (this.cap_ !== undefined && this.cap_ < this.machineCap(r.machineId)) return { kind: "fleet" };
+    if (this.cap_ !== undefined && this.cap_ < this.projectCap(r)) return { kind: "fleet" };
     const m = this.machine(r.machineId);
     if (m && m.maxAgents !== undefined) return { kind: "machine" };
     if (m) return { kind: "auto", why: m.auto.why };
@@ -660,7 +678,7 @@ export class Board {
   private maxOn(r: ProjectRef, m: MachineId): number {
     const own = this.ownMax(r);
     if (own !== undefined) return own;
-    return m === r.machineId ? this.defaultMax(m) : this.machineCap(m);
+    return m === r.machineId ? this.defaultMax(r) : this.machineCap(m);
   }
 
   /** What holds a task of the project back from a slot on machine `m` now. `fresh`: it would start a new agent. */
@@ -721,6 +739,14 @@ export class Board {
   private machineBlocker(r: ProjectRef, m: MachineId, c: Pick<Claim, "place" | "hostable" | "threadId">): string {
     const machine = this.machine(m);
     const name = machine?.name ?? m;
+    const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
+    const own = `machine cap: ${this.localHeld(m)} of ${this.ownCap(m)} running on ${name} (${why})`;
+    if (this.ownMachinesOnly(r)) {
+      const home = this.machine(r.machineId)?.name ?? r.machineId;
+      const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];
+      if (m !== r.machineId || (live !== undefined && live !== LOCAL)) return `this bot's agents can run only on ${home}, not on another computer`;
+      return `${own}; this bot's agents wait for ${home}`;
+    }
     const pick = this.computerOf(r);
     if (pick && !(c.threadId !== undefined && this.places(m)[c.threadId] !== undefined)) return this.pickBlocker(r, pick, m, c.hostable === true);
     const usable = this.picked().filter((l) => this.canHost(m, l.provider));
@@ -730,8 +756,6 @@ export class Board {
       const t = this.trouble(this.linux_);
       return providerOnlyBlocker(this.linux_, this.picked()[0], this.picked()[0] ? this.hostedUse(this.linux_) : 0, this.canHost(m, this.linux_), name, c.hostable === true, t ? troubleLine(t) : undefined);
     }
-    const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
-    const own = `machine cap: ${this.localHeld(m)} of ${this.ownCap(m)} running on ${name} (${why})`;
     if (usable.length === 0) {
       // A provider its node set aside after a failure: what went wrong there, rather than nothing.
       const troubles = c.hostable === true ? this.troubleLines() : [];
@@ -761,8 +785,9 @@ export class Board {
     const fleet = this.cap_ === undefined ? Infinity : this.cap_ - used;
     const disk = this.diskRoom(m) ?? Infinity;
     const pick = this.computerOf(r);
-    const own = !pick && this.oursPicked() ? Math.max(this.ownCap(m) - this.localHeld(m), 0) : 0;
-    const providers = pick ? this.hosted_.filter((l) => l.provider === pick.kind) : this.picked();
+    const ownOnly = this.ownMachinesOnly(r);
+    const own = ownOnly || (!pick && this.oursPicked()) ? Math.max(this.ownCap(m) - this.localHeld(m), 0) : 0;
+    const providers = ownOnly ? [] : pick ? this.hosted_.filter((l) => l.provider === pick.kind) : this.picked();
     const hosted = providers.filter((l) => this.canHost(m, l.provider))
       .reduce((n, l) => n + Math.max(l.max - this.hostedUse(l.provider), 0), 0);
     const available = this.remoteCheckouts ? Math.min(own, disk) + hosted : Math.min(own + hosted, disk);
@@ -914,6 +939,7 @@ export class Board {
     for (const holder of holders) freed = this.release(holder) || freed;
     if (this.maxAgents.some(([s]) => same(s, r))) this.setCap(undefined, { projectRef: r, maxAgents: undefined });
     this.moved = this.moved.filter(([s]) => !same(s, r));
+    this.setOwnMachinesOnly(r, false);
     return freed;
   }
 

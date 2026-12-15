@@ -8856,6 +8856,7 @@ export type ProjectSettings = {
    * machine).
    */
   computers?: ComputerChoice[];
+  ownMachinesOnly?: boolean;
   /** Its agents' variables, by name. A secret's value is never here. */
   env: ProjectEnvVar[];
   /**
@@ -8940,6 +8941,7 @@ export type ProjectSettingsSetInput = {
   computer?: ComputerPick;
   /** Drop its pick: its agents are placed and sized by default again. */
   computerDefault?: boolean;
+  ownMachinesOnly?: boolean;
   machineId: MachineId;
   /** How the train merges its PRs from now on. A person's key only. */
   mergeMode?: MergeMode;

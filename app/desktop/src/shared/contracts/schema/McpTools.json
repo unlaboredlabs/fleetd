@@ -18157,6 +18157,10 @@
           },
           "type": "array"
         },
+        "ownMachinesOnly": {
+          "description": "Whether this bot's agents wait for its own machine instead of using another computer. Absent when unavailable.",
+          "type": "boolean"
+        },
         "env": {
           "description": "Its agents' variables, by name. A secret's value is never here.",
           "items": {
@@ -18317,6 +18321,10 @@
         },
         "computerDefault": {
           "description": "Drop its pick: its agents are placed and sized by default again.",
+          "type": "boolean"
+        },
+        "ownMachinesOnly": {
+          "description": "Keep this bot's agents and machine tools on its own machine only, overriding hosted placement. Off by default.",
           "type": "boolean"
         },
         "machineId": {

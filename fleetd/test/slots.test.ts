@@ -340,6 +340,53 @@ describe("board", () => {
     }
   });
 
+  test("own machines only queues every role at cap while another bot spills", () => {
+    const bot = project_("bench", "devbox");
+    const other = project_("other", "devbox");
+    const board = new Board(undefined, [], [{ ...machine("devbox", 10), sandboxes: ["boat"] }, machine("second", 2)], []);
+    board.setHosted([{ provider: "boat", max: 5 }]);
+    for (let index = 0; index < 10; index++) expect(board.acquire(`busy-${index}`, other, "work", true)).toEqual(GRANTED);
+    board.setOwnMachinesOnly(bot, true);
+    expect(board.room(bot)).toBe(0);
+    expect(board.maxAgentsOf(bot)).toBe(10);
+    for (const role of ["writer", "screen", "review"]) {
+      expect(board.acquire(role, bot, role === "review" ? "review" : "work", true)).toMatchObject({ granted: false, reason: expect.stringContaining("10 of 10 running on devbox") });
+    }
+    expect(board.acquire("away", bot, "work", true, "second").granted).toBe(false);
+    expect(board.acquire("overflow", other, "work", true)).toEqual(GRANTED);
+    expect(board.placeOf("overflow")).toBe("boat");
+    board.release("busy-0");
+    board.evaluate();
+    expect(board.placeOf("review")).toBe(LOCAL);
+    expect(board.agents(bot)).toEqual([1, 3]);
+    board.setOwnMachinesOnly(bot, false);
+    board.evaluate();
+    expect(board.placeOf("writer")).toBe("boat");
+    expect(board.placeOf("screen")).toBe("boat");
+  });
+
+  test("own machines only overrides hosted picks, disk spill and live hosted continuations", () => {
+    const bot = project_("bench", "devbox");
+    const board = new Board(undefined, [], [{ ...machine("devbox", 2, 0), sandboxes: ["boat"] }], []);
+    board.setRemoteCheckouts(true);
+    board.setHosted([{ provider: "boat", max: 4 }], "boat");
+    board.setComputer(bot, { kind: "boat", cpu: 2, memGb: 4 });
+    expect(board.acquire("existing", bot, "work", true)).toEqual(GRANTED);
+    board.bind("existing", "devbox", "thread");
+    board.setOwnMachinesOnly(bot, true);
+    expect(board.placeOf("existing")).toBe("boat");
+    expect(board.acquire("fresh", bot, "work", true).granted).toBe(false);
+    board.observe("devbox", "thread", false);
+    board.observeMachine("devbox", "devbox", { cap: 2, why: "test" }, 2, ["boat"], { thread: "boat" });
+    expect(board.acquire("existing", bot, "work", true).granted).toBe(false);
+    expect(board.placeOf("fresh")).toBe(LOCAL);
+    expect(board.room(bot)).toBe(1);
+    board.observeMachine("devbox", "devbox", { cap: 2, why: "test" }, 2, ["boat"], {});
+    board.evaluate();
+    expect(board.placeOf("existing")).toBe(LOCAL);
+    expect(board.sizeOf("existing")).toBeUndefined();
+  });
+
   test("disk spill respects the Linux pick, the bot's computer, fleet and project limits", () => {
     const r = project_("pa");
     const b = new Board(undefined, [], [{ ...machine(r.machineId, 8, 0), sandboxes: ["boat"] }], []);

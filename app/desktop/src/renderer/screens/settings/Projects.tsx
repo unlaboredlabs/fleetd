@@ -150,6 +150,7 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
             key={key}
             project={project}
             settings={settings}
+            readOnly={read.data?.readOnly === true}
             machineAnswered={read.machineAnswered}
             refresh={async () => (await read.refetch()).data?.settings}
             onDeleted={() => navigate({ id: "settings", tab: "projects" })}
@@ -197,6 +198,7 @@ function BotRules({ projectRef: ref, settings }: { projectRef: Ref; settings: Se
 function ProjectPage(props: {
   project: Shell;
   settings: Settings | undefined;
+  readOnly: boolean;
   /** Its machine has answered (its working copies), not only the workspace. */
   machineAnswered: boolean;
   refresh: () => Promise<Settings | undefined>;
@@ -275,6 +277,9 @@ function ProjectPage(props: {
       <Part reveal="agents" screen="settings.agents">
         <BotModels projectRef={ref} title="Models & limits">
           <AgentsAtOnce projectRef={ref} />
+          {settings?.ownMachinesOnly !== undefined ? (
+            <OwnMachineSetting projectRef={ref} on={settings.ownMachinesOnly} locked={locked || props.readOnly} />
+          ) : null}
         </BotModels>
       </Part>
       {/* The foot: Archive, and Delete for an admin, which says why while it can't open yet. */}
@@ -408,6 +413,37 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
       checked={shown}
       line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone="danger"
+      onCheckedChange={flip}
+    />
+  );
+}
+
+function OwnMachineSetting({ projectRef, on, locked }: { projectRef: Ref; on: boolean; locked: boolean }) {
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const machine = useData((data) => data.machines[projectRef.machineId]?.name ?? projectRef.machineId);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const flip = async (next: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await hubCall("project_settings_set", { ...projectRef, ownMachinesOnly: next });
+      refetch(["project_settings_get"]);
+    } catch (error) {
+      setProblem(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SwitchRow
+      title="Use only this bot's machine"
+      hint={`Agents wait for ${machine} when it's full instead of running on fleetd's computers. The lead can use machine tools only on ${machine}.`}
+      checked={on}
+      disabled={locked || busy}
+      line={problem ? <span role="alert">{problem}</span> : locked ? BOT_ADMIN_ONLY : null}
+      lineTone={problem ? "danger" : "quiet"}
       onCheckedChange={flip}
     />
   );

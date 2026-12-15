@@ -27,6 +27,13 @@ A cloud workspace with no machine of its own runs everything on fleetd's compute
 Your own machines connect out to the cloud workspace, as they would to a self-hosted one, so they need no open port. **Add machine** works
 the same.
 
+## Keep one bot on its own machine
+
+For a bot on one of your machines, an admin can open **Settings › Bots › the bot › General** and turn on
+**Use only this bot's machine** under **Models & limits**. Its writers, reviewers and screen checks wait for a
+slot on that machine instead of running on fleetd's computers. The lead can use machine tools only there too.
+The switch is off by default. Turn it off to use the previous placement settings again.
+
 ## Macs {#mac}
 
 fleetd's computers don't run Macs. To run iOS builds and simulators, add a Mac of your own as
