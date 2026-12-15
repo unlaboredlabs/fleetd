@@ -25,6 +25,7 @@ async function dockerRuntimeAbsent(): Promise<boolean> {
     seen.set(Number(match[1]), { parent: Number(match[2]), name: basename(match[3]!.trim()) });
   }
   for (const { parent, name } of seen.values()) {
+    if (process.platform === "linux" && (name === "com.docker.back" || name === "com.docker.backend")) return false;
     if (process.platform === "darwin") {
       if (/^com\.docker\.(backend|vmm|virtualization|driver)(\.|$)/i.test(name)) return false;
     } else if (/^(containerd-shim(-.*)?|runc)$/.test(name)) {

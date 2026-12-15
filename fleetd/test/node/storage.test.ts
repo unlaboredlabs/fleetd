@@ -50,9 +50,17 @@ test("an unavailable Docker API keeps possible bind holders but an unrelated QEM
     }
     writeFileSync(ps, `${idle}echo '41 1 emulator'\necho '42 41 runc'\necho '43 1 hyperkit'\necho '44 1 com.apple.Virtualization.VirtualMachine'\n`);
     await protectStorage(dir);
+    mkdirSync(join(dir, "data"));
     writeFileSync(docker, `#!/bin/sh\nif [ "$1" = ps ]; then echo running; else echo '${JSON.stringify([{ Type: "bind", Source: join(dir, "data") }])}'; fi\n`);
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("mounted");
     writeFileSync(docker, "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n");
+    if (process.platform === "linux") {
+      for (const backend of ["com.docker.back", "com.docker.backend"]) {
+        writeFileSync(ps, `${idle}echo '41 1 ${backend}'\necho '42 41 qemu-system-x86'\n`);
+        await expect(storage.dropScratch("session:ended")).rejects.toThrow("verify storage with docker");
+        expect(existsSync(join(dir, "data"))).toBe(true);
+      }
+    }
     writeFileSync(ps, `${idle}echo '42 1 qemu-system-x86'\n`);
     await storage.dropScratch("session:ended");
     expect(existsSync(dir)).toBe(false);
