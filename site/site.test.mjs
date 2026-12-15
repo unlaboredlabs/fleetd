@@ -7,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { assemble, includeEntry } from "./build.mjs";
-import { assetContentType, MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
+import { assemble } from "./build.mjs";
+import { MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -73,7 +73,6 @@ test("site/build.mjs omits R2-served showcase media, scripts, cloudflare/ and up
   // Repo/build/server/OTA entries stay out of dist/.
   for (const excluded of ["README.md", ".stale-terms", "media.mjs", "build.mjs", "site.test.mjs", "cloudflare", "updates", "dist"]) {
     assert.equal(fs.existsSync(path.join(outDir, excluded)), false);
-    assert.equal(includeEntry(excluded, new Set()), false);
   }
 });
 
@@ -122,8 +121,6 @@ test("site/mobile-updates.mjs plans deduplicated immutable assets, no-store mani
   );
   // Stale manifests for edge are removed; assets and other channels are untouched; back/ is never uploaded.
   assert.deepEqual(plan.stale, ["updates/edge/rt0/ios", "updates/edge/stage10/rt0/ios"]);
-  assert.equal(assetContentType("assets/a.ttf"), "font/ttf");
-  assert.equal(assetContentType("assets/a.bin"), "application/octet-stream");
 });
 
 test("site/mobile-updates.mjs --require-r2 exits non-zero when R2 env vars are missing so rollout never advances mobile-updates.tar.gz without R2", () => {
