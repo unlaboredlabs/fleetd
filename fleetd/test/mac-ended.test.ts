@@ -11,7 +11,7 @@ import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, testHub } from "./screens_helpers.ts";
 
-test("the Mac keeps quiet folders through a Monitor and wait_ci, then cleans them when the waits are gone", async () => {
+test("the Mac keeps quiet folders through Monitor, CI, helper and lead waits, then cleans them when the waits are gone", async () => {
   const { hub, clock, link, done } = testHub();
   const mac = testNode();
   try {
@@ -30,6 +30,13 @@ test("the Mac keeps quiet folders through a Monitor and wait_ci, then cleans the
     };
     const monitor = task("build");
     const ci = task("checks");
+    const asking = task("question");
+    const waiting = task("helper");
+    const helper = TaskRecords.create(hub.db.conn, {
+      taskId: "", projectRef: { machineId: "devbox", projectId: "p1" }, workstreamId: "W1", kind: "read", state: "running",
+      title: "helper", prompt: "", attempt: 1, createdAt, helperOf: waiting,
+    });
+    hub.db.conn.query("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, 'q', ?, 'Which build?')").run(asking, clock.ms);
     const running = task("active", "running");
     const finished = [task("finished"), task("failed", "failed"), task("cancelled", "cancelled")];
     store(hub).threadUpsert({ thread: {
@@ -40,25 +47,69 @@ test("the Mac keeps quiet folders through a Monitor and wait_ci, then cleans the
     link.answer = async (_, frame) => ended(mac.node, frame as unknown as NodeAction);
     const kept = (taskId: string) => existsSync(join(root, taskId));
     await tellEnded(hub);
-    expect([monitor, ci, running].filter(kept)).toEqual([monitor, ci, running]);
+    const active = [monitor, ci, asking, waiting, running];
+    expect(active.filter(kept)).toEqual(active);
     expect(finished.filter(kept)).toEqual([]);
     clock.ms += 60_001;
     hub.db.conn.query("DELETE FROM ci_waits WHERE task_id = ?").run(ci);
+    hub.db.conn.query("DELETE FROM task_questions WHERE task_id = ?").run(asking);
+    TaskRecords.put(hub.db.conn, { task: { ...helper, state: "done", endedAt: isoMs(clock.ms) } });
     await tellEnded(hub);
-    expect([monitor, ci, running].filter(kept)).toEqual([running]);
+    expect(active.filter(kept)).toEqual([running]);
   } finally {
     mac.done();
     done();
   }
 });
 
-test("an older hub's unchecked list cannot end a quiet task on the Mac", async () => {
+test("the hub rechecks each folder after simulator pruning and earlier removals, even before the next mac command", async () => {
+  const { hub, clock, link, done } = testHub();
+  const mac = testNode();
+  try {
+    addMachine(hub, "devbox", { agentsMac: true });
+    const nodeHost = host(mac.node);
+    const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
+    const writer = (title: string) => {
+      const task = TaskRecords.create(hub.db.conn, {
+        taskId: "", projectRef: { machineId: "devbox", projectId: "p1" }, workstreamId: "W1", kind: "write", state: "done",
+        title, prompt: "", attempt: 1, createdAt, endedAt: createdAt,
+      });
+      const dir = join(nodeHost.root, task.taskId);
+      mkdirSync(dir, { recursive: true });
+      utimesSync(dir, 1, 1);
+      return task;
+    };
+    const first = writer("first");
+    const resumed = writer("resumed");
+    const last = writer("last");
+    nodeHost.pruneTaskSims = async () => {
+      TaskRecords.put(hub.db.conn, { task: { ...resumed, state: "running", endedAt: undefined } });
+      return [];
+    };
+    link.answer = async (_, frame) => {
+      const result = await ended(mac.node, frame as unknown as NodeAction);
+      if (!existsSync(join(nodeHost.root, first.taskId))) TaskRecords.put(hub.db.conn, { task: { ...last, state: "running", endedAt: undefined } });
+      return result;
+    };
+    await tellEnded(hub);
+    expect(existsSync(join(nodeHost.root, first.taskId))).toBe(false);
+    expect(existsSync(join(nodeHost.root, resumed.taskId))).toBe(true);
+    expect(existsSync(join(nodeHost.root, last.taskId))).toBe(true);
+  } finally {
+    mac.done();
+    done();
+  }
+});
+
+test("without a checked list and a separate confirmation the Mac keeps even a quiet folder", async () => {
   const mac = testNode();
   try {
     const dir = join(host(mac.node).root, "T1");
     mkdirSync(dir, { recursive: true });
     utimesSync(dir, 1, 1);
-    await ended(mac.node, { id: "legacy", action: "mac_ended", tasks: ["T1"] });
+    const action = { id: "legacy", action: "mac_ended" as const, tasks: ["T1"] };
+    expect((await ended(mac.node, action)).ok).toBe(false);
+    expect((await ended(mac.node, { ...action, waitsChecked: true })).readyTasks).toEqual(["T1"]);
     expect(existsSync(dir)).toBe(true);
   } finally {
     mac.done();

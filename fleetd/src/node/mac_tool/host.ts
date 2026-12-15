@@ -1150,18 +1150,17 @@ export class Host {
     }
   }
 
-  /**
-   * The hub's word that these tasks ended (`node_action` mac_ended): their folders go, with their snapshots, their
-   * per-task DerivedData and any simulators they created. A running job or a step within ENDED_QUIET keeps the
-   * folder until the next word: its task may have gone on since the hub looked.
-   */
-  async ended(tasks: string[], now = Date.now()): Promise<string[]> {
+  private inUse(name: string): boolean {
+    return this.removing.has(name) || [...(this.jobs.get(name)?.jobs.values() ?? [])].some((job) => job.exit === undefined);
+  }
+
+  /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
+  async prepareEnded(tasks: string[], now = Date.now()): Promise<string[]> {
     const busy = this.busy();
-    const inUse = (name: string) => this.removing.has(name) || [...(this.jobs.get(name)?.jobs.values() ?? [])].some((job) => job.exit === undefined);
     const names: string[] = [];
     const orphanTasks: string[] = [];
     for (const t of tasks) {
-      if (!TASK_ID.test(t) || inUse(t)) continue;
+      if (!TASK_ID.test(t) || this.inUse(t)) continue;
       // The phone is the Mac's only one: a task that ended lets it go at once, however lately it used it.
       this.phone?.end(t, "its task ended");
       if (!existsSync(join(this.root, t))) {
@@ -1177,24 +1176,27 @@ export class Host {
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
-    const gone: string[] = [];
-    for (const name of names) {
-      const dir = join(this.root, name);
-      if (inUse(name) || (usedAt(dir) ?? now) > now - ENDED_QUIET) continue;
-      this.removing.add(name);
-      try {
-        this.jobs.delete(name);
-        this.sims?.end(name);
-        await rm(dir, { recursive: true, force: true });
-        gone.push(name);
-        console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
-      } catch (error) {
-        console.warn(`${new Date().toISOString()} WARN the Mac couldn't remove ended task's folder ${name}: ${String(error)}`);
-      } finally {
-        this.removing.delete(name);
-      }
+    return names;
+  }
+
+  /** The hub confirmed this task is still ended. Check for local activity again immediately before removal. */
+  async ended(name: string, now = Date.now()): Promise<string[]> {
+    if (!TASK_ID.test(name) || this.inUse(name)) return [];
+    const dir = join(this.root, name);
+    if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return [];
+    this.removing.add(name);
+    try {
+      this.jobs.delete(name);
+      this.sims?.end(name);
+      await rm(dir, { recursive: true, force: true });
+      console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
+      return await pruneMirrors(this.root, [name]);
+    } catch (error) {
+      console.warn(`${new Date().toISOString()} WARN the Mac couldn't remove ended task's folder ${name}: ${String(error)}`);
+      return [];
+    } finally {
+      this.removing.delete(name);
     }
-    return pruneMirrors(this.root, gone);
   }
 
   /** The Mac's upkeep: old non-task sessions and builds in Xcode's own DerivedData go, then rebuildable caches

@@ -52,6 +52,12 @@ function folder(root: string, name: string, usedMs = 0, now = Date.now()): strin
 
 const caller = (task: string) => ({ machineId: "devbox", projectId: "p1", taskId: task, threadId: `t-${task}` });
 
+async function confirmEnded(host: Host, tasks: string[], now = Date.now()): Promise<string[]> {
+  const gone: string[] = [];
+  for (const task of await host.prepareEnded(tasks, now)) gone.push(...await host.ended(task, now));
+  return gone;
+}
+
 test("an ended list spares a quiet running job and the next mac command still finds it", async () => {
   const { host, root } = mac();
   const now = Date.now();
@@ -70,13 +76,13 @@ test("an ended list spares a quiet running job and the next mac command still fi
   folder(root, "T4", 60_000, now);
   // The agents' shared cache, which the job made.
   expect(existsSync(join(root, ".cache"))).toBe(true);
-  expect(await host.ended(["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual(["T1", "T3"]);
+  expect(await confirmEnded(host, ["T1", "T2", "T3", "T4", "T9", "../x", ".cache"], now)).toEqual(["T1", "T3"]);
   expect(readdirSync(root).sort()).toEqual([".cache", "T2", "T4"]);
   const [status] = await host.step(host.agent(caller("T2")), { step: "ps" });
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
   expect(ended).toEqual(["T1", "T3"]);
   // T4's goes at the hub's next word, once nothing used it for ENDED_QUIET.
-  expect(await host.ended(["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
+  expect(await confirmEnded(host, ["T4"], now + ENDED_QUIET)).toEqual(["T4"]);
 });
 
 test("neither age nor disk pressure removes a quiet task's work without the hub's word", async () => {
@@ -106,7 +112,7 @@ test("a mac command during the artifact sweep keeps the folder even if the task 
     host.agent(caller("T1"));
     return [];
   };
-  expect(await host.ended(["T1"], now)).toEqual([]);
+  expect(await confirmEnded(host, ["T1"], now)).toEqual([]);
   expect(existsSync(join(dir, "DerivedData/Build/app.o"))).toBe(true);
 });
 
@@ -118,7 +124,7 @@ test("an adopted background job keeps its folder when a Monitor times out and th
   cleanups.push(() => next.stop());
   next.adoptJobs();
   const dir = folder(root, "T1", 2 * ENDED_QUIET);
-  expect(await next.ended(["T1"])).toEqual([]);
+  expect(await confirmEnded(next, ["T1"])).toEqual([]);
   expect(existsSync(join(dir, "jobs/1.json"))).toBe(true);
   const [status] = await next.step(next.agent(caller("T1")), { step: "ps" });
   expect(status).toMatchObject({ jobs: [{ job: 1, running: true }] });
@@ -429,7 +435,7 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
 
   host.pruneTaskSims = (tasks, recorded, keep) => pruneTaskSimulators(tasks, recorded, keep, fakeXcrun);
 
-  expect(await host.ended(["T12"], now)).toEqual(["T12"]);
+  expect(await confirmEnded(host, ["T12"], now)).toEqual(["T12"]);
 
   // T12's folder, custom DerivedData, and task-named DerivedData are gone.
   expect(existsSync(t1Dir)).toBe(false);

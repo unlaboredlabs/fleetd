@@ -12,6 +12,7 @@
 // says so (`here`); every other agent uses the agents' Mac. Each `mac_call` carries how many simulators the Mac runs at
 // once, as its screens settings say (`sims`).
 import { ToolError } from "../../shared/errors.ts";
+import type { NodeActionResult } from "../../shared/node_link.ts";
 import type { MacCaller, MacResultFrame, MacSendCall } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
@@ -68,15 +69,22 @@ export async function tellEnded(hub: Hub): Promise<void> {
     .map((m) => m.machineId);
   if (macs.length === 0) return;
   const now = hub.clock.now();
-  const tasks = TaskRecords.endedSince(hub.db.conn, isoMs(now - ENDED_DAYS * 86_400_000), isoMs(now));
+  const since = isoMs(now - ENDED_DAYS * 86_400_000);
+  const tasks = TaskRecords.endedSince(hub.db.conn, since, isoMs(now));
   if (tasks.length === 0) return;
-  await Promise.all(
-    macs.map((m) =>
-      request(hub, m, { t: "node_action", action: "mac_ended", tasks, waitsChecked: true }, ENDED_WAIT).catch((e: unknown) =>
-        console.info(`ended tasks' folders not sent to ${m}: ${(e as Error).message ?? String(e)}`),
-      ),
-    ),
-  );
+  const action = { t: "node_action", action: "mac_ended", waitsChecked: true } as const;
+  await Promise.all(macs.map(async (machine) => {
+    try {
+      const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks }, ENDED_WAIT);
+      if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
+      for (const taskId of new Set(reply.readyTasks)) {
+        if (!tasks.includes(taskId) || !TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId).length) continue;
+        await request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT);
+      }
+    } catch (error) {
+      console.info(`ended tasks' folders not sent to ${machine}: ${(error as Error).message ?? String(error)}`);
+    }
+  }));
 }
 
 /** Who may use the Mac: an agent's session (a lead's or a task's), never a person's shell. */
