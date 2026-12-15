@@ -495,9 +495,9 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       project,
       simple,
       me,
-      send: (text) => {
+      send: (text, replyTo) => {
         onSent();
-        void layer.chat.send(key, { text });
+        void layer.chat.send(key, { text, replyTo });
       },
       reply: setReplyTo,
       show: (id) => setShown((p) => ({ id, n: (p?.n ?? 0) + 1 })),

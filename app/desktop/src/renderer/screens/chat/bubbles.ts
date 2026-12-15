@@ -149,12 +149,13 @@ export function quoted(items: readonly ChatItem[], before: number, quote: string
 
 // ---- asks ----
 
-/** An ask's answer: the first message of yours after it whose words are one of its buttons. */
-export function askAnswer(items: readonly ChatItem[], at: number, options: readonly string[] | undefined): string | undefined {
+export function askAnswer(items: readonly ChatItem[], at: number, part: number, options: readonly string[] | undefined): string | undefined {
   const labels = options ?? ["Approve", "Deny"];
   for (let n = at + 1; n < items.length; n++) {
     const item = items[n];
     if (item?.author !== "human" || item.state === "failed") continue;
+    const target = item.message?.replyTo ?? item.replyTo;
+    if (target && (target.messageId !== items[at]?.id || target.part !== part)) continue;
     const words = (replyOf(item.text)?.body ?? item.text).trim();
     const hit = labels.find((l) => l.toLowerCase() === words.toLowerCase());
     if (hit !== undefined) return hit;

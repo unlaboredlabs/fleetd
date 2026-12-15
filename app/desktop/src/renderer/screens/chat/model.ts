@@ -401,7 +401,7 @@ function extras(items: readonly ChatItem[], n: number): Pick<Extract<Row, { kind
   const answered: Record<string, string> = {};
   for (const b of bubblesOf(item)) {
     if (b.kind !== "block" || b.block.kind !== "ask") continue;
-    const a = askAnswer(items, n, b.block.options);
+    const a = askAnswer(items, n, Number(b.key), b.block.options);
     if (a !== undefined) answered[b.key] = a;
   }
   return Object.keys(answered).length === 0 ? {} : { answered };
