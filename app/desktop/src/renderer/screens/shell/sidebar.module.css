@@ -52,20 +52,27 @@
   /* It scrolls one way only. */
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   /* The list's own moves (the first pin's place showing under a drag) never scroll it: a lifted chat's measures stay
      true. */
   overflow-anchor: none;
   /* The first chat a clear step below the top row, not tucked under it. */
-  padding: 0 var(--space-2) var(--space-3);
+  padding-bottom: var(--space-3);
+}
+.list::-webkit-scrollbar {
+  width: var(--space-2);
+}
+.list::-webkit-scrollbar-thumb {
+  border-inline-width: 2px;
 }
 
 /* Nothing in a group counts past the list's own edges (a bot's picture is drawn on a canvas wider than itself, and in
-   the narrowest sidebar the right pin's reached 3 px past): the group spans the list's padding and clips there, so the
-   list has nowhere to go sideways. */
+   the narrowest sidebar the right pin's reached 3 px past). Count only the space the scrollbar actually takes
+   toward the end inset, even when the browser doesn't reserve a gutter until the list scrolls. */
 .group {
-  margin-inline: calc(-1 * var(--space-2));
-  padding-inline: var(--space-2);
+  --gutter: calc(var(--sidebar-w) - 100%);
+  padding-inline: max(var(--space-2), var(--gutter)) max(0px, var(--space-2) - var(--gutter));
   overflow-x: clip;
 }
 
