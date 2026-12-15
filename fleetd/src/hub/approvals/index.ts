@@ -271,7 +271,7 @@ export class Approvals {
 
   /**
    * `request_secret`: a secret the person enters in the project's chat. Returns the open request; or, stored, the
-   * answer the bot was given for the key before, whose kept value now goes to the call's order with nothing entered.
+   * record of the call's order given the value the bot was given for the key before, with nothing entered.
    * `beforeAsking` runs once the call is sound and nothing kept answers it, just before a form opens: it throws to
    * answer something else (a variable another bot shares, lead_calls.ts).
    */
@@ -300,16 +300,17 @@ export class Approvals {
     let workstreamId = call.workstreamId;
     if (sink.order !== undefined) {
       const name = await this.orderSink(project, sink.order, sink.machineId, call);
-      const answer = this.answerFor(project, call.key);
-      const moved = answer !== undefined && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name);
-      // A key the bot was given before, which the vault still keeps: this order gets that value, and nobody enters it again.
-      if (answer && (moved || (call.anyway !== true && this.deps.hooks.reuseSecret(answer, sink.order, name)))) {
+      // `anyway` has the person enter a new value: nothing kept is moved or given again.
+      const answer = call.anyway === true ? undefined : this.answerFor(project, call.key);
+      if (answer && undeliveredWhy(answer) !== undefined && this.deps.hooks.moveSecret(answer, sink.order, name)) {
         return this.changeFrom(answer.requestId, "stored", (request) => {
           request.workstreamId = sink.order;
           request.secret = { ...request.secret!, sink: call.sink, envName: name };
-          request.evidence = moved ? `fingerprint ${request.secret.fingerprint}; moved to ${call.sink} as ${name}` : reusedEvidence(request.secret.fingerprint, call.sink, name);
+          request.evidence = `fingerprint ${request.secret.fingerprint}; moved to ${call.sink} as ${name}`;
         });
       }
+      // A key the bot was given before, which the vault still keeps: this order gets that value, and nobody enters it again.
+      if (answer && this.deps.hooks.reuseSecret(answer, sink.order, name)) return this.givenAgain(answer, call, sink.order, name);
       workstreamId = sink.order;
     } else {
       if (call.sink.startsWith("env:") && call.envName === undefined && secretEnvName(call.key) === undefined) {
@@ -341,6 +342,41 @@ export class Approvals {
       at: isoMs(now),
       atMs: now,
     });
+  }
+
+  /**
+   * The record of `order` given the value of `answer` again under `name`: stored as it opens, with nobody asked (as
+   * `createApproved`), and a person's answer to no request. The answer keeps its own record, so its order, still
+   * open, finds the value under the name it has there (`orderNames`). `answer` itself when it is this order's and name's.
+   */
+  private givenAgain(answer: HumanRequest, call: RequestSecretCall, order: string, name: string): HumanRequest {
+    const fingerprint = answer.secret?.fingerprint;
+    if (answer.secret?.sink === call.sink && (answer.secret.envName ?? secretEnvName(call.key)) === name) return answer;
+    let r: HumanRequest;
+    try {
+      const now = this.deps.clock.now();
+      const opened = this.deps.requests.create({
+        projectRef: answer.projectRef,
+        workstreamId: order,
+        kind: "secret",
+        text: call.text,
+        secret: { key: call.key, sink: call.sink, envName: name },
+        at: isoMs(now),
+        atMs: now,
+      });
+      const at = this.now();
+      r = this.deps.requests.updateFrom(opened.requestId, "open", (r) => {
+        r.state = "stored";
+        r.answeredAt = at;
+        r.answeredBy = NO_ASK;
+        if (r.secret && fingerprint !== undefined) r.secret.fingerprint = fingerprint;
+        r.evidence = reusedEvidence(fingerprint, call.sink, name);
+      });
+    } catch (e) {
+      throw storeRefusal(e);
+    }
+    this.announce("request.opened", r);
+    return r;
   }
 
   /** The newest stored answer to `key` in `project`: the value its bot was last given for it. */

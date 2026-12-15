@@ -24,14 +24,11 @@ export function undeliveredWhy(r: HumanRequest): string | undefined {
   return at < 0 ? undefined : r.evidence.slice(at + UNDELIVERED.length);
 }
 
-/** How a stored answer's evidence says another order of its bot got the value the person gave before. */
+/** How a stored record's evidence says its order got the value the person gave the bot before. */
 const REUSED = "; given again to ";
 
-/** A stored answer's evidence once its value went to `sink` as `name` too, with nothing entered again. */
+/** The evidence of the record of `sink` given a kept answer's value as `name`, with nothing entered again. */
 export const reusedEvidence = (fingerprint: string | undefined, sink: string, name: string) => `fingerprint ${fingerprint ?? ""}${REUSED}${sink} as ${name}`;
-
-/** Whether a stored answer's value was last given again from the vault, not entered. */
-export const wasReused = (r: HumanRequest): boolean => r.state === "stored" && r.evidence?.includes(REUSED) === true;
 
 /** What a lead is told when its request was answered from the vault. */
 export const reusedNext = (sink: string) =>

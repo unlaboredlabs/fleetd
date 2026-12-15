@@ -9,7 +9,7 @@ import { store } from "../store/hub_store.ts";
 import { vault } from "../vault/index.ts";
 import { holders, holdersHint } from "../vault/share.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
-import { reusedNext, wasReused } from "./outcome.ts";
+import { reusedNext } from "./outcome.ts";
 import { resolveTask } from "./task_target.ts";
 import { parseSecretSink, secretEnvName } from "./sink.ts";
 
@@ -108,8 +108,8 @@ export function registerLeadCalls(hub: Hub): void {
               return undefined;
             });
     if (!r) return { elsewhere, next: holdersHint(name ?? "", elsewhere.map((b) => b.title)) };
-    if (wasReused(r)) return resultOf(r, reusedNext(secret.sink));
-    if (r.state === "stored") return resultOf(r, `Moved the kept answer to ${secret.sink}. Delivery is queued; no new entry is needed.`);
+    if (r.state === "stored" && r.evidence?.includes("; moved to ") === true) return resultOf(r, `Moved the kept answer to ${secret.sink}. Delivery is queued; no new entry is needed.`);
+    if (r.state === "stored") return resultOf(r, reusedNext(secret.sink));
     return resultOf(r, "carry on: the person enters it in chat, and only its fingerprint arrives in a wake.");
   });
   calls.register("request_withdraw", async (caller, call) => {
