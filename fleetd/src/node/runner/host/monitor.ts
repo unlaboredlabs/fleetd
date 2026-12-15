@@ -150,12 +150,11 @@ export class HostMonitors {
     // Source the session's shell env script (bot and order vars, harness creds cleared) as Bash tool commands do.
     if (!env.BASH_ENV && env.CLAUDE_ENV_FILE) env.BASH_ENV = env.CLAUDE_ENV_FILE;
     // Strip workspace harness credentials before spawning bash so they never enter the monitor process's initial env:
-    // with BASH_ENV set, env.sh exports any bot-owned keys cleanly; without BASH_ENV (Codex sessions), only Codex's
+    // with BASH_ENV set, env.sh exports any bot-owned keys cleanly; without BASH_ENV, only Codex's
     // dedicated workspace-key channel (FLEETD_CODEX_API_KEY) is removed so bot vars in process env stay intact.
     delete env[CODEX_AUTH_ENV];
     if (env.BASH_ENV) for (const k of HARNESS_AUTH_VARS) delete env[k];
-    // The agent's own home (../../agent_home.ts): `env.sh` sets it; a Codex session's host has it by name, whatever
-    // its BASH_ENV is (a bot's variable there, not fleetd's `env.sh`).
+    // The agent's own home (../../agent_home.ts): a Codex session's host has it by name too.
     if (env[SHELL_HOME_ENV]) intoHome(env, env[SHELL_HOME_ENV]);
     const logs = /^mac[ \t]+logs[ \t]+([1-9]\d*)[ \t]+(?:-f|--follow)$/.exec(req.command.trim());
     const job = logs ? Number(logs[1]) : undefined;

@@ -20,6 +20,7 @@ export type SecretsContext = {
   home: string;
   /** Absent: this node takes no secrets. */
   boxKey?: NodeBoxKey;
+  orderDelivered?: (projectId: string, orderId: string, name: string) => void;
 };
 
 const INDEX_FILE = "secret-sinks.json";
@@ -150,6 +151,7 @@ export function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): Secret
     const fingerprint = fingerprintOf(plain);
     try {
       deliverOrderVar(ctx.home, frame.projectId, sink.path, name, plain);
+      ctx.orderDelivered?.(frame.projectId, sink.path, name);
     } catch (error) {
       return fail((error as Error).message);
     } finally {

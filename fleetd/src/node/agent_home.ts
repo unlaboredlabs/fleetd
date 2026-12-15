@@ -200,7 +200,7 @@ export const agentHomeEnv = (home: string, platform: NodeJS.Platform = process.p
   `unset ${NO_XDG.join(" ")}\n` +
   `export PATH="$PATH:$HOME/.local/bin"\n`;
 
-/** Names the agent's home to a session host whose commands source no `env.sh` (Codex's): its monitors run in it. */
+/** Names the agent's home to the Codex session host: its monitors run in it. */
 export const SHELL_HOME_ENV = "FLEETD_SHELL_HOME";
 
 /** What a worker's brief says about its home. */

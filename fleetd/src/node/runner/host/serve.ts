@@ -207,7 +207,7 @@ export async function host(dir: string, sessionId: string, program: string, args
   server.serve(session);
   server.listen(dir);
   const own = process.pid;
-  register(dir, { protocol: PROTOCOL, leadGroup: true, hostPid: own, hostStart: startOf(own) ?? null, pid: session.pid, start: startOf(session.pid) ?? null, marker, refused: null });
+  register(dir, { protocol: PROTOCOL, leadGroup: true, liveOrderMask: true, hostPid: own, hostStart: startOf(own) ?? null, pid: session.pid, start: startOf(session.pid) ?? null, marker, refused: null });
   return server;
 }
 
