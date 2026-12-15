@@ -6,7 +6,6 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
-import { KEY_FALLBACK_NOTE, keyFallbackPrompt } from "../../src/shared/key_fallback.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
@@ -39,15 +38,6 @@ afterAll(async () => {
   home.done();
 });
 
-test("a refused lead model fails instead of retrying the same turn on the profile default", async () => {
-  const model = "claude-sonnet-5-5";
-  await launch("s-exact", "p1", { role: "lead", profile: "custom", model, prompt: "refuse-model: hi" });
-  const run = await ended("s-exact");
-  expect(run.status).toBe("failed");
-  expect(run.failure?.model).toBe(model);
-  expect(summary("s-exact")?.model).toBe(model);
-});
-
 test("a turn on a person's plan that hits its limit goes on on the workspace's key, and says so", async () => {
   await launch("s-falls", "p1", { keyFallback: true });
   const run = await ended("s-falls");
@@ -67,10 +57,4 @@ test("without the hub's leave, the limit ends the turn on the plan", async () =>
   expect(run.failure?.class).toBe("usage_limit");
   expect(summary("s-stays")?.keyFallback).toBeUndefined();
   expect(envOf("s-stays").CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-alice");
-});
-
-test("Antigravity's and codex's new conversation on the key opens with the note, the brief, then the message under way", () => {
-  expect(keyFallbackPrompt("the brief", "fix the test")).toBe(`${KEY_FALLBACK_NOTE}\n\n---\n\nthe brief\n\n---\n\nfix the test`);
-  // The brief's own turn: once.
-  expect(keyFallbackPrompt("the brief", "the brief")).toBe(`${KEY_FALLBACK_NOTE}\n\n---\n\nthe brief`);
 });

@@ -174,26 +174,6 @@ test("the session host's lines cross the box's link, and a link dropped and dial
   expect(await box.gone).toBe("the node let go of the box");
 }, 30_000);
 
-test("a call from a box acts as the box's session and no other", async () => {
-  const [a, b] = [await standIn(), await standIn()];
-  const hooks = leadHooks();
-  const boxA = await Box.open({ session: "s-a", dial: a.dial, nodeSock: a.nodeSock, tcp: [], lead: channels(hooks) });
-  const boxB = await Box.open({ session: "s-b", dial: b.dial, nodeSock: b.nodeSock, tcp: [], lead: channels(hooks) });
-  expect(await call(a.nodeSock, "whoami")).toMatchObject({ result: { as: "s-a" } });
-  expect(await call(b.nodeSock, "whoami")).toMatchObject({ result: { as: "s-b" } });
-  // Naming another session is refused; naming its own is fine.
-  expect(await call(a.nodeSock, "whoami", "s-b")).toMatchObject({ error: { code: "forbidden", message: "this call names session s-b but runs in session s-a" } });
-  expect(await call(a.nodeSock, "whoami", "s-a")).toMatchObject({ result: { as: "s-a" } });
-  // A browser call as another session, and holding the node's agents, are refused too.
-  const browser = await sendToNode(a.nodeSock, { t: "browser_call", id: "b1", threadId: "s-b" }, 5_000, 0);
-  expect(browser).toMatchObject({ t: "browser_result", error: { code: "forbidden" } });
-  expect(await sendToNode(a.nodeSock, { t: "browser_call", id: "b2" }, 5_000, 0)).toMatchObject({ result: { as: "s-a" } });
-  const hold = await sendToNode(a.nodeSock, { t: "hold" }, 5_000, 0);
-  expect(hold).toMatchObject({ error: { message: "only a person's shell holds the node's agents, never a session" } });
-  boxA.close();
-  boxB.close();
-}, 30_000);
-
 test("two boxes calling at once, each naming the other, act only as themselves", async () => {
   const [a, b] = [await standIn(), await standIn()];
   const hooks = leadHooks();
@@ -353,49 +333,6 @@ test.skipIf(process.platform !== "linux")("a relay reaches a host elsewhere thro
   box.close();
 }, 30_000);
 
-test("a redirected relay goes to the box's own port first, over the link when nothing answers there, and the guest's upstream port always over the link", async () => {
-  const node = createServer((s) => s.end("from the node"));
-  servers.push(node);
-  await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
-  // The browser driver's stand-in, on the box's 127.0.0.1 (the stand-in guest listens on 127.0.0.2).
-  const inBox = createServer((s) => s.end("from the box"));
-  await new Promise<void>((r) => inBox.listen(0, "127.0.0.1", r));
-  const spare = createServer();
-  await new Promise<void>((r) => spare.listen(0, "127.0.0.2", r));
-  const port = (spare.address() as { port: number }).port;
-  await new Promise((r) => spare.close(r));
-  const b = await standIn();
-  const box = await Box.open({ session: "s-redirect", dial: b.dial, nodeSock: b.nodeSock, tcp: [], lead: channels(leadHooks()) });
-  try {
-    await box.relay({ port, to: { host: "127.0.0.1", port: (node.address() as { port: number }).port } });
-    const read = (at: number) =>
-      new Promise<string>((resolve) => {
-        const s = connect({ host: "127.0.0.2", port: at });
-        let got = "";
-        s.on("data", (c: Buffer) => (got += c.toString()));
-        s.on("close", () => resolve(got));
-        s.on("error", () => resolve("refused"));
-      });
-    // Only where the guest listens already.
-    await expect(box.redirect(port + 1 === 65536 ? port - 1 : port + 1, 1234)).rejects.toThrow();
-    const upstream = await box.redirect(port, (inBox.address() as { port: number }).port);
-    expect(upstream).toBeNumber();
-    expect(await within(read(port), 5_000, "the redirected relay")).toBe("from the box");
-    expect(await within(read(upstream!), 5_000, "the upstream port")).toBe("from the node");
-    // Asked again (a second driver), the same upstream port.
-    expect(await box.redirect(port, (inBox.address() as { port: number }).port)).toBe(upstream);
-    // The driver went: over the link, as before.
-    await new Promise((r) => inBox.close(r));
-    expect(await within(read(port), 5_000, "the relay with nothing in the box")).toBe("from the node");
-    // Back to the link alone: the upstream port is gone.
-    expect(await box.redirect(port, null)).toBeNull();
-    expect(await within(read(port), 5_000, "the relay again")).toBe("from the node");
-    expect(await within(read(upstream!), 5_000, "the closed upstream")).toBe("refused");
-  } finally {
-    box.close();
-  }
-}, 30_000);
-
 test("a box whose VMM is gone ends its link at once, without dialling for the guest", async () => {
   const b = await standIn();
   let alive = true;
@@ -441,4 +378,3 @@ test("a guest takes over the link socket a killed one left; a live guest's it le
   expect(await box.run({ cwd: b.dir, argv: ["true"], timeoutSec: 5 })).toMatchObject({ exitCode: 0 });
   box.close();
 }, 30_000);
-

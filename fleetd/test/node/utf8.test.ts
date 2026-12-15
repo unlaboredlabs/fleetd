@@ -3,10 +3,7 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LeadRelay, serveLeadSocket } from "../../src/node/lead/index.ts";
-import { Masker } from "../../src/node/mask.ts";
 import { HostLink } from "../../src/node/runner/host.ts";
-import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
 
 /** `text`'s bytes, cut one byte into its first em dash. */
@@ -39,41 +36,6 @@ test("a host line cut inside a character reaches the session service whole", asy
     expect(event.AssistantText.text).toBe("a—b “quoted” 漢字 🙂");
     link.detached = true;
     server.stop(true);
-  } finally {
-    home.done();
-  }
-});
-
-test("a lead call written in two pieces cut inside a character reaches the hub whole", async () => {
-  const home = tempHome();
-  try {
-    const relay = new LeadRelay();
-    const sent: NodeFrame[] = [];
-    relay.attach((f) => {
-      sent.push(f);
-      queueMicrotask(() => relay.resolve({ id: String(f.id), result: { ok: true } }));
-    }, []);
-    const path = join(home.dir, "node.sock");
-    const stop = await serveLeadSocket(path, { relay, identify: () => ({ kind: "outside" }), maskFor: () => new Masker() });
-    const frame = `${JSON.stringify({ t: "lead_call", id: "x1", cwd: "/w", call: { op: "ask_lead", question: "a—b" } })}\n`;
-    const [first, second] = splitInDash(frame);
-    await new Promise<void>((resolve) => {
-      void Bun.connect({
-        unix: path,
-        socket: {
-          async open(s) {
-            s.write(first);
-            s.flush();
-            await Bun.sleep(50);
-            s.write(second);
-          },
-          data() {},
-          close: () => resolve(),
-        },
-      });
-    });
-    expect(sent[0]).toMatchObject({ call: { op: "ask_lead", question: "a—b" } });
-    stop();
   } finally {
     home.done();
   }

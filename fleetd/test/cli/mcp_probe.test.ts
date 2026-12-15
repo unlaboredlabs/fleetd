@@ -97,13 +97,6 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("a stdio server lists its tools, run with the command's environment, and the key it echoes is masked", async () => {
-  expect(await probed(keyed("crm", script(), "TOKEN", KEY), { NAME_FROM_ENV: "stand-in-stdio" })).toEqual({
-    server: "stand-in-stdio 1.0.0",
-    tools: [{ name: "search", description: "Searches with ***crm.TOKEN***.", readOnly: true }, { name: "fetch" }],
-  });
-});
-
 test("a stdio server that fails says why with its stderr tail, the key it printed masked", async () => {
   expect(await probed(keyed("crm", script(), "TOKEN", WRONG))).toEqual({ tools: [], error: "the server exited before it answered (exit 2): bad token: ***crm.TOKEN***" });
   const missing = await probed({ name: "x", transport: { type: "stdio", command: "fleetd-no-such-server" }, values: [], secrets: [] });

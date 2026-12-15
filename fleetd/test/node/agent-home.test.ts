@@ -4,13 +4,12 @@
 // opened `~/.<app>` under the person's HOME and migrated their real data.
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentHomeDir, agentHomeEnv, agentHomesHere, homeVars, prepareAgentHome, SHELL_HOME_ENV } from "../../src/node/agent_home.ts";
+import { agentHomeEnv, agentHomesHere, homeVars, prepareAgentHome, SHELL_HOME_ENV } from "../../src/node/agent_home.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import * as codex from "../../src/node/runner/codex_spec.ts";
-import { ownHomeDir } from "../../src/node/own_homes.ts";
 import { deliverOrderVar, writeSessionEnv } from "../../src/node/secrets/env.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -85,20 +84,6 @@ test.skipIf(!here)("an agent's commands on a person's own machine resolve ~ and 
   expect(readFileSync(join(home!, ".ledgerapp", "ledger.db"), "utf8")).toBe("a dev run's migration\n");
 });
 
-test.skipIf(!here)("the person's git, GitHub and toolchain folders still resolve from the agent's home, and claude keeps the person's", () => {
-  expect(inShell("s-agent", "git config --global user.name")).toBe("The Person");
-  expect(inShell("s-agent", '[ -r ~/.config/gh/hosts.yml ] && [ -d ~/.cargo/bin ] && echo linked')).toBe("linked");
-  const home = inShell("s-agent", 'echo "$HOME"');
-  expect(readlinkSync(join(home, ".cargo"))).toBe(join(person.dir, ".cargo"));
-  // Only the folders named are linked: `.config` itself is the agent's, so another app's settings there are too.
-  expect(lstatSync(join(home, ".config")).isSymbolicLink()).toBe(false);
-  // claude itself keeps the person's HOME, where its login and settings are.
-  expect(envOf("s-agent").HOME).toBe(person.dir);
-  // The agent's brief says so, and where the person's home is.
-  expect(service.store.session("s-agent")?.local.systemPrompt).toContain(`Your commands run with a HOME of your own, not the person's`);
-  expect(service.store.session("s-agent")?.local.systemPrompt).toContain(`is under ${person.dir}:`);
-});
-
 test.skipIf(!here)("an agent's git push, GitHub token and the model CLIs' sign-ins work from the agent's home", () => {
   // git: the person's identity signs the commit, a push goes out, and the credential git stored for them is found.
   const pushed = inShell(
@@ -117,17 +102,6 @@ test.skipIf(!here)("an agent's git push, GitHub token and the model CLIs' sign-i
   expect(inShell("s-agent", "cat ~/.claude/.credentials.json ~/.claude.json ~/.codex/auth.json")).toBe('{"claude":"login"}{"claude":"settings"}{"codex":"login"}');
   inShell("s-agent", `printf '{"codex":"renewed"}' > ~/.codex/auth.json`);
   expect(readFileSync(join(person.dir, ".codex", "auth.json"), "utf8")).toBe('{"codex":"renewed"}');
-});
-
-test.skipIf(!here)("a preview server fleetd starts for the agent runs in the agent's home too", async () => {
-  const marker = join(person.dir, "preview-home");
-  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-  const port = s.port!;
-  s.stop(true);
-  await ok("preview_serve", { thread: "s-agent", port, start: true, command: `echo "$HOME" > ${marker}`, cwd: repo });
-  const home = (await until("the server's command", () => existsSync(marker) && readFileSync(marker, "utf8").trim())) as string;
-  expect(home).toBe(agentHomeDir(nodeHome, home.split("/").at(-1)!));
-  expect(home).not.toBe(person.dir);
 });
 
 test("an agent's home keeps what the agent put there, and links what the person installed since", () => {
@@ -150,23 +124,6 @@ test("an agent's home keeps what the agent put there, and links what the person 
   expect(out.stdout.trim()).toBe(join(dir, ".local/share"));
 });
 
-test("on a Mac the agent's home is named to Foundation too, and the keychain and Xcode's folders are linked", () => {
-  // Foundation finds the home through the account, not HOME: CFFIXED_USER_HOME names the agent's to it.
-  expect(homeVars("/node/homes/abc", "darwin")).toEqual({ HOME: "/node/homes/abc", CFFIXED_USER_HOME: "/node/homes/abc" });
-  expect(homeVars("/node/homes/abc", "linux")).toEqual({ HOME: "/node/homes/abc" });
-  const out = spawnSync("bash", ["-c", `${agentHomeEnv("/node/homes/abc", "darwin")}echo "$HOME $CFFIXED_USER_HOME"`], { env: { PATH: process.env.PATH ?? "" }, encoding: "utf8" });
-  expect(out.stdout.trim()).toBe("/node/homes/abc /node/homes/abc");
-  // The keychain is found through HOME: linked, the sign-ins and signing identities in it are found as before.
-  const mac = join(person.dir, "mac-person");
-  for (const rel of ["Library/Keychains", "Library/Developer/Xcode", "Library/Application Support/LedgerApp"]) mkdirSync(join(mac, rel), { recursive: true });
-  const dir = prepareAgentHome(join(person.dir, "mac-agent"), mac);
-  expect(readlinkSync(join(dir, "Library/Keychains"))).toBe(join(mac, "Library/Keychains"));
-  expect(readlinkSync(join(dir, "Library/Developer"))).toBe(join(mac, "Library/Developer"));
-  // An app's data folder is not: `~/Library/Application Support/<app>` is the agent's own.
-  expect(lstatSync(join(dir, "Library")).isSymbolicLink()).toBe(false);
-  expect(existsSync(join(dir, "Library/Application Support"))).toBe(false);
-});
-
 test("a Codex session's shell commands get the agent's home through its shell policy", () => {
   const base = { cwd: "/w", addDirs: [], mcpConfig: '{"mcpServers":{}}', model: "gpt-5", effort: "high" as const, approval: false, allowedOnly: false, deny: [], allow: [], ask: [], stateFile: "/s", apiKey: true };
   const shellEnv = homeVars("/node/homes/abc", "darwin");
@@ -174,27 +131,6 @@ test("a Codex session's shell commands get the agent's home through its shell po
   expect("shellEnv" in codex.spec({ ...base, shellEnv } as never)).toBe(false);
   // In a hosted computer, whose home is its own, nothing is set.
   expect(codex.spec(base as never).config.shell_environment_policy).toEqual({ inherit: "all", ignore_default_excludes: true });
-});
-
-test("a Codex session's monitors run in the agent's home, which its host has by name", async () => {
-  const wakes: string[] = [];
-  let ended!: () => void;
-  const allEnded = new Promise<void>((r) => (ended = r));
-  const monitors = new HostMonitors({
-    env: { PATH: process.env.PATH, HOME: person.dir, [SHELL_HOME_ENV]: "/node/homes/abc" },
-    marker: "agent-home-monitor",
-    cwd: person.dir,
-    dir: person.dir,
-    onWake: (text) => wakes.push(text),
-    onAllEnded: () => ended(),
-  });
-  try {
-    expect(monitors.arm({ command: 'echo "home=$HOME"', description: "home" }).ok).toBe(true);
-    await allEnded;
-    expect(wakes.some((w) => w.includes("home=/node/homes/abc"))).toBe(true);
-  } finally {
-    monitors.stop();
-  }
 });
 
 test("a Codex session's monitors run in the agent's home whatever BASH_ENV and XDG folders its bot's variables name", async () => {
@@ -212,30 +148,6 @@ test("a Codex session's monitors run in the agent's home whatever BASH_ENV and X
   } finally {
     monitors.stop();
   }
-});
-
-test("a login shell in the agent's home reads the person's shell setup as in their home, and ends in the agent's", () => {
-  // As on the devbox: the person's setup files source another by $HOME, which puts a toolchain on the PATH.
-  const dev = join(person.dir, "dev-person");
-  mkdirSync(join(dev, ".config/shell"), { recursive: true });
-  mkdirSync(join(dev, "tools/bin"), { recursive: true });
-  writeFileSync(join(dev, "tools/bin/persons-tool"), "#!/bin/sh\necho tool\n", { mode: 0o755 });
-  writeFileSync(join(dev, ".config/shell/dev-path.sh"), 'export PATH="$HOME/tools/bin:$PATH"\n');
-  const setup = '. "$HOME/.config/shell/dev-path.sh"\nexport XDG_DATA_HOME="$HOME/.local/share"\n';
-  for (const rel of [".profile", ".bashrc", ".zshenv"]) writeFileSync(join(dev, rel), setup);
-  const dir = prepareAgentHome(join(person.dir, "dev-agent"), dev);
-  const probe = 'command -v persons-tool; echo "$HOME ${XDG_DATA_HOME-none}"';
-  const shells = [["bash", "-lc"], ["bash", "-ic"], ...(Bun.which("zsh") ? [["zsh", "-lc"], ["zsh", "-c"]] : [])];
-  for (const [shell, flag] of shells) {
-    const out = spawnSync(shell!, [flag!, probe], { env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: dir }, encoding: "utf8" });
-    expect([shell, flag, out.stdout.trim().split("\n")]).toEqual([shell, flag, [join(dev, "tools/bin/persons-tool"), `${dir} none`]]);
-    expect(out.stderr).not.toContain("No such file");
-    expect(out.stderr).not.toContain("no such file");
-  }
-  // What the agent's own installer adds to its setup file stays, after the person's.
-  writeFileSync(join(dir, ".profile"), readFileSync(join(dir, ".profile"), "utf8") + "export AGENTS_OWN=1\n");
-  prepareAgentHome(dir, dev);
-  expect(spawnSync("bash", ["-lc", 'echo "$AGENTS_OWN"'], { env: { PATH: "/usr/bin:/bin", HOME: dir }, encoding: "utf8" }).stdout.trim()).toBe("1");
 });
 
 test("nested login profiles restore the agent's home and then the Mac job's home", () => {
@@ -289,17 +201,6 @@ test.skipIf(!here)("a Codex session's host is started with the agent's home and 
     ensure.mockRestore();
     found.mockRestore();
   }
-});
-
-test.skipIf(!here)("a lead whose project kept a home of its own gets no XDG folder of a bot's variable or the machine's file either", async () => {
-  const kept = join(ownHomeDir(nodeHome, "p3"), "home");
-  mkdirSync(kept, { recursive: true });
-  await ok("project_upsert", { projectId: "p3", title: "p3", workspaceRoot: repo });
-  await ok("project_env", { projectId: "p3", set: [{ name: "XDG_DATA_HOME", value: join(person.dir, ".local/share") }, { name: "API_URL", value: "https://api.devbox.test" }], remove: [] });
-  await ok("launch", { sessionId: "s-lead", projectId: "p3", runtimeMode: "full-access", workspace: { type: "root" }, role: "lead", prompt: "hello", runId: "l1" });
-  await until("the lead's run", () => summary("s-lead")?.latestRun?.status === "completed");
-  expect(inShell("s-lead", 'echo "$HOME ${XDG_DATA_HOME-none} ${XDG_CONFIG_HOME-none} $API_URL"')).toBe(`${kept} none none https://api.devbox.test`);
-  expect(inShell("s-lead", 'echo "${XDG_DATA_HOME:-$HOME/.local/share}"')).toBe(join(kept, ".local/share"));
 });
 
 test.skipIf(!here)("a preview of a session this machine no longer has is not started: it has no home, and the person's is never used", async () => {

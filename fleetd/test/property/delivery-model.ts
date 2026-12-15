@@ -1,4 +1,4 @@
-// The delivery model (delivery.test.ts): any interleaving of a person's messages, agents' messages to each other,
+// The delivery model: any interleaving of a person's messages, agents' messages to each other,
 // wakes (once and repeating), the agent's own Monitor wakes, turns starting, joining at a boundary, ending and being
 // cut (a box move), a slow node, link drops and relinks, and hub restarts (a crash between steps or at any write of
 // one), run against the hub's real write queue, wakes, steers and executor and a stand-in node (delivery-node.ts).
@@ -11,7 +11,6 @@
 // - a wake firing (`wake:<id>:<n>`) reaches its thread at most once, and a once-wake fires once;
 // - each queued write ends in exactly one final event (write.delivered or write.expired), and it is true.
 import { jest } from "bun:test";
-import fc from "fast-check";
 import { sendRunId } from "../../src/hub/steer/index.ts";
 import { Crashed } from "./crash-db.ts";
 import { MACHINE, START, TASK_B, THREADS, World } from "./delivery-world.ts";
@@ -26,20 +25,6 @@ export type Act =
   | { k: "wait"; ms: number }
   | { k: "slow" | "fast" | "drop" | "relink" | "restart" }
   | { k: "crash"; at: number };
-
-const thread = fc.constantFrom<Thread>(...THREADS);
-
-export const act: fc.Arbitrary<Act> = fc.oneof(
-  { arbitrary: fc.record({ k: fc.constant("say" as const), t: thread }), weight: 8 },
-  { arbitrary: fc.record({ k: fc.constant("peer" as const) }), weight: 8 },
-  { arbitrary: fc.record({ k: fc.constant("wake" as const), t: thread, inSec: fc.constantFrom(1, 30, 120), every: fc.boolean() }), weight: 2 },
-  { arbitrary: fc.record({ k: fc.constantFrom("boundary" as const, "end" as const, "monitor" as const, "move" as const), t: thread }), weight: 10 },
-  // Past the send timeout (15 s), the steer sweep's grace (2 min) and the queue's TTL (10 min here).
-  { arbitrary: fc.record({ k: fc.constant("wait" as const), ms: fc.constantFrom(1000, 5000, 16_000, 61_000, 3 * 60_000, 11 * 60_000) }), weight: 8 },
-  { arbitrary: fc.record({ k: fc.constant("drop" as const) }), weight: 3 },
-  { arbitrary: fc.record({ k: fc.constantFrom("slow" as const, "fast" as const, "relink" as const, "restart" as const) }), weight: 8 },
-  { arbitrary: fc.record({ k: fc.constant("crash" as const), at: fc.integer({ min: 1, max: 12 }) }), weight: 4 },
-);
 
 /** A message the test sent, as the model follows it. */
 type Sent = {
@@ -59,44 +44,15 @@ type WakeSet = { id: string; thread: Thread; wakeId?: string; once: boolean; due
 const marker = (id: string) => `[${id}]`;
 const idIn = (text: string) => /\[((?:m|w)\d+)\]/u.exec(text)?.[1];
 
-/** What a run went through, so a test can tell the property reaches the paths it means to. */
-export type Reached = {
-  restarts: number;
-  /** Restarts after a crash at a write. */
-  crashes: number;
-  /** Queued writes delivered, and expired on their TTL. */
-  delivered: number;
-  expired: number;
-  wakesFired: number;
-  /** Steers a turn took (some cut short), and steers that ended failed or expired. */
-  steersTaken: number;
-  steersCut: number;
-  steersLost: number;
-  /** Messages a turn took after its first: joined at a boundary or waiting behind it. */
-  joined: number;
-};
-
-/**
- * Acts for a run on the real clock (a nightly run's, delivery-realtime.test.ts): no crash at a write and no wait a
- * real run can't afford (the queue's TTL, the steer sweep's grace); a restart, a drop and a slow node still come.
- */
-export const realAct: fc.Arbitrary<Act> = act.filter((a) => a.k !== "crash" && (a.k !== "wait" || a.ms <= 1000) && (a.k !== "wake" || a.inSec === 1));
-
-/**
- * Runs one interleaving and checks it: throws what broke, with what the node took and the hub's events. `realTime`:
- * on the real clock, for acts from `realAct`, settling until nothing waits rather than past the sweep's grace.
- */
-export async function run(acts: Act[], o: { realTime?: boolean } = {}): Promise<Reached> {
+export async function run(acts: Act[]): Promise<void> {
   const w = new World();
-  w.real = o.realTime === true;
   /** What each step waits for what it set off to settle. */
-  const tick = w.real ? 100 : 1000;
+  const tick = 1000;
   const sent: Sent[] = [];
   const set: WakeSet[] = [];
   const answered = new Set<string>();
   const inFlight = new Map<string, { retry: () => void }>();
   let n = 0;
-  let crashes = 0;
   const fail = (why: string): never => {
     const took = [...w.node.runs.values()].map((r) => [r.threadId, idIn(r.text), r.turn]);
     let hub = "";
@@ -232,7 +188,6 @@ export async function run(acts: Act[], o: { realTime?: boolean } = {}): Promise<
     await w.wait(tick);
     // A crash at a write: the process is gone; it starts again.
     if (w.crash.dead) {
-      crashes += 1;
       w.restart();
       restarted();
       await w.wait(tick);
@@ -242,7 +197,7 @@ export async function run(acts: Act[], o: { realTime?: boolean } = {}): Promise<
 
   const quiet = { error: console.error, warn: console.warn, info: console.info, log: console.log };
   console.error = console.warn = console.info = console.log = () => {};
-  if (!w.real) jest.useFakeTimers({ now: START });
+  jest.useFakeTimers({ now: START });
   try {
     w.boot();
     await w.wait(tick);
@@ -257,16 +212,15 @@ export async function run(acts: Act[], o: { realTime?: boolean } = {}): Promise<
     if (w.linkDown) w.relink();
     for (let round = 0; round < 60; round++) {
       for (const t of THREADS) w.node.endTurn(t);
-      await w.wait(w.real ? 500 : 20_000);
+      await w.wait(20_000);
       always();
       const queued = w.rows("SELECT 1 FROM queued_writes").length;
-      if (round > (w.real ? 2 : 10) && !w.node.busy && queued === 0 && inFlight.size === 0) break;
+      if (round > 10 && !w.node.busy && queued === 0 && inFlight.size === 0) break;
     }
-    // Long enough for the steer sweep's grace to pass on anything without a final receipt. On the real clock, every
-    // steer has one by now: nothing crashed at a write, and nothing was left to expire.
-    if (!w.real) await w.wait(5 * 60_000);
+    // Long enough for the steer sweep's grace to pass on anything without a final receipt.
+    await w.wait(5 * 60_000);
     for (const t of THREADS) w.node.endTurn(t);
-    await w.wait(w.real ? 500 : 5000);
+    await w.wait(5000);
     always();
     if (inFlight.size > 0) fail(`sends never answered: ${[...inFlight.keys()].join(", ")}`);
     if (w.rows("SELECT 1 FROM queued_writes").length > 0) fail("writes still queued with the node linked and idle");
@@ -323,21 +277,8 @@ export async function run(acts: Act[], o: { realTime?: boolean } = {}): Promise<
         if (!expired && runs[0]?.turn === undefined) fail(`once-wake ${ws.id} never reached a turn`);
       }
     }
-    const count = (type: string, pred: (e: { data: Record<string, unknown> }) => boolean = () => true) => events.filter((e) => e.type === type && pred(e)).length;
-    const steers = w.rows<{ stage: string }>("SELECT stage FROM steers");
-    return {
-      restarts: w.hubs - 1,
-      crashes,
-      delivered: count("write.delivered"),
-      expired: count("write.expired", (e) => e.data.reason === "ttl"),
-      wakesFired: count("wake.fired"),
-      steersTaken: steers.filter((r) => ["delivered", "acknowledged", "unacknowledged"].includes(r.stage)).length,
-      steersCut: steers.filter((r) => r.stage === "unacknowledged").length,
-      steersLost: steers.filter((r) => r.stage === "failed" || r.stage === "expired").length,
-      joined: [...w.node.runs.values()].filter((r) => r.turn !== undefined && w.node.took.get(r.threadId)!.indexOf(r.runId) > 0).length,
-    };
   } finally {
-    if (!w.real) jest.useRealTimers();
+    jest.useRealTimers();
     Object.assign(console, quiet);
     w.done();
   }

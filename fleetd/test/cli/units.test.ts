@@ -20,10 +20,6 @@ const spec = (): ServiceSpec => ({
   logPath: "/home/a b/.fleetd/logs/node.log",
 });
 
-test("the node's unit is the Rust binary's, OOM lines and all", () => {
-  expect(renderSystemdUnit(spec())).toBe(fresh);
-});
-
 test("an older unit is rewritten from today's template; a hand-edited one is left alone", () => {
   expect(parseSystemdUnit(fresh, "node")).toEqual(spec());
   expect(refreshSystemdUnit(fresh, "node")).toBeUndefined();

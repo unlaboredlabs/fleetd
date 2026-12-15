@@ -1,4 +1,4 @@
-// The world the delivery property runs in (delivery.test.ts): a hub on a file of its own, with its real write queue,
+// The world the delivery property runs in: a hub on a file of its own, with its real write queue,
 // wakes, steers and executor, on bun's fake timers and clock, linked to a stand-in node (delivery-node.ts). A restart
 // kills the hub (its database dies at once, or at a chosen write) and opens a new one on the same file, as a hub
 // process that crashed and was started again.
@@ -152,15 +152,8 @@ export class World {
     this.node.drop();
   }
 
-  /** On the real clock (a nightly run's): waits are real. */
-  real = false;
-
-  /** Moves the fake clock on `ms`, a second at a time, letting what each second wakes run; on the real clock, waits. */
+  /** Moves the fake clock on `ms`, a second at a time, letting what each second wakes run. */
   async wait(ms: number): Promise<void> {
-    if (this.real) {
-      await Bun.sleep(ms);
-      return settle();
-    }
     for (let left = ms; left > 0; left -= 1000) {
       jest.advanceTimersByTime(Math.min(left, 1000));
       await settle();

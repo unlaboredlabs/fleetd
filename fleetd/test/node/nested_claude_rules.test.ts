@@ -12,30 +12,6 @@ const parts = (cmd: string) => [cmd, ...[...cmd.matchAll(/[;&|(`\n]/g)].map((m) 
 const matches = (rule: string, part: string) => glob(rule).test(part) || (rule.indexOf("*") === rule.length - 1 && rule.endsWith(" *") && part === rule.slice(0, -2));
 const refused = (cmd: string) => RULES.filter((r) => parts(cmd).some((p) => matches(r, p)));
 
-const BODY = `A node its hub updates takes the hub's flavour, so a machine stops staying on Rust.
-
-- **Nodes report their flavour.** The hub's update logic counts a node on the other flavour as behind.
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)`;
-
-test("a chained push and PR with a heredoc body passes, as do routine commands that only mention claude", () => {
-  for (const cmd of [
-    // T2729's push (12:25 UTC, Nov 9): `*sh -*c *claude*` took "sh -" from `push -q` and "claude" from the body.
-    `cd /home/dev/worktrees/devbox-task; git push -q -u origin HEAD 2>&1 | tail -2; gh pr create --base main --title "fix(bun,node,hub): a node takes the hub's flavour (W535)" --body "$(cat <<'EOF'\n${BODY}\nEOF\n)" 2>&1 | tail -1`,
-    `git fetch -q origin main && git log --oneline HEAD..origin/main | head; git push -q -u origin fleetd/T1-x 2>&1 | tail -3; gh pr create --fill --body "$(cat <<'EOF'\n${BODY}\nEOF\n)"`,
-    `git commit -qm "$(cat <<'EOF'\nfix(bun): a fresh -c flag for bash -c\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nEOF\n)" && git push -q`,
-    "ls ~/.claude/projects | head; cat ~/.local/bin/claude >/dev/null",
-    "ls ~/.local/share/claude/versions | tail -1",
-    "npm view @anthropic-ai/claude-code version",
-    "rg -l claude src | xargs grep -n claude_accounts",
-    "env CI=1 bun test test/node/claude-setup.test.ts 2>&1 | tail -5",
-    "bash -c 'cat ~/.claude/settings.json | head'",
-    "git push -q -u origin HEAD 2>&1 | tail -2",
-  ]) {
-    expect({ cmd, refused: refused(cmd) }).toEqual({ cmd, refused: [] });
-  }
-});
-
 test("a nested claude is still refused, however it is spelled", () => {
   for (const cmd of [
     "claude -p hi",

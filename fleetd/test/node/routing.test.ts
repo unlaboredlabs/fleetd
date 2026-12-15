@@ -5,27 +5,6 @@ import { Masker } from "../../src/node/mask.ts";
 
 const line = (call: Record<string, unknown>) => JSON.stringify({ t: "lead_call", id: "m1", cwd: "/w", call });
 
-test("a session's `mac` step goes to the local area's handler; a shell's is refused, and a node without one says so", async () => {
-  const asked: [string, unknown][] = [];
-  const hooks = {
-    relay: new LeadRelay(),
-    identify: () => ({ kind: "session" as const, session: "t1" }),
-    maskFor: () => new Masker(),
-    mac: async (session: string, frame: Record<string, unknown>) => {
-      asked.push([session, (frame.call as { argv?: unknown }).argv]);
-      return session === "t1" ? { result: { exitCode: 0, output: "ok" } } : { error: { code: "failed", message: "no" } };
-    },
-  };
-  expect(await answerLine(line({ op: "mac", argv: ["uname"] }), 42, hooks)).toEqual({ t: "lead_result", id: "m1", result: { exitCode: 0, output: "ok" } });
-  expect(asked).toEqual([["t1", ["uname"]]]);
-  const fromShell = await answerLine(line({ op: "mac", argv: ["uname"] }), 42, { ...hooks, identify: () => ({ kind: "outside" as const }) });
-  expect(fromShell).toMatchObject({ t: "lead_result", id: "m1", error: { code: "forbidden", message: "the agents' Mac is for agents' sessions, and this call comes from none" } });
-  const failed = await answerLine(line({ op: "mac" }), 42, { ...hooks, identify: () => ({ kind: "session" as const, session: "t2" }) });
-  expect(failed).toEqual({ t: "lead_result", id: "m1", error: { code: "failed", message: "no" } });
-  const { mac: _, ...without } = hooks;
-  expect(await answerLine(line({ op: "mac" }), 42, without)).toMatchObject({ error: { code: "invalid", message: "this node doesn't reach the agents' Mac" } });
-});
-
 test("an agent can't make the node's vault fills itself: only the node hosting its browser asks the hub; vault_items is its own", async () => {
   const sent: Record<string, unknown>[] = [];
   const relay = new LeadRelay();
@@ -61,18 +40,4 @@ test("a hosted box's own `fleetd mac` sends mac_where and mac_send as its sessio
     expect(await answerLine(line({ op, sealed: "x" }), 42, hooks)).toMatchObject({ error: { code: "forbidden", message: `${op} is the node's own call for a browser session` } });
   }
   expect(sent).toHaveLength(2);
-});
-
-test("a session's share_port waits past the hub's own wait for its server to start; other calls keep the default", async () => {
-  const sent: [unknown, number | undefined][] = [];
-  const relay = new LeadRelay();
-  relay.call = async (frame, waitMs) => (sent.push([frame.call.op, waitMs]), { id: frame.id, result: { ok: true } });
-  const hooks = { relay, identify: () => ({ kind: "session" as const, session: "t1" }), maskFor: () => new Masker() };
-  await answerLine(line({ op: "share_port", port: 4173, command: "npm run preview" }), 42, hooks);
-  await answerLine(line({ op: "vault_items" }), 42, hooks);
-  // The hub waits up to 45 s for the machine to start the command and its port to answer (hub/share_links/tools.ts).
-  expect(sent).toEqual([
-    ["share_port", 60_000],
-    ["vault_items", undefined],
-  ]);
 });

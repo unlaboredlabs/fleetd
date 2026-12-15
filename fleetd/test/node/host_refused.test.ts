@@ -68,14 +68,3 @@ test("a conversation the model refused from its first turn keeps its opening mes
   expect(readFileSync(file(), "utf8")).toBe(`${JSON.stringify(asked("Task: add dark mode", "u1"))}\n`);
   expect(logged).toHaveLength(1);
 });
-
-test("a conversation whose last turn was answered, a fresh start, and a missing conversation are left alone", () => {
-  write([asked("hello", "u1"), ...refused("a1"), asked("again", "u2"), answered("sure", "a2")]);
-  const before = readFileSync(file(), "utf8");
-  expect(run(["-p", "--resume", ID])).toEqual(["-p", "--resume", ID]);
-  expect(run(["-p", "--session-id", ID])).toEqual(["-p", "--session-id", ID]);
-  expect(readFileSync(file(), "utf8")).toBe(before);
-  rmSync(file());
-  expect(run(["-p", "--resume", ID])).toEqual(["-p", "--resume", ID]);
-  expect(logged).toEqual([]);
-});

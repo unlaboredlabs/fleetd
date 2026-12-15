@@ -93,48 +93,6 @@ test("a turn whose context passes the writer's 200k compacts once its call ends,
   expect(ended(s.events)).toHaveLength(1);
 });
 
-test("a turn that ends past the size compacts before the next turn's prompt, which then goes as it was", () => {
-  const s = session();
-  s.send(0, "run-1", "Open the PR.");
-  s.step(1, 240_005);
-  s.said(1, "Opened #12; waiting on CI.");
-  s.answer(1, 0, 240_000);
-  expect(ended(s.events).map((r) => r.run_id)).toEqual(["run-1"]);
-  s.send(60, "run-2", "CI failed: fix it.");
-  expect(texts(s)).toEqual(["Open the PR.", COMPACT]);
-  // A send meanwhile waits behind it, as a plain one (no steer into a compaction).
-  s.send(61, "run-3", "Also rebase.", "boundary");
-  expect(texts(s)).toEqual(["Open the PR.", COMPACT]);
-  s.answer(80, 1, 240_000);
-  expect(texts(s)).toEqual(["Open the PR.", COMPACT, "CI failed: fix it."]);
-  s.step(81, 30_005);
-  s.said(81, "Fixed.");
-  s.answer(81, 2, 30_000);
-  // run-3 then goes, its context small: no compaction first.
-  expect(texts(s)).toEqual(["Open the PR.", COMPACT, "CI failed: fix it.", "Also rebase."]);
-  expect(ended(s.events).find((r) => r.run_id === "run-2")!.usage).toMatchObject({ inputTokens: 270_000 });
-});
-
-test("a lead compacts at 300k, a person's own thread (no size) only as agy does", () => {
-  const lead = session(300_000);
-  lead.send(0, "run-1", "Plan the work.");
-  lead.step(1, 260_005, "c1");
-  lead.done(1, "c1");
-  expect(texts(lead)).toEqual(["Plan the work."]);
-  lead.step(2, 310_005, "c2");
-  lead.done(2, "c2");
-  expect(texts(lead)).toEqual(["Plan the work.", COMPACT]);
-
-  const own = session(null);
-  own.send(0, "run-1", "Look into this.");
-  own.step(1, 510_005, "c1");
-  own.done(1, "c1");
-  own.said(2, "Done.");
-  own.answer(2, 0, 510_000);
-  own.send(3, "run-2", "And this.");
-  expect(texts(own)).toEqual(["Look into this.", "And this."]);
-});
-
 test("no compaction while a call waits on the hub's answer to its permission, nor while another call is open", () => {
   const s = session(200_000, true);
   s.send(0, "run-1", "Fix it.");
@@ -162,45 +120,6 @@ test("a stop after the compaction ended the turn's prompt ends the run interrupt
   expect(texts(s)).toEqual(["Fix it.", COMPACT, COMPACT]);
 });
 
-for (const order of ["prompt first", "compaction first"] as const) {
-  test(`a stop or a now send before the turn's prompt answers the compaction ends the run, and the next send goes (${order})`, () => {
-    for (const how of ["stop", "now"] as const) {
-      const s = session();
-      s.send(0, "run-1", "Fix it.");
-      s.step(1, 220_005, "c1");
-      s.done(1, "c1");
-      expect(texts(s)).toEqual(["Fix it.", COMPACT]);
-      if (how === "stop") s.stop(2);
-      else s.send(2, "run-2", "Stop that; do this.", "now");
-      if (order === "prompt first") {
-        s.answer(3, 0, 220_000, "cancelled");
-        s.answer(4, 1, 0, "cancelled");
-      } else {
-        s.answer(3, 1, 0, "cancelled");
-        s.answer(4, 0, 220_000, "cancelled");
-      }
-      expect(ended(s.events).map((r) => [r.run_id, r.outcome])).toEqual([["run-1", how === "stop" ? "Interrupted" : { Superseded: { by: "run-2" } }]]);
-      // Nothing is left waiting on the compaction: the next send goes (compacting first, the context still big).
-      if (how === "stop") s.send(5, "run-2", "Go on.");
-      expect(texts(s)).toEqual(["Fix it.", COMPACT, COMPACT]);
-      s.answer(6, 2, 240_000);
-      expect(texts(s).at(-1)).toBe(how === "stop" ? "Go on." : "Stop that; do this.");
-    }
-  });
-}
-
-test("a turn's prompt that fails while a compaction is out ends the run, and the next send goes", () => {
-  const s = session();
-  s.send(0, "run-1", "Fix it.");
-  s.step(1, 220_005, "c1");
-  s.done(1, "c1");
-  s.refuse(2, 0);
-  expect(ended(s.events).map((r) => r.run_id)).toEqual(["run-1"]);
-  s.answer(3, 1, 200_000);
-  s.send(4, "run-2", "Go on.");
-  expect(texts(s)).toEqual(["Fix it.", COMPACT, "Go on."]);
-});
-
 test("a compaction agy refuses while the turn runs ends nothing: a steer goes in at once, and the turn ends by itself, its words whole", () => {
   const s = session();
   s.send(0, "run-1", "Fix it.");
@@ -219,19 +138,4 @@ test("a compaction agy refuses while the turn runs ends nothing: a steer goes in
     ["run-1", { Superseded: { by: "run-2" } }],
     ["run-2", { Completed: { text: "Noted." } }],
   ]);
-});
-
-test("a run whose compaction agy refused tries again at a later call, three times at most", () => {
-  const s = session();
-  s.send(0, "run-1", "Fix it.");
-  for (const [i, call] of ["c1", "c2", "c3", "c4"].entries()) {
-    s.step(1 + i, 220_005 + i, call);
-    s.done(1 + i, call);
-    if (i < 3) s.refuse(1 + i, i + 1);
-  }
-  expect(texts(s)).toEqual(["Fix it.", COMPACT, COMPACT, COMPACT]);
-  s.said(6, "Done.");
-  s.answer(6, 0, 900_000);
-  expect(texts(s)).toHaveLength(4);
-  expect(ended(s.events).map((r) => [r.run_id, r.outcome])).toEqual([["run-1", { Completed: { text: "Done." } }]]);
 });

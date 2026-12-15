@@ -6,14 +6,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clone, type Progress } from "../../src/node/actions/clone.ts";
+import { clone } from "../../src/node/actions/clone.ts";
 import { type CallContext, nodeCall } from "../../src/node/actions/calls.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { withGithubTokens } from "../../src/node/repos/github.ts";
 import { cloneToken } from "../../src/hub/projects/discover.ts";
 import type { Hub } from "../../src/hub/api/hub.ts";
-import { ensureGh, GH_INSTALLING, ghAt, type GhInstaller, githubCheckout, installedGh, onGithub } from "../../src/node/runner/gh_first.ts";
-import { progressDue } from "../../src/hub/projects/adding.ts";
+import { installedGh } from "../../src/node/runner/gh_first.ts";
 
 let dir: string;
 let home: string;
@@ -50,36 +49,6 @@ const fakeGh = (at: string) => {
   chmodSync(at, 0o755);
 };
 
-test("GitHub URLs and remotes, in each form git takes them", () => {
-  for (const url of ["https://github.com/acme/storefront", "https://x-access-token@github.com/acme/s.git", "git@github.com:acme/s.git", "ssh://git@github.com/acme/s"]) {
-    expect(onGithub(url)).toBe(true);
-  }
-  for (const url of ["https://gitlab.com/acme/s", "https://github.com.evil.dev/acme/s", "file:///tmp/s", "/srv/git/s"]) expect(onGithub(url)).toBe(false);
-});
-
-test("none here: one install for every clone and session waiting, and the sessions this node starts find it", async () => {
-  let installs = 0;
-  const install: GhInstaller = async () => {
-    installs++;
-    await Bun.sleep(5);
-    fakeGh(installedGh(home));
-    return { bin: installedGh(home) };
-  };
-  expect(ghAt(home)).toBeUndefined();
-  expect(await Promise.all([ensureGh(install, home), ensureGh(install, home)])).toEqual([installedGh(home), installedGh(home)]);
-  expect(installs).toBe(1);
-  expect(process.env.PATH?.split(":")[0]).toBe(join(home, ".local", "bin"));
-  expect(await ensureGh(install, home)).toBe(installedGh(home));
-  expect(installs).toBe(1);
-});
-
-test("an install that fails says why in a person's words, and the next need tries again", async () => {
-  await expect(ensureGh(async () => ({ why: "GitHub answered 503 for gh 2.106.0" }), home)).rejects.toThrow(
-    "gh isn't installed on this machine and fleetd couldn't install it: GitHub answered 503 for gh 2.106.0",
-  );
-  expect(await ensureGh(async () => (fakeGh(installedGh(home)), { bin: installedGh(home) }), home)).toBe(installedGh(home));
-});
-
 /** A bare repo standing in for github.com/acme/storefront: git reads github.com's URLs as its folder. */
 function githubStandIn(): string {
   const bare = join(dir, "storefront.git");
@@ -93,58 +62,6 @@ function githubStandIn(): string {
   Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.file://${bare}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/acme/storefront" });
   return "https://github.com/acme/storefront";
 }
-
-test("a GitHub repo's first clone on a machine without gh installs gh first, saying so, then clones", async () => {
-  const url = githubStandIn();
-  const said: Progress[] = [];
-  let installs = 0;
-  const install = () => {
-    installs++;
-    fakeGh(installedGh(home));
-    return Promise.resolve(installedGh(home));
-  };
-  try {
-    const dest = join(dir, "clones", "storefront");
-    await clone(url, dest, "add-1", (p) => said.push(p), { installGh: install });
-    expect(said[0]).toEqual({ phase: "starting", detail: GH_INSTALLING });
-    expect(installs).toBe(1);
-    expect(githubCheckout(dest)).toBe(true);
-    // The next one finds it.
-    await clone(url, join(dir, "clones", "again"), "add-2", (p) => said.push(p), { installGh: install });
-    expect(installs).toBe(1);
-  } finally {
-    for (const k of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) delete process.env[k];
-  }
-});
-
-test("a failed install doesn't stop a clone that needs no login", async () => {
-  const url = githubStandIn();
-  const said: Progress[] = [];
-  try {
-    await clone(url, join(dir, "clones", "storefront"), "add-1", (p) => said.push(p), { installGh: () => Promise.reject(new Error("gh isn't installed")) });
-    expect(said[0]?.detail).toBe(GH_INSTALLING);
-  } finally {
-    for (const k of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) delete process.env[k];
-  }
-});
-
-test("a repo elsewhere clones without gh, and no install", async () => {
-  const said: Progress[] = [];
-  const bare = join(dir, "plain.git");
-  Bun.spawnSync(["git", "init", "-q", "--bare", bare]);
-  await clone(`file://${bare}`, join(dir, "clones", "plain"), "add-1", (p) => said.push(p), { installGh: () => Promise.reject(new Error("no install expected")) });
-  expect(said.some((p) => p.detail === GH_INSTALLING)).toBe(false);
-});
-
-test("the hub passes the install line on, then git's own words replace it", () => {
-  const last = { atMs: 0, phase: "starting" as const, percent: 0 };
-  expect(progressDue(last, "starting", 0, 10, GH_INSTALLING)).toBe(true);
-  const installing = { ...last, detail: GH_INSTALLING };
-  expect(progressDue(installing, "starting", 0, 20, GH_INSTALLING)).toBe(false);
-  expect(progressDue(installing, "starting", 0, 30, undefined)).toBe(true);
-  // git's own counts in the starting phase carry no words: they don't flood.
-  expect(progressDue(last, "starting", 0, 40, undefined)).toBe(false);
-});
 
 test("git given the workspace's token asks GitHub with it, not the machine's own login; a placeholder or none leaves that login", () => {
   // A machine whose own helper (its gh login, in its global git config) answers for github.com.

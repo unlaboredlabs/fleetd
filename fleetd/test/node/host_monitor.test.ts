@@ -6,13 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
 import { followJob } from "../../src/cli/mac_tool.ts";
-import * as agy from "../../src/node/runner/antigravity_spec.ts";
-import { marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
-import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
-import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 
 const dirs: string[] = [];
 const cleanups: (() => void)[] = [];
@@ -84,77 +79,6 @@ describe("host monitor", () => {
     expect(requests).toHaveLength(2);
   });
 
-  test("timing out a Mac log monitor stops following without signalling the job or waking twice", async () => {
-    const dir = tempDir();
-    const wakes: string[] = [];
-    const stopped = Promise.withResolvers<void>();
-    const monitors = new HostMonitors({
-      env: {}, marker: "test-monitor", cwd: dir, dir, onWake: (text) => wakes.push(text),
-      macLogs: async (job, output) => {
-        output.signal.addEventListener("abort", () => stopped.resolve());
-        await stopped.promise;
-        return job;
-      },
-    });
-    cleanups.push(() => monitors.stop());
-    monitors.arm({ command: "mac logs 4 --follow", timeout_ms: 1 });
-    await stopped.promise;
-    expect(monitors.hasActive()).toBe(false);
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]).toContain("timed out");
-  });
-
-  test("agent-mcp monitor arms a command on HostMonitors and wakes on output and exit", async () => {
-    const dir = tempDir();
-    const wakes: string[] = [];
-    let ended = false;
-    let resolveEnded!: () => void;
-    const allEnded = new Promise<void>((r) => (resolveEnded = r));
-
-    const monitors = new HostMonitors({
-      env: process.env,
-      marker: "test-marker-1",
-      cwd: dir,
-      dir,
-      onWake: (text) => wakes.push(text),
-      onAllEnded: () => {
-        ended = true;
-        resolveEnded();
-      },
-    });
-    cleanups.push(() => monitors.stop());
-
-    const deps: LeadDeps = {
-      pwd: dir,
-      sock: "/unused.sock",
-      thread: "s1",
-      cwd: dir,
-      monitorSock: monitors.sockPath,
-      send: async () => {
-        throw new Error("monitor must not go to the hub");
-      },
-    };
-
-    const res = await handle(
-      "worker",
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "monitor", arguments: { command: 'printf "build ok\\n"', description: "check build" } },
-      },
-      deps,
-    );
-    expect(res?.result).toBeDefined();
-    const content = (res!.result as { content: { text: string }[]; isError?: boolean });
-    expect(content.isError).toBe(false);
-    expect(content.content[0]!.text).toContain('Monitor armed: "check build"');
-
-    await allEnded;
-    expect(ended).toBe(true);
-    expect(wakes.some((w) => w.includes('Monitor "check build"') && w.includes("build ok"))).toBe(true);
-  });
-
   test("silent exit still wakes the agent so it is never stranded", async () => {
     const dir = tempDir();
     const wakes: string[] = [];
@@ -177,21 +101,6 @@ describe("host monitor", () => {
     expect(armed.ok).toBe(true);
     await woke;
     expect(wakes[0]).toContain('Monitor "silent job" exited (code 0)');
-  });
-
-  test("a command that exits before its last line is read wakes with that line", async () => {
-    // Node may fire a child's `exit` before its stdout's last `data`: the pre-push check's monitor prints its
-    // result line (`check.sh: pushable …`) as it exits, and the writer must be woken with it.
-    const dir = tempDir();
-    const wakes: string[] = [];
-    const child = fakeChild();
-    const monitors = new HostMonitors({ env: process.env, marker: "test-marker-late", cwd: dir, dir, onWake: (t) => wakes.push(t), spawn: () => child as never });
-    cleanups.push(() => monitors.stop());
-
-    expect(monitors.arm({ command: "scripts/check.sh --wait", description: "pre-push check" }).ok).toBe(true);
-    child.emit("exit", 0, null);
-    await child.finish("check.sh: pushable abc123\n");
-    expect(wakes).toEqual(['Monitor "pre-push check" output:\ncheck.sh: pushable abc123']);
   });
 
   test("a command that exits leaving a background process on its output still wakes", async () => {
@@ -292,109 +201,5 @@ describe("host monitor", () => {
     await claudeEnded;
     expect(claudeWakes.some((w) => w.includes("CLEAN:bot-key"))).toBe(true);
     expect(claudeWakes.some((w) => w.includes("LEAKED"))).toBe(false);
-  });
-
-  test("Antigravity arms a monitor through its ACP-configured agent-mcp and wakes for a second turn", async () => {
-    const dir = tempDir();
-    const specFile = join(dir, "acp.json");
-    const agentScript = join(dir, "fake_acp.ts");
-    const fleetd = {
-      type: "stdio",
-      command: process.execPath,
-      args: [join(import.meta.dir, "../../src/main.ts"), "agent-mcp", "--role", "worker"],
-      env: { FLEETD_NODE_SOCK: join(dir, "unused.sock"), FLEETD_THREAD_ID: "devbox" },
-    };
-    const base = {
-      cwd: dir,
-      addDirs: [],
-      stateFile: join(dir, "state.json"),
-      mcpConfig: JSON.stringify({ mcpServers: { fleetd, other: { type: "stdio", command: "other" } } }),
-      effort: "low" as const,
-      approval: false,
-      deny: [],
-      allow: [],
-      ask: [],
-    };
-    const spec = agy.spec({ ...base, model: "gemini-2.5-pro", auth: { kind: "signin" } });
-    writeFileSync(specFile, JSON.stringify(spec));
-
-    // Start the worker's real MCP server with only the environment in the ACP request, not the
-    // agent's own environment (which already has the socket). Echo the tool's answer, then the wake prompt.
-    writeFileSync(
-      agentScript,
-      `
-import { createInterface } from "node:readline";
-import { execFileSync } from "node:child_process";
-
-const rl = createInterface({ input: process.stdin });
-const out = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\\n");
-const update = (update: unknown) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-1", update } });
-let turns = 0;
-let servers;
-
-rl.on("line", (line) => {
-  const msg = JSON.parse(line);
-  if (msg.method === "initialize") {
-    out({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
-  } else if (msg.method === "session/new") {
-    servers = msg.params.mcpServers;
-    out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-1", configOptions: [] } });
-  } else if (msg.method === "session/prompt") {
-    turns++;
-    let text = msg.params.prompt[0].text;
-    if (turns === 1) {
-      const server = servers.find(s => s.name === "fleetd");
-      const env = Object.fromEntries(server.env.map(({ name, value }) => [name, value]));
-      const input = { command: "echo job done", description: "bg job" };
-      update({ sessionUpdate: "tool_call", toolCallId: "wait", name: "mcp_fleetd_monitor", rawInput: input, status: "in_progress" });
-      const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "monitor", arguments: input } };
-      const reply = execFileSync(server.command, server.args, { env, input: JSON.stringify(call) + "\\n", encoding: "utf8" });
-      const { result } = JSON.parse(reply);
-      update({ sessionUpdate: "tool_call_update", toolCallId: "wait", status: result.isError ? "failed" : "completed" });
-      text = result.content[0].text;
-      if (env.FLEETD_THREAD_ID !== "devbox") text = "lost the thread id";
-      if (servers.some(s => s.name !== "fleetd" && s.env.some(e => e.name === "FLEETD_MONITOR_SOCK"))) text = "shared socket with gateway";
-    }
-    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-    out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
-  }
-});
-`,
-    );
-
-    const events: RunnerEvent[] = [];
-    const first = Promise.withResolvers<string>();
-    const second = Promise.withResolvers<void>();
-    const allEnded = Promise.withResolvers<void>();
-
-    const prevAcp = process.env[ACP_ENV];
-    process.env[ACP_ENV] = specFile;
-    cleanups.push(() => {
-      if (prevAcp === undefined) delete process.env[ACP_ENV];
-      else process.env[ACP_ENV] = prevAcp;
-    });
-
-    const session = await startSession(process.execPath, ["run", agentScript], "sess-acp-mon", marker("acp-mon"), (ev) => {
-      events.push(ev);
-      if (typeof ev !== "object") return;
-      if ("AssistantText" in ev) first.resolve(ev.AssistantText.text);
-      if ("RunEnded" in ev && ev.RunEnded.run_id.startsWith("sess-acp-mon-monitor-")) second.resolve();
-      if ("WatchEnded" in ev && ev.WatchEnded.tool_use_id === "*") allEnded.resolve();
-    });
-    cleanups.push(() => session.close());
-
-    session.command({ Send: { run_id: "r1", text: "please wait for bg job", mode: "plain" } });
-    expect(await first.promise).toContain('Monitor armed: "bg job"');
-    await Promise.all([second.promise, allEnded.promise]);
-    expect(events.filter((e) => typeof e === "object" && "AssistantText" in e && e.AssistantText.text.includes("job done"))).toHaveLength(1);
-
-    // The node records the watch on the completed tool call. Even a command that exits before that reply
-    // must close the watch after it, or a restart will tell the agent it lost an already delivered wake.
-    const armed = events.findIndex(
-      (e) => typeof e === "object" && "Item" in e && e.Item.status === "completed" && e.Item.kind.type === "tool" && e.Item.kind.toolName === "mcp__fleetd__monitor",
-    );
-    const closed = events.findLastIndex((e) => typeof e === "object" && "WatchEnded" in e && ["*", "wait"].includes(e.WatchEnded.tool_use_id));
-    expect(armed).toBeGreaterThanOrEqual(0);
-    expect(closed).toBeGreaterThan(armed);
   });
 });

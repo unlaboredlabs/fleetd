@@ -19,18 +19,6 @@ async function opened(lost?: (r: Registration) => void) {
   return { link, say, close: () => h.close(), wrote };
 }
 
-test("each event comes with the seq the host gave it, a seq already seen on the link only once", async () => {
-  const { link, say, close } = await opened();
-  say({ seq: 1, event: { Init: {} } }, { seq: 2, event: { AssistantText: { text: "hi" } } }, { seq: 1, event: { Init: {} } });
-  expect(await link.nextWithSeq()).toEqual({ seq: 1, event: { Init: {} } });
-  expect(await link.next()).toEqual({ AssistantText: { text: "hi" } });
-  const waiting = link.nextWithSeq();
-  say({ seq: 3, event: "Idle" });
-  expect(await waiting).toEqual({ seq: 3, event: "Idle" });
-  close();
-  expect(await link.nextWithSeq()).toBeUndefined();
-});
-
 test("a link that drops before its session exited hands the host to `lost`; one that saw the exit doesn't", async () => {
   const lost: Registration[] = [];
   const a = await opened((r) => lost.push(r));

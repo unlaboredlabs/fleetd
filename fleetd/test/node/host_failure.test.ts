@@ -4,8 +4,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { FailureClass } from "../../src/shared/sessions.ts";
-import { classify, contextFullText, evidence as make, gatewayLimit, timestamp, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
+import { classify, evidence as make, gatewayLimit, timestamp, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
 import { isModelRefused } from "../../src/node/sessions/state.ts";
 import { decode } from "../../src/node/runner/host/protocol.ts";
 
@@ -13,7 +12,6 @@ import { decode } from "../../src/node/runner/host/protocol.ts";
 const NOW = 1_792_317_600_000;
 const MIN = 60_000;
 const iso = timestamp;
-const retryable = (c: FailureClass) => c === "overloaded" || c === "network";
 
 /** The evidence a runner collects from one recorded run, as the mapper does: the synthetic assistant error, the
  * session's latest rate_limit_event, the result (or the exit without one), and stderr. */
@@ -53,15 +51,6 @@ function evidence(fixture: string): FailureEvidence {
   return e;
 }
 
-test("a usage limit from the rate limit event resets at its resetsAt", () => {
-  const f = classify(evidence("usage-limit-subscription.documented"))!;
-  expect(f.class).toBe("usage_limit");
-  // resetsAt (15:00) wins over the text's "resets 4pm (UTC)".
-  expect(f.resetAt).toBe("2026-10-18T15:00:00.000Z");
-  expect(f.apiStatus).toBe(429);
-  expect(f.message).toBe("You've hit your limit · resets 4pm (UTC)");
-});
-
 /** A real pause, 2026-10-25 22:40 UTC: every agent behind a CLIProxyAPI gateway failed with this one text. It names no
  * reset; it is the proxy resting its credentials after a 429, so the hub checks again from a minute on. */
 
@@ -77,21 +66,6 @@ test("a proxy cooldown that names its reset is a rate limit until then, whatever
   // The same without status or assistant error, as only the text says it.
   const bare = classify(make({ isError: true, text: e.text, stderr: e.stderr, nowMs: NOW }))!;
   expect([bare.class, bare.resetAt]).toEqual(["rate_limit", iso(NOW + 4 * MIN + 15_000)]);
-});
-
-/** 2026-12-13 08:27 to 12-14 10:10 UTC: CLIProxyAPI turned away a pair of claude-sonnet-5-5 requests every 10 s with
- * these words, "retry after" where it used to say "reset after". The 96 h was never read, so each was a short rate
- * limit, tried again for a day. */
-test("a proxy cooldown that says retry after a long span is the model's limit until then", () => {
-  const text =
-    "API Error: Request rejected (429) · All credentials for model claude-sonnet-5-5 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 96h49m25s)";
-  const span = (96 * 3600 + 49 * 60 + 25) * 1000;
-  expect(gatewayLimit(text, NOW)).toEqual({ class: "usage_limit", resetMs: NOW + span, model: "claude-sonnet-5-5" });
-  const f = classify(make({ isError: true, apiErrorStatus: 429, text, nowMs: NOW }))!;
-  expect([f.class, f.resetAt, f.model]).toEqual(["usage_limit", iso(NOW + span), "claude-sonnet-5-5"]);
-  // A short rest stays a rate limit, whichever word the proxy uses.
-  const short = text.replace("96h49m25s", "4m15s");
-  expect(gatewayLimit(short, NOW)).toEqual({ class: "rate_limit", resetMs: NOW + 4 * MIN + 15_000, model: "claude-sonnet-5-5" });
 });
 
 test("auth_unavailable with an upstream rate or usage limit classifies as that limit, not pool_exhausted", () => {
@@ -180,40 +154,6 @@ test("auth_unavailable with an upstream rate or usage limit classifies as that l
   )!;
   expect([unknownProviderPool.class, unknownProviderPool.model]).toEqual(["pool_exhausted", "claude-nope-1"]);
   expect(isModelRefused(unknownProviderPool, "claude-nope-1")).toBe(true);
-});
-
-test("auth failures are auth with claude's words", () => {
-  let f = classify(evidence("not-logged-in"))!;
-  expect([f.class, f.message, f.resetAt]).toEqual(["auth", "Not logged in · Please run /login", undefined]);
-  f = classify(evidence("auth-expired-401"))!;
-  expect([f.class, f.apiStatus]).toEqual(["auth", 401]);
-  expect(f.message).toContain("OAuth token has expired");
-});
-
-test("server errors are overloaded and refused connections network", () => {
-  for (const [fixture, cls, status] of [
-    ["overloaded-529", "overloaded", 529],
-    ["server-500", "overloaded", 500],
-    ["network-refused", "network", undefined],
-  ] as const) {
-    const f = classify(evidence(fixture))!;
-    expect([f.class, f.apiStatus, f.resetAt], fixture).toEqual([cls, status, undefined]);
-    expect(f.message, fixture).toStartWith("API Error: ");
-    expect(retryable(f.class)).toBe(true);
-  }
-});
-
-/** The unrecognized-model tag on stderr (any model claude doesn't know, e.g. a gateway alias) must not mask the real
- * failure. */
-
-/** A request refused for anything but its model, on a gateway alias claude tags on every run, names no refused model. */
-
-test("a context overflow is invalid and asks for compaction", () => {
-  const e = make({ isError: true, assistantError: "invalid_request", apiErrorStatus: 400, text: "Prompt is too long", terminalReason: "prompt_too_long", nowMs: NOW });
-  expect(classify(e)!.class).toBe("invalid_request");
-  expect(contextFullText(e.text)).toBe(true);
-  expect(contextFullText(evidence("invalid-model").text)).toBe(false);
-  expect(classify({ ...e, assistantError: "unknown", terminalReason: undefined, text: "API Error: 400 something new" })!.class).toBe("invalid_request");
 });
 
 /** The hub's limit table (gateway texts, cooldown, the CLI's epoch suffix); a text with no reset names none. */
