@@ -81,6 +81,7 @@ export function linkNodes(hub: Hub): ApprovalNodes {
     async resumeGated(m, requestId, timeoutSec) {
       const port = nodePort(hub);
       const saved = new Requests(hub.db).record(requestId);
+      if (saved?.gatedMachine === null) throw new NodeCommandError("old", `${m} was removed`);
       if (saved?.request.taskGated && (!saved.route || saved.route.machineId !== m || !port.can(m, CAP_GATED_TASK_RUN) ||
           saved.route.enrollment !== enrolledIdentity(hub, m))) {
         throw new NodeCommandError("old", "the linked computer changed or no longer supports this command");
@@ -124,13 +125,9 @@ function verifiedRequest(hub: Hub, request: HumanRequest, order: string): boolea
 
 export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<McpServer[]>): ApprovalHub {
   const runTarget = (project: ProjectRef): { machineId: string; projectId: string; workspaceRoot?: string } => {
-    const lead = hub.db.conn
-      .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
-      .get(project.machineId, project.projectId);
-    const machineId = lead?.m ?? project.machineId;
+    const { machineId } = project;
     const checkout = store(hub).checkoutGet(project, machineId, "");
-    const workspaceRoot =
-      checkout?.workspaceRoot ?? store(hub).workspaceRootOn(project, machineId) ?? store(hub).projectGet(project)?.workspaceRoot;
+    const workspaceRoot = checkout?.workspaceRoot ?? store(hub).projectGet(project)?.workspaceRoot;
     return {
       machineId,
       projectId: checkout?.nodeProjectId ?? project.projectId,

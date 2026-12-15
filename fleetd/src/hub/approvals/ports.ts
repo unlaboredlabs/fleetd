@@ -245,7 +245,7 @@ export interface ApprovalHub {
   promptCurrent?(project: ProjectRef, threadId: string): boolean;
   /** The machine where `project`'s `threadId` currently runs (may differ from `project.machineId` after a lead move). */
   threadMachine?(project: ProjectRef, threadId: string): string;
-  /** The execution machine, node project id, and workspace root where `project`'s lead currently runs. */
+  /** The bot's own machine, node project id and workspace root, independent of lead placement. */
   runTarget?(project: ProjectRef): { machineId: string; projectId: string; workspaceRoot?: string } | undefined;
 }
 

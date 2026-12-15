@@ -2,7 +2,8 @@
 // never accept a session-wide grant, an execpolicy amendment, or an arbitrary MCP form.
 import type { ItemKind, PermissionDecision, ThreadItem } from "../../../shared/sessions.ts";
 import { plainCommands } from "../../../hub/project_lead/site_visit.ts";
-import { headUtf16 } from "../../util.ts";
+import { keyLike, type KeyLike } from "../../../shared/redact.ts";
+import { headUtf16, tailUtf16 } from "../../util.ts";
 import { GATEWAY } from "../antigravity_spec.ts";
 import { matchesRule, type AcpOut } from "./acp.ts";
 import type { DecidedBy } from "./events.ts";
@@ -13,7 +14,13 @@ type Wire = Record<string, any>;
 type Policy = { deny: string[]; allow: string[]; ask: string[]; approval: boolean; allowedOnly?: boolean };
 type Call = { toolName: string; input: unknown; summary: string; target?: string };
 type Ask = { id: string | number; call: Call; result: (allow: boolean) => unknown };
-type Open = { item: ThreadItem; wire: Wire };
+type Open = { item: ThreadItem; wire: Wire; name: string };
+/** A tool's result the model's next request carries: which tool, how long, and its first and last `SCANNED / 2`
+ * characters, which only a refused request has scanned for credential-shaped values (`lastRequestLine`). */
+export type SentResult = { tool: string; chars: number; head: string; tail: string };
+/** The most of one result `lastRequestLine` scans: the scan's cost grows faster than its text, and a tool's output
+ * can run to megabytes. */
+const SCANNED = 16_000;
 const MAX = 16_000;
 
 // A gateway call is subject to the inner server's rules, not the gateway's.
@@ -96,10 +103,26 @@ function output(item: Wire): string {
   return text || (item.result?.structuredContent != null ? JSON.stringify(item.result.structuredContent) : "");
 }
 
+/** One line on what a refused request carried: "Last request: 2 tool results: Bash 18204 chars; Read 2100 chars,
+ * key-like: github_token at 1234." */
+export function lastRequestLine(results: SentResult[]): string {
+  if (results.length === 0) return "Last request: no tool results.";
+  // Where each credential-shaped value starts in the whole result, by kind and position only: never the value, nor the
+  // command or arguments, which can hold one too.
+  const keysOf = (r: SentResult): KeyLike[] => [...keyLike(r.head), ...keyLike(r.tail).map((k) => ({ ...k, at: k.at + r.chars - r.tail.length }))];
+  const each = results.map((r) => {
+    const keys = keysOf(r);
+    return `${r.tool} ${r.chars} chars${keys.length ? `, key-like: ${keys.map((k) => `${k.kind} at ${k.at}`).join(", ")}` : ""}`;
+  });
+  return `Last request: ${results.length} tool result${results.length === 1 ? "" : "s"}: ${each.join("; ")}.`;
+}
+
 export class CodexTools {
   readonly #open = new Map<string, Open>();
   readonly #asks = new Map<string, Ask>();
   calls = 0;
+  /** The results since the model's last reply, which its next request sends: diagnostics for a request it refuses. */
+  pending: SentResult[] = [];
 
   constructor(readonly runId: string, readonly policy: Policy, readonly spans: SpanBuilder) {}
 
@@ -114,7 +137,7 @@ export class CodexTools {
       const desc = describe(wire);
       if (!desc) return;
       const item: ThreadItem = { id, runId: this.runId, title: headUtf16(desc.title, 500), kind: desc.kind, status: "running", startedAt: now.at, updatedAt: now.at };
-      open = { item, wire };
+      open = { item, wire, name: desc.name };
       this.calls++;
       this.spans.toolUse(id, desc.name, desc.input, now.ms);
       if (!done) {
@@ -127,6 +150,8 @@ export class CodexTools {
     const exit = typeof wire.exitCode === "number" ? wire.exitCode : undefined;
     const failed = wire.status === "declined" || (wire.status === "failed" && exit === undefined) || wire.error != null || wire.result?.isError === true;
     const text = output(wire);
+    const half = SCANNED / 2;
+    this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "" });
     const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
     let kind = open.item.kind;
     if (kind.type === "tool") kind = { ...kind, ...result };

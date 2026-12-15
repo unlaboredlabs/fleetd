@@ -13,7 +13,8 @@ import { leadCall } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { ToolError } from "../src/shared/errors.ts";
-import type { HubEventType, Task } from "../src/shared/contracts.ts";
+import type { HubEventType, Steer, Task } from "../src/shared/contracts.ts";
+import * as steerStore from "../src/hub/steer/store.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
 import { accounts } from "../src/hub/claude_accounts/tools.ts";
@@ -199,6 +200,46 @@ test.each([true, false])("a safety retry includes the devbox follow-up once (run
     const retried = k.ports.launches[1]?.request.prompt ?? k.ports.sends[1]?.message;
     if (keptTurn) expect(retried).not.toContain(follow);
     else expect(retried).toContain(follow);
+  } finally {
+    k.hub.shutdown.abort();
+  }
+});
+
+test("a provider's Request blocked restarts the writer once in a fresh thread with a handoff; a second block fails it plainly", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  try {
+    const task = await k.spawn("Dark mode");
+    k.ports.runs.set("s1", "r1");
+    // What the handoff carries besides the brief: a lead's message to it and its own note to the bot.
+    const at = k.clock.ms;
+    const lead: Steer = {
+      id: "S0", target: { taskId: task.taskId }, workstreamId: k.w.workstreamId, thread: { machineId: "lab-a", threadId: "s1" }, runId: "r9",
+      by: { kind: "lead" }, mode: "queue", text: "Use the devbox palette tokens.", stage: "delivered", queuedAt: new Date(at).toISOString(),
+    };
+    steerStore.insert(k.hub.db, { steer: lead, taskId: task.taskId, by: "lead", request: "steer:lead:1", queuedMs: at });
+    k.hub.db.conn
+      .query("INSERT INTO agent_messages (machine_id, project_id, from_task, from_title, text, sent_ms, to_bot) VALUES (?, ?, ?, ?, ?, ?, 1)")
+      .run(P.machineId, P.projectId, task.taskId, task.title, "claiming the theme tokens file", at + 1);
+    const error = { class: "other", message: "stream disconnected before completion: invalid_request_error: Request blocked.", retries: 0 };
+    k.threadRow("s1", "failed", "Ran the theme tests; next the toggle.");
+    k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error, model: "gpt-6.3-astra" });
+    await until(() => k.ports.launches.length === 2);
+    const restarted = k.t.get(task.taskId) as Task;
+    expect([restarted.state, restarted.recovery?.mode, restarted.recovery?.signature]).toEqual(["running", "fresh", "Blocked"]);
+    const prompt = k.ports.launches[1]!.request.prompt;
+    expect(prompt).toContain("Dark mode, please");
+    expect(prompt).toContain('fleetd restarted this task in a fresh thread: OpenAI blocked its request ("Request blocked", nothing spent)');
+    expect(prompt).toContain("Ran the theme tests; next the toggle.");
+    expect(prompt).toMatch(/- \d\d:\d\d from the lead: Use the devbox palette tokens\.\n- \d\d:\d\d its note to the bot: claiming the theme tokens file/);
+    // Blocked again in its fresh thread: it fails, saying so, rather than looping.
+    k.ports.runs.set("s2", "r2");
+    k.thread("thread.failed", "s2", { runId: "r2", endCause: "failed", error, model: "gpt-6.3-astra" });
+    await until(() => k.t.get(task.taskId)?.state === "failed");
+    expect(k.ports.launches).toHaveLength(2);
+    expect(k.t.get(task.taskId)?.result?.tail).toContain(
+      'blocked again after its one restart in a fresh thread: OpenAI blocked its request ("Request blocked", nothing spent)',
+    );
   } finally {
     k.hub.shutdown.abort();
   }

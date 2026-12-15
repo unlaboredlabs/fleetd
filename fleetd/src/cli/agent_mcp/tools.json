@@ -535,7 +535,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask approval for exact argv on the lead's computer (prod writes, spending, deletion, key use). cwd never selects a computer. secretEnv reads local sinks or workstreamId variables (stripe.key → STRIPE_KEY; envName overrides). Exit and output follow.",
+   "description": "Ask approval for exact argv on the bot's own computer (prod writes, spending, deletion, key use). cwd never selects a computer. secretEnv reads local sinks or workstreamId variables (stripe.key → STRIPE_KEY; envName overrides). Exit and output follow.",
    "inputSchema": {
     "properties": {
      "argv": {
