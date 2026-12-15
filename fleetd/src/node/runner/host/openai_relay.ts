@@ -9,6 +9,7 @@ import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_E
 
 type Credentials = { token: string; account?: string };
 type Relay = { url: string; stop: () => void };
+type RequestMasker = Masker | (() => Masker);
 
 // A fresh read per request follows renewal, replacement and sign-out without ever copying a refresh token
 // into a session or rotating it here. Only the workspace's designated holder renews the sign-in.
@@ -60,7 +61,7 @@ function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text: strin
   }));
 }
 
-export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: Masker, spec?: CodexSpec): Relay {
+export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec): Relay {
   const base = target.replace(/\/+$/, "");
   const prefix = `/${randomBytes(24).toString("hex")}`;
   const server = Bun.serve({
@@ -95,7 +96,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       // A custom provider doesn't inherit the account catalog's service tiers. Preserve the workspace's pick.
       if (spec?.serviceTier) body.service_tier = spec.serviceTier;
       if (credentials.account || spec?.apiKey === false) body.store = false;
-      const text = JSON.stringify(masker && !masker.empty ? masker.jsonValue(body) : body);
+      const current = typeof masker === "function" ? masker() : masker;
+      const text = JSON.stringify(current && !current.empty ? current.jsonValue(body) : body);
       const post = () => fetch(`${base}/responses`, {
         method: "POST", headers, body: text, redirect: "manual", signal: request.signal,
         ...(spec?.hostedRelay ? { timeout: 35 * 60_000 } : {}),
@@ -141,7 +143,7 @@ export function subscriptionSource(dir: string): () => Credentials | undefined {
   return () => subscription(dir, account);
 }
 
-export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: Masker, currentKey?: () => string | undefined): Relay {
+export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: RequestMasker, currentKey?: () => string | undefined): Relay {
   const key = env[AUTH_ENV];
   delete env[AUTH_ENV];
   if (spec.apiKey && !currentKey && !key) throw new Error(KEY_MISSING_TEXT);

@@ -1,9 +1,9 @@
 // Loads a session's saved secrets into a Masker for the session host's pre-model relays (Claude, agy, Codex).
 // On hosted boxes where `project-env/*.json` and `box.key` are not mirrored, falls back to parsing `# fleetd:secret`
 // exports from `CLAUDE_ENV_FILE` (`env.sh`) and any sourced order script `. '<path>'`.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { Masker } from "./mask.ts";
-import { orderVarsForSpawn, projectEntries } from "./secrets/env.ts";
+import { orderScriptPath, orderVarsForSpawn, projectEntries, sessionVarsPath } from "./secrets/env.ts";
 
 /** Parses `export NAME='...'` entries marked `# fleetd:secret` (or all entries in sourced order scripts) from a
  * session's `env.sh`, for hosted boxes where `project-env/*.json` and `box.key` are absent. Never masks plain project
@@ -68,4 +68,22 @@ export function loadSessionMasker(nodeHome: string, projectId: string, orderId?:
   if (nodeHome && orderId) secrets.push(...orderVarsForSpawn(nodeHome, projectId, orderId).vars);
   if (secrets.length === 0 && envFile) secrets.push(...parseEnvScriptSecrets(envFile));
   return new Masker(secrets);
+}
+
+export function liveSessionMasker(nodeHome: string, projectId: string, orderId: string | undefined, envFile: string): () => Masker {
+  const order = orderId && orderScriptPath(nodeHome, projectId, orderId);
+  const paths = [sessionVarsPath(envFile), ...(order ? [order] : [])];
+  const masker = new Masker();
+  let previous: string | undefined;
+  return () => {
+    const revision = paths.map((path) => {
+      const file = statSync(path, { throwIfNoEntry: false, bigint: true });
+      return file && `${file.ino}:${file.mtimeNs}`;
+    }).join("/");
+    if (revision !== previous) {
+      masker.and(loadSessionMasker(nodeHome, projectId, orderId, envFile));
+      previous = revision;
+    }
+    return masker;
+  };
 }

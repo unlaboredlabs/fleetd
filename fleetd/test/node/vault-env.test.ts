@@ -6,10 +6,12 @@
 // environment.
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadOrCreateBoxKey, NodeBoxKey } from "../../src/node/identity.ts";
 import { startupCleanups } from "../../src/node/index.ts";
+import { liveSessionMasker } from "../../src/node/mask_output.ts";
+import * as installation from "../../src/node/runner/codex_install.ts";
 import { deliverSecret } from "../../src/node/secrets/index.ts";
 import { sessionVarsPath } from "../../src/node/secrets/env.ts";
 import { named } from "../../src/node/sandbox/remote/files.ts";
@@ -156,4 +158,50 @@ test("saved variables never appear in CLAUDE_ENV_FILE or a shell's cmdline (loca
   expect(mirrored).toContain(envFile);
   expect(mirrored).toContain(varsFile);
   expect(mirrored).toContain(join(nodeHome, "order-env", "p1", "W7.sh"));
+});
+
+for (const runner of ["Codex", "Claude"]) test(`${runner} picks up an order variable delivered between turns without restarting`, async () => {
+  const sessionId = `devbox-${runner}`;
+  const orderId = runner === "Codex" ? "W11" : "W12";
+  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true");
+  const found = spyOn(installation, "foundCodex").mockReturnValue("/bin/true");
+  try {
+    writeFileSync(join(nodeHome, "openai-key.json"), JSON.stringify({ value: "dummy-workspace-key", endpoint: "http://127.0.0.1:9/v1" }), { mode: 0o600 });
+    const model = runner === "Codex" ? { profile: "gpt", model: "gpt-6.3-astra", effort: "high", modelAccount: { provider: "openai", account: { kind: "hub" } } } : {};
+    await ok("launch", { sessionId, orderId, projectId: "p2", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: "hello", runId: "first", ...model });
+    await until("the first turn", () => summary(sessionId)?.latestRun?.status === "completed");
+    const pid = service.store.session(sessionId)!.local.pid;
+    const env = envOf(sessionId);
+    if (runner === "Codex") {
+      const spec = JSON.parse(readFileSync(join(nodeHome, "sessions", sessionId, "codex.json"), "utf8"));
+      Object.assign(env, spec.config.shell_environment_policy.set);
+    }
+    const shells = runner === "Codex" && Bun.which("zsh") ? ["bash", "zsh"] : ["bash"];
+    const probe = () => shells.map((shell) => {
+      const command = (runner === "Claude" ? '. "$CLAUDE_ENV_FILE"; ' : "") + '[ -n "$DEVBOX_LATE_VAR" ]';
+      return spawnSync(shell, ["-c", command], { env, stdio: "ignore" }).status;
+    });
+    const masker = liveSessionMasker(nodeHome, "p2", orderId, env.CLAUDE_ENV_FILE!);
+    expect(masker().empty).toBe(true);
+    expect(probe()).toEqual(shells.map(() => 1));
+    const ctx = { machineId: "devbox", roots: [repo], home: nodeHome, boxKey, orderDelivered: service.orderDelivered.bind(service) };
+    const delivered = deliverSecret({ id: "late", sink: `order:devbox:${orderId}`, projectId: "p2", secretKey: "devbox.late_var", sealed: sealed("devbox-fixture-only") } as never, ctx);
+    expect(delivered.error).toBeUndefined();
+    expect(masker().empty).toBe(false);
+    await ok("send", { sessionId, runId: "next", text: "check presence" });
+    await until("the next turn", () => summary(sessionId)?.latestRun?.id === "next" && summary(sessionId)?.latestRun?.status === "completed");
+    expect(service.store.session(sessionId)!.local.pid).toBe(pid);
+    expect(probe()).toEqual(shells.map(() => 0));
+    await ok("order_env_drop", { projectId: "p2", orderId });
+    expect(probe()).toEqual(shells.map(() => 1));
+    if (runner === "Codex") {
+      rmSync(join(nodeHome, "sessions", sessionId, ".zshenv"));
+      await ok("send", { sessionId, runId: "upgrade", text: "resume with live variables" });
+      await until("the upgraded turn", () => summary(sessionId)?.latestRun?.id === "upgrade" && summary(sessionId)?.latestRun?.status === "completed");
+      expect(service.store.session(sessionId)!.local.pid).not.toBe(pid);
+    }
+  } finally {
+    ensure.mockRestore();
+    found.mockRestore();
+  }
 });

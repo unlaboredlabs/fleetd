@@ -279,9 +279,12 @@ test.skipIf(!here)("a Codex session's host is started with the agent's home and 
     const policy = () => (JSON.parse(readFileSync(specFile, "utf8")) as { config: { shell_environment_policy: { set?: Record<string, string> } } }).config.shell_environment_policy;
     const home = envOf("s-codex")[SHELL_HOME_ENV]!;
     expect(home.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
-    expect(policy().set).toEqual(homeVars(home));
-    // The bot's variables are in its environment, which its commands inherit: all but the XDG folder.
-    expect([envOf("s-codex").API_URL, envOf("s-codex").XDG_DATA_HOME, envOf("s-codex").XDG_CONFIG_HOME]).toEqual(["https://api.devbox.test", undefined, undefined]);
+    expect(policy().set).toMatchObject(homeVars(home));
+    const env = envOf("s-codex");
+    expect([env.API_URL, env.XDG_DATA_HOME, env.XDG_CONFIG_HOME]).toEqual([undefined, undefined, undefined]);
+    Object.assign(env, policy().set);
+    const command = '[ -n "$API_URL" ] && [ -z "$XDG_DATA_HOME$XDG_CONFIG_HOME$BASH_ENV$ZDOTDIR" ]';
+    expect(spawnSync("bash", ["-c", command], { env, stdio: "ignore" }).status).toBe(0);
   } finally {
     ensure.mockRestore();
     found.mockRestore();
@@ -360,7 +363,7 @@ test.skipIf(!here)("through a node update, a session that ran on runs its next c
       await ok("send", { sessionId: id, runId: `${id}-next`, text: "next turn" });
       await until(`${id}'s next run`, () => summary(id)?.latestRun?.id === `${id}-next` && summary(id)?.latestRun?.status === "completed");
       expect(local(id).pid).not.toBe(id === "s-codex" ? pids.codex : pids.waits);
-      expect(policy(id).set).toEqual(homeVars(envOf(id)[SHELL_HOME_ENV]!));
+      expect(policy(id).set).toMatchObject(homeVars(envOf(id)[SHELL_HOME_ENV]!));
       expect(envOf(id)[SHELL_HOME_ENV]!.startsWith(join(nodeHome, "homes") + "/")).toBe(true);
     }
   } finally {

@@ -639,7 +639,7 @@ export async function startNode(
   const wakes = new Wakes();
   runPower({ running: () => sessions.running(), wakes, onWake: () => sessions.woke(), signal: shutdown.signal });
   const roots = config.cmdRoots ?? [homeDir()];
-  const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey };
+  const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey, orderDelivered: sessions.orderDelivered.bind(sessions) };
   const gated = new GatedRuns(home, config.machineId);
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((r) => (resolveDone = r));
