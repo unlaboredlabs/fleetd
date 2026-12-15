@@ -9,7 +9,7 @@ import type { MacCheck } from "../../../shared/contracts";
 import type { MacMenuBarRead } from "../../../shared/macMenuBar";
 import { HUB_UPDATE_WHERE, type MacPane } from "../../../shared/macSetup";
 import { FRESH_MS, STALL_MS } from "../macSetup/model";
-import { checkLine, checkTitle, paneFor } from "../macSetup/checks";
+import { checkLine, checkTitle, paneFor, setupCheck } from "../macSetup/checks";
 import type { SessionState } from "../sessions/model";
 
 export type Tone = "ok" | "warn" | "fail" | "quiet";
@@ -124,7 +124,7 @@ const WORD: Readonly<Record<Tone, string>> = { ok: "Ready", warn: "Not ready", f
 
 export function healthRows(read: MacMenuBarRead, now: number): HealthRow[] {
   const h = read.health;
-  const checks = h.health?.checks ?? [];
+  const checks = h.health?.checks.map(setupCheck) ?? [];
   const hub = read.found.hubName;
   const rows: HealthRow[] = [];
 

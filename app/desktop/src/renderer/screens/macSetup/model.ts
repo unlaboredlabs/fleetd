@@ -10,7 +10,7 @@
 //            the node's other checks and the Test, each waiting, running, done, needing the person or failed, and one
 //            still waiting past STALL_MS says why with one way forward;
 //   status → the agents' Mac at work (MacStatus): the window it opens on from then on, with Stop being the agents' Mac.
-import { checkLine, checkTitle, paneFor } from "./checks";
+import { checkLine, checkTitle, paneFor, setupCheck } from "./checks";
 import type { MacMenuBarRead } from "../../../shared/macMenuBar";
 import type { MacFound, MacHealthRead, MacJoin, MacRedeemOutcome, MacRestartOutcome, MacSetupFailure, MacSetupStatus, MacPane } from "../../../shared/macSetup";
 
@@ -250,7 +250,7 @@ export function setupRows(state: Extract<State, { step: "check" }>, now: number)
   else if (now - link.since > STALL_MS) rows.push({ id: "link", title: linkTitle, state: "failed", line: `${hub} isn't answering this Mac.`, action: { kind: "restart" } });
   else rows.push({ id: "link", title: linkTitle, state: "running", line: `Reaching ${hub}` });
 
-  const checks = started ? (read.health?.checks ?? []) : [];
+  const checks = started ? (read.health?.checks.map(setupCheck) ?? []) : [];
   const find = (id: string) => checks.find((c) => c.id === id);
   for (const p of PERMISSIONS) {
     const check = find(p.id);
@@ -303,8 +303,6 @@ export function statusLine(read: MacMenuBarRead, now: number): { readonly text: 
   if (!running) return { text: "Not connected: fleetd isn’t running on this Mac", tone: "warn" };
   const link = h.link ?? null;
   if (link === null) return h.hubAnswers ? { text: `Connected to ${hub}`, tone: "ok" } : { text: `Not connected: ${hub} isn’t answering`, tone: "warn" };
-  // Locked, the Mac is linked but agents' windows and clicks stop at its lock screen: said first.
-  if (h.health.checks.some((c) => c.id === "screen_lock" && c.state === "fail")) return { text: "Screen locked", tone: "warn" };
   if (link.state === "linked" || now - link.since < STALL_MS) return { text: `Connected to ${hub}`, tone: "ok" };
   return { text: link.state === "refused" ? `Not connected: ${hub} refused this Mac` : `Not connected: ${hub} isn’t answering`, tone: "warn" };
 }

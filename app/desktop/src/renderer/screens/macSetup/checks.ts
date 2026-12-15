@@ -12,6 +12,12 @@ const titles: Record<string, string> = {
 
 export const checkTitle = (id: string): string => titles[id] ?? id.replace(/_/gu, " ").replace(/^./u, (letter) => letter.toUpperCase());
 
+export function setupCheck(check: MacCheck): MacCheck {
+  if (check.id !== "screen_lock" || check.state === "ok") return check;
+  const message = check.state === "fail" ? "Screen locked. Display control waits until you unlock it." : "Screen lock can stay on.";
+  return { id: check.id, state: "ok", message };
+}
+
 export function paneFor(check: MacCheck): MacPane | undefined {
   if (check.state !== "fail" && check.state !== "warn") return undefined;
   switch (check.id) {

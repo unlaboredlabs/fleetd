@@ -227,20 +227,25 @@ it("updates the Mac checklist from the heartbeat without a doctor rerun, and kee
   const copied: string[] = [];
   vi.spyOn(window.fleetd, "copy").mockImplementation((value) => { copied.push(value); return Promise.resolve(); });
   machines = [{ ...machine("laptop"), agentsMac: true }];
-  checks = [check("mac_accessibility", "fail", "Denied"), check("mac_screen_recording", "ok", "Allowed")];
+  checks = [check("mac_accessibility", "fail", "Denied"), check("mac_screen_recording", "ok", "Allowed"), check("mac_screen_lock", "warn", "Legacy warning")];
   await render(<MachinePage machineId="laptop" />);
   await click(button("Copy SSH command"));
   expect(copied).toEqual(["fleetd node grants --ask accessibility"]);
-  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(2);
+  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(3);
+  expect(host.textContent).not.toContain("Legacy warning");
   act(() => frame({ t: "live", frame: { at: AT, full: true, lanes: [], machines: [{
     machineId: "laptop", name: "laptop", asOf: AT, running: 0, status: "online",
-    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: ["accessibility", "screen_recording"].map((id) => ({ id, message: "Allowed", state: "ok" })) } },
+    load: { cpus: 8, load1: 1, mac: { user: "dev", checks: [
+      ...["accessibility", "screen_recording"].map((id) => ({ id, message: "Allowed", state: "ok" })),
+      { id: "screen_lock", state: "fail", message: "Locked", fix: "Set Require password to Never" },
+    ] } },
   }] } }));
   await settle();
   expect(host.textContent).not.toContain("Copy SSH command");
   expect(host.textContent).toContain("All checks passed");
-  await click(button("Show 2 ready"));
-  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(2);
+  await click(button("Show 3 ready"));
+  expect(host.querySelectorAll("[data-mac-row]")).toHaveLength(3);
+  expect(host.textContent).not.toContain("Never");
   expect(calls.filter((call) => call.tool === "doctor_list")).toHaveLength(1);
 });
 

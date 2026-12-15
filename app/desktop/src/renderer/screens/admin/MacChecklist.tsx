@@ -3,19 +3,20 @@ import type { BrowserSessionsOutput, MacCheck } from "../../../shared/contracts"
 import { useData, useDataLayer } from "../../src/data/react";
 import { selectProjects } from "../../src/data/selectors";
 import { Button, copyText, Text, toast } from "../../ui";
-import { checkLine, checkTitle, paneFor, remoteFix } from "../macSetup/checks";
+import { checkLine, checkTitle, paneFor, remoteFix, setupCheck } from "../macSetup/checks";
 import { GroupNote, SettingsRow, SettingsSection } from "../settings/parts";
 import { navigate } from "../shell/navigation";
 
 export const MAC_RECOVERY = "unlock FileVault if needed with Remote Login (SSH), then sign in through Screen Sharing. Work resumes automatically.";
 
-export function MacChecklist({ machineId, checks, screen }: { machineId: string; checks: readonly MacCheck[]; screen: boolean }) {
+export function MacChecklist({ machineId, checks: reported, screen }: { machineId: string; checks: readonly MacCheck[]; screen: boolean }) {
   const layer = useDataLayer();
   const project = useData(selectProjects)?.[0];
   const canOpen = useData((state) => state.features.includes("screen_open"));
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
   const [expanded, setExpanded] = useState<boolean>();
+  const checks = reported.map(setupCheck);
   const pending = checks.filter((check) => check.state !== "ok");
   const bootstrap = pending.some((check) => ["accessibility", "screen_recording", "screen_capture"].includes(check.id));
   const showReady = expanded ?? bootstrap;

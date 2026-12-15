@@ -23,6 +23,20 @@ it("keeps bootstrap grants and the toolchain together, then waits for a new chec
   expect(rows("ok", 30).every((row) => row.state === "done")).toBe(true);
 });
 
+it.each(["warn", "fail", "unknown"])("treats a legacy screen lock %s as information, not a setup step", (state) => {
+  const rows = setupRows({
+    step: "check", found: FOUND, since: 1, restarting: false, grantedAt: 20,
+    read: { writtenAt: 30, checkedAt: 30, now: 31, hubBehind: null, hubAnswers: true, health: { user: "dev", checks: [
+      { id: "accessibility", state: "ok", message: "Allowed" }, { id: "screen_recording", state: "ok", message: "Allowed" },
+      { id: "screen_lock", state, message: "Legacy warning", fix: "Set Require password to Never" },
+    ] } },
+  }, 31);
+  expect(rows.every((row) => row.state === "done")).toBe(true);
+  const lock = rows.find((row) => row.id === "screen_lock");
+  expect(lock?.line).toMatch(/screen lock/iu);
+  expect(lock?.action).toBeUndefined();
+});
+
 it("isolates this Mac’s checks, leaves restart to the notice, and never executes a check’s command", () => {
   const rows = machineChecks(["mac/mac_login", "mac/mac_developer", "another/mac_tools", "mac/online"].map((id) => ({
     id, scope: "machine", machineId: id.slice(0, id.indexOf("/")), status: "fail", message: "Fix", fix: { kind: "manual", label: "Try", command: "untrusted input" },
