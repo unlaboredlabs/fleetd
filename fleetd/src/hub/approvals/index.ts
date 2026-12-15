@@ -16,7 +16,7 @@ import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { keyAnswers, notDeliveredLine, requestAttention, reusedEvidence, undeliveredEvidence, undeliveredWhy } from "./outcome.ts";
 import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
-import { answerPrompt, refusePrompt } from "./permissions.ts";
+import { answerPrompt, isDirectProposal, refusePrompt } from "./permissions.ts";
 import {
   type ApprovalEvents,
   type ApprovalHooks,
@@ -596,7 +596,7 @@ export class Approvals {
    * gated commands, purchases, secure inputs and other durable requests don't belong to the runner. */
   expirePrompts(projectRef: ProjectRef, threadId: string): void {
     for (const r of this.list({ projectRef, kind: "approval", states: ["open"], limit: Number.MAX_SAFE_INTEGER })) {
-      if (r.permission?.threadId !== threadId) continue;
+      if (r.permission?.threadId !== threadId || isDirectProposal(r.permission)) continue;
       this.changeFrom(r.requestId, "open", (request) => {
         request.state = "denied";
         request.answeredBy = "hub";
@@ -621,7 +621,7 @@ export class Approvals {
       throw refuse("forbidden", `This device's key can't act on ${machine}: it has no Operate access there.`, "Use a device whose key has Operate on that machine.");
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to answer: it is settled.");
-    if (r.permission && this.deps.hub.promptCurrent?.(r.projectRef, r.permission.threadId) === false) {
+    if (r.permission && !isDirectProposal(r.permission) && this.deps.hub.promptCurrent?.(r.projectRef, r.permission.threadId) === false) {
       throw refuse("invalid", "This tool request has expired.", "Only answer a fresh request from the current lead.");
     }
     const by = `human:${caller.name}`;
@@ -694,7 +694,7 @@ export class Approvals {
       return "its card showed nothing to create";
     }
     try {
-      const by = { name: caller.name, ...(caller.person ? { person: caller.person } : {}) };
+      const by = { name: caller.name, ...(caller.person ? { person: caller.person } : {}), direct: !!r.permission && isDirectProposal(r.permission) };
       return await this.deps.hooks.projectProposed(projectOf(r), shown, by, r.requestId);
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
