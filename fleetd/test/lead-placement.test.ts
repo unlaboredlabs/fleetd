@@ -431,26 +431,10 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(k.beta.calls.some((c) => c.op === "answer" && c.sessionId === leadRow2.threadId && c.requestId === "perm-visit-2")).toBe(true);
       expect(app.listQuiet({ states: ["open"], kind: "approval" })).toHaveLength(0);
 
-      // Gated run, approval checker, tasks/slots, browser, skills, project_files, and signed-out/start-retry all route to beta while alpha is offline.
+      // Approval checker, tasks/slots, browser, skills, project_files, and signed-out/start-retry all route to beta while alpha is offline.
       const betaCheckout = store(k.hub).checkoutGet(bot, "beta", "")!;
-      const gated = await app.gatedRun(bot, { argv: ["ls"], class: "irreversible", reason: "check", timeoutSec: 30 });
-      expect(gated.text).toContain("on beta in");
-      expect(gated.text).toContain(betaCheckout.workspaceRoot);
-      const gatedCalls: Array<{ m: string; input: Record<string, unknown> }> = [];
-      app.deps.nodes.runGated = async (m, input) => {
-        gatedCalls.push({ m, input });
-        return { exitCode: 0, outputTail: "ok", timedOut: false };
-      };
-      const gatedApproved = app.changeFrom(gated.requestId, "open", (row) => {
-        row.state = "approved";
-        row.answeredAt = AT;
-        row.answeredBy = "human:admin";
-      });
-      await app.runApproved(gatedApproved);
-      expect(gatedCalls).toHaveLength(1);
-      expect(gatedCalls[0]!.m).toBe("beta");
-      expect(gatedCalls[0]!.input.cwd).toBe(betaCheckout.workspaceRoot);
-      expect(gatedCalls[0]!.input.projectId).toBe(betaCheckout.nodeProjectId);
+      await expect(app.gatedRun(bot, { argv: ["ls"], class: "irreversible", reason: "check", timeoutSec: 30 })).rejects.toThrow("alpha is offline");
+      expect(app.listQuiet({ states: ["open"], kind: "approval" })).toHaveLength(0);
 
       // Checker launch checks beta's CAP_ISOLATED (not offline alpha's).
       const checkedLaunch = checkerLaunch(
