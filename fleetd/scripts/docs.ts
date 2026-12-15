@@ -415,6 +415,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
     "Screens",
     [
       ["session_start", "Open a screen: a browser, a phone or a desktop."],
+      ["browser_check", "Check the page reached against an expected heading, URL, field or link without repeating the action."],
       ["desktop", "Click, type and scroll on a desktop screen."],
       ["session_end", "Close its screen."],
       ["request_takeover", "Ask you to take over its screen, for a captcha, a passkey or a device approval."],
