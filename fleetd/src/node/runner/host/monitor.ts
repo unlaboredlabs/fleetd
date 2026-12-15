@@ -2,12 +2,13 @@
 // `fleetd agent-mcp`'s `monitor` tool sends a command over a unix socket (`FLEETD_MONITOR_SOCK`) to the session's
 // host, which spawns `bash -c <command>` in the session's environment and wakes the agent (via `onWake`) when it
 // prints a line (paced to at most once a minute), exits, or times out.
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { createConnection, createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { JobOutput } from "../../../cli/mac_tool.ts";
 import { intoHome, SHELL_HOME_ENV } from "../../agent_home.ts";
 import { AUTH_ENV as CODEX_AUTH_ENV } from "../codex_spec.ts";
 import { HARNESS_AUTH_VARS } from "../../secrets/env.ts";
@@ -36,7 +37,7 @@ export type MonitorResponse =
 type Active = {
   id: string;
   label: string;
-  child: ChildProcess;
+  stop: () => void;
   timeoutTimer: ReturnType<typeof setTimeout>;
   paceTimer: ReturnType<typeof setTimeout> | undefined;
   done: boolean;
@@ -50,6 +51,7 @@ export type HostMonitorsOptions = {
   paceMs?: number;
   onWake: (text: string) => void;
   onAllEnded?: () => void;
+  macLogs?: (job: number, output: JobOutput) => Promise<number>;
   /** How a command is started; tests pass a fake child. */
   spawn?: typeof spawn;
   stdioGraceMs?: number;
@@ -76,6 +78,7 @@ export class HostMonitors {
   readonly #paceMs: number;
   readonly #onWake: (text: string) => void;
   readonly #onAllEnded: (() => void) | undefined;
+  readonly #macLogs: HostMonitorsOptions["macLogs"];
   readonly #spawn: typeof spawn;
   readonly #stdioGraceMs: number;
   readonly #active = new Map<string, Active>();
@@ -91,6 +94,7 @@ export class HostMonitors {
     this.#paceMs = opts.paceMs ?? MONITOR_PACE_MS;
     this.#onWake = opts.onWake;
     this.#onAllEnded = opts.onAllEnded;
+    this.#macLogs = opts.macLogs;
     this.#spawn = opts.spawn ?? spawn;
     this.#stdioGraceMs = opts.stdioGraceMs ?? MONITOR_STDIO_GRACE_MS;
     const candidate = opts.dir ? join(opts.dir, "monitor.sock") : "";
@@ -153,7 +157,11 @@ export class HostMonitors {
     // The agent's own home (../../agent_home.ts): `env.sh` sets it; a Codex session's host has it by name, whatever
     // its BASH_ENV is (a bot's variable there, not fleetd's `env.sh`).
     if (env[SHELL_HOME_ENV]) intoHome(env, env[SHELL_HOME_ENV]);
-    const child = this.#spawn("bash", ["-c", req.command], {
+    const logs = /^mac[ \t]+logs[ \t]+([1-9]\d*)[ \t]+(?:-f|--follow)$/.exec(req.command.trim());
+    const job = logs ? Number(logs[1]) : undefined;
+    const follow = this.#macLogs;
+    const watching = follow && job !== undefined && job <= 0xffffffff ? { follow, job, controller: new AbortController() } : undefined;
+    const child = watching ? undefined : this.#spawn("bash", ["-c", req.command], {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -215,14 +223,26 @@ export class HostMonitors {
     };
 
     const timeoutTimer = setTimeout(() => {
-      killGroup(child.pid, "SIGTERM");
-      setTimeout(() => killGroup(child.pid, "SIGKILL"), 2_000).unref();
+      if (child) {
+        killGroup(child.pid, "SIGTERM");
+        setTimeout(() => killGroup(child.pid, "SIGKILL"), 2_000).unref();
+      } else watching?.controller.abort();
       finish(`timed out after ${timeoutMs}ms (arm a new monitor if you still need to wait)`);
     }, timeoutMs);
     timeoutTimer.unref();
 
-    const active: Active = { id, label, child, timeoutTimer, paceTimer: undefined, done: false };
+    const stop = () => child ? killGroup(child.pid, "SIGKILL") : watching?.controller.abort();
+    const active: Active = { id, label, stop, timeoutTimer, paceTimer: undefined, done: false };
     this.#active.set(id, active);
+
+    if (watching) {
+      void watching.follow(watching.job, {
+        signal: watching.controller.signal,
+        write: (data) => { outBuf = (outBuf + data.toString()).slice(-OUTPUT_TAIL); },
+      }).then((code) => finish(`exited (code ${code})`), (error) => finish(`failed: ${String(error)}`));
+      return { ok: true, id, ...(description ? { description } : {}) };
+    }
+    if (!child) throw new Error("Monitor command did not start");
 
     child.stdout?.on("data", (chunk: Buffer) => {
       outBuf += chunk.toString("utf8");
@@ -268,7 +288,7 @@ export class HostMonitors {
       active.done = true;
       clearTimeout(active.timeoutTimer);
       if (active.paceTimer) clearTimeout(active.paceTimer);
-      killGroup(active.child.pid, "SIGKILL");
+      active.stop();
     }
     this.#active.clear();
   }
