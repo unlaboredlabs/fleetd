@@ -1,7 +1,5 @@
 // A hosted agent's browser and its box's dial (src/node/sandbox/box.ts `dial`): connections the guest makes from inside
-// the box, and the browser of an agent in a hosted box kept on its own node, which alone reaches the box. The box here is
-// `fleetd sandbox-guest` as a process beside the test (its "inside" is 127.0.0.2), or the test speaking a guest's side of
-// the link.
+// the box, and the browser of an agent in a hosted box kept on its own node, which alone reaches the box.
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
@@ -19,38 +17,19 @@ import { NodeBoxKey } from "../../src/node/identity.ts";
 import { testNode } from "../node_helpers.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-boxed-"));
-const procs: Bun.Subprocess[] = [];
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
-afterAll(async () => {
-  for (const p of procs) p.kill("SIGKILL");
-  rmSync(root, { recursive: true, force: true });
-});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const noLead = {} as LeadSocketHooks;
-
-async function dialGuest(sock: string): Promise<Duplex> {
-  for (let i = 0; ; i++) {
-    try {
-      return await new Promise<Duplex>((resolve, reject) => {
-        const s = connect(sock);
-        s.once("connect", () => resolve(s)).once("error", reject);
-      });
-    } catch (e) {
-      if ((e as { code?: string }).code !== "ECONNREFUSED" || i > 100) throw e;
-      await Bun.sleep(10);
-    }
-  }
-}
 
 test("a guest from before dials refuses one plainly, and a channel it opens in the node's range is refused", async () => {
   const dir = join(root, "old");
   mkdirSync(dir);
   const sock = join(dir, "link.sock");
   let guest!: Mux;
-  const opened: number[] = [];
   const srv = createServer((s) => {
     guest = new Mux(s, {
       control: (m) => guest.control({ id: m.id, ok: null }),
@@ -61,15 +40,19 @@ test("a guest from before dials refuses one plainly, and a channel it opens in t
   });
   await new Promise<void>((r) => srv.listen(sock, () => r()));
   cleanups.push(() => void srv.close());
-  const dial = () => dialGuest(sock);
+  const dial = () => new Promise<Duplex>((resolve, reject) => {
+    const socket = connect(sock);
+    socket.once("connect", () => resolve(socket)).once("error", reject);
+  });
   const box = await Box.open({ session: "s-old", dial, nodeSock: join(dir, "node.sock"), tcp: [7], lead: (s) => leadChannel(s, noLead) });
   cleanups.push(() => box.close());
   await expect(box.dial("localhost", 80)).rejects.toThrow("a guest from before dials");
   // The guest's side opening a channel numbered as the node's: ended at once, never piped anywhere.
-  const end = new Duplex({ read() {}, write: (_c, _e, cb) => cb(), final: (cb) => (opened.push(1), cb()) });
+  const end = new Duplex({ read() {}, write: (_c, _e, cb) => cb() });
+  const closed = new Promise<void>((resolve) => end.once("finish", resolve));
   guest.open(NODE_CHANNELS + 5, { tcp: 7 }, end);
-  for (let i = 0; i < 100 && !opened.length; i++) await Bun.sleep(10);
-  expect(opened).toEqual([1]);
+  await closed;
+  expect(end.writableFinished).toBe(true);
 });
 
 /** A browser that answers every command with its method, and has one page (node-browser.test.ts's). */
