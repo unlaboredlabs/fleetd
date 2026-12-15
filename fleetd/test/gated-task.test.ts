@@ -449,13 +449,13 @@ test("the target survives a clipped summary and a change of lead computer", asyn
   expect(k.delivered).toEqual(["home:gated_run"]);
 });
 
-test("an older approval naming the hosted lead's computer cannot be redirected to the bot's", async () => {
+test.each(["home", "hosted"])("an older approval naming %s only runs if it already targeted the bot's computer", async (machine) => {
   const k = setup("hosted");
   const r = await k.a.gatedRun(bot, { ...cmd, timeoutSec: 60 });
-  k.hub.db.conn.run("UPDATE requests SET data = json_set(json_remove(data, '$.gatedMachine'), '$.text', ?)", [r.text.replace("on home in", "on hosted in")]);
+  k.hub.db.conn.run("UPDATE requests SET data = json_set(json_remove(data, '$.gatedMachine'), '$.text', ?)", [r.text.replace("on home in", `on ${machine} in`)]);
   await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
-  expect(await k.wake).toMatchObject({ state: "failed", evidence: expect.stringContaining("home") });
-  expect(k.delivered).toEqual([]);
+  expect(await k.wake).toMatchObject({ state: machine === "home" ? "ran" : "failed", evidence: expect.stringContaining("home") });
+  expect(k.delivered).toEqual(machine === "home" ? ["home:gated_run"] : []);
 });
 
 test.each(["running", "between turns", "finished"])("a hosted lead can target a linked writer (%s) in its managed worktree", async (state) => {
