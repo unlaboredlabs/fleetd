@@ -171,6 +171,9 @@ test("a session the hub places on another machine: sealed to it, started there, 
   // Masked on the agent's node before it left, and scrubbed again by the runner with what was sealed to it.
   expect(JSON.stringify(brokerOf(runner.node).steps())).toContain("***DEPLOY_TOKEN***");
   expect(JSON.stringify(brokerOf(runner.node).steps())).not.toContain("hunter2");
+  const check = await agentNode.local.call("browser_check", { kind: "heading", expected: "Example" }, "t1").catch((error: Error) => error);
+  expect((check as Error).message).toContain("not done: page unavailable");
+  expect(brokerOf(runner.node).steps()[0]?.step).toMatchObject({ tool: "browser_check", ok: false });
   // A fill: read on the agent's node with its token, the value sealed to the runner alone, and filled there under the
   // same check of the item's site (the fake browser's page is on no website).
   const asked: string[] = [];

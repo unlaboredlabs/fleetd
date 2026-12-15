@@ -1,9 +1,11 @@
 // `fleetd chat`: write to a project's lead from a terminal and read its chat, over
 // the app socket exactly as the desktop app does: chat_send, chat_history, events and streamed `chat_delta` frames.
 import { readFileSync } from "node:fs";
+import { CONNECT_MODEL } from "../hub/leads/placement.ts";
 import { ArgError, parse } from "./args.ts";
 import { clientRequestId, ioMessage, isMachineId, println, sessionThreadId, st, write } from "./common.ts";
 import { liveHubToolRefusal } from "./mcp_client.ts";
+import { q } from "./pair.ts";
 import { keyAndUrl, parseRfc3339, Refused, reportAs, Unreachable, zoned } from "./steer.ts";
 import { resolveProject } from "./time.ts";
 import { CHAT_USAGE } from "./usages.ts";
@@ -121,6 +123,9 @@ export function linesOf(text: string): string[] {
 export function sentLine(sent: any): string {
   const who = authorLabel(sent?.message);
   const why = st(sent, "leadWaiting");
+  if (why?.startsWith(CONNECT_MODEL)) {
+    return `held, as ${who}: ${CONNECT_MODEL}. Run fleetd init --step claude on the workspace machine or connect in Settings › AI. Your message will send automatically.`;
+  }
   if (why !== undefined) return `held, as ${who}: ${why}`;
   const how =
     {
@@ -284,7 +289,7 @@ async function projectRef(socket: Socket, given: string): Promise<any> {
   }
 }
 
-async function send(socket: Socket, project: any, c: Extract<ChatCommand, { kind: "send" }>): Promise<number> {
+async function send(socket: Socket, project: any, c: Extract<ChatCommand, { kind: "send" }>, keyFile?: string): Promise<number> {
   const watch = c.wait || c.follow;
   if (watch) {
     const cursor = (await socket.call("fleetd_status", {}))?.cursor ?? null;
@@ -298,7 +303,7 @@ async function send(socket: Socket, project: any, c: Extract<ChatCommand, { kind
   const sent = await socket.call("chat_send", input);
   println(sentLine(sent));
   if (!watch) {
-    println(`\`fleetd chat history ${c.project}\` shows the lead's reply`);
+    println(`\`fleetd chat history ${q(c.project)}${keyFile ? ` --key-file ${q(keyFile)}` : ""}\` shows the reply`);
     return 0;
   }
   return followReply(socket, project, typeof sent?.message?.seq === "number" ? sent.message.seq : 0, c.follow);
@@ -394,7 +399,7 @@ async function run(args: ChatArgs): Promise<number> {
   try {
     const r = await projectRef(socket, args.command.project);
     return args.command.kind === "send"
-      ? await send(socket, r, args.command)
+      ? await send(socket, r, args.command, args.keyFile)
       : await history(socket, r, args.command.page, args.command.project);
   } finally {
     socket.close();
@@ -411,6 +416,10 @@ export async function chatCommand(argv: string[]): Promise<number> {
     process.stderr.write(`fleetd: ${error.message}\n\nusage:\n${CHAT_USAGE}`);
     return 2;
   }
+  return runChat(args);
+}
+
+export async function runChat(args: ChatArgs): Promise<number> {
   try {
     return await run(args);
   } catch (error) {

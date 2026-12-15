@@ -36,6 +36,7 @@ import { EGRESS_PORT, EgressAuth, type EgressKept, type EgressRoute, flags as eg
 import { serveGate } from "./gate.ts";
 import type { ChromeHandle, Launched } from "./launch_args.ts";
 import { type Credential, type VaultFor } from "./logins.ts";
+import { checkPage } from "./outcome.ts";
 import type { BrowserRtcEvents } from "./box_rtc_link.ts";
 import { boxChrome, reattachChrome, type ScreenBox, timing } from "../place/box_chrome.ts";
 import { type Meta, type Recording, type RecordingStore, Steps } from "./recording.ts";
@@ -991,6 +992,15 @@ export class BrowserBroker {
         return { op: "session_start", ...(await this.open(thread, String(call.purpose ?? "a browser session"))) };
       case "session_end":
         return { op: "session_end", ...(await this.end(thread)) };
+      case "browser_check": {
+        const session = this.live(thread);
+        if (!session) throw this.noSession(thread);
+        const checked = await checkPage(session, call, async () => {
+          if (this.live(thread) !== session) throw this.noSession(thread);
+          await this.requestTakeover(thread, "Complete the site's human check, then hand the browser back.");
+        });
+        return { op: "browser_check", ...checked };
+      }
       case "request_takeover":
         return { op: "request_takeover", ...(await this.requestTakeover(thread, String(call.reason ?? ""))) };
       case "fill_credential":

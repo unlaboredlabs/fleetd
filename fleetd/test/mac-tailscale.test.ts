@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TAILSCALE, TAILSCALE_APP } from "../src/node/mac_tool/host.ts";
+import { macTailscale } from "../src/node/agents_mac/tailscale.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -13,6 +14,43 @@ afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
 
 /** `scutil --nc list`'s line for the app's VPN on the agents' Mac, as it read on Dec 4. */
 const vpn = (state: string) => `* (${state})      78C04E03-45A6-43AB-9DB9-8DA7A056A9D1 VPN (io.tailscale.ipn.macsys) "Tailscale"                      [VPN:io.tailscale.ipn.macsys]\n`;
+
+test("the node asks macOS to reconnect an enabled workspace VPN once, without probing the disconnected app", async () => {
+  let listing = vpn("Disconnected");
+  const calls: string[] = [];
+  const read = macTailscale("https://devbox.example.ts.net", async (program, args) => {
+    if (args[1] !== "list") calls.push([program, ...args].join(" "));
+    return { code: 0, out: listing };
+  }, async () => {
+    calls.push("status");
+    return { running: true };
+  });
+  expect((await read()).state).toBe("Connecting");
+  expect((await read()).state).toBe("Stopped");
+  expect(calls).toEqual(["/usr/sbin/scutil --nc start 78C04E03-45A6-43AB-9DB9-8DA7A056A9D1"]);
+  listing = vpn("Connected");
+  expect((await read()).running).toBe(true);
+  listing = vpn("Disconnected");
+  await read();
+  expect(calls.slice(1)).toEqual(["status"]);
+});
+
+test("a non-tailnet workspace, disabled or ambiguous VPN, and competing VPN never trigger a start", async () => {
+  const tailnet = "https://100.64.0.1";
+  const off = vpn("Disconnected");
+  for (const [hub, listing] of [
+    ["https://example.org", off], [tailnet, off.slice(1)], [tailnet, off + off],
+    [tailnet, off + vpn("Connected").replaceAll("io.tailscale.ipn", "other")], [tailnet, vpn("Connecting")],
+  ] as const) {
+    const calls: string[][] = [];
+    const read = macTailscale(hub, async (_program, args) => {
+      calls.push(args);
+      return { code: 0, out: listing };
+    }, async () => { throw new Error("must not probe the disconnected app"); });
+    expect((await read()).running).toBe(false);
+    expect(calls).toEqual([["--nc", "list"]]);
+  }
+});
 
 /** The wrapper over stand-ins for the app's command (prints the line it was given) and scutil (says `state`). */
 function wrapper() {
