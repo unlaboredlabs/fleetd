@@ -20,7 +20,7 @@ subscription, and Anthropic bills that key or subscription. fleetd adds nothing 
 
 ### How do I cancel? {#cancel}
 
-**Settings › Workspace › Usage & billing › Billing › Manage billing**, then cancel on Stripe's page. The plan stops renewing and runs to
+**Settings › Administration › Billing › Manage billing**, then cancel on Stripe's page. The plan stops renewing and runs to
 the end of the month you paid for. Credits you bought stay until they expire.
 
 ### Can I get a refund? {#refund}
@@ -30,7 +30,7 @@ used, and we refund the rest. See the [Refund Policy](https://fleetd.sh/refunds)
 
 ### Where are my invoices? {#invoices}
 
-In **Settings › Workspace › Usage & billing › Billing › Manage billing**, on Stripe's page. Only owners and admins see Billing.
+In **Settings › Administration › Billing › Manage billing**, on Stripe's page. Only owners and admins see Billing.
 
 ## Claude keys {#keys}
 
