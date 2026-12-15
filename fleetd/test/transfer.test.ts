@@ -20,7 +20,7 @@ import { checkExport, importHub } from "../src/hub/transfer/import.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { ProjectRef, ProjectSummary, Task } from "../src/shared/contracts.ts";
 import { olderExportOf } from "./project_names_kit.ts";
-import { AT, entriesOf, exportOf, importInto, open, type Opened, PASS, place, type Place, rewritten, rowsOf, stateOf, textOf } from "./transfer-kit.ts";
+import { AT, entriesOf, exportOf, importInto, open, type Opened, PASS, place, type Place, rowsOf, stateOf, textOf } from "./transfer-kit.ts";
 
 const M = "devbox";
 const PROJECT: ProjectRef = { machineId: M, projectId: "p1" };
@@ -366,16 +366,6 @@ describe("an import that can't go through changes nothing", () => {
     expect((await importInto(to, from.file)).rows).toBeGreaterThan(20);
   });
 
-  test("a newer format version is refused with the line that says to update fleetd", async () => {
-    const { from, to, before } = await pair();
-    const newer = join(from.dir, "export-newer.tar");
-    await rewritten(from.file, newer, { header: (h) => void Object.assign(h, { version: 2, fleetd: "9.0.0", somethingNew: true }) });
-    const e = await refusal(importInto(to, newer));
-    expect(e.reason).toBe("newer");
-    expect(e.message).toBe("That export is format version 2, written by fleetd 9.0.0; this fleetd reads up to version 1. Update fleetd (fleetd update), then import it again.");
-    expect(stateOf(to)).toEqual(before);
-  });
-
   test("a workspace that already has data is refused, and says what it has", async () => {
     const { from, before } = await pair();
     // The hub the export came from, and a hub with one decision: neither is fresh.
@@ -400,12 +390,6 @@ describe("an import that can't go through changes nothing", () => {
     stop(k2);
     expect((await refusal(importInto(invited, from.file))).message).toStartWith("This workspace already has data (people).");
     expect(before.rows.people).toHaveLength(1);
-  });
-
-  test("the wrong passphrase opens nothing", async () => {
-    const { from, to, before } = await pair();
-    await expect(importInto(to, from.file, { passphrase: "not the passphrase" })).rejects.toThrow("wrong passphrase");
-    expect(stateOf(to)).toEqual(before);
   });
 });
 

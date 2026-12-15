@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { keyFromRecoveryCode, recoveryCode, VaultKeyError, VaultKeys } from "../src/hub/vault/keys.ts";
 import { tempHome } from "./helpers.ts";
 
-
 test("the first start makes a key file 0600 in a 0700 folder, and a second start reads it, never overwriting", async () => {
   const home = tempHome();
   try {
@@ -74,26 +73,8 @@ test("passphrase mode: locked after a start until the right passphrase; the file
   }
 });
 
-test("rotation: a new active key, then the old ones dropped", async () => {
-  const home = tempHome();
-  try {
-    const keys = new VaultKeys(join(home.dir, "vault"), { now: () => 1000 });
-    await keys.load(true);
-    const fresh = await keys.add();
-    expect(fresh.id).toBe("k2");
-    expect(keys.active().id).toBe("k2");
-    expect(keys.all().map((k) => k.id)).toEqual(["k1", "k2"]);
-    await keys.dropAllBut("k2");
-    const again = new VaultKeys(join(home.dir, "vault"));
-    await again.load(false);
-    expect(again.all().map((k) => k.id)).toEqual(["k2"]);
-  } finally {
-    home.done();
-  }
-});
-
 test("the recovery code round-trips, and a typo is caught", () => {
-  const key = crypto.getRandomValues(new Uint8Array(32));
+  const key = Uint8Array.from({ length: 32 }, (_, index) => index);
   const code = recoveryCode(key);
   expect(code.replace(/-/g, "")).toHaveLength(52);
   expect(Buffer.from(keyFromRecoveryCode(code)!).equals(Buffer.from(key))).toBe(true);

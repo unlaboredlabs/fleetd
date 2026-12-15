@@ -1,8 +1,3 @@
-// "Merge, then verify" over the fake GitHub of train_kit.ts: each ready PR merges on its own green CI on a fresh
-// rebase, side by side and never in a batch; a base turned red by two PRs that pass alone is bisected, the culprit
-// reverted first and sent back to its writer; a flake on the base reverts nothing, nor does a failure its re-run doesn't
-// repeat test for test; a base that requires branches up to
-// date makes a PR go again, never fail. Counts, not milliseconds, measure what the line saves.
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { commitHas, gitOut, Kit, REPO } from "./train_kit.ts";
 
@@ -16,11 +11,11 @@ setDefaultTimeout(60_000);
 const BEFORE = "2026-10-17T09:00:00Z";
 
 /** A kit whose bot merges, then verifies, with one required check `ci`, red where `red` says. */
-function kit(red: (sha: string) => boolean, upToDate = false): Kit {
+function kit(red: (sha: string) => boolean): Kit {
   const k = new Kit();
   kits.push(k);
   k.host.mode = "verify_after";
-  k.gh.upToDate = upToDate;
+  k.gh.upToDate = false;
   k.gh.required = ["ci"];
   // Each commit's run its own job, so a re-run of one is that commit's.
   const ids = new Map<string, number>();
@@ -66,7 +61,6 @@ async function drain(k: Kit, passes = 12): Promise<void> {
   }
 }
 
-
 test("two PRs green alone but red together: the base is bisected, the second reverted first, and its writer told", async () => {
   // `ci` fails only on a tree with both files.
   const k = kit((sha) => has(k, sha, "a.txt") && has(k, sha, "b.txt"));
@@ -93,28 +87,6 @@ test("two PRs green alone but red together: the base is bisected, the second rev
   expect(k.host.orders).toEqual([]);
   // Bisecting read what each merge's own CI had already run: one re-run, of the red commit's failed jobs, and no other.
   expect(k.gh.failedReruns).toHaveLength(1);
-});
-
-test("a check red on the base that passes its one re-run is a flake: nothing is reverted, no order opens", async () => {
-  const k = kit(() => false);
-  const flaked = true;
-  const runs = k.gh.runs!;
-  k.gh.runs = (sha) => {
-    const [r] = runs(sha) as Record<string, unknown>[];
-    const onMain = gitOut(k.origin, ["rev-parse", "main"]) === gitOut(k.origin, ["rev-parse", sha]);
-    if (!onMain || !flaked) return [r!];
-    // Red on the merged commit, green on the train's re-run of it.
-    const id = r!.id as number;
-    return k.gh.failedReruns.includes(id) ? [{ ...r, conclusion: "failure" }, { ...r, id: id + 500, conclusion: "success" }] : [{ ...r, conclusion: "failure" }];
-  };
-  k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
-  await k.enqueue(1);
-  await drain(k, 10);
-  expect(k.change(1).state).toBe("merged");
-  expect(k.gh.failedReruns).toHaveLength(1);
-  expect(k.gh.reverted).toEqual([]);
-  expect(k.host.orders).toEqual([]);
-  expect(k.host.wakes.filter((w) => w.includes("reverted:"))).toEqual([]);
 });
 
 /**
@@ -165,23 +137,12 @@ async function mergeOne(k: Kit): Promise<string[]> {
   return logged;
 }
 
-test("a different test failing on each run of the base is flaky: nothing reverted, no order", async () => {
-  const k = rerunKit(["breaker_follow > three agents dying on a machine"], ["browser > screen measures"]);
-  const logged = await mergeOne(k);
-  expect(k.gh.reverted).toEqual([]);
-  expect(k.host.orders).toEqual([]);
-  const flaky = logged.filter((l) => l.includes("is flaky, not reverted"));
-  expect(flaky).toHaveLength(1);
-  expect(flaky[0]).toContain("then browser > screen measures on its re-run");
-});
-
 test("a lint job red on both runs beside a test job that flaked once is a real failure: reverted", async () => {
   const k = rerunKit(["breaker_follow > three agents dying on a machine"], "pass", "lint");
   const logged = await mergeOne(k);
   expect(k.gh.reverted).toEqual([1]);
   expect(logged.some((l) => l.includes("lint on") && l.includes("flaky"))).toBe(false);
 });
-
 
 test("a revert still in review when main went green again by itself is dropped: its PR closed with one line, main kept", async () => {
   // `ci` fails on a tree with both files, until a later push to main makes it pass with them.

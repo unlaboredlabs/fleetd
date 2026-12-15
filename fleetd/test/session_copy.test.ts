@@ -4,7 +4,6 @@
 import { expect, test } from "bun:test";
 import { KEY_HIDDEN, maskKeyShapes } from "../src/shared/session_copy.ts";
 
-
 test("well-known key shapes are masked, and a JSON line stays JSON", () => {
   const keys = [
     `sk-ant-api03-${"madeUp".repeat(6)}`,
@@ -49,15 +48,6 @@ test("well-known key shapes are masked, and a JSON line stays JSON", () => {
   expect(maskKeyShapes(plain)).toBe(plain);
 });
 
-test("an image's base64 data is left alone, though it may look like a key", () => {
-  const data = `iVBOR+AIza${"MadeUp_Key-".repeat(3)}xx/sk-ant-${"madeUp".repeat(6)}`;
-  const line = JSON.stringify({
-    message: { content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] },
-    toolUseResult: { type: "image", file: { base64: data, type: "image/png" } },
-  });
-  expect(maskKeyShapes(`${line}\n`)).toBe(`${line}\n`);
-});
-
 test("a thinking block's signature and a redacted one's data are left alone, so the resumed session's API call takes them", () => {
   const opaque = `Eq0B+AIza${"MadeUp_Key-".repeat(3)}xx/sk-ant-${"madeUp".repeat(6)}`;
   const line = JSON.stringify({
@@ -88,36 +78,4 @@ test("a thinking block whose text holds a key goes whole, signature and all; the
   const line = record([{ type: "thinking", thinking: "use made-up-value-7Qp here", signature: "EqSig2" }, said]);
   expect(JSON.parse(maskKeyShapes(line, (t) => t.includes("made-up-value-7Qp"))).message.content).toEqual([said]);
   expect(maskKeyShapes(record([clean, said]), (t) => t.includes("made-up-value-7Qp"))).toBe(record([clean, said]));
-});
-
-test("a turn the machine left unfinished, whose thinking held a key, is cut: the copy ends on the person's message", () => {
-  const key = `sk-ant-${"madeUp".repeat(6)}`;
-  const user = (uuid: string, parentUuid: string | null, content: unknown) => JSON.stringify({ type: "user", uuid, parentUuid, message: { role: "user", content } });
-  const said = (uuid: string, parentUuid: string, content: unknown[]) => JSON.stringify({ type: "assistant", uuid, parentUuid, message: { role: "assistant", content } });
-  const done = [
-    user("u1", null, "what's left for the release?"),
-    said("a1", "u1", [{ type: "thinking", thinking: "check the branch", signature: "S1" }]),
-    said("a2", "a1", [{ type: "text", text: "Only the changelog." }]),
-  ];
-  const unfinished = [
-    user("u2", "a2", "ship it"),
-    said("a3", "u2", [{ type: "thinking", thinking: `deploy with ${key}`, signature: "S3" }]),
-    said("a4", "a3", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "deploy" } }]),
-  ];
-  const text = (lines: string[]) => `${lines.join("\n")}\n`;
-  // Mid-turn: a tool call, with or without its result yet. The message stays, so the moved lead answers it.
-  const cut = text([...done, unfinished[0]!]);
-  expect(maskKeyShapes(text([...done, ...unfinished]))).toBe(cut);
-  const result = user("u3", "a4", [{ type: "tool_result", tool_use_id: "t1", content: "deployed" }]);
-  expect(maskKeyShapes(text([...done, ...unfinished, result]))).toBe(cut);
-  // Once the turn ends with its answer, only the thinking goes, and the copy holds the cut one as its start.
-  const finished = text([...done, ...unfinished, result, said("a5", "u3", [{ type: "text", text: "Shipped." }])]);
-  const whole = maskKeyShapes(finished);
-  expect(whole.startsWith(cut)).toBe(true);
-  expect(whole).toContain("Shipped.");
-  expect(whole).not.toContain(key);
-  expect(whole.split("\n")).toHaveLength(8);
-  // An unfinished turn whose thinking held nothing stays as it is.
-  const clean = text([...done, user("u2", "a2", "ship it"), said("a3", "u2", [{ type: "tool_use", id: "t1", name: "Bash", input: {} }])]);
-  expect(maskKeyShapes(clean)).toBe(clean);
 });

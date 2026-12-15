@@ -11,7 +11,6 @@ import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { type CmdOutput, type LaunchRequest, PortError, type TaskPorts, type ThreadChanges, type WakeKind } from "../src/hub/tasks/ports.ts";
-import type { BranchPrError } from "../src/hub/tasks/pr.ts";
 import type { SpawnAsk } from "../src/hub/tasks/resolve.ts";
 import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../src/shared/contracts.ts";
 import type { SessionLaunch, WorktreeBase } from "../src/shared/sessions.ts";
@@ -55,9 +54,7 @@ export class FakePorts implements TaskPorts {
   base: WorktreeBase | undefined = { ref: "origin/main", sha: "abc1234def", fetchedAt: "2026-10-17T10:00:00.000Z" };
   branch: string | undefined = "main";
   changesOf: ThreadChanges | undefined = undefined;
-  branchPrAnswer: () => Promise<string | undefined> = async () => undefined;
   remote = "git@github.com:acme/shop.git";
-  actions: [string, string | undefined][] = [];
   runs = new Map<string, string>();
   pending: string | undefined;
   prsFound: string[] = [];
@@ -115,20 +112,18 @@ export class FakePorts implements TaskPorts {
   pausedWhy: string | undefined;
   paused = () => this.pausedWhy;
   detachedWorktrees = () => true;
-  actionTexts = async () => this.actions;
+  actionTexts = async () => [];
   defaultBranch = async (_m: string, _cwd: string): Promise<string | undefined> => this.branch;
   changes = async () => this.changesOf;
-  branchPr = (_remote: string, _branch: string, _taskId: string, _confirmed?: (pr: string | undefined) => void) => this.branchPrAnswer();
+  branchPr: TaskPorts["branchPr"] = async () => undefined;
   prFound = (taskId: string) => {
     this.prsFound.push(taskId);
   };
   pendingQuestion = async () => this.pending;
-  /** The thread's latest assistant message whole, as `latestText` reads it from the node. */
-  latest: string | undefined;
   /** When set, how `latestText` reads a thread instead: a slow or silent node. */
   latestRead: ((thread: ThreadRef) => Promise<string | undefined>) | undefined;
   runInput = async (thread: ThreadRef, runId: string) => this.sends.find((s) => s.thread.threadId === thread.threadId && sendRunId(s.thread, s.id) === runId)?.message;
-  latestText = async (thread: ThreadRef) => (this.latestRead ? this.latestRead(thread) : this.latest);
+  latestText = async (thread: ThreadRef) => this.latestRead?.(thread);
   /** Whether a command the agent runs in the background may still be running; undefined: the node couldn't say. */
   background: boolean | undefined = false;
   backgroundRunning = async () => this.background;
@@ -228,5 +223,3 @@ export async function until(ok: () => boolean, ms = 2000): Promise<void> {
     await Bun.sleep(5);
   }
 }
-
-export type { BranchPrError };

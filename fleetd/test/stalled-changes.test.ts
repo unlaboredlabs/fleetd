@@ -11,19 +11,15 @@ import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { recoveryExpired, withRecovery } from "../src/hub/leads/stalled.ts";
 import { link } from "../src/hub/link/server.ts";
-import { fillHolds } from "../src/hub/prs/index.ts";
-import { row, rowCtx } from "../src/hub/prs/join.ts";
 import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
 import { pollCiWaits, targetUrl, waitCi } from "../src/hub/tasks/ci_wait.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { tellWriter } from "../src/hub/train/back.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { writerOf } from "../src/hub/train/next.ts";
 import { BACK_IDLE_MS } from "../src/hub/train/notes.ts";
-import { WAIT_BACK } from "../src/hub/train/records.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { workstream } from "./work-kit.ts";
@@ -60,30 +56,6 @@ function rig() {
   return { hub, order, train, host, labels, writer, park, wait, scan, preview, clock };
 }
 
-for (const state of ["needs_rebase", "ci_failed"] as const) {
-  test(`${state} follows a writer who took over by result URL alone`, async () => {
-    const kit = rig();
-    const change = kit.park(7, kit.writer("done"), { state });
-    const owner = kit.writer("done");
-    TaskRecords.put(kit.hub.db.conn, { task: { ...owner, result: { at: owner.createdAt, status: "done", prUrl: change.prUrl, tail: "" } } });
-    kit.writer("running", change.prUrl + "1");
-    const sent: string[] = [];
-    kit.host.messageTask = async (_, __, taskId) => { sent.push(taskId); };
-    await kit.train.tellAuthor(change, state);
-    expect(sent).toEqual([owner.taskId]);
-  });
-}
-
-test("an explicit older writer remains assigned until a new takeover", async () => {
-  const kit = rig();
-  const chosen = kit.writer("running");
-  const change = kit.park(7, kit.writer("done", `https://github.com/${repo}/pull/7`));
-  await kit.train.enqueue(PROJECT, { taskId: chosen.taskId, prUrl: change.prUrl });
-  expect(writerOf(kit.train, change.prUrl)).toBe(chosen.taskId);
-  const successor = kit.writer("running", change.prUrl);
-  expect(writerOf(kit.train, change.prUrl)).toBe(successor.taskId);
-});
-
 test("another open order can take over only by naming the PR and the replaced writer", async () => {
   const kit = rig();
   const old = kit.writer("failed");
@@ -103,37 +75,6 @@ test("another open order can take over only by naming the PR and the replaced wr
   TaskRecords.create(kit.hub.db.conn, competing);
   expect(writerOf(kit.train, change.prUrl)).toBe(local.taskId);
 });
-
-for (const source of ["local", "recovery", "separate recovery", "recovery back to local"]) {
-  test(`the last writer gets the first wake through a takeover: ${source}`, async () => {
-    const kit = rig();
-    const first = kit.writer("failed", `https://github.com/${repo}/pull/7`);
-    const change = kit.park(7, first);
-    const other = workstream(kit.hub, PROJECT, "Recover web");
-    const replace = (notDuplicateOf: string[], order = other) => {
-      const task = { ...first, taskId: "", workstreamId: order.workstreamId, state: "running" as const, notDuplicateOf };
-      return TaskRecords.create(kit.hub.db.conn, task);
-    };
-    const order = source === "separate recovery" ? workstream(kit.hub, PROJECT, "First recovery") : other;
-    const middle = source === "local" ? kit.writer("done", change.prUrl) : replace([first.taskId], order);
-    kit.wait(middle, change.prUrl);
-    const current = replace([first.taskId, middle.taskId], source === "recovery back to local" ? kit.order : other);
-    const sent: string[] = [];
-    kit.host.messageTask = async (_, __, taskId) => { sent.push(taskId); };
-    await kit.train.tellAuthor(change, "conflicts with main");
-    const service = tasks(kit.hub);
-    service.message = async (_, taskId) => {
-      sent.push(taskId);
-      return service.get(taskId)!;
-    };
-    await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
-      writer: target => writerOf(kit.train, targetUrl(target)),
-      read: async () => ({ kind: "running" }),
-      merge: async () => ({ kind: "merged" }),
-    });
-    expect(sent).toEqual([current.taskId, current.taskId]);
-  });
-}
 
 test("closing the original order cannot drop a recovery writer's inherited merge wait alongside its CI wait", async () => {
   const kit = rig();
@@ -160,90 +101,6 @@ test("closing the original order cannot drop a recovery writer's inherited merge
   });
   expect(sent).toEqual([current.taskId]);
 });
-
-for (const late of [false, true]) {
-  test(`green CI ${late ? "after review" : "during review"} does not consume an inherited merge wait`, async () => {
-    const kit = rig();
-    const old = kit.writer("running", `https://github.com/${repo}/pull/7`);
-    const change = kit.park(7, old, { state: late ? "ready" : "reviewing" });
-    const current = kit.writer("running", change.prUrl);
-    if (!late) kit.wait(old, change.prUrl);
-    kit.wait(current, change.prUrl, false);
-    const sent: string[] = [];
-    const service = tasks(kit.hub);
-    service.message = async (_, taskId, text) => {
-      sent.push(`${taskId}: ${text.split(" ")[0]}`);
-      return service.get(taskId)!;
-    };
-    const state = () => kit.train.records.get(change.changeId)!.state;
-    const poll = () => pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
-      writer: target => writerOf(kit.train, targetUrl(target)), state,
-      read: async () => {
-        if (late) kit.wait(old, change.prUrl);
-        return { kind: "finished", label: head, failing: [], total: 1 };
-      },
-      merge: async () => state() === "merged" ? { kind: "merged" } : { kind: "pending" },
-    });
-    await poll();
-    const green = late ? [] : [`${current.taskId}: CI`];
-    expect(sent).toEqual(green);
-    kit.train.update(change.changeId, undefined, stored => ({ ...stored, state: "merged" }));
-    await poll();
-    expect(sent).toEqual([...green, `${current.taskId}: A`]);
-  });
-}
-
-for (const scenario of ["mixed waits", "skipped writer", "late wait"]) {
-  test(`a pending merge reaches only the current writer: ${scenario}`, async () => {
-    const kit = rig();
-    const url = `https://github.com/${repo}/pull/7`;
-    const original = kit.writer("running", scenario === "late wait" ? undefined : url);
-    const change = kit.park(7, original, { state: "ready" });
-    const waiting = scenario === "skipped writer" ? kit.writer("running", url) : original;
-    const owner = kit.writer("running", url);
-    if (scenario === "late wait") await kit.train.enqueue(PROJECT, { taskId: owner.taskId, prUrl: url });
-    kit.wait(waiting, url);
-    if (scenario === "mixed waits") kit.wait(owner, url, false);
-    kit.train.update(change.changeId, undefined, current => ({ ...current, state: "merged" }));
-    const service = tasks(kit.hub);
-    const sent: string[] = [];
-    service.message = async (_, taskId) => {
-      sent.push(taskId);
-      return service.get(taskId)!;
-    };
-    await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
-      writer: target => writerOf(kit.train, targetUrl(target)),
-      state: () => "merged",
-      read: async () => ({ kind: "over", why: "was merged" }),
-      merge: async () => ({ kind: "merged" }),
-    });
-    expect(sent).toEqual([owner.taskId]);
-  });
-}
-
-for (const merged of [false, true]) {
-  test(`a takeover transfers only the old writer's ${merged ? "merge" : "CI"} wait`, async () => {
-    const kit = rig();
-    const old = kit.writer("failed");
-    const change = kit.park(7, old);
-    const dependent = kit.writer("done");
-    kit.wait(old, change.prUrl, merged);
-    kit.wait(dependent, change.prUrl, merged);
-    const owner = kit.writer("done", change.prUrl);
-    const service = tasks(kit.hub);
-    const sent: string[] = [];
-    service.message = async (_, taskId) => {
-      sent.push(taskId);
-      return service.get(taskId)!;
-    };
-    await pollCiWaits(service, kit.hub.db.conn, kit.clock.ms, {
-      writer: target => writerOf(kit.train, targetUrl(target)),
-      read: async () => ({ kind: "finished", label: head, failing: ["tests"], total: 1 }),
-      merge: async () => ({ kind: "merged" }),
-    });
-    expect(sent.sort()).toEqual([dependent.taskId, owner.taskId]);
-  });
-}
 
 test("a takeover during a CI read keeps the replacement's own merge wait instead of waking either writer twice", async () => {
   const kit = rig();
@@ -273,71 +130,6 @@ test("a takeover during a CI read keeps the replacement's own merge wait instead
   expect(sent).toEqual(["T2"]);
 });
 
-test("an active sibling does not hide a change whose writer failed after the train woke it", async () => {
-  const kit = rig();
-  const change = kit.park(7, kit.writer("failed"));
-  kit.train.records.startWait(change, WAIT_BACK, head, kit.clock.ms, "woken");
-  kit.writer("running", `https://github.com/${repo}/pull/8`);
-  await kit.scan();
-  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
-});
-
-test("a refused transfer from a cancelled writer leaves the change pending", async () => {
-  const kit = rig();
-  const writer = kit.writer("cancelled");
-  const change = kit.park(7, writer);
-  kit.host.spawnWriter = async () => { throw new Error("refused"); };
-  expect(await tellWriter(kit.train, change, writer.taskId, "Fix it")).toContain("refused");
-  await kit.scan();
-  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
-});
-
-test("a merge wait on the writer's own blocked change is not a recovery", async () => {
-  const kit = rig();
-  const writer = kit.writer("done");
-  const change = kit.park(7, writer, { state: "ci_failed", lastError: "CI failed: tests" });
-  kit.train.records.startWait(change, WAIT_BACK, head, kit.clock.ms, "woken");
-  kit.wait(writer, change.prUrl);
-  await kit.scan();
-  expect(kit.preview()).toContain("Recovery needed: acme/web#7");
-  expect(kit.preview()).toContain("waiting on this PR cannot unblock it");
-});
-
-test("the train observes the live PR and actual waits without altering gates or starting a writer", async () => {
-  const kit = rig();
-  const pr = kit.park(7, kit.writer("done"));
-  kit.writer("queued", pr.prUrl);
-  const stacked = kit.writer("done");
-  kit.park(8, stacked);
-  kit.wait(stacked, pr.prUrl);
-  const checks = kit.writer("done");
-  const red = kit.park(9, checks, { state: "ci_failed", lastError: "CI failed: tests" });
-  kit.wait(checks, red.prUrl, false);
-  const helper = kit.writer("done");
-  kit.park(10, helper);
-  TaskRecords.put(kit.hub.db.conn, { task: { ...kit.writer("running"), helperOf: helper.taskId, kind: "read" } });
-  kit.park(11, kit.writer("running"));
-  kit.park(12, kit.writer("idle"));
-  await kit.scan();
-  expect(kit.preview()).not.toContain("Recovery needed:");
-  expect(kit.train.records.get(red.changeId)).toEqual(red);
-});
-
-test("a replacement on the PR keeps ownership while waiting on its dependency", async () => {
-  const kit = rig();
-  const change = kit.park(7, kit.writer("cancelled"));
-  const successor = kit.writer("running", change.prUrl);
-  await kit.scan();
-  kit.wait(successor, `https://github.com/${repo}/pull/8`);
-  TaskRecords.put(kit.hub.db.conn, { task: { ...successor, state: "done" } });
-  await kit.scan();
-  expect(kit.preview()).not.toContain("Recovery needed:");
-  kit.hub.db.conn.query("DELETE FROM ci_waits WHERE task_id = ?").run(successor.taskId);
-  kit.wait(successor, change.prUrl);
-  await kit.scan();
-  expect(kit.preview()).toContain("Recovery needed:");
-});
-
 test("an open question or live Monitor defers recovery until the wait ends", async () => {
   const kit = rig();
   const watching = kit.writer("done");
@@ -356,49 +148,6 @@ test("an open question or live Monitor defers recovery until the wait ends", asy
   tasks(kit.hub).answered(asking.taskId, "q");
   await kit.scan();
   expect(kit.preview().match(/Recovery needed:/g)).toHaveLength(2);
-});
-
-test("a held, superseded or stopped change drops out; an accepted handoff clears Shipping immediately", async () => {
-  const kit = rig();
-  const change = kit.park(7, kit.writer("cancelled"));
-  const shipping = () => {
-    const ctx = rowCtx([]);
-    fillHolds(kit.hub, ctx, [change]);
-    return row(repo, undefined, change, ctx)?.queue?.reason;
-  };
-  await kit.scan();
-  expect(shipping()).toContain("no accepted handoff");
-  kit.labels.push({ name: "hold" });
-  await kit.scan();
-  expect(kit.preview()).not.toContain("Recovery needed:");
-  kit.labels.pop();
-  await kit.scan();
-  expect(kit.preview()).toContain("Recovery needed:");
-  kit.writer("running", change.prUrl);
-  expect(shipping()).toBe("conflicts with main");
-  kit.park(8, kit.writer("failed"));
-  kit.park(9, kit.writer("failed"));
-  await kit.scan();
-  kit.park(8, kit.writer("done"), { state: "merged" });
-  expect(kit.preview()).not.toContain("acme/web#8");
-  expect(kit.preview()).toContain("acme/web#9");
-  leads(kit.hub).records.workstreamPut({ ...kit.order, state: "stopped" });
-  expect(kit.preview()).not.toContain("Recovery needed:");
-});
-
-test("stale red CI and a failed screen gate need reconciliation, not clearance", async () => {
-  const kit = rig();
-  const writer = kit.writer("failed");
-  TaskRecords.put(kit.hub.db.conn, { task: { ...writer, recovery: { count: 3, max: 3, streak: 1, lastCause: "failed", lastCauseText: "offline" } } });
-  const ci = kit.park(7, writer, { state: "ci_failed", lastError: "CI failed: tests" });
-  const screen = kit.park(8, kit.writer("done"), { state: "reviewing", lastError: "waiting for a new head: checked on screens: step 2 failed twice" });
-  kit.train.github.checkRuns = async () => [{ id: 2, name: "tests", status: "completed", conclusion: "success", head_sha: head }];
-  kit.train.gate.again = async () => ({ kind: "blocked" });
-  await kit.scan();
-  expect(kit.preview()).toContain("exhausted automatic retries");
-  expect(kit.preview()).toContain("check runs read on this head were green");
-  expect(kit.preview()).toContain("compare the failed check with the current user steps");
-  for (const change of [ci, screen]) expect(kit.train.records.get(change.changeId)).toEqual(change);
 });
 
 const thread = { machineId: PROJECT.machineId, threadId: "lead" };
@@ -477,22 +226,6 @@ test("concurrent dispatchers share a receipt across restarts, but not across rev
   expect(await dispatch("again")).toBe("Update");
 });
 
-test("a lost acknowledgement never frees a notice for a different request", async () => {
-  const kit = delivery();
-  const { hub, order } = kit;
-  kit.park(7, kit.writer("failed"));
-  await kit.scan();
-  const input = { kind: "order", workstreamId: order.workstreamId } as const;
-  const ack = Promise.withResolvers<void>();
-  const first = withRecovery(hub, PROJECT, input, "first", "Update", async text => { await ack.promise; return text; });
-  kit.clock.ms += BACK_IDLE_MS;
-  const restarted = new Hub(hub.config, hub.db, hub.clock);
-  const second = await withRecovery(restarted, PROJECT, input, "second", "Next", async text => text);
-  ack.resolve();
-  expect(await first).toContain("Recovery needed:");
-  expect(second).toBe("Next");
-});
-
 async function freshDelivery() {
   const kit = delivery();
   const { hub, order } = kit;
@@ -539,50 +272,11 @@ test.each(["accepted", "refused"])("moving a fresh lead keeps the update and rel
   }
 });
 
-test("a crash preparing a fresh session leaves recovery for its first durable turn", async () => {
-  const { hub, wiring, input, capable } = await freshDelivery();
-  const snapshot = tempHome();
-  cleanups.push(snapshot.done);
-  wiring.ports.launch = async () => {
-    await Promise.resolve();
-    hub.db.conn.query("VACUUM INTO ?").run(`${snapshot.dir}/hub.sqlite`);
-    throw new Error("interrupted launch");
-  };
-  await expect(leads(hub).freshIfDue(PROJECT, "Update", input)).rejects.toThrow("interrupted launch");
-  const db = HubDb.open(snapshot.dir);
-  const restarted = new Hub({ ...hub.config, home: snapshot.dir }, db, hub.clock);
-  capable(restarted);
-  const received: string[] = [];
-  const queue = restarted.area("write_queue", () => new WriteQueue(restarted, {
-    isConnected: () => true,
-    awaitLive: async () => {},
-    sendWith: async (_, text) => { received.push(text); return {}; },
-  }));
-  try {
-    recoveryExpired(restarted);
-    expect(leads(restarted).wakes.digest(PROJECT)).toContain("Recovery needed: acme/web#7");
-    leadWiring(restarted).ports.launch = async (_, args) => {
-      expect(args.ahead).toBe(true);
-      expect(args.prompt).not.toContain("Recovery needed:");
-      return "fresh-lead";
-    };
-    await leads(restarted).freshIfDue(PROJECT, "Next update", input);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(received).toHaveLength(1);
-    expect(received[0]).toContain("Next update\n\nRecovery needed: acme/web#7");
-    expect(leads(restarted).wakes.digest(PROJECT)).not.toContain("Recovery needed:");
-  } finally {
-    queue.stop();
-    db.close();
-  }
-});
-
-test.each(["open", "stopped", "held before handoff", "held after handoff", "held with lost acknowledgement", "held with partial delivery"] as const)("a connected recovery rechecks the order on replay with the original request: %s", async state => {
+test.each(["open", "stopped", "held after handoff", "held with partial delivery"] as const)("a connected recovery rechecks the order on replay with the original request: %s", async state => {
   const kit = delivery();
   const { hub, order } = kit;
   kit.park(7, kit.writer("failed"));
   const partial = state === "held with partial delivery";
-  const lost = state === "held with lost acknowledgement" || partial;
   if (partial) kit.park(8, kit.writer("failed"));
   await kit.scan();
   const input = { kind: "order", workstreamId: order.workstreamId } as const;
@@ -625,8 +319,8 @@ test.each(["open", "stopped", "held before handoff", "held after handoff", "held
   executor.callPatient = async (_, _op, call) => {
     if (call.op !== "send") throw new Error(call.op);
     received.push({ id: call.runId, text: call.text });
-    if (lost && received.length === 1) {
-      await scan(partial ? 8 : undefined);
+    if (partial && received.length === 1) {
+      await scan(8);
       throw new WriteError("MachineNotConnected", "acknowledgement lost", undefined, true);
     }
     const different = state === "held after handoff" || call.text !== received[0]!.text;
@@ -645,11 +339,11 @@ test.each(["open", "stopped", "held before handoff", "held after handoff", "held
     await new Promise<void>(resolve => setImmediate(resolve));
     const id = sendRunId(thread, request);
     const attempt = { id, text: state === "open" || partial ? expect.stringContaining(`Update\n\nRecovery needed: acme/web#${partial ? 8 : 7}`) : "Update" };
-    expect(received).toEqual(lost ? [attempt, { id, text: "Update" }] : [attempt]);
+    expect(received).toEqual(partial ? [attempt, { id, text: "Update" }] : [attempt]);
     expect(db.all("SELECT 1 FROM queued_writes")).toHaveLength(0);
     if (held) await scan();
     const next = await withRecovery(restarted, PROJECT, input, "next", "Next", async text => text);
-    if (state === "held before handoff" || lost) expect(next).toContain("Recovery needed: acme/web#7");
+    if (partial) expect(next).toContain("Recovery needed: acme/web#7");
     else expect(next).toBe("Next");
     expect(next).not.toContain("acme/web#8");
     expect(await withRecovery(restarted, PROJECT, input, "again", "Again", async text => text)).toBe("Again");

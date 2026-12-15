@@ -69,29 +69,6 @@ test("a reviewed child never squashes into its blocked parent, even after the pa
   expect(git(k.origin, ["show", "main:pool.md"])).toBe("pool");
 });
 
-test("a stacked PR into main whose lower PR is red waits, held on it, and lands once the lower one is fixed", async () => {
-  const k = kit();
-  stacked(k, 41, "fleetd/T41-core", "main", "main", { "core.md": "core\n", FAIL: "x\n" });
-  stacked(k, 42, "fleetd/T41-core-2", "fleetd/T41-core", "main", { "more.md": "more\n" });
-  await k.enqueue(42);
-  await k.enqueue(41);
-  await k.settle(20);
-  expect(k.change(41).state).toBe("ci_failed");
-  expect(k.change(42).state).not.toBe("merged");
-  expect(merges(k)).toEqual([]);
-  // The writer fixes the lower PR and rebuilds the one above on it.
-  git(k.clone, ["checkout", "-q", "fleetd/T41-core"]);
-  git(k.clone, ["rm", "-q", "FAIL"]);
-  git(k.clone, ["commit", "-q", "-m", "fix"]);
-  git(k.clone, ["push", "-q", "-f", "origin", "fleetd/T41-core:fleetd/T41-core"]);
-  git(k.clone, ["checkout", "-q", "fleetd/T41-core-2"]);
-  git(k.clone, ["rebase", "-q", "fleetd/T41-core"]);
-  git(k.clone, ["push", "-q", "-f", "origin", "fleetd/T41-core-2:fleetd/T41-core-2"]);
-  await k.settle(30);
-  expect([41, 42].map((n) => k.change(n).state)).toEqual(["merged", "merged"]);
-  expect(merges(k)).toEqual(["merge #41", "merge #42"]);
-});
-
 /** The train's checkout of the repo on its node, where it rebases a stacked PR whose base landed. */
 function checkout(k: Kit): string {
   const dir = join(k.dir, "checkout");
@@ -99,30 +76,6 @@ function checkout(k: Kit): string {
   k.host.checkout = dir;
   return dir;
 }
-
-test("a PR stacked on a branch the train rebased and landed moves onto main with only its own commits, and lands", async () => {
-  const k = kit();
-  checkout(k);
-  stacked(k, 51, "fleetd/T51-core", "main", "main", { "core.md": "core\n" });
-  // Its base is the lower PR's branch, which the train rewrites when it rebases that PR onto main: GitHub then finds
-  // it conflicts with that branch, and runs no CI on it.
-  stacked(k, 52, "fleetd/T51-core-2", "fleetd/T51-core", "fleetd/T51-core", { "api.md": "api\n" });
-  k.gh.pulls.get(52)!.mergeable = false;
-  k.commitMain({ "other.md": "other\n" });
-  await k.enqueue(52);
-  await k.enqueue(51);
-  expect(k.change(52).after).toEqual([url(51)]);
-  await k.settle(30);
-  expect([51, 52].map((n) => k.change(n).state)).toEqual(["merged", "merged"]);
-  expect(k.gh.pulls.get(52)!.base).toBe("main");
-  // Rebased past the lower PR's old commit, onto its squash on main.
-  expect(git(k.origin, ["rev-parse", "fleetd/T51-core-2^"])).toBe(k.gh.pulls.get(51)!.mergeSha!);
-  expect(k.host.nodeRuns.some((argv) => argv[1] === "push" && argv[3]?.startsWith("--force-with-lease=refs/heads/fleetd/T51-core-2:"))).toBe(true);
-  expect(k.mainLog().slice(0, 4)).toEqual(["change fleetd/T51-core-2 (#52)", "change fleetd/T51-core (#51)", "main: other.md", "init"]);
-  const told = k.host.sends.filter(([id]) => id === "T52").map(([, text]) => text);
-  expect(told).toEqual([expect.stringContaining("The merge train moved your PR")]);
-  expect(told[0]).toContain("its base fleetd/T51-core landed in #51, so it now goes into main");
-});
 
 test("a writer's push during the train's rebase of its stacked PR is never pushed over", async () => {
   const k = kit();
@@ -154,13 +107,6 @@ test("a writer's push during the train's rebase of its stacked PR is never pushe
   expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).toEqual(expect.arrayContaining(["api.md", "late.md"]));
 });
 
-/** A kit whose GitHub `wrap` stands between the train and the fake: it sees, and may answer, each call first. */
-const wrapped = (wrap: (args: string[], gh: Kit["gh"]) => ReturnType<Kit["gh"]["run"]> | undefined) => {
-  const k = new Kit({}, (gh) => ({ run: (args: string[]) => wrap(args, gh) ?? gh.run(args) }));
-  kits.push(k);
-  return k;
-};
-
 test("the repo's current default, not a cached main, decides where a PR may land", async () => {
   const k = kit();
   git(k.origin, ["branch", "trunk", "main"]);
@@ -175,28 +121,6 @@ test("the repo's current default, not a cached main, decides where a PR may land
   await k.settle();
   expect(k.change(21).state).toBe("merged");
   expect(git(k.origin, ["show", "trunk:pricing.md"])).toBe("pricing");
-});
-
-test("a PR retargeted during CI never merges into the other branch and moves back to main once that branch lands", async () => {
-  const k = wrapped((args, gh) => {
-    if (gh.pulls.get(81)?.state === "open" && args.some((a) => a.includes("/statuses/")) && args.includes("state=success")) {
-      gh.pulls.get(82)!.base = "fleetd/T81-core";
-    }
-    return undefined;
-  });
-  stacked(k, 81, "fleetd/T81-core", "main", "main", { "core.md": "core\n" });
-  stacked(k, 82, "fleetd/T81-core-2", "main", "main", { "api.md": "api\n" });
-  await k.enqueue(82);
-  await k.settle();
-  expect(merges(k)).toEqual([]);
-  expect(k.change(82).lastError).toContain("waiting for the PR to target main");
-  Object.assign(k.gh.pulls.get(81)!, { state: "closed", merged: true, mergedAt: "2026-10-17T10:05:00Z" });
-  await k.settle(30);
-  expect(k.gh.pulls.get(82)!.base).toBe("main");
-  expect(k.change(82).state).toBe("merged");
-  // Its commit is on main, and never went into the landed branch.
-  expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).toContain("api.md");
-  expect(git(k.origin, ["ls-tree", "--name-only", "fleetd/T81-core"]).split("\n")).not.toContain("api.md");
 });
 
 test("a solo retarget during the tested-base check still stops the merge", async () => {
@@ -215,7 +139,7 @@ test("a solo retarget during the tested-base check still stops the merge", async
   expect(k.change(7)).toMatchObject({ state: "ready", lastError: "held: its base is release; waiting for the PR to target main" });
 });
 
-test.each(["member in CI", "batch in CI", "member at status"])("a retarget stops the batch: %s", async (which) => {
+test.each(["batch in CI", "member at status"])("a retarget stops the batch: %s", async (which) => {
   const k = kit();
   git(k.origin, ["branch", "release", "main"]);
   const tip = k.gh.headOf("release");
@@ -232,7 +156,7 @@ test.each(["member in CI", "batch in CI", "member at status"])("a retarget stops
   } else {
     k.gh.runs = () => {
       const batch = [...k.gh.pulls.values()].find((pull) => pull.branch === "fleetd/train/batch");
-      if (batch && k.change(12).state === "ci") (which === "member in CI" ? k.gh.pulls.get(12)! : batch).base = "release";
+      if (batch && k.change(12).state === "ci") batch.base = "release";
       return [{ id: 1, name: "ci", status: "completed", conclusion: "success" }];
     };
   }

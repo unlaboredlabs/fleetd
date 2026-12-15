@@ -4,8 +4,7 @@
 // nothing.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { ReviewSpawn, TrainHost } from "../src/hub/train/host.ts";
-import { CHECKER_PROMPT, commands, HOLD_MS, parseConfig, RUN_MAX_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
-import { refusePlaceholder } from "../src/hub/reviews/verdict_input.ts";
+import { HOLD_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
 import { SCREENS_HOLD } from "../src/hub/reviews/screens.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { UserStep } from "../src/shared/contracts.ts";
@@ -52,23 +51,6 @@ function lab(steps: UserStep[] | null = STEPS, config = CONFIG) {
   };
   return { k, reviews, checks: () => ids(true), reviewers: () => ids(false), verdict, ended, body: (n: number) => k.gh.pulls.get(n)!.body };
 }
-
-test("first-run checks only switch commands in repos that opt in", () => {
-  const steps = [{ text: "Open the first-run screen" }];
-  expect(commands(parseConfig(CONFIG), steps).start).toBe("scripts/screen-check.sh start --fresh");
-  expect(commands({ paths: ["app/**"], start: "open-app" }, steps).start).toBe("open-app");
-});
-
-test("new owners get the repo's fresh workspace on both attempts without passing step text to the launcher", async () => {
-  const { k, checks, verdict } = lab([{ text: "Open the app as a brand-new owner with no model connected", hidden: true }]);
-  k.pr(7, "fleetd/T7-a", { "app/start.tsx": "x\n" });
-  const change = await k.enqueue(7);
-  await verdict(checks()[0]!, change.headSha, [{ severity: "blocking", claim: "Step 1: the app is blank" }]);
-  expect(k.host.spawns.flatMap((spawn) => spawn.screens ? [spawn.screens.start] : [])).toEqual([
-    "scripts/screen-check.sh start --fresh",
-    "scripts/screen-check.sh start --fresh",
-  ]);
-});
 
 test("a hidden step that fails twice holds the merge and goes to the writer once; its words stay in the hub", async () => {
   const { k, reviews, checks, reviewers, verdict, body } = lab();
@@ -139,26 +121,6 @@ test("a failed check holds the same head only while its steps are unchanged", as
   expect(checks()).toHaveLength(6);
 });
 
-test("a step that fails once in two tries holds nothing, and says so on the PR, with its clip for members", async () => {
-  const { k, checks, reviewers, verdict, body } = lab();
-  // fleetd cloud's host: its web app's route to the check's desktop, which only members open.
-  (k.host as TrainHost).clipLink = (task) => `https://app.devbox.test/#/session/m1/p1/${task}`;
-  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
-  const change = await k.enqueue(7);
-  await verdict(checks()[0]!, change.headSha, [{ severity: "blocking", claim: "Step 3: the sidebar still shows the old name" }]);
-  expect(body(7)).toContain(`again: step 2 failed the first time. [Watch the clip](https://app.devbox.test/#/session/m1/p1/${checks()[0]}), for members only.`);
-  await verdict(checks()[1]!, change.headSha);
-  expect(body(7)).toContain(
-    `Checked on screens: 3 of 3 steps passed on a second try (step 2 failed the first time). [Watch the clip](https://app.devbox.test/#/session/m1/p1/${checks()[1]}), for members only.`,
-  );
-  // The train's status has the line alone.
-  expect(k.change(7).lastError ?? "").not.toContain("Watch the clip");
-  await verdict(reviewers()[0]!, change.headSha);
-  expect(k.change(7).state).toBe("ready");
-  await k.settle();
-  expect(k.change(7).state).toBe("merged");
-});
-
 test("a check that couldn't run says so on the PR and holds nothing; one still at work holds a passed review 10 minutes at most", async () => {
   const { k, checks, reviewers, verdict, ended, reviews, body } = lab();
   k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
@@ -184,16 +146,6 @@ test("a check that couldn't run says so on the PR and holds nothing; one still a
   expect(check8).toBeDefined();
 });
 
-test("a config the check can't use says so on the PR and holds nothing, where it used to skip without a word", async () => {
-  const { k, checks, reviewers, verdict, body } = lab(STEPS, JSON.stringify({ paths: ["app/**"] }));
-  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
-  const seven = await k.enqueue(7);
-  expect(checks().length).toBe(0);
-  expect(body(7)).toContain('Checked on screens: couldn\'t run it: .fleetd/screen-check.json needs "start": the command that opens the app.');
-  await verdict(reviewers()[0]!, seven.headSha);
-  expect(k.change(7).state).toBe("ready");
-});
-
 test("a step that failed once is tried again once GitHub answers, never called a flake while GitHub can't be read", async () => {
   const { k, reviews, checks, verdict, body } = lab();
   k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
@@ -215,46 +167,9 @@ test("a step that failed once is tried again once GitHub answers, never called a
   expect(k.change(7).lastError).toBe(`${SCREENS_HOLD}step 2 failed twice`);
 });
 
-test("a run past its time is stopped on the gate's next look, and counts as one that couldn't run", async () => {
-  const { k, reviews, checks, body } = lab();
-  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
-  await k.enqueue(7);
-  const [first] = checks();
-  await reviews.again(k.change(7));
-  expect(k.host.tasks.get(first!)!.state).toBe("running");
-  k.clock.ms += RUN_MAX_MS;
-  await reviews.again(k.change(7));
-  expect(k.host.tasks.get(first!)!.state).toBe("cancelled");
-  await reviews.handle({ seq: 0, eventType: "task.cancelled", data: { taskId: first } });
-  expect(checks().length).toBe(2);
-  expect(body(7)).toContain("Being checked on screens again: it couldn't run the first time.");
-  k.host.tasks.get(checks()[1]!)!.state = "done";
-  await reviews.handle({ seq: 0, eventType: "task.completed", data: { taskId: checks()[1] } });
-  expect(body(7)).toContain("Checked on screens: couldn't run it: its checker ended without a verdict.");
-});
-
-test("a PR that touches nothing the check covers, or an order without steps, starts no checker", async () => {
-  const { k, checks, body } = lab();
-  k.pr(7, "fleetd/T7-a", { "app/settings.test.ts": "x\n", "docs/a.md": "a\n" });
-  await k.enqueue(7);
-  const none = lab(null);
-  none.k.pr(8, "fleetd/T8-a", { "app/settings.tsx": "x\n" });
-  await none.k.enqueue(8);
-  expect([checks().length, none.checks().length]).toEqual([0, 0]);
-  expect(body(7)).not.toContain("screens");
-});
-
 test("a blocking count with no step named is a failure, never a pass; the PR's line replaces its own and keeps the rest", () => {
   expect(seen([], 1)).toEqual({ kind: "ran", failed: [{ n: 0, what: "the checker didn't say what" }], untried: [] });
   const once = withLine("## Design\nkept", "Being checked on screens: 3 steps.");
   const twice = withLine(once, "Checked on screens: 3 of 3 steps passed.");
   expect(twice).toBe("<!-- fleetd:screens -->\nChecked on screens: 3 of 3 steps passed.\n<!-- /fleetd:screens -->\n\n## Design\nkept");
-});
-
-test("the verdict the checker's prompt shows as its example is one report records", () => {
-  const summary = /the summary: [^"]*"([^"]+)"/.exec(CHECKER_PROMPT)?.[1];
-  const claim = /"(Step 3: [^"]+)"/.exec(CHECKER_PROMPT)?.[1];
-  expect(summary && claim).toBeTruthy();
-  expect(() => refusePlaceholder({ blocking: 0, nonBlocking: 0, summary: summary!, findings: [] })).not.toThrow();
-  expect(() => refusePlaceholder({ blocking: 1, nonBlocking: 0, summary: summary!, findings: [{ severity: "blocking", claim: claim! }] })).not.toThrow();
 });

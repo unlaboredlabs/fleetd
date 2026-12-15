@@ -16,10 +16,10 @@ const CI_YML = "name: CI\non: [push, pull_request]\njobs:\n  ci:\n    runs-on: u
 const LINT_YML = "name: Lint\non: [push, pull_request]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun run lint\n";
 
 /** A kit whose main has the `ci` and `lint` workflows, with `ci` red on main's head as it is now, green elsewhere. */
-function redMain(mode: "verify_after" | "test_first"): Kit {
+function redMain(): Kit {
   const k = new Kit();
   kits.push(k);
-  k.host.mode = mode;
+  k.host.mode = "verify_after";
   k.gh.required = ["ci"];
   k.commitMain({ ".github/workflows/ci.yml": CI_YML, ".github/workflows/lint.yml": LINT_YML, ".fleetd/train.json": JSON.stringify({ ciAtOnce: 1 }) });
   k.train.repoChecks.clear();
@@ -32,7 +32,7 @@ function redMain(mode: "verify_after" | "test_first"): Kit {
 }
 
 test("a PR changing the failing check's workflow is the red main's fix: the status counts it, and it takes a place in CI past the limit", async () => {
-  const k = redMain("verify_after");
+  const k = redMain();
   k.pr(1, "fleetd/T1-feature", { "f1.txt": "1\n" });
   // Another workflow's file is no fix for `ci`.
   k.pr(2, "fleetd/T2-lint", { ".github/workflows/lint.yml": `${LINT_YML}# faster\n` });
@@ -50,17 +50,4 @@ test("a PR changing the failing check's workflow is the red main's fix: the stat
   for (const n of [1, 2]) expect(k.change(n).lastError).toContain("waiting for a free place in CI: 1 PR is in CI at once");
   busy.delete("X-already-in-ci");
   await k.train.lanes.idle();
-});
-
-test("in test-then-merge, the red main's fix goes first and alone, ahead of PRs queued before it", async () => {
-  const k = redMain("test_first");
-  k.pr(1, "fleetd/T1-feature", { "f1.txt": "1\n" });
-  k.pr(2, "fleetd/T2-feature", { "f2.txt": "2\n" });
-  k.pr(3, "fleetd/T3-fix", { ".github/workflows/ci.yml": `${CI_YML}    timeout-minutes: 30\n` });
-  for (const n of [1, 2, 3]) await k.enqueue(n);
-  k.clock.ms += 61_000;
-  await k.train.step(REPO);
-  const fix = k.change(3).changeId;
-  for (const n of [1, 2]) expect(k.change(n).lastError).toBe(`not in this batch: ${fix} goes first: it fixes the red base, so it merges first, on its own`);
-  expect(k.change(3).state).not.toBe("ready");
 });

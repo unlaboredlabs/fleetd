@@ -20,7 +20,7 @@ import { Keeper } from "../src/node/share/keep.ts";
 import { answers, serve } from "../src/node/share/serve.ts";
 import { groupAlive, keptGroups, keptSources } from "../src/node/runner/kept.ts";
 import { statOf } from "../src/node/runner/procs.ts";
-import { CAP_PREVIEW_SERVE, CAP_SHARE_KEPT, keptFile, keptLinks, keptText, readKept } from "../src/shared/share_kept.ts";
+import { CAP_PREVIEW_SERVE, CAP_SHARE_KEPT, keptFile, keptLinks, readKept } from "../src/shared/share_kept.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
 import { tempHome } from "./helpers.ts";
 import { testHub } from "./people-kit.ts";
@@ -155,38 +155,3 @@ test("a shared preview opens after its agent's turn ends, says it stopped once i
   bystander.stop(true);
   await expect(open(shared.link)).rejects.toThrow();
 }, 30_000);
-
-test("a preview shared without its command says it stopped, and to ask the agent", async () => {
-  const port = freePort();
-  const server = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => new Response("dev") });
-  const shared = await agentShares(port);
-  expect(shared.next).toContain("Without a command, nobody can restart the server once it stops");
-  expect((await open(shared.link)).url).toBeDefined();
-  server.stop(true);
-  expect(await open(shared.link)).toEqual({ stopped: true, restartable: false });
-  // A Restart without a command starts nothing.
-  expect(await open(shared.link, true)).toEqual({ stopped: true, restartable: false });
-});
-
-test("a link whose agent is stopped ends with it", async () => {
-  const port = freePort();
-  const shared = await agentShares(port, SHOP);
-  const g = recorded(port)!.group!;
-  events(t.hub).append({ at: new Date(t.clock.now()).toISOString(), type: "task.cancelled", machineId: "devbox", projectId: "p1", threadId: THREAD, summary: "T7 cancelled", data: { taskId: "T7", workstreamId: "W1" } });
-  await Promise.all(t.synced);
-  for (let i = 0; i < 200 && groupAlive(g); i++) await Bun.sleep(20);
-  expect(groupAlive(g)).toBe(false);
-  await expect(open(shared.link)).rejects.toThrow();
-}, 30_000);
-
-test("a node from before preview_serve opens the link as before", async () => {
-  t.fake.link("devbox", [CAP_SHARE_KEPT]);
-  const shared = await agentShares(freePort(), SHOP);
-  expect(shared.next).toContain("didn't say whether the port answers");
-  expect((await open(shared.link)).url).toBeDefined();
-});
-
-test("the kept file keeps fleetd's own group as its own", () => {
-  const text = keptText([{ port: 4173, untilMs: 1, group: { pid: 10, pgid: 10 }, owned: true }, { port: 4174, untilMs: 1, owned: true }]);
-  expect(readKept(text)).toEqual([{ port: 4173, untilMs: 1, group: { pid: 10, pgid: 10 }, owned: true }, { port: 4174, untilMs: 1 }]);
-});

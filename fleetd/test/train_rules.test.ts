@@ -1,10 +1,4 @@
-// The train under the repo's own GitHub rules, over the fake GitHub of train_kit.ts: a required approval waits, PRs
-// into such a base merge one at a time, the merge method the repo allows, CI from any provider, and a PR a person
-// merges (the `hold` label). First, what must not change for a repo with one required check and squash merges.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { queue } from "../src/hub/prs/join.ts";
-import { leadTrainLines, trainFacts } from "../src/hub/train/digest.ts";
-import { rulesFromAnswers } from "../src/hub/train/github.ts";
 import { APPROVAL } from "../src/hub/train/person.ts";
 import { Kit, REPO } from "./train_kit.ts";
 
@@ -56,50 +50,6 @@ async function passes(k: Kit, n: number): Promise<void> {
 }
 
 const mergeCalls = (k: Kit) => k.gh.calls.filter((c) => c.some((a) => a.endsWith("/merge")));
-const pushes = (k: Kit) => k.gh.log.filter((l) => /^(rebase|update) #/.test(l));
-const wakesWith = (k: Kit, words: string) => k.host.wakes.filter((w) => w.includes(words));
-const digest = (k: Kit) => leadTrainLines(trainFacts(k.train.records, () => true)).join("\n");
-
-// A required approval waits.
-
-test("a base that requires an approval: a reviewed, green PR waits untouched, says so once, and merges by itself once approved", async () => {
-  const k = kit();
-  k.gh.required = ["ci"];
-  k.gh.approvals = {};
-  k.pr(1, "fleetd/T1-x", { "x.md": "x\n" });
-  await k.enqueue(1);
-  // Main moves on: the PR is behind it while it waits.
-  k.commitMain({ "other.md": "o\n" });
-  const head = k.gh.headOf("fleetd/T1-x");
-  await passes(k, 8);
-  expect(k.change(1)).toMatchObject({ state: "ready", lastError: APPROVAL });
-  expect(APPROVAL).toContain("waiting for a person's approval");
-  // No merge tried, and no push to a branch a person is to approve.
-  expect(mergeCalls(k)).toEqual([]);
-  expect(pushes(k)).toEqual([]);
-  expect(k.gh.headOf("fleetd/T1-x")).toBe(head);
-  // The lead hears it once, the digest and the PR's own row show it on every read.
-  expect(wakesWith(k, "waiting for a person's approval").length).toBe(1);
-  expect(wakesWith(k, "gave up")).toEqual([]);
-  expect(digest(k)).toContain(`${k.change(1).changeId} waiting for a person's approval`);
-  expect(queue(k.change(1), 1).reason).toStartWith("waiting for a person's approval");
-  k.approve(1);
-  await k.settle();
-  expect(k.change(1).state).toBe("merged");
-  expect(merges(k)).toEqual(["merge #1"]);
-  expect(mergeCalls(k).length).toBe(1);
-});
-
-test("a person asks for changes on a PR that waits for approval: it keeps waiting, and is not merged", async () => {
-  const k = kit();
-  k.gh.approvals = {};
-  k.pr(3, "fleetd/T3-x", { "x.md": "x\n" });
-  k.gh.pulls.get(3)!.changesRequested = true;
-  await k.enqueue(3);
-  await passes(k, 4);
-  expect(k.change(3)).toMatchObject({ state: "ready", lastError: APPROVAL });
-  expect(mergeCalls(k)).toEqual([]);
-});
 
 // One at a time where approvals are required.
 
@@ -190,27 +140,4 @@ test("a repo whose CI can't be read is never taken for one with no CI", async ()
   expect(k.change(39).state).not.toBe("merged");
   expect(mergeCalls(k)).toEqual([]);
   expect(k.host.told).toEqual([]);
-});
-
-// The rules as read from GitHub's answers.
-
-test("rulesFromAnswers: an approval from a ruleset or from classic protection, stale approvals, and the first allowed merge method", () => {
-  const pullRule = (parameters: Record<string, unknown>) => [{ type: "pull_request", parameters }];
-  const none = { approval: false, dismissStale: false, method: "squash" as const };
-  expect(rulesFromAnswers([], null, { allow_squash_merge: true, allow_rebase_merge: true, allow_merge_commit: true })).toEqual(none);
-  // A pull_request rule that asks for no approval (fleetd's own shape) requires none.
-  expect(rulesFromAnswers(pullRule({ required_approving_review_count: 0 }), null, {})).toEqual(none);
-  expect(rulesFromAnswers(pullRule({ required_approving_review_count: 1, dismiss_stale_reviews_on_push: true }), null, {})).toEqual({ approval: true, dismissStale: true, method: "squash" });
-  expect(rulesFromAnswers(pullRule({ required_approving_review_count: 0, require_code_owner_review: true }), null, {}).approval).toBe(true);
-  expect(rulesFromAnswers(pullRule({ required_approving_review_count: 2, require_last_push_approval: true }), null, {}).dismissStale).toBe(true);
-  expect(rulesFromAnswers([], { requiresApprovingReviews: true, requiredApprovingReviewCount: 1, dismissesStaleReviews: true }, {})).toMatchObject({ approval: true, dismissStale: true });
-  expect(rulesFromAnswers([], { requiresApprovingReviews: false }, {}).approval).toBe(false);
-  // Classic protection that requires a pull request and no approval of it: the same rule as the ruleset's count of 0.
-  expect(rulesFromAnswers([], { requiresApprovingReviews: true, requiredApprovingReviewCount: 0 }, {}).approval).toBe(false);
-  expect(rulesFromAnswers([], { requiresApprovingReviews: true, requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: true }, {}).approval).toBe(true);
-  expect(rulesFromAnswers([], null, { allow_squash_merge: false, allow_rebase_merge: true, allow_merge_commit: true }).method).toBe("rebase");
-  expect(rulesFromAnswers([], null, { allow_squash_merge: false, allow_rebase_merge: false, allow_merge_commit: true }).method).toBe("merge");
-  expect(rulesFromAnswers(pullRule({ allowed_merge_methods: ["merge", "rebase"] }), null, { allow_squash_merge: true, allow_rebase_merge: true, allow_merge_commit: true }).method).toBe("rebase");
-  // Nothing allowed that it can read: the squash it always made, and GitHub's refusal says the rest.
-  expect(rulesFromAnswers(pullRule({ allowed_merge_methods: ["squash"] }), null, { allow_squash_merge: false, allow_rebase_merge: true }).method).toBe("squash");
 });

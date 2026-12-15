@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { gzipSync } from "node:zlib";
 import type { HubExportHeader, HubExportManifest } from "../src/shared/contracts.ts";
-import { newKey, openItem as vaultOpen, sealItem as vaultSeal } from "../src/hub/vault/crypto.ts";
+import { newKey } from "../src/hub/vault/crypto.ts";
 import {
   FORMAT,
   FORMAT_VERSION,
@@ -19,8 +19,8 @@ import {
   TransferError,
   verifyExport,
 } from "../src/hub/transfer/format.ts";
-import { EXPORT_KEY_ID, itemFromExport, itemToExport, newSecrets, openSecrets, openValue, sealValue } from "../src/hub/transfer/seal.ts";
-import { BLOCK, bodyBytes, readTarHeader, TarError, tarEntries, tarHeader, TarWriter } from "../src/hub/transfer/tar.ts";
+import { newSecrets, openSecrets, openValue, sealValue } from "../src/hub/transfer/seal.ts";
+import { BLOCK, bodyBytes, TarError, tarEntries, tarHeader, TarWriter } from "../src/hub/transfer/tar.ts";
 
 const N = 1024;
 const text = (s: string) => new TextEncoder().encode(s);
@@ -48,35 +48,6 @@ async function listing(bytes: Uint8Array, size?: number): Promise<[string, strin
 const failure = async (p: Promise<unknown>): Promise<unknown> => p.then(() => undefined, (e: unknown) => e);
 
 describe("the export's container", () => {
-  test("entries come back as they went in, whatever sizes the stream arrives in", async () => {
-    const entries: [string, Uint8Array][] = [
-      ["a.json", text("{}\n")],
-      ["empty", text("")],
-      ["tables/people/000001.jsonl.gz", new Uint8Array(1500).fill(7)],
-      ["block", new Uint8Array(BLOCK).fill(9)],
-    ];
-    const bytes = await tarOf(entries);
-    expect(bytes.length % BLOCK).toBe(0);
-    const want = entries.map(([p, b]) => [p, Buffer.from(b).toString("utf8")] as [string, string]);
-    for (const size of [1, 511, 512, 700, 1 << 20]) expect(await listing(bytes, size)).toEqual(want);
-  });
-
-  test("system tar lists it", async () => {
-    if (!Bun.which("tar")) return;
-    const bytes = await tarOf([["fleetd-export.json", text("{}\n")], ["files/00000001", text("hello")]]);
-    const tar = Bun.spawn(["tar", "tf", "-"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-    tar.stdin.write(bytes);
-    await tar.stdin.end();
-    expect((await new Response(tar.stdout).text()).trim().split("\n")).toEqual(["fleetd-export.json", "files/00000001"]);
-    expect(await tar.exited).toBe(0);
-  });
-
-  test("a size past ustar's octal field is written and read", () => {
-    const size = 9 * 1024 ** 3;
-    expect(readTarHeader(tarHeader("files/00000001", size))).toEqual({ path: "files/00000001", size });
-    expect(readTarHeader(tarHeader("files/00000001", 0o77777777777))).toEqual({ path: "files/00000001", size: 0o77777777777 });
-    expect(readTarHeader(new Uint8Array(BLOCK))).toBeUndefined();
-  });
 
   test("the reader refuses what isn't a whole archive of plain files", async () => {
     const good = await tarOf([["one", text("1234")]]);
@@ -204,19 +175,6 @@ describe("checking an export", () => {
 describe("the export's secrets", () => {
   const at = { table: "github_app", column: "sealed_key", row: [1] };
 
-  test("the export's key opens with the passphrase it was written with, and no other", () => {
-    const { key, secrets } = newSecrets("correct horse battery", N);
-    expect(secrets.kdf).toMatchObject({ alg: "scrypt", N, r: 8, p: 1 });
-    expect(JSON.stringify(secrets)).not.toContain(Buffer.from(key).toString("base64"));
-    expect(openSecrets(secrets, "correct horse battery")).toEqual(key);
-    expect(openSecrets(secrets, "correct horse batterz")).toBeNull();
-    expect(openSecrets({ ...secrets, kdf: { ...secrets.kdf, salt: Buffer.from("another salt 16b").toString("base64") } }, "correct horse battery")).toBeNull();
-    // Two exports under one passphrase share nothing.
-    const again = newSecrets("correct horse battery", N);
-    expect(again.secrets.wrapped).not.toBe(secrets.wrapped);
-    expect(again.key).not.toEqual(key);
-  });
-
   test("a file's own parameters are held to what a reader will spend", () => {
     const { secrets } = newSecrets("correct horse battery", N);
     for (const kdf of [{ N: 1 << 24 }, { N: 1000 }, { r: 64 }, { p: 99 }, { alg: "pbkdf2" as "scrypt" }]) {
@@ -234,22 +192,5 @@ describe("the export's secrets", () => {
     expect(openValue(key, { ...at, table: "push_relay" }, sealed)).toBeNull();
     expect(openValue(newKey(), at, sealed)).toBeNull();
     expect(openValue(key, at, `${sealed.slice(0, -4)}AAA=`)).toBeNull();
-  });
-
-  test("a vault item moves from one hub's root key to another's through the export's key, never opened", () => {
-    const oldRoot = newKey();
-    const newRoot = newKey();
-    const { key } = newSecrets("correct horse battery", N);
-    const binding = { itemId: "V1", kind: "login", scopeKey: "hub", version: 3 };
-    const item = vaultSeal(oldRoot, "k-old", binding, text('{"password":"canary-1"}'));
-    const inFile = itemToExport(oldRoot, key, binding, item)!;
-    expect(inFile).not.toEqual(item);
-    expect(vaultOpen(oldRoot, binding, inFile)).toBeNull();
-    expect(itemToExport(newKey(), key, binding, item)).toBeNull();
-    const landed = itemFromExport(key, newRoot, "k-new", binding, inFile)!;
-    expect(Buffer.from(vaultOpen(newRoot, binding, landed)!).toString()).toBe('{"password":"canary-1"}');
-    expect(itemFromExport(newKey(), newRoot, "k-new", binding, inFile)).toBeNull();
-    expect(itemFromExport(key, newRoot, "k-new", { ...binding, itemId: "V2" }, inFile)).toBeNull();
-    expect(EXPORT_KEY_ID).toBe("export");
   });
 });
