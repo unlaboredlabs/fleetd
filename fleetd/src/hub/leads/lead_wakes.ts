@@ -2,6 +2,7 @@
 // single message, the code-rendered digest then one event line per trigger (`events`).
 import { confirmAsk, setFact } from "../chat/asks.ts";
 import { chat } from "../chat/index.ts";
+import { state as tellChat } from "../chat/flow.ts";
 import type { ProjectRef, ThreadRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
@@ -392,6 +393,7 @@ export class LeadWakes {
       .query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2 AND payer_turn IS NOT ?1")
       .run(why.message, workstreamNumber(work.workstreamId)).changes > 0);
     if (told.length === 0) return;
+    tellChat(this.hub, r);
     const titles = told.map((work) => `“${work.title}”`).join(", ");
     chat(this.hub).activity(r, { kind: "lead", tone: "warning", label: `${why.message} ${titles} ${told.length === 1 ? "waits" : "wait"} for them.`, detail: why.fix });
   }
@@ -719,6 +721,7 @@ export class LeadWakes {
     // Queued, the write keeps the orders it carries, an agent's result or question for one too: dropped undelivered, each
     // is owed again (`givenBack`).
     const carried = triggers.flatMap((t) => (carries(t) ? [t.workstreamId!] : []));
+    const waited = carried.some(id => payerTurn(this.hub, id)?.startsWith("Waiting for "));
     if (queued && request !== undefined) {
       for (const id of carried) this.hub.db.conn.query("UPDATE workstreams SET payer_turn = ?1 WHERE n = ?2").run(`${QUEUED}${request}`, workstreamNumber(id));
       const owes = new Set([...carried, ...triggers.flatMap((t) =>
@@ -726,6 +729,7 @@ export class LeadWakes {
       this.hub.db.conn.query("UPDATE lead_run_inputs SET owes = ?1 WHERE machine_id = ?2 AND project_id = ?3 AND thread_machine = ?4 AND thread_id = ?5 AND run_id = ?6")
         .run(JSON.stringify([...owes]), r.machineId, r.projectId, thread.machineId, thread.threadId, sendRunId(thread, request));
     } else this.taken(carried);
+    if (waited) tellChat(this.hub, r);
     this.wakeOwed(r);
     for (const trigger of triggers) if (trigger.kind === "line") trigger.reviewLimit?.accepted();
     redTaken(this.hub, alerts, request);

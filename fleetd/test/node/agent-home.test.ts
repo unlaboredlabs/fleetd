@@ -238,6 +238,17 @@ test("a login shell in the agent's home reads the person's shell setup as in the
   expect(spawnSync("bash", ["-lc", 'echo "$AGENTS_OWN"'], { env: { PATH: "/usr/bin:/bin", HOME: dir }, encoding: "utf8" }).stdout.trim()).toBe("1");
 });
 
+test("nested login profiles restore the agent's home and then the Mac job's home", () => {
+  const dev = join(person.dir, "nested-person");
+  mkdirSync(dev);
+  writeFileSync(join(dev, ".profile"), 'echo "$HOME"\n');
+  const agent = prepareAgentHome(join(person.dir, "nested-agent"), dev);
+  writeFileSync(join(agent, ".profile"), 'echo "$HOME"\n', { flag: "a" });
+  const job = prepareAgentHome(join(person.dir, "nested-job"), agent);
+  const out = spawnSync("bash", ["-lc", 'echo "$HOME"'], { env: { PATH: "/usr/bin:/bin", HOME: job }, encoding: "utf8" });
+  expect(out.stdout).toBe(`${dev}\n${agent}\n${job}\n`);
+});
+
 test("only developer tools' caches and sign-ins are linked: another app's files under .cache, configstore and Library/Caches are the agent's", () => {
   const p = join(person.dir, "cache-person");
   const apps = [".cache/my-app", ".config/configstore", "Library/Caches/my-app", ".local/share/my-app", ".config/my-app"];

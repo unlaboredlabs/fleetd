@@ -16,6 +16,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { accountFromKey, accountKey, accountOf, modelAccountKey } from "../../shared/account_key.ts";
 import { isSealedSecret } from "../approvals/sink.ts";
 import { administers, refOf } from "../people/roles.ts";
+import { resetText } from "../usage/state.ts";
 
 /** The one line work waits with when the person who asked for it has no Claude account to run it on. */
 const waitingFor = (plans: string) => (name: string, limited = false) =>
@@ -186,7 +187,12 @@ export class Setup {
         const retry = plans.find((way) => modelAccountKey(this.provider, way.account) === current.retry);
         if (retry) return { kind: "account", account: retry.account };
       }
-      return { kind: "refused", message: this.words.refusal(name, true), fix: "Work continues when a limit resets." };
+      const [until] = plans.flatMap(({ account }) => this.room(account, machine)?.until ?? []).sort();
+      const provider = this.provider === "google" ? "Google" : this.provider === "openai" ? "ChatGPT" : "Claude";
+      const message = until
+        ? `Waiting for ${name}'s ${provider} ${plans.length === 1 ? "account: at its limit" : "accounts: at their limit"} until ${resetText(until)}.`
+        : this.words.refusal(name, true);
+      return { kind: "refused", message, fix: "Work continues when a limit resets." };
     }
     // Set up, but not on this machine: refused there, never run on the machine's own login instead.
     const first = usable[0];

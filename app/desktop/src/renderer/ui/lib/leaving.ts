@@ -41,7 +41,9 @@ export function useLeavers<T>(items: readonly T[] | undefined, keyOf: (item: T) 
   if (seen.items !== items || seen.view !== view) {
     const prev = seen.items;
     const moved = seen.view !== view || prev === undefined || items === undefined;
-    setSeen({ items, view, gone: moved ? [] : leavers(prev, items, keyOf, seen.gone) });
+    const next = moved ? [] : leavers(prev, items, keyOf, seen.gone);
+    const unchanged = next.length === seen.gone.length && next.every((row, index) => row === seen.gone[index]);
+    setSeen({ items, view, gone: unchanged ? seen.gone : next });
   }
   const { gone } = seen;
   useEffect(() => {

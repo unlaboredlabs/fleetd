@@ -2815,6 +2815,7 @@ export type ChatMessage = {
    * bubble (and while a message streams).
    */
   parts?: ChatPart[];
+  payerWait?: string;
   /** A human message: the person who wrote it. Absent from a hub before people. */
   person?: PersonRef;
   projectRef: ProjectRef;
@@ -8327,6 +8328,7 @@ export type ProjectChatState = {
   leadIdleAt?: Timestamp;
   /** The lead is mid-turn. */
   leadWorking: boolean;
+  orderWait?: string;
   /** The lead's last message waits for a human reply, or an inline item is open. */
   needsYou: boolean;
   /**
