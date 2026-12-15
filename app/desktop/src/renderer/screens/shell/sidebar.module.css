@@ -52,7 +52,7 @@
   /* It scrolls one way only. */
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-gutter: stable both-edges;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   /* The list's own moves (the first pin's place showing under a drag) never scroll it: a lifted chat's measures stay
      true. */
@@ -68,10 +68,11 @@
 }
 
 /* Nothing in a group counts past the list's own edges (a bot's picture is drawn on a canvas wider than itself, and in
-   the narrowest sidebar the right pin's reached 3 px past). Each gutter counts toward the inset; overlay scrollbars
-   take no space, so the group supplies the full inset there. */
+   the narrowest sidebar the right pin's reached 3 px past). Count only the space the scrollbar actually takes
+   toward the end inset, even when the browser doesn't reserve a gutter until the list scrolls. */
 .group {
-  padding-inline: max(0px, var(--space-2) - (var(--sidebar-w) - 100%) / 2);
+  --gutter: calc(var(--sidebar-w) - 100%);
+  padding-inline: max(var(--space-2), var(--gutter)) max(0px, var(--space-2) - var(--gutter));
   overflow-x: clip;
 }
 

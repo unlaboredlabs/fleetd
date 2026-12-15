@@ -22,15 +22,18 @@ test("sidebar highlights keep equal insets when the bot list starts scrolling", 
     const hovered = sidebar.getByRole("button", { name: /^inventory/ });
     await selected.click();
     await expect(selected).toHaveAttribute("aria-current", "page");
-    for (const height of [800, 460]) {
-      await page.setViewportSize({ width: 1024, height });
-      await hovered.hover();
-      const list = sidebar.locator("section[aria-label='Bots']").locator("..");
-      expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(height === 460);
-      const side = await sidebar.evaluate((el) => el.getBoundingClientRect());
-      for (const row of [selected, hovered]) {
-        const box = await row.evaluate((el) => el.getBoundingClientRect());
-        expect([box.left - side.left, side.right - box.right]).toEqual([8, 8]);
+    const list = sidebar.locator("section[aria-label='Bots']").locator("..");
+    for (const gutter of ["", "auto"]) {
+      await list.evaluate((el, value) => (el as HTMLElement).style.setProperty("scrollbar-gutter", value), gutter);
+      for (const height of [800, 460]) {
+        await page.setViewportSize({ width: 1024, height });
+        await hovered.hover();
+        expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(height === 460);
+        const side = await sidebar.evaluate((el) => el.getBoundingClientRect());
+        for (const row of [selected, hovered]) {
+          const box = await row.evaluate((el) => el.getBoundingClientRect());
+          expect([box.left - side.left, side.right - box.right]).toEqual([8, 8]);
+        }
       }
     }
   } finally {
