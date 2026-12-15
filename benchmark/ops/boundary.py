@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import errno
 import getpass
 import grp
+import hashlib
 import ipaddress
 import json
 import os
@@ -299,12 +300,10 @@ def collect_files(channel, order):
         stage = Path(scratch) / "raw"
         try:
             bench_sessions.collect(HOME / ".fleetd/node", order, stage)
-            files = sorted(stage.iterdir())
             status = 0
         except bench_sessions.Gaps:
-            files = [stage / "manifest.json"]
             status = 3
-        for file in files:
+        for file in sorted(stage.iterdir()):
             descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             try:
                 socket.send_fds(channel, [file.name.encode("ascii")], [descriptor])
@@ -321,12 +320,73 @@ def receive_files(channel, destination):
         require(len(descriptors) == 1, "missing transcript descriptor")
         with os.fdopen(descriptors[0], "rb") as source:
             require(not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
-                    and re.fullmatch(rb"manifest\.json|[0-9]{6}\.jsonl", name)
+                    and re.fullmatch(rb"(manifest|sessions)\.json|[0-9]{6}\.jsonl", name)
                     and stat.S_ISREG(os.fstat(source.fileno()).st_mode), "invalid transcript entry")
             with (destination / name.decode("ascii")).open("xb") as output:
                 os.fchmod(output.fileno(), 0o600)
                 shutil.copyfileobj(source, output)
-    require((destination / "manifest.json").is_file(), "collector did not produce a manifest")
+                output.flush()
+                os.fsync(output.fileno())
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def publish_marker(path, contents):
+    with tempfile.NamedTemporaryFile(dir=LOGS) as staged:
+        staged.write(contents.encode("utf-8"))
+        staged.flush()
+        os.fsync(staged.fileno())
+        os.link(staged.name, path)
+    sync_directory(LOGS)
+
+
+def handoff(reader, child):
+    trial = TRIAL.read_text()
+    repo = trial_id(trial)
+    final = LOGS / f"{repo}.transcripts"
+    roster = LOGS / f"{repo}.sessions.json"
+    done = LOGS / f"{repo}.DONE"
+    failed = LOGS / f"{repo}.FAILED.json"
+    require(not done.exists() and not failed.exists(), "export already has a receipt")
+    code = "refused"
+    missing = []
+    try:
+        _, order = export_order(sys.stdin.read(128), trial)
+        require(not final.exists() and not roster.exists(), "transcripts already exported")
+        code = "error"
+        reader.sendall(order.encode("ascii"))
+        with tempfile.TemporaryDirectory(dir=LOGS, prefix=f".{repo}.") as scratch:
+            stage = Path(scratch)
+            receive_files(reader, stage)
+            status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+            require(status in (0, 3), "transcript collection failed")
+            manifest = (stage / "manifest.json").read_bytes()
+            details = json.loads(manifest)
+            require(details["orderId"] == order and details["complete"] == (status == 0), "invalid handoff")
+            missing = details["gaps"]
+            require(status == 3 or (not missing and any(stage.glob("*.jsonl"))), "missing transcripts")
+            sessions = stage / "sessions.json"
+            roster_hash = hashlib.sha256(sessions.read_bytes()).hexdigest()
+            os.link(sessions, roster)
+            sessions.unlink()
+            sync_directory(stage)
+            stage.rename(final)
+            sync_directory(LOGS)
+        if status == 3:
+            code = "gaps"
+            raise SystemExit("incomplete transcript coverage")
+        publish_marker(done, f"sha256 {hashlib.sha256(manifest).hexdigest()} sessions {roster_hash}\n")
+    except (Exception, SystemExit) as error:
+        if not done.exists():
+            publish_marker(failed, json.dumps(dict(code=code, message=type(error).__name__, missing=missing)) + "\n")
+        raise SystemExit(f"STOP: export {code}") from None
+    print(f"Exported {repo}.transcripts")
 
 
 def become(uid):
@@ -336,35 +396,29 @@ def become(uid):
 
 
 def export():
-    repo, order = export_order(sys.stdin.read(128), TRIAL.read_text())
-    sys.stdin.close()
     reader, writer = socket.socketpair(type=socket.SOCK_SEQPACKET)
     child = os.fork()
     if child == 0:
         reader.close()
         try:
             become(UID)
+            sys.stdin.close()
+            order = writer.recv(128).decode("ascii")
+            if not order:
+                os._exit(1)
             os._exit(collect_files(writer, order))
         except BaseException:
             os._exit(1)
     writer.close()
     become(1000)
-    final = LOGS / f"{repo}.transcripts"
-    with tempfile.TemporaryDirectory(dir=LOGS, prefix=f".{repo}.") as scratch:
-        stage = Path(scratch)
+    try:
+        with reader:
+            handoff(reader, child)
+    finally:
         try:
-            with reader:
-                receive_files(reader, stage)
-        finally:
-            status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
-        if status == 3:
-            gaps = LOGS / f"{repo}.transcripts.gaps.{stage.suffix[1:]}"
-            stage.rename(gaps)
-            raise SystemExit(f"STOP: incomplete transcripts, see {gaps.name}/manifest.json")
-        require(status == 0 and any(stage.glob("*.jsonl")), "transcript collection failed")
-        require(not final.exists(), "transcripts already exported")
-        stage.rename(final)
-    print(f"Exported {repo}.transcripts")
+            os.waitpid(child, 0)
+        except ChildProcessError:
+            pass
 
 
 def units(config):
