@@ -23,12 +23,10 @@ export function withLeavers<T>(next: readonly T[], gone: readonly Gone<T>[]): Sh
   return out;
 }
 
-/** What left between `prev` and `next`, with where each was, plus what was leaving already and hasn't come back. */
-export function leavers<T>(prev: readonly T[], next: readonly T[], keyOf: (item: T) => string, already: readonly Gone<T>[] = []): Gone<T>[] {
+export function leavers<T>(prev: readonly T[], next: readonly T[], keyOf: (item: T) => string, already: readonly Gone<T>[] = []): readonly Gone<T>[] {
   const keys = new Set(next.map(keyOf));
   const left = prev.flatMap((item, index) => (keys.has(keyOf(item)) ? [] : [{ item, index }]));
-  const leftKeys = new Set(left.map((g) => keyOf(g.item)));
-  return [...already.filter((g) => !keys.has(keyOf(g.item)) && !leftKeys.has(keyOf(g.item))), ...left];
+  return left.length > 0 || already.some((row) => keys.has(keyOf(row.item))) ? left : already;
 }
 
 /**
@@ -42,8 +40,7 @@ export function useLeavers<T>(items: readonly T[] | undefined, keyOf: (item: T) 
     const prev = seen.items;
     const moved = seen.view !== view || prev === undefined || items === undefined;
     const next = moved ? [] : leavers(prev, items, keyOf, seen.gone);
-    const unchanged = next.length === seen.gone.length && next.every((row, index) => row === seen.gone[index]);
-    setSeen({ items, view, gone: unchanged ? seen.gone : next });
+    setSeen({ items, view, gone: next });
   }
   const { gone } = seen;
   useEffect(() => {
