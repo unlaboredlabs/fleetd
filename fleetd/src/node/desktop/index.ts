@@ -497,6 +497,7 @@ export class Desktops extends DesktopSessions implements Screens {
   /** A session ended: the Mac's lease and its claims go back, its last agent-desktop command stopped; its recording
    * goes to the hub, which has heard of its end. */
   protected override closed(session: Session): void {
+    if (session.kind === "mac" && isAgentsMac(this.node)) macHost(this.node).releaseDesktop(session.id);
     this.release(session);
     this.disk.send(session.id);
   }
@@ -578,9 +579,12 @@ export class Desktops extends DesktopSessions implements Screens {
     // Held while its recording opens: the only way in.
     this.starting.add(thread);
     let recording;
+    const host = isAgentsMac(this.node) ? macHost(this.node) : undefined;
     try {
+      await host?.holdDesktop(id);
       recording = await this.record(this.metaOf(id, thread, cwd, purpose, new Date().toISOString(), "mac"));
     } catch (e) {
+      host?.releaseDesktop(id);
       await lent.drop();
       throw e;
     } finally {

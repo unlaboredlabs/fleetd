@@ -11,6 +11,7 @@
 // in the mirror, only once the hub says the task ended (`ended`) and its jobs have ended. Only non-task sessions'
 // folders age out or go with the build caches while the disk is short (`relieve`), and a
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
+import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -31,7 +32,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { lstat, open, readdir, rm, stat } from "node:fs/promises";
+import { lstat, open, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, basename, isAbsolute, join } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
@@ -686,6 +687,8 @@ export class Host {
   xcodeData: string | undefined;
   /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
   cacheHome: string | undefined;
+  managedNode?: string;
+  inspectGradle = inspectGradle;
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
@@ -712,6 +715,7 @@ export class Host {
   /** The upkeep under way, which every caller shares (`housekeep`). */
   private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
   private readonly cacheTurns = new Map<string, Promise<unknown>>();
+  private readonly desktops = new Set<string>();
 
   constructor(
     /** `~/work`: each agent's folder, and `.mirrors/` of each project's snapshots. */
@@ -1217,13 +1221,8 @@ export class Host {
         for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
         this.jobs.delete(name);
         this.sims?.end(name);
-        try {
-          await rm(dir, { recursive: true, force: true });
-        } catch (error) {
-          if (errnoName(error) !== "EACCES") throw error;
-          await restoreDirectoryWrite(dir);
-          await rm(dir, { recursive: true, force: true });
-        }
+        if (this.managedNode) await reapEndedNode(dir, this.managedNode);
+        await removeEndedFolder(dir);
         return true;
       });
       if (!removed) return [];
@@ -1258,7 +1257,8 @@ export class Host {
       if (this.xcodeData && !busyJobs.size) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
       gone.push(
         ...(await relieve(this.root, this.xcodeData, busy, this.freeBytes, now, {
-          cacheHome: this.cacheHome,
+          cacheHome: this.desktops.size ? undefined : this.cacheHome,
+          inspectGradle: this.inspectGradle,
           pruneUnavailableSims: this.pruneUnavailableSims,
           busyJobs,
         })),
@@ -1271,6 +1271,16 @@ export class Host {
 
   housekeep(now = Date.now()): Promise<string[]> {
     return this.housekeepWithBytes(now).then((r) => r.gone);
+  }
+
+  holdDesktop(id: string): Promise<void> {
+    return inTurn(this.cacheTurns, "shared", async () => {
+      this.desktops.add(id);
+    });
+  }
+
+  releaseDesktop(id: string): void {
+    this.desktops.delete(id);
   }
 
   /** Free bytes where the agents' folders are; unknown reads as plenty. */
@@ -1401,7 +1411,44 @@ function relayOf(pid: number, log: string): boolean {
   return ps.stdout.toString().includes(log);
 }
 
-async function restoreDirectoryWrite(dir: string): Promise<void> {
+const loadPidPath = () => dlopen("/usr/lib/libproc.dylib", {
+  proc_pidpath: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+}).symbols.proc_pidpath;
+let pidPath: ReturnType<typeof loadPidPath> | undefined;
+
+function darwinExecutable(pid: number): string | undefined {
+  pidPath ??= loadPidPath();
+  const path = Buffer.alloc(4096);
+  const length = pidPath(pid, path, path.length);
+  return length > 0 ? path.toString("utf8", 0, length) : undefined;
+}
+
+export async function reapEndedNode(dir: string, binary: string, inspect = run, terminate: (pid: number) => void = (pid) => process.kill(pid, "SIGTERM"), executable = darwinExecutable): Promise<void> {
+  const columns = "pid=,ppid=,uid=,lstart=,comm=";
+  const rows = await inspect(["/bin/ps", "-A", "-o", columns]);
+  if (rows.code || rows.stderr) return;
+  for (const line of rows.stdout.split("\n")) {
+    const [id, parent, uid] = line.trim().split(/\s+/);
+    const pid = Number(id);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || parent !== "1" || Number(uid) !== process.getuid?.() || executable(pid) !== binary) continue;
+    const cwd = await inspect(["/usr/sbin/lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn0"]);
+    if (cwd.code || cwd.stderr || !cwd.stdout.split("\0").includes(`n${join(dir, "repo")}`)) continue;
+    const current = await inspect(["/bin/ps", "-p", String(pid), "-o", columns]);
+    if (current.code || current.stderr || current.stdout.trim().split(/\s+/).join(" ") !== line.trim().split(/\s+/).join(" ") || executable(pid) !== binary) continue;
+    try {
+      terminate(pid);
+    } catch (error) {
+      if (errnoName(error) !== "ESRCH") throw error;
+    }
+  }
+}
+
+async function removeEndedFolder(dir: string): Promise<void> {
+  try {
+    return await rm(dir, { recursive: true, force: true });
+  } catch (error) {
+    if (!["EACCES", "EPERM"].includes(errnoName(error) ?? "") || !(await lstat(dir)).isDirectory()) throw error;
+  }
   const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const info = await handle.stat();
@@ -1410,9 +1457,16 @@ async function restoreDirectoryWrite(dir: string): Promise<void> {
   } finally {
     await handle.close();
   }
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) await restoreDirectoryWrite(join(dir, entry.name));
+  let blocked: unknown;
+  for (const name of await readdir(dir)) {
+    try {
+      await removeEndedFolder(join(dir, name));
+    } catch (error) {
+      blocked ??= error;
+    }
   }
+  if (blocked) throw blocked;
+  await rmdir(dir);
 }
 
 /** A name fleetd gives an agent's folder: a task's id, or a session's. Only such a folder without `.used` is fleetd's. */
@@ -1554,7 +1608,29 @@ async function emptyDirContents(dir: string): Promise<boolean> {
   return removed;
 }
 
+async function inspectGradle(argv: string[]): Promise<string | undefined> {
+  const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return code === 0 && !stderr ? stdout : undefined;
+}
+
+async function clearIdleGradle(home: string, inspect = inspectGradle): Promise<boolean> {
+  const gradle = join(home, ".gradle");
+  const cache = join(gradle, "caches");
+  for (const dir of [gradle, cache]) {
+    const info = await lstat(dir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+  }
+  if (!(await readdir(cache)).length) return false;
+  const files = await inspect(["/usr/sbin/lsof", "-nP", "-Fn0"]);
+  if (!files?.includes("\0n/") || files.toLowerCase().includes("/.gradle")) return false;
+  const tools = await inspect(["/bin/ps", "-A", "-o", "comm="]);
+  if (!tools?.trim() || /(?:^|\/)(?:java[^/\n]*|gradle[^/\n]*|android[^/\n]*|kotlinc[^/\n]*|ninja|cmake|adb|sdkmanager|aapt2?)$/im.test(tools)) return false;
+  return emptyDirContents(cache);
+}
+
 export type RelieveOptions = {
+  inspectGradle?: typeof inspectGradle;
   /** Home directory on the agents' Mac where REBUILDABLE_CACHES live (absent on a person's own Mac). */
   cacheHome?: string;
   /** Prunes unavailable simulators (`xcrun simctl delete unavailable`); returns true when any were removed. */
@@ -1614,6 +1690,7 @@ export async function relieve(
       if (free() >= ROOM_FREE) return gone;
       if (await emptyDirContents(join(opts.cacheHome, c.rel))) note(c.label);
     }
+    if (free() < ROOM_FREE && await clearIdleGradle(opts.cacheHome, opts.inspectGradle).catch(() => false)) note("Gradle cache");
   }
   for (const f of idleAgents) {
     if (free() >= ROOM_FREE) return gone;
