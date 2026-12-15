@@ -2,6 +2,9 @@
   "name": "fleetd-bun",
   "private": true,
   "type": "module",
+  "patchedDependencies": {
+    "ssh2@1.17.0": "patches/ssh2-no-native.patch"
+  },
   "scripts": {
     "gen": "bun scripts/gen.ts && bun scripts/docs.ts && bun scripts/setup-fixtures.ts",
     "gen:check": "bun scripts/gen.ts --check && bun scripts/docs.ts --check && bun scripts/setup-fixtures.ts --check",
