@@ -47,6 +47,7 @@ import { spawnOutside } from "../../update/service.ts";
 import { lastTailscale } from "../actions/mcp_tailnet.ts";
 import { answer, CHECK_EVERY, every, type Fresh, overlay, takeUp } from "./grants.ts";
 import { Installing } from "./tools.ts";
+import { PodsInstall, roomForPods } from "./pods.ts";
 
 export { blocksSimulators, HOMEBREW_BINS } from "./checks.ts";
 export { checkedFile, GRANTS, healthFile, lastFullCheck, linkFile, readHealth, readLink, toolsDir, user } from "./common.ts";
@@ -150,6 +151,7 @@ export class AgentsMac {
   /** What a fresh process of the node was granted last: the grant checks say this, not the running process's own. */
   private fresh: Fresh | undefined;
   private readonly tools = new Installing();
+  private readonly pods = new PodsInstall();
   private awake: { release: () => void } | undefined;
   private readonly timers: Timer[] = [];
   private stopped = false;
@@ -234,7 +236,11 @@ export class AgentsMac {
       // Tailscale as the node's half-minute reading has it (actions/mcp_tailnet.ts), not read again: on Dec 4 an agent's
       // `Tailscale status` while it was disconnected brought its tunnel up only to set it Stopped.
       const tailscale = hasTailscale() ? lastTailscale() : undefined;
-      this.publish(runChecks(await readMac(typeof held === "string" ? held : undefined, this.tools.state, tailscale)));
+      const probe = await readMac(typeof held === "string" ? held : undefined, this.tools.state, tailscale);
+      if (this.stopped) return;
+      const report = runChecks(probe);
+      if (process.platform === "darwin") this.pods.check(report, probe.pods(), roomForPods(this.home));
+      this.publish(report);
       // A run of every check, not the grants alone republished: setup counts only these.
       try {
         writeFileSync(checkedFile(this.home), "");

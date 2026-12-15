@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cocoapods, commandLineTools, iosRuntime, tools, xcodeReady } from "../src/node/agents_mac/checks.ts";
 import { AgentsMac } from "../src/node/agents_mac/index.ts";
+import { PodsInstall } from "../src/node/agents_mac/pods.ts";
 import { ACCEPT, FIRST_LAUNCH } from "../src/node/agents_mac/xcode.ts";
 import { tempHome } from "./helpers.ts";
 
@@ -44,4 +45,29 @@ test("CocoaPods reports independently of pinned tools", () => {
   expect(tools({ kind: "ready", versions: "Node.js" }).state).toBe("ok");
   expect(cocoapods({ brew, brewAt: brew })).toMatchObject({ id: "cocoapods", state: "warn", command: `${brew} install cocoapods` });
   expect(cocoapods({ brewAt: brew, pod: { code: 0, out: "1.16.2" } }).state).toBe("ok");
+});
+
+test("Homebrew installs missing CocoaPods once, only after Xcode and disk checks, and leaves a manual fix on failure", async () => {
+  const calls: string[][] = [];
+  const installer = new PodsInstall(async (program, args, env) => {
+    calls.push([program, ...args, env?.NONINTERACTIVE ?? "", env?.HOMEBREW_NO_INSTALL_CLEANUP ?? ""]);
+    return { code: 1, out: "offline" };
+  });
+  const brew = "/opt/homebrew/bin/brew";
+  const missing = { brewAt: brew, brew };
+  const check = (room = true, toolsReady = true, pods = missing) => {
+    const row = cocoapods(pods);
+    const prerequisites = ["xcode", "command_line_tools"].map((id) => ({ id, message: id, state: "ok" as const }));
+    installer.check({ user: "lab", checks: toolsReady ? [row, ...prerequisites] : [row] }, pods, room);
+    return row;
+  };
+  check(false);
+  check(true, false);
+  check(true, true, { ...missing, brew: "/unexpected/brew" });
+  expect(calls).toHaveLength(0);
+  expect(check().command).toBeUndefined();
+  expect(check().message).toContain("Installing");
+  await Promise.resolve();
+  expect(check().command).toBe(`${brew} install cocoapods`);
+  expect(calls).toEqual([[brew, "install", "cocoapods", "1", "1"]]);
 });
