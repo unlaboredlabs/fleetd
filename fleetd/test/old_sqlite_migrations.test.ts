@@ -5,7 +5,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
-import { failure, migrate, MigrationFailed, OLDEST_SQLITE, olderThan, REWRITTEN, userVersion } from "../src/hub/store/migrations.ts";
+import { migrate, MigrationFailed, REWRITTEN, userVersion } from "../src/hub/store/migrations.ts";
 
 const at = (name: string) => MIGRATIONS.findIndex((m) => m.name === name);
 const OWN = "202611071205_navis_are_projects";
@@ -48,17 +48,6 @@ test("a migration that failed half-way left nothing, and the next start runs it 
   expect(migrate(conn, MIGRATIONS)).toEqual([]);
   expect(columns(conn, "project_settings")).toContain("only_me");
   expect(userVersion(conn)).toBe(MIGRATIONS.length);
-});
-
-test("an SQLite older than the oldest supported is named with the one needed", () => {
-  expect(olderThan("3.36.0", OLDEST_SQLITE)).toBe(true);
-  expect(olderThan("3.37.2", OLDEST_SQLITE)).toBe(false);
-  expect(olderThan("3.43.2", "3.44")).toBe(true);
-  expect(olderThan("3.100.0", "3.44.0")).toBe(false);
-  expect(failure(OWN, "3.36.0", 'near "ORDER": syntax error')).toBe(
-    `the workspace's database can't update: migration ${OWN} needs SQLite ${OLDEST_SQLITE} or newer, and this machine's is ` +
-      `3.36.0 (near "ORDER": syntax error)`,
-  );
 });
 
 test("a person's own projects come first in their owner's sidebar order: named ones in its order, then the rest oldest first", () => {

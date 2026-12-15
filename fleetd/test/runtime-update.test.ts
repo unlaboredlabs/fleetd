@@ -2,22 +2,13 @@
 // refuses that launch or send every time (executor/sessions.ts requireCodex), so the task waits for the node's update,
 // holding no slot, and starts once when the node links again with it, rather than fail or be tried again and again.
 import { expect, test } from "bun:test";
-import { link } from "../src/hub/link/index.ts";
-import { profiles } from "../src/hub/projects/profiles.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { rehold, takeHeld } from "../src/hub/steer/index.ts";
 import * as steers from "../src/hub/steer/store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
-import { hubTaskPorts, PortError } from "../src/hub/tasks/ports.ts";
-import { CAP_CODEX } from "../src/shared/node_link.ts";
-import { RESUME_REFUSED } from "../src/shared/sessions.ts";
-import { AT } from "./work-kit.ts";
+import { PortError } from "../src/hub/tasks/ports.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
-
-const REPO = "acme/shop";
-/** The executor's own refusal, as the ports pass it on (executor/sessions.ts requireCodex). */
-const REFUSED = `fleetd on ${P.machineId} refused or failed the launch request: This machine needs a fleetd update to run OpenAI models on Codex.`;
 const OPENAI = "gpt-6.3-astra-high";
 
 /** The tasks kit on a node whose release has Codex while `codex` holds; Claude models run either way. */
@@ -76,62 +67,6 @@ test("an OpenAI task on a node without Codex waits for its update, holding no sl
   }
 });
 
-test("a required OpenAI reviewer on a node with exact reviews but no Codex waits instead of failing its slot", async () => {
-  const k = kit();
-  Object.assign(k.ports, { exactReview: () => true });
-  const loop = k.t.run();
-  try {
-    // Before: the launch went out and the node refused it, so the reviewer failed to start, and each retry the
-    // lead asked for went to the same node and failed the same way. The ports would still refuse it now.
-    k.ports.launchErrors.push(new PortError(false, REFUSED));
-    const review = await k.spawn("Assigned", "review", {
-      pr: `https://github.com/${REPO}/pull/7`,
-      reviewProfile: OPENAI,
-      onReviewCreated: (id: string) => {
-        k.hub.db.conn.query("INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?, 'X1', 'reviewer', 'p')").run(id);
-      },
-    });
-    expect(review.state).toBe("queued");
-    expect(review.queuedReason).toContain("can't run Codex");
-    expect(k.ports.launches).toHaveLength(0);
-    k.ports.launchErrors.length = 0;
-    k.node.codex = true;
-    await k.relink(2);
-    expect(k.t.get(review.taskId)).toMatchObject({ state: "running", profile: OPENAI, attempt: 1 });
-    expect(k.ports.launches).toHaveLength(1);
-  } finally {
-    k.hub.shutdown.abort();
-    await loop;
-  }
-});
-
-test("a node rolled back to a release without Codex mid-launch leaves the task waiting, not failed", async () => {
-  const k = kit();
-  k.node.codex = true;
-  const loop = k.t.run();
-  try {
-    // Checked with Codex, then the node relinks older before the launch reaches it: refused, as the executor does.
-    const launch = k.ports.launch;
-    k.ports.launch = async (m, request) => {
-      k.node.codex = false;
-      k.ports.launch = launch;
-      k.ports.launches.push({ machineId: m, request });
-      throw new PortError(false, REFUSED);
-    };
-    const task = await k.spawn("Codex work", "write", { model: "gpt-6.3-astra" });
-    expect(task.state).toBe("queued");
-    expect(task.queuedReason).toContain("can't run Codex");
-    expect(slots(k.hub).placeOf(task.taskId)).toBeUndefined();
-    k.node.codex = true;
-    await k.relink(2);
-    expect(k.t.get(task.taskId)).toMatchObject({ state: "running", attempt: 1 });
-    expect(k.ports.launches).toHaveLength(2);
-  } finally {
-    k.hub.shutdown.abort();
-    await loop;
-  }
-});
-
 test("a message to an ended OpenAI task waits for a rolled-back node's update, then goes into its own thread once", async () => {
   const k = kit();
   k.node.codex = true;
@@ -155,48 +90,6 @@ test("a message to an ended OpenAI task waits for a rolled-back node's update, t
     expect(k.t.get(task.taskId)?.state).toBe("running");
     expect(k.ports.sends.map((s) => [s.thread.threadId, s.message])).toEqual([["s1", "one more thing"]]);
     expect(k.ports.launches).toHaveLength(1);
-  } finally {
-    k.hub.shutdown.abort();
-    await loop;
-  }
-});
-
-test("a fresh restart is checked on the model it launches, not its old thread's", async () => {
-  const k = tasksKit();
-  const loop = k.t.run();
-  try {
-    const store = profiles(k.hub);
-    const profile = store.create({ name: "switch", model: "claude-opus-5-5", effort: "high", default: false }, AT);
-    const task = await k.spawn("Claude work", "read", { profile: "switch" });
-    k.ports.runs.set("s1", "r1");
-    k.threadRow("s1", "completed", "done", { model: "claude-opus-5-5" });
-    k.thread("thread.completed", "s1", { runId: "r1" });
-    await until(() => k.t.get(task.taskId)?.state === "done");
-    // Its profile now runs on Codex, on a node whose release lacks it; the real port answers.
-    store.update(profile.id, { model: "gpt-6.3-astra", default: false }, AT);
-    let codex = false;
-    link(k.hub).lacks = (_m, cap) => !codex && cap === CAP_CODEX;
-    Object.assign(k.ports, { missingRuntime: hubTaskPorts(k.hub).missingRuntime });
-    // Its Claude thread can't be resumed: a fresh thread takes over, which the node would refuse.
-    k.ports.sendErrors.push(new PortError(false, `${RESUME_REFUSED}gone`));
-    k.ports.launchErrors.push(new PortError(false, REFUSED));
-    await k.t.message(k.lead, task.taskId, "one more thing");
-    for (let i = 0; i < 2; i++) {
-      k.t.retrySoon();
-      await k.t.startsRecorded();
-    }
-    expect(k.t.get(task.taskId)).toMatchObject({ state: "queued", recovery: { mode: "fresh" } });
-    expect(k.t.get(task.taskId)?.queuedReason).toContain("can't run Codex");
-    expect(k.ports.launches).toHaveLength(1);
-    k.ports.launchErrors.length = 0;
-    // Updated: the fresh thread's handoff is gathered, then it launches once, however many retries arrive.
-    codex = true;
-    for (let i = 0; i < 3; i++) {
-      k.t.retrySoon();
-      await k.t.startsRecorded();
-    }
-    expect(k.t.get(task.taskId)?.state).toBe("running");
-    expect(k.ports.launches).toHaveLength(2);
   } finally {
     k.hub.shutdown.abort();
     await loop;

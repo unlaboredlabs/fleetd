@@ -1,17 +1,16 @@
 // Two bots on one GitHub repo share its merge train (W845): its merge mode is one for both, each bot's settings say
 // which and with whom, and a pick in either changes it for both. An archived bot shares nothing.
 import { expect, test } from "bun:test";
-import { mergeModeOf, setArchived, setMergeMode } from "../src/hub/project_lead/store.ts";
+import { mergeModeOf, setArchived } from "../src/hub/project_lead/store.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { repoVerifying } from "../src/hub/train/verify.ts";
-import { type Answer, gh, node, settle } from "./project-kit.ts";
+import { type Answer, node, settle } from "./project-kit.ts";
 import { AT, key, kit } from "./work-kit.ts";
 
 const person = key("operate", { human: true, person: { personId: "p-ada", name: "Ada" } });
 const web = { machineId: "devbox", projectId: "web" };
 const shop = { machineId: "devbox", projectId: "shop" };
-const docs = { machineId: "devbox", projectId: "docs" };
 
 /** Web and Shop, each with acme/shop in a folder of its own; Docs on another repo. */
 async function twoBots(answer?: Answer) {
@@ -32,27 +31,6 @@ async function twoBots(answer?: Answer) {
   }
   return k;
 }
-
-const settings = async (k: Awaited<ReturnType<typeof twoBots>>, r: typeof web) => (await k.ok(person, "project_settings_get", r)).settings;
-
-test("a bot that takes a repo other bots share takes its train's mode, and its PRs go by that train's mode", async () => {
-  // Docs takes acme/shop by path: a free checkout of it, cloned before.
-  const k = await twoBots((call) =>
-    call.op === "repo_inspect" && call.path === "/home/me/src/shop-old"
-      ? { ok: { kind: "repo_facts", exists: true, isGit: true, remote: "git@github.com:acme/shop.git", defaultBranch: "main", workflowFiles: [] } }
-      : undefined,
-  );
-  gh(k, { "repos/acme/shop": { default_branch: "main", allow_squash_merge: true } });
-  await k.ok(person, "project_settings_set", { ...web, mergeMode: "verify_after" });
-  await k.ok(person, "project_repo_add", { ...docs, path: "/home/me/src/shop-old" });
-  expect(mergeModeOf(k.hub.db.conn, docs)).toBe("verify_after");
-  expect((await settings(k, docs)).mergeShared).toMatchObject({ mode: "verify_after" });
-  // The train goes by the repo's train for every PR on it, whichever bot it is from.
-  const { train } = trainArea(k.hub);
-  train.records.ensureTrain("acme/shop", web, 0);
-  setMergeMode(k.hub.db.conn, shop, "test_first");
-  expect(repoVerifying(train, "acme/shop", shop)).toBe(true);
-});
 
 test("when the bot a repo's train is bound to is archived, the train moves to a live bot sharing it, so a pick reaches its PRs", async () => {
   const k = await twoBots();

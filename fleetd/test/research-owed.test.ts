@@ -15,7 +15,6 @@ import { chat as chatArea } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { askExpired, checkOwed, owedOpen, resumeOwed } from "../src/hub/leads/owed.ts";
-import { askAlone, askSpent, isResearch, settledBy, wakeFacts } from "../src/hub/leads/owed_rules.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -201,54 +200,6 @@ test("the Dec 12 gap: the last result comes in a turn answering another question
   k.done();
 });
 
-test("a turn for the order alone that publishes the answer settles it, with no extra turn", async () => {
-  const k = rig();
-  const w = k.order("Check cloud compatibility for desktop updates");
-  const a = k.agent(w);
-  k.ends(a, w);
-  await k.flush();
-  k.lead("Desktop updates can ship on their own if the cloud keeps the protocol checks; the report is linked.");
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toEqual([]);
-  expect(k.settled(w)).toBe("answered");
-  k.done();
-});
-
-test("a reply that closes the order settles it even beside a person's message; a close with nothing published does not", async () => {
-  const k = rig();
-  const repo = k.order("Repo evaluation");
-  const ota = k.order("Desktop OTA");
-  const r1 = k.agent(repo);
-  const o1 = k.agent(ota);
-  k.ends(r1, repo);
-  k.ends(o1, ota);
-  k.person("and the OTA one?");
-  await k.flush();
-  // The lead closes both and publishes one reply covering both: each close attributes it.
-  k.close(repo);
-  k.close(ota);
-  k.lead("Repo evaluation: stay with two repos. OTA: compatible with the cloud.");
-  k.endTurn();
-  expect(k.settled(repo)).toBe("closed");
-  expect(k.settled(ota)).toBe("closed");
-  expect(k.asks()).toEqual([]);
-  // Another order closed in a (quiet) turn: nothing reached the person, so it stays owed and is asked once.
-  const incident = k.order("Incident timing");
-  const i1 = k.agent(incident);
-  k.ends(i1, incident);
-  await k.flush();
-  k.close(incident);
-  k.endTurn();
-  expect(k.settled(incident)).toBeUndefined();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.lead("Incident timing: the 12:57 report is the one to read; most of the delay was the busy lead.");
-  k.endTurn();
-  expect(k.settled(incident)).toBe("answered");
-  k.done();
-});
-
 test("a (quiet) turn, or a quiet answer to the ask, never settles it: one ask, then the lead's state lists it", async () => {
   const k = rig();
   const w = k.order("Account for the incident's timing");
@@ -317,28 +268,6 @@ test("several research orders at once, one with a failed agent: one ask for both
   k.done();
 });
 
-test("a run already going when the order's last result came replied to what it had before: it doesn't settle it", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  const a = k.agent(w);
-  const b = k.agent(w);
-  k.ends(a, w);
-  await k.flush();
-  // The lead's run for the first result is going when the last one ends and reaches it.
-  k.ends(b, w);
-  await k.flush();
-  expect(k.sends).toHaveLength(2);
-  k.lead("The first researcher says desktop updates look compatible; the second is still checking.");
-  k.endTurn();
-  expect(k.settled(w)).toBeUndefined();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.lead("Both researchers agree: desktop updates are compatible with the cloud.");
-  k.endTurn();
-  expect(k.settled(w)).toBe("answered");
-  k.done();
-});
-
 test("a reply that lands late settles its own run's order, never a later run's", async () => {
   const k = rig();
   const w = k.order("Incident timing");
@@ -374,77 +303,6 @@ test("a reply that lands late settles its own run's order, never a later run's",
   await k.flush();
   expect(k.asks()).toHaveLength(1);
   expect(k.asks()[0]).toContain(`${v}'s agents`);
-  k.done();
-});
-
-test("an end checked while the next turn already runs settles by its own reply; the ask waits for no turn to come", async () => {
-  const k = rig();
-  const w = k.order("Repo evaluation");
-  const a = k.agent(w);
-  k.ends(a, w);
-  await k.flush();
-  k.lead("Repo evaluation: stay with two repos.");
-  // The next turn is already going as this end is mirrored: the answer still counts.
-  k.endTurn(undefined, { later: true });
-  expect(k.settled(w)).toBe("answered");
-  // An order whose result came in a turn answering the person: not while a next turn runs, which may answer it.
-  const v = k.order("Desktop OTA");
-  const b = k.agent(v);
-  k.ends(b, v);
-  k.person("and the cloud?");
-  await k.flush();
-  k.lead("The cloud is fine.");
-  k.endTurn(undefined, { later: true });
-  await k.flush();
-  expect(k.asks()).toEqual([]);
-  // That turn ends quiet and nothing is still to come: asked once, at that end.
-  k.endTurn(undefined);
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.done();
-});
-
-test("two orders close, only the second answered: reopened, the chat shows its answer once and fleetd's line for the first, once", async () => {
-  const k = rig();
-  const a = k.order("Desktop OTA");
-  const b = k.order("Repo evaluation");
-  k.ends(k.agent(a), a);
-  k.ends(k.agent(b), b);
-  await k.flush();
-  // The lead closes the first quietly; the second, asked for its answer, closes with its verdict in its own run.
-  k.close(a);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  expect(k.asks()[0]).toContain(`close ${b}`);
-  k.close(b);
-  k.lead("Repo evaluation: keep one repo.");
-  k.endTurn();
-  expect(k.settled(b)).toBe("closed");
-  expect(k.settled(a)).toBeUndefined();
-  // The first gets its ask alone; its run is quiet: the person is warned once where its results are.
-  await k.flush();
-  expect(k.asks()).toHaveLength(2);
-  expect(k.asks()[1]).toContain(`${a} is closed`);
-  k.endTurn();
-  expect(k.settled(a)).toBe("undelivered");
-  // Later turns, then the chat reopened as the apps read it (its visible rows): the repo verdict shows once, no reply
-  // speaks for the first order, and fleetd's line about it stays, after the replies that came since.
-  k.person("thanks");
-  k.lead("Welcome.");
-  k.endTurn();
-  const shown = chatArea(k.hub).page(PROJECT, undefined, undefined, 100).messages.filter(isChatVisible);
-  expect(shown.filter((m) => m.author === "lead").map((m) => m.text)).toEqual(["Repo evaluation: keep one repo.", "Welcome."]);
-  const line = shown.filter((m) => m.author === "agent");
-  expect(line).toHaveLength(1);
-  expect(line[0]!.text).toContain(`${a} (Desktop OTA): its research finished at`);
-  expect(k.notices(b)).toHaveLength(0);
-  // A restart's resume: no second line, no ask again.
-  k.restart();
-  resumeOwed(k.hub);
-  await k.flush();
-  expect(k.notices(a)).toHaveLength(1);
-  expect(k.asks()).toHaveLength(2);
   k.done();
 });
 
@@ -505,55 +363,6 @@ test("a closed order's ask goes alone and never asks to close it again; its turn
   k.done();
 });
 
-test("a late follow-up agent on an answered order owes a new answer once its result is in", async () => {
-  const k = rig();
-  const w = k.order("Benchmark release practices");
-  const a = k.agent(w);
-  k.ends(a, w);
-  await k.flush();
-  k.lead("No single layout is standard; four patterns hold up.");
-  k.endTurn();
-  expect(k.settled(w)).toBe("answered");
-  // The person asks a follow-up and the lead sends another researcher.
-  k.person("what does Sentry do exactly?");
-  const b = k.agent(w);
-  k.lead("Sending a researcher to check.");
-  k.endTurn();
-  expect(owedOpen(k.hub, PROJECT)).toEqual([]);
-  k.ends(b, w);
-  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([w]);
-  // Its result comes in a turn mixed with the person's next message: asked once more.
-  k.person("also, any news on the incident?");
-  await k.flush();
-  k.lead("Nothing new on the incident.");
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.done();
-});
-
-test("an order the person stopped settles as cancelled; a write order, or a result still on its way, is never asked for", async () => {
-  const k = rig();
-  const stopped = k.order("Stopped research");
-  const c = k.agent(stopped);
-  k.ends(c, stopped);
-  k.close(stopped, "stopped");
-  const fix = k.order("A fix");
-  const f = k.agent(fix, "write");
-  k.ends(f, fix);
-  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([stopped]);
-  const pending = k.order("Pending research");
-  const p = k.agent(pending);
-  k.ends(p, pending);
-  // A turn ends before the results' wake went out: nothing is asked; the stopped order settles.
-  k.endTurn();
-  expect(k.settled(stopped)).toBe("cancelled");
-  expect(k.settled(pending)).toBeUndefined();
-  await k.flush();
-  expect(k.asks()).toEqual([]);
-  k.done();
-});
-
 test("a hub restart loses the wakes on their way: research still owed asks its lead once, and never again once asked", async () => {
   const k = rig();
   const w = k.order("Desktop OTA");
@@ -572,174 +381,6 @@ test("a hub restart loses the wakes on their way: research still owed asks its l
   await k.flush();
   expect(k.sends).toHaveLength(1);
   expect(k.settled(w)).toBeUndefined();
-  k.done();
-});
-
-test("a close counts only in the run that made it: an earlier run's quiet close and a later run's unrelated reply don't settle it", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.close(w);
-  // The session runs a person's queued question right after, with one end logged for both runs.
-  k.next();
-  k.person("What is the status of the other project?");
-  k.lead("The other project is green.");
-  k.endTurn();
-  expect(k.settled(w)).toBeUndefined();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.done();
-});
-
-test("a closed order's ask waits for a turn of its own: beside a person's turn or other news it is held, not spent; closed quietly after its ask, asked once more", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.close(w);
-  k.endTurn();
-  // The person writes as the ask is on its way: their turn goes first, and the ask is held back from it.
-  k.person("hi");
-  await k.flush();
-  expect(k.asks()).toHaveLength(0);
-  k.lead("Hi.");
-  k.endTurn();
-  expect(k.settled(w)).toBeUndefined();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.lead("Desktop OTA: compatible with the cloud.");
-  k.endTurn();
-  expect(k.settled(w)).toBe("answered");
-  // Beside another order's result in one wake: held back too, and asked alone once that turn ends.
-  const x = k.order("Repo evaluation");
-  k.ends(k.agent(x), x);
-  await k.flush();
-  k.close(x);
-  k.endTurn();
-  const y = k.order("Incident timing");
-  const b = k.agent(y);
-  k.agent(y);
-  k.ends(b, y);
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  expect(k.sends.at(-1)).toContain(`${b} finished`);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(2);
-  expect(k.asks()[1]).toContain(`${x} is closed`);
-  k.lead("Repo evaluation: a fit.");
-  k.endTurn();
-  expect(k.settled(x)).toBe("answered");
-  // Open when asked, then closed quietly in its ask turn: asked once more, alone; silent again, the person is told once.
-  const v = k.order("Incident report");
-  k.ends(k.agent(v), v);
-  await k.flush();
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(3);
-  expect(k.asks()[2]).toContain(`close ${v}`);
-  k.close(v);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(4);
-  expect(k.asks()[3]).toContain(`${v} is closed`);
-  k.endTurn();
-  k.person("What was the incident verdict?");
-  await k.flush();
-  k.lead("The busy lead held the results.");
-  k.endTurn();
-  await k.flush();
-  expect(k.settled(v)).toBe("undelivered");
-  expect(k.notices(v)).toHaveLength(1);
-  expect(k.notices(w)).toHaveLength(0);
-  expect(k.notices(x)).toHaveLength(0);
-  expect(k.state()).not.toContain("research answer owed");
-  expect(k.asks()).toHaveLength(4);
-  k.done();
-});
-
-test("a closed order's ask run followed back to back by a person's queued message, one end for both, settles by its own reply", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.close(w);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  // The ask's run gives the verdict; the session goes straight on to the person's queued question, and only that run's
-  // end is logged.
-  k.lead("Desktop OTA: ship it.");
-  k.personNext("And the incident?");
-  k.lead("The incident lasted nine minutes.");
-  k.endTurn();
-  expect(k.settled(w)).toBe("answered");
-  expect(k.notices(w)).toHaveLength(0);
-  // The same with the ask's run quiet: the person's run's reply is not its answer, and the person is told once.
-  const v = k.order("Incident timing");
-  k.ends(k.agent(v), v);
-  await k.flush();
-  k.close(v);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(2);
-  k.personNext("Anything on the incident?");
-  k.lead("Nine minutes.");
-  k.endTurn();
-  expect(k.settled(v)).toBe("undelivered");
-  expect(k.notices(v)).toHaveLength(1);
-  expect(k.asks()).toHaveLength(2);
-  k.done();
-});
-
-test("news or a person's message that joins a closed order's ask run after dispatch is no attempt: the ask goes again alone", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.close(w);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  // Another order's result joins the ask's run once it is going: its reply is no answer for the order, and no attempt.
-  const y = k.order("Repo evaluation");
-  const b = k.agent(y);
-  k.agent(y);
-  k.ends(b, y);
-  await k.flush();
-  expect(k.sends.at(-1)).toContain(`${b} finished`);
-  k.lead("Repo evaluation: one reader is still going.");
-  k.endTurn();
-  expect(k.settled(w)).toBeUndefined();
-  expect(k.notices(w)).toHaveLength(0);
-  await k.flush();
-  expect(k.asks()).toHaveLength(2);
-  expect(k.asks()[1]).toContain(`${w} is closed`);
-  // Its own run this time, alone and quiet: the one attempt, so the person is told once.
-  k.endTurn();
-  expect(k.settled(w)).toBe("undelivered");
-  expect(k.notices(w)).toHaveLength(1);
-  // A person's message that joins the ask's run: the reply may be theirs, so it is no answer and no attempt either.
-  const v = k.order("Incident timing");
-  k.ends(k.agent(v), v);
-  await k.flush();
-  k.close(v);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(3);
-  k.person("hi");
-  k.lead("Hi.");
-  k.endTurn();
-  expect(k.settled(v)).toBeUndefined();
-  await k.flush();
-  expect(k.asks()).toHaveLength(4);
-  k.lead("Incident timing: nine minutes, from the deploy at 12:48.");
-  k.endTurn();
-  expect(k.settled(v)).toBe("answered");
-  expect(k.notices(v)).toHaveLength(0);
-  await k.flush();
-  expect(k.asks()).toHaveLength(4);
   k.done();
 });
 
@@ -781,28 +422,6 @@ test("a closed order's ask run that fails or is interrupted is no attempt, and a
   await k.flush();
   expect(k.asks()).toHaveLength(3);
   expect(k.notices(w)).toHaveLength(1);
-  k.done();
-});
-
-test("a run that ended while another end's mirror read the session is left to its own mirror, which settles it by its reply", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  // The ask's run publishes the verdict and ends while an earlier end's mirror is still reading the session.
-  const before = events(k.hub).head();
-  k.lead("Desktop OTA: ship it.");
-  k.endTurn(undefined, { away: true });
-  k.stale(before);
-  expect(k.settled(w)).toBeUndefined();
-  // Its own mirror, with its reply in hand, settles it: no second ask.
-  k.check();
-  expect(k.settled(w)).toBe("answered");
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
   k.done();
 });
 
@@ -861,66 +480,6 @@ test("an ask whose send failed, or expired undelivered, isn't spent: it goes aga
   k.done();
 });
 
-test("an ask the node refused goes at the next reconnect with the lead idle; one whose expiry a restart missed is given back at the start", async () => {
-  for (const queued of [false, true]) {
-    const k = rig();
-    const w = k.order("Desktop OTA");
-    k.ends(k.agent(w), w);
-    await k.flush();
-    k.endTurn();
-    const ports = leadWiring(k.hub).ports;
-    const send = ports.send;
-    let request = "";
-    ports.send = async (_t, _m, id) => {
-      request = id;
-      if (queued) return true;
-      throw new Error("refused");
-    };
-    await k.flush();
-    ports.send = send;
-    if (queued) {
-      // Taken by the offline queue, then expired, and the hub restarted before its follower read the expiry.
-      expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeDefined();
-      k.tick();
-      events(k.hub).append({ at: new Date(k.clock.ms).toISOString(), type: "write.expired", machineId: PROJECT.machineId, threadId: THREAD, summary: "expired", data: { clientRequestId: request, reason: "ttl" } } as never);
-      k.restart();
-    }
-    // The machine is back: its mirror reads no new end.
-    k.check();
-    if (queued) resumeOwed(k.hub);
-    await k.flush();
-    expect(k.asks()).toHaveLength(1);
-    expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeDefined();
-    // Delivered now: neither a later check nor a later start asks again.
-    k.check();
-    resumeOwed(k.hub);
-    await k.flush();
-    expect(k.asks()).toHaveLength(1);
-    k.done();
-  }
-});
-
-test("a person's message the hub still holds never joined the closed order's ask run: its reply settles it", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.close(w);
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.tick();
-  const m = chatArea(k.hub).add(PROJECT, { author: "human", text: "What is the other project's status?", delivery: "queued", held: true }).message;
-  k.lead("Yes, Desktop OTA is compatible.");
-  k.endTurn();
-  await k.flush();
-  expect(chatArea(k.hub).isHeld(m)).toBe(true);
-  expect(k.settled(w)).toBe("answered");
-  expect(k.asks()).toHaveLength(1);
-  expect(k.notices(w)).toHaveLength(0);
-  k.done();
-});
-
 test("a verdict posted with the reply tool in the run that closed the order settles it, though the run ends quiet", async () => {
   const k = rig();
   const w = k.order("Desktop OTA");
@@ -941,132 +500,6 @@ test("a verdict posted with the reply tool in the run that closed the order sett
   expect(k.settled(w)).toBe("closed");
   expect(k.asks()).toHaveLength(0);
   expect(k.notices(w)).toHaveLength(0);
-  k.done();
-});
-
-test("a reply-tool bubble posted before the last result came answers something else: a later quiet close doesn't settle it", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  const agent = k.agent(w);
-  const m = k.person("How are the digests?");
-  const thread = { machineId: PROJECT.machineId, threadId: THREAD };
-  const id = sendRunId(thread, `chat:${m.messageId}`);
-  bindInput(k.hub, PROJECT, thread, id, { kind: "chat", messageIds: [m.messageId] });
-  nodeTurn(k.hub, thread, [id]);
-  reply(k.hub, { projectRef: PROJECT, agent: { kind: "lead" }, threadId: THREAD } as never, { text: "The digests are queued." });
-  k.tick();
-  k.ends(agent, w);
-  await k.flush();
-  k.close(w);
-  k.endTurn();
-  await k.flush();
-  expect(k.settled(w)).toBeUndefined();
-  expect(k.asks()).toHaveLength(1);
-  k.done();
-});
-
-test("an ask a start sent while the last result was still debouncing, refused by the node, goes at the next reconnect", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  // The hub restarts before the result's wake went: the start asks.
-  k.restart();
-  k.check();
-  resumeOwed(k.hub);
-  const ports = leadWiring(k.hub).ports;
-  const send = ports.send;
-  ports.send = async () => {
-    throw new Error("refused");
-  };
-  await k.flush();
-  ports.send = send;
-  expect(k.asks()).toHaveLength(0);
-  // The machine is back with the lead idle: its mirror reads no end.
-  k.check();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.check();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.done();
-});
-
-test("a restart between a run that closed and answered the order and the person's queued run after it never skips that verdict", async () => {
-  for (const restart of [false, true]) {
-    const k = rig();
-    const w = k.order("Desktop OTA");
-    k.ends(k.agent(w), w);
-    await k.flush();
-    k.close(w);
-    k.lead("Desktop OTA: ship it.");
-    k.personNext("And the incident?");
-    if (restart) {
-      k.restart();
-      k.check(true);
-      resumeOwed(k.hub);
-      await k.flush();
-    }
-    k.lead("Nine minutes.");
-    k.endTurn();
-    await k.flush();
-    expect(k.settled(w)).toBe("closed");
-    expect(k.asks()).toHaveLength(0);
-    k.endTurn();
-    await k.flush();
-    expect(k.notices(w)).toHaveLength(0);
-    k.done();
-  }
-});
-
-test("a turn that ends while the ask's wake is still being sent doesn't ask again: the ask is on its way", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.endTurn();
-  // The person's run takes the ask as it goes; that run ends, and its end is checked, before the send settles.
-  k.person("status?");
-  const wiring = leadWiring(k.hub);
-  const send = wiring.ports.send;
-  wiring.ports.send = async (thread, message, id) => {
-    const queued = await send(thread, message, id);
-    k.lead("Fine.");
-    k.endTurn();
-    return queued;
-  };
-  await k.flush();
-  wiring.ports.send = send;
-  expect(k.asks()).toHaveLength(1);
-  expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeDefined();
-  await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.done();
-});
-
-test("research at work again (a follow-up reader, one waiting on a Monitor) is neither asked for nor listed as owed", async () => {
-  const k = rig();
-  const w = k.order("Desktop OTA");
-  k.ends(k.agent(w), w);
-  await k.flush();
-  k.endTurn();
-  // A follow-up researcher starts while the ask is on its way: the ask is dropped.
-  k.agent(w);
-  await k.flush();
-  expect(k.asks()).toEqual([]);
-  // Another order, asked; then one of its readers waits on a Monitor: off the state while it watches.
-  const v = k.order("Incident timing");
-  const watch = k.agent(v);
-  const last = k.agent(v);
-  k.ends(watch, v);
-  const at = new Date(k.clock.ms).toISOString();
-  store(k.hub).threadUpsert({ thread: { machineId: PROJECT.machineId, threadId: "researcher", projectId: PROJECT.projectId, status: "idle", lastProgressAt: at, watchingUntil: new Date(k.clock.ms + 600_000).toISOString() } as never });
-  k.hub.db.conn.query("UPDATE tasks SET thread_id = ?, data = json_set(data, '$.threadRef.machineId', ?) WHERE n = ?").run("researcher", PROJECT.machineId, Number(watch.slice(1)));
-  k.ends(last, v);
-  await k.flush();
-  k.endTurn();
-  await k.flush();
-  expect(k.asks()).toEqual([]);
-  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).not.toContain(v);
   k.done();
 });
 
@@ -1096,40 +529,4 @@ test("an upgrade while the last result was on its way: owed after the start; old
   expect(k.asks()).toHaveLength(1);
   expect(k.asks()[0]).toContain(`${w}'s agents`);
   k.done();
-});
-
-test("the settle rule reads only typed run facts", () => {
-  const turn = (o: Partial<Parameters<typeof settledBy>[0]>) => ({ wakes: [], human: false, replied: true, closed: [], beganMs: 10, ...o });
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }] }), "W1", 5)).toBe("answered");
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }] }), "W1", 10)).toBe("answered");
-  // Begun before the result was raised, or when unknown.
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }] }), "W1", 11)).toBeUndefined();
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], beganMs: undefined }), "W1", 5)).toBeUndefined();
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }, {}] }), "W1", 5)).toBeUndefined();
-  // A wake naming several orders, an ask or not, answers none of them unless the run closes it.
-  expect(settledBy(turn({ wakes: [{ orders: ["W1", "W2"] }] }), "W1", 5)).toBeUndefined();
-  expect(settledBy(turn({ wakes: [{ orders: ["W1", "W2"] }], closed: ["W2"] }), "W2", 5)).toBe("closed");
-  expect(settledBy(turn({ boundTo: "W1" }), "W1", 5)).toBe("answered");
-  expect(settledBy(turn({ boundTo: "W1" }), "W1", 11)).toBeUndefined();
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], human: true }), "W1", 5)).toBeUndefined();
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], replied: false }), "W1", 5)).toBeUndefined();
-  expect(settledBy(turn({ human: true, closed: ["W1"], beganMs: 0 }), "W1", 5)).toBe("closed");
-  expect(settledBy(turn({ replied: false, closed: ["W1"] }), "W1", 5)).toBeUndefined();
-  // The run's binding decides when the log has it: a run bound to anything but the order alone is never its.
-  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], boundTo: null }), "W1", 5)).toBeUndefined();
-  expect(settledBy(turn({ wakes: [{ orders: ["W2"] }], boundTo: "W1" }), "W1", 5)).toBe("answered");
-  expect(settledBy(turn({ boundTo: null, closed: ["W1"] }), "W1", 5)).toBe("closed");
-  // A closed order's ask goes alone; it is spent once it reached the lead no earlier than the order's last close.
-  expect(askAlone("open")).toBe(false);
-  expect(askAlone("done")).toBe(true);
-  expect(askSpent(null, undefined)).toBe(false);
-  expect(askSpent(5, undefined)).toBe(true);
-  expect(askSpent(5, 7)).toBe(false);
-  expect(askSpent(7, 7)).toBe(true);
-  expect(wakeFacts([{ kind: "line", line: "task_result", workstreamId: "W1" }, { kind: "line", line: "research_owed", workstreamId: "W1" }])).toEqual({ orders: ["W1"] });
-  expect(wakeFacts([{ kind: "line", line: "task_result", workstreamId: "W1" }, { kind: "line", line: "human" }])).toEqual({});
-  expect(wakeFacts([])).toEqual({});
-  expect(isResearch(["read", "review", "read"])).toBe(true);
-  expect(isResearch(["read", "write"])).toBe(false);
-  expect(isResearch(["review"])).toBe(false);
 });

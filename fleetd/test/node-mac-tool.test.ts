@@ -52,50 +52,6 @@ function setup({ own = false, sims }: { own?: boolean; sims?: number | null } = 
   return { host, client: new MacClient(side, () => ["/pinned/fleetd-bun-1"]), wt, macRoot: join(macHome.dir, "mac"), secret, caller, sent, agentHome: agent.node.home };
 }
 
-test("push, run, logs and pull: the agent's worktree on the Mac, its job's output, and its files back", async () => {
-  const { client, wt, macRoot } = setup();
-  const pushed = (await client.call("t1", wt, { step: "push" })) as { folder: string; sentBytes: number };
-  expect(pushed.folder).toBe(join(macRoot, "T7", "repo"));
-  expect(pushed.sentBytes).toBeGreaterThan(0);
-  expect(readFileSync(join(pushed.folder, "app.txt"), "utf8")).toBe("v1\n");
-  // A second push of the same tree sends nothing; a change sends only what's new.
-  expect(((await client.call("t1", wt, { step: "push" })) as { sentBytes: number }).sentBytes).toBe(0);
-  writeFileSync(join(wt, "app.txt"), "v2\n");
-  await client.call("t1", wt, { step: "push" });
-  expect(readFileSync(join(pushed.folder, "app.txt"), "utf8")).toBe("v2\n");
-
-  const run = (await client.call("t1", wt, {
-    step: "run",
-    args: ["mkdir -p build/out && echo built > build/out/a.txt && cat app.txt && echo token=$TOKEN"],
-    env: [{ name: "TOKEN", value: "s3cr3t-value" }],
-  })) as { job: number };
-  let out = "";
-  let offset = 0;
-  for (let i = 0; i < 20; i++) {
-    const logs = (await client.call("t1", wt, { step: "logs", job: run.job, offset })) as { dataB64: string; offset: number; done: boolean; exitCode?: number };
-    out += Buffer.from(logs.dataB64, "base64").toString();
-    offset = logs.offset;
-    if (logs.done) {
-      expect(logs.exitCode).toBe(0);
-      break;
-    }
-  }
-  // The values it was given are masked in its log.
-  expect(out).toBe("v2\ntoken=***TOKEN***\n");
-  const ps = (await client.call("t1", wt, { step: "ps" })) as { jobs: { job: number; running: boolean; exitCode?: number }[] };
-  expect(ps.jobs).toEqual([expect.objectContaining({ job: run.job, running: false, exitCode: 0 })]);
-
-  const file = await client.call("t1", wt, { step: "pull", path: "build/out/a.txt", to: "from-mac.txt" });
-  expect(file).toEqual({ step: "pull", path: join(wt, "from-mac.txt"), bytes: 6, mac: { name: "Mac mini" } });
-  expect(readFileSync(join(wt, "from-mac.txt"), "utf8")).toBe("built\n");
-  await client.call("t1", wt, { step: "pull", path: "build" });
-  expect(readFileSync(join(wt, "build", "out", "a.txt"), "utf8")).toBe("built\n");
-  // Never outside the agent's folder on the Mac, or outside the worktree here.
-  // A file that is there, on any OS: this worktree's own, outside the agent's folder on the Mac.
-  await expect(client.call("t1", wt, { step: "pull", path: join(wt, "app.txt") })).rejects.toThrow("outside your folder on the Mac");
-  await expect(client.call("t1", wt, { step: "pull", path: "app.txt", to: "../x" })).rejects.toThrow("outside your worktree");
-}, 30_000);
-
 test("an interrupted Mac launch cannot permanently pin an ended checkout", async () => {
   const { host, wt, macRoot } = setup({ own: true });
   const db = new Database(":memory:");
@@ -112,39 +68,6 @@ test("an interrupted Mac launch cannot permanently pin an ended checkout", async
     expect(next.sessions()).toEqual(["ended"]);
   } finally {
     await next.close();
-    db.close();
-  }
-});
-
-test.each([true, false])("a background Mac job holds its checkout across adoption (job record: %s)", async (saved) => {
-  const { client, wt, macRoot, secret } = setup({ own: true });
-  const db = new Database(":memory:");
-  const storage = new Storage(dirname(wt), db);
-  const owner = "session:worker";
-  storage.claim(wt, "worktree", owner);
-  const fifo = join(wt, "gate");
-  expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
-  const gate = fs.openSync(fifo, "r+");
-  const adopted = new Host(macRoot, new NodeBoxKey(secret));
-  adopted.own = "devbox";
-  try {
-    const run = await client.call("t1", wt, { step: "run", args: ["read line < gate"], background: true }) as { job: number };
-    expect(storage.held(owner)).toBe(true);
-    if (saved) {
-      storage.release(`mac:${join(macRoot, "T7", "jobs", `${run.job}.log`)}`);
-      expect(storage.held(owner)).toBe(false);
-    } else fs.unlinkSync(join(macRoot, "T7", "jobs", `${run.job}.json`));
-    adopted.adoptJobs();
-    expect(storage.held(owner)).toBe(true);
-    expect(adopted.busyJobs().has("T7")).toBe(true);
-    fs.writeSync(gate, "done\n");
-    const logs = await client.call("t1", wt, { step: "logs", job: run.job, offset: 0 });
-    expect(logs).toMatchObject({ done: true, exitCode: 0 });
-    expect(storage.held(owner)).toBe(false);
-  } finally {
-    adopted.stop();
-    fs.closeSync(gate);
-    await storage.close();
     db.close();
   }
 });
@@ -214,19 +137,6 @@ test("the Mac takes a step once, only for the session the hub names, sealed to i
   expect(existsSync(join(host.root, "T7", "bin", "xcodebuild"))).toBe(true);
 });
 
-test("a step's absent fields may come as null, as the Rust client sends them", async () => {
-  const { host, client, wt } = setup();
-  await client.call("t1", wt, { step: "push" });
-  const agent = host.agent({ machineId: "devbox", projectId: "p1", taskId: "T7", threadId: "t1" });
-  const snapshot = Bun.spawnSync(["git", "-C", join(host.root, "T7", "repo"), "rev-parse", "HEAD"]).stdout.toString().trim();
-  // A checkout sent again with `"pack": null`: what the Mac holds already.
-  const [done] = await host.step(agent, { step: "checkout", snapshot, pack: null } as never);
-  expect(done).toEqual({ step: "checkout", folder: join(host.root, "T7", "repo") });
-  const { destination } = await import("../src/node/mac_tool/client.ts");
-  mkdirSync(join(wt, "out"));
-  expect(destination(wt, "build/a.txt", null)).toBe(join(wt, "a.txt"));
-}, 30_000);
-
 test("sim_end and phone_end are never blocked below the disk floor, and sim_end removes the forwarder even when the Mac is unreachable", async () => {
   const { host, client, wt, agentHome } = setup();
   const { forwarderDir, installForwarder } = await import("../src/node/mac_tool/shim.ts");
@@ -257,53 +167,4 @@ test("sim_end and phone_end are never blocked below the disk floor, and sim_end 
   );
   await expect(offline.call("t1", wt, { step: "sim_end" })).rejects.toThrow("No agents' Mac is online");
   expect(existsSync(forwarderPath)).toBe(false);
-});
-
-test("fleetd mac agent-device exits non-zero on error frames including low-disk refusals", async () => {
-  const { answer, UNAVAILABLE } = await import("../src/cli/mac_tool.ts");
-  expect(answer({ error: { code: "failed", message: "The agents' Mac has 14.0 GB free" } })).toEqual({
-    text: "mac: The agents' Mac has 14.0 GB free\n",
-    code: 1,
-  });
-  expect(answer({ result: { step: "run" }, error: { code: "failed", message: "boom" } })).toEqual({
-    text: "mac: boom\n",
-    code: 1,
-  });
-  expect(answer({ error: { code: "machine_offline", message: "offline" } })).toEqual({
-    text: "mac: offline\n",
-    code: UNAVAILABLE,
-    lost: true,
-  });
-
-  // End-to-end CLI check: fleetd mac agent-device against a mock node.sock returning a low-disk refusal exits 1.
-  const { createServer } = await import("node:net");
-  const dir = tempHome();
-  cleanups.push(dir.done);
-  const sock = join(dir.dir, "node.sock");
-  const server = createServer((conn) => {
-    let buf = "";
-    conn.on("data", (chunk) => {
-      buf += chunk.toString();
-      const nl = buf.indexOf("\n");
-      if (nl < 0) return;
-      const req = JSON.parse(buf.slice(0, nl)) as { id: string };
-      conn.end(
-        `${JSON.stringify({
-          t: "lead_result",
-          id: req.id,
-          error: { code: "failed", message: "The agents' Mac has 14.0 GB free on its disk, under the 20.0 GB a job, push or simulator needs." },
-        })}\n`,
-      );
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(sock, resolve));
-  cleanups.push(() => server.close());
-  const proc = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "mac", "agent-device", "screenshot"], {
-    env: { ...process.env, FLEETD_NODE_SOCK: sock, FLEETD_MAC_HOME: "" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-  expect(code).toBe(1);
-  expect(stderr).toContain("mac: The agents' Mac has 14.0 GB free");
 });

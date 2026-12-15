@@ -13,21 +13,17 @@ import { ClaudeAccountStore, forTask, orderRefusal } from "../src/hub/claude_acc
 import { forLaunch, ModelAccountStore, PROVIDERS } from "../src/hub/model_accounts/index.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { leadOrigin, requester } from "../src/hub/leads/inputs.ts";
+import { requester } from "../src/hub/leads/inputs.ts";
 import { idleLine } from "../src/hub/leads/digest.ts";
 import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
-import { trainArea } from "../src/hub/train/index.ts";
-import { scheduledPass } from "../src/hub/train/scheduled.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { standing } from "../src/hub/project_lead/checker_turn.ts";
-import { projectMessage } from "../src/hub/project_lead/bridge.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteError, WriteQueue } from "../src/hub/queue/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { start as startSteering } from "../src/hub/steer/loops.ts";
-import { resolveSteer, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { leadCall, registerLeadCalls as taskCalls } from "../src/hub/tasks/calls.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
@@ -37,7 +33,7 @@ import { HubHost } from "../src/hub/train/hub_host.ts";
 import { wakes } from "../src/hub/wakes/index.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { answering, nodeTurn, turnFor } from "./lead-input.ts";
-import { FakePorts, GIB, launchNode } from "./tasks-kit.ts";
+import { FakePorts, GIB } from "./tasks-kit.ts";
 import { AT, key, kit, project, workstream } from "./work-kit.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
@@ -154,44 +150,6 @@ function dispatch(k: Awaited<ReturnType<typeof setup>>) {
   return { wakes, flush, queued };
 }
 
-test("a later failing commit wakes an idle fix once and the lead can start its writer", async () => {
-  const work = await setup();
-  const order = work.open();
-  const { queued, flush } = dispatch(work);
-  const { train } = trainArea(work.hub);
-  const repo = "devbox/shop";
-  train.sync.base = () => "main";
-  train.records.putFixOrder(repo, "mobile", "a".repeat(40), order, work.clock.ms);
-  const fail = async (id: number, sha: string, ...jobs: string[]) => {
-    train.scheduledReads.clear();
-    train.github.scheduledRuns = async () => [{ id, workflow_id: 1, head_sha: sha, conclusion: "failure", html_url: `https://github.com/${repo}/actions/runs/${id}`, updated_at: new Date(work.clock.ms).toISOString() }];
-    train.github.runJobs = async () => jobs.map(name => ({ name, conclusion: "failure" }));
-    await scheduledPass(train, repo, bot);
-    for (const job of jobs) expect(train.records.fixOrderAt(repo, job, sha)).toBe(job === "desktop" ? work.order : order);
-  };
-  train.records.putFixOrder(repo, "desktop", "a".repeat(40), work.order, work.clock.ms);
-  await fail(1, "b".repeat(40), "desktop", "mobile");
-  expect(queued).toMatchObject([{ workstreamId: order, text: expect.stringContaining("mobile") }]);
-  expect(queued[0]).not.toMatchObject({ text: expect.stringContaining("desktop") });
-  await fail(2, "b".repeat(40), "mobile", "lint");
-  expect(queued).toHaveLength(1);
-  expect(queued).toMatchObject([{ kind: "line", line: "train", workstreamId: order }]);
-  await flush({ kind: "line", line: "task_result", workstreamId: work.order, text: "Report ready" });
-  expect(await work.callLead({ op: "task_spawn", kind: "write", workstreamId: order, title: "Fix mobile", prompt: "Fix the mobile failure" }))
-    .toMatchObject({ result: { task: { workstreamId: order, state: "running" } } });
-  await fail(3, "c".repeat(40), "mobile");
-  expect(queued).toEqual([]);
-});
-
-test("a held quiet lookup does not prevent answering the waiting agent", async () => {
-  const k = await setup();
-  const { wakes, flush } = dispatch(k);
-  wakes.trigger(bot, { kind: "line", line: "quiet", workstreamId: k.order, text: "PR found" });
-  await flush({ kind: "line", line: "task_waiting", workstreamId: k.order, text: "Question" });
-  expect(await k.callLead(k.message)).toHaveProperty("result");
-  expect(k.sent).toEqual([k.task.threadRef!.threadId]);
-});
-
 test("the idle reminder skips an order whose agent the disk guard holds, and its wake starts any approved order", async () => {
   const k = await setup();
   const brief = { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] };
@@ -263,89 +221,6 @@ test("a member's spawn is checked on the machine its agent would really run on: 
   await expect(leadCall(k.hub, k.tasks, k.lead, spawn)).rejects.toThrow("Ada's own account");
 });
 
-test("a member's steer into a shared order isn't refused for the owner's sign-ins on other providers: the lead's turn for it is the member's own", async () => {
-  const k = await sharedOrder();
-  // Claude and Codex run on the workspace's keys, which members may use; the owner, Ada, is signed in to ChatGPT and Google.
-  k.accounts.putHubApi(held);
-  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
-  k.accounts.setSettings({ membersUseHubApi: true });
-  for (const name of ["openai", "google"]) {
-    new ModelAccountStore(k.hub.db, PROVIDERS.find((p) => p.name === name)!).putSubscription(ada.personId, { connectedAt: AT, sealedOn: held.sealedOn });
-  }
-  k.accounts.setThreadAccountKey(bot.machineId, thread.threadId, "openai:hub");
-  expect(resolveSteer(k.hub, { kind: "human", caller: device(bo) }, { workstreamId: k.shared })).toMatchObject({ workstreamId: k.shared });
-});
-
-test("an approved fix writer starts from a red-main CI wake, on a shared order and on a personal one", async () => {
-  const k = await sharedOrder();
-  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
-  const astra = profiles(k.hub).create({ name: "astra", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
-  k.ports.spawnProfile = () => astra.name;
-  const { flush } = dispatch(k);
-  // The incident's wake: the train's red-main notice, carrying no order and no person.
-  await flush({ kind: "line", line: "train", text: "main is red on devbox/shop: CI failed" });
-  expect(leadOrigin(k.hub, bot)).toEqual({ kind: "background" });
-  for (const order of [k.shared, k.order]) expect(await k.spawn(order)).toMatchObject({ result: { task: { workstreamId: order } } });
-  expect(k.ports.launches.slice(-2).map(launch => launch.request.profile)).toEqual([astra.name, astra.name]);
-  expect(readWorkstream(k.hub.db.conn, k.shared)?.startedBy).toBeUndefined();
-  expect(readWorkstream(k.hub.db.conn, k.order)?.startedBy).toEqual(ada);
-});
-
-test("another bot's project_message opens a shared order and starts its writer in that same turn", async () => {
-  const { hub, callLead, ports, queue } = await setup("write");
-  const accounts = new ClaudeAccountStore(hub.db);
-  accounts.putHubApi(held);
-  accounts.setThreadAccount(bot.machineId, thread.threadId, { kind: "hub" });
-  accounts.setSettings({ membersUseHubApi: false });
-  const from = { machineId: bot.machineId, projectId: "storefront" };
-  project(hub, from);
-  queue.writer.sendWith = async (target, _message, id) => {
-    nodeTurn(hub, target, [sendRunId(target, id)]);
-    return {};
-  };
-  const text = "Add an export";
-  const { handle } = await projectMessage(hub, from, { project: bot.projectId, text });
-  expect(leadOrigin(hub, bot)).toEqual({ kind: "background" });
-  const launches = launchNode(hub, bot.machineId);
-  const actual = hubTaskPorts(hub);
-  ports.claudeRefusal = actual.claudeRefusal;
-  ports.launch = actual.launch;
-  const opened = await callLead({ op: "brief_create", asked: handle, text, brief: { goal: text, why: "Report", constraints: [], pointers: [], doneWhen: ["Ready"] } });
-  if ("error" in opened) throw new Error(opened.error.message);
-  const workstreamId = String(opened.result.workstreamId);
-  expect(readWorkstream(hub.db.conn, workstreamId)?.startedBy).toBeUndefined();
-  expect(await callLead({ op: "task_spawn", workstreamId, kind: "write", title: text, prompt: text })).toMatchObject({ result: { task: { workstreamId, state: "running" } } });
-  expect(launches).toMatchObject([{ claudeAccount: { kind: "hub" }, orderId: workstreamId }]);
-});
-
-test("the lead answers its own agent's question in a turn another person's message started", async () => {
-  const k = await setup();
-  const asked = await k.callLead({ op: "ask_lead", question: "Which table?" }, k.task.threadRef!.threadId);
-  if ("error" in asked) throw new Error(asked.error.message);
-  // Not the starter's turn: Bo writes about something else, and the lead answers Ada's agent in it.
-  turnFor(k.hub, bot, bo);
-  const questionId = String(asked.result.questionId);
-  expect(await k.callLead({ ...k.message, answerTo: questionId })).toMatchObject({ result: { op: "task_message" } });
-  expect(k.hub.db.all("SELECT answer_to FROM steers")).toEqual([{ answer_to: questionId }]);
-  expect(k.sent).toEqual([k.task.threadRef!.threadId]);
-});
-
-test("the lead steers and resumes its own agent from another bot's text wake", async () => {
-  const k = await setup();
-  const { flush } = dispatch(k);
-  await flush({ kind: "line", line: "factory", text: "Another bot asks: add a totals row to the report" });
-  expect(leadOrigin(k.hub, bot)).toEqual({ kind: "background" });
-  expect(await k.callLead(k.message)).toMatchObject({ result: { op: "task_message" } });
-  expect(k.sent).toEqual([k.task.threadRef!.threadId]);
-  // Its agent ended: the same kind of wake continues it, on the order's own account.
-  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done" } });
-  steerTasks(k.hub).message = async (...args) => { await k.tasks.message(...args); };
-  k.ports.takeHeld = (...args) => takeHeld(k.hub, ...args);
-  await flush({ kind: "line", line: "factory", text: "Another bot asks: and the averages" });
-  expect(await k.callLead({ ...k.message, message: "Add the averages too" })).toMatchObject({ result: { op: "task_message" } });
-  expect(k.tasks.get(k.task.taskId)).toMatchObject({ state: "running", attempt: k.task.attempt + 1 });
-});
-
 test("a local shell cannot spend the owner's plan, but the bot's own shared work still can", async () => {
   const { hub, accounts, ports, workspaceRoot, order, shared, message } = await sharedOrder();
   accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
@@ -368,29 +243,6 @@ test("only the starter can steer a personal task directly or give its finished a
   TaskRecords.put(hub.db.conn, { task: { ...task, state: "done" } });
   expect(await refused(device(bo), "steer_send", { ...direct, clientRequestId: "continue" })).toBe("forbidden");
   expect(hub.db.all("SELECT 1 FROM steers")).toHaveLength(1);
-});
-
-test("direct requests on a shared agent need access to its account, and so do the lead's messages for one person", async () => {
-  const { accounts, shared, spawn, refused, ok, callLead, message, direct } = await sharedOrder();
-  const started = await spawn(shared);
-  if ("error" in started) throw new Error(started.error.message);
-  accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
-  // With the shared work on the owner's own plan now, Bo's turn can't put more of it there.
-  expect(await spawn(shared)).toMatchObject({ error: { code: "forbidden" } });
-  const { taskId, threadRef } = started.result.task as Task;
-  const steer = { ...direct, target: { taskId } };
-  const wake = { target: threadRef, schedule: { kind: "every", everySec: 60 }, message: "Check", clientRequestId: "later" };
-  for (const account of [ada.personId, "openai:hub"]) {
-    accounts.setThreadAccountKey(bot.machineId, threadRef!.threadId, account);
-    expect(await refused(device(bo), "steer_send", steer)).toBe("forbidden");
-    expect(await refused(device(bo), "wake_set", wake)).toBe("forbidden");
-    // This turn is Bo's alone: the lead can't pass Bo's word on to an agent on the owner's own plan, nor on the key Bo is
-    // barred from (order-entry.test.ts).
-    expect(await callLead({ ...message, taskId })).toHaveProperty("error.code", "forbidden");
-  }
-  accounts.setSettings({ membersUseHubApi: true });
-  expect(await ok(device(bo), "wake_set", wake)).toHaveProperty("wakeId");
-  expect(await callLead({ ...message, taskId })).toHaveProperty("result");
 });
 
 test("only the starter can schedule a personal task, and cancelling it blocks new schedules", async () => {

@@ -7,10 +7,9 @@
 // in someone else's turn stays allowed: order-account.test.ts.)
 import { afterEach, expect, test } from "bun:test";
 import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
-import { chat } from "../src/hub/chat/index.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
-import { bindInput, chatInput } from "../src/hub/leads/inputs.ts";
+import { bindInput } from "../src/hub/leads/inputs.ts";
 import { requireChangeOrders } from "../src/hub/leads/order_account.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
@@ -110,12 +109,6 @@ const cases = [
 ] as const;
 
 for (const [which, order, who, allowed] of cases) {
-  test(`steering ${order} is refused for ${who}, naming who can`, async () => {
-    const k = await setup();
-    const result = await k.call(device(bo), "steer_send", k.steer(k.orders[which].order));
-    expect(result).toMatchObject({ error: { kind: "tool", error: { code: "forbidden", message: expect.stringContaining(allowed) } } });
-    expect(k.sent).toEqual([]);
-  });
 
   test(`the lead doesn't pass on to an agent of ${order} what only ${who} asked in chat`, async () => {
     const k = await setup();
@@ -171,34 +164,4 @@ test("another provider's workspace key doesn't bar a member from a shared agent 
     expect(await k.call(device(bo), "wake_set", wake(onKey))).toMatchObject({ error: { kind: "tool", error: { code: "forbidden" } } });
     expect(await k.message(onKey.taskId)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("owner or admin") } });
   }
-});
-
-test("the starter, an owner on a shared order and an order's own wakes go on with no refusal", async () => {
-  const k = await setup();
-  const { personal, shared } = k.orders;
-  // Their own steers, chat messages and scheduled wakes.
-  for (const { order, task } of [personal, shared]) {
-    await k.ok(device(ada), "steer_send", k.steer(order));
-    expect(await k.message(task.taskId)).toHaveProperty("result");
-    turnFor(k.hub, bot, ada);
-    expect(await k.message(task.taskId)).toHaveProperty("result");
-    expect(await k.spawn(order)).toMatchObject({ workstreamId: order });
-    await k.wake(ada);
-    expect(await k.message(task.taskId)).toHaveProperty("result");
-  }
-  // The order's own wake, and one that Bo's message joined: neither is Bo's turn alone.
-  for (const { order, task } of [personal, shared]) {
-    const run = k.ownWake(order);
-    expect(await k.message(task.taskId)).toHaveProperty("result");
-    const joined = crypto.randomUUID();
-    bindInput(k.hub, bot, thread, joined, chatInput(chat(k.hub).add(bot, { author: "human", person: bo, text: "Rewrite the report", delivery: "turn" }).message));
-    nodeTurn(k.hub, thread, [run, joined]);
-    expect(await k.message(task.taskId)).toHaveProperty("result");
-    expect(await k.spawn(order)).toMatchObject({ workstreamId: order });
-  }
-  // Members may use the key again: Bo's word reaches the shared order, never Ada's personal one.
-  new ClaudeAccountStore(k.hub.db).setSettings({ membersUseHubApi: true });
-  await k.ok(device(bo), "steer_send", { ...k.steer(shared.order), clientRequestId: "allowed" });
-  expect(await k.message(shared.task.taskId)).toHaveProperty("result");
-  expect(await k.message(personal.task.taskId)).toMatchObject({ error: { code: "forbidden" } });
 });

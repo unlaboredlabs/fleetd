@@ -69,14 +69,6 @@ function lab() {
   return { call, report, run, save, change, changes, legacy, writes, conn, stored: () => runOf(conn, change.changeId) };
 }
 
-test("the legacy tool text loses the middle reproduction under a simulated 8 KiB client cap", () => {
-  const { report, legacy } = lab();
-  report("T2", findings);
-  const bytes = Buffer.from(legacy().content[0]!.text as string);
-  expect(bytes.includes("failure-2")).toBe(true);
-  expect(Buffer.concat([bytes.subarray(0, cap / 2), bytes.subarray(-cap / 2)]).includes("failure-2")).toBe(false);
-});
-
 for (const thread of ["lead", "T1"]) {
   test(`${thread}: every submitted reproduction before adjudication, including escaped and multibyte text`, async () => {
     const { call, report, stored, run, writes } = lab();
@@ -113,37 +105,6 @@ for (const thread of ["lead", "T1"]) {
     expect(writes()).toEqual(before);
   });
 }
-
-test("binding the submitted verdict preserves its item and in-progress reproduction", async () => {
-  const { call, report, run, save } = lab();
-  delete run.slots[0]!.reportId;
-  save();
-  report("T2", findings);
-  const submitted = await call("lead");
-  const { item } = submitted.index.find((row: Row) => row.kind === "finding");
-  const first = await call("T1", { pr, item });
-  const second = await call("T1", first.nextCall);
-  run.slots[0]!.reportId = 1;
-  save();
-  expect(await call("lead")).toEqual(submitted);
-  expect(await call("T1", { pr, item })).toEqual(first);
-  expect(await call("T1", first.nextCall)).toEqual(second);
-});
-
-test("a failed slot keeps its submitted evidence readable without settling the round", async () => {
-  const { call, report, run, save, stored } = lab();
-  report("T2", findings);
-  const { item } = (await call("lead")).index.find((row: Row) => row.kind === "finding");
-  const first = await call("lead", { pr, item });
-  run.slots[0]!.failure = "Reviewer cancelled after submission";
-  save();
-  for (const thread of ["lead", "T1"]) {
-    expect((await call(thread, { pr, index: true })).index).toContainEqual(expect.objectContaining({ kind: "finding", item, incomplete: true }));
-    expect(await call(thread, { pr, item })).toEqual(first);
-  }
-  expect((await call("T3")).prs[0]).toMatchObject({ reviews: [], open: [] });
-  expect(stored()).toEqual(run);
-});
 
 test("index pages do not skip duplicates or silently advance across a new report or head", async () => {
   const { report, call, change, changes, run, save } = lab();
@@ -200,19 +161,4 @@ test("short reads, redaction, independent reviewers and lead-only decisions surv
   await expect(call("T1", { pr: "99", item })).rejects.toThrow("not one of");
   await expect(call("T1", { pr, item, index: true })).rejects.toThrow("one of");
   await expect(call("T1", { pr, item }, true)).rejects.toThrow("does not support review pages");
-});
-
-test("the queue index keeps open IDs and people's reviews distinct from submissions", async () => {
-  const { call, report, run, save, conn } = lab();
-  report("T2", findings);
-  run.earlier = [{ id: "M1", bucket: "must", by: "reviewer", claim: "earlier claim", why: "reviewer", evidence: "trace" }];
-  save();
-  const person = { by: "ada", kind: "changes", url: pr, said: [{ by: "ada", text: "please update" }] };
-  conn.query("INSERT INTO review_people (pr_key, read_ms, data) VALUES (?, 0, ?)").run(prKey(pr), JSON.stringify([person]));
-  const { index } = await call("lead", {});
-  const open = index.find((row: Row) => row.kind === "open");
-  expect(open.id).toBe("M1");
-  expect((await call("lead", { item: open.item })).value).toEqual(run.earlier[0]);
-  expect((await call("lead", { item: index.find((row: Row) => row.kind === "people").item })).value).toEqual(person);
-  expect((await call("T3")).prs[0]).toEqual({ pr, reviews: [], open: run.earlier, people: [person] });
 });

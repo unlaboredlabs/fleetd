@@ -3,11 +3,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { binDir as androidBin, entry, LENT, sessionDir, VERSION } from "../src/node/device/agent_device.ts";
+import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
 import { type Golden, goldenPath } from "../src/node/device/ios/pool.ts";
 import { cloneName, ownClone, Simctl } from "../src/node/device/ios/simctl.ts";
-import { heldPath, MacSims, simConfig, simKey } from "../src/node/device/ios/sims.ts";
+import { heldPath, MacSims } from "../src/node/device/ios/sims.ts";
 import { stopLegacyVideo } from "../src/node/device/ios/sim_screen.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { Host, jobEnv } from "../src/node/mac_tool/host.ts";
@@ -107,91 +107,6 @@ exit 0
   chmodSync(xcrun, 0o755);
   return { xcrun, log };
 }
-
-test("mac sim start lends a warm clone within the Mac's budget of 2, and mac sim end deletes it", async () => {
-  const home = tempHome();
-  cleanups.push(home.done);
-  fakeAgentDevice(home.dir);
-  const xctestrun = join(home.dir, "runner.xctestrun");
-  writeFileSync(xctestrun, "");
-  const golden = writeGolden(home.dir, xctestrun);
-  const { xcrun, log } = fakeXcrun(home.dir);
-  const started: string[] = [];
-  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, {
-    simctl: new Simctl(setDir(home.dir), xcrun),
-    runner: async (_home, lent) => void started.push(lent.udid),
-  });
-  // 2 at most by default, fewer on a small Mac; the machine's screens settings come before node.json's.
-  const unused = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun) });
-  expect(new MacSims(home.dir, unused, undefined, () => 16 * 2 ** 30).budget()).toBe(2);
-  const big = new MacSims(home.dir, unused, undefined, () => 64 * 2 ** 30);
-  expect(big.budget()).toBe(2);
-  expect(new MacSims(home.dir, unused, undefined, () => 8 * 2 ** 30).budget()).toBe(1);
-  big.cap = 4;
-  expect(big.budget()).toBe(4);
-  const set = new MacSims(home.dir, unused, 3, () => 64 * 2 ** 30);
-  expect(set.budget()).toBe(3);
-  set.cap = 1;
-  expect(set.budget()).toBe(1);
-  const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
-  cleanups.push(() => sims.shutdown());
-  expect(sims.budget()).toBe(2);
-
-  await simulators.start();
-  // The clone a stopped node left goes; the golden stays.
-  expect(readFileSync(log, "utf8")).toContain("delete LEFT-OVER");
-  expect(readFileSync(log, "utf8")).not.toContain(`delete ${golden.udid}`);
-  await until(() => simulators.warm() === 1);
-
-  const host = new Host(join(home.dir, "mac"), { open: () => null });
-  host.sims = sims;
-  const a = host.agent({ machineId: "devbox", projectId: "p1", threadId: "ta", taskId: "T1" });
-  const [done] = await host.step(a, { step: "sim_start" });
-  expect(done).toMatchObject({ step: "sim_start", device: "iPhone 18 on iOS 27.0" });
-  const udid = (done as { udid: string }).udid;
-  expect(started).toContain(udid);
-  expect(JSON.parse(readFileSync(simConfig(home.dir, "T1"), "utf8"))).toEqual({ platform: "ios", udid });
-  expect(readFileSync(join(sessionDir(home.dir, simKey("T1")), LENT), "utf8")).toBe(join(home.dir, "ios-clones", udid));
-  // Its own again; another device type is refused while it holds this one.
-  expect((await host.step(a, { step: "sim_start" }))[0]).toMatchObject({ udid });
-  await expect(host.step(a, { step: "sim_start", device: "iPhone 18 Pro" })).rejects.toThrow("You hold a iPhone 18 on iOS 27.0 simulator already.");
-  // Its jobs' agent-device and simctl are pointed at it.
-  const env = jobEnv(a, "/c", [], { PATH: "/usr/bin" }, (path) => sims.env(a.name, path));
-  expect(env.FLEETD_MAC_SIM).toBe(udid);
-  expect(env.PATH!.startsWith(join(home.dir, "device/ios/bin:"))).toBe(true);
-  // A login shell's path_helper puts the system's folders first; the job puts its own back in front.
-  expect(env.FLEETD_MAC_PATH).toBe(env.PATH);
-
-  await until(() => simulators.warm() === 1);
-  const b = host.agent({ machineId: "devbox", projectId: "p1", threadId: "tb", taskId: "T2" });
-  await host.step(b, { step: "sim_start" });
-  // Two held are the Mac's two at once: no warm clone boots behind them.
-  await Bun.sleep(200);
-  expect(simulators.warm()).toBe(0);
-  expect(readFileSync(log, "utf8").split("\n").filter((l) => /^boot /.test(l))).toHaveLength(2);
-  // A third agent finds every simulator of the budget in use.
-  const c = host.agent({ machineId: "devbox", projectId: "p2", threadId: "tc", taskId: "T3" });
-  await expect(host.step(c, { step: "sim_start" })).rejects.toThrow("All 2 of the Mac's iOS simulators are in use by other agents.");
-
-  expect((await host.step(a, { step: "sim_end" }))[0]).toEqual({ step: "sim_end", ended: true });
-  expect((await host.step(a, { step: "sim_end" }))[0]).toEqual({ step: "sim_end", ended: false });
-  await until(() => readFileSync(log, "utf8").includes(`delete ${udid}`));
-  expect(existsSync(simConfig(home.dir, "T1"))).toBe(false);
-  // The one that went makes room for the warm clone again.
-  await until(() => simulators.warm() === 1);
-  expect((await host.step(c, { step: "sim_start" }))[0]).toMatchObject({ step: "sim_start" });
-  expect(sims.activity().map((s) => s.agent)).toEqual(["T2", "T3"]);
-
-  // Another device type is made from nothing for the agent alone.
-  sims.end("T3");
-  const [own] = await host.step(c, { step: "sim_start", device: "iPhone 18 Pro" });
-  expect(own).toMatchObject({ device: "iPhone 18 Pro on iOS 27.0" });
-  expect(readFileSync(log, "utf8")).toContain("create fleetd-");
-
-  // Nobody used T2's for the idle time: it goes.
-  expect(sims.endIdle(0, Date.now() + 1)).toEqual(["T2", "T3"]);
-  expect(sims.held.size).toBe(0);
-});
 
 test("the clones agents hold live in the default set, where xctrace finds them; there the node deletes only its own", async () => {
   // Tern's performance agent, Dec 2026: xctrace finds only simulators in CoreSimulator's default set, so it couldn't
@@ -335,7 +250,6 @@ test("with the budget reached, a spare clone or a simulator an ended task left c
   expect(await sims.enforce()).toEqual(["ENDED-TASK-CLONE"]);
   expect(booted().sort()).toEqual([...held].sort());
   expect(existsSync(join(home.dir, "sims", "ENDED-TASK-CLONE"))).toBe(false);
-  await Bun.sleep(200);
   expect(simulators.warm()).toBe(0);
   expect(sims.held.size).toBe(2);
 

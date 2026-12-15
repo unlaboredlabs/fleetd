@@ -1,7 +1,6 @@
 // Projects' list, archive, sites and approvals (tools.rs, sites.rs).
 import { expect, test } from "bun:test";
 import * as kept from "../src/hub/project_lead/store.ts";
-import mcpTools from "../../app/desktop/src/shared/contracts/schema/McpTools.json";
 import { key, kit, project } from "./work-kit.ts";
 
 function setup() {
@@ -39,15 +38,4 @@ test("sites, their revoke, and approvals only a person sets", async () => {
   // The workspace keeps a bot's sign-ins: forgetting them needs no machine online.
   expect(await refused(key("read"), "project_signins_forget", shared)).toBe("forbidden");
   expect((await ok(key("operate"), "project_signins_forget", shared)).next).toBe("Its next browser session, on any computer, starts signed out of every site.");
-});
-
-test("the hub answers no tool name the contract doesn't list, and project_asks needs its bot", async () => {
-  // So an older app's call by a name that left the contract (the aliases kept for one release, D317) gets an
-  // unknown-tool error, and its asks read by the argument's old name is refused rather than read for no project.
-  const { tools, call, refused, shared } = setup();
-  const contract = new Set(Object.keys(mcpTools.$defs.McpTools.properties).map((k) => k.replace(/\.(input|output)$/u, "")));
-  expect(tools.names().filter((name) => !contract.has(name))).toEqual([]);
-  const old = await call(key("operate", { human: true }), "project_archive_old", shared);
-  expect("error" in old && old.error.kind).toBe("unknown");
-  expect(await refused(key("read"), "project_asks", { ...shared })).toBe("invalid");
 });

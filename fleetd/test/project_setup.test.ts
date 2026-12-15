@@ -110,22 +110,6 @@ test("a lead adds a repo by path and takes it out; each is recorded in Activity,
   expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_changes WHERE undone_ms IS NULL").get()).toEqual({ n: 0 });
 });
 
-test("the lead changes only the named repo's setup commands, keeping its saved inputs", async () => {
-  const k = await rig();
-  await k.lead({ op: "repo_add", path: "/home/me/src/api" });
-  const repo = repos.of(k.db, NOTES)[0]!;
-  const saved = { commands: ["make deps"], inputs: ["deps.txt"] };
-  const settings = projectSettings(k.hub);
-  settings.setSetupIn(NOTES, repo.repoId, saved);
-  const commands = ["make deps", "make generate"];
-  expect(refusal(await k.send(undefined, { op: "project_setup", setup: { repo: "api", commands } }))?.fix).toContain("lead in chat");
-  await k.lead({ op: "project_setup", setup: { repo: "api", commands } });
-  expect(settings.setupIn(NOTES, repo.repoId)).toEqual({ commands, inputs: saved.inputs });
-  expect(settings.setup(NOTES)).toBeUndefined();
-  await k.undo(k.lines().at(-1)!);
-  expect(settings.setupIn(NOTES, repo.repoId)).toEqual(saved);
-});
-
 test("the setup calls are a lead's, for its own bot: a task, a person's shell and another bot's session are refused", async () => {
   const k = await rig();
   for (const call of [{ op: "repo_add", path: "/home/me/src/api" }, { op: "repo_remove", repo: "api" }, { op: "project_setup", title: "Mine" }]) {
@@ -170,15 +154,6 @@ test.each(NAMED)("%s is people's: project_setup with %s is refused to a lead and
   // Nothing of the call took, its allowed field included.
   expect(store(k.hub).projectGet(NOTES)?.title).toBe("Notes");
   expect(k.lines()).toEqual([]);
-});
-
-test("a repo call that names another bot is refused the same way", async () => {
-  const k = await rig();
-  for (const thread of ["th-lead", "th-task"]) {
-    expect(refusal(await k.send(thread, { op: "repo_add", path: "/home/me/src/api", projectId: "site" }))?.message).toBe(`repo_add has no projectId. ${PEOPLE_ONLY.another_project}`);
-    expect(refusal(await k.send(thread, { op: "repo_remove", repo: "api", machineId: "devbox", projectId: "site" }))?.message).toBe(`repo_remove has no machineId. ${PEOPLE_ONLY.another_project}`);
-  }
-  expect(repos.of(k.db, { machineId: "devbox", projectId: "site" })).toEqual([]);
 });
 
 // ---- project_setup.

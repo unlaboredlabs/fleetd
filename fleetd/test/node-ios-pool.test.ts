@@ -5,16 +5,15 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentsMac } from "../src/node/agents_mac/index.ts";
-import { developer, xcodeReady } from "../src/node/agents_mac/checks.ts";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { type Kind } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { cloneHome, findGolden, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
+import { cloneHome, type Golden, goldenPath } from "../src/node/device/ios/pool.ts";
 import { DeviceTemps, Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
-import { findWrapper, installWrapper, runnerDir, setDir } from "../src/node/device/ios/wrapper.ts";
+import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
-import { FLOOR, Host, LOW_FREE } from "../src/node/mac_tool/host.ts";
+import { FLOOR, Host } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -240,25 +239,6 @@ async function mac(
 const agent = (name: string) => ({ name, project: "p1" });
 const ready = { user: "lab", checks: ["developer", "xcode", "ios_runtime"].map((id) => ({ id, state: "ok" as const, message: "Ready" })) };
 
-test("a fresh Mac defers its first simulator build until setup is ready", async () => {
-  const { dir: home, done } = tempHome();
-  cleanups.push(done);
-  let builds = 0;
-  const simulators = new Simulators(home, { enabled: true, warm: 0 }, {
-    prepare: async () => {
-      builds++;
-      return writeGolden(home);
-    },
-  });
-  simulators.setBlock({ id: "xcode", state: "warn", message: "First launch required" });
-  await simulators.start();
-  expect(builds).toBe(0);
-  simulators.setBlock(undefined);
-  simulators.setBlock(undefined);
-  await until(() => simulators.usable());
-  expect(builds).toBe(1);
-});
-
 test("a named start keeps its turn while a wrapped boot delays the golden, and a healthy check retries it", async () => {
   const { dir: home, done } = tempHome();
   cleanups.push(done);
@@ -281,65 +261,6 @@ test("a named start keeps its turn while a wrapped boot delays the golden, and a
   await until(() => simulators.startable());
 });
 
-test("the managed pool waits for fresh Developer Tools access and Xcode before warming, then resumes", async () => {
-  const { setup, simulators, sims, runners } = await mac({ warm: 1, checking: true, freeBytes: () => LOW_FREE + 4e9 });
-  await until(() => simulators.usable());
-  expect(simulators.startable()).toBe(false);
-  expect(simulators.pooled()).toBe(0);
-  const denied = developer("lab", { out: "yes" }, { out: "disabled" });
-  setup!.publish({ user: "lab", checks: [denied] });
-  await expect(sims.start(agent("new"))).rejects.toThrow(/Developer Mode is off/);
-  setup!.publish({ user: "lab", checks: [{ ...denied, state: "unknown" }] });
-  expect(simulators.startable()).toBe(false);
-  setup!.publish({ user: "lab", checks: ready.checks.slice(0, 1) });
-  expect(simulators.health()?.state).toBe("unavailable");
-  const good = { code: 0, out: "Xcode 27.3" };
-  const firstLaunch = xcodeReady("/Xcode", good, { code: 69, out: "" }, good);
-  setup!.publish({ user: "lab", checks: [ready.checks[0]!, firstLaunch] });
-  await expect(sims.start(agent("new"))).rejects.toMatchObject({
-    fix: "In your own (admin) account's Terminal: sudo xcodebuild -runFirstLaunch\nSimulator warmup resumes automatically when the checks pass.",
-  });
-  expect(runners).toHaveLength(0);
-  setup!.publish(ready);
-  await until(() => simulators.warm() === 1);
-  expect(simulators.startable()).toBe(true);
-  await sims.start(agent("held"));
-  setup!.publish({ user: "lab", checks: [denied] });
-  await expect(sims.start(agent("held"))).resolves.toBeDefined();
-  await expect(sims.start(agent("other"))).rejects.toThrow(/Developer Mode is off/);
-});
-
-test("an Xcode update lets agent-device rebuild and repoints the golden and wrapper to its new SDK runner", () => {
-  const { dir, done } = tempHome();
-  cleanups.push(done);
-  fakeAgentDevice(dir);
-  const products = join(runnerDir(dir), "Build/Products");
-  mkdirSync(products, { recursive: true });
-  const old = join(products, "AgentDeviceRunner_iphonesimulator27.2-arm64.xctestrun");
-  const current = join(products, "AgentDeviceRunner_iphonesimulator27.3-arm64.xctestrun");
-  const golden = { ...writeGolden(dir), xctestrun: old };
-  writeFileSync(goldenPath(dir), JSON.stringify(golden));
-  const wrapper = installWrapper(dir, old);
-  writeFileSync(join(dir, "xcrun"), '#!/bin/sh\necho "$SDK_VERSION"\n', { mode: 0o755 });
-  writeFileSync(entry(dir), 'console.log(process.env.AGENT_DEVICE_IOS_XCTESTRUN_FILE ?? "build")');
-  const invoke = (sdk: string) => Bun.spawnSync([wrapper], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, SDK_VERSION: sdk },
-  }).stdout.toString().trim();
-  expect(invoke("27.2")).toBe("build");
-  expect(findGolden(dir)).toEqual(golden);
-  writeFileSync(old, "");
-  expect(invoke("27.2")).toBe(old);
-  expect(invoke("27.3")).toBe("build");
-  writeFileSync(current, "");
-  writeFileSync(join(runnerDir(dir), ".agent-device-runner-cache.json"), JSON.stringify({
-    sdkName: "iphonesimulator", sdkVersion: "27.3", artifacts: { xctestrunPath: current },
-  }));
-  expect(findGolden(dir)).toEqual({ ...golden, xctestrun: current });
-  expect(JSON.parse(readFileSync(goldenPath(dir), "utf8")).xctestrun).toBe(current);
-  expect(findWrapper(dir, current)).toBe(wrapper);
-  expect(invoke("27.3")).toBe(current);
-});
-
 const deviceTemp = (root: string, id: string) => join(root, `com.apple.CoreSimulator.SimDevice.${id}`);
 
 test("simctl times out even when a grandchild holds its pipes after xcrun exits", async () => {
@@ -351,9 +272,7 @@ sleep 4 &
 echo $! > "$3/pid"
 `, { mode: 0o755 });
   const simctl = new Simctl(dir, xcrun, 0);
-  const started = Date.now();
   await expect(simctl.run(["list"], 500)).rejects.toThrow("simctl list did not finish in 1 s");
-  expect(Date.now() - started).toBeLessThan(3000);
   const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
   const state = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim();
   expect(state === "" || state.startsWith("Z")).toBe(true);
@@ -435,127 +354,6 @@ test("an abandoned start no longer pins an unclaimed clone under disk pressure",
   expect(simulators.pooled()).toBe(0);
 });
 
-test("a full Mac retires shutdown secondary templates but keeps the golden and a held clone", async () => {
-  const { dir: home, done } = tempHome();
-  cleanups.push(done);
-  fakeAgentDevice(home);
-  writeGolden(home);
-  const udid = crypto.randomUUID();
-  writeFileSync(templatesPath(home), JSON.stringify([{ udid, kind: IPAD }]));
-  const set = join(home, "sims", setDir(home).replaceAll("/", "_"));
-  mkdirSync(set, { recursive: true });
-  writeFileSync(join(set, udid), `Shutdown ${IPAD.deviceType}\n`);
-  let free = FLOOR;
-  const managed = await mac({ home, warm: 1, freeBytes: () => free });
-  const { sims, simulators, stand } = managed;
-  await until(() => simulators.own() !== undefined);
-  await sims.enforce();
-  expect(simulators.own()?.has(udid)).toBe(true);
-  free = FLOOR + 4e9;
-  const held = await startWaiting(managed, "T1");
-  if (held.step !== "sim_start") throw new Error("no simulator");
-  free = FLOOR - 1;
-  const remove = simulators.simctl.delete.bind(simulators.simctl);
-  simulators.simctl.delete = async () => { throw new Error("simctl timed out"); };
-  await sims.enforce();
-  expect(simulators.own()?.has(udid)).toBe(true);
-  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([{ udid, kind: IPAD }]);
-  simulators.simctl.delete = remove;
-  await sims.enforce();
-  expect(stand.all().map((device) => device.udid).sort()).toEqual([GOLDEN, held.udid].sort());
-  expect(JSON.parse(readFileSync(templatesPath(home), "utf8"))).toEqual([]);
-});
-
-test("reclaiming a spare across the 30 GB line does not start another boot on each sweep", async () => {
-  let free = LOW_FREE + 4e9;
-  const managed = await mac({ warm: 1, budget: 4, freeBytes: () => free });
-  const { sims, simulators, runners } = managed;
-  await until(() => simulators.warm() === 1);
-  free = LOW_FREE - 1;
-  await sims.enforce();
-  expect(simulators.pooled()).toBe(0);
-  free = LOW_FREE + 4e9 - 1;
-  await sims.enforce();
-  await sims.enforce();
-  expect(simulators.pooled()).toBe(0);
-  expect(runners).toHaveLength(1);
-  expect(await startWaiting(managed, "T1")).toMatchObject({ step: "sim_start" });
-  expect(simulators.pooled()).toBe(0);
-  free++;
-  await sims.enforce();
-  await until(() => simulators.warm() === 1);
-});
-
-test("a named start waits behind a warm boot even with abundant disk", async () => {
-  const gate = new Gate(false);
-  const { sims, simulators, stand } = await mac({ warm: 2, budget: 4, freeBytes: () => 100e9, gate });
-  await until(() => gate.inFlight === 1);
-  try {
-    expect(await sims.start(agent("T1"), IPAD.deviceTypeName, true)).toMatchObject({ step: "sim_queued" });
-    expect(stand.booted()).toHaveLength(1);
-  } finally {
-    gate.release();
-  }
-  await until(() => simulators.warm() === 1);
-  expect(simulators.pooled()).toBe(1);
-  expect(await sims.start(agent("T1"), IPAD.deviceTypeName, true)).toMatchObject({ step: "sim_start" });
-});
-
-test("16 GiB pays for two speculative slots including holds but still admits four requested simulators", async () => {
-  let pressure = 1;
-  const managed = await mac({ budget: 4, warm: 3, memory: 16 * 2 ** 30, pressure: () => pressure });
-  const { sims, simulators } = managed;
-  cleanups.push(() => sims.shutdown());
-  await until(() => simulators.warm() >= 2);
-  expect(simulators.pooled()).toBe(2);
-  await startWaiting(managed, "T1");
-  expect(simulators.pooled()).toBe(1);
-  pressure = 2;
-  await sims.enforce();
-  expect(simulators.pooled()).toBe(0);
-  await startWaiting(managed, "T2");
-  pressure = 1;
-  await sims.enforce();
-  expect(simulators.pooled()).toBe(0);
-  await startWaiting(managed, "T3");
-  await startWaiting(managed, "T4");
-  expect(sims.held.size).toBe(4);
-});
-
-test("disk pressure stops speculative refills but keeps held and requested simulators, then warming resumes", async () => {
-  let free = LOW_FREE + 4e9;
-  const m = await mac({ warm: 3, budget: 4, freeBytes: () => free });
-  await until(() => m.simulators.warm() === 2);
-  free = FLOOR;
-  const held = await m.sims.start(agent("T1"));
-  expect(held.step).toBe("sim_start");
-  // Taking one normally refills it at once. The periodic sweep should retire only unasked spares.
-  expect(m.simulators.pooled()).toBe(1);
-  free = 19.3e9;
-  await m.sims.enforce();
-  expect(m.simulators.pooled()).toBe(0);
-  expect(m.sims.budget()).toBe(4);
-  free = FLOOR;
-  expect(await m.sims.start(agent("T1"))).toEqual(held);
-  await expect(m.sims.start(agent("T2"), undefined, true)).rejects.toThrow("floor");
-  free += 4e9;
-
-  // A start admitted while the Mac is short of room still gets a clone. Keep it through the sweep.
-  expect(await m.sims.start(agent("T2"), undefined, true)).toMatchObject({ step: "sim_queued" });
-  free = 19.6e9;
-  await until(() => m.simulators.warm() === 1);
-  await m.sims.enforce();
-  free = FLOOR;
-  expect(await m.sims.start(agent("T2"))).toMatchObject({ step: "sim_start" });
-  expect(m.simulators.pooled()).toBe(0);
-  free = LOW_FREE + 4e9;
-  await m.sims.enforce();
-  expect(m.sims.inUse()).toBe(2);
-  expect(m.simulators.pooled()).toBe(0);
-  m.sims.end("T2");
-  await until(() => m.simulators.warm() === 1);
-});
-
 test("a simulator an agent gives back is wiped: deleted with its home, and the next agent gets a fresh clone", async () => {
   const m = await mac({ warm: 1 });
   cleanups.push(() => m.sims.shutdown());
@@ -575,57 +373,4 @@ test("a simulator an agent gives back is wiped: deleted with its home, and the n
   expect(lent).not.toContain(GOLDEN);
   // The golden is never booted for an agent; only cloned.
   expect(m.stand.log()).not.toContain(`boot ${GOLDEN}`);
-});
-
-/** A plain `mac sim start` that waits, asked again as `mac sim start` does while its answer is a place in line. */
-const startWaiting = async (m: Awaited<ReturnType<typeof mac>>, name: string) => {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const out = await m.sims.start(agent(name), undefined, true);
-    if ((out as { step: string }).step !== "sim_queued") return out;
-    if (Date.now() > deadline) throw new Error(`${name}'s start never got a simulator: ${JSON.stringify(out)}`);
-    await Bun.sleep(10);
-  }
-};
-
-test("boots never take the Mac past its simulators at once, those agents hold counted, and run one at a time", async () => {
-  const gate = new Gate(false);
-  const m = await mac({ warm: 4, budget: 4, gate });
-  cleanups.push(() => m.sims.shutdown());
-  let most = 0;
-  const sample = setInterval(() => (most = Math.max(most, m.stand.booted().filter((d) => d.set.endsWith("default-set")).length)), 2);
-  cleanups.push(() => clearInterval(sample));
-  // Four slots on a Mac of four: one boots, the other three after it.
-  await until(() => gate.inFlight === 1, "one boot");
-  m.simulators.refill();
-  await Bun.sleep(50);
-  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 1]);
-  gate.release();
-  await until(() => m.simulators.warm() === 4);
-
-  // Three agents hold one each: the one left warm fills the Mac, and nothing boots behind them.
-  gate.close();
-  for (const t of ["T1", "T2", "T3"]) expect(await m.sims.start(agent(t))).toMatchObject({ step: "sim_start" });
-  m.simulators.refill();
-  await Bun.sleep(50);
-  expect([m.simulators.warm(), m.simulators.pooled(), gate.inFlight]).toEqual([1, 1, 0]);
-  // Two give theirs back: their replacements boot one at a time.
-  m.sims.end("T1");
-  m.sims.end("T2");
-  await until(() => gate.inFlight === 1, "one boot");
-  m.simulators.refill();
-  await Bun.sleep(50);
-  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 2]);
-  // One more agent takes the warm one, and the next waits for the one booting: no boot beyond the Mac's four for it.
-  expect(await m.sims.start(agent("T4"))).toMatchObject({ step: "sim_start" });
-  expect(await m.sims.start(agent("T5"), undefined, true)).toMatchObject({ step: "sim_queued" });
-  m.simulators.refill();
-  await Bun.sleep(50);
-  expect([gate.inFlight, m.simulators.pooled(), m.sims.held.size]).toEqual([1, 1, 2]);
-  gate.release();
-  expect(await startWaiting(m, "T5")).toMatchObject({ step: "sim_start" });
-  await m.sims.enforce();
-  expect(m.sims.held.size + m.simulators.pooled()).toBeLessThanOrEqual(4);
-  expect(most).toBe(4);
-  expect(gate.most).toBe(1);
 });

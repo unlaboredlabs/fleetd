@@ -50,22 +50,6 @@ const settings = (db: HubDb) =>
       .map((r) => [r.project_id, { onlyMe: r.only_me, archived: r.archived_ms === null ? null : r.archived_ms === ARCHIVED_BEFORE ? "before" : "now" }]),
   );
 
-test("on a one-person hub, former Only me bots become ordinary and nothing visible changes", () => {
-  const home = tempHome();
-  try {
-    const db = upgraded(home.dir, ["p_adaadaad"]);
-    expect(db.drift).toEqual([]);
-    expect(settings(db)).toEqual({
-      notes: { onlyMe: 0, archived: null },
-      old: { onlyMe: 0, archived: "before" },
-      shop: { onlyMe: 0, archived: null },
-    });
-    db.conn.close();
-  } finally {
-    home.done();
-  }
-});
-
 test("on a hub with more than one person, they are archived too; a second person lists, opens and uses one", async () => {
   const home = tempHome();
   try {

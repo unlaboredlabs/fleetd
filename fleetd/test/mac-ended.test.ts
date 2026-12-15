@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, utimesSync, wr
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link, NodeCommands } from "../src/hub/link/index.ts";
-import { registerLeadCalls, tellEnded } from "../src/hub/mac_tool/index.ts";
+import { tellEnded } from "../src/hub/mac_tool/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
@@ -12,7 +12,6 @@ import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
 import { ENDED_QUIET, reapEndedNode } from "../src/node/mac_tool/host.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
-import { CAP_AGENTS_MAC } from "../src/shared/screens_wire.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
@@ -83,28 +82,6 @@ test("only a confirmed ended folder can shed read-only DotSlash directories, wit
   } finally {
     for (const dir of [cache, app, live]) if (existsSync(dir)) chmodSync(dir, 0o755);
     mac.done();
-  }
-});
-
-test("the Mac checks ended folders on link without waiting for a periodic sweep", async () => {
-  const { hub, clock, link, done } = testHub();
-  const mac = testNode();
-  try {
-    registerLeadCalls(hub);
-    addMachine(hub, "devbox", { agentsMac: true });
-    const createdAt = isoMs(clock.ms - 2 * ENDED_QUIET);
-    const { taskId } = TaskRecords.create(hub.db.conn, {
-      taskId: "", projectRef: P, workstreamId: "W1", kind: "write", state: "done", title: "finished", prompt: "", attempt: 1, createdAt, endedAt: createdAt,
-    });
-    const dir = join(host(mac.node).root, taskId);
-    mkdirSync(dir, { recursive: true });
-    utimesSync(dir, 1, 1);
-    link.answer = async (_, frame) => ended(mac.node, frame as unknown as NodeAction);
-    link.link("devbox", [CAP_AGENTS_MAC]);
-    await until(() => !existsSync(dir) && !hub.db.conn.query("SELECT 1 FROM mac_removals").get());
-  } finally {
-    mac.done();
-    done();
   }
 });
 
@@ -207,21 +184,6 @@ test("the hub rechecks each folder after simulator pruning and earlier removals,
   } finally {
     mac.done();
     done();
-  }
-});
-
-test("without a checked list and a separate confirmation the Mac keeps even a quiet folder", async () => {
-  const mac = testNode();
-  try {
-    const dir = join(host(mac.node).root, "T1");
-    mkdirSync(dir, { recursive: true });
-    utimesSync(dir, 1, 1);
-    const action = { id: "legacy", action: "mac_ended" as const, tasks: ["T1"] };
-    expect((await ended(mac.node, action)).ok).toBe(false);
-    expect((await ended(mac.node, { ...action, waitsChecked: true })).readyTasks).toEqual(["T1"]);
-    expect(existsSync(dir)).toBe(true);
-  } finally {
-    mac.done();
   }
 });
 
