@@ -29,6 +29,14 @@ export type DriverStart = {
   gen: number;
 };
 
+/**
+ * The holder's page-request hooks the bridge answers next to Chrome (./box_rtc.ts `pages`): the gate's interception
+ * session (egress.ts), whose plain requests it continues, and the UA hook's (user_agent.ts), whose documents' headers it
+ * rewrites to `expected`. Auth challenges and failed loads still come to the holder. A bridge before it ignores this,
+ * and every request comes to the holder as before.
+ */
+export type PageHooks = { egress?: string; ua?: { session: string; expected: Record<string, string> } };
+
 /** How long the holder waits for the in-box driver to say it listens: a bridge before it never answers. */
 const DRIVER_ANSWER_MS = 3_000;
 
@@ -48,6 +56,8 @@ export type BrowserRtcLink = {
   driverUpstream(port: number): void;
   /** Stops the driver: every command goes to the holder's proxy again. */
   driverOff(): void;
+  /** Hands the bridge the page-request hooks it answers itself from here on. */
+  pages(hooks: PageHooks): void;
   /** What the driver counted so far (its sockets, commands and refusals), once it answers. */
   driverCounts(): Promise<Record<string, number> | undefined>;
   flush(): void;
@@ -231,6 +241,7 @@ export async function startAndDialBrowserRtc(
     driver: (start) => ask({ driver: start }).then((m) => (typeof m?.port === "number" && m.port > 0 ? m.port : undefined)),
     driverUpstream: (port) => sendJson({ driverUpstream: port }),
     driverOff: () => sendJson({ driverOff: true }),
+    pages: (hooks) => sendJson({ pages: hooks }),
     driverCounts: () => ask({ driverCounts: true }).then((m) => m?.counts),
     flush: () => {
       send(1, Buffer.alloc(0));
