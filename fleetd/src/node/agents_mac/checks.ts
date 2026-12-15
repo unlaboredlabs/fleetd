@@ -6,6 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import type { LocalTailscale } from "../../shared/tailnet_local.ts";
 import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
+import { parse as consoleUsers } from "../desktop/mac/console.ts";
 import { clip, health, type MacCheck, type MacCheckId, type MacHealth, user } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import type { ToolsState } from "./tools.ts";
@@ -327,6 +328,10 @@ export function cocoapods(pods: Pods): MacCheck {
 
 /** Whether the Mac's screen is locked now, from `ioreg -n Root -d1 -a` (IOConsoleLocked); undefined unread. */
 export function consoleLocked(ran: Ran): boolean | undefined {
+  try {
+    const active = consoleUsers(ran.out).find((session) => session.onConsole);
+    if (active) return active.locked;
+  } catch {}
   const m = /<key>IOConsoleLocked<\/key>\s*<(true|false)\/>/u.exec(ran.out);
   return m ? m[1] === "true" : undefined;
 }

@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { AgentsMac, sessionCallAllowed, toolOnly, TOOL_ONLY } from "../src/node/agents_mac/index.ts";
 import { installNode } from "../src/node/agents_mac/tools.ts";
-import { screenLock } from "../src/node/agents_mac/checks.ts";
+import { consoleLocked, screenLock } from "../src/node/agents_mac/checks.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -29,6 +29,11 @@ test("the Mac lists no call that carries a secret, a claude or a bot, and its to
 });
 
 test("the lock is not a setup failure or a reason to disable the password", () => {
+  const out = `<dict><key>IOConsoleLocked</key><false/><key>IOConsoleUsers</key><array><dict>
+    <key>kCGSSessionUserIDKey</key><integer>501</integer><key>kCGSSessionOnConsoleKey</key><true/>
+    <key>CGSSessionScreenIsLocked</key><true/></dict></array></dict>`;
+  expect(consoleLocked({ code: 0, out })).toBe(true);
+  expect(consoleLocked({ code: 0, out: out.replace("OnConsoleKey</key><true/>", "OnConsoleKey</key><false/>") })).toBe(false);
   expect(screenLock(true).state).toBe("ok");
   expect(screenLock(true).fix).toBeUndefined();
   expect(screenLock(false).state).toBe("ok");
