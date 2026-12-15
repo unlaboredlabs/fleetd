@@ -208,20 +208,28 @@ export class Simctl {
     const what = args[0] ?? "simctl";
     let child;
     try {
-      child = Bun.spawn(this.argv(args), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      child = Bun.spawn(this.argv(args), { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
     } catch (e) {
       throw new Error(`cannot run xcrun simctl: ${(e as Error).message}`);
     }
     const bound = this.answered ? within : Math.max(within, this.coldStart);
     const started = performance.now();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, bound);
+    const reads = new AbortController();
+    const text = (pipe: ReadableStream<Uint8Array>) => new Response(pipe.pipeThrough(new TransformStream(), { signal: reads.signal })).text();
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`simctl ${what} did not finish in ${Math.round(bound / 1000)} s`));
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          if (child.exitCode === null) child.kill("SIGKILL");
+        }
+        reads.abort();
+      }, bound);
+    });
     try {
-      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      if (timedOut) throw new Error(`simctl ${what} did not finish in ${Math.round(bound / 1000)} s`);
+      const [stdout, stderr, code] = await Promise.race([Promise.all([text(child.stdout), text(child.stderr), child.exited]), deadline]);
       if (code !== 0) throw new Error(`simctl ${what} failed: ${[...stderr.trim()].slice(0, 300).join("")}`);
       if (!this.answered) {
         this.answered = true;
@@ -229,7 +237,7 @@ export class Simctl {
       }
       return stdout;
     } finally {
-      clearTimeout(timer);
+      clearTimeout(timer!);
     }
   }
 
