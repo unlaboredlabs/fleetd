@@ -71,6 +71,7 @@ export type LaunchOptions = {
   exactReview?: true;
   /** Canonical bot ProjectRef when the session runs on a different machine than `projectRef.machineId`. */
   projectRef?: ProjectRef;
+  usageProjectRef?: ProjectRef;
   /** SessionLaunch.desktopStart. */
   desktopStart?: string;
 };
