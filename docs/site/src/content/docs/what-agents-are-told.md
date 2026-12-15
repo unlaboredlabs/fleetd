@@ -164,7 +164,7 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 | `task.brief.write` | every write task attempt |
 | `task.brief.read` | every read task attempt |
 | `task.brief.review` | every attempt of a review task the lead spawns (the train's reviews use Reviewer) |
-| `task.handoff` | after the task's brief, when fleetd restarts an agent in a new thread (its context filled up again, or its thread could not resume) |
+| `task.handoff` | after the task's brief, when fleetd restarts an agent in a new thread (its context filled up again, its thread could not resume, or its provider blocked a request), followed by its latest messages |
 
 ### Reviews and checks
 

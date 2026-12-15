@@ -41,6 +41,27 @@ describe("recovery", () => {
     }
   });
 
+  test("a provider's Request blocked restarts fresh at once, once; blocked again it escalates in plain words", () => {
+    const message = "stream disconnected before completion: invalid_request_error: Request blocked.";
+    const carried = "Last request: 2 tool results: Bash 41 chars, key-like: github_token at 22; mcp__fleetd__agents 4 chars.";
+    for (const [error, said] of [
+      [codexFailure({ message, codexErrorInfo: "other" }, false, NOW), 'OpenAI blocked its request ("Request blocked", nothing spent)'],
+      // A node that records what the request carried: its line goes with the recovery, kinds and positions only.
+      [{ class: "invalid_request", message: `${message}\n${carried}` }, `OpenAI blocked its request ("Request blocked", nothing spent). ${carried}`],
+    ] as const) {
+      const d = failed({ error, endCause: "failed", model: "gpt-6.3-astra" }, "Ran rg -n token");
+      expect([d.kind, d.signature, d.text]).toEqual(["Blocked", "Blocked", said]);
+      const first = resume(decide(d, undefined, false, NOW, 0.5, 3));
+      expect([first.mode, dueIn(first), first.count, first.streak]).toEqual(["fresh", 0, 1, 1]);
+      expect(first.lastCauseText).toBe(said);
+      expect(queuedReason(first)).toContain("restarts in a fresh thread");
+      expect(decide(d, first, false, NOW, 0.5, 3)).toEqual({ kind: "escalate", why: `blocked again after its one restart in a fresh thread: ${said}` });
+    }
+    // Interrupted with those words, or a class that recovers its own way, it is not a block.
+    expect(death("thread.interrupted", { error: { message } }, "devbox", undefined).kind).toBe("NotDead");
+    expect(failed({ endCause: "failed", error: { class: "network", message } }).kind).toBe("Unreachable");
+  });
+
   test("an exit resumes after a minute, the same exit twice escalates, and a stall's signature is where it is stuck", () => {
     const d = failed({ endCause: "exited", error: { class: "process_exited", message: "killed by signal 9" } }, "Ran cargo test");
     expect(d.signature).toBe("Exited: killed by signal 9 while: Ran cargo test");

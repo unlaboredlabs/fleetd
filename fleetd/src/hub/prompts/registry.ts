@@ -352,7 +352,7 @@ export const ENTRIES: RegistryEntry[] = [
     group: "tasks",
     audience: "task",
     title: "Handoff to a fresh thread",
-    sentWhen: "after the task's brief, when fleetd restarts an agent in a new thread (its context filled up again, or its thread could not resume)",
+    sentWhen: "after the task's brief, when fleetd restarts an agent in a new thread (its context filled up again, its thread could not resume, or its provider blocked a request), followed by its latest messages",
     default: d21,
     placeholders: "why!=why it restarted; workspace!=where the work is; tail!=the earlier agent's last words; commits!=the branch's commits, or none; uncommitted!=uncommitted paths, or none; pr!=its open PR, or none",
     rules: [],
