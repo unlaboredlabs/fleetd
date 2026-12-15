@@ -11,30 +11,20 @@ import { boatStandIn, KEY, localRunner, type StandIn } from "./stand_ins.ts";
 import { provider } from "../../src/sandbox/providers/index.ts";
 import { Boxes, setBoxes } from "../../src/node/sandbox/remote/boxes.ts";
 import { BOX_DIR } from "../../src/node/sandbox/remote/bootstrap.ts";
-import { BOX_CLAUDE, boxEnd, boxWork, checkpoint, hasBox, hostedBox, hostedPlace, hostedProbe, KEEP_ALIVE, KEPT, readRecord, teardown } from "../../src/node/place/hosted.ts";
+import { BOX_CLAUDE, boxEnd, checkpoint, hasBox, hostedBox, hostedPlace, hostedProbe, readRecord, teardown } from "../../src/node/place/hosted.ts";
 import { configDir, sessionFile } from "../../src/node/runner/claude.ts";
 import { causeMessage } from "../../src/node/sessions/state.ts";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
 import type { Box } from "../../src/node/sandbox/box.ts";
-import type { RunnerEvent } from "../../src/node/runner/host.ts";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
 const tmp = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hosted-checkpoint-"));
-const keepAliveBefore = { ...KEEP_ALIVE };
-const keptBefore = { ...KEPT };
-// Every world a test started goes after it, not only its last: a test that starts a second one left the first's guest
-// running, and its stand-in.
-const servers: StandIn[] = [];
-const cleanups: (() => Promise<void>)[] = [];
-/** The last world's boxes, which a test ends itself. */
+let server: StandIn | undefined;
 let cleanup = async () => {};
 afterEach(async () => {
-  Object.assign(KEEP_ALIVE, keepAliveBefore);
-  Object.assign(KEPT, keptBefore);
-  delete boxWork.said;
-  for (const s of servers.splice(0)) s.stop();
-  for (const c of cleanups.splice(0)) await c();
+  server?.stop();
+  await cleanup();
 });
 afterAll(() => {
   setBoxes(undefined);
@@ -115,9 +105,8 @@ exec cat > /dev/null
   hostedProbe.probe = async () => {};
   const local = localRunner(join(base, "boxes"), BOX_DIR);
   const s = boatStandIn(local.runner);
-  servers.push(s);
+  server = s;
   local.track(s);
-  cleanups.push(local.cleanup);
   cleanup = local.cleanup;
   const boxes = new Boxes(home, "devbox", { open: (b) => b }, {
     provider: (p, auth) => provider(p, auth, { urls: { api: `${s.url}/api/v1`, sandbox: (box, port) => `${s.url}/box/${box}/${port}` }, pollMs: 5 }),
@@ -131,9 +120,8 @@ exec cat > /dev/null
   const dir = join(home, "hosts", id);
   const link = await hostedPlace("boat", id, dir).start({ fleetd: [], dir, sessionId: id, program: "claude", args: [], cwd, env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: "tok-123" } });
   // Its first turn is done once claude says it started.
-  const first = await Promise.race([link.next(), Bun.sleep(15_000).then(() => "timed out")]);
-  expect(JSON.stringify(first as RunnerEvent)).toContain("m1");
-  return { s, boxes, home, cwd, root, dir, env, transcript, link };
+  expect(JSON.stringify(await link.next())).toContain("m1");
+  return { s, cwd, root, dir, env, transcript };
 }
 
 const log = (cwd: string) => sh(cwd, "git log --format=%s");

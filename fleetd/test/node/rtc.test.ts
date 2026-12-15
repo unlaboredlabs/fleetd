@@ -1,19 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { RTCPeerConnection } from "werift";
 import { type BrowserFrame, type BrowserInput } from "../../src/shared/contracts.ts";
-import type { BrowserRtcReport, BrowserWatchFrame } from "../../src/shared/screens_wire.ts";
+import type { BrowserRtcReport } from "../../src/shared/screens_wire.ts";
 import { Peers } from "../../src/node/rtc/index.ts";
 
 function harness() {
-  const watches: BrowserWatchFrame[] = [];
   const inputs: { sessionId: string; input: BrowserInput }[] = [];
   const reports: BrowserRtcReport[] = [];
   // No STUN in a test: the peers meet on this machine's own addresses.
   const peers = new Peers(
-    { watch: (f) => watches.push(f), input: (sessionId, input) => inputs.push({ sessionId, input }), report: (r) => reports.push(r) },
+    { watch: () => {}, input: (sessionId, input) => inputs.push({ sessionId, input }), report: (r) => reports.push(r) },
     () => new RTCPeerConnection({}),
   );
-  return { peers, watches, inputs, reports };
+  return { peers, inputs, reports };
 }
 
 const until = async (what: () => boolean, ms = 10_000) => {

@@ -1,5 +1,3 @@
-// A character split across two socket reads comes out whole: a host line and a lead call, each written in two pieces
-// cut inside an em dash (three bytes in UTF-8), arrive as the text that was sent.
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
