@@ -19,7 +19,7 @@ import { callToolWith, check, descendants, fleetdCommand, ok } from "./harness.t
 import { seedReviewExamples } from "./factory/reviewExamples.ts";
 import { seedFactoryOutput } from "./factory/outputExamples.ts";
 import { seedAgentMessages } from "./factory/agentMessages.ts";
-import { MACHINE, withFactory } from "./factory/kit.ts";
+import { type Factory, MACHINE, withFactory } from "./factory/kit.ts";
 
 const [runDir, host] = process.argv.slice(2);
 if (runDir === undefined || host === undefined) throw new Error("usage: node phoneLab.ts <run dir> <host>");
@@ -281,14 +281,36 @@ const picture = ([from, to]: readonly [Rgb, Rgb], size = 256) => {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 };
 
+function personKey(dir: string) {
+  const env = { HOME: path.join(dir, "hub-user"), PATH: process.env.PATH ?? "", LANG: "C.UTF-8", USER: process.env.USER ?? "lab", FLEETD_HOME: dir };
+  const keyFile = path.join(dir, "person.key");
+  execFileSync(...fleetdCommand(["hub", "key", "create", "--human", "--name", "lab person", "--role", "admin", "--machines", "*", "--out", keyFile]), { env, stdio: "ignore" });
+  return keyFile;
+}
+
+type Workspace = Pick<Factory, "dir" | "hubUrl" | "nodePid">;
+
+const ready = (workspace: Workspace) => {
+  const hub = descendants(process.pid).find((p) => p.cmdline.includes("hub") && p.cmdline.includes("start"));
+  const lab = { hubUrl: workspace.hubUrl, fleetdHome: workspace.dir, hubPid: hub?.pid, nodePid: workspace.nodePid(), pid: process.pid };
+  fs.writeFileSync(path.join(runDir, "lab.json"), `${JSON.stringify(lab, null, 2)}\n`);
+  ok(`phone lab up on ${workspace.hubUrl}`);
+  return new Promise((resolve) => {
+    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, resolve);
+  });
+};
+
+async function fresh(workspace: Workspace) {
+  if (process.argv.includes("--screen-check")) personKey(workspace.dir);
+  await ready(workspace);
+}
+
 await withFactory(
   path.join(runDir, "fleet"),
   async (f) => {
     fs.writeFileSync(path.join(f.dir, "replies.json"), JSON.stringify([...HANDOFF_SAID, ...PROJECTS.flatMap((p) => p.chat)]));
     // The person: a human admin key, as a paired phone's, so the chats are theirs.
-    const env = { HOME: path.join(f.dir, "hub-user"), PATH: process.env.PATH ?? "", LANG: "C.UTF-8", USER: process.env.USER ?? "lab", FLEETD_HOME: f.dir };
-    const keyFile = path.join(f.dir, "person.key");
-    execFileSync(...fleetdCommand(["hub", "key", "create", "--human", "--name", "lab person", "--role", "admin", "--machines", "*", "--out", keyFile]), { env, stdio: "ignore" });
+    const keyFile = personKey(f.dir);
     const client = new Client({ name: "fleetd-phone-lab", version: "0" });
     const headers = { authorization: `Bearer ${fs.readFileSync(keyFile, "utf8").trim()}` };
     await client.connect(new StreamableHTTPClientTransport(new URL(`${f.hubUrl}/mcp`), { requestInit: { headers } }) as Transport);
@@ -421,18 +443,12 @@ await withFactory(
         const { checks } = await must("doctor_list", { machineId: "mac", rerun: true });
         check(checks.some(({ id }: { id: string }) => id === "mac/mac_screen_lock"), "sample Mac joined and reported its checks");
       }
-      const hub = descendants(process.pid).find((p) => p.cmdline.includes("hub") && p.cmdline.includes("start"));
-      const lab = { hubUrl: f.hubUrl, fleetdHome: f.dir, hubPid: hub?.pid, nodePid: f.nodePid(), pid: process.pid };
-      fs.writeFileSync(path.join(runDir, "lab.json"), `${JSON.stringify(lab, null, 2)}\n`);
-      ok(`phone lab up on ${f.hubUrl}`);
-      const stopped = new Promise((resolve) => {
-        for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, resolve);
-      });
+      const stopped = ready(f);
       if (BUSY_MS > 0) await busy(f, must, refs, workstreamId, stopped);
       await stopped;
     } finally {
       await client.close().catch(() => undefined);
     }
   },
-  { host, sampleMac: process.argv.includes("--screen-check") },
+  process.argv.includes("--fresh") ? { host, fresh } : { host, sampleMac: process.argv.includes("--screen-check") },
 );
