@@ -135,7 +135,7 @@ export function PlanSignIn({
             )}
           >
             {sign.needsCredits && add
-              ? "This workspace has no plan or credits for fleetd's computers; ask an owner or admin to check Billing before adding another Claude account."
+              ? "This workspace has no credits for fleetd's computers; ask an owner or admin to check Billing before adding another Claude account."
               : sign.reason}
             {sign.detail === undefined ? null : (
               <>
