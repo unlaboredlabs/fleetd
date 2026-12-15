@@ -10,12 +10,52 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET, reapEndedNode } from "../src/node/mac_tool/host.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { CAP_AGENTS_MAC } from "../src/shared/screens_wire.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
+
+test("only a stranded managed Node process still in the confirmed checkout is signaled", async () => {
+  const tool = "/devbox/mac/node/bin/node";
+  const dir = "/devbox/work/T1";
+  const row = (pid: number, parent = 1, binary = tool) => `${pid} ${parent} ${process.getuid?.()} Mon Dec 14 23:40:56 2026 ${binary}`;
+  const processes = [row(100), row(101, 2), row(102, 1, "/usr/local/bin/node"), row(103), row(104)];
+  const stopped: number[] = [];
+  await reapEndedNode(dir, tool, async (argv) => {
+    const pid = Number(argv[argv.indexOf("-p") + 1]);
+    const stdout = argv.includes("-A") ? processes.join("\n") : argv.includes("-d")
+      ? `p${pid}\0\nfcwd\0n${pid === 103 ? dir + "0" : dir}/repo\0\n`
+      : row(pid).replace("23:40:56", pid === 104 ? "23:41:00" : "23:40:56");
+    return { code: 0, stdout, stderr: "" };
+  }, (pid) => stopped.push(pid));
+  expect(stopped).toEqual([100]);
+});
+
+test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings", async () => {
+  const mac = testNode();
+  const managed = host(mac.node);
+  const owner = join(managed.root, "T1");
+  const app = join(owner, "scratch", "DevTools.app");
+  const build = join(owner, "DerivedData");
+  try {
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, "binary"), "tool");
+    chmodSync(app, 0);
+    mkdirSync(build);
+    writeFileSync(join(build, "build"), "ended");
+    utimesSync(owner, 1, 1);
+    await managed.prepareEnded(["T1"]);
+    await managed.ended("T1");
+    expect(existsSync(app)).toBe(true);
+    expect(statSync(app).mode & 0o777).toBe(0);
+    expect(existsSync(build)).toBe(false);
+  } finally {
+    if (existsSync(app)) chmodSync(app, 0o755);
+    mac.done();
+  }
+});
 
 test("only a confirmed ended folder can shed read-only DotSlash directories, without following links", async () => {
   const mac = testNode();
