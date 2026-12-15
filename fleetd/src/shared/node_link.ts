@@ -275,7 +275,7 @@ export type NodeBusy = { threads: number; screens: number; uploads: number; host
 export const UPLOAD_BUSY_SECS = 30 * 60;
 
 /** Space on the volume holding a node's worktrees and build cache. */
-export type NodeDisk = { freeBytes: number; totalBytes: number; minFreeBytes: number };
+export type NodeDisk = { freeBytes: number; totalBytes: number; minFreeBytes: number; volume?: "worktrees" | "home" };
 
 /**
  * The machine's IPv4, as its node reads its network interfaces: only those of its own hardware count, not loopback,
