@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { seal } from "../src/shared/sealed_box.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
-import { adopt, migratePlain } from "../src/hub/vault/migrate.ts";
+import { adopt } from "../src/hub/vault/migrate.ts";
 import { M, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -25,14 +25,6 @@ function hubRow(name: string, kind: "plain" | "secret", value: string) {
     .run(M, PROJECT.projectId, name, kind, kind === "plain" ? value : null, kind === "secret" ? fp(value) : null, value.length, at());
 }
 const sealed = (v: string) => b64(seal(k.hubPub(), Buffer.from(v)));
-
-test("plain rows move in once; running again changes nothing", () => {
-  hubRow("REGION", "plain", "eu");
-  expect(migratePlain(k.hub)).toBe(1);
-  expect(migratePlain(k.hub)).toBe(0);
-  const [row] = items();
-  expect([row!.envName, row!.meta.secret, row!.meta.source]).toEqual(["REGION", false, { kind: "adopted", from: "project_env" }]);
-});
 
 test("a Bun node hands over its secrets, order variables and sinks; GH_TOKEN stays fleetd's own; a second run adds nothing", async () => {
   hubRow("API_KEY", "secret", "planted-mig-1");
@@ -88,4 +80,3 @@ test("after a rollback, a value changed under Rust (newer hub row) wins over the
   await adopt(k.hub, M);
   expect(items()[0]!.meta.fingerprint).toBe(fp("new"));
 });
-

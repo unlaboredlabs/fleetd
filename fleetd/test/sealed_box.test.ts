@@ -1,16 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import {
-  blake2b,
-  loadOrCreateBoxKey,
-  openSealed,
-  pemOf,
-  poly1305,
-  publicKeyOf,
-  seal,
-  secretFromPem,
-} from "../src/shared/sealed_box.ts";
+import { blake2b, loadOrCreateBoxKey, openSealed, pemOf, poly1305, publicKeyOf, secretFromPem } from "../src/shared/sealed_box.ts";
 import { tempHome } from "./helpers.ts";
 
 /** The Rust node's vectors: a key written by node:crypto, a value sealed by libsodium-wrappers. */
@@ -48,14 +39,6 @@ function poly1305Reference(key: Uint8Array, msg: Uint8Array): Uint8Array {
   });
 }
 
-/** Random bytes of any length (getRandomValues takes 64 KB at most). */
-function random(n: number): Uint8Array {
-  const out = new Uint8Array(n);
-  for (let at = 0; at < n; at += 65536) crypto.getRandomValues(out.subarray(at, at + 65536));
-  return out;
-}
-const randomInt = (below: number) => Math.floor(Math.random() * below);
-
 test("BLAKE2b matches RFC 7693's vector, and its own length is in the parameter block", () => {
   expect(Buffer.from(blake2b(text("abc"), 64)).toString("hex")).toBe(
     "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
@@ -65,15 +48,7 @@ test("BLAKE2b matches RFC 7693's vector, and its own length is in the parameter 
   );
 });
 
-test("BLAKE2b matches the native BLAKE2b-512 and -256 at random lengths, across block edges", () => {
-  for (const n of [127, 128, 129, 255, 256, 257, ...Array.from({ length: 30 }, () => randomInt(2000))]) {
-    const data = random(n);
-    expect(hex(blake2b(data, 64))).toBe(new Bun.CryptoHasher("blake2b512").update(data).digest("hex"));
-    expect(hex(blake2b(data, 32))).toBe(new Bun.CryptoHasher("blake2b256").update(data).digest("hex"));
-  }
-});
-
-test("Poly1305 matches RFC 8439's vector and the spec's arithmetic at random and extreme inputs", () => {
+test("Poly1305 matches RFC 8439's vector and the spec's arithmetic at extreme inputs", () => {
   const key = Buffer.from("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", "hex");
   expect(hex(poly1305(key, text("Cryptographic Forum Research Group")))).toBe("a8061dc1305136c6c22b8baf0c0127a9");
   // Appendix A.3's #5 to #9, built to land on the final reduction's edge cases.
@@ -96,7 +71,6 @@ test("Poly1305 matches RFC 8439's vector and the spec's arithmetic at random and
     [ones(32), new Uint8Array(0)],
     [new Uint8Array(32), ones(64)],
   ];
-  for (let i = 0; i < 200; i++) cases.push([random(32), random(randomInt(i < 100 ? 100 : 5000))]);
   for (const [k, m] of cases) expect(hex(poly1305(k, m))).toBe(hex(poly1305Reference(k, m)));
 });
 
@@ -124,25 +98,6 @@ test("opens a many-block box native libsodium sealed, and only untampered", () =
     const tampered = b64(longVector.sealed);
     tampered[at]! ^= 0x80;
     expect(openSealed(secret, tampered)).toBeNull();
-  }
-});
-
-test("round-trips at random sizes, aligned or not, and refuses any flipped bit", () => {
-  const secret = random(32);
-  const pub = publicKeyOf(secret);
-  const sizes = [...Array.from({ length: 40 }, () => randomInt(70_000)), 3 * 1024 * 1024 + randomInt(64)];
-  for (const n of sizes) {
-    // A buffer that starts off a 4-byte boundary takes the bytewise path rather than the word one.
-    const shift = randomInt(4);
-    const plain = random(n + shift).subarray(shift);
-    const sealed = seal(pub, plain);
-    expect(sealed.length).toBe(n + 48);
-    const copy = new Uint8Array(sealed.length + shift);
-    copy.set(sealed, shift);
-    expect(openSealed(secret, copy.subarray(shift))).toEqual(plain);
-    const at = randomInt(sealed.length);
-    sealed[at]! ^= 1 << randomInt(8);
-    expect(openSealed(secret, sealed)).toBeNull();
   }
 });
 

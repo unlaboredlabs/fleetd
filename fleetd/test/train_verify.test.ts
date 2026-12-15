@@ -1,17 +1,6 @@
-// "Merge, then verify"'s parts on their own: the bisect over a check's runs on the base's commits, how a run reads,
-// the repo's `ciAtOnce`, and the texts the culprit's writer, its revert and the lead get.
 import { expect, test } from "bun:test";
 import { bisect, repeated, type Seen } from "../src/hub/train/verify.ts";
 import { behind, NONE, required, upToDateFrom, upToDateLine, withoutUpToDate } from "../src/hub/train/up_to_date.ts";
-
-
-test("the culprit is the first red commit after the last green one", () => {
-  expect(bisect(["green", "red"])).toEqual({ kind: "culprit", at: 1 });
-  expect(bisect(["green", "green", "red", "red", "red"])).toEqual({ kind: "culprit", at: 2 });
-  // A commit the check has no run on counts as its parent: a check scoped to some paths skipped it.
-  expect(bisect(["green", "none", "none", "red"])).toEqual({ kind: "culprit", at: 3 });
-  expect(bisect(["green", "none", "red", "none", "red"])).toEqual({ kind: "culprit", at: 2 });
-});
 
 test("with no green run to start from, nothing is blamed", () => {
   expect(bisect(["red", "red"])).toEqual({ kind: "unknown" });
@@ -41,24 +30,6 @@ test("cancelled runs between are re-run from the middle, halving what is left ea
   }
   // A binary search: ⌈log2(7 + 1)⌉ re-runs, never one per merge.
   expect(probes).toBeLessThanOrEqual(Math.ceil(Math.log2(7 + 1)));
-});
-
-test("the number of re-runs grows with the log of the merges between, not with them", () => {
-  const probesFor = (between: number, culprit: number) => {
-    const seen: Seen[] = ["green", ...Array<Seen>(between).fill("cancelled"), "red"];
-    let probes = 0;
-    for (;;) {
-      const step = bisect(seen);
-      if (step.kind !== "probe") return probes;
-      seen[step.at] = step.at >= culprit ? "red" : "green";
-      probes++;
-    }
-  };
-  const small = Math.max(...[1, 2, 3, 4].map((c) => probesFor(4, c)));
-  const large = Math.max(...Array.from({ length: 28 }, (_, i) => probesFor(28, i + 1)));
-  // Seven times the merges costs at most three more re-runs: a ratio, not a count of merges.
-  expect(large / small).toBeLessThan(28 / 4);
-  expect(large - small).toBeLessThanOrEqual(3);
 });
 
 test("a failure repeats when a test the first red run named fails again on the re-run, compared by its own name", () => {

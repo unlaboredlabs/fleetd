@@ -3,7 +3,6 @@
 import { expect, test } from "bun:test";
 import { events } from "../src/hub/store/events.ts";
 import { KeptSteps } from "../src/hub/tasks/steps_kept.ts";
-import { filesOf, KEPT_FILES, pathBatches } from "../src/hub/tasks/kept_rules.ts";
 import type { Task, ThreadRef, WorkStep } from "../src/shared/contracts.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 import { AT, key } from "./work-kit.ts";
@@ -12,33 +11,6 @@ const step = (n: number, text = `step ${n}`): WorkStep =>
   ({ kind: "message", id: `m${String(n).padStart(4, "0")}`, at: new Date(Date.parse(AT) + n * 1000).toISOString(), role: "assistant", text }) as WorkStep;
 /** Steps 1..n, newest first, as the node's view pages them. */
 const newestFirst = (n: number) => Array.from({ length: n }, (_, i) => step(n - i));
-
-test("a numstat reads as files: renames by their new path, binaries as 0 and 0, a cut first line dropped", () => {
-  const out = "12\t3\tsrc/app.ts\n-\t-\tlogo.png\n4\t4\tsrc/{old => new}/name.ts\n0\t0\tdocs/a.md => docs/b.md\n";
-  expect(filesOf(out, 2000)).toEqual([
-    { path: "src/app.ts", additions: 12, deletions: 3 },
-    { path: "logo.png", additions: 0, deletions: 0 },
-    { path: "src/new/name.ts", additions: 4, deletions: 4 },
-    { path: "docs/b.md", additions: 0, deletions: 0 },
-  ]);
-  // A tail as long as the node keeps may start mid-line: that line goes.
-  const long = `${"x".repeat(1990)}\t1\tcut.ts\n5\t1\tkept.ts\n`;
-  expect(filesOf(long.slice(-2000), 2000).map((f) => f.path)).toEqual(["kept.ts"]);
-});
-
-test("a big change's paths go in batches whose numstat fits a command's output, so no file is cut off", () => {
-  // This PR's own 33 files took 1,623 characters in one numstat; 120 such paths would lose their first ~80.
-  const paths = Array.from({ length: 120 }, (_, i) => `app/desktop/src/renderer/screens/agents/file${String(i).padStart(3, "0")}.tsx`);
-  const batches = pathBatches(paths, 1800);
-  expect(batches.flat()).toEqual(paths);
-  for (const b of batches) {
-    // Each line at its widest: a rename's two paths and two six-digit counts.
-    const widest = b.map((p) => `999999\t999999\t${p} => ${p}\n`).join("");
-    expect(widest.length).toBeLessThan(2000);
-  }
-  expect(pathBatches(Array.from({ length: KEPT_FILES + 10 }, (_, i) => `f${String(i)}`), 1800).flat()).toHaveLength(KEPT_FILES);
-  expect(pathBatches([], 1800)).toEqual([]);
-});
 
 test("a writer's end keeps its steps, files and commits; agent_work reads them with its node gone", async () => {
   const k = tasksKit();

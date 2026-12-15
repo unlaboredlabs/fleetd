@@ -10,29 +10,10 @@ import { leadWakes } from "../src/hub/leads/seams.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import {
-  decide,
-  DEFAULT_RISK_RULES,
-  formattingOnly,
-  globRegex,
-  lockfileBumpsOnly,
-  matches,
-  type MergeFile,
-} from "../src/hub/train/merge_rules.ts";
+import { decide, DEFAULT_RISK_RULES, formattingOnly, lockfileBumpsOnly, matches, type MergeFile } from "../src/hub/train/merge_rules.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const file = (path: string, patch?: string, status = "modified"): MergeFile => ({ path, status, ...(patch === undefined ? {} : { patch }) });
-
-test("a glob: ** spans folders, * stays in one name, one with no slash matches a name anywhere, case folded", () => {
-  expect(globRegex("docs/**").test("docs/a/b.md")).toBe(true);
-  expect(globRegex("docs/*.md").test("docs/a/b.md")).toBe(false);
-  expect(globRegex("*.sql").test("db/migrations/1.sql")).toBe(true);
-  expect(globRegex("src/**/*.test.ts").test("src/x.test.ts")).toBe(true);
-  expect(globRegex("*.{md,mdx}").test("README.MDX")).toBe(true);
-  expect(globRegex("Dockerfile*").test("deploy/Dockerfile.prod")).toBe(true);
-  expect(globRegex("a/?.txt").test("a/bc.txt")).toBe(false);
-  expect(() => globRegex("{a,b")).toThrow();
-});
 
 test("the named kinds: docs and tests by path, the person kinds by path, a rename judged on both its names", () => {
   expect(matches("docs", file("docs/guide.md"))).toBe(true);

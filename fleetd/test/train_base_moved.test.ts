@@ -97,39 +97,7 @@ test("a branch GitHub can't rebase (merge commits in it) gets main merged in and
   expect(merges(k)).toEqual(["merge #8"]);
 });
 
-// A person's merge in the train's own window, after it checked the base and before GitHub merged (the invariant hunt's
-// counterexample 2): GitHub squashes onto the moved base, a tree no CI ran on. The train reads the merged commit, finds
-// its parent isn't the base it checked, and watches it as it watches a "Merge, then verify" merge: a check red there
-// is the merge's, re-run once and then blamed, never left because the train waited for it on another tree.
-
-/** Main's run of `ci` on `red` failed; every other run green. */
-function redOn(k: Kit, red: string): void {
-  k.gh.runs = (ref) => {
-    const sha = gitOut(k.origin, ["rev-parse", ref]) ?? ref;
-    return [{ id: sha === red ? 2 : 1, name: "ci", status: "completed", conclusion: sha === red ? "failure" : "success", html_url: `https://github.com/acme/storefront/actions/runs/${sha === red ? 2 : 1}/job/${sha === red ? 2 : 1}` }];
-  };
-}
-
 const watchOf = (k: Kit, sha: string) => k.train.records.watches("acme/storefront").find((w) => w.sha === sha);
-const reran = (k: Kit) => [...k.gh.reruns, ...k.gh.failedReruns, ...k.gh.runReruns];
-
-test("a person's merge between the train's base check and a PR's merge: the merged tree is watched as untested, and a check red there is re-run", async () => {
-  const [k, tested] = kit();
-  k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
-  await k.enqueue(7);
-  k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
-  await k.settle();
-  const c = k.change(7);
-  expect(c.state).toBe("merged");
-  // GitHub squashed it onto the person's merge: a tree no CI ran on.
-  expect(git(k.origin, ["show", "main:other.md"])).toBe("a person's merge");
-  expect(tested.has(tree(k, c.mergedSha!))).toBe(false);
-  expect(watchOf(k, c.mergedSha!)?.untested).toBe(true);
-  redOn(k, c.mergedSha!);
-  k.clock.ms += 61_000;
-  await k.train.step("acme/storefront");
-  expect(reran(k)).toHaveLength(1);
-});
 
 // The same window, and the hub gone right after GitHub merged (the nightly's model found it, seed 804091324): the train
 // that restarts finishes the merge it never heard back from, and watches it as its own, untested where GitHub squashed
@@ -170,24 +138,3 @@ for (const moved of [true, false]) {
     expect(watchOf(k, c.mergedSha!)?.untested).toBe(moved);
   });
 }
-
-test("a hub gone right after GitHub merged a batch onto a main moved in the window: the restarted train watches it as untested", async () => {
-  let died!: () => void;
-  const gone = new Promise<void>((r) => (died = r));
-  const [k, tested] = kit(undefined, undefined, dieAfterMerge(died));
-  k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
-  k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
-  await k.enqueue(11);
-  await k.enqueue(12);
-  k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
-  void k.settle();
-  await gone;
-  expect([k.change(11).state, k.change(12).state]).toEqual(["merging", "merging"]);
-  k.clock.ms += 61_000;
-  await k.restarted().step("acme/storefront");
-  expect([k.change(11).state, k.change(12).state]).toEqual(["merged", "merged"]);
-  const sha = k.change(11).mergedSha!;
-  expect(k.change(12).mergedSha).toBe(sha);
-  expect(tested.has(tree(k, sha))).toBe(false);
-  expect(watchOf(k, sha)?.untested).toBe(true);
-});

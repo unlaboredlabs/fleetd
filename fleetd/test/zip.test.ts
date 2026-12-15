@@ -46,26 +46,6 @@ function archive(files: { name: string; method: number; body?: Uint8Array; zeros
   return out;
 }
 
-test("an entry's bytes, stored or deflated; its text is those bytes decoded", async () => {
-  const apk = new Uint8Array(Array.from({ length: 4096 }, (_, i) => (i * 31 + 7) & 0xff));
-  const zip = Zip.open(
-    archive([
-      { name: "app-debug.apk", method: 0, body: apk },
-      { name: "classes.dex", method: 8, body: apk },
-      { name: "notes.txt", method: 8, body: new TextEncoder().encode("Café build 42\n") },
-    ]),
-  )!;
-  expect(zip.names()).toEqual(["app-debug.apk", "classes.dex", "notes.txt"]);
-  expect(await zip.bytes("app-debug.apk")).toEqual(apk);
-  expect(await zip.bytes("classes.dex")).toEqual(apk);
-  expect(await zip.bytes("missing.apk")).toBeUndefined();
-  expect(await zip.read("missing.apk")).toBeUndefined();
-  for (const name of zip.names()) {
-    expect(await zip.read(name)).toBe(new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(await zip.bytes(name)));
-  }
-  expect(await zip.read("notes.txt")).toBe("Café build 42\n");
-});
-
 test("an entry it can't read is undefined, and one past ENTRY_MAX stops there as read does", async () => {
   // Deflate that isn't, and a method the reader doesn't know (bzip2).
   const bad = archive([

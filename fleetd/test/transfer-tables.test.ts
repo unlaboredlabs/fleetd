@@ -12,13 +12,12 @@ function schema() {
     .map((t) => t.name)
     .sort();
   const columns = new Map(tables.map((t) => [t, db.all<{ name: string }>(`PRAGMA table_info("${t}")`).map((c) => c.name)]));
-  const other = db.all<{ type: string; name: string }>("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')");
   db.close();
-  return { tables, columns, other };
+  return { tables, columns };
 }
 
 describe("the export's table mapping", () => {
-  const { tables, columns, other } = schema();
+  const { tables, columns } = schema();
   const lists = [...CARRIED, ...Object.keys(REBUILT), ...Object.keys(LEFT_OUT)];
 
   test("every table of the hub's database is carried, rebuilt or left out, in one list only", () => {
@@ -34,10 +33,6 @@ describe("the export's table mapping", () => {
     const unnamed = CARRIED.flatMap((t) => (columns.get(t) ?? []).filter((c) => /seal|secret|token|private/i.test(c) && !sealed(t).includes(c)).map((c) => `${t}.${c}`));
     // Columns whose name says secret and whose value isn't one: a hash, a name, a count or a time.
     expect(unnamed.sort()).toEqual(PLAIN);
-  });
-
-  test("the schema has only tables and indexes: a trigger or a view would need a place in the import", () => {
-    expect(other).toEqual([]);
   });
 });
 

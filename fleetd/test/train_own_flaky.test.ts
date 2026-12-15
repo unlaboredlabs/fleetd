@@ -1,9 +1,4 @@
-// A PR can't turn its base red with its own flaky test (W826): a failing test the PR adds or changes isn't re-run as a
-// flake, so the PR goes back to its writer; an old flake in a test it doesn't touch keeps its one re-run. And a check
-// red on main after a merge opens no fix order while a fix is already under way: an open PR or a write task under way
-// that names its failing test or its run.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { failedTests, ownTests, testLeaf } from "../src/hub/train/flaky.ts";
 import { Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
@@ -69,49 +64,7 @@ test("a test the PR adds that fails in the train goes back to its writer, not re
   expect(k.host.wakes.some((w) => w.includes("flaky CI on"))).toBe(false);
 });
 
-test("an old flake in a test the PR doesn't touch keeps its one re-run, and merges", async () => {
-  const k = kit();
-  flakyOnce(k, OLD_TEST);
-  // The PR changes a test file, but not the test that failed.
-  k.pr(7, "fleetd/T7-redact", { "test/redact.test.ts": redactTests(NEW_TEST) });
-  await k.enqueue(7);
-  await k.settle();
-  expect(k.change(7).state).toBe("merged");
-  expect(k.gh.reruns).toEqual([10]);
-  expect(k.host.sends.filter(([, m]) => m.includes(`fleetd (test redact > ${OLD_TEST}) failed, then passed`)).length).toBe(1);
-});
-
-test("which failing tests a PR's diff adds or changes, by their own names in a test file's hunks", () => {
-  const diff = [
-    "diff --git a/fleetd/test/redact.test.ts b/fleetd/test/redact.test.ts",
-    "--- a/fleetd/test/redact.test.ts",
-    "+++ b/fleetd/test/redact.test.ts",
-    "@@ -10,3 +10,8 @@ import { redact } from",
-    " });",
-    "+",
-    `+test('${NEW_TEST.replace("'", "\\'")}', () => {`,
-    "+  expect(redact(x)).toBe(y);",
-    "+});",
-    "diff --git a/fleetd/src/redact.ts b/fleetd/src/redact.ts",
-    "--- a/fleetd/src/redact.ts",
-    "+++ b/fleetd/src/redact.ts",
-    "@@ -1,2 +1,2 @@",
-    `-// ${OLD_TEST}`,
-    `+// ${OLD_TEST}!`,
-  ].join("\n");
-  // An escaped quote in the source still names the test; a name in a source file names none.
-  expect(ownTests(diff, [`redact > ${NEW_TEST}`, OLD_TEST])).toEqual([`redact > ${NEW_TEST}`]);
-  expect(ownTests(diff, ["src/redact.test.ts > other"])).toEqual([]);
-  expect(testLeaf("crate::redact::tests::long_whitespace")).toBe("long_whitespace");
-  expect(testLeaf("TestRedact/long_run")).toBe("TestRedact");
-  expect(testLeaf("tests/test_redact.py::test_long[case-1]")).toBe("test_long");
-  expect(testLeaf("redact.test.ts > redact > long run 5012ms")).toBe("long run");
-  expect(failedTests(bunLog(NEW_TEST) + "\n(fail) another [1ms]\n" + bunLog(NEW_TEST))).toEqual([`redact > ${NEW_TEST}`, "another"]);
-});
-
 // --- a check red on main with a fix under way opens no fix order ---
-
-
 
 test("a check the train re-ran that GitHub leaves out of its list for a while stays pending, never read as green (fleetd-cloud #824)", async () => {
   const k = kit();

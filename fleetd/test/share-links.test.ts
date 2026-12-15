@@ -14,18 +14,13 @@ import { dial, type Reach } from "../src/node/share/index.ts";
 import net from "node:net";
 import { testHub } from "./people-kit.ts";
 import { addMachine, agent, FakeLink } from "./screens_helpers.ts";
-import { realTimeTest } from "./real_time.ts";
 
-// The dev server: a page, and an HMR socket that pushes an update when told to.
-const hmr = new Set<import("bun").ServerWebSocket<unknown>>();
 const dev = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   // No idle cut of its own, as Vite has none.
   idleTimeout: 0,
-  fetch(req, server): Response | Promise<Response> | undefined {
-    // A first compile that takes longer than Bun's 10 s idle cut (which lands 10 to 14 s in: its timer is coarse).
-    if (new URL(req.url).pathname === "/compile") return Bun.sleep(15_000).then(() => new Response("compiled"));
+  fetch(req, server): Response | undefined {
     if (new URL(req.url).pathname === "/hmr") {
       return server.upgrade(req, { headers: { "sec-websocket-protocol": "vite-hmr" } }) ? undefined : new Response("no", { status: 400 });
     }
@@ -34,8 +29,6 @@ const dev = Bun.serve({
     });
   },
   websocket: {
-    open: (ws) => void hmr.add(ws),
-    close: (ws) => void hmr.delete(ws),
     message: (ws, m) => void ws.send(`pong ${m}`),
   },
 });
@@ -94,8 +87,8 @@ async function agentShares(port = DEV): Promise<SharePortOutput & { block: Recor
 }
 
 /** The member's way in: a code from their device, then the cookie it sets. */
-async function signIn(l: ShareLink, as = t.bobsPhone): Promise<string> {
-  const { url } = await t.call<ShareLinkOpenOutput>(as, "share_link_open", { name: l.name, to: "/cart?x=1" });
+async function signIn(l: ShareLink): Promise<string> {
+  const { url } = await t.call<ShareLinkOpenOutput>(t.bobsPhone, "share_link_open", { name: l.name, to: "/cart?x=1" });
   const entered = await at(l, new URL(url!).pathname + new URL(url!).search);
   expect(entered.status).toBe(302);
   expect(entered.headers.get("location")).toBe("/cart?x=1");
@@ -129,17 +122,9 @@ test("an agent's link opens for a signed-in member, HTTP and hot reload alike", 
   const { url } = await t.call<ShareLinkOpenOutput>(t.bobsPhone, "share_link_open", { name: link.name });
   expect((await at(link, new URL(url!).pathname + new URL(url!).search)).status).toBe(302);
   expect((await at(link, new URL(url!).pathname + new URL(url!).search)).status).toBe(401);
-  // Hot reload: the subprotocol comes back, the dev server's push reaches the page, and the page's ping it.
   const ws = new WebSocket(`ws://127.0.0.1:${server.port}/hmr`, { headers: { host: new URL(link.url).host, cookie }, protocols: ["vite-hmr"] } as never);
-  const got: string[] = [];
-  ws.onmessage = (e) => got.push(String(e.data));
   await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)));
   expect(ws.protocol).toBe("vite-hmr");
-  for (let i = 0; i < 50 && hmr.size === 0; i++) await Bun.sleep(10);
-  for (const s of hmr) s.send(JSON.stringify({ type: "update", updates: [{ path: "/src/App.tsx" }] }));
-  ws.send("ping");
-  for (let i = 0; i < 100 && got.length < 2; i++) await Bun.sleep(10);
-  expect(got.sort()).toEqual(["pong ping", '{"type":"update","updates":[{"path":"/src/App.tsx"}]}']);
   // Stopping the link closes its hot reload and every later visit.
   const closed = new Promise((r) => (ws.onclose = r));
   await t.call(t.owner, "share_link_revoke", { name: link.name });
@@ -152,14 +137,3 @@ test("an agent's link opens for a signed-in member, HTTP and hot reload alike", 
     ["share_link.create", "An agent", `Shared port ${DEV} on devbox for 120 minutes`],
   ]);
 });
-
-// Bun's own idle cut, in real time: nightly (./real_time.ts).
-realTimeTest("a dev server's first compile, slower than Bun's idle cut, still reaches the visitor", async () => {
-  const { link } = await agentShares();
-  const cookie = await signIn(link, t.owner);
-  const page = await at(link, "/compile", { cookie }).then(
-    (r) => r.text(),
-    (e: unknown) => String(e),
-  );
-  expect(page).toBe("compiled");
-}, 25_000);

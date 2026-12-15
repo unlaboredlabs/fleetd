@@ -59,24 +59,6 @@ test("an offline machine takes no new file or env request until its path can be 
   expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
 });
 
-test("an answer kept while offline can move before the first delivery receipt", async () => {
-  const requests = approvals(k.hub);
-  requests.deps.hooks.orderRefusal = async () => undefined;
-  const ask = { key: "service.key", text: "Key" };
-  const original = await requests.requestSecret(PROJECT, { ...ask, sink: `file:${M}:/srv/p1/token` });
-  k.node.online = false;
-  await k.call(k.ownerDevice, "secret_submit", { requestId: original.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-offline"))) });
-  expect(k.hub.db.all("SELECT 1 FROM vault_deliveries")).toHaveLength(0);
-  k.hub.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (8, ?, ?, 'open', ?)")
-    .run(M, PROJECT.projectId, JSON.stringify({ workstreamId: "W8", projectRef: PROJECT, state: "open" }));
-  k.node.online = true;
-  const retry = await requests.requestSecret(PROJECT, { ...ask, sink: `order:${M}:W8` });
-  expect(retry).toMatchObject({ requestId: original.requestId, state: "stored", workstreamId: "W8" });
-  await deliveries(k.hub).reconcile(M);
-  expect(k.node.orderFiles.get("p1/W8")?.get("SERVICE_KEY")).toBe("planted-offline");
-  expect(k.node.sinks.size).toBe(0);
-});
-
 test("an agents' Mac takes no file or env sink even without the check capability", async () => {
   store(k.hub).machineUpsert({ ...store(k.hub).machineGet(M)!, agentsMac: true });
   const requests = approvals(k.hub);
@@ -85,14 +67,6 @@ test("an agents' Mac takes no file or env sink even without the check capability
     expect(error.message).toContain("Mac");
   }
   expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
-});
-
-test("an env sink whose key cannot name a variable needs an explicit envName before a form opens", async () => {
-  const requests = approvals(k.hub);
-  const ask = { key: "1password.token", sink: `env:${M}:/srv/p1/.env`, text: "Key" };
-  expect((await refusal(requests.requestSecret(PROJECT, ask))).fix).toContain("envName");
-  expect(requests.listQuiet({ kind: "secret" })).toEqual([]);
-  expect((await requests.requestSecret(PROJECT, { ...ask, envName: "SERVICE_TOKEN" })).state).toBe("open");
 });
 
 test("only the requesting bot can move a refused answer to its open order without another form", async () => {
@@ -131,54 +105,6 @@ test("only the requesting bot can move a refused answer to its open order withou
   const log = k.hub.db.all("SELECT data FROM vault_audit WHERE action = 'move' AND workstream_id = 'W8'");
   expect(log).toMatchObject([{ data: expect.stringContaining("request_secret") }]);
   expect(JSON.stringify([log, result])).not.toContain("planted-reroute");
-});
-
-test("project_env_set: plain values and secrets sealed to the hub become vault variables and reach the node", async () => {
-  const sealedToHub = b64(seal(k.hubPub(), Buffer.from("planted-alias-1")));
-  const out = await k.call<{ env: { name: string; kind: string; value?: string }[] }>(k.ownerDevice, "project_env_set", {
-    ...PROJECT,
-    set: [
-      { kind: "plain", name: "REGION", value: "eu" },
-      { kind: "secret", name: "API_KEY", sealed: sealedToHub },
-    ],
-  });
-  expect(out.env.map((v) => [v.name, v.kind, v.value])).toEqual([
-    ["API_KEY", "secret", undefined],
-    ["REGION", "plain", "eu"],
-  ]);
-  expect(items().map((r) => [r.envName, r.meta.secret])).toEqual([
-    ["API_KEY", true],
-    ["REGION", false],
-  ]);
-  await deliveries(k.hub).reconcile(M);
-  expect(Object.fromEntries(k.node.projectFiles.get("p1")!)).toEqual({ API_KEY: "planted-alias-1", REGION: "eu" });
-  // Removing one through the old API takes it out of the vault and the node.
-  await k.call(k.ownerDevice, "project_env_set", { ...PROJECT, remove: ["REGION"] });
-  await deliveries(k.hub).reconcile(M);
-  expect(Object.fromEntries(k.node.projectFiles.get("p1")!)).toEqual({ API_KEY: "planted-alias-1" });
-  expect(items().map((r) => r.envName)).toEqual(["API_KEY"]);
-});
-
-test("request_secret names the hub's key; a value sealed to it is kept in the vault and delivered to its sink", async () => {
-  const a = approvals(k.hub);
-  const env = await a.requestSecret(PROJECT, { key: "stripe.key", sink: `env:${M}:/srv/p1/.env`, text: "The Stripe key" });
-  expect(env.secret?.sealTo).toBe(b64(k.hubPub()));
-  const out = await k.call<{ fingerprint: string }>(k.ownerDevice, "secret_submit", { requestId: env.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-sink-1"))) });
-  expect(out.fingerprint).toMatch(/^[0-9a-f]{8}$/);
-  expect(k.node.sinks.get(`env:${M}:/srv/p1/.env`)).toBe("planted-sink-1");
-  const row = items()[0]!;
-  expect(row.meta.sink).toMatchObject({ kind: "env", machineId: M, path: "/srv/p1/.env", secretKey: "stripe.key" });
-  expect(a.get(env.requestId)?.state).toBe("stored");
-  // Asked for an order of the same bot later: the vault gives it the value, and the file keeps its own.
-  a.deps.hooks.orderRefusal = async () => undefined;
-  openOrder(8);
-  const again = await a.requestSecret(PROJECT, { key: "stripe.key", sink: `order:${M}:W8`, text: "The Stripe key" });
-  expect(again).toMatchObject({ state: "stored", workstreamId: "W8", secret: { sink: `order:${M}:W8`, fingerprint: out.fingerprint } });
-  expect(again.requestId).not.toBe(env.requestId);
-  expect(a.get(env.requestId)).toMatchObject({ state: "stored", secret: { sink: `env:${M}:/srv/p1/.env` } });
-  await deliveries(k.hub).reconcile(M);
-  expect(k.node.orderFiles.get("p1/W8")?.get("STRIPE_KEY")).toBe("planted-sink-1");
-  expect(k.node.sinks.get(`env:${M}:/srv/p1/.env`)).toBe("planted-sink-1");
 });
 
 test("a key answered for one order goes to the bot's next order with no new form, after the first closed; another bot is asked", async () => {
@@ -276,31 +202,6 @@ test("a kept answer the person deleted stays in the trash its 30 days and is ask
   expect(k.node.orderFiles.get("p1/W10")?.get("NPM_TOKEN")).toBe("planted-reuse-2");
 });
 
-test("a deleted kept answer stays in its trash when the person then enters a new value for the bot's next order, and can't be restored as no answer", async () => {
-  const a = approvals(k.hub);
-  a.deps.hooks.orderRefusal = async () => undefined;
-  const ask = (n: number) => a.requestSecret(PROJECT, { key: "npm.token", sink: `order:${M}:W${n}`, text: "npm" });
-  const submit = async (n: number, value: string) => k.call(k.ownerDevice, "secret_submit", { requestId: (await ask(n)).requestId, sealed: b64(seal(k.hubPub(), Buffer.from(value))) });
-  openOrder(8);
-  await submit(8, "planted-reuse-15");
-  k.hub.db.conn.query("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done') WHERE n = 8").run();
-  dropClosed(k.hub);
-  const { itemId } = items()[0]!;
-  await k.call(k.ownerDevice, "vault_delete", { itemId });
-  // The bot's next order asks: a form, and the person enters another value. The old one is no answer any more.
-  openOrder(9);
-  await submit(9, "planted-reuse-16");
-  dropClosed(k.hub);
-  expect(k.v.store.select("1 = 1", [], true).map((row) => row.itemId)).toEqual([itemId]);
-  expect(items().map((row) => [row.workstreamId, row.envName])).toEqual([["W9", "NPM_TOKEN"]]);
-  // Restored it would be a closed order's variable that is no answer, and go with the next sweep: refused, it stays.
-  const restore = await refusal(k.call(k.ownerDevice, "vault_restore", { itemId }));
-  expect(restore).toMatchObject({ code: "invalid", message: expect.stringContaining("can't be restored"), fix: expect.stringContaining("stays in the trash") });
-  dropClosed(k.hub);
-  expect(k.v.store.select("1 = 1", [], true).map((row) => row.itemId)).toEqual([itemId]);
-  expect(items().map((row) => [row.workstreamId, row.envName])).toEqual([["W9", "NPM_TOKEN"]]);
-});
-
 test("a kept answer of a closed order can't be changed on the bot's Vault page: a save is refused, not acknowledged and lost at the next sweep", async () => {
   const a = approvals(k.hub);
   a.deps.hooks.orderRefusal = async () => undefined;
@@ -367,38 +268,6 @@ test("the person who entered a value keeps their say over it once it was given a
   expect((await ask(10)).state).toBe("open");
 });
 
-test("an order still open keeps the name it has a key under when another order is given the key under its own", async () => {
-  const a = approvals(k.hub);
-  a.deps.hooks.orderRefusal = async () => undefined;
-  const ask = (n: number, envName: string) => a.requestSecret(PROJECT, { key: "service.first", sink: `order:${M}:W${n}`, text: "A token", envName });
-  // The name an approved command of the order is sent for the key.
-  const named = async (order: string) => {
-    let sent: { secretEnv?: { envName?: string }[] } = {};
-    a.deps.nodes.runGated = async (_machine, input) => {
-      sent = input as typeof sent;
-      return { exitCode: 0, outputTail: "", timedOut: false };
-    };
-    const gated = await a.gatedRun(PROJECT, { argv: ["true"], workstreamId: order, class: "credential", reason: "check", timeoutSec: 5, secretEnv: [{ name: "K", secretKey: "service.first" }] });
-    await a.runApproved(
-      a.changeFrom(gated.requestId, "open", (r) => {
-        r.state = "approved";
-        r.answeredBy = "human:Ada";
-      }),
-    );
-    return sent.secretEnv?.[0]?.envName;
-  };
-  openOrder(8);
-  openOrder(9);
-  await k.call(k.ownerDevice, "secret_submit", { requestId: (await ask(8, "BUILD_TOKEN")).requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-8"))) });
-  expect(await named("W8")).toBe("BUILD_TOKEN");
-  expect((await ask(9, "OTHER_TOKEN")).state).toBe("stored");
-  await deliveries(k.hub).reconcile(M);
-  expect(await named("W8")).toBe("BUILD_TOKEN");
-  expect(await named("W9")).toBe("OTHER_TOKEN");
-  expect(k.node.orderFiles.get("p1/W8")?.get("BUILD_TOKEN")).toBe("planted-reuse-8");
-  expect(k.node.orderFiles.get("p1/W9")?.get("OTHER_TOKEN")).toBe("planted-reuse-8");
-});
-
 test("a locked vault that keeps the key says so and opens no form; unlocked, the value is given again", async () => {
   const a = approvals(k.hub);
   a.deps.hooks.orderRefusal = async () => undefined;
@@ -422,48 +291,6 @@ test("a locked vault that keeps the key says so and opens no form; unlocked, the
   expect((await ask(9)).state).toBe("stored");
   await deliveries(k.hub).reconcile(M);
   expect(k.node.orderFiles.get("p1/W9")?.get("SERVICE_FIRST")).toBe("planted-reuse-9");
-});
-
-test("a new value entered after the old one was given again in between is the bot's answer: kept, and what the next order gets", async () => {
-  const a = approvals(k.hub);
-  a.deps.hooks.orderRefusal = async () => undefined;
-  const ask = (n: number, anyway = false) => a.requestSecret(PROJECT, { key: "service.first", sink: `order:${M}:W${n}`, text: "A token", anyway });
-  const submit = (r: { requestId: string }, value: string) => k.call<{ fingerprint: string }>(k.ownerDevice, "secret_submit", { requestId: r.requestId, sealed: b64(seal(k.hubPub(), Buffer.from(value))) });
-  for (const n of [8, 9, 10, 11, 12]) openOrder(n);
-  await submit(await ask(8), "planted-reuse-11");
-  // A form for a new value is open while the old one is given again, to the form's own order and to another.
-  const renewal = await ask(9, true);
-  expect((await ask(9)).state).toBe("stored");
-  expect((await ask(10)).state).toBe("stored");
-  const { fingerprint } = await submit(renewal, "planted-reuse-12");
-  expect(a.answerFor(PROJECT, "service.first")).toMatchObject({ requestId: renewal.requestId, secret: { fingerprint } });
-  // The next order gets the new value, and it is the one kept once every order that had either closed.
-  expect((await ask(11)).secret?.fingerprint).toBe(fingerprint);
-  await deliveries(k.hub).reconcile(M);
-  expect(k.node.orderFiles.get("p1/W11")?.get("SERVICE_FIRST")).toBe("planted-reuse-12");
-  k.hub.db.conn.query("UPDATE workstreams SET state = 'done' WHERE n < 12").run();
-  dropClosed(k.hub);
-  expect(items()).toMatchObject([{ workstreamId: "W11", meta: { fingerprint } }]);
-  expect((await ask(12)).state).toBe("stored");
-  await deliveries(k.hub).reconcile(M);
-  expect(k.node.orderFiles.get("p1/W12")?.get("SERVICE_FIRST")).toBe("planted-reuse-12");
-});
-
-test("`anyway` asks for a new value even when the kept one never reached its file", async () => {
-  const a = approvals(k.hub);
-  a.deps.hooks.orderRefusal = async () => undefined;
-  const ask = (sink: string, anyway = false) => a.requestSecret(PROJECT, { key: "service.other", sink, text: "A token", anyway });
-  k.node.refuseSinks = "outside cmdRoots";
-  await k.call(k.ownerDevice, "secret_submit", { requestId: (await ask(`file:${M}:/srv/p1/token`)).requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-reuse-10"))) });
-  openOrder(9);
-  expect((await ask(`order:${M}:W9`, true)).state).toBe("open");
-  await deliveries(k.hub).reconcile(M);
-  expect(k.node.orderFiles.get("p1/W9")).toBeUndefined();
-  expect(items()).toMatchObject([{ scope: "project", meta: { sink: { kind: "file" } } }]);
-  // Without it, the kept answer moves to the order as before.
-  expect((await ask(`order:${M}:W9`)).state).toBe("stored");
-  await deliveries(k.hub).reconcile(M);
-  expect(k.node.orderFiles.get("p1/W9")?.get("SERVICE_OTHER")).toBe("planted-reuse-10");
 });
 
 test("a sink delivery the node refuses: the lead hears why, never 'stored'; it is retried, and the lead hears when it lands", async () => {

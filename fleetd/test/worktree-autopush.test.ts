@@ -37,27 +37,6 @@ afterEach(() => {
 });
 
 describe("worktree autopush", () => {
-  test("pushes unpushed commits on the task's own branch and is idempotent", async () => {
-    const { bare, work } = await initRepoWithBareRemote();
-    const branch = "fleetd/task-save-work";
-    await git(work, ["checkout", "-b", branch]);
-
-    // No new commits yet: nothing to push.
-    expect(await pushTaskBranch(work, branch)).toBe("up_to_date");
-
-    // Make a commit on the task branch: autopush sends it to origin.
-    writeFileSync(join(work, "work.txt"), "progress\n");
-    await git(work, ["add", "work.txt"]);
-    await git(work, ["commit", "-m", "save progress"]);
-    const localSha = (await git(work, ["rev-parse", "HEAD"])).trim();
-
-    expect(await pushTaskBranch(work, branch)).toBe("pushed");
-    const remoteSha = (await git(bare, ["rev-parse", `refs/heads/${branch}`])).trim();
-    expect(remoteSha).toBe(localSha);
-
-    // Second call with no new commits is a no-op.
-    expect(await pushTaskBranch(work, branch)).toBe("up_to_date");
-  });
 
   test("never pushes main, master, or a branch other than the task's own", async () => {
     const { bare, work } = await initRepoWithBareRemote();

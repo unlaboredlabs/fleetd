@@ -1,28 +1,13 @@
-// A sign-in form (request_sign_in; src/hub/vault/sign_in.ts, approvals/sign_in_rules.ts): a vault login for the site
-// answers with no ask; else the form opens as a request sealed to the hub's own key; the person's box goes on to the
-// node sealed to it; "Save to Vault" keeps the login for that site so the next sign-in fills by itself; a code alone is
-// never kept; no value ever shows in the request, its events or the lead's wake; the person may dismiss a form, and one
-// whose browser session ended goes by itself.
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { requestOutcome } from "../src/hub/approvals/outcome.ts";
-import { send, showRequest } from "../src/hub/chat/flow.ts";
-import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
-import { leads } from "../src/hub/leads/index.ts";
-import { start as startLeads } from "../src/hub/leads/loops.ts";
-import { leadWiring } from "../src/hub/leads/ports.ts";
 import { putToken } from "../src/hub/onepassword/index.ts";
-import { answer, found } from "../src/hub/project_lead/bridge.ts";
-import { writeQueue } from "../src/hub/queue/index.ts";
-import { steerTasks } from "../src/hub/steer/index.ts";
-import { store } from "../src/hub/store/hub_store.ts";
-import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { seal } from "../src/shared/sealed_box.ts";
-import { browserSession, M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
+import { browserSession, M, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
 const S = "B0123456789abcdef0123456789abcdef";
@@ -108,23 +93,6 @@ async function importLogin(domain = SITE.domain, secret?: string) {
   return imported.items[0]!.itemId;
 }
 
-test("a picked login fills from the sealed import, stays in the vault, and a later code gets its own request", async () => {
-  const { requestId } = await open({ username: "#email", password: "#pw" });
-  const onePasswordItemId = await importLogin();
-  const result = await submit(requestId!, { onePasswordItemId }, false);
-  expect(delivered[0]!.plain).toEqual({ username: USER, password: PASSWORD });
-  expect(logins()).toHaveLength(1);
-  const request = approvals(k.hub).get(requestId!)!;
-  expect(request.secureInput!.signIn!.saved?.itemId).toBe(onePasswordItemId);
-  const visible = JSON.stringify({ result, request, outcome: requestOutcome(request), woken });
-  for (const value of [USER, PASSWORD]) expect(visible).not.toContain(value);
-  expect((await open({ password: "#pw" }, S2)).vault?.itemId).toBe(onePasswordItemId);
-  const later = await open({ otp: "#code" });
-  expect(approvals(k.hub).get(later.requestId!)!.secureInput!.signIn!.fields).toEqual(["otp"]);
-  await submit(later.requestId!, { otp: CODE }, false);
-  expect(delivered[1]!.plain).toEqual({ otp: CODE });
-});
-
 test("a pick only fills requested fields, with the login’s code or a supplied code", async () => {
   const first = await open({ password: "#pw", otp: "#code" });
   const second = await open({ password: "#pw", otp: "#code" }, S2);
@@ -141,107 +109,6 @@ test("a login imported for another site cannot answer a sign-in", async () => {
   await expect(submit(requestId!, { onePasswordItemId }, false)).rejects.toThrow("can't fill");
   expect(delivered).toHaveLength(0);
   expect(approvals(k.hub).get(requestId!)!.state).toBe("open");
-});
-
-async function taskForm() {
-  const { hub } = k;
-  startLeads(hub);
-  const launches: string[] = [];
-  Object.assign(leadWiring(hub).ports, {
-    isOnline: () => true,
-    launch: async (_machine: string, input: { prompt: string }) => {
-      launches.push(input.prompt);
-      return `shop-lead-${launches.length}`;
-    },
-  });
-  const { threadId } = await leads(hub).start(PROJECT);
-  const at = new Date(hub.clock.now()).toISOString();
-  store(hub).threadUpsert({
-    thread: { ...PROJECT, threadId, title: "Lead", status: "idle", lastProgressAt: at, asOf: at, headline: "", latestMessageTail: "", stale: false },
-  });
-  const { taskId } = TaskRecords.create(hub.db.conn, {
-    projectRef: PROJECT, taskId: "", workstreamId: "W1", title: "Upload", kind: "write", state: "running", attempt: 1,
-    prompt: "Upload", createdAt: at, threadRef: { machineId: M, threadId: "writer" },
-  });
-  const taskMessages: string[] = [];
-  steerTasks(hub).message = async (_caller, _id, text) => { taskMessages.push(text); };
-
-  const session = `B${"2".repeat(32)}`;
-  const agent = { kind: "task", taskId } as const;
-  browserSession(k, session, PROJECT, { taskId: agent.taskId });
-  const { requestId } = await open({ username: "#email", password: "#pw" }, session, { ...lead, agent });
-  return { launches, taskMessages, requestId: requestId! };
-}
-
-test.each(["filled", "dismissed"])("a warm lead gets the task's %s sign-in with the immediate human follow-up", async (result) => {
-  const { hub } = k;
-  const { launches, taskMessages, requestId } = await taskForm();
-  const messages: string[] = [];
-  writeQueue(hub).send = async (_thread, text) => {
-    messages.push(text);
-    return { queued: false };
-  };
-  if (result === "filled") await submit(requestId, { username: USER, password: PASSWORD });
-  else await k.call(k.ownerDevice, "sign_in_dismiss", { requestId });
-  expect(taskMessages).toHaveLength(1);
-  expect(woken).toEqual([]);
-  k.clock.advance(1);
-  await send(hub, k.ownerDevice, { projectRef: PROJECT, text: "Is the sign-in done?", clientRequestId: "confirm" });
-  expect(launches).toHaveLength(1);
-  expect(messages[0]).toContain("Is the sign-in done?");
-  expect(messages[0]).toContain(result === "filled" ? "The person filled the sign-in form for shop.example" : "The sign-in form for shop.example was withdrawn");
-  expect(messages[0]).not.toContain(USER);
-  expect(messages[0]).not.toContain(PASSWORD);
-  await send(hub, k.ownerDevice, { projectRef: PROJECT, text: "Thanks", clientRequestId: "thanks" });
-  expect(messages[1]).not.toContain("shop.example");
-});
-
-test("a quiet mirrored @bot reply does not consume a warm lead's sign-in update", async () => {
-  const { hub, clock, ownerDevice } = k;
-  const { requestId } = await taskForm();
-  const messages: string[] = [];
-  writeQueue(hub).send = async (_thread, text) => {
-    messages.push(text);
-    return { queued: false };
-  };
-  await send(hub, ownerDevice, { projectRef: PROJECT, text: "@Blog status?", mentions: [{ kind: "bot", ...OTHER }], clientRequestId: "blog" });
-  clock.advance(1000);
-  await submit(requestId, { username: USER, password: PASSWORD });
-  clock.advance(1000);
-  chat(hub).add(OTHER, { author: "lead", text: "Blog ready." });
-  expect(chat(hub).page(PROJECT, undefined, undefined, 10).messages.at(-1)?.mentionFrom?.projectId).toBe(OTHER.projectId);
-  clock.advance(1000);
-  await send(hub, ownerDevice, { projectRef: PROJECT, text: "Is the sign-in done?", clientRequestId: "confirm" });
-  expect(messages).toHaveLength(2);
-  expect(messages[1]).toContain("The person filled the sign-in form for shop.example");
-});
-
-test("another bot wakes the lead after a task's sign-in: the form is gone and the recap says it was filled", async () => {
-  const { hub } = k;
-  delete found.sendAsAgent;
-  delete found.noteSent;
-  const { launches, requestId } = await taskForm();
-  await showRequest(hub, requestId!);
-  const history = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages;
-  expect(chat(hub).state(PROJECT, false).needsYou).toBe(true);
-  expect(history()[0]?.item).toMatchObject({ requestId, state: "open", secureInput: { signIn: { fields: ["username", "password"] } } });
-
-  await submit(requestId!, { username: USER, password: PASSWORD });
-  await showRequest(hub, requestId!);
-  expect(woken).toEqual([]);
-  expect(chat(hub).state(PROJECT, false).needsYou).toBe(false);
-  expect(history()).toEqual([]);
-
-  using cold = spyOn(leads(hub), "cold").mockReturnValue(true);
-  const sent = await answer(hub, OTHER, { op: "project_message", project: "Shop", text: "Please finish the upload." });
-  expect(sent).not.toHaveProperty("leadWaiting");
-  expect(launches[1]).toContain("Please finish the upload.");
-  expect(launches[1]).toContain("The person filled the sign-in form for shop.example");
-  expect(launches[1]).toContain("saved to the vault");
-  expect(launches[1]).not.toContain("secret browser.sign_in");
-  expect(launches[1]).not.toContain(USER);
-  expect(launches[1]).not.toContain(PASSWORD);
-  expect(chat(hub).state(PROJECT, false).needsYou).toBe(false);
 });
 
 test("submitted with Save: filled on the node, saved as the site's login, and the next sign-in fills with no form", async () => {

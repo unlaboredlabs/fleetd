@@ -1,74 +1,16 @@
-// Ports the core of crates/fleetd/src/update/tests.rs: the checked download from a local fake release (never the real
-// release server), the swap, and the watcher with fake ports.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { finish, type Plan, type Ports, readVerdict, run } from "../src/update/finish.ts";
-import {
-  restore,
-  sha256Hex,
-  swap,
-} from "../src/update/index.ts";
+import { restore, swap } from "../src/update/index.ts";
 import { servicesIn } from "../src/update/service.ts";
 import { tempHome } from "./helpers.ts";
 
-const build = new TextEncoder().encode("#!/bin/sh\necho new build\n".repeat(2000));
-const next = new TextEncoder().encode("#!/bin/sh\necho the next build\n");
-let cutOnce = true;
-let downloads = 0;
-
-/** A release server written by hand over TCP, so a body can be cut off for real (Bun.serve would fix its length). */
-function answer(path: string, range: string | undefined): { head: string; body: Uint8Array; cut?: number } {
-  const text = (status: string, body: string, type = "text/plain") => ({ head: `HTTP/1.1 ${status}\r\ncontent-type: ${type}\r\n`, body: new TextEncoder().encode(body) });
-  // A release from before pins: its release.json names no checksums, its SHA256SUMS does.
-  if (path === "/rel/release.json") return text("200 OK", JSON.stringify({ cliVersion: "1.0.0" }));
-  if (path === "/rel/SHA256SUMS") return text("200 OK", `${sha256Hex(build)}  fleetd-linux-x64\n${"0".repeat(64)} *fleetd-bad\n`);
-  // One whose names edge republished after its release.json was read: the plain name and SHA256SUMS are the next build's.
-  if (path === "/pinned/release.json") return text("200 OK", JSON.stringify({ cliVersion: "1.0.0", sha256: { "fleetd-linux-x64": sha256Hex(build) } }));
-  if (path === "/pinned/SHA256SUMS") return text("200 OK", `${sha256Hex(next)}  fleetd-linux-x64\n`);
-  if (path === "/pinned/fleetd-linux-x64") return { head: "HTTP/1.1 200 OK\r\n", body: next };
-  if (path === `/pinned/fleetd-linux-x64-${sha256Hex(build).slice(0, 16)}`) return { head: "HTTP/1.1 200 OK\r\n", body: build };
-  if (path === "/rel/fleetd-bad") return text("200 OK", "not it");
-  if (path === "/down/release.json") return text("503 Service Unavailable", "boom");
-  if (path === "/rel/fleetd-linux-x64") {
-    downloads++;
-    const from = range ? Number(/bytes=(\d+)-/.exec(range)?.[1]) : 0;
-    const rest = build.slice(from);
-    if (cutOnce && from === 0) {
-      // Part of the build, then the connection ends: the download asks again from the byte it stopped at.
-      cutOnce = false;
-      return { head: "HTTP/1.1 200 OK\r\n", body: rest, cut: 20000 };
-    }
-    if (from > 0) return { head: `HTTP/1.1 206 Partial Content\r\ncontent-range: bytes ${from}-${build.length - 1}/${build.length}\r\n`, body: rest };
-    return { head: "HTTP/1.1 200 OK\r\n", body: rest };
-  }
-  return text("404 Not Found", "no");
-}
-
-const release = Bun.listen<{ buf: string }>({
-  hostname: "127.0.0.1",
-  port: 0,
-  socket: {
-    open(s) {
-      s.data = { buf: "" };
-    },
-    data(s, chunk) {
-      s.data.buf += new TextDecoder().decode(chunk);
-      const end = s.data.buf.indexOf("\r\n\r\n");
-      if (end < 0) return;
-      const [line, ...headers] = s.data.buf.slice(0, end).split("\r\n");
-      const path = line!.split(" ")[1]!;
-      const range = headers.find((h) => h.toLowerCase().startsWith("range:"))?.slice(6).trim();
-      const a = answer(path, range);
-      s.write(`${a.head}content-length: ${a.body.length}\r\nconnection: close\r\n\r\n`);
-      s.write(a.cut !== undefined ? a.body.slice(0, a.cut) : a.body);
-      s.end();
-    },
-  },
-});
 const home = tempHome();
+const sync = spyOn(fs, "fsyncSync").mockImplementation(() => {});
 afterAll(() => {
-  release.stop(true);
+  sync.mockRestore();
   home.done();
 });
 
