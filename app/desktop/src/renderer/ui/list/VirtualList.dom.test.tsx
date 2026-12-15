@@ -151,6 +151,66 @@ it("omits aria-label while inactive so hidden pooled lists do not collide with a
   expect(host.querySelector('[aria-label="Messages"]')).not.toBeNull();
 });
 
+it.each(["temporary width", "stale height on restore"])("keeps the newest message in view across a delivery change: %s", async (scenario) => {
+  let wrapped = false;
+  const heights = new Map<string | number, number>();
+  const history = Array.from({ length: 40 }, (_, index) => `message ${String(index)}`);
+  rectSpy.mockImplementation(function (this: HTMLElement) {
+    const width = wrapped && scenario === "temporary width" ? 349 : 819;
+    const viewport = this.parentElement?.parentElement;
+    if (viewport?.getAttribute("role") === "list") {
+      const top = parseFloat(this.style.transform.slice("translateY(".length)) - viewport.scrollTop;
+      const height = Array.from(this.children).reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
+      return new DOMRect(0, top, width, height);
+    }
+    const height = wrapped && this.textContent.startsWith("question") ? 220 : heightOf(this);
+    return new DOMRect(0, 0, width, height);
+  });
+  vi.spyOn(proto, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.getBoundingClientRect().width;
+  });
+  vi.spyOn(proto, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return parseFloat((this.firstElementChild as HTMLElement).style.height);
+  });
+  const render = (delivery: string) => act(() => {
+    root.render(
+      <VirtualList
+        items={[...history, `question (${delivery})`, "thinking"]}
+        getKey={(_, index) => index}
+        heights={heights}
+        estimateSize={20}
+        startAtEnd
+        followOutput
+        renderItem={(text) => <span>{text}</span>}
+      />,
+    );
+  });
+  render("queued");
+  const scroller = host.querySelector<HTMLElement>("[role=list]");
+  const sheet = scroller?.firstElementChild?.firstElementChild;
+  if (!scroller || !sheet) throw new Error("Missing conversation");
+  const bottom = (history.length + 2) * 20;
+  expect(scroller.scrollTop + scroller.clientHeight).toBe(bottom);
+  wrapped = true;
+  render("sent");
+  expect(sheet.getBoundingClientRect().width).toBe(scenario === "temporary width" ? 349 : 819);
+  wrapped = false;
+  render("sent");
+  if (scenario === "stale height on restore") {
+    expect(sheet.getBoundingClientRect().height).toBeGreaterThan(0);
+    expect(sheet.getBoundingClientRect().bottom).toBeLessThan(scroller.getBoundingClientRect().top);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(requestAnimationFrame);
+    });
+  }
+  expect(scroller.textContent).toContain("question (sent)");
+  expect(sheet.getBoundingClientRect().width).toBe(819);
+  expect(sheet.getBoundingClientRect().bottom).toBe(scroller.getBoundingClientRect().bottom);
+  expect(scroller.scrollHeight).toBe(bottom);
+  expect(scroller.scrollTop + scroller.clientHeight).toBe(bottom);
+});
+
 it("scrollToIndex works after a VirtualList first mounts while inactive and later becomes active", async () => {
   const items = Array.from({ length: 40 }, (_, i) => ({ key: `k${String(i)}`, text: `row ${String(i)} tall` }));
   const vref = createRef<Virtualizer<HTMLDivElement, Element>>();
