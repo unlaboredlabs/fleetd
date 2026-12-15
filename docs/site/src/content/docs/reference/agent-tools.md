@@ -99,6 +99,7 @@ Each tool below says when only one of them gets it.
 ### Screens
 
 - <span id="session_start"></span>`session_start`: Open a screen: a browser, a phone or a desktop.
+- <span id="browser_check"></span>`browser_check`: Check the page reached against an expected heading, URL, field or link without repeating the action.
 - <span id="desktop"></span>`desktop`: Click, type and scroll on a desktop screen.
 - <span id="session_end"></span>`session_end`: Close its screen.
 - <span id="request_takeover"></span>`request_takeover`: Ask you to take over its screen, for a captcha, a passkey or a device approval.

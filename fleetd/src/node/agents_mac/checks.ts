@@ -6,7 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import type { LocalTailscale } from "../../shared/tailnet_local.ts";
 import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
-import { clip, health, type MacCheck, type MacCheckId, type MacHealth, readHealth, user } from "./common.ts";
+import { clip, health, type MacCheck, type MacCheckId, type MacHealth, user } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import type { ToolsState } from "./tools.ts";
 import { ACCEPT, APP_STORE, FIRST_LAUNCH, inApplications, type Located, locate, name as xcodeName, switchTo } from "./xcode.ts";
@@ -73,11 +73,13 @@ export function run(probe: Probe): MacHealth {
   return health(who, [
     developer(who, probe.run("dseditgroup", ["-o", "checkmember", "-m", who, "_developer"]), probe.run("DevToolsSecurity", ["-status"])),
     xcode,
+    commandLineTools(probe.run("xcrun", ["--find", "clang"]), xcode),
     xcode.state === "ok" ? iosRuntime(probe.run("xcrun", ["simctl", "list", "runtimes"])) : waitsForXcode(),
     grant("accessibility", probe.accessibility()),
     grant("screen_recording", probe.screenRecording()),
     guiSession(who, probe.consoleUser()),
-    tools(probe.tools(), probe.pods()),
+    tools(probe.tools()),
+    cocoapods(probe.pods()),
     keepAwake(probe.awake(), sleepMinutes(probe.run("pmset", ["-g"]))),
     screenLock(lockDelay(probe.run("sysadminctl", ["-screenLock", "status"])), consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
     ...tailscaleChecks(probe.tailscale()),
@@ -159,10 +161,13 @@ export function developer(who: string, member: Ran, devtools: Ran): MacCheck {
   );
 }
 
-/** The developer check, when it fails: iOS simulators would hang on its password prompt, so `mac sim start` refuses
- * with its fix instead. From the node's last checks at `home`. */
-export function blocksSimulators(home: string): MacCheck | undefined {
-  return readHealth(home)?.health.checks.find((c) => c.id === "developer" && c.state === "fail");
+export function blocksSimulators(current: MacHealth | undefined): MacCheck | undefined {
+  for (const id of ["developer", "xcode", "ios_runtime"] as const) {
+    const row = current?.checks.find((item) => item.id === id);
+    if (!row) return check(id, "unknown", "Checking Developer Tools access, Xcode and the iOS runtime. Try again shortly.");
+    if (row.state !== "ok") return row;
+  }
+  return undefined;
 }
 
 /** Xcode isn't usable yet: not installed, or not the one selected. Only iOS simulators and builds wait for it, so it
@@ -184,6 +189,9 @@ export function noXcode(located: Located): MacCheck {
 
 /** A full Xcode selected at `path`: its licence, then its first launch. */
 export function xcodeReady(path: string, license: Ran, firstLaunch: Ran, version: Ran): MacCheck {
+  if (license.code === undefined || (ok(license) && firstLaunch.code === undefined)) {
+    return check("xcode", "unknown", "Xcode did not finish its setup check. fleetd will check again automatically.");
+  }
   if (!ok(license)) {
     return check("xcode", "warn", "Xcode's licence isn't accepted, so xcodebuild and simctl refuse to run. iOS simulators wait for it.", yours(ACCEPT));
   }
@@ -199,16 +207,24 @@ export function xcodeReady(path: string, license: Ran, firstLaunch: Ran, version
   return check("xcode", "ok", `${name} at ${path}, licence accepted.`);
 }
 
+export function commandLineTools(clang: Ran, xcode: MacCheck): MacCheck {
+  if (ok(clang) && clang.out.trim()) return check("command_line_tools", "ok", "Xcode command line tools are ready.");
+  if (xcode.state !== "ok") return check("command_line_tools", "unknown", "Finish Xcode setup to check the command line tools.");
+  if (clang.code === undefined) return check("command_line_tools", "unknown", "Waiting for xcrun to locate clang.");
+  return check("command_line_tools", "warn", "xcrun could not find clang.", yours("xcode-select --install"));
+}
+
 /** The simulator check while Xcode isn't usable: the Xcode check says what to do. */
 export const waitsForXcode = () => check("ios_runtime", "warn", "Waits for Xcode: the Xcode check says what it needs.");
 
 /** `xcrun simctl list runtimes`: a line like "iOS 26.0 (26.0 - 23A343) - com.apple...", without "unavailable". */
 export function iosRuntime(ran: Ran): MacCheck {
+  if (!ok(ran)) return check("ios_runtime", "unknown", "CoreSimulator did not list its runtimes. fleetd will check again automatically.");
   const line = ran.out
     .split("\n")
     .map((l) => l.trim())
     .findLast((l) => l.startsWith("iOS ") && !l.includes("unavailable"));
-  if (line !== undefined && ok(ran)) return check("ios_runtime", "ok", line.split(" - ")[0] ?? line);
+  if (line !== undefined) return check("ios_runtime", "ok", line.split(" - ")[0] ?? line);
   return check("ios_runtime", "fail", "No iOS simulator runtime is installed.", yours("xcodebuild -downloadPlatform iOS"));
 }
 
@@ -272,10 +288,10 @@ export function guiSession(who: string, console: string | undefined): MacCheck {
   );
 }
 
-export function tools(state: ToolsState, pods: Pods): MacCheck {
+export function tools(state: ToolsState): MacCheck {
   switch (state.kind) {
     case "ready":
-      return cocoapods(state.versions, pods);
+      return check("tools", "ok", state.versions);
     case "installing":
       return check("tools", "unknown", "Installing the pinned Node.js, agent-device and agent-desktop.");
     case "failed":
@@ -285,9 +301,7 @@ export function tools(state: ToolsState, pods: Pods): MacCheck {
   }
 }
 
-/** The pinned tools are in, and CocoaPods runs or not. Without it only iOS builds with Pods wait, so it warns with the
- * one command that installs it (Homebrew first where there is none). */
-function cocoapods(versions: string, pods: Pods): MacCheck {
+export function cocoapods(pods: Pods): MacCheck {
   const version =
     pods.pod && ok(pods.pod)
       ? pods.pod.out
@@ -295,7 +309,7 @@ function cocoapods(versions: string, pods: Pods): MacCheck {
           .map((l) => l.trim())
           .findLast((l) => /^[0-9]/.test(l))
       : undefined;
-  if (version !== undefined) return check("tools", "ok", `${versions} CocoaPods ${version}.`);
+  if (version !== undefined) return check("cocoapods", "ok", `CocoaPods ${version}.`);
   const missing = pods.pod
     ? `CocoaPods doesn't run (${pods.pod.out
         .split("\n")
@@ -304,9 +318,9 @@ function cocoapods(versions: string, pods: Pods): MacCheck {
     : "CocoaPods isn't installed";
   const command = pods.brew ? `${pods.brew} install cocoapods` : `${HOMEBREW_INSTALL} && ${pods.brewAt} install cocoapods`;
   return check(
-    "tools",
+    "cocoapods",
     "warn",
-    `${versions} ${missing}, so pod install and expo prebuild --platform ios don't run; everything else works.`,
+    `${missing}, so pod install and expo prebuild --platform ios don't run; everything else works.`,
     yours(command),
   );
 }
@@ -477,7 +491,9 @@ export async function readMac(held: string | undefined, tools: ToolsState, tails
       go("xcodebuild", ["-checkFirstLaunchStatus"]),
       go("xcodebuild", ["-version"]),
     ]);
-    if (ok(licence) && ok(first)) await go("xcrun", ["simctl", "list", "runtimes"]);
+    if (ok(licence) && ok(first)) await Promise.all([go("xcrun", ["simctl", "list", "runtimes"]), go("xcrun", ["--find", "clang"])]);
+  } else if (path && dirs.has(path)) {
+    await go("xcrun", ["--find", "clang"]);
   }
   return new Recorded(runs, {
     user: who,

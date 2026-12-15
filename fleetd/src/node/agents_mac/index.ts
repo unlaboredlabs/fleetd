@@ -40,13 +40,14 @@ import { CAP_SCREEN_CONTROL } from "../../shared/screens_wire.ts";
 import type { Node } from "../api.ts";
 import type { NodeConfig } from "../config.ts";
 import { grant, readMac, run as runChecks, screenCapture } from "./checks.ts";
-import { checkedFile, health, type MacHealth, type MacLink, user, writeHealth, writeLink } from "./common.ts";
+import { checkedFile, health, type MacHealth, type MacLink, user, withAppChecks, writeHealth, writeLink } from "./common.ts";
 import { tcc } from "./tcc.ts";
 import { hasTailscale } from "../../shared/tailnet_local.ts";
 import { spawnOutside } from "../../update/service.ts";
 import { lastTailscale } from "../actions/mcp_tailnet.ts";
 import { answer, CHECK_EVERY, every, type Fresh, overlay, takeUp } from "./grants.ts";
 import { Installing } from "./tools.ts";
+import { PodsInstall, roomForPods } from "./pods.ts";
 
 export { blocksSimulators, HOMEBREW_BINS } from "./checks.ts";
 export { checkedFile, GRANTS, healthFile, lastFullCheck, linkFile, readHealth, readLink, toolsDir, user } from "./common.ts";
@@ -146,9 +147,11 @@ function bridgeRestart(): void {
 /** The Mac's setup as last checked, for the heartbeat, and what the node holds for it while it runs. */
 export class AgentsMac {
   private last: MacHealth | undefined;
+  onHealth?: (current: MacHealth) => void;
   /** What a fresh process of the node was granted last: the grant checks say this, not the running process's own. */
   private fresh: Fresh | undefined;
   private readonly tools = new Installing();
+  private readonly pods = new PodsInstall();
   private awake: { release: () => void } | undefined;
   private readonly timers: Timer[] = [];
   private stopped = false;
@@ -171,10 +174,11 @@ export class AgentsMac {
 
   /** Holds `h`, with the grants a fresh process found, for the heartbeat and in the health file for setup. */
   publish(h: MacHealth): void {
-    const granted = this.fresh ? overlay(h, this.fresh) : h;
+    const granted = withAppChecks(this.home, this.fresh ? overlay(h, this.fresh) : h);
     const shown = process.platform === "darwin" || this.captured !== undefined ? withCapture(granted, this.captured) : granted;
     writeHealth(this.home, shown);
     this.last = shown;
+    if (!this.stopped) this.onHealth?.(shown);
   }
 
   /**
@@ -232,7 +236,11 @@ export class AgentsMac {
       // Tailscale as the node's half-minute reading has it (actions/mcp_tailnet.ts), not read again: on Dec 4 an agent's
       // `Tailscale status` while it was disconnected brought its tunnel up only to set it Stopped.
       const tailscale = hasTailscale() ? lastTailscale() : undefined;
-      this.publish(runChecks(await readMac(typeof held === "string" ? held : undefined, this.tools.state, tailscale)));
+      const probe = await readMac(typeof held === "string" ? held : undefined, this.tools.state, tailscale);
+      if (this.stopped) return;
+      const report = runChecks(probe);
+      if (process.platform === "darwin") this.pods.check(report, probe.pods(), roomForPods(this.home));
+      this.publish(report);
       // A run of every check, not the grants alone republished: setup counts only these.
       try {
         writeFileSync(checkedFile(this.home), "");

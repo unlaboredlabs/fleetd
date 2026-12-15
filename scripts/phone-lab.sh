@@ -61,7 +61,10 @@ pair() {
 }
 
 up() {
-  if running; then echo "phone-lab: already up ($(lab_field hubUrl))"; pair; return; fi
+  if running; then
+    if [[ ${1:-} == --fresh ]]; then echo "phone-lab: already up; run scripts/phone-lab.sh down first" >&2; exit 1; fi
+    echo "phone-lab: already up ($(lab_field hubUrl))"; pair; return
+  fi
   [[ -d $DIR ]] && rm -rf "$DIR"
   mkdir -p "$DIR"
   local host bin
@@ -71,7 +74,7 @@ up() {
   echo "$bin" >"$DIR/fleetd.bin"
   [[ -d $REPO/tests/lab/node_modules ]] || npm ci --prefix "$REPO/tests/lab" --silent
   # Its own session, so a closed terminal leaves it running until `down`.
-  FLEETD_BIN=$bin setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR" "$host" >"$DIR/up.log" 2>&1 </dev/null &
+  FLEETD_BIN=$bin setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR" "$host" "$@" >"$DIR/up.log" 2>&1 </dev/null &
   echo $! >"$PID_FILE"
   echo "phone-lab: starting on $host with $bin (log: $DIR/up.log)"
   for _ in $(seq 300); do
@@ -80,7 +83,7 @@ up() {
     sleep 1
   done
   [[ -f $DIR/lab.json ]] || { tail -n 30 "$DIR/up.log" >&2; echo "phone-lab: not seeded after 5 minutes" >&2; exit 1; }
-  echo "phone-lab: up on $(lab_field hubUrl), seeded"
+  echo "phone-lab: up on $(lab_field hubUrl)"
   pair
 }
 
@@ -127,10 +130,10 @@ down() {
 }
 
 case ${1:-} in
-  up) up ;;
+  up) up "${@:2}" ;;
   pair) pair ;;
   mac) mac "${2:-}" ;;
   iphone) iphone "${2:-}" ;;
   down) down ;;
-  *) echo "usage: scripts/phone-lab.sh up|pair|mac [<frames dir>]|iphone [<frames dir>]|down" >&2; exit 2 ;;
+  *) echo "usage: scripts/phone-lab.sh up [--fresh]|pair|mac [<frames dir>]|iphone [<frames dir>]|down" >&2; exit 2 ;;
 esac

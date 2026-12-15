@@ -132,8 +132,9 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
   if (op === "session_start") {
     return text(
       `Browser session ${id} is open (${startMs} ms): a Chrome of your own, recorded. Drive it with ` +
-        "agent-browser in Bash; it is already pointed at this session. If you haven't yet, run `agent-browser " +
-        `skills get core\` once for how. End it with session_end when done.${signinsWords(result)}`,
+        "agent-browser in Bash (`agent-browser skills get core` for syntax). After a page-changing click, submit or navigation, use browser_check with the expected destination " +
+        "before claiming success. Snapshot only if unclear. Recheck reads, never repeat a sensitive action. Stop for a captcha; browser_check offers takeover. " +
+        `End it with session_end when done.${signinsWords(result)}`,
       false,
     );
   }
