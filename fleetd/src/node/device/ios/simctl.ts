@@ -5,6 +5,7 @@
 // and device types are Xcode's, shared by every set.
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -136,16 +137,57 @@ export function udidOf(out: string): string | undefined {
   return udid.length === 36 && /^[0-9A-Fa-f-]+$/.test(udid) ? udid : undefined;
 }
 
+const TEMP_PREFIX = "com.apple.CoreSimulator.SimDevice.";
+const DEVICE_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+async function openFiles(): Promise<string | undefined> {
+  const child = Bun.spawn(["/usr/sbin/lsof", "-nP", "-Fn0"], { stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+  const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return code === 0 && !error && output.includes("\0n/") ? output : undefined;
+}
+
+export class DeviceTemps {
+  constructor(private readonly root: string, private readonly listOpen = openFiles) {}
+
+  async remove(id: string, before = Infinity): Promise<boolean> {
+    if (!DEVICE_ID.test(id)) return false;
+    const path = join(this.root, TEMP_PREFIX + id);
+    const info = await lstat(path).catch(() => undefined);
+    if (!info?.isDirectory() || info.uid !== process.getuid?.() || info.mtimeMs >= before) return false;
+    return rm(path, { recursive: true, force: true }).then(() => true, () => false);
+  }
+
+  async prune(keep: Set<string>): Promise<void> {
+    const protectedIds = new Set([...keep].map((id) => id.toUpperCase()));
+    const names = await readdir(this.root);
+    const candidates = names.filter((name) => name.startsWith(TEMP_PREFIX)).map((name) => name.slice(TEMP_PREFIX.length))
+      .filter((id) => DEVICE_ID.test(id) && !protectedIds.has(id.toUpperCase()));
+    if (!candidates.length) return;
+    const open = await this.listOpen();
+    if (!open) return;
+    for (const match of open.matchAll(/\/com\.apple\.CoreSimulator\.SimDevice\.([\da-f-]{36})/gi)) protectedIds.add(match[1]!.toUpperCase());
+    const before = Date.now() - 3_600_000;
+    let removed = 0;
+    for (const id of candidates) {
+      if (!protectedIds.has(id.toUpperCase()) && await this.remove(id, before)) removed++;
+    }
+    if (removed) console.info(`the Mac removed ${removed} orphaned simulator temp folders`);
+  }
+}
+
 /** simctl on the set `set`: the node's own, or the default set. `xcrun` is Xcode's, or a test's stand-in. */
 export class Simctl {
   /** Whether simctl has answered here: CoreSimulator is up, and a call gets its own bound. */
   private answered = false;
+  temps?: DeviceTemps;
 
   constructor(
     readonly set: string,
     readonly xcrun = "xcrun",
     private readonly coldStart = COLD_START,
-  ) {}
+  ) {
+    if (process.platform === "darwin" && xcrun === "xcrun") this.temps = new DeviceTemps("/private/var/tmp");
+  }
 
   /** `xcrun simctl --set <set> <args>`'s argv. */
   argv(args: string[]): string[] {
@@ -237,6 +279,7 @@ export class Simctl {
 
   async delete(udid: string): Promise<void> {
     await this.run(["delete", udid]);
+    await this.temps?.remove(udid);
   }
 }
 
