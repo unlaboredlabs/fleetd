@@ -269,6 +269,44 @@ test("relieve stops once ROOM_FREE is reached", async () => {
   expect(existsSync(join(home, "Library/Caches/CocoaPods/Pods/keep"))).toBe(true);
 });
 
+test("below the floor, disk inspection including a private simulator set never starts eviction", async () => {
+  const { host, home } = mac();
+  host.cacheHome = home;
+  host.freeBytes = () => FLOOR - 1;
+  const pods = join(home, "Library/Caches/CocoaPods/Pods");
+  mkdirSync(pods, { recursive: true });
+  for (const command of ["df -k .", "du -sk ~/work", "xcrun simctl list devices", "xcrun simctl --set /Users/devbox/.fleetd/node/device/ios/set list devices"]) {
+    await host.room({ step: "run", args: [command], env: [], background: false });
+    expect(existsSync(pods)).toBe(true);
+  }
+  expect(isCleanupCommand(["xcrun simctl --set /Users/devbox/set delete all"])).toBe(false);
+});
+
+test("even emergency cleanup leaves shared builds and package caches alone during a Mac job", async () => {
+  const { host, home } = mac();
+  host.cacheHome = home;
+  host.xcodeData = join(home, "Library/Developer/Xcode/DerivedData");
+  host.freeBytes = () => FLOOR - 1;
+  const paths = ["Library/Caches/CocoaPods/Pods", "Library/Caches/org.swift.swiftpm/pkg", ".bun/install/cache/pkg", ".npm/_cacache/pkg", "Library/Developer/Xcode/DerivedData/App"];
+  for (const path of paths) mkdirSync(join(home, path), { recursive: true });
+  await host.step(host.agent(caller("T1")), { step: "run", args: ["sleep 30"], env: [], background: true });
+  expect(await host.housekeep(Date.now() + 10 * DAY)).toEqual([]);
+  expect(paths.every((path) => existsSync(join(home, path)))).toBe(true);
+  await expect(host.room({ step: "run", args: ["xcodebuild"], env: [], background: false })).rejects.toThrow("floor");
+});
+
+test("a build recorded by another task keeps its ended owner's folder through confirmation", async () => {
+  const { host, root } = mac();
+  const owner = folder(root, "T1", 2 * ENDED_QUIET);
+  const consumer = folder(root, "T2");
+  expect(await host.prepareEnded(["T1"])).toEqual(["T1"]);
+  writeFileSync(join(consumer, ".derived-data"), `${owner}/DerivedData\n`);
+  expect(await host.ended("T1")).toEqual([]);
+  expect(existsSync(join(owner, "DerivedData/Build/app.o"))).toBe(true);
+  writeFileSync(join(consumer, ".derived-data"), "");
+  expect(await confirmEnded(host, ["T1"])).toEqual(["T1"]);
+});
+
 test("below the floor, room() frees caches first, allows the cleanup allowlist, and refuses other writes with plain detail", async () => {
   const { host, root, home } = mac();
   host.cacheHome = home;
@@ -318,6 +356,7 @@ test("below the floor, room() frees caches first, allows the cleanup allowlist, 
   expect(done.job).toBe(1);
 
   // If housekeeping frees enough to cross FLOOR, normal builds succeed immediately.
+  await host.step(agent, { step: "logs", job: 1, offset: Number.MAX_SAFE_INTEGER });
   mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
   writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/b"), "x");
   host.freeBytes = () => (readdirSync(join(home, "Library/Caches/CocoaPods")).length === 0 ? 25e9 : 18e9);

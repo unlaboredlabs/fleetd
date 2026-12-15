@@ -275,14 +275,13 @@ const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: $
 /**
  * Safely rebuildable, agent-made cache directories under the agents' Mac's home directory, freed automatically when
  * disk space drops below LOW_FREE. Never touches user documents, Xcode itself, Xcode Archives, or simulator runtimes
- * or devices in use. `alwaysSafe` caches can be cleared even while a job is running; package-manager caches wait for
- * idle jobs above FLOOR and still clear below FLOOR so a forgotten background job cannot deadlock the Mac.
+ * or devices in use.
  */
-export const REBUILDABLE_CACHES: readonly { rel: string; label: string; alwaysSafe?: boolean }[] = [
-  { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches", alwaysSafe: true },
-  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs", alwaysSafe: true },
-  { rel: "Library/Caches/Homebrew", label: "Homebrew cache", alwaysSafe: true },
-  { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache", alwaysSafe: true },
+export const REBUILDABLE_CACHES: readonly { rel: string; label: string }[] = [
+  { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches" },
+  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs" },
+  { rel: "Library/Caches/Homebrew", label: "Homebrew cache" },
+  { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache" },
   { rel: "Library/Caches/CocoaPods", label: "CocoaPods cache" },
   { rel: "Library/Caches/pnpm", label: "pnpm cache" },
   { rel: "Library/pnpm/store", label: "pnpm store" },
@@ -375,6 +374,13 @@ function splitSimpleCommand(line: string): string[] | undefined {
   return words.length > 0 ? words : undefined;
 }
 
+function inspection(words: string[] | undefined): boolean {
+  if (!words) return false;
+  const [cmd, tool, action, set, subcommand] = words;
+  return cmd === "df" || cmd === "du" || (cmd === "xcrun" && tool === "simctl" &&
+    (action === "list" || (action === "--set" && !!set && !set.startsWith("-") && subcommand === "list")));
+}
+
 /** Known home-relative prefixes an agent may target with `rm` below FLOOR. */
 const SAFE_RM_PREFIXES = [
   "Library/Developer/Xcode/DerivedData",
@@ -422,9 +428,8 @@ export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
   const words = splitSimpleCommand(args.join(" "));
   if (!words || words.length === 0) return false;
   const [cmd, a1, a2, a3] = words;
-  if (cmd === "df" || cmd === "du") return true;
+  if (inspection(words)) return true;
   if (cmd === "xcrun" && a1 === "simctl") {
-    if (a2 === "list") return true;
     if (a2 === "delete" && a3 === "unavailable" && words.length === 4) return true;
     return false;
   }
@@ -705,6 +710,7 @@ export class Host {
   private stopped = false;
   /** The upkeep under way, which every caller shares (`housekeep`). */
   private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
+  private readonly cacheTurns = new Map<string, Promise<unknown>>();
 
   constructor(
     /** `~/work`: each agent's folder, and `.mirrors/` of each project's snapshots. */
@@ -846,7 +852,7 @@ export class Host {
         return [done, none];
       }
       case "run":
-        return [this.start(agent, step.args, step.env ?? [], step.background), none];
+        return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background)), none];
       case "logs":
         return [await this.logs(agent.name, step.job, step.offset), none];
       case "ps":
@@ -1117,20 +1123,21 @@ export class Host {
     if (tasks.length === 0) return;
     const removing = new Set(tasks);
     const keepDd = this.protectedDerivedData(removing);
+    const idle = this.busyJobs().size === 0;
     const recordedSims: RecordedSim[] = [];
     for (const t of withFolders) {
       const dir = join(this.root, t);
       for (const dd of readRecordedDerivedData(dir)) {
         const norm = dd.replace(/\/+$/, "");
         if (norm.startsWith(`${dir}/`)) continue;
-        if (!keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
+        if (idle && !keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
           await rm(dd, { recursive: true, force: true }).catch(() => undefined);
         }
       }
       recordedSims.push(...readRecordedSims(dir));
     }
     const taskIds = tasks.filter((t) => TASK_ID.test(t));
-    if (this.xcodeData && taskIds.length > 0) {
+    if (idle && this.xcodeData && taskIds.length > 0) {
       const keptTasks = new Set<string>();
       try {
         for (const name of readdirSync(this.root)) {
@@ -1139,7 +1146,7 @@ export class Host {
       } catch {}
       for (const b of await xcodeBuilds(this.xcodeData)) {
         const matchesEnded = taskIds.some((t) => matchesTaskToken(b.name, t));
-        if (!matchesEnded) continue;
+        if (!matchesEnded || keepDd.has(join(this.xcodeData, b.name))) continue;
         // Never remove a folder that also names a still-kept task.
         if ([...keptTasks].some((k) => matchesTaskToken(b.name, k))) continue;
         await rm(join(this.xcodeData, b.name), { recursive: true, force: true }).catch(() => undefined);
@@ -1175,7 +1182,7 @@ export class Host {
     }
     const allEnded = [...names, ...orphanTasks];
     if (allEnded.length > 0) {
-      await this.pruneTasksArtifacts(allEnded, names);
+      await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
@@ -1188,6 +1195,7 @@ export class Host {
     if (!this.ready.delete(name) || this.inUse(name)) return [];
     const dir = join(this.root, name);
     if ((usedAt(dir) ?? now) > now - ENDED_QUIET) return [];
+    for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return [];
     const removal = Promise.withResolvers<void>();
     this.removing.set(name, removal);
     try {
@@ -1209,7 +1217,7 @@ export class Host {
    * and idle non-task sessions while the disk is short of LOW_FREE. What went, by name. One runs at a time:
    * a caller while it runs gets its answer. */
   private housekeepWithBytes(now = Date.now()): Promise<{ gone: string[]; freedBytes: number }> {
-    this.keeping ??= (async () => {
+    this.keeping ??= inTurn(this.cacheTurns, "shared", async () => {
       const before = this.free();
       const busy = this.busy();
       const busyJobs = this.busyJobs();
@@ -1217,7 +1225,7 @@ export class Host {
       const stale = (await sessionFolders(this.root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
       if (stale.length > 0) await this.pruneTasksArtifacts(stale, stale);
       const gone = await removeFolders(this.root, stale);
-      if (this.xcodeData) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
+      if (this.xcodeData && !busyJobs.size) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
       gone.push(
         ...(await relieve(this.root, this.xcodeData, busy, this.freeBytes, now, {
           cacheHome: this.cacheHome,
@@ -1227,7 +1235,7 @@ export class Host {
       );
       const after = this.free();
       return { gone, freedBytes: Math.max(0, after - before) };
-    })().finally(() => (this.keeping = undefined));
+    }).finally(() => (this.keeping = undefined));
     return this.keeping;
   }
 
@@ -1250,6 +1258,7 @@ export class Host {
    * what fleetd freed, what's left, and what the agent may run.
    */
   async room(step?: Step): Promise<void> {
+    if (step?.step === "run" && inspection(splitSimpleCommand(step.args.join(" ")))) return;
     if (this.free() >= LOW_FREE) return;
     const keeping = this.housekeepWithBytes().catch((e: unknown) => {
       console.warn(`${new Date().toISOString()} WARN the Mac's agent folders were not swept {"error":${JSON.stringify(String(e))}}`);
@@ -1538,7 +1547,7 @@ export async function relieve(
   const note = (label: string) => {
     if (!gone.includes(label)) gone.push(label);
   };
-  for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
+  for (const b of xcodeData && !jobsBusy ? await xcodeBuilds(xcodeData) : []) {
     if (free() >= ROOM_FREE) return gone;
     if (b.at >= idle) continue;
     await rm(join(xcodeData!, b.name), { recursive: true, force: true });
@@ -1554,10 +1563,9 @@ export async function relieve(
   if (free() < ROOM_FREE && opts.pruneUnavailableSims) {
     if (await opts.pruneUnavailableSims().catch(() => false)) note("unavailable simulators");
   }
-  if (opts.cacheHome) {
+  if (opts.cacheHome && !jobsBusy) {
     for (const c of REBUILDABLE_CACHES) {
       if (free() >= ROOM_FREE) return gone;
-      if (!c.alwaysSafe && jobsBusy > 0 && free() >= FLOOR) continue;
       if (await emptyDirContents(join(opts.cacheHome, c.rel))) note(c.label);
     }
   }

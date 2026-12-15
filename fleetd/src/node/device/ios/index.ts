@@ -441,6 +441,25 @@ export class Simulators {
     return this.prep.at === "ready" ? this.prep.pool.warm() : 0;
   }
 
+  async retireTemplates(shutdown: Set<string>): Promise<string[]> {
+    if (this.prep.at !== "ready" || this.prep.pool.booting()) return [];
+    const saved = this.templates.udids();
+    const golden = this.prep.pool.golden.udid;
+    const retired = saved.filter((udid) => shutdown.has(udid) && udid !== golden);
+    if (!retired.length) return [];
+    this.templates.keepOnly(new Set(saved.filter((udid) => !retired.includes(udid))));
+    const gone: string[] = [];
+    for (const udid of retired) {
+      try {
+        await this.simctl.delete(udid);
+        gone.push(udid);
+      } catch (error) {
+        console.warn(`could not retire iOS simulator template ${udid}: ${String(error)}`);
+      }
+    }
+    return gone;
+  }
+
   /** The pool's simulators up or on their way (Pool.pooled). */
   pooled(): number {
     return this.prep.at === "ready" ? this.prep.pool.pooled() : 0;
