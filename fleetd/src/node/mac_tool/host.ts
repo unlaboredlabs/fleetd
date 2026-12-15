@@ -1595,7 +1595,29 @@ async function emptyDirContents(dir: string): Promise<boolean> {
   return removed;
 }
 
+async function inspectGradle(argv: string[]): Promise<string | undefined> {
+  const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return code === 0 && !stderr ? stdout : undefined;
+}
+
+async function clearIdleGradle(home: string, inspect = inspectGradle): Promise<boolean> {
+  const gradle = join(home, ".gradle");
+  const cache = join(gradle, "caches");
+  for (const dir of [gradle, cache]) {
+    const info = await lstat(dir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+  }
+  if (!(await readdir(cache)).length) return false;
+  const files = await inspect(["/usr/sbin/lsof", "-nP", "-Fn0"]);
+  if (!files?.includes("\0n/") || files.toLowerCase().includes("/.gradle")) return false;
+  const tools = await inspect(["/bin/ps", "-A", "-o", "comm="]);
+  if (!tools?.trim() || /(?:^|\/)(?:java[^/\n]*|gradle[^/\n]*|android[^/\n]*|kotlinc[^/\n]*|ninja|cmake|adb|sdkmanager|aapt2?)$/im.test(tools)) return false;
+  return emptyDirContents(cache);
+}
+
 export type RelieveOptions = {
+  inspectGradle?: typeof inspectGradle;
   /** Home directory on the agents' Mac where REBUILDABLE_CACHES live (absent on a person's own Mac). */
   cacheHome?: string;
   /** Prunes unavailable simulators (`xcrun simctl delete unavailable`); returns true when any were removed. */
@@ -1655,6 +1677,7 @@ export async function relieve(
       if (free() >= ROOM_FREE) return gone;
       if (await emptyDirContents(join(opts.cacheHome, c.rel))) note(c.label);
     }
+    if (free() < ROOM_FREE && await clearIdleGradle(opts.cacheHome, opts.inspectGradle).catch(() => false)) note("Gradle cache");
   }
   for (const f of idleAgents) {
     if (free() >= ROOM_FREE) return gone;
