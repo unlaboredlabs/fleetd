@@ -5,6 +5,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { Masker } from "./mask.ts";
 import { orderScriptPath, orderVarsForSpawn, projectEntries, sessionVarsPath } from "./secrets/env.ts";
 
+export type RequestMasker = Masker | (() => Masker);
+
 /** Parses `export NAME='...'` entries marked `# fleetd:secret` (or all entries in sourced order scripts) from a
  * session's `env.sh`, for hosted boxes where `project-env/*.json` and `box.key` are absent. Never masks plain project
  * variables or `HOME`/`TMPDIR`. */

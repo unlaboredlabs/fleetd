@@ -45,7 +45,7 @@ import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, Hos
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
-import { addToPath, briefLine, slotsHere } from "../build_slots.ts";
+import { addToPath, briefLine, slotsHere, writeWrapper } from "../build_slots.ts";
 import * as bunCopies from "../bun_copies.ts";
 import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
@@ -648,11 +648,9 @@ export class SessionService {
         const place = placeAt(dir);
         try {
           const link = await place.adopt(dir);
-          // A Codex host from before agents had homes of their own is not run on: its shell policy, read once, gives
-          // its commands the person's home. It stops here as one the restart took, and its next start has the home.
-          const homeless = !!link && service.#codexWithoutHome(id, row);
-          if (homeless) console.log(`${nowIso()} INFO a session's Codex host from before agents had homes of their own is stopped, not re-adopted {"sessionId":"${id}"}`);
-          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !homeless) {
+          const outdated = !!link && service.#codexNeedsShellPolicy(id, row);
+          if (outdated) console.log(`${nowIso()} INFO a Codex host with an outdated shell policy is stopped, not re-adopted {"sessionId":"${id}"}`);
+          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated) {
             service.#adopt(row, link);
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
@@ -2612,6 +2610,12 @@ export class SessionService {
     const config = join(dir, "codex.json");
     writeAtomic(config, JSON.stringify(launch));
     const env = codex.spawnEnv(spec.env, auth, home);
+    const shellBin = join(dir, "shell");
+    writeWrapper(this.home, "sh", `#!/bin/sh
+if [ "\${BASH_ENV:-}" = ${shellQuote(startup)} ]; then . "$BASH_ENV"; fi
+exec /bin/sh "$@"
+`, shellBin);
+    env.PATH = `${shellBin}:${env.PATH ?? "/usr/bin:/bin"}`;
     // The local host opens the credential itself on each request. No key even in the host's starting environment.
     delete env[codex.AUTH_ENV];
     delete env.BASH_ENV;
@@ -3445,13 +3449,13 @@ export class SessionService {
     live.link.send(shutdown(REAP_GRACE_MS));
   }
 
-  /** Whether the session's Codex host was started with no home of its own for its commands on a machine where it gets
-   * one (../agent_home.ts): by a node from before that. Its next start writes the policy with it. */
-  #codexWithoutHome(id: string, row: SessionRow): boolean {
+  /** Codex reads its shell policy only at launch. Its next start gets an agent home and live order variables. */
+  #codexNeedsShellPolicy(id: string, row: SessionRow): boolean {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined || codex.codexModel(row.summary.model) === undefined) return false;
     try {
       const spec = JSON.parse(readFileSync(join(this.home, "sessions", id, "codex.json"), "utf8")) as { config?: { shell_environment_policy?: { set?: Record<string, string> } } };
-      return spec.config?.shell_environment_policy?.set?.HOME === undefined;
+      const shell = spec.config?.shell_environment_policy?.set;
+      return !shell?.HOME || (!!row.local.orderId && (!shell.BASH_ENV || !shell.ZDOTDIR));
     } catch {
       return false;
     }

@@ -4,12 +4,11 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Masker } from "../../mask.ts";
+import type { RequestMasker } from "../../mask_output.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
 type Credentials = { token: string; account?: string };
 type Relay = { url: string; stop: () => void };
-type RequestMasker = Masker | (() => Masker);
 
 // A fresh read per request follows renewal, replacement and sign-out without ever copying a refresh token
 // into a session or rotating it here. Only the workspace's designated holder renews the sign-in.

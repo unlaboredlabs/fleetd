@@ -176,7 +176,7 @@ for (const runner of ["Codex", "Claude"]) test(`${runner} picks up an order vari
       const spec = JSON.parse(readFileSync(join(nodeHome, "sessions", sessionId, "codex.json"), "utf8"));
       Object.assign(env, spec.config.shell_environment_policy.set);
     }
-    const shells = runner === "Codex" && Bun.which("zsh") ? ["bash", "zsh"] : ["bash"];
+    const shells = runner === "Codex" ? ["bash", "sh", ...(Bun.which("zsh") ? ["zsh"] : [])] : ["bash"];
     const probe = () => shells.map((shell) => {
       const command = (runner === "Claude" ? '. "$CLAUDE_ENV_FILE"; ' : "") + '[ -n "$DEVBOX_LATE_VAR" ]';
       return spawnSync(shell, ["-c", command], { env, stdio: "ignore" }).status;
