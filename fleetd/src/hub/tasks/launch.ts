@@ -1,6 +1,6 @@
 // A task's launch as the hub asks a node for it, without the hub (ports.ts and index.ts make the calls): the request
 // and its worktree, the session's workspace, why a start failed, and its request ids.
-import type { MachineId, ProjectRef, RepoId, TaskKind, Task, TaskScreens, WorkstreamId } from "../../shared/contracts.ts";
+import type { MachineId, ModelChip, ProjectRef, RepoId, TaskKind, Task, TaskScreens, WorkstreamId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { SessionWorkspace, SteerTag } from "../../shared/sessions.ts";
 import { ExecutorError } from "../executor/error.ts";
@@ -44,6 +44,7 @@ export function portError(error: unknown): PortError {
 
 /** A task's thread launch (runtime mode full-access). */
 export type LaunchRequest = {
+  chip?: ModelChip;
   steer?: SteerTag;
   /** Train reviewers are checked against their exact assignment again after queuing. */
   reviewTask?: string;

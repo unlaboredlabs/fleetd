@@ -1,6 +1,7 @@
 // A chat message as its lead reads it, and the line a stop writes, without the hub (flow.ts sends them): the writer's
 // words in their prompt, a reply opened with the bubble it answers, and what a stop did.
 import type { ChatMessage } from "../../shared/contracts.ts";
+import { chipInstructions } from "../../shared/model_chips.ts";
 import { leadFooter } from "../project_lead/asks.ts";
 import type { PromptSet } from "../prompts/set.ts";
 import { bubble } from "./parts.ts";
@@ -41,7 +42,8 @@ export function forLead(
   // `about` is empty: a lead started before the tagged chat went still has the text with `{{about}}` pinned, and a
   // custom one may keep it.
   const note = mentionFooter(message, name);
-  return set.render("chat.human", { writer: via ?? name, about: "", when, id: message.messageId, text, files: note === undefined ? files : `${files}\n\n${note}` });
+  const words = message.author === "human" && message.chips?.length ? `${text}\n\n${chipInstructions(message.chips)}` : text;
+  return set.render("chat.human", { writer: via ?? name, about: "", when, id: message.messageId, text: words, files: note === undefined ? files : `${files}\n\n${note}` });
 }
 
 const joinNames = (names: readonly string[]): string =>

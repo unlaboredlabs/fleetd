@@ -376,9 +376,10 @@ export class Reviews implements ReviewGate {
            SELECT 1 FROM review_rounds r WHERE r.change_id = t.change_id AND r.head_sha = v.sha AND r.at_ms >= v.at_ms)))
        ORDER BY v.n`).all(id, run ? null : last?.atMs ?? null);
     const claims = rows.flatMap(r => {
-      const v = scopedVerdict(JSON.parse(r.data), r.n, run?.slots.find(slot => slot.taskId === r.task_id));
+      const slot = run?.slots.find(slot => slot.taskId === r.task_id);
+      const v = scopedVerdict(JSON.parse(r.data), r.n, slot);
       const findings = v.findings ?? (v.blocking ? [{ severity: "blocking" as const, claim: v.summary }] : []);
-      return evaluateRound([{ taskId: r.task_id, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged.map(toStoredFinding);
+      return evaluateRound([{ taskId: r.task_id, slotId: slot?.slotId, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged.map(toStoredFinding);
     });
     // A legacy stored round can already include the same task's report. Keep distinct evidence.
     const fresh = claims.filter(f => f.bucket === "must" && (retain || !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
@@ -407,9 +408,14 @@ export class Reviews implements ReviewGate {
     const assigned = replacement ? undefined : this.host.assignedReviewers?.(change);
     const inherited = replacement ? undefined : previous?.slots ?? mandated ?? assigned;
     const slots: Slot[] = roster(replacement ?? inherited ?? []);
-    for (const [index, slot] of slots.entries()) slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
+    for (const [index, slot] of slots.entries()) {
+      slot.model = inherited?.[index]?.substitutedFor ?? slot.model;
+      const priorSlot = !replacement && previous?.slots[index];
+      if (priorSlot) slot.slotId = priorSlot.slotId ?? priorSlot.taskId;
+    }
     const sameHead = prior?.headSha === change.headSha && prior.patchId === change.patchId;
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots, generation: crypto.randomUUID(),
+      chips: prior?.chips,
       writer: sameHead && prior.writer !== undefined ? prior.writer : change.taskId ?? null,
       delivered: sameHead ? prior.delivered : undefined, deliveryError: sameHead ? prior.deliveryError : undefined,
       amended: prior?.amended, retained, retiring: prior?.retiring,
@@ -495,8 +501,10 @@ export class Reviews implements ReviewGate {
       };
       try {
         const task = await this.host.spawnReview({ projectRef: change.projectRef, workstreamId: change.workstreamId,
+          ...(run.chips ? { chips: run.chips } : {}),
+          ...(change.taskId ? { taskId: change.taskId } : {}),
           by: REVIEWS_BY, title: reviewTitle(pull?.title, change.prNumber), prompt, pr: change.prUrl,
-          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind });
+          model: slot.model, reasoning: slot.effort, ...(slot.speed ? { speed: slot.speed } : {}), company, lane: "reviewer", onReviewCreated: bind });
         if (!slot.taskId) bind(task.taskId);
       } catch (error) {
         slot.failure = redact(oneLine(String(error), 500));
@@ -518,7 +526,7 @@ export class Reviews implements ReviewGate {
       const model = replacementModel(slot, run.slots, fallback.picks, fallback.models, exhausted);
       if (!model) continue;
       if (slot.taskId) retired.push(slot.taskId);
-      const replacement: Slot = { model, effort: slot.effort, substitutedFor: slot.substitutedFor ?? slot.model };
+      const replacement: Slot = { model, effort: slot.effort, slotId: slot.slotId, substitutedFor: slot.substitutedFor ?? slot.model };
       run.slots[run.slots.indexOf(slot)] = replacement;
       notices.push(`Review at ${short(run.headSha)}: ${slot.model} ran out of ${slot.waiting ? "usage" : "credit"}. Substituting ${model} at ${slot.effort} effort.`);
     }
@@ -590,7 +598,7 @@ export class Reviews implements ReviewGate {
       return;
     }
     if (run.previous && slot.scope?.reportId !== row.n) return;
-    const verdict: LaneVerdict = { taskId, lane: "reviewer", model: slot.model, company: companyOf(slot.model), findings: v.findings, resolved: v.resolved };
+    const verdict: LaneVerdict = { taskId, slotId: slot.slotId, lane: "reviewer", model: slot.model, company: companyOf(slot.model), findings: v.findings, resolved: v.resolved };
     if (evaluateRound([verdict], run.earlier).incomplete.length) {
       slot.failure = "Review did not answer every open finding exactly once.";
       return;
@@ -696,9 +704,9 @@ export class Reviews implements ReviewGate {
         const { change, assignment } = current();
         const issue = reviewerError(input.reviewers, assignment.models);
         if (issue) throw new ToolError("invalid", issue);
-        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort]).sort());
+        const picks = (slots: Reviewer[]) => JSON.stringify(slots.map(slot => [slot.model, slot.effort, slot.speed]).sort());
         if (picks(assignment.reviewers) === picks(input.reviewers)) throw new ToolError("invalid", "Choose a different reviewer list.");
-        const slots: Slot[] = input.reviewers.map(({ model, effort }) => ({ model, effort, mandate: "exact" }));
+        const slots: Slot[] = roster(input.reviewers).map(slot => ({ ...slot, mandate: "exact" }));
         const retained = [...(run.retained ?? []), ...(run.settled?.filter(f => f.bucket === "note") ?? [])];
         const earlier = this.prior(change.changeId, run, retained);
         const retiring = [...(run.retiring ?? [])];
@@ -709,6 +717,7 @@ export class Reviews implements ReviewGate {
           if (retired.changes) retiring.push(slot.taskId);
         }
         const next: Run = { headSha: run.headSha, patchId: run.patchId, generation: crypto.randomUUID(), amended: true,
+          chips: run.chips,
           previous: run.settled ? (earlier.length ? run.headSha : undefined) : run.previous,
           slots, earlier, retained, retiring, writer: run.writer, delivered: run.delivered, deliveryError: run.deliveryError };
         const superseded = getCouncil(this.db, change.changeId)?.choice;
@@ -727,7 +736,7 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => void) {
+  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change, run: Run) => void) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.projectRef.projectId !== project.projectId || change.projectRef.machineId !== project.machineId)
@@ -740,7 +749,7 @@ export class Reviews implements ReviewGate {
       const kind = reviewRequestKind(run, input);
       if (!kind || getCouncil(this.db, change.changeId)?.needsYou || this.override(change))
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
-      authorize?.(change);
+      authorize?.(change, run);
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];
@@ -763,7 +772,10 @@ export class Reviews implements ReviewGate {
           // transfers responsibility for arranging the fix; a wake alone is not delivery.
           if (!change.taskId) run.sent = true;
         }
-        else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason);
+        else if (action === "recheck" && reason?.trim()) {
+          next = await this.begin(change, run, reason);
+          if (input.request !== pending?.request) next.recheckId = input.request;
+        }
         else throw new ToolError("invalid", "Send all open findings for a fix or give a reason to recheck.");
       } else {
         const offered = this.offered(change);
@@ -782,7 +794,7 @@ export class Reviews implements ReviewGate {
           stopped.push(...failed);
           next.slots = roster(reviewers).map((pick, i) => {
             const prior = action === "retry" ? run.slots[i] : undefined;
-            return prior && !prior.failure ? prior : pick;
+            return prior && !prior.failure ? prior : { ...pick, slotId: prior?.slotId };
           });
         }
       }
@@ -1033,7 +1045,7 @@ export class Reviews implements ReviewGate {
         if (failures) {
           this.request(run, "failure", failures);
         } else if (reports.length === run.slots.length) {
-          const { merged, disputed } = evaluateRound(reports, run.earlier);
+          const { merged, disputed } = evaluateRound(reports, run.earlier, run);
           const disagreement = disputed || dissent(reports) ? "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck." : undefined;
           const stored = merged.map(toStoredFinding);
           const summary = stored.map(f => findingText(asFinding(f), undefined, f.bucket === "note" ? `${f.by}, non-blocking` : f.by)).join("\n");

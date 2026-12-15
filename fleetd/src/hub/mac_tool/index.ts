@@ -12,6 +12,7 @@
 // says so (`here`); every other agent uses the agents' Mac. Each `mac_call` carries how many simulators the Mac runs at
 // once, as its screens settings say (`sims`).
 import { ToolError } from "../../shared/errors.ts";
+import type { NodeActionResult } from "../../shared/node_link.ts";
 import type { MacCaller, MacResultFrame, MacSendCall } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
@@ -19,6 +20,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { sweep } from "../sweep/index.ts";
+import { tasks as taskService } from "../tasks/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { request } from "../machine_roles/calls.ts";
 import { macFor } from "../machine_roles/mac.ts";
@@ -40,6 +42,7 @@ export function registerLeadCalls(hub: Hub): void {
   // A Mac hears how many simulators it runs at once as it links, before any agent asks it for one.
   link(hub).onLinked(({ machineId }) => {
     if (link(hub).can(machineId, CAP_OWN_MAC) || link(hub).can(machineId, CAP_AGENTS_MAC)) tellSims(hub, machineId);
+    void settleRemoval(hub, machineId);
   });
 }
 
@@ -51,10 +54,18 @@ export function tellSims(hub: Hub, m: string): void {
   );
 }
 
-/** How far back `tellEnded` looks: past it the Mac's own sweep (FOLDER_DAYS of no use) has removed the folder. */
+/** How far back `tellEnded` repeats an end to catch a Mac that was offline. */
 export const ENDED_DAYS = 7;
 /** How long the Mac may take removing them: a folder with a big build in it takes a while. */
 const ENDED_WAIT = 120_000;
+const action = { t: "node_action", action: "mac_ended", waitsChecked: true } as const;
+
+async function settleRemoval(hub: Hub, machine: string): Promise<void> {
+  const release = taskService(hub).pendingMacRemoval(machine);
+  if (!release) return;
+  const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks: [] }, ENDED_WAIT).catch(() => undefined);
+  if (reply?.ok && reply.readyTasks?.length === 0) release();
+}
 
 /**
  * Tells each online agents' Mac which tasks ended (TaskRecords.endedSince), at every sweep: their folders there go
@@ -67,15 +78,26 @@ export async function tellEnded(hub: Hub): Promise<void> {
     .filter((m) => m.status !== "offline" && (m.agentsMac === true || link(hub).can(m.machineId, CAP_OWN_MAC)))
     .map((m) => m.machineId);
   if (macs.length === 0) return;
-  const tasks = TaskRecords.endedSince(hub.db.conn, isoMs(hub.clock.now() - ENDED_DAYS * 86_400_000));
-  if (tasks.length === 0) return;
-  await Promise.all(
-    macs.map((m) =>
-      request(hub, m, { t: "node_action", action: "mac_ended", tasks }, ENDED_WAIT).catch((e: unknown) =>
-        console.info(`ended tasks' folders not sent to ${m}: ${(e as Error).message ?? String(e)}`),
-      ),
-    ),
-  );
+  const now = hub.clock.now();
+  const since = isoMs(now - ENDED_DAYS * 86_400_000);
+  const tasks = TaskRecords.endedSince(hub.db.conn, since, isoMs(now));
+  await Promise.all(macs.map(async (machine) => {
+    try {
+      if (taskService(hub).pendingMacRemoval(machine)) return settleRemoval(hub, machine);
+      if (tasks.length === 0) return;
+      const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks }, ENDED_WAIT);
+      if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
+      for (const taskId of new Set(reply.readyTasks)) {
+        if (!tasks.includes(taskId) || !TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId).length) continue;
+        const release = taskService(hub).reserveRemoval(taskId, machine);
+        if (!release) continue;
+        await request(hub, machine, { ...action, tasks: [taskId], confirmed: true }, ENDED_WAIT);
+        release();
+      }
+    } catch (error) {
+      console.info(`ended tasks' folders not sent to ${machine}: ${(error as Error).message ?? String(error)}`);
+    }
+  }));
 }
 
 /** Who may use the Mac: an agent's session (a lead's or a task's), never a person's shell. */

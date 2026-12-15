@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { launchCall } from "../../src/hub/executor/launch_call.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
@@ -38,6 +39,19 @@ test("a checker's turn on a cooled-down Sonnet goes on on its profile's own mode
   expect(s.model).toBe("claude-opus-5-5");
   // A cooldown passes: the profiles keep the model.
   expect(s.modelRefused).toBeUndefined();
+});
+
+test("a chip-bound worker cannot fall back to another model on cooldown", async () => {
+  const chip = { model: SONNET, effort: "high" } as const;
+  const prompt = "cooled-model: check it";
+  const profile = `${SONNET}-high`;
+  const call = launchCall("devbox", { projectId: "p1", prompt, profile, runtimeMode: "full-access", clientRequestId: "chip" },
+    { chip, role: "worker" }, { title: "Check", runner: "claude", rules: { allow: [], deny: [] }, skills: [], prompt, chosen: { ...chip, profile, fast: false } });
+  await ok("launch", call);
+  const run = await ended(call.sessionId);
+  expect(run.status).toBe("failed");
+  expect(run.failure).toMatchObject({ class: "usage_limit", model: SONNET });
+  expect(summary(call.sessionId)).toMatchObject(chip);
 });
 
 test("a lead on a cooled-down model ends limited at the named reset instead of retrying", async () => {

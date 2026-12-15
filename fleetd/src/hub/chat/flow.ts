@@ -24,7 +24,9 @@ import type {
 import { ToolError } from "../../shared/errors.ts";
 import { type RunInfo, runActive } from "../../shared/sessions.ts";
 import { zone } from "../attention/index.ts";
+import { chipCatalog, chipError } from "../../shared/model_chips.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
+import { offered } from "../projects/picks.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals, openRequests, projectOf } from "../approvals/index.ts";
@@ -51,7 +53,8 @@ import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
 import { bindInput, recoveryQuestions, sentInput } from "../leads/inputs.ts";
-import { latestRun, sendRunId } from "../executor/sessions.ts";
+import { latestRun, sendRunId, turnRefusal } from "../executor/sessions.ts";
+import { turnPayer } from "../leads/payer.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
@@ -438,6 +441,20 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     if (again !== undefined) return sendAgain(hub, r, again, request);
   }
   if (!message) {
+    if (input.chips?.length) {
+      if (writer.author !== "human") throw new ToolError("forbidden", "Only a person can send model chips.");
+      const models = chipCatalog(offered(hub));
+      let previousEnd = 0;
+      for (const chip of input.chips) {
+        const problem = chipError(chip, models);
+        if (problem) throw new ToolError("invalid", problem, "Pick a model, effort and speed from ai_chip_catalog.");
+        if (chip.start === undefined && chip.end === undefined) continue;
+        if (chip.start === undefined || chip.end === undefined || chip.start < previousEnd || chip.start >= chip.end || chip.end > input.text.length) {
+          throw new ToolError("invalid", "Model chips must appear in order inside the message text.");
+        }
+        previousEnd = chip.end;
+      }
+    }
     const resolved = resolveMentions(hub, caller, r, writer.author, writer.person?.personId, input.mentions);
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
       throw new ToolError("invalid", `This key wrote ${AGENT_PER_MINUTE} chat messages in the last minute.`, "Wait a minute, and put what you have in one message.");
@@ -462,6 +479,7 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
       ...(writer.client ? { client: writer.client } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(resolved.mentions ? { mentions: resolved.mentions } : {}),
+      ...(input.chips?.length ? { chips: input.chips } : {}),
       delivery: "queued",
       held: true,
     });
@@ -564,6 +582,7 @@ async function deliverBotMention(
       ...(writer.person ? { person: writer.person } : {}),
       ...(writer.client ? { client: writer.client } : {}),
       ...(origin.mentions && origin.mentions.length > 0 ? { mentions: origin.mentions } : {}),
+      ...(origin.chips?.length ? { chips: origin.chips } : {}),
       mentionFrom: {
         machineId: from.machineId,
         projectId: from.projectId,
@@ -690,7 +709,11 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
       return { message: sent(hub, message, "turn") };
     }
     const started = await area.autoStart(r, first, first === undefined ? undefined : sentInput(hub, message));
-    if (started.kind === "held") return { message, waiting: waitingReason(started.error) };
+    if (started.kind === "held") {
+      const reason = started.error.message;
+      if (reason.startsWith("Waiting for ")) message = chat(hub).setDelivery(message, "queued", reason);
+      return { message, waiting: waitingReason(started.error) };
+    }
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
     if (area.records.handingOff(r)) return waiting();
     const lead = started.lead;
@@ -710,6 +733,11 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
             : "turn";
       return { message: sent(hub, message, delivery, chatReleased) };
     } catch (error) {
+      const payer = turnPayer(hub, r, sentInput(hub, message));
+      const refusal = payer && turnRefusal(hub, thread, payer);
+      if (refusal && error instanceof Error && error.message.endsWith(refusal.message)) {
+        return { message: chat(hub).setDelivery(chat(hub).byId(message.messageId) ?? message, "queued", refusal.message), waiting: refusal.message };
+      }
       return { message, waiting: notSentYet(error) };
     }
   } finally {
@@ -730,6 +758,7 @@ export function notSentYet(error: unknown): string {
 
 /** `go`'s answer, with why a message the offline queue took waits there: the chat shows it under the message. */
 function waits(hub: Hub, r: ProjectRef, gone: Gone): Gone {
+  if (gone.message.payerWait) return { message: gone.message };
   const runM = leads(hub).runMachineOf(r);
   const waiting =
     gone.waiting ??
@@ -1052,6 +1081,7 @@ export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
       writeQueue(hub).retireChat(thread, m.messageId);
       c.release(m);
       delete m.waitingOn;
+      delete m.payerWait;
       c.setTurnEnd(m, { turnStopped: true });
     }
   });

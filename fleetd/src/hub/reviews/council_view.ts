@@ -44,6 +44,7 @@ export type StoredFinding = {
   line?: number;
   endLine?: number;
   by: string;
+  raisedBy?: string;
   why: string;
   evidence?: string;
   repro?: Repro;
@@ -112,6 +113,7 @@ export function toStoredFinding(m: Merged): StoredFinding {
     ...(m.finding.line !== undefined ? { line: m.finding.line } : {}),
     ...(m.finding.endLine !== undefined ? { endLine: m.finding.endLine } : {}),
     by: attributionOf(m),
+    ...(m.raisedBy ? { raisedBy: m.raisedBy } : {}),
     ...(m.finding.evidence ? { evidence: redact(m.finding.evidence) } : {}),
     why: m.why,
     ...(repro !== undefined ? { repro: { command: redact(repro.command), output: redact(repro.output), ...(repro.test !== undefined ? { test: redact(repro.test) } : {}) } } : {}),

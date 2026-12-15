@@ -18,6 +18,7 @@ export const MAX_ROUNDS = 3;
 
 export type LaneVerdict = {
   taskId: string;
+  slotId?: string;
   lane: Lane;
   company?: AiCompany;
   model?: string;
@@ -34,6 +35,7 @@ export type Merged = {
   lane: Lane;
   finding: ReviewFinding;
   by?: string;
+  raisedBy?: string;
   members: { lane: Lane; company: AiCompany; model?: string; taskId: string }[];
   bucket: "must" | "note" | "followup";
   counts: boolean;

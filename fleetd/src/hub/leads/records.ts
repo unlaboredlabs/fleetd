@@ -211,7 +211,8 @@ export class LeadRecords {
         updatedAt: input.at,
         ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       };
-      c.query("UPDATE workstreams SET state = ?, data = ? WHERE n = ?").run(workstream.state, encodeWorkstream(workstream), n);
+      c.query("UPDATE workstreams SET state = ?, data = ?, model_chips = ? WHERE n = ?")
+        .run(workstream.state, encodeWorkstream(workstream), input.chips?.length ? JSON.stringify(input.chips) : null, n);
       return { workstream, created: true };
     });
   }

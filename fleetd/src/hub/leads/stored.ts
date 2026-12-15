@@ -1,5 +1,5 @@
 // A lead and an order as records.ts stores them, without the database.
-import type { IntakeChannel, MachineId, ProjectRef, ThreadRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
+import type { IntakeChannel, MachineId, ModelChip, ProjectRef, ThreadRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
 import { clip } from "./text.ts";
 
 /** A lead as stored; its `state` (and `parked`) is derived from the lead thread when read. */
@@ -27,6 +27,7 @@ export const threadOf = (lead: Pick<StoredLead, "projectRef" | "threadMachine" |
 export const isClosed = (state: WorkstreamState) => state !== "open";
 
 export type NewWorkstream = {
+  chips?: ModelChip[];
   projectRef: ProjectRef;
   title: string;
   text: string;

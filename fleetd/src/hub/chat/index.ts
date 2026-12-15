@@ -316,6 +316,7 @@ export class Chat {
       if (n.person !== undefined) message.person = n.person;
       if (n.lead !== undefined) message.lead = n.lead;
       if (n.mentions !== undefined && n.mentions.length > 0) message.mentions = n.mentions;
+      if (author === "human" && n.chips?.length) message.chips = n.chips;
       if (n.mentionFrom !== undefined) message.mentionFrom = n.mentionFrom;
       if (n.for !== undefined) message.for = n.for;
       if (n.client !== undefined) message.client = n.client;
@@ -575,11 +576,13 @@ export class Chat {
    * announced as it was stored, so this one is stamped after it even within the same millisecond: an unchanged stamp
    * kept a delivered message drawn as queued (2026-11-11).
    */
-  setDelivery(message: ChatMessage, delivery: ChatDelivery): ChatMessage {
+  setDelivery(message: ChatMessage, delivery: ChatDelivery, payerWait?: string): ChatMessage {
     if (delivery === "turn" && this.db.conn.query("SELECT 1 FROM queued_writes WHERE client_request_id = ?").get(`chat:${message.messageId}`)) delivery = "queued";
-    if (message.delivery === delivery) return message;
+    if (message.delivery === delivery && message.payerWait === payerWait) return message;
     const before = parseMs(message.updatedAt ?? message.createdAt) ?? 0;
     const out = { ...message, delivery, updatedAt: isoMs(Math.max(this.now(), before + 1)) };
+    if (payerWait === undefined) delete out.payerWait;
+    else out.payerWait = payerWait;
     this.put(out);
     this.announce(out);
     return out;
@@ -1144,6 +1147,10 @@ export class Chat {
    * the messages is read once per change to them: every bot's state is asked for on each status and connect.
    */
   state(r: ProjectRef, leadWorking: boolean, leadAsleep = false, leadIdleAt?: string): ProjectChatState {
+    const orderWait = this.hub.db.all<{ reason: string }>(
+      "SELECT payer_turn AS reason FROM workstreams WHERE machine_id = ?1 AND project_id = ?2 AND state = 'open' AND payer_turn LIKE 'Waiting for %' ORDER BY n LIMIT 1",
+      [r.machineId, r.projectId],
+    )[0]?.reason;
     const k = key(r);
     const version = this.versionOf(r);
     let parts = this.states.get(k);
@@ -1197,6 +1204,7 @@ export class Chat {
       leadWorking,
       ...(leadAsleep ? { leadAsleep: true } : {}),
       ...(leadIdleAt !== undefined && !leadWorking ? { leadIdleAt } : {}),
+      ...(orderWait ? { orderWait } : {}),
       lastSeq: last?.seq ?? 0,
       ...(last ? { lastMessageAt: last.createdAt } : {}),
       ...(openItems.length > 0 ? { openItems } : {}),
@@ -1420,6 +1428,7 @@ export class Chat {
       state.needsYouFor ?? null,
       state.leadWorking,
       state.leadAsleep ?? false,
+      state.orderWait ?? null,
       (state.openItems ?? []).map((i) => i.messageId),
       (state.nudges ?? []).map((n) => n.messageId),
       state.status?.line ?? null,

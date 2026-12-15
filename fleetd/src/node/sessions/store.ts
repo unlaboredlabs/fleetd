@@ -100,6 +100,7 @@ export type SessionLocal = {
   retryWaits?: { runId: string; atMs: number; attempt: number; unread: boolean }[];
   profile?: string;
   exactReview?: true;
+  exactModel?: true;
   fast?: boolean;
   /** OpenAI's Ultrafast service tier (`fast` is set too, as the launch carries it). */
   ultrafast?: boolean;

@@ -50,7 +50,7 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { defaultEffortOf, pinned, servedWithCustom, unservedReason } from "../../shared/ai_models.ts";
+import { defaultEffortOf, pinned, servedWithCustom, speedHere, speedOf, unservedReason } from "../../shared/ai_models.ts";
 import { switches } from "../projects/models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
@@ -355,6 +355,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
+            ...(request.chip ? { chip: request.chip } : {}),
             ...(request.steer ? { steer: request.steer } : {}),
             ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
@@ -612,11 +613,11 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
     if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return ask.reviewProfile;
   }
-  if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined) {
+  if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined && ask.speed === undefined) {
     const routine = routineProfile(hub.db.conn, r, models, isoMs(hub.clock.now()));
     if (routine !== undefined) return routine;
   }
-  const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
+  const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined && ask.speed === undefined ? ask.profile : undefined;
   const legacyProfile = legacy !== undefined ? profiles(hub).byName(legacy) : undefined;
   if (legacyProfile !== undefined) {
     const why = unservedReason(legacyProfile.model, served);
@@ -655,9 +656,9 @@ export function assignedReviewer(hub: Hub, request: Pick<LaunchRequest, "reviewT
   const change = changeRecords(hub).get(row.change_id);
   const profile = profiles(hub).byName(request.profile);
   if (!run || run.settled || !slot || slot.failure || !change || change.headSha !== run.headSha ||
-      !profile || profile.model !== slot.model || profile.effort !== slot.effort || profile.fast || profile.ultrafast ||
+      !profile || profile.model !== slot.model || profile.effort !== slot.effort || speedOf(profile) !== speedHere(slot.model, slot.speed, true) ||
       reviewerError([slot], offered(hub))) {
     throw new PortError(false, "This review assignment is stale or no longer available.");
   }
-  return { model: slot.model, effort: slot.effort, headSha: run.headSha };
+  return { model: slot.model, effort: slot.effort, ...(slot.speed ? { speed: slot.speed } : {}), headSha: run.headSha };
 }

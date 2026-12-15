@@ -1405,6 +1405,17 @@
       ],
       "type": "object"
     },
+    "ChatChip": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
+        "speed": { "type": "string", "enum": ["fast", "ultrafast"] },
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["model"]
+    },
     "ChatMessage": {
       "properties": {
         "addressed": {
@@ -1503,6 +1514,10 @@
           "$ref": "#/$defs/ChatMentionOrigin",
           "description": "A cross-bot `@mention` copy or its mirrored reply: the other bot's chat and message it came from."
         },
+        "chips": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChatChip" }
+        },
         "mentions": {
           "description": "A human message: the bots and teammates the person `@mentioned` as structured data.",
           "items": {
@@ -1591,6 +1606,9 @@
         "vaultImport": {
           "$ref": "#/$defs/VaultImportCard",
           "description": "A system line with an import card: a lead proposed importing items from 1Password into the vault\n(`vault_import_propose`); the person answers with `vault_import`."
+        },
+        "payerWait": {
+          "type": "string"
         },
         "waitingOn": {
           "$ref": "#/$defs/MachineId",
@@ -3954,6 +3972,9 @@
         "leadWorking": {
           "description": "The lead is mid-turn.",
           "type": "boolean"
+        },
+        "orderWait": {
+          "type": "string"
         },
         "needsYou": {
           "description": "The lead's last message waits for a human reply, or an inline item is open.",

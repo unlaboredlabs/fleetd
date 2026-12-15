@@ -68,6 +68,7 @@ export const APP_FEATURES = [
   "frame_acks",
   "chat_find_pins",
   "chat_mentions",
+  "ai_chips",
   "chat_activity",
   "h264_frames",
   "browser_rtc",

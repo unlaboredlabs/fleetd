@@ -8,7 +8,9 @@ import type {
   Effort,
   HubEvent,
   HubEventType,
+  KnownAiSpeed,
   MachineId,
+  ModelChip,
   ProjectRef,
   ProjectRepo,
   RepoId,
@@ -26,7 +28,8 @@ import type {
   WorkScope,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { shortName } from "../../shared/ai_models.ts";
+import { shortName, speedOf } from "../../shared/ai_models.ts";
+import { bindReviewers, orderChips, requireChip } from "../leads/chips.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
@@ -106,7 +109,7 @@ import { requestId, StartError, withPending } from "./launch.ts";
 import { helperAnswer } from "./cheap_rules.ts";
 
 /** Who asks: the project's lead, as the lead-call handler attributes it. */
-export type TaskCaller = { projectRef: ProjectRef; by: string };
+export type TaskCaller = { projectRef: ProjectRef; by: string; chips?: ModelChip[] };
 
 /** `TaskSpawnCall` without its `op`. */
 export type SpawnInput = {
@@ -117,6 +120,8 @@ export type SpawnInput = {
   /** A lead's pick of model and level (under the bot's Auto); absent, the bot's Agents pick. */
   model?: string;
   reasoning?: Effort;
+  speed?: KnownAiSpeed;
+  chipBound?: boolean;
   /** From a lead started before Settings › AI: a profile's name, taken when the workspace still has it. */
   profile?: string;
   /** The review gate's exact reviewer profile; never from a lead's call. */
@@ -268,6 +273,7 @@ export class Tasks {
   /** Tasks a run's end ended whose claude the node is still stopping. */
   private readonly stopping = new Set<TaskId>();
   private readonly removing = new Set<TaskId>();
+  private readonly macRemovals = new Map<MachineId, () => void>();
   /** Projects whose repo and base a spawn is reading from their root. */
   private readonly binding = new Set<string>();
   /** Running tasks whose lead was told their machine is away: the machine and the start of that spell. */
@@ -307,6 +313,8 @@ export class Tasks {
     // Read here, not in `run`, so nothing appended before `run` first waits is missed.
     this.cursor = events(hub).head();
     this.applied = this.cursor;
+    const removals = this.db.query<{ machine_id: MachineId; task_id: TaskId }, []>("SELECT machine_id, task_id FROM mac_removals");
+    for (const row of removals.all()) this.holdRemoval(row.task_id, row.machine_id);
   }
 
   private get db() {
@@ -544,7 +552,9 @@ export class Tasks {
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
+    const chip = TaskRecords.modelChip(this.db, task.taskId);
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
+      ...(chip ? { chip } : {}),
       projectId: checkout.projectId,
       projectRef: r,
       ...(steer ? { steer } : {}),
@@ -809,7 +819,7 @@ export class Tasks {
 
   private capacityStart(stored: StoredTask, machine: string): StoredTask {
     const task = stored.task;
-    if (task.kind !== "write" || !task.profile) return stored;
+    if (task.kind !== "write" || !task.profile || TaskRecords.modelChip(this.db, task.taskId)) return stored;
     const preferred = task.preferredProfile && profiles(this.hub).byName(task.preferredProfile);
     const current = profiles(this.hub).byName(task.profile);
     if (!current) return stored;
@@ -1847,7 +1857,7 @@ export class Tasks {
     if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
       await usage(this.hub).drain();
       const current = profiles(this.hub).byName(task.profile);
-      const next = current && alternative(this.hub, task.projectRef, machineId, current, task);
+      const next = current && !TaskRecords.modelChip(this.db, task.taskId) && alternative(this.hub, task.projectRef, machineId, current, task);
       if (current && next) {
         const run = (event.data as { runId?: string } | undefined)?.runId;
         const input = !run || run === launchIds(machineId, requestId(task, [String(task.attempt)])).runId
@@ -2159,6 +2169,11 @@ export class Tasks {
       if (ws.state !== "open") {
         throw leadError("invalid", `Workstream ${input.workstreamId} is ${ws.state}; tasks run only for open workstreams.`);
       }
+      const chips = caller.chips ?? orderChips(this.hub, input.workstreamId);
+      if (chips.length && !input.reviewProfile) {
+        requireChip(chips, { model: input.model ?? "", ...(input.reasoning ? { effort: input.reasoning } : {}), ...(input.speed ? { speed: input.speed } : {}) }, "Agent");
+      }
+      const reviewers = input.reviewers && bindReviewers(chips, input.reviewers);
       // A writer whose PRs would open as a person who hasn't connected GitHub (D187).
       const github = this.ports.githubRefusal(r, input.workstreamId, input.kind, repo?.repoId);
       if (github) throw leadError("invalid", github[0], github[1]);
@@ -2168,16 +2183,16 @@ export class Tasks {
         const problem = reviewerError(input.reviewers, models);
         if (problem) throw leadError("invalid", problem, "Use available models and effort levels. Ask the person if a required reviewer can't run.");
       }
+      let chip: ModelChip | undefined;
       let profile: string;
       try {
-        profile = this.ports.spawnProfile(r, {
-          kind: input.kind,
-          ...(input.model !== undefined ? { model: input.model } : {}),
-          ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
-          ...(input.profile !== undefined ? { profile: input.profile } : {}),
-          ...(input.reviewProfile !== undefined ? { reviewProfile: input.reviewProfile } : {}),
-          ...(input.routine === true ? { routine: true } : {}),
-        });
+        profile = this.ports.spawnProfile(r, { ...input, chipBound: !!chips.length });
+        if (chips.length) {
+          const chosen = profiles(this.hub).chosen(profile);
+          const speed = speedOf(chosen);
+          chip = { model: chosen.model ?? "", effort: chosen.effort, ...(speed ? { speed } : {}) };
+          requireChip(chips, chip, "Resolved agent");
+        }
       } catch (error) {
         if (error instanceof ToolError) throw error;
         throw leadError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `model` and `reasoning` out for the bot's Agents pick, or name one of those.");
@@ -2211,7 +2226,7 @@ export class Tasks {
         kind: input.kind,
         prompt: input.prompt,
         profile,
-        ...(input.routine === true ? { routine: true } : {}),
+        ...(input.routine === true && !chip ? { routine: true } : {}),
         ...(input.helperOf !== undefined ? { helperOf: input.helperOf } : {}),
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
@@ -2226,8 +2241,10 @@ export class Tasks {
       try {
         task = this.db.transaction(() => {
           const created = TaskRecords.create(this.db, draft);
-          if (input.reviewers) {
-            this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(roster(input.reviewers)), Number(created.taskId.slice(1)));
+          if (chip) this.db.query("UPDATE tasks SET model_chip = ?, model_chips = ? WHERE n = ?")
+            .run(JSON.stringify(chip), JSON.stringify(chips), Number(created.taskId.slice(1)));
+          if (reviewers) {
+            this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(roster(reviewers)), Number(created.taskId.slice(1)));
           }
           input.onReviewCreated?.(created.taskId);
           return created;
@@ -2785,13 +2802,41 @@ export class Tasks {
     );
   }
 
+  pendingMacRemoval(machine: MachineId): (() => void) | undefined {
+    return this.macRemovals.get(machine);
+  }
+
+  reserveRemoval(taskId: TaskId, mac?: MachineId): (() => void) | undefined {
+    if (this.starting.has(taskId) || this.removing.has(taskId)) return undefined;
+    if (mac !== undefined) {
+      if (this.macRemovals.has(mac)) return undefined;
+      this.db.query("INSERT INTO mac_removals (machine_id, task_id) VALUES (?, ?)").run(mac, taskId);
+    }
+    return this.holdRemoval(taskId, mac);
+  }
+
+  private holdRemoval(taskId: TaskId, mac?: MachineId): () => void {
+    this.removing.add(taskId);
+    const release = () => {
+      if (mac !== undefined) {
+        if (this.macRemovals.get(mac) !== release) return;
+        this.db.query("DELETE FROM mac_removals WHERE machine_id = ? AND task_id = ?").run(mac, taskId);
+        this.macRemovals.delete(mac);
+      }
+      this.removing.delete(taskId);
+      if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
+    };
+    if (mac !== undefined) this.macRemovals.set(mac, release);
+    return release;
+  }
+
   async removeEndedWorktree(task: Task): Promise<boolean> {
     const { taskId } = task;
-    if (this.starting.has(taskId) || this.removing.has(taskId)) return false;
     const current = this.get(taskId);
     if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
     if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
-    this.removing.add(taskId);
+    const release = this.reserveRemoval(taskId);
+    if (!release) return false;
     try {
       slots(this.hub).release(taskId);
       await this.ports.removeWorktree(current.threadRef);
@@ -2804,8 +2849,7 @@ export class Tasks {
       return true;
     } finally {
       slots(this.hub).invalidateCheckout(current.threadRef);
-      this.removing.delete(taskId);
-      if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
+      release();
     }
   }
 

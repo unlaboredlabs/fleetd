@@ -241,6 +241,9 @@ const GIVEN: Readonly<Record<string, unknown>> = {
   machine_add: { host: "areas.invalid" },
   // A model fleetd lists for Claude whether or not a key lists it live; a made-up one is refused.
   ai_model_set: { model: "claude-sonnet-5-5", enabled: true },
+  ai_preset_add: { name: "areas-pick", model: "claude-opus-5-5", effort: "high" },
+  ai_preset_rename: { name: "areas-pick", newName: "areas-renamed" },
+  ai_preset_delete: { name: "areas-renamed" },
   // Well-formed: what refuses it is that no machine joins to test it (REFUSALS).
   ai_model_add: { company: "claude", model: "claude-areas-test" },
 };

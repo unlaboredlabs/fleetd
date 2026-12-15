@@ -58,6 +58,26 @@ function hub(on: readonly string[] = ["claude-sonnet-5-5", "claude-haiku-5-5"]) 
   return { ...t, call };
 }
 
+test("the chip catalogue follows enabled models and speeds; presets belong to one person", async () => {
+  const t = hub([]);
+  const pick = { model: "claude-opus-5-5", effort: "high", speed: "fast" };
+  const hard = { name: "hard", ...pick };
+  const models = await t.call<{ models: { model: string; speeds: string[] }[] }>("ai_chip_catalog", {});
+  expect(models.models.find(row => row.model === pick.model)).toMatchObject({ speeds: ["fast"], efforts: expect.arrayContaining(["high"]) });
+  expect(models.models.some(row => row.model === "claude-sonnet-5-5" || row.model === "gpt-6.3-astra")).toBe(false);
+  expect(await t.call("ai_preset_add", { ...hard, name: " hard " })).toEqual({ presets: [hard] });
+  await expect(t.call("ai_preset_add", hard)).rejects.toThrow("already");
+  await expect(t.call("ai_preset_add", { ...hard, speed: "ultrafast" })).rejects.toThrow("ultrafast");
+  await expect(t.call("ai_preset_add", { ...hard, name: "  " })).rejects.toThrow("name");
+  expect(await t.call("ai_presets_get", {}, MEMBER)).toEqual({ presets: [] });
+  await expect(t.call("ai_preset_delete", { name: "hard" }, MEMBER)).rejects.toThrow("don't have");
+  const own = { name: "hard", model: pick.model };
+  expect(await t.call("ai_preset_add", own, MEMBER)).toEqual({ presets: [own] });
+  expect(await t.call("ai_preset_rename", { name: "hard", newName: "deep" })).toEqual({ presets: [{ ...pick, name: "deep" }] });
+  expect(await t.call("ai_preset_delete", { name: "deep" })).toEqual({ presets: [] });
+  expect(await t.call("ai_presets_get", {}, MEMBER)).toEqual({ presets: [own] });
+});
+
 test("a bot's own pick wins over the workspace's, which wins over Auto", () => {
   const sonnet = { model: "claude-sonnet-5-5", reasoning: "medium" as const };
   const opus = { model: "claude-opus-5-5", reasoning: "max" as const };

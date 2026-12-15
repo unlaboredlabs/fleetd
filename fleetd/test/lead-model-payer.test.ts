@@ -5,6 +5,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { chatState, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { sendBrief, sendRunId, sendWith } from "../src/hub/executor/sessions.ts";
 import { bindInput, chatInput, type LeadInput } from "../src/hub/leads/inputs.ts";
@@ -17,7 +18,7 @@ import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_LAUNCH_AHEAD, CA
 import { writeQueue } from "../src/hub/queue/index.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { leadLogin } from "../src/hub/leads/usage.ts";
-import { PROJECT, testHub } from "./hub-helpers.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { nodeRuns } from "./lead-input.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -95,6 +96,34 @@ function hubOf(o: { boSignedIn?: boolean; oldNode?: boolean; machineLogin?: bool
 const person = (p: typeof ada) => ({ provider: "openai", account: { kind: "person", personId: p.personId } });
 
 for (const provider of PROVIDERS) {
+  for (const hits of [1, 2]) test(`${provider.name}: a first message keeps its payer's plain wait after ${hits} limit reports`, async () => {
+    const model = provider.name === "google" ? "gemini-4-argon" : MODEL;
+    const { hub } = hubOf({ model });
+    try {
+      hub.db.conn.query("DELETE FROM leads").run();
+      new ModelAccountStore(hub.db, provider).putSubscription(bo.personId, signin);
+      switches(hub).set(model, true);
+      picks(hub).set(bot, "leads", { model, reasoning: "high" });
+      wire(hub);
+      wireUsage(hub);
+      executors(hub).isConnected = () => true;
+      link(hub).can = () => true;
+      link(hub).lacks = () => false;
+      const meter = usage(hub);
+      for (let index = 0; index < hits; index++) {
+        events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId: `elsewhere${index}`, at: AT, summary: "hit limit", data: { model, usageClass: "usage_limit", usageAccount: `${provider.name}:${bo.personId}`, resumeAt: "2026-11-08T11:00:00.000Z" } });
+      }
+      await meter.drain();
+      const { message, leadWaiting } = await send(hub, caller("operate", true, bo), { projectRef: bot, text: "Hello", clientRequestId: "hi" });
+      const payerWait = `Waiting for Bo's ${provider.name === "google" ? "Google" : "ChatGPT"} account: at its limit until Sun 11:00 UTC.`;
+      expect(message.payerWait).toBe(payerWait);
+      expect(chat(hub).held(bot)).toMatchObject([{ messageId: message.messageId, payerWait }]);
+      expect(leadWaiting).toBeUndefined();
+    } finally {
+      writeQueue(hub).stop();
+    }
+  });
+
   test(`${provider.name}: a usage pause moves the next turn to the same member's other sign-in`, async () => {
     const model = provider.name === "google" ? "gemini-4-argon" : MODEL;
     const { hub, turn, said, sends, key, on } = hubOf({ model });
@@ -689,6 +718,34 @@ test("Bo's order waiting for his sign-in across a hub restart wakes the lead onc
   }
 });
 
+test("a held message keeps its payer's reset in chat until the lead takes it", async () => {
+  const { hub, stop } = twoOrders();
+  try {
+    live(hub);
+    executors(hub).isConnected = () => true;
+    executors(hub).callPatient = executors(hub).call;
+    wireUsage(hub);
+    const meter = usage(hub);
+    const resumeAt = "2026-11-08T11:00:00.000Z";
+    events(hub).append({ type: "thread.usage_limited", machineId: machine, threadId: "bo-elsewhere", at: AT, summary: "hit limit", data: { model: MODEL, usageClass: "usage_limit", usageAccount: `openai:${bo.personId}`, resumeAt } });
+    await meter.drain();
+    const { message } = chat(hub).add(bot, { author: "human", person: bo, text: "What did it find?", delivery: "queued", held: true });
+    const read = () => chat(hub).byId(message.messageId)!;
+    await sendHeld(hub, bot);
+    expect(read().payerWait).toBe("Waiting for Bo's ChatGPT account: at its limit until Sun 11:00 UTC.");
+    const stamp = read().updatedAt;
+    await sendHeld(hub, bot);
+    expect(read().updatedAt).toBe(stamp);
+    (hub.clock as unknown as { ms: number }).ms = Date.parse(resumeAt) + 1;
+    await meter.drain();
+    await sendHeld(hub, bot);
+    expect(chat(hub).isHeld(read())).toBe(false);
+    expect(read().payerWait).toBeUndefined();
+  } finally {
+    stop();
+  }
+});
+
 test("Bo's order waiting for his ChatGPT limit to reset wakes the lead once it resets", async () => {
   const { hub, area, orders, stop } = twoOrders();
   try {
@@ -702,12 +759,17 @@ test("Bo's order waiting for his ChatGPT limit to reset wakes the lead once it r
     const his = orders.get(bo.personId)!;
     leftOut(area, [his]);
     await flush(area, [{ kind: "intent", workstreamId: his, text: "Work on Bo's report" }]);
-    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT sign-ins: all are at their usage limit. “Bo report” waits for them."]);
+    const line = "Waiting for Bo's ChatGPT account: at its limit until Sun 11:00 UTC.";
+    expect(chatState(hub, bot).orderWait).toBe(line);
+    expect(linesAbout(hub, "Bo report")).toEqual([`${line} “Bo report” waits for them.`]);
     expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(false);
     // The limit resets: the usage meter's tick at the reset wakes the lead for his order, on his sign-in.
     (hub.clock as unknown as { ms: number }).ms = Date.parse(resumeAt) + 1;
     await (meter as unknown as { tick: () => Promise<void> }).tick();
     expect(area.wakes.pending(bot, (t) => t.kind === "intent" && t.workstreamId === his)).toBe(true);
+    sendsOnWake(hub);
+    await flush(area, takeWake(area));
+    expect(chatState(hub, bot).orderWait).toBeUndefined();
   } finally {
     stop();
   }
@@ -810,7 +872,7 @@ test("Bo's order waiting for a limit replayed at hub start, with no thread parke
     await meter.serve(AbortSignal.abort());
     leftOut(area, [his]);
     area.wakes.wakeOwed(bot);
-    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT sign-ins: all are at their usage limit. “Bo report” waits for them."]);
+    expect(linesAbout(hub, "Bo report")).toEqual(["Waiting for Bo's ChatGPT account: at its limit until Sun 11:00 UTC. “Bo report” waits for them."]);
     const reset = timers.filter((t) => t.ms === Date.parse(resumeAt) - Date.parse(AT));
     expect(reset).toHaveLength(1);
     (hub.clock as unknown as { ms: number }).ms = Date.parse(resumeAt) + 1;
