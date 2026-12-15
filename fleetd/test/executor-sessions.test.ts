@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { answer, found, interrupt, latestRun, launch, send, startedRun, withdraw } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
-import { CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
+import { CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_USAGE_TAGS } from "../src/shared/node_link.ts";
+import { ProjectSettingsStore } from "../src/hub/projects/settings.ts";
 import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -56,6 +57,33 @@ const summary = (id: string, extra: Partial<SessionSummary> = {}): SessionSummar
 });
 
 const input = (req: string) => ({ projectId: "p1", prompt: "reply with the word OK", profile: "medium", runtimeMode: "approval-required" as const, clientRequestId: req });
+
+test("usage tags follow the opting-in bot, not the checkout, and require node support", async () => {
+  const { hub, calls, reply, next } = await node();
+  const projectRef = { machineId: "devbox", projectId: "parent" };
+  const settings = new ProjectSettingsStore(hub.db.conn);
+  const name = "CLIPROXY_USAGE_TAGS";
+  settings.envApply(projectRef, [{ name, value: "1", bytes: 1 }], [], AT);
+  await expect(launch(hub, "devbox", input("old"), { projectRef })).rejects.toThrow("cannot tag model usage");
+  expect(calls.some(frame => frame.call.op === "launch")).toBe(false);
+  link(hub).can = (_machine, cap) => cap === CAP_USAGE_TAGS || cap === CAP_EXACT_REVIEW;
+  const tagged = async (id: string, options: Parameters<typeof launch>[3]) => {
+    const pending = launch(hub, "devbox", input(id), options);
+    const frame = await next();
+    const call = frame.call as SessionLaunch;
+    reply(frame, { kind: "launched", summary: summary(call.sessionId, { model: call.model!, effort: call.effort! }) });
+    await pending;
+    return call.usageBotId;
+  };
+  expect(await tagged("lead", { projectRef, role: "lead" })).toBe("parent");
+  expect(await tagged("write", { projectRef, role: "worker", mcpRole: "writer" })).toBe("parent");
+  for (const desktopStart of [undefined, "start"]) {
+    expect(await tagged(desktopStart ?? "review", { projectRef, role: "worker", mcpRole: "reviewer", exactReview: true, desktopStart })).toBe("parent");
+  }
+  expect(await tagged("other", { role: "worker" })).toBeUndefined();
+  settings.envApply(projectRef, [{ name, value: "0", bytes: 1 }], [], AT);
+  expect(await tagged("off", { projectRef, role: "lead" })).toBeUndefined();
+});
 
 test("launch, send, a permission prompt and an interrupt go out as session calls", async () => {
   const { hub, ex, reply, fail, next } = await node();

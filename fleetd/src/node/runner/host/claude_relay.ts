@@ -5,13 +5,14 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
+import { tagUserAgent } from "../usage_tags.ts";
 
 export type ClaudeRelay = { url: string; stop: () => void };
 
 const DEFAULT_ANTHROPIC_ENDPOINT = "https://api.anthropic.com";
 
 /** Starts a relay on 127.0.0.1 forwarding to `target`, masking outbound JSON request bodies with `masker`. */
-export function startClaudeRelay(target: string, source: RequestMasker): ClaudeRelay {
+export function startClaudeRelay(target: string, source?: RequestMasker, tags?: string): ClaudeRelay {
   const base = target.replace(/\/+$/, "");
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -20,11 +21,12 @@ export function startClaudeRelay(target: string, source: RequestMasker): ClaudeR
     async fetch(request) {
       const url = new URL(request.url);
       const headers = new Headers(request.headers);
+      tagUserAgent(headers, tags);
       headers.delete("host");
       headers.delete("accept-encoding");
       let body: RequestInit["body"] = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
       const masker = typeof source === "function" ? source() : source;
-      if (body && !masker.empty) {
+      if (body && masker && !masker.empty) {
         const text = await request.text();
         let masked = text;
         try {
@@ -65,15 +67,15 @@ function readSettingsBaseUrl(file: string): string | undefined {
 
 /** Points both `env.ANTHROPIC_BASE_URL` and the session's `--settings` overlay `env.ANTHROPIC_BASE_URL` at a local
  * masking relay, forwarding to the upstream URL from the overlay, process env, `~/.claude/settings.json`, or default. */
-export function claudeRelay(env: Record<string, string | undefined>, masker?: RequestMasker, args: string[] = []): ClaudeRelay | undefined {
-  if (!masker || (typeof masker !== "function" && masker.empty)) return undefined;
+export function claudeRelay(env: Record<string, string | undefined>, masker?: RequestMasker, args: string[] = [], tags?: string): ClaudeRelay | undefined {
+  if (!tags && (!masker || (typeof masker !== "function" && masker.empty))) return undefined;
   const settingsIdx = args.indexOf("--settings");
   const overlayFile = settingsIdx >= 0 ? args[settingsIdx + 1] : undefined;
   const overlayUrl = overlayFile ? readSettingsBaseUrl(overlayFile) : undefined;
   const userSettingsFile = join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homedir(), ".claude"), "settings.json");
   const userUrl = readSettingsBaseUrl(userSettingsFile);
   const target = overlayUrl || env.ANTHROPIC_BASE_URL || userUrl || DEFAULT_ANTHROPIC_ENDPOINT;
-  const relay = startClaudeRelay(target, masker);
+  const relay = startClaudeRelay(target, masker, tags);
   env.ANTHROPIC_BASE_URL = relay.url;
   if (overlayFile && existsSync(overlayFile)) {
     try {
@@ -84,7 +86,12 @@ export function claudeRelay(env: Record<string, string | undefined>, masker?: Re
       const tmp = `${overlayFile}.${process.pid}.tmp`;
       writeFileSync(tmp, `${JSON.stringify(overlay)}\n`, { mode: 0o600 });
       renameSync(tmp, overlayFile);
-    } catch {}
+    } catch (error) {
+      if (tags) {
+        relay.stop();
+        throw error;
+      }
+    }
   }
   return relay;
 }

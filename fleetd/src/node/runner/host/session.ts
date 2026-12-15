@@ -42,6 +42,7 @@ import { CodexDriver } from "./codex.ts";
 import { attachedImages } from "./attached_images.ts";
 import { openaiRelay } from "./openai_relay.ts";
 import { claudeRelay } from "./claude_relay.ts";
+import { usageTags } from "../usage_tags.ts";
 import { liveSessionMasker, loadSessionMasker } from "../../mask_output.ts";
 import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
 import {
@@ -239,7 +240,8 @@ function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string): D
  * hands each of its events to `onEvent`, Exited last. A launch spec selects ACP or Codex, otherwise Claude.
  * Rejects when it didn't start (`code` ENOENT: not there). */
 export async function startSession(program: string, given: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
-  const { [SPEC_ENV]: codexSpec, [ACP_ENV]: acpSpec, FLEETD_MASK_HOME: maskHome, FLEETD_MASK_PROJECT: maskProject, FLEETD_MASK_ORDER: maskOrder, ...env } = process.env;
+  const { [SPEC_ENV]: codexSpec, [ACP_ENV]: acpSpec, FLEETD_MASK_HOME: maskHome, FLEETD_MASK_PROJECT: maskProject, FLEETD_MASK_ORDER: maskOrder, FLEETD_USAGE_BOT: usageBotId, ...env } = process.env;
+  const tags = usageBotId ? usageTags(usageBotId, sessionId) : undefined;
   const liveMask = !acpSpec && (codexSpec || maskOrder) && maskHome && maskProject && env.CLAUDE_ENV_FILE
     ? liveSessionMasker(maskHome, maskProject, maskOrder, env.CLAUDE_ENV_FILE) : undefined;
   const masker = !liveMask && maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
@@ -256,7 +258,9 @@ export async function startSession(program: string, given: string[], sessionId: 
     } catch {}
     return undefined;
   } : undefined;
-  const relay = codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey) : spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, liveMask ?? masker, args);
+  const relay = codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags)
+    : spec ? await geminiRelay(spec, env, undefined, masker, tags)
+      : claudeRelay(env, liveMask ?? masker, args, tags);
   let live: Live | undefined;
   const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const monitors = new HostMonitors({

@@ -3,7 +3,7 @@
 import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
 import { speedOf } from "../../shared/ai_models.ts";
-import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
 import { type LeadInput, leadGroup, runInput } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
@@ -242,6 +242,14 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     await found.beforeLaunch?.(nodeRef, options.orderId);
   } catch (error) {
     console.warn(`vault: variables not brought up to date before a launch: ${(error as Error).message}`);
+  }
+  const tagged = hub.db.conn
+    .query("SELECT 1 FROM project_env WHERE machine_id = ? AND project_id = ? AND name = 'CLIPROXY_USAGE_TAGS' AND kind = 'plain' AND value = '1'")
+    .get(r.machineId, r.projectId);
+  if (tagged) {
+    if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
+    if (!link(hub).can(m, CAP_USAGE_TAGS)) throw ExecutorError.failed(m, "launch", "This machine cannot tag model usage. Update its node and retry.");
+    call.usageBotId = r.projectId;
   }
   if (call.exactModel && !link(hub).can(m, CAP_EXACT_MODEL)) {
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);

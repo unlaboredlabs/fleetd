@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
+import { tagUserAgent } from "../usage_tags.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
 type Credentials = { token: string; account?: string };
@@ -60,7 +61,7 @@ function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text: strin
   }));
 }
 
-export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec): Relay {
+export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec, tags?: string): Relay {
   const base = target.replace(/\/+$/, "");
   const prefix = `/${randomBytes(24).toString("hex")}`;
   const server = Bun.serve({
@@ -76,6 +77,7 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       // so redacting a prefix never leaves the rest of the replacement visible.
       const tokens = [credentials.token];
       const headers = new Headers(request.headers);
+      tagUserAgent(headers, tags);
       for (const name of ["host", "accept-encoding", "content-length", "chatgpt-account-id"]) headers.delete(name);
       if (spec?.hostedRelay) headers.set("x-fleetd-relay-id", crypto.randomUUID());
       headers.set("authorization", `Bearer ${credentials.token}`);
@@ -142,7 +144,7 @@ export function subscriptionSource(dir: string): () => Credentials | undefined {
   return () => subscription(dir, account);
 }
 
-export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: RequestMasker, currentKey?: () => string | undefined): Relay {
+export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: RequestMasker, currentKey?: () => string | undefined, tags?: string): Relay {
   const key = env[AUTH_ENV];
   delete env[AUTH_ENV];
   if (spec.apiKey && !currentKey && !key) throw new Error(KEY_MISSING_TEXT);
@@ -157,7 +159,7 @@ export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefi
     const token = currentKey ? currentKey() : key;
     return token ? { token } : undefined;
   } : subscriptionSource(spec.signinDir!);
-  const relay = startKeyRelay(base, source, masker, spec);
+  const relay = startKeyRelay(base, source, masker, spec, tags);
   spec.config.model_providers = {
     fleetd: { name: "fleetd", base_url: relay.url, wire_api: "responses", request_max_retries: 0, stream_max_retries: 0 },
   };
