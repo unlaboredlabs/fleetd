@@ -160,6 +160,28 @@ test("saved variables never appear in CLAUDE_ENV_FILE or a shell's cmdline (loca
   expect(mirrored).toContain(join(nodeHome, "order-env", "p1", "W7.sh"));
 });
 
+test("a node update replaces only Claude order hosts without live request masking", async () => {
+  const pid = (id: string) => service.store.session(id)!.local.pid;
+  for (const sessionId of ["old-claude", "current-claude"]) {
+    await ok("launch", { sessionId, orderId: "W13", projectId: "p2", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: "hello", runId: `first-${sessionId}` });
+    await until("the first turn", () => summary(sessionId)?.latestRun?.status === "completed");
+  }
+  const old = pid("old-claude");
+  const current = pid("current-claude");
+  await service.shutdown();
+  const file = join(nodeHome, "hosts", "old-claude", "host.json");
+  const registration = JSON.parse(readFileSync(file, "utf8"));
+  delete registration.liveOrderMask;
+  writeFileSync(file, JSON.stringify(registration));
+  service = await SessionService.start({ ...sessionConfig(home.dir), boxKey });
+  expect(pid("current-claude")).toBe(current);
+  expect(pid("old-claude")).toBeUndefined();
+  await ok("send", { sessionId: "old-claude", runId: "resume", text: "next turn" });
+  await until("the resumed turn", () => summary("old-claude")?.latestRun?.id === "resume" && summary("old-claude")?.latestRun?.status === "completed");
+  expect(pid("old-claude")).not.toBe(old);
+  expect(JSON.parse(readFileSync(file, "utf8")).liveOrderMask).toBe(true);
+});
+
 for (const runner of ["Codex", "Claude"]) test(`${runner} picks up an order variable delivered between turns without restarting`, async () => {
   const sessionId = `devbox-${runner}`;
   const orderId = runner === "Codex" ? "W11" : "W12";

@@ -648,8 +648,9 @@ export class SessionService {
         const place = placeAt(dir);
         try {
           const link = await place.adopt(dir);
-          const outdated = !!link && service.#codexNeedsShellPolicy(id, row);
-          if (outdated) console.log(`${nowIso()} INFO a Codex host with an outdated shell policy is stopped, not re-adopted {"sessionId":"${id}"}`);
+          const needsMask = link && !link.registration.liveOrderMask && row.local.orderId && hostedOf(row.local.hosted) === undefined && !offClaudeModel(row.summary.model);
+          const outdated = needsMask || (link && service.#codexNeedsShellPolicy(id, row));
+          if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
           if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated) {
             service.#adopt(row, link);
             adopted.add(id);
