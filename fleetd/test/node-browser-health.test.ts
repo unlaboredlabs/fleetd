@@ -109,25 +109,27 @@ test("a browser that opens no page is let go before a session gets it, and the s
   await local.call("session_end", {}, "t1");
 });
 
-test("a sign-ins' restore the browser stops answering ends at its first unanswered command, and its hidden page is closed", async () => {
+test("a sign-ins' restore the browser stops answering ends at its hidden pages' first unanswered commands, and closes them", async () => {
   // Answers everything but a navigate, as a browser whose new pages never come up.
   let deliver: (text: string) => void = () => {};
   const got: { method: string; params?: { targetId?: string } }[] = [];
-  let open = false;
+  const open = new Set<string>();
+  let made = 0;
   const b: Transport = {
     send(text) {
       const m = JSON.parse(text) as { id: number; method: string; sessionId?: string; params?: { targetId?: string } };
       got.push(m);
       if (m.method === "Page.navigate") return true;
-      if (m.method === "Target.createTarget") open = true;
-      if (m.method === "Target.closeTarget") open = false;
+      const target = m.method === "Target.createTarget" ? `R${++made}` : m.params?.targetId;
+      if (m.method === "Target.createTarget") open.add(target!);
+      if (m.method === "Target.closeTarget") open.delete(target!);
       const result =
         m.method === "Target.createTarget"
-          ? { targetId: "R1" }
+          ? { targetId: target }
           : m.method === "Target.attachToTarget"
-            ? { sessionId: "restore-s" }
+            ? { sessionId: `restore-${target}` }
             : m.method === "Target.getTargets"
-              ? { targetInfos: [{ targetId: "P1", type: "page" }, ...(open ? [{ targetId: "R1", type: "page" }] : [])] }
+              ? { targetInfos: [{ targetId: "P1", type: "page" }, ...[...open].map((targetId) => ({ targetId, type: "page" }))] }
               : m.method === "Storage.getCookies"
                 ? { cookies: [] }
                 : {};
@@ -138,10 +140,50 @@ test("a sign-ins' restore the browser stops answering ends at its first unanswer
     onClose: () => {},
     close: () => {},
   };
-  const origins = ["https://a.test", "https://b.test", "https://c.test"].map((origin) => ({ origin, items: [["k", "v"]] as [string, string][], at: 1 }));
+  const origins = ["a", "b", "c", "d", "e", "f"].map((site) => ({ origin: `https://${site}.test`, items: [["k", "v"]] as [string, string][], at: 1 }));
   await SessionSignins.restore(new Cdp(b), { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
-  // One navigate went unanswered, and the restore stopped there: not one wait per site, nor the whole restore's cap.
-  expect(got.filter((m) => m.method === "Page.navigate").length).toBe(1);
-  expect(got.some((m) => m.method === "Target.closeTarget" && m.params?.targetId === "R1")).toBe(true);
-  expect(open).toBe(false);
+  // Each hidden page's one navigate went unanswered, side by side, and the restore stopped there: no page took its next
+  // site.
+  expect(made).toBe(4);
+  expect(got.filter((m) => m.method === "Page.navigate").length).toBe(made);
+  expect(got.filter((m) => m.method === "Target.closeTarget").map((m) => m.params?.targetId).sort()).toEqual(["R1", "R2", "R3", "R4"]);
+  expect(open.size).toBe(0);
+});
+
+test("a site whose page isn't the restore's own (a service worker answered for it) still gets its storage, without a wait", async () => {
+  // Answers every command, and pauses no request: no page of the restore's runs, as when a kept profile's service
+  // worker answers for the site.
+  let deliver: (text: string) => void = () => {};
+  const evaluated: string[] = [];
+  let made = 0;
+  const b: Transport = {
+    send(text) {
+      const m = JSON.parse(text) as { id: number; method: string; sessionId?: string; params?: { expression?: string } };
+      if (m.method === "Runtime.evaluate") evaluated.push(m.params?.expression ?? "");
+      const result =
+        m.method === "Target.createTarget"
+          ? { targetId: `R${++made}` }
+          : m.method === "Target.attachToTarget"
+            ? { sessionId: "restore-s" }
+            : m.method === "Target.getTargets"
+              ? { targetInfos: [{ targetId: "P1", type: "page" }] }
+              : m.method === "Storage.getCookies"
+                ? { cookies: [] }
+                : m.method === "Page.navigate"
+                  ? { frameId: "F" }
+                  : {};
+      queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result, ...(m.sessionId ? { sessionId: m.sessionId } : {}) })));
+      return true;
+    },
+    onMessage: (fn) => (deliver = fn),
+    onClose: () => {},
+    close: () => {},
+  };
+  const origins = ["https://a.test", "https://b.test"].map((origin) => ({ origin, items: [["k", `v-${origin}`]] as [string, string][], at: 1 }));
+  const began = Date.now();
+  const s = await SessionSignins.restore(new Cdp(b), { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
+  expect(Date.now() - began).toBeLessThan(restoreTiming.callMs);
+  expect(s.restored?.problem).toBeUndefined();
+  expect(evaluated.length).toBe(2);
+  for (const o of origins) expect(evaluated.some((e) => e.includes(`v-${o.origin}`) && e.includes("localStorage.setItem"))).toBe(true);
 });
