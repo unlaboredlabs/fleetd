@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   ftruncateSync,
@@ -30,12 +31,12 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { lstat, readdir, rm, stat } from "node:fs/promises";
+import { lstat, open, readdir, rm, stat } from "node:fs/promises";
 import { dirname, basename, isAbsolute, join } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
 import { homeVars, prepareAgentHome } from "../agent_home.ts";
-import { homeDir, inTurn } from "../util.ts";
+import { errnoName, homeDir, inTurn } from "../util.ts";
 import { shareCheckout } from "../worktree/clone.ts";
 import { type Activity, clipCommand, type JobActivity, type SimActivity } from "./activity.ts";
 import type { MacSims } from "../device/ios/sims.ts";
@@ -1216,7 +1217,13 @@ export class Host {
         for (const path of this.protectedDerivedData(new Set([name]))) if (path.startsWith(`${dir}/`)) return false;
         this.jobs.delete(name);
         this.sims?.end(name);
-        await rm(dir, { recursive: true, force: true });
+        try {
+          await rm(dir, { recursive: true, force: true });
+        } catch (error) {
+          if (errnoName(error) !== "EACCES") throw error;
+          await restoreDirectoryWrite(dir);
+          await rm(dir, { recursive: true, force: true });
+        }
         return true;
       });
       if (!removed) return [];
@@ -1392,6 +1399,20 @@ function relayOf(pid: number, log: string): boolean {
   if (!alive(pid)) return false;
   const ps = Bun.spawnSync(["ps", "-o", "command=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
   return ps.stdout.toString().includes(log);
+}
+
+async function restoreDirectoryWrite(dir: string): Promise<void> {
+  const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const info = await handle.stat();
+    if (info.uid !== process.getuid?.()) return;
+    if (!(info.mode & 0o200)) await handle.chmod((info.mode & 0o777) | 0o200);
+  } finally {
+    await handle.close();
+  }
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await restoreDirectoryWrite(join(dir, entry.name));
+  }
 }
 
 /** A name fleetd gives an agent's folder: a task's id, or a session's. Only such a folder without `.used` is fleetd's. */
