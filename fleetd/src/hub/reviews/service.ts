@@ -763,7 +763,10 @@ export class Reviews implements ReviewGate {
           // transfers responsibility for arranging the fix; a wake alone is not delivery.
           if (!change.taskId) run.sent = true;
         }
-        else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason);
+        else if (action === "recheck" && reason?.trim()) {
+          next = await this.begin(change, run, reason);
+          if (input.request !== pending?.request) next.recheckId = input.request;
+        }
         else throw new ToolError("invalid", "Send all open findings for a fix or give a reason to recheck.");
       } else {
         const offered = this.offered(change);
@@ -809,11 +812,13 @@ export class Reviews implements ReviewGate {
   private snapshot(change: Change, run: Run): PrCouncil {
     const rounds = listRounds(this.db, change.changeId);
     const rec = getCouncil(this.db, change.changeId);
+    const open = new Set(openFindings(run).map(finding => finding.id));
     const lanes = run.slots.map(slot => {
       const report = slot.taskId && slot.reportId && !slot.failure ? this.db.query<{n:number;data:string},[string]>(
         "SELECT n, data FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(slot.taskId) : undefined;
       const v = report ? scopedVerdict(JSON.parse(report.data), report.n, slot) : undefined;
-      const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) || v?.resolved?.some(a => a.status === "open");
+      const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) ||
+        v?.resolved?.some(a => a.status === "open" && open.has(a.id));
       const verdict = !v ? "reviewing" as const : blocked ? "blocked" as const : "approved" as const;
       return { company: companyOf(slot.model), model: slot.model, verdict };
     });
@@ -1033,7 +1038,7 @@ export class Reviews implements ReviewGate {
         if (failures) {
           this.request(run, "failure", failures);
         } else if (reports.length === run.slots.length) {
-          const { merged, disputed } = evaluateRound(reports, run.earlier);
+          const { merged, disputed } = evaluateRound(reports, run.earlier, run);
           const disagreement = disputed || dissent(reports) ? "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck." : undefined;
           const stored = merged.map(toStoredFinding);
           const summary = stored.map(f => findingText(asFinding(f), undefined, f.bucket === "note" ? `${f.by}, non-blocking` : f.by)).join("\n");

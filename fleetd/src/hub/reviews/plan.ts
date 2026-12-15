@@ -1,9 +1,9 @@
 // Shared by the two trains. A slot is a lead assignment, not a provider, a vote or a suggestion.
 import type { AiModel, ReviewSlot } from "../../shared/contracts.ts";
-import { companyOf, tierOf } from "../../shared/ai_models.ts";
+import { companyOf, shortName, tierOf } from "../../shared/ai_models.ts";
 import { changedLines } from "../../shared/diff.ts";
 import type { StoredFinding } from "./council_view.ts";
-import type { LaneVerdict, Merged } from "./panel_rules.ts";
+import { type LaneVerdict, type Merged, sameFinding } from "./panel_rules.ts";
 import type { ReviewFinding, ReviewVerdict } from "./verdict_input.ts";
 
 /** Only the person can mandate reviewers. An exact mandate on any slot fixes the whole roster. */
@@ -58,8 +58,26 @@ export function asFinding(f: StoredFinding): ReviewFinding {
   return { severity: f.bucket === "must" ? "blocking" : "nonBlocking", claim, path, line, endLine, evidence, repro };
 }
 
+function downgradedIds(verdict: LaneVerdict, open: StoredFinding[], answers: Map<string, string>) {
+  const ids = new Set<string>();
+  for (const note of verdict.findings) {
+    const named = /^Downgraded from (M\d+)\b/i.exec(note.claim);
+    if (named) {
+      ids.add(named[1]!.toUpperCase());
+      continue;
+    }
+    const exact = open.filter(finding => sameFinding(note, finding));
+    if (exact.length === 1) ids.add(exact[0]!.id!);
+    else if (!exact.length && note.path && note.line) {
+      const location = open.filter(finding => finding.path === note.path && finding.line === note.line && finding.endLine === note.endLine);
+      if (location.length === 1 && answers.get(location[0]!.id!) === "fixed") ids.add(location[0]!.id!);
+    }
+  }
+  return ids;
+}
+
 /** Caller checks the full roster and head. Missing or contradictory answers never resolve an earlier defect. */
-export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonly StoredFinding[]) {
+export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonly StoredFinding[], run?: Run) {
   const merged: Merged[] = [];
   const open = earlier.filter(f => f.bucket === "must");
   const answers = verdicts.map(v => new Map(v.resolved?.map(a => [a.id, a.status])));
@@ -67,20 +85,27 @@ export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonl
     const status = f.id && answers[i]!.get(f.id);
     return status !== "open" && status !== "fixed";
   })).map(v => v.taskId);
+  const canDowngrade = run && run.previous === run.headSha && !incomplete.length && verdicts.length === run.slots.length &&
+    !run.slots.some(slot => slot.scope?.notes.length) && verdicts.every(verdict => verdict.findings.every(note => note.severity === "nonBlocking"));
+  const notes = canDowngrade ? verdicts.map((verdict, index) => downgradedIds(verdict, open, answers[index]!)) : undefined;
   let disputed = false;
   for (const f of open) {
     const fixed = answers.filter(a => a.get(f.id!) === "fixed");
     if (verdicts.length && !incomplete.length && fixed.length === verdicts.length) continue;
+    if (notes && answers.every((answer, index) => answer.get(f.id!) === "fixed" || notes[index]!.has(f.id!))) {
+      const raisers = verdicts.flatMap(({ model }, index) => model && (f.raisedBy ? model === f.raisedBy : shortName(model) === f.by) ? [index] : []);
+      if (run?.recheckId === f.id || (raisers.length === 1 && notes[raisers[0]!]!.has(f.id!))) continue;
+    }
     if (fixed.length && fixed.length < verdicts.length) disputed = true;
     merged.push({ id: f.id!, mustFixId: f.id, taskId: "", n: 0, lane: "reviewer", finding: asFinding(f), by: f.by,
-      members: [], bucket: "must", counts: true, why: "still_open" });
+      raisedBy: f.raisedBy, members: [], bucket: "must", counts: true, why: "still_open" });
   }
   for (const v of verdicts) {
     const { taskId, lane, model } = v;
     const company = v.company ?? (model && companyOf(model));
     v.findings.forEach((finding, i) => {
       const counts = finding.severity === "blocking" && !finding.outOfScope;
-      merged.push({ id: `${taskId}#${i + 1}`, taskId, n: i + 1, lane, finding,
+      merged.push({ id: `${taskId}#${i + 1}`, taskId, n: i + 1, lane, finding, raisedBy: counts ? model : undefined,
         members: company ? [{ taskId, lane, model, company }] : [], bucket: counts ? "must" : "note", counts,
         why: finding.outOfScope ? "out_of_scope" : !counts ? "non_blocking" : finding.repro ? "repro" : "reviewer" });
     });
@@ -109,6 +134,7 @@ export type Run = {
   slots: Slot[];
   earlier: StoredFinding[];
   previous?: string;
+  recheckId?: string;
   pending?: Pending;
   reason?: string;
   settled?: StoredFinding[];

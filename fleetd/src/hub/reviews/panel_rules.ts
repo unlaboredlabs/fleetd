@@ -34,6 +34,7 @@ export type Merged = {
   lane: Lane;
   finding: ReviewFinding;
   by?: string;
+  raisedBy?: string;
   members: { lane: Lane; company: AiCompany; model?: string; taskId: string }[];
   bucket: "must" | "note" | "followup";
   counts: boolean;

@@ -49,6 +49,7 @@ export function reviewPrompt(
     parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
   }
   if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
+    if (reviewed === change.headSha) parts.push("If an unchanged must-fix is now only a note, file it as nonBlocking and start its claim with `Downgraded from M1.` (use its actual id).");
     parts.push(
       `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\`:\n${opts.earlierMustFixes.trim()}`,
     );

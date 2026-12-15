@@ -491,6 +491,28 @@ test("an open must-fix without a pending decision can be rechecked, never waived
   await expect(reviews.decide(PROJECT, request)).rejects.toThrow();
 });
 
+test("#2938: same-head notes retire only the raiser's downgrade or the specific independent recheck", async () => {
+  const { start, report, run, reviews, change, decide } = lab();
+  const { headSha } = await start();
+  const claims = ["new destination asks again", "lost receipt", "retry repeats"].map((claim, index) => ({ ...bug(claim), line: index + 1 }));
+  await report("T50");
+  await report("T51", claims);
+  const fixed = claims.map((_, index) => ({ id: `M${index + 1}`, status: "fixed" as const }));
+  const notes = claims.map((finding, index) => ({ ...finding, severity: "nonBlocking" as const, claim: `Downgraded from M${index + 1}. ${finding.claim}` }));
+  await reviews.decide(PROJECT, decide("recheck", { request: "M3", reason: "Check the retry scope independently." }));
+  await report("T52", notes, fixed.map(({ id }) => ({ id, status: "open", why: "Unchanged, but non-blocking." })));
+  await report("T53", [{ ...notes[0]!, claim: "The new destination prompt is unchanged from main.", outOfScope: true }], fixed);
+  expect(openFindings(run()).map(finding => finding.id)).toEqual(["M2"]);
+  expect(reviews.gateReady(change())).toBe(false);
+
+  await reviews.decide(PROJECT, decide("recheck", { reason: "Check the remaining finding." }));
+  await report("T54", [], [fixed[1]!]);
+  await report("T55", [notes[1]!], [{ id: "M2", status: "open", why: "Unchanged, but non-blocking." }]);
+  expect(run().settled).toMatchObject([{ bucket: "note", claim: notes[1]!.claim }]);
+  expect(change().headSha).toBe(headSha);
+  expect(reviews.gateReady(change())).toBe(true);
+});
+
 test("a recheck reads the edited brief and uncited active decisions for just this order", async () => {
   const { k, start, report, decide, reviews } = lab();
   let goal = "Preview only";
