@@ -121,8 +121,8 @@ export class LeadRelay {
     if (frame.call.op === "task_spawn" && frame.call.placement != null && !this.hubCan(HUB_CAP_TASK_PLACEMENT)) {
       return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor hosted placement. Update the hub first." });
     }
-    if (frame.call.op === "task_spawn" && frame.call.size != null && !this.hubCan(HUB_CAP_TASK_SIZE)) {
-      return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor the requested computer size. Update the hub first." });
+    if (frame.call.op === "task_spawn" && (frame.call.size != null || frame.call.fresh === true) && !this.hubCan(HUB_CAP_TASK_SIZE)) {
+      return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor computer size or fresh computer requests. Update the hub first." });
     }
     const id = `lc-${++this.#nextId}`;
     const answered = new Promise<LeadResultFrame>((resolve) => this.#pending.set(id, resolve));

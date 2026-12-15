@@ -39,14 +39,18 @@ test("a self-hosted hub refuses hosted placement instead of using an available l
 test("the hub validates size and reports when the agent uses the workspace's own machine", async () => {
   const kit = tasksKit();
   const lead = { ...kit.lead, agent: { kind: "lead" as const } };
-  const spawn = (size: string) => decodeFrame({ id: "spawn", cwd: "/work", call: { op: "task_spawn", workstreamId: "W1", title: "Tests", kind: "read", prompt: "Test", size } }).call;
+  const spawn = (size: string) => decodeFrame({ id: "spawn", cwd: "/work", call: { op: "task_spawn", workstreamId: "W1", title: "Tests", kind: "read", prompt: "Test", size, fresh: true } }).call;
   expect(() => spawn("3/6")).toThrow("unknown variant");
   const call = spawn("8/16");
   expect(call.size).toBe("8/16");
+  expect(call.fresh).toBe(true);
   const { task, next } = await leadCall(kit.hub, kit.t, lead, call);
   expect(next).toContain("8/16");
+  expect(next).toContain("fresh");
   expect(next).toContain("ignored");
   expect(task).not.toHaveProperty("size");
+  expect(task).not.toHaveProperty("fresh");
+  expect(kit.ports.launches[0]?.request).not.toHaveProperty("fresh");
 });
 
 test("the agent row shows only its own task's recorded hosted size", async () => {
@@ -54,8 +58,9 @@ test("the agent row shows only its own task's recorded hosted size", async () =>
   const task = await kit.spawn("Tests");
   const lane = { laneId: task.taskId, role: "reader", title: task.title, status: "working" } as const;
   expect(row(lane, P, "Shop", task)).not.toHaveProperty("size");
-  TaskRecords.put(kit.hub.db.conn, { task: { ...task, size: "8/16" } });
+  TaskRecords.put(kit.hub.db.conn, { task: { ...task, size: "8/16", fresh: true } });
   const recorded = TaskRecords.get(kit.hub.db.conn, task.taskId)?.task;
+  expect(recorded?.fresh).toBe(true);
   expect(row(lane, P, "Shop", recorded).size).toBe("8/16");
 });
 

@@ -366,6 +366,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ...(onepassword !== undefined ? { onepassword } : {}),
             ...(request.place !== undefined ? { place: request.place } : {}),
             ...(request.size !== undefined ? { size: request.size } : {}),
+            ...(request.fresh ? { fresh: true } : {}),
             // A check on screens works through its desktop alone: no shell, no files, no code.
             ...(request.screens !== undefined ? { onlyTools: CHECKER_TOOLS, desktopStart: request.screens.start } : {}),
             // A helper looks and runs commands in its own worktree: no tool that edits, no fleetd call.

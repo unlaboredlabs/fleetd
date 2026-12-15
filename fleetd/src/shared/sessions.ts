@@ -222,6 +222,7 @@ export type SessionLaunch = {
    * get it. */
   restore?: true;
   size?: { cpu: number; memGb: number };
+  fresh?: boolean;
   /** A command this machine runs in the session's worktree, on the Linux desktop the session's agent opens, as the
    * desktop opens: the app a screen check tries (hub/reviews/screens.ts), shown to an agent that has no shell. A node
    * before it ignores it, and its agent finds no app there. */

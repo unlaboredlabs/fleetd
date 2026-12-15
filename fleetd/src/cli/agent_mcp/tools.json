@@ -55,6 +55,7 @@
      },
      "placement": { "type": "string", "enum": ["hosted"] },
      "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "CPU/GB on fleetd's computers. Default 2/4; ignored on own machines." },
+     "fresh": { "type": "boolean", "description": "Wait for a clean, single-use fleetd computer. Off by default; ignored on own machines." },
      "pr": {
       "type": "string"
      },
@@ -3167,6 +3168,7 @@
    },
    "/placement": { "variants": ["hosted"], "expected": "string or map" },
    "/size": { "variants": ["2/4", "4/8", "8/16"], "expected": "string or map" },
+   "/fresh": { "expected": "a boolean" },
    "/pr": {
     "expected": "a string",
     "pattern": "expected an absolute http:// or https:// URL, got {got}"

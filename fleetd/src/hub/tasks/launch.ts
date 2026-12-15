@@ -68,6 +68,7 @@ export type LaunchRequest = {
   /** Where the slot board placed it (hub/slots LOCAL, or a hosted provider). */
   place?: string;
   size?: { cpu: number; memGb: number };
+  fresh?: boolean;
   /** A check on screens: its desktop and verdict tools alone, its app built in setup and opened on its desktop. */
   screens?: TaskScreens;
   /** A writer's helper (tasks/helpers.ts): HELPER_TOOLS alone, so it edits nothing. */

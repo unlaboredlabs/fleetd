@@ -11358,6 +11358,7 @@ export type Task = {
   paths?: string[];
   placement?: "hosted";
   size?: "2/4" | "4/8" | "8/16";
+  fresh?: boolean;
   /** The PR a review task reviews. Required at spawn for review; absent on older rows (hub-spawned judges). */
   pr?: string;
   /**
