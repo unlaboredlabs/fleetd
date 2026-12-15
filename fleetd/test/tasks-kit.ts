@@ -189,7 +189,7 @@ export function tasksKit() {
     return row ? (JSON.parse(row.data) as Workstream) : undefined;
   };
   const w = workstream(hub, P, "Dark mode");
-  const t = new Tasks(hub, ports);
+  const t = hub.area("tasks", () => new Tasks(hub, ports));
   const lead = { projectRef: P, by: "lead:lab-a/p1" };
   const wakes: Trigger[] = [];
   leadWakes(hub).trigger = (_r, trigger) => {

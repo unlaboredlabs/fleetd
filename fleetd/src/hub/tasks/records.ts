@@ -256,14 +256,23 @@ export const TaskRecords = {
   },
 
   /**
-   * The tasks that ended (done, failed or cancelled) after `since`. Their folders on the agents' Mac go (hub/mac_tool
-   * `tellEnded`): a task that goes on later pushes its work there again, rather than the Mac keeping each finished
-   * task's build for days (W890, Nov 26: its disk full).
+   * Tasks that ended after `since` and can give up their Mac folders. A wait or an answer still to come can
+   * continue a task. Match the current thread, which can run on a different machine from the bot.
    */
-  endedSince(db: Database, since: string): TaskId[] {
+  endedSince(db: Database, since: string, now: string, only?: TaskId): TaskId[] {
     return db
-      .query<{ n: number }, [string]>(`SELECT n FROM tasks WHERE state IN ('done', 'failed', 'cancelled') AND ended_at > ?1 ORDER BY n`)
-      .all(since)
+      .query<{ n: number }, SQLQueryBindings[]>(
+        `SELECT n FROM tasks t WHERE state IN ('done', 'failed', 'cancelled') AND ended_at > ?1
+           ${only === undefined ? "" : "AND n = ?3"}
+           AND 'T' || n NOT IN (SELECT task_id FROM task_questions)
+           AND 'T' || n NOT IN (SELECT coalesce(json_extract(data, '$.helperOf'), '') FROM tasks WHERE state IN ('queued', 'running', 'idle'))
+           AND NOT (state = 'done' AND 'T' || n IN (SELECT task_id FROM ci_waits))
+           AND (state = 'cancelled' OR NOT EXISTS (SELECT 1 FROM threads th
+             WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId') AND th.thread_id = t.thread_id
+               AND json_extract(th.data, '$.watchingUntil') > ?2))
+         ORDER BY n`,
+      )
+      .all(since, now, ...(only === undefined ? [] : [numberOf(only)]))
       .map((r) => `T${r.n}` as TaskId);
   },
 

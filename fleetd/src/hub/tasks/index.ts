@@ -268,6 +268,7 @@ export class Tasks {
   /** Tasks a run's end ended whose claude the node is still stopping. */
   private readonly stopping = new Set<TaskId>();
   private readonly removing = new Set<TaskId>();
+  private readonly macRemovals = new Map<MachineId, () => void>();
   /** Projects whose repo and base a spawn is reading from their root. */
   private readonly binding = new Set<string>();
   /** Running tasks whose lead was told their machine is away: the machine and the start of that spell. */
@@ -307,6 +308,8 @@ export class Tasks {
     // Read here, not in `run`, so nothing appended before `run` first waits is missed.
     this.cursor = events(hub).head();
     this.applied = this.cursor;
+    const removals = this.db.query<{ machine_id: MachineId; task_id: TaskId }, []>("SELECT machine_id, task_id FROM mac_removals");
+    for (const row of removals.all()) this.holdRemoval(row.task_id, row.machine_id);
   }
 
   private get db() {
@@ -2785,13 +2788,41 @@ export class Tasks {
     );
   }
 
+  pendingMacRemoval(machine: MachineId): (() => void) | undefined {
+    return this.macRemovals.get(machine);
+  }
+
+  reserveRemoval(taskId: TaskId, mac?: MachineId): (() => void) | undefined {
+    if (this.starting.has(taskId) || this.removing.has(taskId)) return undefined;
+    if (mac !== undefined) {
+      if (this.macRemovals.has(mac)) return undefined;
+      this.db.query("INSERT INTO mac_removals (machine_id, task_id) VALUES (?, ?)").run(mac, taskId);
+    }
+    return this.holdRemoval(taskId, mac);
+  }
+
+  private holdRemoval(taskId: TaskId, mac?: MachineId): () => void {
+    this.removing.add(taskId);
+    const release = () => {
+      if (mac !== undefined) {
+        if (this.macRemovals.get(mac) !== release) return;
+        this.db.query("DELETE FROM mac_removals WHERE machine_id = ? AND task_id = ?").run(mac, taskId);
+        this.macRemovals.delete(mac);
+      }
+      this.removing.delete(taskId);
+      if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
+    };
+    if (mac !== undefined) this.macRemovals.set(mac, release);
+    return release;
+  }
+
   async removeEndedWorktree(task: Task): Promise<boolean> {
     const { taskId } = task;
-    if (this.starting.has(taskId) || this.removing.has(taskId)) return false;
     const current = this.get(taskId);
     if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
     if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
-    this.removing.add(taskId);
+    const release = this.reserveRemoval(taskId);
+    if (!release) return false;
     try {
       slots(this.hub).release(taskId);
       await this.ports.removeWorktree(current.threadRef);
@@ -2804,8 +2835,7 @@ export class Tasks {
       return true;
     } finally {
       slots(this.hub).invalidateCheckout(current.threadRef);
-      this.removing.delete(taskId);
-      if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
+      release();
     }
   }
 

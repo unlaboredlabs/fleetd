@@ -214,6 +214,7 @@ export const LEFT_OUT: Record<string, string> = {
   chat_unanswered: "the unanswered check's facts on the old workspace's lead sessions: the new one checks its own",
   research_owed: "research answers owed to people of the old workspace: the new one owes from its own agents' results",
   lead_transcript_copies: "masked lead conversation copies live on disk beside the workspace database",
+  mac_removals: "outstanding folder removals belong to the old workspace's Mac connections",
   node_keys: "the machines' keys: each machine joins again",
   pair_codes: "open pairing and invite codes",
   project_checkouts: "local checkout paths on the old workspace's machines; rebuilt as machines link or leads move",

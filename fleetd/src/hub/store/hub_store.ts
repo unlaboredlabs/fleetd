@@ -143,6 +143,7 @@ export const MACHINE_KEEPS = [
   "usage_facts",
   "workstreams",
   "tasks",
+  "mac_removals",
   // What its agents wrote to each other: the person's audit, kept with the tasks it names.
   "agent_messages",
   "changes",

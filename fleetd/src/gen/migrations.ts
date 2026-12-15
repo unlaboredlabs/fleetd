@@ -247,6 +247,7 @@ import m243 from "../hub/store/migrations/202612131659_interrupted_lead.sql" wit
 import m244 from "../hub/store/migrations/202612131717_follow_up.sql" with { type: "text" };
 import m245 from "../hub/store/migrations/202612142017_ci_wait_kinds.sql" with { type: "text" };
 import m246 from "../hub/store/migrations/202612142027_order_payer_turn.sql" with { type: "text" };
+import m247 from "../hub/store/migrations/202612150051_mac_removals.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -496,4 +497,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612131717_follow_up", sql: m244 },
   { name: "202612142017_ci_wait_kinds", sql: m245 },
   { name: "202612142027_order_payer_turn", sql: m246 },
+  { name: "202612150051_mac_removals", sql: m247 },
 ];
