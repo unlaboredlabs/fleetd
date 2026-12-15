@@ -130,7 +130,7 @@ test("a call after an approved runner prompt returns the result without a second
   }
 });
 
-test("without a runner prompt a lead's call opens a card that outlives the turn and only a person can approve", async () => {
+test("without a runner prompt a lead's card survives a lead restart and only a person can approve", async () => {
   const kit = await rig();
   try {
     await kit.mode("yolo");
@@ -139,12 +139,15 @@ test("without a runner prompt a lead's call opens a card that outlives the turn 
     expect(sent).toMatchObject({ result: { pending: true, requestId: expect.any(String) } });
     const [card] = kit.a.listQuiet({ kind: "approval", states: ["open"] });
     expect(card?.permission?.preview?.input).toContain('"repo": "unlaboredlabs/fleetd-bench"');
+    kit.db.run("UPDATE leads SET thread_id = 'th-next' WHERE thread_id = 'th-lead'");
     await kit.tap(ada, card!.requestId, "deny");
     expect(kit.n.calls.some((call) => call.op === "repo_clone")).toBe(false);
     expect(kit.wakes).toContainEqual(expect.objectContaining({ text: expect.stringContaining("denied") }));
 
-    const proposed = await kit.send("th-lead", { op: "project_propose", title: "Bench" });
-    await onThreadEvent(kit.a, { seq: 2, at: AT, type: "thread.completed", machineId: "devbox", projectId: "notes", threadId: "th-lead", summary: "" });
+    const proposed = await kit.send("th-next", { op: "project_propose", title: "Bench" });
+    await onThreadEvent(kit.a, { seq: 2, at: AT, type: "thread.completed", machineId: "devbox", projectId: "notes", threadId: "th-next", summary: "" });
+    kit.a.expirePrompts(NOTES, "th-next");
+    kit.db.run("UPDATE leads SET thread_id = 'th-new' WHERE thread_id = 'th-next'");
     const [waiting] = kit.a.listQuiet({ kind: "approval", states: ["open"] });
     expect(proposed).toMatchObject({ result: { pending: true, requestId: waiting!.requestId } });
     expect(kit.made()).toEqual([]);
