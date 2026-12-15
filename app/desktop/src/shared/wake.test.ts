@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { carriesOnWords, heldWords, needsModel, restartNote, waitingFor, endedAt, atWork, wakeOf, wakePose, wakeWords, workingLine, type Wake, type WakeIn } from "./wake";
+import { carriesOnWords, chatWake, heldWords, needsModel, restartNote, waitingFor, endedAt, atWork, wakeOf, wakePose, wakeWords, workingLine, type Wake, type WakeIn } from "./wake";
 
 const T = Date.parse("2026-11-22T10:00:00.000Z");
 const iso = (ms: number) => new Date(T + ms).toISOString();
@@ -13,6 +13,16 @@ const some = (over: Partial<WakeIn>): Wake => {
 
 // W852: "all done?" sat beside a dot grid with no sign the bot had started.
 describe("the bot in the reply's place on every turn", () => {
+  test("the payer wait replaces the idle or stale bot until the held turn runs", () => {
+    const payerWait = "Waiting for Bo's Google account: at its limit until Wed 15:55 UTC.";
+    const orderWait = "Waiting for Ada's Claude accounts: none is connected.";
+    expect(chatWake(at({ orderWait }))).toEqual({ phase: "held", reason: orderWait });
+    const held = chatWake(at({ waiting: true, stale: true, payerWait, orderWait, asked: T, endedAt: T + 1 }));
+    expect(held && wakeWords(held, T)?.words).toBe(payerWait);
+    expect(chatWake(at({ waiting: true, working: true, orderWait }))).toEqual({ phase: "thinking" });
+    expect(chatWake(at({ working: true }))).toBeUndefined();
+  });
+
   const human = (ms: number) => ({ author: "human", state: "final", createdAt: iso(ms) });
   const lead = (ms: number, state = "final") => ({ author: "lead", state, createdAt: iso(ms) });
 

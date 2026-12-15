@@ -74,6 +74,8 @@ export interface WakeIn {
   readonly followUp?: boolean | undefined;
   /** The hub's word that the lead doesn't have it (`heldWords` of chat_send's leadWaiting): said even while it works. */
   readonly held?: string | undefined;
+  readonly payerWait?: string | undefined;
+  readonly orderWait?: string | undefined;
   /** Why the bot can't start (`heldWords` of Status's blocked reason): said only while its lead isn't at work. */
   readonly blocked?: string | undefined;
   /** That message came longer than START_STALE_MS ago on the hub's clock: a lead that hasn't started on it never will. */
@@ -185,6 +187,8 @@ const personWaits = (i: WakeIn): boolean => {
  * (wakeOf), as the island over the composer does.
  */
 export const chatWake = (i: WakeIn): Wake | undefined => {
+  if (i.payerWait && i.waiting) return { phase: "held", reason: i.payerWait };
+  if (i.orderWait && !i.working && !i.writing && !personWaits(i)) return { phase: "held", reason: i.orderWait };
   if (!personWaits(i)) return undefined;
   const w = wakeOf(i);
   return wakeShown(w) ? w : undefined;

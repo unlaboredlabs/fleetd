@@ -51,7 +51,8 @@ import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
 import { bindInput, recoveryQuestions, sentInput } from "../leads/inputs.ts";
-import { latestRun, sendRunId } from "../executor/sessions.ts";
+import { latestRun, sendRunId, turnRefusal } from "../executor/sessions.ts";
+import { turnPayer } from "../leads/payer.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
@@ -690,7 +691,11 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
       return { message: sent(hub, message, "turn") };
     }
     const started = await area.autoStart(r, first, first === undefined ? undefined : sentInput(hub, message));
-    if (started.kind === "held") return { message, waiting: waitingReason(started.error) };
+    if (started.kind === "held") {
+      const reason = started.error.message;
+      if (reason.startsWith("Waiting for ")) message = chat(hub).setDelivery(message, "queued", reason);
+      return { message, waiting: waitingReason(started.error) };
+    }
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
     if (area.records.handingOff(r)) return waiting();
     const lead = started.lead;
@@ -710,6 +715,11 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
             : "turn";
       return { message: sent(hub, message, delivery, chatReleased) };
     } catch (error) {
+      const payer = turnPayer(hub, r, sentInput(hub, message));
+      const refusal = payer && turnRefusal(hub, thread, payer);
+      if (refusal && error instanceof Error && error.message.endsWith(refusal.message)) {
+        return { message: chat(hub).setDelivery(chat(hub).byId(message.messageId) ?? message, "queued", refusal.message), waiting: refusal.message };
+      }
       return { message, waiting: notSentYet(error) };
     }
   } finally {
@@ -730,6 +740,7 @@ export function notSentYet(error: unknown): string {
 
 /** `go`'s answer, with why a message the offline queue took waits there: the chat shows it under the message. */
 function waits(hub: Hub, r: ProjectRef, gone: Gone): Gone {
+  if (gone.message.payerWait) return { message: gone.message };
   const runM = leads(hub).runMachineOf(r);
   const waiting =
     gone.waiting ??
@@ -1052,6 +1063,7 @@ export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
       writeQueue(hub).retireChat(thread, m.messageId);
       c.release(m);
       delete m.waitingOn;
+      delete m.payerWait;
       c.setTurnEnd(m, { turnStopped: true });
     }
   });

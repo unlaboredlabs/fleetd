@@ -90,6 +90,8 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
     followUp: followUpBy !== undefined && nowMs + (s.skewMs ?? 0) < followUpBy,
     idleKnown: chat?.leadIdleAt !== undefined,
     held: heldWords({ leadWaiting }),
+    payerWait: newest?.author === "human" ? newest.payerWait : undefined,
+    orderWait: chat?.orderWait,
     blocked: heldWords({ blocked: s.blocked?.[key] }),
     blockedWhy: s.blocked?.[key],
     stale,
