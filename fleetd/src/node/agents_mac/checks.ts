@@ -89,7 +89,7 @@ export function run(probe: Probe): MacHealth {
 /** What the person does at the Mac for Tailscale to come back by itself after a restart: VPN On Demand, which macOS
  * keeps through a shutdown (the app's own Launch at login doesn't stick on its standalone variant, tailscale#18042). */
 export const TAILSCALE_FIX =
-  "At the Mac, connect Tailscale from its menu bar icon, then in Tailscale's Settings turn VPN On Demand on, so it connects by itself after a restart";
+  "Open Tailscale, choose Connect, then turn on VPN On Demand in Tailscale settings to reconnect after a restart";
 
 /**
  * The Mac's Tailscale, where it has one: its simulators reach a server on another machine of the tailnet (a demo on
@@ -101,7 +101,7 @@ export function tailscaleChecks(t: LocalTailscale | undefined): MacCheck[] {
   const cost = "so its simulators can't reach servers on the tailnet, such as a demo server on another machine";
   if (t.running) return [check("tailscale", "ok", `Tailscale is connected${t.device ? ` as ${t.device}` : ""}: simulators reach servers on the tailnet.`)];
   if (t.state === "NeedsLogin" || t.state === "NeedsMachineAuth") {
-    return [check("tailscale", "warn", `Tailscale on this Mac is logged out (${t.state}), ${cost}.`, { label: "At the Mac, log in to Tailscale from its menu bar icon" })];
+    return [check("tailscale", "warn", `Tailscale on this Mac is logged out (${t.state}), ${cost}.`, { label: "Open Tailscale and choose Log In" })];
   }
   const said = t.state === "Stopped" ? "Tailscale is stopped on this Mac" : `Tailscale isn't connected on this Mac${t.state ? ` (it says ${t.state})` : ""}`;
   return [check("tailscale", "warn", `${said}, ${cost}.`, { label: TAILSCALE_FIX })];
