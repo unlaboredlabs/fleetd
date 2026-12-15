@@ -588,7 +588,7 @@ export class Reviews implements ReviewGate {
       return;
     }
     if (!row) {
-      if (task.state === "done") slot.failure = "Review ended without a verdict.";
+      if (task.state === "done" && this.host.waitingOn?.(taskId) === undefined) slot.failure = "Review ended without a verdict.";
       return;
     }
     const v = scopedVerdict(JSON.parse(row.data), row.n, slot);

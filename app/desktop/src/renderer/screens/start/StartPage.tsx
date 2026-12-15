@@ -88,7 +88,7 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
           <Text as="h1" size="xl" strong className={s.title}>
             {view.who === "owner" ? "Get started" : `Welcome to ${view.team}`}
           </Text>
-          {view.who === "owner" ? (
+          {view.who === "owner" && open === "repo" ? (
             <Text as="p" tone="quiet" className={s.lead}>
               Pick a repo, and fleetd tells you what it would do first.
             </Text>
@@ -204,7 +204,7 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
         </Text>
       ) : step.none === true ? (
         <div className={s.none}>
-          <Text tone="quiet">fleetd&apos;s GitHub App can&apos;t see any of your repositories yet.</Text>
+          <Text tone="quiet">Signed in to GitHub. No repositories connected.</Text>
           <Button variant="link" onClick={actions.onGithubRepos}>
             Choose repositories
           </Button>
@@ -256,6 +256,7 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
 function Github({ step, actions, withoutRepo = false }: { step: GithubStep; actions: StartActions; withoutRepo?: boolean }) {
   // This tab leaves for GitHub's page and comes back here: the button says so while it goes.
   const going = step.at === "waiting";
+  const signedIn = step.at === "todo" && step.signedIn === true;
   if (step.at === "requested") {
     return (
       <>
@@ -269,7 +270,7 @@ function Github({ step, actions, withoutRepo = false }: { step: GithubStep; acti
   return (
     <>
       <Text as="p" tone="quiet">
-        Choose on GitHub which repositories fleetd may work on. You come straight back here.
+        {signedIn ? "Signed in to GitHub. No repositories connected." : "Choose on GitHub which repositories fleetd may work on. You come straight back here."}
       </Text>
       {step.at === "todo" && step.error !== undefined ? (
         <span role="alert">
@@ -279,8 +280,8 @@ function Github({ step, actions, withoutRepo = false }: { step: GithubStep; acti
         </span>
       ) : null}
       <div className={s.actions}>
-        <Button variant="primary" size="md" icon={<GithubMark />} disabled={going} onClick={actions.onGithub}>
-          {going ? githubWait() : "Connect GitHub"}
+        <Button variant="primary" size="md" icon={<GithubMark />} disabled={going} onClick={signedIn ? actions.onGithubRepos : actions.onGithub}>
+          {going ? githubWait() : signedIn ? "Choose repositories" : "Connect GitHub"}
         </Button>
         {withoutRepo ? (
           <Button variant="quiet" size="md" disabled={going} onClick={() => actions.onPick?.(null)}>
@@ -339,8 +340,12 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
   const blocked = (buying && !run.canBuy) || (run.at === "own" && !runReady(run));
   return (
     <>
-      <Text as="p">{repo === null ? "Your bot starts empty. Tell it what you'd like to build." : `Your bot reads ${repo} and tells you what it would do first.`}</Text>
-      <Merges merges={view.merges} actions={actions} />
+      {repo === null ? null : (
+        <>
+          <Text as="p">{`Your bot reads ${repo} and tells you what it would do first.`}</Text>
+          <Merges merges={view.merges} actions={actions} />
+        </>
+      )}
       <Run run={run} actions={actions} />
       <Problem>{start.at === "todo" ? start.error : undefined}</Problem>
       {adding ? (
@@ -352,7 +357,7 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
       ) : blocked ? null : (
         <div className={s.actions}>
           <Button variant="primary" size="md" disabled={checkout} onClick={actions.onStart}>
-            {checkout ? "Opening checkout…" : buying ? "Subscribe and start" : start.at === "todo" && start.error !== undefined ? "Try again" : "Start"}
+            {checkout ? "Opening checkout…" : buying ? "Subscribe and start" : start.at === "todo" && start.error !== undefined ? "Try again" : repo === null ? "Start chatting" : "Start"}
           </Button>
           {buying ? (
             <Button variant="quiet" size="md" disabled={checkout} onClick={() => actions.onOwn?.(true)}>

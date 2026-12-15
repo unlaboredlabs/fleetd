@@ -548,6 +548,43 @@ test("the train retries a failed shared-account launch but keeps the other revie
   expect(openFindings(fixture.run())).toHaveLength(1);
 });
 
+for (const wait of ["a Monitor (tests)", "wait_ci on https://github.com/acme/shop/actions/runs/123"]) {
+  test(`a reviewer waiting on ${wait} can report when it wakes`, async () => {
+    const { k, start, change, run, reviews, report } = lab();
+    k.host.picked.length = 1;
+    await start();
+    const reviewer = k.host.tasks.get("T50")!;
+    reviewer.state = "done";
+    k.host.waits.set("T50", wait);
+    await reviews.handle({ seq: 1, eventType: "task.completed", data: { taskId: "T50" } });
+    expect(run().slots[0]!.failure).toBeUndefined();
+    expect(run().pending).toBeUndefined();
+    expect(reviews.gateReady(change())).toBe(false);
+
+    k.host.waits.delete("T50");
+    reviewer.state = "running";
+    await report("T50");
+    expect(reviews.gateReady(change())).toBe(true);
+    expect(k.host.spawns).toHaveLength(1);
+  });
+}
+
+test("a reviewer whose Monitor is lost without waking it still fails for the missing verdict", async () => {
+  const fixture = lab();
+  const { k, start, change, run } = fixture;
+  k.host.picked.length = 1;
+  await start();
+  k.host.tasks.get("T50")!.state = "done";
+  k.host.waits.set("T50", "a Monitor");
+  await fixture.reviews.again(change());
+  expect(run().pending).toBeUndefined();
+  k.host.waits.delete("T50");
+  fixture.restart();
+  await fixture.reviews.again(change());
+  expect(run().pending?.kind).toBe("failure");
+  expect(run().slots[0]!.failure).toBe("Review ended without a verdict.");
+});
+
 for (const state of ["failed", "done", "cancelled"]) {
   test(`when a review ends without a verdict (${state}), no finding is refuted; only the missing slot retries`, async () => {
     const l = lab();
