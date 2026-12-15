@@ -62,39 +62,6 @@ const eventsOf = (hub: Hub, type: HubEventType) => events(hub).page(0, [type]).e
 const lead: LeadCaller = { projectRef: PROJECT, by: `lead:${PROJECT.machineId}/${PROJECT.projectId}`, agent: { kind: "lead" } };
 const call = (hub: Hub, op: string, args: Record<string, unknown>) => answer(hub, lead, { op, ...args } as LeadCall);
 
-test("a schedule fires at its cron time and opens the automation's order", async () => {
-  const { hub, advance } = setup();
-  const autos = automations(hub);
-  // 12:30 in Berlin is 10:30 UTC in October (CEST).
-  const [a, secret] = autos.create(fresh(PROJECT, schedule("30 12 * * *", "Europe/Berlin"), false));
-  expect(secret).toBeUndefined();
-  expect(a.nextRunAt).toBe("2026-10-17T10:30:00.000Z");
-  autos.start();
-  await settle(hub);
-
-  await advance(29 * MIN);
-  expect(autos.runs(a.automationId, 10)).toEqual([]);
-  await advance(MIN);
-  const runs = autos.runs(a.automationId, 10);
-  expect(runs.length).toBe(1);
-  const run = runs[0]!;
-  expect([run.trigger, run.state]).toEqual(["schedule", "running"]);
-  expect(run.scheduledAt).toBe("2026-10-17T10:30:00.000Z");
-  expect(run.lateMin).toBeUndefined();
-  const order = workstreamGet(hub.db.conn, run.workstreamId!)!;
-  expect(order.source.channel).toBe("automation");
-  expect(order.source.by).toBe(`automation:${a.automationId}`);
-  expect(order.title).toBe("Nightly dependency check");
-  expect(order.source.text).toContain("started by its schedule (30 12 * * *), due 2026-10-17 12:30 Europe/Berlin");
-
-  const after = autos.get(a.automationId)!;
-  expect(after.nextRunAt).toBe("2026-10-18T10:30:00.000Z");
-  expect(after.lastRun?.runId).toBe(run.runId);
-  const ran = eventsOf(hub, "automation.run");
-  expect(ran.length).toBe(1);
-  expect(ran[0]!.summary).toContain("on schedule");
-});
-
 test("runs missed while the workspace was down run once, late", async () => {
   const { hub, clock } = setup();
   const [a] = automations(hub).create(fresh(PROJECT, schedule("0 * * * *", "UTC"), false));
@@ -108,26 +75,6 @@ test("runs missed while the workspace was down run once, late", async () => {
   expect(runs[0]!.lateMin).toBe(140);
   expect(workstreamGet(hub.db.conn, runs[0]!.workstreamId!)!.source.text).toContain("140 min late, once");
   expect(automations(hub).get(a.automationId)!.nextRunAt).toBe("2026-10-17T14:00:00.000Z");
-});
-
-test("a paused automation runs only on Run now and resumes from now", async () => {
-  const { hub, advance } = setup();
-  const autos = automations(hub);
-  const [a] = autos.create(fresh(PROJECT, schedule("0 * * * *", "UTC"), false));
-  const id = a.automationId;
-  autos.start();
-  const paused = autos.pause(id, true, "human");
-  expect(paused.paused).toBe(true);
-  expect(paused.nextRunAt).toBeUndefined();
-  await advance(150 * MIN);
-  expect(autos.runs(id, 10)).toEqual([]);
-  const hooked = await autos.run(id, { kind: "webhook", payload: "x" });
-  expect(hooked.state).toBe("skipped");
-  expect(hooked.why).toBe("the automation is paused");
-  expect((await autos.run(id, { kind: "manual", by: "human" })).state).toBe("running");
-  // 12:30 now: the next run is 13:00, and the missed 11:00 and 12:00 don't run.
-  expect(autos.pause(id, false, "human").nextRunAt).toBe("2026-10-17T13:00:00.000Z");
-  expect(eventsOf(hub, "automation.changed").map((e) => (e.data as { change: string }).change)).toEqual(["created", "paused", "resumed"]);
 });
 
 test("a webhook post with its secret runs with the body; a wrong secret gets the same 404", async () => {

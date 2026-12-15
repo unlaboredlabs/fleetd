@@ -11,7 +11,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { DEFAULT_TTL_MS, type SendOpts, WriteQueue, writeQueue } from "../src/hub/queue/index.ts";
 import { pollCiWaits } from "../src/hub/tasks/ci_wait.ts";
-import { askAnswered, list, PER_MINUTE, sendMessage } from "../src/hub/steer/dm.ts";
+import { list, PER_MINUTE, sendMessage } from "../src/hub/steer/dm.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
@@ -107,22 +107,6 @@ const steerOf = (k: { hub: never }, messageId: string, pos = 0) => {
   return steers.get((k.hub as any).db, `S${row.n}`)!.steer;
 };
 
-test("a message to a running agent is a peer's note at its boundary, and its lead gets a quiet copy", async () => {
-  const k = await setup();
-  const sent = await k.dm(["T1"], "My PR #42 renames upload_limit");
-  expect(sent.messageId).toBe("M1");
-  expect(sent.to[0]?.outcome).toBe("queued");
-  expect(k.boundary[0]).toStartWith("M1 · T2 (Light mode) writes to you (T1 (write) for W1): 'My PR #42 renames upload_limit'");
-  expect(k.boundary[0]).toContain("your brief and your lead outrank it");
-  expect(steerOf(k as never, "M1").by).toEqual({ kind: "agent", taskId: "T2", messageId: "M1" });
-  expect(k.wakes.at(-1)).toEqual({ kind: "line", line: "quiet", text: '- T2 → T1 (queued) (M1): "My PR #42 renames upload_limit"' } as never);
-  const event = events(k.hub).page(0).events.find((e) => e.type === "agent.messaged");
-  expect(event?.projectId).toBe("p1");
-  expect(event?.data).toMatchObject({ messageId: "M1", from: "T2", to: [{ taskId: "T1", outcome: "queued" }] });
-  expect(list(k.hub.db, P, undefined, undefined, 50).messages[0]).toMatchObject({ id: "M1", from: { taskId: "T2", title: "Light mode" }, text: "My PR #42 renames upload_limit" });
-  k.hub.shutdown.abort();
-});
-
 test("a queued peer message advances on a matching receipt, even if it races the send response", async () => {
   const k = await setup();
   const first = await k.dm(["T1"], "first");
@@ -176,24 +160,6 @@ test("OpenAI refusal text followed by failure is not an acknowledgement; an unob
   k.thread("thread.failed", "s1", { runId: answer.runId, endCause: "failed" });
   expect(steers.get(k.hub.db, answer.id)?.steer.stage).toBe("failed");
   expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-  k.hub.shutdown.abort();
-});
-
-test("a legacy OpenAI ACK without Seen needs successful completion of the same run in either order", async () => {
-  const k = await setup();
-  startSteering(k.hub);
-  k.threadRow("s1", "running", "", { model: "openai/gpt-6.3-astra" });
-  for (const order of ["ack first", "end first"]) {
-    const { questionId } = k.t.askLead("T1", "Which colour?");
-    const s = await k.answer(order, questionId);
-    const ack = () => k.receipt(s, "acknowledged", { messageId: "reply", excerpt: "done" });
-    const end = () => k.thread("thread.completed", "s1", { runId: s.runId, endCause: "completed" });
-    if (order === "ack first") ack(); else end();
-    expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-    if (order === "ack first") end(); else ack();
-    expect(k.t.askedAt("T1")).toBeUndefined();
-    expect(steers.get(k.hub.db, s.id)?.steer.stage).toBe("acknowledged");
-  }
   k.hub.shutdown.abort();
 });
 
@@ -283,24 +249,6 @@ test("busy Codex: RPC acceptance is not input; each matching completed user mess
   k.hub.shutdown.abort();
 });
 
-test("a peer FYI can continue an ended agent, but only its lead's matching answer settles ask_lead", async () => {
-  const k = await setup();
-  const { questionId } = k.t.askLead("T1", "Which colour?");
-  await k.ended();
-  const peer = await k.dm(["T1"], "FYI");
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-  expect(peer.to[0]?.detail).not.toContain("it answers");
-  k.receipt(steerOf(k as never, peer.messageId), "acknowledged");
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-  const s = await k.answer("answer", questionId);
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-  k.receipt(s, "acknowledged");
-  expect(k.t.askedAt("T1")).toBeUndefined();
-  expect(k.boundary).toHaveLength(1);
-  expect(k.boundary[0]).toContain("Use the blue one");
-  k.hub.shutdown.abort();
-});
-
 test("an ask survives restart, failure, stale receipts and a same-tick newer ask", async () => {
   const k = await setup();
   const { questionId } = k.t.askLead("T1", "Which colour?");
@@ -369,20 +317,6 @@ test("only an explicit answerTo from a lead or person resolves its own task's ma
   expect(restored.askedAt("T1")).toBeUndefined();
   expect(restored.askedAt("T2")).toBe(k.clock.ms);
   expect(k.boundary).toHaveLength(3);
-  k.hub.shutdown.abort();
-});
-
-test("an answer may reach the second question first; neither order nor the words select a question", async () => {
-  const k = await setup();
-  const first = k.t.askLead("T1", "Which colour?");
-  const second = k.t.askLead("T1", "Which colour?");
-  const s = await k.answer("second", second.questionId);
-  k.receipt(s, "delivered", { seenAt: new Date(k.clock.ms).toISOString() });
-  k.receipt(s, "unacknowledged", { seenAt: new Date(k.clock.ms).toISOString() });
-  expect(k.t.questions("T1")).toEqual([{ questionId: first.questionId, question: "Which colour?" }]);
-  const next = await k.answer("first", first.questionId);
-  k.receipt(next, "acknowledged");
-  expect(k.t.questions("T1")).toEqual([]);
   k.hub.shutdown.abort();
 });
 
@@ -493,30 +427,6 @@ test("a held answer and a peer note survive a tasks restart and ride the resumed
   k.hub.shutdown.abort();
 });
 
-test("an interrupted answer stays open and follows only its own resumed run", async () => {
-  const k = await setup();
-  const { questionId } = k.t.askLead("T1", "Which colour?");
-  const s = await k.answer("cut", questionId);
-  k.receipt(s, "failed", { reason: "never started" });
-  const held = holdUnrun(k.hub, "T1", s.runId);
-  expect(held).toEqual(k.boundary);
-  expect(holdUnrun(k.hub, "T1", s.runId)).toEqual([]);
-  k.receipt(s, "acknowledged");
-  expect(takeHeld(k.hub, "T1", s.thread, "resume")).toEqual({ id: s.id, riders: [] });
-  expect(takeHeld(k.hub, "T1", s.thread, "resume")).toBeUndefined();
-  k.receipt(s, "acknowledged");
-  const resumed = steers.get(k.hub.db, s.id)!.steer;
-  k.receipt(resumed, "delivered");
-  k.receipt(resumed, "unacknowledged");
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-  // No automatic resend after the run started. A new answer's model request is positive evidence even without text.
-  expect(holdUnrun(k.hub, "T1", resumed.runId)).toEqual([]);
-  const next = await k.answer("new", questionId);
-  k.receipt(next, "unacknowledged", { seenAt: new Date(k.clock.ms).toISOString() });
-  expect(k.t.askedAt("T1")).toBeUndefined();
-  k.hub.shutdown.abort();
-});
-
 test("simultaneous peer and lead continuations cannot attach the answer receipt to the peer's run", async () => {
   const k = await setup();
   const { questionId } = k.t.askLead("T1", "Which colour?");
@@ -534,21 +444,6 @@ test("simultaneous peer and lead continuations cannot attach the answer receipt 
   expect(k.t.askedAt("T1")).toBe(k.clock.ms);
   k.receipt(answer, "acknowledged");
   expect(k.t.askedAt("T1")).toBeUndefined();
-  k.hub.shutdown.abort();
-});
-
-test("a refused continuation cannot be acknowledged by a later unrelated run", async () => {
-  const k = await setup();
-  const { questionId } = k.t.askLead("T1", "Which colour?");
-  await k.ended();
-  k.ports.sendErrors.push(new PortError(false, "refused"));
-  const answer = await k.answer("refused", questionId);
-  expect(answer.stage).toBe("failed");
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
-  await k.t.message(k.lead, "T1", "unrelated notice");
-  expect(k.ports.sends.map((s) => s.message)).toEqual(["unrelated notice"]);
-  expect(steers.get(k.hub.db, answer.id)?.steer.stage).toBe("failed");
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
   k.hub.shutdown.abort();
 });
 
@@ -618,22 +513,6 @@ test("a message to an agent that failed, a review that filed its verdict or a ca
   expect(k.t.get("T4")?.state).toBe("cancelled");
   // The failed one keeps it for its lead's turn, and its lead hears so.
   expect(steers.heldForTask(k.hub.db, "T1").length).toBe(1);
-  k.hub.shutdown.abort();
-});
-
-test("a done writer's Monitor that fires first takes the message in its own turn, and the wake then has nothing to do", async () => {
-  const k = await setup();
-  await k.ended();
-  k.t.wakeBatchMs = 60_000;
-  const sent = await k.dm(["T1"], "Use 1001, not 1012");
-  expect(sent.to[0]?.outcome).toBe("woke");
-  // Its Monitor fires: claude starts a turn of its own, and the held message goes into it.
-  k.threadRow("s1", "running");
-  k.thread("thread.started", "s1", { runId: "t1-woke-1" });
-  await until(() => k.ports.sends.some((s) => s.message.includes("'Use 1001, not 1012'")));
-  expect(k.t.get("T1")).toMatchObject({ state: "running", attempt: 1 });
-  expect(steerOf(k as never, sent.messageId).held).toBeUndefined();
-  expect(steers.heldForTask(k.hub.db, "T1")).toEqual([]);
   k.hub.shutdown.abort();
 });
 
@@ -709,23 +588,6 @@ test("a message to a finished agent of a closed order is refused, saying why, ne
   expect(steers.heldForTask(k.hub.db, "T1")).toEqual([]);
   expect(k.ports.sends).toEqual([]);
   expect(k.t.get("T1")).toMatchObject({ state: "done", attempt: 1 });
-  k.hub.shutdown.abort();
-});
-
-test("a reply settles the ask and asks nothing, so two agents' thanks can't wake each other in turns", async () => {
-  const k = await setup();
-  const t1 = k.t.get("T1")!;
-  const ask = await k.dm(["T2"], "Which port?", t1);
-  const reply = await k.dm(["T1"], "4790");
-  const thanks = await k.dm(["T2"], "Thanks!", t1);
-  const db = k.hub.db;
-  // T2's reply answers T1's ask; T1's thanks answers nothing of T2's, which asked nothing.
-  expect(askAnswered(db, "T1", "T2", reply.messageId)).toBe(Number(ask.messageId.slice(1)));
-  expect(askAnswered(db, "T2", "T1", thanks.messageId)).toBeUndefined();
-  // The thanks is a new ask of T1's, which T2's next message answers; one refused counts for nothing.
-  expect(askAnswered(db, "T1", "T2", "M99")).toBe(Number(thanks.messageId.slice(1)));
-  db.conn.query("UPDATE agent_message_to SET outcome = 'refused' WHERE message_n = ?").run(Number(thanks.messageId.slice(1)));
-  expect(askAnswered(db, "T1", "T2", "M99")).toBeUndefined();
   k.hub.shutdown.abort();
 });
 

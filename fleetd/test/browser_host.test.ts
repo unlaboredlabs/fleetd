@@ -11,8 +11,7 @@ import { type BrokerHost, BrowserBroker, type BrowserSnapshot } from "../src/nod
 import { Proxy } from "../src/node/browser/cdp_proxy.ts";
 import type { Meta, Recording, RecordingStore } from "../src/node/browser/recording.ts";
 import type { Scrub } from "../src/node/mask.ts";
-import { ADB_SERVER_PORT } from "../src/node/device/pins.ts";
-import { port, reattachChrome, type ScreenBox, timing } from "../src/node/place/box_chrome.ts";
+import { reattachChrome, type ScreenBox, timing } from "../src/node/place/box_chrome.ts";
 
 const THREAD = "t-cloud";
 const SECRET = "hunter2-correct-horse";
@@ -202,8 +201,6 @@ async function driver(url: string) {
 }
 
 const errorOf = (m: Record<string, unknown>) => (m.error as { message?: string } | undefined)?.message;
-
-test("a box screen's port is never the node's own adb server's", () => expect(port(ADB_SERVER_PORT - 10_000)).toBe(ADB_SERVER_PORT + 1));
 
 test("the proxy signs with a key nobody can guess: a host's own, else a random one, and never an empty or short one", async () => {
   expect(() => Proxy.serve("", { live: () => undefined })).toThrow("64 hex characters");

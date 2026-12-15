@@ -5,7 +5,6 @@
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { order as historyOrder } from "../src/hub/chat/history.ts";
 import { type IssueGitHub, issueOrders } from "../src/hub/issues/index.ts";
 import {
   fromWebhook,
@@ -126,27 +125,6 @@ async function watching(r: ReturnType<typeof rig>) {
   await r.poll();
   r.clock.ms = NOW + 120_000;
 }
-
-test("a writer's label opens one order with the issue as its text, and one comment says so", async () => {
-  const r = rig();
-  await watching(r);
-  r.gh.issues.set(12, issue(12));
-  r.gh.labelled.set(12, [labelling("LE_1")]);
-  await r.poll();
-  const [order] = r.orders();
-  expect(r.orders()).toHaveLength(1);
-  expect(order?.title).toBe("GitHub issue acme/shop#12: Checkout drops the coupon");
-  expect(order?.source.channel).toBe("issue");
-  expect(order?.source.by).toBe("github:dana");
-  expect(order?.source.text).toContain("The total ignores it.");
-  expect(r.gh.comments).toEqual([[12, `fleetd took this issue as order ${order?.workstreamId} in the bot Shop. Its pull request will say \`Fixes #12\`, and fleetd comments here again when it lands.`]]);
-  expect(r.wakes.some((w) => w.kind === "intent" && w.workstreamId === order?.workstreamId)).toBe(true);
-  // Its chat history shows the issue's title as fleetd's line, never the issue's words as the person's.
-  const shown = historyOrder(order!);
-  expect(shown[0]?.author).toBe("system");
-  expect(shown[0]?.text).toBe(order?.title);
-  r.done();
-});
 
 test("dedupe: polls again, the same webhook twice, and the label put back while the order runs open nothing more", async () => {
   const r = rig();

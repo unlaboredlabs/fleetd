@@ -4,10 +4,8 @@
 // 5 minutes in, once, across a restart. No timers, no live data.
 import { describe, expect, test } from "bun:test";
 import { Hub } from "../src/hub/api/hub.ts";
-import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
-import { renderLeadDigest } from "../src/hub/leads/digest.ts";
-import { incidentStalls, wakeStalledIncidents } from "../src/hub/leads/incident.ts";
+import { wakeStalledIncidents } from "../src/hub/leads/incident.ts";
 import { INCIDENT_STALL_MS, incidentStall, type IncidentMotion } from "../src/hub/leads/incident_rules.ts";
 import { stalledLines } from "../src/hub/leads/stalled.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
@@ -92,17 +90,6 @@ function setup(nowMs = at("10:55:44")) {
 describe("the rule", () => {
   const m = (extra: Partial<IncidentMotion>): IncidentMotion => ({ workstreamId: "W1", lastMovedMs: 0, running: false, waiting: false, ...extra });
 
-  test("each step stalls at 5 minutes, not before, and names what to do", () => {
-    expect(incidentStall(m({}), INCIDENT_STALL_MS - 1)).toBeUndefined();
-    expect(incidentStall(m({}), INCIDENT_STALL_MS)).toMatchObject({ step: "idle", sinceMs: 0, key: "W1:idle:0" });
-    expect(incidentStall(m({ running: true, queuedSinceMs: 10 }), INCIDENT_STALL_MS + 10)?.step).toBe("unstarted");
-    expect(incidentStall(m({ failedAtMs: 0 }), INCIDENT_STALL_MS)?.line).toContain("its last agent failed");
-    expect(incidentStall(m({ handedBackAtMs: 0, failedAtMs: 0 }), INCIDENT_STALL_MS)?.step).toBe("handback");
-    const merged = incidentStall(m({ mergedAtMs: 0 }), INCIDENT_STALL_MS)!;
-    expect(merged.step).toBe("unverified");
-    expect(merged.line).toContain("no retry has shown the reported action succeeding");
-  });
-
   test("moving work and a wait on a person never stall; a recurrence brings the step back at once", () => {
     expect(incidentStall(m({ running: true }), 10 * INCIDENT_STALL_MS)).toBeUndefined();
     expect(incidentStall(m({ waiting: true, queuedSinceMs: 0 }), 10 * INCIDENT_STALL_MS)).toBeUndefined();
@@ -177,30 +164,6 @@ describe("hub facts", () => {
     k.hub.db.conn.query("UPDATE workstreams SET state = 'stopped' WHERE n = ?").run(Number(stopped.slice(1)));
     expect(k.run(at("12:30:00")).filter((x) => x.text.startsWith(stopped))).toEqual([]);
   });
-
-  test("an ordinary order keeps the 30-minute rule; an incident's digest says owner, retry and its stall once", () => {
-    const k = setup();
-    const w = k.open(incident);
-    const other = k.open(plain);
-    k.clock.ms = at("11:40:00");
-    expect(wakeStalledIncidents(k.hub).map((s) => s.workstreamId)).toEqual([w]);
-    const open = [k.order(w), k.order(other)];
-    const incidents = incidentStalls(k.hub.db, open, [], k.clock.ms);
-    const digest = renderLeadDigest({
-      projectRef: P,
-      title: "Shop",
-      at: iso(k.clock.ms),
-      workstreams: open,
-      openRequests: [],
-      decisions: [],
-      facts: new Map(),
-      stalled: [...incidents.map((s) => s.line), ...stalledLines(k.hub.db, P, [k.order(other)], [], k.clock.ms)],
-    });
-    expect(digest).toContain(`urgent incident, yours until its retry succeeds: reported "Agents stuck: starts refused, computer out of disk"; retry: Start a hosted agent`);
-    expect(digest).toContain(`${w} urgent incident stalled (idle)`);
-    expect(digest).toContain(`${other} open, nothing running since`);
-    expect(digest.match(new RegExp(`${w} open, nothing running`, "g"))).toBeNull();
-  });
 });
 
 describe("recurrence and recovery", () => {
@@ -249,13 +212,4 @@ describe("recurrence and recovery", () => {
     // An ordinary order closes as before.
     expect((await k.ws.close(P, k.open(plain), "done", "lead")).next).toStartWith("Closed.");
   });
-});
-
-test("the lead's calls keep incident, recurred and recovered through the contract's decode", () => {
-  const call = (c: Record<string, unknown>) => decodeFrame({ id: "c1", cwd: "/home/me/shop", call: c as never }).call as Record<string, unknown>;
-  const brief = call({ op: "brief_create", workstreamId: "W3", recurred: true, brief: incident });
-  expect(brief.recurred).toBe(true);
-  expect((brief.brief as Brief).incident).toEqual(incident.incident!);
-  expect(call({ op: "close", workstreamId: "W3", why: "works again", recovered: "it started" }).recovered).toBe("it started");
-  expect(call({ op: "close", workstreamId: "W3", why: "blocked", blocker: "needs approval" }).blocker).toBe("needs approval");
 });

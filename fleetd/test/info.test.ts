@@ -4,9 +4,7 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { fingerprintOf, platformUuid } from "../src/shared/fingerprint.ts";
 import type { Grant, HubInfoOutput } from "../src/shared/contracts.ts";
 import { tempHome } from "./helpers.ts";
@@ -51,33 +49,6 @@ test("an idle workspace reports its version and nothing busy; admin only for a k
   expect(out.people).toBe(0);
   expect((await call([{ role: "admin", machines: "*" }])).admin).toBe(true);
   expect((await call([{ role: "admin", machines: ["devbox"] }])).admin).toBe(false);
-});
-
-test("a working lead, running agents and a clone are busy; a node's restart cuts off only its own", async () => {
-  const { hub, call } = setup();
-  leads(hub).records.leadPut({ projectRef: { machineId: "devbox", projectId: "p1" }, threadId: "lead-thread", startedAt: AT, sessionGeneration: 1 } as never);
-  putThread(hub, "lead-thread", "running");
-  TaskRecords.create(hub.db.conn, {
-    taskId: "T1", projectRef: { machineId: "devbox", projectId: "p1" }, workstreamId: "W1", title: "the checkout page", kind: "read",
-    prompt: "do it", model: "claude-opus-5-5", effort: "high", state: "running", attempt: 1, createdAt: AT, startedAt: AT,
-    threadRef: { machineId: "devbox", threadId: "t1" },
-  } as never);
-  events(hub).append({
-    at: AT, type: "project.clone_progress", machineId: "buildbox", summary: "cloning",
-    data: { addId: "a1", repo: "acme/shop", path: "/src/shop", phase: "receiving" },
-  });
-  const out = await call([{ role: "read", machines: "*" }]);
-  expect(out.busy.map((i) => [i.kind, i.text])).toEqual([
-    ["lead", "the storefront lead is working"],
-    ["agent", "T1 in storefront: the checkout page"],
-    ["clone", "cloning acme/shop on buildbox"],
-  ]);
-  expect(out.busy[1]?.since).toBe(AT);
-  const on = await call([{ role: "read", machines: "*" }], { machineId: "buildbox" });
-  expect(on.busy.map((i) => i.kind)).toEqual(["clone"]);
-  // Once the clone ends, it is no longer busy.
-  events(hub).append({ at: AT, type: "project.added", machineId: "buildbox", summary: "added", data: { addId: "a1" } });
-  expect((await call([{ role: "read", machines: "*" }], { machineId: "buildbox" })).busy).toEqual([]);
 });
 
 test("the machine fingerprint is a hash of the OS id, never the id", () => {

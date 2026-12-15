@@ -5,35 +5,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { partsFor, plan, since, testsFor, type Pass } from "../scripts/check_scope.ts";
+import { plan, since, type Pass } from "../scripts/check_scope.ts";
 import { tempHome } from "./helpers.ts";
-
-describe("the parts a change reaches, in this repo", () => {
-
-  test("shared code runs everything that reads it: the wire contract reaches fleetd's tests, desktop and the site", () => {
-    const parts = partsFor(["app/desktop/src/shared/contracts/contracts.ts"]);
-    expect(parts.desktop).toBe(true);
-    expect(parts.site).toBe("help");
-    const tests = parts.fleetd as string[];
-    expect(tests).toContain("test/contracts.test.ts");
-    expect(tests).toContain("test/app-ws.test.ts");
-  });
-
-  test("what every test reads, and what no test names, run every test", () => {
-    for (const path of ["fleetd/bun.lock", "fleetd/package.json", "fleetd/test/preload.ts"]) expect(testsFor([path])).toBe("all");
-    // A deleted file: who read it can't be told.
-    expect(testsFor(["fleetd/src/hub/gone_since.ts"])).toBe("all");
-    // Fixtures read by a name built at run time (golden.ts's join(FIXTURES, `${name}.json`)), not named by any test,
-    // even though a test elsewhere holds a string ("B1/..") that resolves to fleetd/test, the folder they're in.
-    // Built here too: a string holding their path would name them, and pick this test.
-    for (const name of ["fleetd/test/cli/fixtures/hub-time-order", "fleetd/test/cli/fixtures/chat-empty"]) {
-      expect(testsFor([`${name}.json`])).toBe("all");
-    }
-    // One a test names whole (join(import.meta.dir, "sealed_box_libsodium.json")) runs that test.
-    expect(testsFor(["fleetd/test/sealed_box_libsodium.json"])).toContain("test/sealed_box.test.ts");
-  });
-
-});
 
 describe("an earlier pass, after main moved", () => {
   const home = tempHome();

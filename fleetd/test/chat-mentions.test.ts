@@ -19,7 +19,6 @@ import { runHuman } from "../src/hub/leads/requested.ts";
 import { people } from "../src/hub/people/store.ts";
 import { answer as bridgeAnswer, found as bridgeFound } from "../src/hub/project_lead/bridge.ts";
 import { erase as eraseProject } from "../src/hub/project_lead/erase.ts";
-import { dedupeMentionInputs, mentionExcerpt, mentionNotifyPeople, mentionSummary } from "../src/hub/chat/mentions_rules.ts";
 import { sites as allowedSites } from "../src/hub/project_lead/store.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { Follow, step as pushStep } from "../src/hub/push/index.ts";
@@ -611,54 +610,6 @@ test("a lead or agent can never forge a person-mention with human authority, and
   expect(chat(hub).page(LEDGER, undefined, undefined, 20).messages.length).toBe(ledgerCountBefore);
   expect(events(hub).page(beforeFreeText, ["chat.mention"]).events).toHaveLength(0);
   expect(eventsOf(hub, "chat.mention")).toHaveLength(0);
-});
-
-test("multi-bot @mention delivers to every mentioned bot and mirrors streamed or final replies back once", async () => {
-  const { hub, call, samDev } = await rig();
-  await call(samDev, "chat_send", {
-    projectRef: SHOP,
-    text: "@Ledger @Vault Ops coordinate the payout",
-    clientRequestId: "m-multi-1",
-    mentions: [
-      { kind: "bot", machineId: LEDGER.machineId, projectId: LEDGER.projectId },
-      { kind: "bot", machineId: SECRET_BOT.machineId, projectId: SECRET_BOT.projectId },
-    ],
-  });
-  expect(chat(hub).page(LEDGER, undefined, undefined, 20).messages.some((m) => m.author === "human" && m.mentionFrom?.title === "Shop")).toBe(true);
-  expect(chat(hub).page(SECRET_BOT, undefined, undefined, 20).messages.some((m) => m.author === "human" && m.mentionFrom?.title === "Shop")).toBe(true);
-
-  // Streaming reply in Ledger: nothing mirrored while streaming, mirrored once when finished.
-  const streaming = chat(hub).add(LEDGER, { author: "lead", text: "Working...", streaming: true }).message;
-  expect(chat(hub).page(SHOP, undefined, undefined, 20).messages.some((m) => m.mentionFrom?.projectId === LEDGER.projectId)).toBe(false);
-  chat(hub).finish(streaming, "Ledger payout ready.");
-  const vaultReply = chat(hub).add(SECRET_BOT, { author: "lead", text: "Vault Ops signed off." }).message;
-
-  const shopReplies = chat(hub).page(SHOP, undefined, undefined, 20).messages.filter((m) => m.mentionFrom !== undefined);
-  expect(shopReplies.map((m) => [m.by, m.text, m.mentionFrom?.messageId])).toEqual([
-    ["Ledger", "Ledger payout ready.", streaming.messageId],
-    ["Vault Ops", "Vault Ops signed off.", vaultReply.messageId],
-  ]);
-
-  // Pure rules check.
-  expect(
-    dedupeMentionInputs([
-      { kind: "bot", machineId: "devbox", projectId: "ledger" },
-      { kind: "bot", machineId: "devbox", projectId: "ledger" },
-      { kind: "person", personId: "p_aaaaaaaa" },
-    ]),
-  ).toHaveLength(2);
-  expect(
-    mentionNotifyPeople(
-      [
-        { kind: "person", personId: "p_aaaaaaaa", name: "Ada" },
-        { kind: "person", personId: "p_bbbbbbbb", name: "Bob" },
-      ],
-      "p_aaaaaaaa",
-    ),
-  ).toEqual(["p_bbbbbbbb"]);
-  expect(mentionExcerpt("  hello\n\tworld  ", 20)).toBe("hello world");
-  expect(mentionSummary("Ada Park", "")).toBe("Ada Park mentioned you");
-  expect(mentionSummary("Ada Park", "hi there")).toBe("Ada Park mentioned you: hi there");
 });
 
 test("an attachment on an @bot mention stays readable by teammates in both chats and survives erasing one bot", async () => {

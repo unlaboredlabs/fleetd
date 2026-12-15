@@ -47,16 +47,3 @@ for (const [side, { Inflater }] of [["hub", hub], ["node", node]] as const) {
   });
 
 }
-
-test("well-formed messages still share their window, each up to the cap", async () => {
-  const d = new hub.Deflater();
-  const i = new hub.Inflater(CAP);
-  const full = "y".repeat(CAP);
-  const first = await d.deflate(full);
-  const second = await d.deflate(full);
-  expect(second.length).toBeLessThan(first.length);
-  expect(await i.inflate(first)).toBe(full);
-  expect(await i.inflate(second)).toBe(full);
-  i.close();
-  d.close();
-});

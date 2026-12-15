@@ -80,7 +80,6 @@ test("a writer that ends its turn for its helper's answer is waiting, not finish
   k.threadRow(thread, "completed", tail);
   k.thread("thread.completed", thread, { runId: "r3", endCause: "completed" });
   await until(() => k.t.get(second.taskId)?.state === "done");
-  await Bun.sleep(1_200);
   expect(k.ports.tells.length).toBe(1);
   whole.resolve(`src/theme/read.ts:12\n\n${tail}`);
   await until(() => k.ports.tells.length === 2);

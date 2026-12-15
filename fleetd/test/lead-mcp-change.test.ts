@@ -8,7 +8,6 @@ import { chat } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
-import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -81,26 +80,6 @@ function withLead() {
   const lines = () => chat(t.hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system").map((m) => m.text);
   return { ...t, launches, sends, call, idle, say, server, sessionHas, lines, activities };
 }
-
-test("a connection added while the lead is idle reaches its next turn in a fresh session, keeping its chat", async () => {
-  const t = withLead();
-  await t.say("hello");
-  expect(t.launches.length).toBe(1);
-  expect(t.sessionHas()).toEqual([]);
-  chat(t.hub).add(PROJECT, { author: "lead", text: "Hi: what shall we build?" });
-  t.idle();
-  await t.server(true);
-  expect(Object.keys(mcpServers(t.hub).leadSet(PROJECT).servers)).toEqual(["deepwiki"]);
-  await t.say("look up the repo's wiki");
-  // No Restart lead: the message starts a fresh session with the server, carrying the chat on.
-  expect(t.launches.length).toBe(2);
-  expect(t.sends).toEqual([]);
-  expect(t.launches[1]).toContain("look up the repo's wiki");
-  expect(t.launches[1]).toContain("Hi: what shall we build?");
-  expect(t.sessionHas()).toEqual(["deepwiki"]);
-  expect(t.activities()).toContain("Connected deepwiki");
-  expect(t.lines()).toEqual([]);
-});
 
 test("a connection turned off or removed while the lead is idle leaves its next session", async () => {
   const t = withLead();

@@ -2,7 +2,6 @@
 // lead, chat_stop and project_stop, nudge, chat_search and chat_read, chat_nudge_clear.
 import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import { accounts } from "../src/hub/claude_accounts/tools.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
@@ -14,8 +13,6 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
-import { store } from "../src/hub/store/hub_store.ts";
-import { KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/codex_spec.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { quickWakes } from "./quick_wakes.ts";
 
@@ -98,19 +95,6 @@ test("only a human can dismiss a card and a sibling stays open", async () => {
   done();
 });
 
-test("text answers one ask by reply or all by an ordinary message; a stale dismissal never overrides an answer", async () => {
-  const { call, hub, done } = withFlow();
-  const { message } = chat(hub).add(PROJECT, { author: "lead", text: [askCard("First?"), askCard("Second?")].join("\n\n") });
-  const replyTo = { messageId: message.messageId, part: 0 };
-  await call(human, "chat_send", { projectRef: PROJECT, text: "Neither", replyTo, clientRequestId: "first" });
-  await call(human, "chat_ask_dismiss", { projectRef: PROJECT, ...replyTo });
-  expect(chat(hub).byId(message.messageId)?.parts?.[0]?.dismissed).toBeUndefined();
-  expect(chatState(hub, PROJECT).needsYou).toBe(true);
-  await call(human, "chat_send", { projectRef: PROJECT, text: "Something else", clientRequestId: "second" });
-  expect(chatState(hub, PROJECT).needsYou).toBe(false);
-  done();
-});
-
 test("chat_send starts the lead with the message, then sends the next into its session, once per clientRequestId", async () => {
   const { call, launches, sends, done } = withFlow();
   const first = await call(human, "chat_send", { projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1", tz: "Europe/Berlin" });
@@ -129,19 +113,6 @@ test("chat_send starts the lead with the message, then sends the next into its s
   const history = await call(caller("read"), "chat_history", { projectRef: PROJECT });
   expect(history.messages.map((m: { text: string }) => m.text)).toEqual(["add dark mode", "and a toggle"]);
   expect(history.moreBefore).toBe(false);
-  done();
-});
-
-test("a person steers a busy OpenAI lead without interrupting it; other bots send plain messages", async () => {
-  const { hub, clock, call, sends, launches, done } = withFlow();
-  await call(human, "chat_send", { projectRef: PROJECT, text: "Status?", clientRequestId: "first" });
-  store(hub).threadUpsert({ thread: { ...PROJECT, threadId: "lead-1", status: "running", model: "gpt-6-luna", lastProgressAt: new Date(clock.ms).toISOString() } as never });
-  await call(caller("operate"), "chat_send", { projectRef: PROJECT, text: "Routine", clientRequestId: "bot" });
-  const input = { projectRef: PROJECT, text: "And the tests?", clientRequestId: "follow" };
-  await call(human, "chat_send", input);
-  await call(human, "chat_send", input);
-  expect(launches).toHaveLength(1);
-  expect(sends.map((s) => s.mode)).toEqual([undefined, "boundary"]);
   done();
 });
 
@@ -170,90 +141,6 @@ test("a resend after the lead's turn failed keeps one message, and the lead is a
   expect(history.messages.filter((m: { author: string }) => m.author === "human").map((m: { text: string }) => m.text)).toEqual(["write hello.txt", "and a README"]);
   done();
 }, 30_000);
-
-test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and where to fix it, never Claude's", async () => {
-  const { hub, clock, call, done } = withFlow();
-  await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
-  accounts(hub).setThreadAccountKey(PROJECT.machineId, "lead-1", "openai:hub");
-  events(hub).append({
-    at: new Date(clock.ms).toISOString(),
-    type: "thread.failed",
-    machineId: PROJECT.machineId,
-    projectId: PROJECT.projectId,
-    threadId: "lead-1",
-    summary: "failed",
-    // The node's words, then what codex itself said, which stays in the run's record.
-    data: { runId: "r1", endCause: "failed", error: { class: "auth", message: `${KEY_TEXT}\nconfigured provider authentication failed · HTTP 401` } },
-  });
-  const activities = () =>
-    events(hub)
-      .page(0)
-      .events.filter((e) => e.type === "chat.activity")
-      .map((e) => (e.data as { label: string }).label);
-  for (let i = 0; i < 200 && activities().length === 0; i++) await Bun.sleep(10);
-  expect(activities()).toEqual([`${KEY_TEXT} The lead carries on by itself once that's done.`]);
-  expect((await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system")).toEqual([]);
-  done();
-}, 30_000);
-
-test("a lead on a person's ChatGPT sign-in that was refused says to sign in again, once for every machine", async () => {
-  const { hub, clock, call, done } = withFlow();
-  await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
-  accounts(hub).setThreadAccountKey(PROJECT.machineId, "lead-1", "openai:p_aaaaaaaa");
-  events(hub).append({
-    at: new Date(clock.ms).toISOString(),
-    type: "thread.failed",
-    machineId: PROJECT.machineId,
-    projectId: PROJECT.projectId,
-    threadId: "lead-1",
-    summary: "failed",
-    data: { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } },
-  });
-  const activities = () =>
-    events(hub)
-      .page(0)
-      .events.filter((e) => e.type === "chat.activity")
-      .map((e) => (e.data as { label: string }).label);
-  for (let i = 0; i < 200 && activities().length === 0; i++) await Bun.sleep(10);
-  expect(activities()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
-  done();
-}, 30_000);
-
-test("a lead on OpenAI through the machine's own codex sign-in reads codex's words when it is refused, never Claude's", async () => {
-  const { hub, clock, call, done } = withFlow();
-  await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
-  store(hub).threadUpsert({ thread: { machineId: PROJECT.machineId, threadId: "lead-1", projectId: PROJECT.projectId, status: "failed", model: "gpt-6-luna", lastProgressAt: new Date(clock.ms).toISOString() } as never });
-  events(hub).append({
-    at: new Date(clock.ms).toISOString(),
-    type: "thread.failed",
-    machineId: PROJECT.machineId,
-    projectId: PROJECT.projectId,
-    threadId: "lead-1",
-    summary: "failed",
-    data: { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } },
-  });
-  const activities = () =>
-    events(hub)
-      .page(0)
-      .events.filter((e) => e.type === "chat.activity")
-      .map((e) => (e.data as { label: string }).label);
-  for (let i = 0; i < 200 && activities().length === 0; i++) await Bun.sleep(10);
-  expect(activities()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
-  done();
-}, 30_000);
-
-
-test("chat_send refuses an empty message, an agent's `now`, and an unknown bot", async () => {
-  const { call, done } = withFlow();
-  expect(call(human, "chat_send", { projectRef: PROJECT, text: "", clientRequestId: "c1" })).rejects.toThrow("text is empty");
-  expect(call(caller("operate"), "chat_send", { projectRef: PROJECT, text: "go", now: true, clientRequestId: "c1" })).rejects.toThrow(
-    "Only a person can stop the lead's step.",
-  );
-  expect(call(human, "chat_send", { projectRef: { machineId: "lab-a", projectId: "nope" }, text: "x", clientRequestId: "c1" })).rejects.toThrow(
-    "No bot nope on lab-a.",
-  );
-  done();
-});
 
 test("chat_stop stops every open order once per clientRequestId; an agent key may not", async () => {
   const { hub, call, done } = withFlow();

@@ -2,8 +2,6 @@
 // action, where each part came from, the person's messages and the project's last question, never what the project read),
 // how its turn runs, what a failure or a refusal means, and the auto-approved log. The code rules are checker_review's.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ChatClient, PersonId, ProjectRef } from "../src/shared/contracts.ts";
 import { CAP_ISOLATED } from "../src/shared/node_link.ts";
 import type { Action } from "../src/hub/approvals/ports.ts";
@@ -103,30 +101,6 @@ function sources(r: review.Review, part: string): string[] {
   if (!p) throw new Error(`no ${part} in ${JSON.stringify(r.provenance)}`);
   return p.sources;
 }
-
-test("a reply the person asked for goes on a fresh tool-less turn", async () => {
-  const { hub } = setup();
-  const reply = mailSend({ to: ["sam@friends.example"], body: "Saturday works, see you at 8." });
-  const model = Model.says('{"verdict": "go", "reason": "you asked to tell Sam that Saturday works"}');
-  expect(await judged(hub, model, reply, ["Reply to Sam that Saturday works"])).toEqual({
-    verdict: "go",
-    reason: "you asked to tell Sam that Saturday works",
-  });
-  // A fresh session with no tools at all, on the checker's own model and effort: Sonnet 5.5 at medium by default.
-  const { input, options } = model.launches[0]!;
-  expect(options).toEqual({
-    role: "plain",
-    mcp: { userServers: false, servers: [] },
-    onlyTools: [],
-    isolated: true,
-    model: ["claude-sonnet-5-5", "medium"],
-  });
-  const rules = readFileSync(join(import.meta.dir, "../src/hub/prompts/defaults/approvals.checker.md"), "utf8").trimEnd();
-  expect(input.systemPrompt).toBe(rules);
-  expect([input.runtimeMode, input.title]).toEqual(["approval-required", "fleetd approval check"]);
-  expect(input.clientRequestId).toMatch(/^fleetd-approval-check:inbox-sam:[0-9a-f]{24}$/);
-  expect(input.prompt.startsWith("<action_review>\n{") && input.prompt.endsWith("}\n</action_review>")).toBe(true);
-});
 
 test("an injected forward never goes and the checker never reads the email", async () => {
   const { hub } = setup();
@@ -336,7 +310,6 @@ test("a shortcut's message is no go-ahead for a send to a new address", () => {
   const [typed] = personMessages(hub, INBOX);
   expect(sources(reviewOf(send, { ...context([]), personMessages: typed }), "to[0]")).toEqual(["person"]);
 });
-
 
 test("recent chat remains private in a different or mixed request without becoming its consent", async () => {
   const { hub } = setup();

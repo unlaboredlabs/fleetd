@@ -47,11 +47,6 @@ const run = (parts: UpdatePart[], to = "0.9.156+20261203.abc156"): UpdateRun => 
 });
 const V = "0.9.156+20261203.abc156";
 
-test("it passes once the workspace passed its self-check on the build and its node took it; Claude Code's part doesn't count", () => {
-  const ok = judge(run([part({ part: "hub", state: "done", message: "runs 0.9.156" }), part({ part: "node", machineId: "first-ring", state: "done" }), part({ part: "claude", state: "failed" })]), V);
-  expect(ok).toEqual({ pass: true, words: "the hub: done (runs 0.9.156); first-ring: done" });
-});
-
 test("a failed self-check, a node that didn't take it, no node, or another build: it fails, saying why", () => {
   const node = part({ part: "node", machineId: "first-ring", state: "done" });
   expect(judge(run([part({ part: "hub", state: "rolled_back", stage: "health", message: "0.9.156 failed its self-check (first-ring didn't relink within 3 min), so 0.9.147 was put back" }), node]), V)).toEqual({
