@@ -103,3 +103,30 @@ test("a hosted agent's browser runs in its box and stays on its own node, which 
   expect(routes.length).toBeGreaterThan(0);
   expect(broker.live("plain")).toBeUndefined();
 });
+
+test("a hosted agent's policy goes into its box as its browser launches, timed to when it went in", async () => {
+  const t = testNode();
+  const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
+  cleanups.push(async () => {
+    await broker.shutdown();
+    t.done();
+  });
+  const timings: Record<string, number>[] = [];
+  (broker as unknown as { host: { browserTiming?: (t: Record<string, number>) => void } }).host.browserTiming = (timing) => timings.push(timing);
+  const box: ScreenBox = { run: async () => ({ exitCode: 0, outputTail: "", timedOut: false }), write: async () => {}, dial: async () => Promise.reject(new Error("ECONNREFUSED")) };
+  broker.boxed = (thread) => (thread === "boxed" ? { box } : undefined);
+  const order: string[] = [];
+  broker.policy = async () => {
+    order.push("policy");
+  };
+  broker.inBox = async () => {
+    await Bun.sleep(40);
+    order.push("launched");
+    return { cdp: new Cdp(fakeBrowser()) };
+  };
+  await t.local.call("session_start", { purpose: "p" }, "boxed");
+  expect(order).toEqual(["policy", "launched"]);
+  const begun = timings.find((x) => x.launchMs !== undefined)!;
+  // One done at once is no launch's length.
+  expect(begun.policyMs).toBeLessThan(begun.launchMs!);
+});

@@ -178,8 +178,8 @@ export type BrokerHost = {
 };
 
 /** The keys `browserTiming` sends: milliseconds unless named a count. At the start: its whole time, the browser's
- * launch, its page check, the parallel restore (sign-ins, policy, recording) and each of its three parts, following its
- * page, setting up the driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, the DOM captures'
+ * launch, its page check, the parallel restore (sign-ins, policy, recording) and each of its three parts (the policy's
+ * from the launch, which it goes alongside), following its page, setting up the driver in its box, and whether that runs (`fastPath` 1, else 0). At the end: its whole time, the DOM captures'
  * flush, the sign-ins' save, the browser's close, the recording's end, and the driver's counts. */
 export type BrowserTiming = {
   startMs: number;
@@ -466,6 +466,11 @@ export class BrowserBroker {
       // Start fetching saved sign-ins immediately; when no legacy profile can exist, overlap with browser launch.
       const needLegacyCheck = this.owners.has(thread) && this.host.legacyProfile !== undefined;
       const signinsPromise = this.fetchSignins(thread);
+      // Agent-browser's policy goes into its box alongside the launch: it needs nothing of the browser. Its failure
+      // still fails the start, at the restore below.
+      const policyAt = performance.now();
+      const policyPromise = this.policy(thread, false);
+      policyPromise.catch(() => {});
       let fetched: Fetched | undefined;
       let notFetched: string | undefined;
       let legacy: LegacyProfile | undefined;
@@ -549,9 +554,9 @@ export class BrowserBroker {
             entry.signinsOff = notFetched;
           });
       const restoreAt = performance.now();
-      const timed = <T>(p: Promise<T>, key: "signinsMs" | "policyMs" | "recordingOpenMs"): Promise<T> =>
+      const timed = <T>(p: Promise<T>, key: "signinsMs" | "policyMs" | "recordingOpenMs", from = restoreAt): Promise<T> =>
         p.finally(() => {
-          timing[key] = since(restoreAt);
+          timing[key] = since(from);
         });
       // The agent's driver in its box starts alongside: its port reaches the proxy here until it does.
       const restoredAt = performance.now();
@@ -566,7 +571,7 @@ export class BrowserBroker {
       let recording: Recording;
       try {
         const [, rec] = await Promise.all([
-          timed(this.policy(thread, false), "policyMs"),
+          timed(policyPromise, "policyMs", policyAt),
           timed(
             Promise.resolve()
               .then(() => this.host.recordings.open(this.meta(session, purpose)))
