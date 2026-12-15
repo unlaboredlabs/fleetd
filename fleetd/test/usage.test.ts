@@ -462,6 +462,31 @@ function service() {
 
 
 describe("the service", () => {
+  test("a large account move records every delivered limit across size-bounded resume events", async () => {
+    const fake = new Fake();
+    let spare = false;
+    const meter = new Usage({
+      events: fake,
+      clock: { now: () => fake.ms },
+      sleep: (ms) => fake.sleep(ms),
+      ownerOf: () => OWNERS.w1,
+      stillParked: () => true,
+      accountOf: () => "p_aaaaaaaa",
+      movesOn: () => spare,
+      sendContinue: async (thread) => void fake.sent.push(thread.threadId),
+    });
+    const threads = Array.from({ length: 23 }, () => crypto.randomUUID());
+    for (const id of threads.slice(0, -1)) fake.limited(T0, id, "usage_limit", T0 + HOUR);
+    await meter.drain();
+    spare = true;
+    fake.limited(T0, threads.at(-1)!, "usage_limit", T0 + HOUR);
+    await meter.drain();
+    expect(fake.sent).toEqual(threads);
+    const listed = fake.events.filter(event => event.type === "usage.resumed")
+      .flatMap(event => (trim(event).data as { threads: { limitSeq: number }[] }).threads);
+    expect(listed.map(entry => entry.limitSeq)).toEqual(fake.events.filter(event => event.type === "thread.usage_limited").map(event => event.seq));
+  });
+
   test("short throttles pause a plan without moving work to a paid key", async () => {
     const fake = new Fake();
     const person = "p_aaaaaaaa";

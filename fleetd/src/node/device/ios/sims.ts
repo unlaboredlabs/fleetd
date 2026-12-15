@@ -18,7 +18,6 @@ import { SIMS_DEFAULT, SIMS_MAX, simBudget } from "../../mac_tool/protocol.ts";
 import { Queue } from "../../mac_tool/queue.ts";
 import type { SimScreen as SimScreenKey } from "../../../shared/screens_wire.ts";
 import { controlPath, release, sessionDir } from "../agent_device.ts";
-import { blocksSimulators } from "../../agents_mac/checks.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { simWaiting, type Simulators } from "./index.ts";
 import { cloneHome, Lent } from "./pool.ts";
@@ -118,6 +117,7 @@ export class MacSims {
   cap: number | undefined;
   /** Whether the agents' Mac has disk space for speculative boots. An admitted start still gets its clone. */
   diskRoom: () => boolean = () => true;
+  diskFull: () => boolean = () => false;
   /** The agents whose start took its turn and is getting them a simulator, not yet held: each counts in the Mac's at
    * once, since one made from nothing (`--device`) boots for a minute or two before it is held. */
   private readonly starting = new Set<string>();
@@ -161,20 +161,19 @@ export class MacSims {
    * step, when it made one.
    */
   async start(agent: { name: string; project: string }, device?: string, wait = false, screen?: SimScreenKey, as: StartFor = {}): Promise<Started | Queued> {
-    // Developer Mode off: the clone's XCTest runner would wait on a password prompt at the Mac's screen.
-    const blocked = blocksSimulators(this.home);
+    const mine = this.held.get(agent.name);
+    if (mine) {
+      this.queue.leave(agent.name);
+      return heldAgain(mine, device);
+    }
+    const blocked = this.simulators.blocked;
     if (blocked) {
       this.queue.leave(agent.name);
       throw new ToolError(
         "failed",
         `The agents' Mac can't run iOS simulators yet: ${blocked.message}`,
-        `do without a simulator and tell your lead: an admin runs \`${blocked.command ?? ""}\` in Terminal at the Mac, then mac sim start works`,
+        "Check the Mac in Settings › Machines. Simulator warmup resumes automatically when the checks pass.",
       );
-    }
-    const mine = this.held.get(agent.name);
-    if (mine) {
-      this.queue.leave(agent.name);
-      return heldAgain(mine, device);
     }
     // Its start before is still booting its simulator (its `mac` gave up waiting for the answer): no second one.
     if (this.starting.has(agent.name)) {
@@ -334,9 +333,18 @@ export class MacSims {
     // Then those beyond the pool's plan: under memory or disk pressure every one no start waits for.
     for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
     const sets = new Map<string, Simctl>();
+    const shutdown = new Set<string>();
+    const present = new Set<string>();
     try {
-      for (const d of await this.simulators.simctl.devices()) if (d.state !== "Shutdown") sets.set(d.udid, this.simulators.simctl);
-      for (const d of await this.simulators.clones.devices()) if (d.state !== "Shutdown" && this.simulators.mine(d)) sets.set(d.udid, this.simulators.clones);
+      for (const device of await this.simulators.simctl.devices()) {
+        present.add(device.udid);
+        if (device.state === "Shutdown") shutdown.add(device.udid);
+        else sets.set(device.udid, this.simulators.simctl);
+      }
+      for (const device of await this.simulators.clones.devices()) {
+        present.add(device.udid);
+        if (device.state !== "Shutdown" && this.simulators.mine(device)) sets.set(device.udid, this.simulators.clones);
+      }
     } catch {
       return [];
     }
@@ -354,6 +362,15 @@ export class MacSims {
     for (const udid of gone) {
       console.warn(`${new Date().toISOString()} WARN an iOS simulator booted in the node's set that is none of fleetd's was shut down {"udid":${JSON.stringify(udid)}}`);
       await new Lent(udid, cloneHome(this.home, udid), sets.get(udid)!).discard();
+    }
+    if (this.diskFull() && !this.starting.size) {
+      for (const hold of this.held.values()) shutdown.delete(hold.lent.udid);
+      const retired = await this.simulators.retireTemplates(shutdown);
+      if (retired.length) console.info(`the Mac retired idle simulator templates: ${retired.join(", ")}`);
+      gone.push(...retired);
+    }
+    if (!this.diskRoom() && !this.starting.size) {
+      await this.simulators.simctl.temps?.prune(new Set([...present, ...known]));
     }
     this.simulators.refill();
     return gone;

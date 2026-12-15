@@ -1682,6 +1682,11 @@ export class Tasks {
     return row?.seq ?? 0;
   }
 
+  private resumedLimit(seq: number): boolean {
+    return this.db.query(`SELECT 1 FROM events, json_each(events.data, '$.data.threads') AS sent
+      WHERE events.type = 'usage.resumed' AND events.seq > ?1 AND json_extract(sent.value, '$.limitSeq') = ?1 LIMIT 1`).get(seq) !== null;
+  }
+
   /** The death that cut the task's thread off last; 0 when none did. */
   private cutOffAt(task: Task): number {
     const thread = task.threadRef;
@@ -1856,6 +1861,7 @@ export class Tasks {
     if (launchInput !== undefined) delete stored.pendingMessage;
     if (live && task.kind === "write" && task.profile && capacityLost(event) && !this.stopped(task, this.runStartedAt(threadRef, event))) {
       await usage(this.hub).drain();
+      if (event.type === "thread.usage_limited" && event.seq > 0 && this.resumedLimit(event.seq)) return;
       const current = profiles(this.hub).byName(task.profile);
       const next = current && !TaskRecords.modelChip(this.db, task.taskId) && alternative(this.hub, task.projectRef, machineId, current, task);
       if (current && next) {

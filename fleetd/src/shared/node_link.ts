@@ -162,6 +162,7 @@ export const CAP_AGENTS_MAC = "agents_mac";
 export const CAP_OWN_MAC = "own_mac";
 export const CAP_LINK_DEFLATE = "link_deflate";
 export const CAP_GATED_TASK_RUN = "gated_task_run";
+export const CAP_MACHINE_RUN = "machine_run";
 export const CAP_GATED_RESUME = "gated_resume";
 /** Takes `SessionLaunch.ahead`: claude starts with no run, and the launch's prompt goes in with the first send. */
 export const CAP_LAUNCH_AHEAD = "launch_ahead";
@@ -381,6 +382,17 @@ export type SecretDeliver = {
 /** Node -> hub, one per `secret_deliver`: exactly one of `fingerprint` and `error`. */
 export type SecretResult = { id: string; fingerprint?: string; error?: string };
 
+export type MachineRun = { id: string; command: string; cwd?: string; timeoutSec: number };
+export type MachineResult = {
+  id: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  truncated: boolean;
+  error?: string;
+};
+
 /** Hub -> node: run an approved request's stored command, confined like a `cmd_check`. */
 export type GatedRun = {
   id: string;
@@ -547,6 +559,7 @@ export type NodeToHubFrames = {
   hello: NodeHello;
   hb: Heartbeat;
   cmd_result: CmdResult;
+  machine_result: MachineResult;
   secret_result: SecretResult;
   gated_result: GatedResult;
   node_action_result: NodeActionResult;
@@ -558,6 +571,7 @@ export type HubToNodeFrames = {
   welcome: HubWelcome;
   hb: Heartbeat;
   cmd_check: CmdCheck;
+  machine_run: MachineRun;
   secret_deliver: SecretDeliver;
   gated_run: GatedRun;
   gated_task_target: GatedTaskTarget;
@@ -571,6 +585,7 @@ export type HubToNodeFrames = {
 /** The reply each request frame expects, by the request's tag. */
 export const REPLY_OF = {
   cmd_check: "cmd_result",
+  machine_run: "machine_result",
   secret_deliver: "secret_result",
   gated_run: "gated_result",
   gated_task_target: "gated_result",

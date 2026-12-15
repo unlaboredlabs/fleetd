@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { IosHealth } from "../../../shared/contracts.ts";
 import { ToolError } from "../../../shared/errors.ts";
+import type { MacCheck } from "../../agents_mac/common.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { VERSION } from "../agent_device.ts";
 import { Demand, demandPath, kindName } from "./demand.ts";
@@ -176,6 +177,15 @@ export type SimulatorsOptions = {
 /** The Mac's iOS simulators: its golden, and the warm pool agents' `mac sim start` lends from. */
 export class Simulators {
   private prep: Prep = { at: "wanted" };
+  blocked: MacCheck | undefined;
+
+  setBlock(reason: MacCheck | undefined): void {
+    const previous = this.blocked;
+    this.blocked = reason;
+    if (!previous || reason) return;
+    if (this.prep.at === "wanted" && optedIn(this.config) && !this.options.lazy) this.beginPrepare();
+    this.refill();
+  }
   readonly simctl: Simctl;
   /** The set the clones agents hold live in: CoreSimulator's default set, where Instruments (xctrace) finds them, beside
    * a person's own simulators, so the node lists and deletes only its own there (`ownClone`). */
@@ -235,6 +245,7 @@ export class Simulators {
 
   /** Starts making the golden, once. */
   private beginPrepare(): void {
+    if (this.blocked) return;
     if (this.prep.at !== "wanted" && this.prep.at !== "missing") return;
     this.prep = { at: "preparing" };
     writeState(this.home, { preparing: true });
@@ -265,8 +276,11 @@ export class Simulators {
       this.home,
       golden,
       slots,
-      this.options.runner ?? startRunner,
-      (pooled, ahead) => this.room(pooled, ahead),
+      async (home, lent) => {
+        if (this.blocked) throw new Error(this.blocked.message);
+        await (this.options.runner ?? startRunner)(home, lent);
+      },
+      (pooled, ahead) => !this.blocked && this.room(pooled, ahead),
       this.demand,
       this.templates,
       ...(this.options.settle ? [this.options.settle] : []),
@@ -294,6 +308,7 @@ export class Simulators {
 
   /** Whether a start may begin here now: its golden made, or (a Mac that runs agents) Xcode there to make it with. */
   startable(): boolean {
+    if (this.blocked) return false;
     if (this.prep.at === "ready") return true;
     if (this.options.lazy !== true || this.prep.at === "starting") return false;
     const x = this.xcodeNow();
@@ -312,11 +327,13 @@ export class Simulators {
   /** Where this Mac's simulators stand, for the doctor (the heartbeat's `load.ios`). */
   health(): IosHealth | undefined {
     if (this.config.enabled === false) return undefined;
+    if (this.blocked) return { state: "unavailable", message: this.blocked.message };
     const lazy = this.options.lazy === true;
     return healthFrom(this.config, findGolden(this.home, this.config.deviceType), readState(this.home), this.options.xcode ?? xcode, nodeRuns, lazy)?.health;
   }
 
   private pool(): Pool {
+    if (this.blocked) throw new ToolError("failed", this.blocked.message, "Check the Mac in Settings › Machines");
     if (this.prep.at === "starting") throw new ToolError("failed", "This Mac's iOS sessions are starting up.", "try session_start again in a moment");
     if (this.prep.at !== "ready" && !optedIn(this.config)) {
       throw new ToolError(
@@ -439,6 +456,27 @@ export class Simulators {
 
   warm(): number {
     return this.prep.at === "ready" ? this.prep.pool.warm() : 0;
+  }
+
+  async retireTemplates(shutdown: Set<string>): Promise<string[]> {
+    if (this.prep.at !== "ready" || this.prep.pool.booting() || this.templates.retiring.size) return [];
+    const saved = this.templates.udids();
+    const golden = this.prep.pool.golden.udid;
+    const retired = saved.filter((udid) => shutdown.has(udid) && udid !== golden);
+    if (!retired.length) return [];
+    for (const udid of retired) this.templates.retiring.add(udid);
+    const gone: string[] = [];
+    for (const udid of retired) {
+      try {
+        await this.simctl.delete(udid);
+        gone.push(udid);
+      } catch (error) {
+        console.warn(`could not retire iOS simulator template ${udid}: ${String(error)}`);
+      }
+    }
+    if (gone.length) this.templates.keepOnly(new Set(this.templates.udids().filter((udid) => !gone.includes(udid))));
+    this.templates.retiring.clear();
+    return gone;
   }
 
   /** The pool's simulators up or on their way (Pool.pooled). */
