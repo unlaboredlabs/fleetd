@@ -30,6 +30,44 @@ test("Simple is a reversible, per-bot choice that survives node refreshes", asyn
   }
 });
 
+test("a reply to a plain question leaves a separate choice waiting", () => {
+  const { hub, done } = testHub();
+  try {
+    const thread = chat(hub);
+    const milk = thread.add(PROJECT, { author: "lead", text: '```fleetd-block\n{"v":1,"kind":"ask","question":"Add milk?","options":["Yes","No"]}\n```' }).message;
+    const day = thread.add(PROJECT, { author: "lead", text: "Which day?" }).message;
+    const pending = () => thread.waitingPage(PROJECT, undefined, undefined, 50).messages.map((message) => message.messageId);
+    expect(pending()).toEqual([milk.messageId, day.messageId]);
+    thread.add(PROJECT, { author: "human", text: "Friday", replyTo: { messageId: day.messageId, part: 0 } });
+    expect(pending()).toEqual([milk.messageId]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(true);
+    thread.add(PROJECT, { author: "human", text: "Yes", replyTo: { messageId: milk.messageId, part: 0 } });
+    expect(pending()).toEqual([]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(false);
+  } finally {
+    done();
+  }
+});
+
+test("answering one plain question leaves the next bubble at its original part", () => {
+  const { hub, done } = testHub();
+  try {
+    const thread = chat(hub);
+    const { messageId } = thread.add(PROJECT, { author: "lead", text: "[reply:ask] Which day?\n\n[reply:ask] How many people?" }).message;
+    const pending = () => thread.waitingPage(PROJECT, undefined, undefined, 50).messages.flatMap((message) =>
+      questionParts(message.text, message.parts).map(({ part }) => [message.messageId, part]));
+    expect(pending()).toEqual([[messageId, 0], [messageId, 1]]);
+    thread.add(PROJECT, { author: "human", text: "Friday", replyTo: { messageId, part: 0 } });
+    expect(pending()).toEqual([[messageId, 1]]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(true);
+    thread.add(PROJECT, { author: "human", text: "Two", replyTo: { messageId, part: 1 } });
+    expect(pending()).toEqual([]);
+    expect(thread.state(PROJECT, false).needsYou).toBe(false);
+  } finally {
+    done();
+  }
+});
+
 test.each([0, 99])("answering one choice after %i updates keeps the remaining reply targets", (updates) => {
   const { hub, done } = testHub();
   try {
