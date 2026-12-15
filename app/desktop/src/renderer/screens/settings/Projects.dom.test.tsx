@@ -278,6 +278,15 @@ const dialog = () => {
 };
 
 describe("Settings → Bots", () => {
+  it("shows one bot-level size pick when every repo is attached", async () => {
+    repos = [api];
+    const computer = { kind: "boat", cpu: 8, memGb: 16 };
+    answers = [{ ...settings, computer, computers: [{ ...computer, label: "8 CPU · 16 GB" }] }];
+    await render();
+    const picks = document.querySelectorAll('[role="combobox"][aria-label="Runs on"]');
+    expect(picks).toHaveLength(1);
+    expect(picks[0]?.textContent).toContain("8 CPU · 16 GB");
+  });
 
   it("keeps just this bot on its own machine and restores its hosted choices when switched off", async () => {
     const automatic = { ...settings, computers: [{ kind: "boat", cpu: 2, memGb: 4, label: "2 CPU" }], ownMachinesOnly: false };

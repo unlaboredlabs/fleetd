@@ -27,19 +27,20 @@ export function Computer(props: {
   title: string;
   repo?: RepoName;
   reveal?: string;
+  sizeOnly?: boolean;
 }) {
   const { project, settings, title, repo, reveal } = props;
   useSectionShown("settings.bot.computer", settings !== undefined, SETTINGS_READ);
   const cloud = useHub().cloud === true;
   const options = settings && !settings.ownMachinesOnly && repo === undefined ? pickOptions(settings, cloud) : null;
   const commands = settings?.setup.commands?.length ?? 0;
-  const image = settings?.image;
+  const image = props.sizeOnly ? undefined : settings?.image;
   const showImage = image && (image.state !== "none" || (commands > 0 && image.where !== undefined));
   if (settings && !options && !showImage) return null;
   return (
     <HoldsPlace id={`computer:${project.machineId}/${project.projectId}/${repo ?? ""}`} ready={settings !== undefined}>
       {settings ? (
-        <SettingsSection title={title} reveal={reveal} hint={COMPUTER_HINT}>
+        <SettingsSection title={title} reveal={reveal} hint={props.sizeOnly ? undefined : COMPUTER_HINT}>
           {options ? <RunsOnRow settings={settings} options={options} /> : null}
           {showImage ? <ImageRow settings={settings} repo={repo} image={image} commands={commands} /> : null}
         </SettingsSection>
