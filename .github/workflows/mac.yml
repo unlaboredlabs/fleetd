@@ -395,7 +395,7 @@ jobs:
 
   properties-deep:
     # fleetd's property tests (fleetd/test/property, fast-check) at depth: a fresh seed and 50 times a PR's runs
-    # (test/property/fc.ts), plus their real-clock tests, which a PR skips. A failure prints its seed and the command
+    # (test/property/fc.ts). A failure prints its seed and the command
     # that replays it; on main it opens one `property-nightly-failed` issue, or comments on the one open. Like the link
     # check: nightly and on its own manual run, never in release.yml's call, not in the Mac issue below.
     if: ${{ github.workflow == 'Nightly' && (github.event_name == 'schedule' || inputs.only == 'properties') }}

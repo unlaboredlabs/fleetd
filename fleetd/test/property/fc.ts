@@ -5,16 +5,16 @@
 import fc from "fast-check";
 
 /** How many times a PR's runs a nightly run makes. */
-export const DEEP_FACTOR = 50;
-export const DEEP = process.env.FC_DEEP === "1";
+const DEEP_FACTOR = 50;
+const DEEP = process.env.FC_DEEP === "1";
 const FIXED_SEED = 20261205;
 
 const given = process.env.FC_SEED;
-export const SEED = given !== undefined && given !== "" && Number.isInteger(Number(given)) ? Number(given) : DEEP ? Math.floor(Math.random() * 2 ** 31) : FIXED_SEED;
+const SEED = given !== undefined && given !== "" && Number.isInteger(Number(given)) ? Number(given) : DEEP ? Math.floor(Math.random() * 2 ** 31) : FIXED_SEED;
 const RUNS = Number(process.env.FC_RUNS);
 const PATH = process.env.FC_PATH || undefined;
 
-export type Options<Ts> = { runs: number } & Omit<fc.Parameters<Ts>, "seed" | "numRuns" | "path">;
+type Options<Ts> = { runs: number } & Omit<fc.Parameters<Ts>, "seed" | "numRuns" | "path">;
 
 function parameters<Ts>(options: Options<Ts>): fc.Parameters<Ts> {
   const { runs, ...rest } = options;

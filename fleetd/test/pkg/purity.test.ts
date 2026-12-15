@@ -24,7 +24,7 @@ test("every module the package exports is pure, through all it imports", () => {
 });
 
 test("fleetd/tools lists the tools as the hub's tools/list does: each one, in its order, with its description and schemas", () => {
-  // The registry holds a handler for every tool of TOOLS (test/registry.test.ts): this stands in for it.
+  // The registry holds a handler for every tool of TOOLS: this stands in for it.
   const names = Object.keys(TOOLS);
   const registry = { has: (name: string) => name in TOOLS, names: () => names } as unknown as Registry;
   const listed = toolsList(registry).tools as { name: string; description: string; annotations: { readOnlyHint: boolean } }[];
