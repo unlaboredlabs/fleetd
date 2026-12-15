@@ -6,7 +6,8 @@ import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
 import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type TextLayoutEvent, type TextStyle } from "react-native";
-import { fenceView, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
+import { fenceView, parseInline, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
+import { chipRuns, type DraftChip } from "../modelChips";
 import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
 import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
@@ -45,13 +46,13 @@ const rememberFitted = (key: string, width: number): void => {
  * `holdsBlocks` (on unless a person wrote the words): a fleetd-block fence that reaches here didn't show (`fenceView`),
  * so it never draws as its JSON; a person's own fence is code they wrote.
  */
-export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, mentions, onMentionPress }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
+export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, chips, mentions, onMentionPress }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; chips?: readonly DraftChip[] | undefined; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
   const t = useTheme();
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const blocks = useMemo(() => chips?.length ? [] : parseMarkdown(text), [text, chips]);
   const fits = fit && blocks.every((b) => b.t === "p" || b.t === "h");
   const fontScale = useFontScale();
   const room = usePaneWidth();
-  const key = fits ? fitKey(fontScale, room, text) : "";
+  const key = fits ? fitKey(fontScale, room, chips?.length ? JSON.stringify([text, chips]) : text) : "";
   const cachedWidth = fits ? fittedWidths.get(key) : undefined;
   const lines = useRef<{ key: string; widths: number[] }>({ key: "", widths: [] });
   const [fitted, setFitted] = useState<{ key: string; width: number } | undefined>(() => (cachedWidth === undefined ? undefined : { key, width: cachedWidth }));
@@ -91,7 +92,15 @@ export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fi
     // A new key mounts the words again, so they lay out and report their lines: a change to onTextLayout alone doesn't.
     <MentionRenderContext.Provider value={mentionCtx}>
       <View key={fits ? `fit:${fitKey(fontScale, room, "")}` : "whole"} style={[styles.blocks, width !== undefined && { width }]}>
-        {blocks.map((b, i) => (
+        {chips?.length ? (
+          <Text style={{ fontSize: bubble.fontSize, lineHeight: bubble.lineHeight, color: ink }} onTextLayout={needMeasure ? measure(0) : undefined}>
+            {chipRuns(text, chips).map((run, index) => run.chip ? (
+              <View key={index} style={[styles.mentionChip, { backgroundColor: onAccent ? "rgba(255,255,255,0.15)" : t.accentSoft, borderColor: onAccent ? "rgba(255,255,255,0.42)" : t.accent }]}>
+                <Text style={[styles.mentionLabel, { color: ink }]}>{run.text}</Text>
+              </View>
+            ) : <Inlines key={index} nodes={parseInline(run.text)} t={t} ink={ink} onAccent={onAccent} />)}
+          </Text>
+        ) : blocks.map((b, i) => (
           <BlockView key={i} block={b} t={t} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} onLines={needMeasure ? measure(i) : undefined} />
         ))}
       </View>

@@ -7,6 +7,7 @@
 import { loadRun, mergeMessages, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatMention, type ChatMentionInput, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
+import type { ChatChip } from "./desktop";
 import { memoryPins, Pins, type PinStore } from "./pins";
 import { memorySections, Sections, type Section, type SectionStore } from "./sections";
 import { deviceZone } from "./zone";
@@ -542,6 +543,7 @@ export class Session {
       readonly replyTo?: ChatReplyTo | undefined;
       readonly mentions?: readonly ChatMentionInput[] | undefined;
       readonly optimisticMentions?: readonly ChatMention[] | undefined;
+      readonly chips?: readonly ChatChip[];
     } = {},
   ): void {
     const clientRequestId = this.#newId();
@@ -554,6 +556,7 @@ export class Session {
       at: new Date(this.#now()).toISOString(),
       state: { t: "sending" },
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
+      ...(extra.chips?.length ? { chips: extra.chips } : {}),
     };
     perfMark("send", { key });
     void this.#send(key, row);
@@ -571,6 +574,7 @@ export class Session {
       readonly replyTo?: ChatReplyTo | undefined;
       readonly mentions?: readonly ChatMentionInput[] | undefined;
       readonly optimisticMentions?: readonly ChatMention[] | undefined;
+      readonly chips?: readonly ChatChip[];
     } = {},
   ): string {
     const clientRequestId = this.#newId();
@@ -584,6 +588,7 @@ export class Session {
       state: { t: "sending" },
       uploading: true,
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
+      ...(extra.chips?.length ? { chips: extra.chips } : {}),
     };
     perfMark("send", { key });
     this.#dispatch({ t: "send", key, row });
@@ -859,6 +864,7 @@ export class Session {
       clientRequestId: row.clientRequestId,
       ...(row.attachments.length === 0 ? {} : { attachments: row.attachments.map((a) => a.attachmentId) }),
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
+      ...(row.chips?.length ? { chips: [...row.chips] } : {}),
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...mentions] }),
       ...deviceZone(),
     });

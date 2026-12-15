@@ -7,6 +7,10 @@
 // runs this app's checks when they change.
 export type {
   AgentKeyInfo,
+  AiChipModel,
+  AiPreset,
+  ChatChip,
+  ModelChip,
   AppBuild,
   AppErrorReport,
   Automation,

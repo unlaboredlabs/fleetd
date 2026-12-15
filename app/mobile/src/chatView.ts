@@ -473,6 +473,7 @@ const sameItem = (a: ChatItem, b: ChatItem): boolean =>
     a.delivery === b.delivery &&
     a.leadWaiting === b.leadWaiting &&
     a.mentions === b.mentions &&
+    a.chips === b.chips &&
     a.message === b.message);
 
 /** Messages this close together are one burst. */

@@ -13,6 +13,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-na
 import type { AttachmentRef } from "../desktop";
 import { emptyDraft, expired, sendSlot, settled, type DraftFile, type DraftReply, type FileDone } from "../drafts";
 import { changeDraftQuiet, useDraft } from "../draftsStore";
+import { chipRuns, chipText, editChips, shiftSpans, type DraftChip } from "../modelChips";
 import {
   adjustMentions,
   caretAfterEdit,
@@ -37,6 +38,7 @@ import { afterMenu } from "./HoldMenu";
 import { Icon } from "./Icon";
 import { MentionPicker } from "./MentionPicker";
 import { MenuButton } from "./MenuButton";
+import { NativeInput, useModelPicker } from "./ModelPicker";
 import { grows, quick, useReduceMotion } from "./motion";
 
 export type Upload = (bytes: Uint8Array, name: string, mime: NonNullable<ReturnType<typeof mimeOf>>, progress: (done: number) => void) => Promise<Uploaded>;
@@ -85,6 +87,7 @@ export const Composer = memo(function Composer({
     reply: DraftReply | undefined,
     pending?: PendingFiles,
     mentions?: readonly DraftMention[],
+    chips?: readonly DraftChip[],
   ) => void;
   upload: Upload;
   bottomInset: number;
@@ -101,6 +104,7 @@ export const Composer = memo(function Composer({
   const [draft, onDraft] = useDraft(chatKey);
   const { files, reply } = draft;
   const mentions = draft.mentions ?? [];
+  const modelChips = draft.chips ?? [];
   // Uncontrolled prose fast path: live text and caret live in refs during plain typing so each character causes zero
   // React re-renders; React updates only on empty<->non-empty send transitions, `@` mentions, or external draft changes.
   const textRef = useRef(draft.text);
@@ -113,16 +117,52 @@ export const Composer = memo(function Composer({
   );
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const typed = useRef<string | undefined>(undefined);
+  const [correction, setCorrection] = useState<string>();
+  useLayoutEffect(() => { if (correction !== undefined) setCorrection(undefined); }, [correction]);
+
+  const write = (text: string, caret: number, spans: readonly DraftMention[], models: readonly DraftChip[], native = true) => {
+    textRef.current = lastDraftText.current = text;
+    caretRef.current = caret;
+    setHasText(text.trim() !== "");
+    setMentionState(text.includes("@") ? { text, caret } : null);
+    onDraft(({ mentions: _, chips: _chips, ...rest }) => ({
+      ...rest, text,
+      ...(spans.length ? { mentions: spans } : {}),
+      ...(models.length ? { chips: models } : {}),
+    }));
+    if (!native) return;
+    const display = chipText(text, models, true);
+    input.current?.setNativeProps({ text: display });
+    if (!models.length) setCorrection(display);
+    requestAnimationFrame(() => {
+      if (textRef.current === text) input.current?.setSelection(caret, caret);
+    });
+  };
+
+  const picker = useModelPicker((start, end, choice) => {
+    const before = textRef.current;
+    const token = choice.kind === "insert" ? choice.text : "/";
+    const text = before.slice(0, start) + token + before.slice(end);
+    const caret = start + token.length;
+    const models = editChips(before, text, modelChips, caretRef.current).chips;
+    if (choice.kind === "insert") {
+      models.push({ ...choice.pick, start, end: caret });
+      models.sort((left, right) => left.start - right.start);
+    }
+    write(text, caret, adjustMentions(before, text, mentions), models);
+  });
 
   useEffect(() => {
     if (lastChatKey.current !== chatKey || lastDraftText.current !== draft.text) {
+      if (lastChatKey.current !== chatKey || textRef.current !== draft.text) picker.close();
       lastChatKey.current = chatKey;
       lastDraftText.current = draft.text;
       if (textRef.current !== draft.text) {
         textRef.current = draft.text;
         caretRef.current = draft.text.length;
         if (draft.text === "") input.current?.clear();
-        else input.current?.setNativeProps({ text: draft.text });
+        else input.current?.setNativeProps({ text: chipText(draft.text, modelChips, true) });
         setHasText(draft.text.trim() !== "");
         setMentionState(draft.text.includes("@") || (draft.mentions?.length ?? 0) > 0 ? { text: draft.text, caret: draft.text.length } : null);
       }
@@ -131,24 +171,25 @@ export const Composer = memo(function Composer({
 
   const setText = (next: string) => {
     const prev = textRef.current;
+    const key = typed.current;
+    typed.current = undefined;
+    if (modelChips.length) {
+      const edit = editChips(chipText(prev, modelChips, true), next, modelChips, caretRef.current);
+      const text = chipText(edit.text, edit.chips, false);
+      if (edit.text !== next) picker.close();
+      else if (modelChips.length < 32) picker.edit(key, next, edit.caret);
+      write(text, edit.caret, adjustMentions(prev, text, mentions), edit.chips, edit.text !== next);
+      return;
+    }
     const nextCaret = caretAfterEdit(prev, next, caretRef.current);
+    picker.edit(key, next, nextCaret);
     textRef.current = next;
     caretRef.current = nextCaret;
     const nonEmpty = next.trim() !== "";
     if (nonEmpty !== hasText) setHasText(nonEmpty);
     const trackMentions = next.includes("@") || mentions.length > 0;
     if (trackMentions) {
-      const nextMentions = adjustMentions(prev, next, mentions);
-      setMentionState({ text: next, caret: nextCaret });
-      if (nextMentions.length !== mentions.length || mentions.some((m, i) => m !== nextMentions[i])) {
-        lastDraftText.current = next;
-        onDraft((d) => {
-          const { mentions: _, ...rest } = d;
-          return nextMentions.length > 0 ? { ...rest, text: next, mentions: nextMentions } : { ...rest, text: next };
-        });
-      } else {
-        changeDraftQuiet(chatKey, (d) => ({ ...d, text: next }));
-      }
+      write(next, nextCaret, adjustMentions(prev, next, mentions), [], false);
     } else {
       if (mentionState !== null) setMentionState(null);
       changeDraftQuiet(chatKey, (d) => ({ ...d, text: next }));
@@ -177,32 +218,19 @@ export const Composer = memo(function Composer({
   const pickMention = (option: MentionOption) => {
     if (trigger === null) return;
     const next = insertMention(textRef.current, trigger, option, mentions);
-    textRef.current = next.text;
-    caretRef.current = next.caret;
-    lastDraftText.current = next.text;
-    input.current?.setNativeProps({ text: next.text });
-    setHasText(next.text.trim() !== "");
-    setMentionState({ text: next.text, caret: next.caret });
     setDismissedAt(null);
-    onDraft((d) => ({ ...d, text: next.text, mentions: next.mentions }));
+    write(next.text, next.caret, next.mentions, editChips(textRef.current, next.text, modelChips, caretRef.current).chips);
     requestAnimationFrame(() => input.current?.focus());
   };
 
   const dropMention = (key: string) => {
     haptics.tap();
-    const next = removeMention(textRef.current, mentions, key);
-    const nextCaret = Math.min(caretRef.current, next.text.length);
-    textRef.current = next.text;
-    caretRef.current = nextCaret;
-    lastDraftText.current = next.text;
-    if (next.text === "") input.current?.clear();
-    else input.current?.setNativeProps({ text: next.text });
-    setHasText(next.text.trim() !== "");
-    setMentionState(next.text.includes("@") || next.mentions.length > 0 ? { text: next.text, caret: nextCaret } : null);
-    onDraft((d) => {
-      const { mentions: _, ...rest } = d;
-      return next.mentions.length > 0 ? { ...rest, text: next.text, mentions: next.mentions } : { ...rest, text: next.text };
+    let models = modelChips;
+    const next = removeMention(textRef.current, mentions, key, (before, after) => {
+      models = editChips(before, after, models, 0).chips;
     });
+    const nextCaret = Math.min(caretRef.current, next.text.length);
+    write(next.text, nextCaret, next.mentions, models);
   };
 
   // The send button shows as the first letter is typed, on the snap curve; no bounce.
@@ -240,8 +268,9 @@ export const Composer = memo(function Composer({
       const sentMentions = uniqueMentions(fresh.mentions ?? []);
       // A file still going up doesn't hold the message: it shows as sending and goes once all are up.
       const up = sent.flatMap((f) => (f.ref === undefined ? [] : [f.ref]));
-      if (up.length < sent.length) onSend(liveText, up, fresh.reply, { count: sent.length, files: whenUp(liveText, sent, fresh.reply, fresh.mentions) }, sentMentions);
-      else onSend(liveText, up, fresh.reply, undefined, sentMentions);
+      const pending = up.length < sent.length ? { count: sent.length, files: whenUp(liveText, sent, fresh.reply, fresh.mentions, fresh.chips) } : undefined;
+      onSend(liveText, up, fresh.reply, pending, sentMentions, fresh.chips);
+      picker.close();
       textRef.current = "";
       caretRef.current = 0;
       lastDraftText.current = "";
@@ -272,18 +301,21 @@ export const Composer = memo(function Composer({
     sent: readonly DraftFile[],
     to: DraftReply | undefined,
     sentMentions: readonly DraftMention[] | undefined,
+    sentChips: readonly DraftChip[] | undefined,
   ): Promise<readonly AttachmentRef[] | undefined> => {
     const done = await Promise.all(sent.map((f) => (f.ref !== undefined ? ({ name: f.name, ref: f.ref, uploadedAt: f.uploadedAt ?? Date.now() } satisfies FileDone) : (uploads.get(f.id) ?? Promise.resolve<FileDone>({ name: f.name, error: `${f.name} didn't upload.` })))));
     const r = settled(sent, done);
     if (r.ok) return r.refs;
     onDraft((d) => {
       const mergedText = d.text.trim() === "" ? words : `${words}\n${d.text}`;
-      const restored = sentMentions ?? [];
+      const restored = [...(sentMentions ?? []), ...shiftSpans(d.mentions ?? [], words.length + 1)];
+      const models = [...(sentChips ?? []), ...shiftSpans(d.chips ?? [], words.length + 1)];
       return {
         text: mergedText,
         files: [...r.files, ...d.files],
         reply: d.reply ?? to,
         ...(restored.length > 0 ? { mentions: restored } : {}),
+        ...(models.length > 0 ? { chips: models } : {}),
       };
     });
     haptics.warning();
@@ -347,9 +379,52 @@ export const Composer = memo(function Composer({
     if (!r.canceled) attach(r.assets.map((a) => ({ uri: a.uri, name: a.name, type: a.mimeType, image: a.mimeType?.startsWith("image/") === true })));
   };
 
+  const styled = !NativeInput && modelChips.length > 0;
+  const display = chipText(draft.text, modelChips, true);
+  const field = (
+    <TextInput
+      ref={input}
+      style={[type.body, styles.input, { color: t.label }]}
+      selectionColor={t.accent}
+      defaultValue={styled ? undefined : display}
+      value={styled ? undefined : modelChips.length ? display : correction}
+      onChangeText={setText}
+      onKeyPress={({ nativeEvent: { key } }) => {
+        typed.current = key;
+        if (!NativeInput && key !== "Enter") picker.press(key);
+      }}
+      onBlur={picker.close}
+      submitBehavior={picker.open ? "submit" : "newline"}
+      onSubmitEditing={() => picker.press("Enter")}
+      onSelectionChange={({ nativeEvent: { selection: { start, end } } }) => {
+        picker.selection(end);
+        const inside = start === end && modelChips.find((chip) => chip.start < end && end < chip.end);
+        if (inside) {
+          const edge = end - inside.start < inside.end - end ? inside.start : inside.end;
+          input.current?.setSelection(edge, edge);
+          return;
+        }
+        caretRef.current = end;
+        if (textRef.current.includes("@")) {
+          setMentionState((prev) => (prev?.text === textRef.current && prev.caret === end ? prev : { text: textRef.current, caret: end }));
+        }
+      }}
+      placeholder={placeholder}
+      placeholderTextColor={t.secondary}
+      multiline
+      {...(Platform.OS === "web" ? { rows: 1 } : {})}
+      accessibilityLabel="Message"
+      keyboardAppearance={t.dark ? "dark" : "light"}
+    >
+      {styled && chipRuns(display, modelChips).map((run, index) => (
+        <Text key={index} style={run.chip ? { backgroundColor: t.accentSoft, color: t.accent, fontWeight: "600" } : { color: t.label }}>{run.text}</Text>
+      ))}
+    </TextInput>
+  );
+
   return (
     <View pointerEvents="box-none">
-      {pickerOpen ? (
+      {picker.open ? <View style={styles.pickerWrap}>{picker.picker}</View> : pickerOpen ? (
         <View style={styles.pickerWrap}>
           <MentionPicker groups={mentionGroups} onPick={pickMention} />
         </View>
@@ -402,26 +477,11 @@ export const Composer = memo(function Composer({
                 </ScrollView>
               )}
               <View style={styles.inputRow}>
-                <TextInput
-                  ref={input}
-                  style={[type.body, styles.input, { color: t.label }]}
-                  selectionColor={t.accent}
-                  defaultValue={draft.text}
-                  onChangeText={setText}
-                  onSelectionChange={(e) => {
-                    const end = e.nativeEvent.selection.end;
-                    caretRef.current = end;
-                    if (textRef.current.includes("@")) {
-                      setMentionState((prev) => (prev?.text === textRef.current && prev.caret === end ? prev : { text: textRef.current, caret: end }));
-                    }
-                  }}
-                  placeholder={placeholder}
-                  placeholderTextColor={t.secondary}
-                  multiline
-                  {...(Platform.OS === "web" ? { rows: 1 } : {})}
-                  accessibilityLabel="Message"
-                  keyboardAppearance={t.dark ? "dark" : "light"}
-                />
+                {NativeInput ? (
+                  <NativeInput style={styles.grow} ranges={modelChips} accent={t.accent} picking={picker.open} onPickerKey={(event) => picker.press(event.nativeEvent.key)}>
+                    {field}
+                  </NativeInput>
+                ) : <View style={styles.grow}>{field}</View>}
                 <Animated.View style={[styles.sendSlot, sendStyle]} pointerEvents={ready || stop ? "auto" : "none"}>
                   <Pressable
                     accessibilityRole="button"
@@ -541,7 +601,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   inputRow: { flexDirection: "row", alignItems: "flex-end", paddingLeft: space.lg, paddingRight: 6 },
-  input: { flex: 1, maxHeight: 140, paddingTop: 11, paddingBottom: 11, marginRight: space.xs },
+  input: { maxHeight: 140, paddingTop: 11, paddingBottom: 11, paddingHorizontal: 3, marginLeft: -3, marginRight: space.xs - 3 },
   sendSlot: { marginBottom: 6 },
   send: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
   stopMark: { width: 11, height: 11, borderRadius: 2.5 },

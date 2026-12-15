@@ -250,6 +250,19 @@ describe("Session", () => {
     expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["Hi", "A long one"]);
   });
 
+  it("keeps every model pick on an upload-held send and through a retry", async () => {
+    const { hub, session } = setup();
+    const chips = [{ model: "astra", speed: "fast", start: 0, end: 10 }, { model: "opus", effort: "high", start: 12, end: 21 }] as const;
+    const id = session.hold(KEY, "Astra fast, Opus high", { chips });
+    expect(session.state.sends[KEY]?.[0]).toMatchObject({ chips });
+    session.release(KEY, id, []);
+    hub.fail("chat_send", "unavailable", "try again");
+    await flush();
+    session.resend(KEY, id);
+    const calls = hub.sentOf("call").filter((call) => call.tool === "chat_send");
+    expect(calls).toMatchObject([{ input: { chips } }, { input: { chips } }]);
+  });
+
   it("sends structured mentions on chat_send, keeps them across a resend, and clears optimistic mentions once confirmed", async () => {
     const hub = fakeHub();
     const session = new Session({ hub: "http://devbox:4790", key: "k", transport: hub.transport });

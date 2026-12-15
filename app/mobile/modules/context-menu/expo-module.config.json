@@ -1,6 +1,6 @@
 {
   "platforms": ["apple"],
   "apple": {
-    "modules": ["ContextMenuModule", "MenuButtonModule", "EdgeEffectModule"]
+    "modules": ["ContextMenuModule", "MenuButtonModule", "EdgeEffectModule", "ComposerInputModule"]
   }
 }

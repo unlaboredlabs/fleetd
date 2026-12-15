@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { outgoing } from "./chatView";
+import { parseDrafts } from "./drafts";
+import { choices, chipRanges, chipRuns, chipText, editChips, opensPicker, shiftSpans, type Catalog, type DraftChip } from "./modelChips";
+
+const catalog: Catalog = {
+  models: [
+    { model: "astra", name: "GPT-6.3 Astra", efforts: ["medium", "high"], speeds: ["fast"] },
+    { model: "opus", name: "Opus", efforts: ["high"], speeds: [] },
+    { model: "other", name: "Other", efforts: [], speeds: [] },
+  ],
+  presets: [
+    { name: "hard", model: "astra", effort: "high", speed: "fast" },
+    { name: "old", model: "gone" },
+    { name: "too fast", model: "opus", speed: "fast" },
+  ],
+};
+const first = choices(catalog, { kind: "model" }, "");
+const opus: DraftChip = { model: "opus", start: 0, end: 4 };
+
+describe("model picker", () => {
+  it("only opens for a typed slash on a word boundary, not a paste or a path", () => {
+    for (const text of ["/", "with /", "🙂\n/"]) expect(opensPicker("/", text, text.length)).toBe(true);
+    for (const text of ["https://", "/api/", "a/"]) expect(opensPicker("/", text, text.length)).toBe(false);
+    expect(opensPicker(undefined, "/", 1)).toBe(false);
+    expect(opensPicker("paste /", "paste /", 7)).toBe(false);
+    expect(choices(catalog, { kind: "model" }, "api/v1")).toEqual([]);
+  });
+
+  it("offers only usable presets, first, and inserts the exact same chip as a manual choice", () => {
+    expect(first.map((row) => row.label)).toEqual(["hard", "GPT-6.3 Astra", "Opus", "Other"]);
+    expect(choices(catalog, { kind: "model" }, "HaR")).toEqual([first[0]]);
+    const model = first[1]!.next;
+    if (model.kind !== "effort") throw new Error("Expected effort");
+    const effort = choices(catalog, model, "HI")[0]!.next;
+    if (effort.kind !== "speed") throw new Error("Expected speed");
+    const speed = choices(catalog, effort, "");
+    expect(speed.map((row) => row.label)).toEqual(["Standard", "fast"]);
+    expect(speed[1]!.next).toEqual(first[0]!.next);
+    expect(first[0]!.next).toEqual({ kind: "insert", pick: { model: "astra", effort: "high", speed: "fast" }, text: "GPT-6.3 Astra high fast" });
+  });
+
+  it("skips optional and unavailable steps without naming defaults", () => {
+    const model = first[1]!.next;
+    if (model.kind !== "effort") throw new Error("Expected effort");
+    const skip = choices(catalog, model, "").at(-1)!.next;
+    if (skip.kind !== "speed") throw new Error("Expected speed");
+    expect(choices(catalog, skip, "")[0]!.next).toEqual({ kind: "insert", pick: { model: "astra" }, text: "GPT-6.3 Astra" });
+    expect(first[3]!.next).toEqual({ kind: "insert", pick: { model: "other" }, text: "Other" });
+  });
+});
+
+describe("inline model chips", () => {
+  it("keeps chip words together in the field without changing offsets or the sent text", () => {
+    const text = "A-B fast or A-B fast";
+    const chips = [{ model: "ab", start: 12, end: 20 }];
+    const display = chipText(text, chips, true);
+    expect(display).toBe("A-B fast or A\u2011B\u00a0fast");
+    expect(chipText(display, chips, false)).toBe(text);
+  });
+
+  it("removes a whole chip on backspace, even beside identical letters, and shifts later chips", () => {
+    const text = "Opuss Opus";
+    expect(editChips(text, "Opus Opus", [opus, { ...opus, start: 6, end: 10 }], 4)).toEqual({
+      text: "s Opus", caret: 0, chips: [{ ...opus, start: 2, end: 6 }],
+    });
+    expect(editChips("Opus", "🙂 Opus", [opus], 0).chips).toEqual([{ ...opus, start: 3, end: 7 }]);
+    expect(editChips("Opus", "Opus Opus", [opus], 0).chips).toEqual([{ ...opus, start: 5, end: 9 }]);
+    expect(editChips("Opus", "Opus!", [opus], 4).chips).toEqual([opus]);
+    expect(editChips("Opus", "Ox", [opus], 4)).toEqual({ text: "x", caret: 1, chips: [] });
+  });
+
+  it("only styles recorded offsets, and preserves them across draft restore, trimming and quoting", () => {
+    const body = "  Opus /opus Opus  ";
+    const chips = [{ ...opus, start: 13, end: 17 }];
+    const restored = parseDrafts({ bot: { text: body, chips: [null, ...chips, { ...opus, end: 90 }] } }, 0);
+    expect(restored.bot?.chips).toEqual(chips);
+    const sent = outgoing(body, 0, { quote: "Opus", id: "msg", part: 0 })!.text;
+    const wire = shiftSpans(chips, sent.length - body.trimEnd().length);
+    const words = "Opus /opus Opus";
+    expect(chipRuns(words, chipRanges(words, wire, sent.length - words.length))).toEqual([
+      { text: "Opus /opus ", chip: false }, { text: "Opus", chip: true },
+    ]);
+    expect(chipRanges(words, [{ model: "opus" }])).toEqual([]);
+  });
+});
