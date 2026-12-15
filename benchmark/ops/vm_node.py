@@ -6,7 +6,6 @@ the supervisor's paired device into a guest.
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import http.client
 import json
@@ -117,13 +116,15 @@ class Supervisor:
         return own[0] if own else None
 
     def mint(self, name, output):
+        """Refresh until registered: removal can revoke an unexpired code."""
+        registered = self.machine(name)
         if output.exists():
             previous = json.loads(output.read_text())
             require(previous.get("hubUrl") == self.url and previous.get("machineId") == name and previous.get("code"),
                     "output belongs to another trial")
-            if datetime.fromisoformat(previous["expiresAt"]) > datetime.now(timezone.utc):
+            if registered:
                 return
-        require(not self.machine(name), "machine already registered; reuse its join file or unlink first")
+        require(not registered, "machine already registered; reuse its join file or unlink first")
         join = self.call("machine_join", machineId=name)
         require(join["hubUrl"] == self.url and join["machineId"] == name and join["code"], "invalid join response")
         private_file(output, {key: join[key] for key in ("hubUrl", "machineId", "code", "expiresAt")})

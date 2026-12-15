@@ -45,10 +45,12 @@ class Trial(unittest.TestCase):
             with self.assertRaises(vm_node.Stop):
                 vm_node.pair("https://different.fleetd.dev")
         output = self.root / "join"
-        self.supervisor.call.side_effect = [self.status, {**JOIN, "line": "unused"}]
+        registered = {"projects": [], "machines": [ONLINE]}
+        self.supervisor.call.side_effect = [self.status, {**JOIN, "line": "unused"}, registered]
         self.supervisor.mint(NAME, output)
         self.supervisor.mint(NAME, output)
-        self.assertEqual(self.supervisor.call.call_args_list, [call("fleetd_status"), call("machine_join", machineId=NAME)])
+        self.assertEqual(self.supervisor.call.call_args_list, [call("fleetd_status"), call("machine_join", machineId=NAME),
+                                                               call("fleetd_status")])
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(output.read_text()), JOIN)
 
@@ -60,6 +62,15 @@ class Trial(unittest.TestCase):
                 self.supervisor.unlink(NAME)
             self.supervisor.call.assert_called_once_with("fleetd_status")
             self.supervisor.call.reset_mock()
+
+    def test_mint_after_unlink_replaces_revoked_code_before_expiry(self):
+        output = self.root / "join"
+        replacement = {**JOIN, "code": "replacement"}
+        self.supervisor.call.side_effect = [self.status, JOIN, self.status, {}, self.status, self.status, replacement]
+        self.supervisor.mint(NAME, output)
+        self.supervisor.unlink(NAME)
+        self.supervisor.mint(NAME, output)
+        self.assertEqual(json.loads(output.read_text()), replacement)
 
     def test_unlink_revokes_even_an_unused_code_and_checks_removal(self):
         self.supervisor.call.side_effect = [self.status, {}, self.status]
