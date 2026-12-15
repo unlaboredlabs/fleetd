@@ -1,0 +1,18 @@
+diff --git a/lib/protocol/constants.js b/lib/protocol/constants.js
+--- a/lib/protocol/constants.js
++++ b/lib/protocol/constants.js
+@@ -5,4 +5,1 @@
+ let cpuInfo;
+-try {
+-  cpuInfo = require('cpu-features')();
+-} catch {}
+diff --git a/lib/protocol/crypto.js b/lib/protocol/crypto.js
+--- a/lib/protocol/crypto.js
++++ b/lib/protocol/crypto.js
+@@ -28,6 +28,1 @@
+ let GenericDecipher;
+-try {
+-  binding = require('./crypto/build/Release/sshcrypto.node');
+-  ({ AESGCMCipher, ChaChaPolyCipher, GenericCipher,
+-     AESGCMDecipher, ChaChaPolyDecipher, GenericDecipher } = binding);
+-} catch {}

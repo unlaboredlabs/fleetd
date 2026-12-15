@@ -272,6 +272,7 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
   claude_signin: [["machine_offline"], "no node joins, so no machine signs a person in with Claude"],
   project_image_rebuild: [["invalid", "machine_offline"], "a run's bots have no setup commands, and no node joins to build an image"],
   phone_set: [["invalid", "not_found", "machine_offline"], "no Mac joins, so none has its iPhone turned on for agents"],
+  mac_unlock: [["not_found"], "no agents' Mac joins the run to pair for FileVault"],
   ai_model_add: [["machine_offline"], "no node joins, so no machine makes the call that tests a model ID"],
   ai_model_remove: [["invalid"], "a run adds no model ID, as ai_model_add needs a machine to test one"],
 };

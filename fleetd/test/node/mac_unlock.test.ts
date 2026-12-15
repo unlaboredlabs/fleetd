@@ -7,7 +7,13 @@ import type { UnlockReply } from "../../src/shared/mac_unlock.ts";
 
 const banner = "This system is locked. To unlock it, use a local\naccount name and password. Once successfully\nunlocked, you will be able to connect normally.\n";
 const host = "127.0.0.1";
-const identity = () => utils.generateKeyPairSync("ed25519");
+function identity() {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const pair = utils.generateKeyPairSync("ed25519");
+    if (Buffer.from(pair.public.split(" ")[1]!, "base64").length === 51) return pair;
+  }
+  throw new Error("ssh2 truncated the leading zeroes of every test key");
+}
 
 async function server(message = banner) {
   const keys = identity();

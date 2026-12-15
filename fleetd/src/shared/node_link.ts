@@ -3,6 +3,7 @@
 // session frames (session_call, session_reply, machine_event, thread_event, clone_progress) are src/shared/sessions.ts's.
 // Fields are camelCase on the wire unless a type says otherwise.
 import type { HubToNodeTag, NodeToHubTag } from "./wire_tags.ts";
+import type { UnlockAction } from "./mac_unlock.ts";
 import type { HubChannel, NodeSandboxTrouble, PhoneCheck, PhoneConnection, SleptSpan, Timestamp } from "./contracts.ts";
 
 /** Any frame, by its tag: the JSON object as it travels. The typed frames below narrow the ones the link reads. */
@@ -445,7 +446,7 @@ export type NodeUpdate = { version: string; channel: HubChannel | "nightly"; fla
 export type NodeAction = {
   id: string;
   action: NodeActionKind;
-  unlock?: import("./mac_unlock.ts").UnlockAction;
+  unlock?: UnlockAction;
   sink?: string;
   update?: NodeUpdate;
   claude?: string;
