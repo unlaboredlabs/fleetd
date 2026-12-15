@@ -6,13 +6,13 @@
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
 // (Models.tsx), and the models each company offers, switched on or off (AiModels.tsx).
 import { Check, MoreHorizontal } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Presets } from "./Presets";
 import { CallError } from "../../src/data/queries";
-import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput, Tooltip } from "../../ui";
+import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput, Text, Tooltip } from "../../ui";
 import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { PauseNotice } from "../admin/PauseNotice";
@@ -101,6 +101,8 @@ const signOutWords = (team: boolean) =>
     ? "Agents you start after this use the workspace's API key if you may use it. Otherwise, sign in again before you start work."
     : "Each machine forgets your sign-in. Agents you start after this use the workspace's API key if you may use it. Otherwise, sign in again before your next order.";
 
+const CustomEndpoints = createContext(false);
+
 export function AiPage() {
   const live = useLive();
   const chips = useData((state) => state.features.includes("ai_chips"));
@@ -109,7 +111,9 @@ export function AiPage() {
       <div className={s.column}>
         <PageHead title="AI & models" />
         <SettingsSection title="Providers" reveal="ai">
-          <CompanyList />
+          <CustomEndpoints value>
+            <CompanyList />
+          </CustomEndpoints>
         </SettingsSection>
         {live && chips ? <Presets /> : null}
         {live ? <WorkspaceModels /> : null}
@@ -296,6 +300,7 @@ function CompanyRow(props: {
  */
 function KeyForm(props: {
   company: Company;
+  members: boolean | undefined;
   saved: Key | undefined;
   /** Claude's endpoint field starts on Anthropic's own and says when a tailnet address needs Tailscale. */
   claude?: boolean;
@@ -303,6 +308,11 @@ function KeyForm(props: {
   onCancel: () => void;
 }) {
   const co = COMPANY[props.company];
+  const cloud = useHub().cloud === true;
+  const customEndpoints = useContext(CustomEndpoints);
+  const access = props.members === undefined
+    ? "Owners and admins can use this key, and members can if sharing is on."
+    : props.members ? "Owners, admins and members can use this key." : "Only owners and admins can use this key.";
   const tailnet = useTailnet();
   const [value, setValue] = useState("");
   const [endpoint, setEndpoint] = useState<string | undefined>(props.saved?.endpoint);
@@ -345,6 +355,9 @@ function KeyForm(props: {
           {props.claude === true ? <TailnetHint endpoint={endpoint} tailnet={tailnet} /> : null}
         </>
       )}
+      <Text as="p" size="sm" tone="quiet">
+        {`${access} Your provider bills the account that owns it.${cloud ? " The free $1 covers computers only." : ""}`}
+      </Text>
       <div className={s.inline}>
         <Button type="submit" variant="primary" disabled={busy || !changed}>
           {busy ? "Saving…" : "Save"}
@@ -353,7 +366,7 @@ function KeyForm(props: {
           Cancel
         </Button>
         <span className={a.spacer} />
-        {endpoint === undefined ? (
+        {customEndpoints && endpoint === undefined ? (
           <Button variant="quiet" size="sm" onClick={() => setEndpoint(props.claude === true ? endpointShown(undefined) : "")}>
             Another endpoint
           </Button>
@@ -536,7 +549,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
         />
       ) : null}
       {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : setClaudeTried("mine", t ?? undefined))} /> : null}
-      {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
+      {row.panel?.kind === "key" ? <KeyForm company="claude" claude members={members} saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
   );
@@ -797,7 +810,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
       <AccountList company="google" me={plan.me} row={row} nowMs={nowMs} />
       {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
+        <KeyForm company="google" members={members} saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
@@ -889,7 +902,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
       <AccountList company="openai" me={plan.me} row={row} nowMs={nowMs} />
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
+        <KeyForm company="openai" members={members} saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>

@@ -145,7 +145,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   }
   const waiting = personWaits(i);
   // The hub said your message hasn't reached the lead: whatever it works on, it isn't this.
-  if (waiting && i.held !== undefined) return { phase: "held", reason: i.held };
+  if (waiting && i.held !== undefined && !(needsModel(i.held) && (i.working || i.writing))) return { phase: "held", reason: i.held };
   // Its machine went offline: the lead's last state ("working") is stale, so no step that keeps counting (S9). Mid-turn,
   // the lead carries on once it is back, so it never says it can't start; with nothing running, it can't.
   if (i.offline === true && !i.asleep && i.working) return { phase: "held", reason: carriesOnWords(i.blockedWhy) };
@@ -450,6 +450,7 @@ export const leadWaitingFor = (newest: { readonly waitingOn?: string | undefined
   newest.waitingOn !== undefined ? `Waiting for ${newest.waitingOn} to come back online.` : said;
 
 export const heldWords = (why: { readonly leadWaiting?: string | undefined; readonly blocked?: string | undefined }): string | undefined => {
+  if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}. Your message will send automatically.`;
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);
@@ -457,8 +458,6 @@ export const heldWords = (why: { readonly leadWaiting?: string | undefined; read
   const reason = why.blocked?.trim().replace(/[.\s]+$/u, "");
   if (reason === undefined) return undefined;
   if (reason === "") return "The lead can’t start now.";
-  // No model: said as itself, so Connect goes beside it (a reload keeps it, when the hub's word on the send is gone).
-  if (needsModel(reason)) return `${reason}.`;
   // Lowered only where it is a sentence's first word ("No machine…", "This team…"), never a name or an acronym ("GitHub", "API").
   const lowered = /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(reason) ? `${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : reason;
   return `The lead can’t start now: ${lowered}.`;
