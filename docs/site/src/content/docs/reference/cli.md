@@ -645,6 +645,40 @@ The bot's chat: who wrote each message, when, and what.
 fleetd chat history <bot> [--page <n>] [--key-file <key>] [--workspace <url>]
 ```
 
+### fleetd job run {#job-run}
+
+Start a command without a model on a fresh fleetd computer (e.g. 8/16).
+
+```text
+fleetd job run --size <cpu/gb> --setup <path> --setup-sha256 <hex> --command <bash>
+    [--timeout <seconds>] [--input <path>[:sha256]]... [--secret-file <path> | --secret-name <variable>]
+    [--bot <machine>/<bot> --workspace <url> --key-file <key>]
+```
+
+### fleetd job show {#job-show}
+
+Show state, exit code, output tail, times, computer size and cost.
+
+```text
+fleetd job show <id> [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+```
+
+### fleetd job list {#job-list}
+
+List the bot's recent jobs, newest first.
+
+```text
+fleetd job list [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+```
+
+### fleetd job cancel {#job-cancel}
+
+Stop a job and release its computer.
+
+```text
+fleetd job cancel <id> [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+```
+
 ### fleetd work {#work}
 
 What is being worked on in this checkout's repo and base branch.

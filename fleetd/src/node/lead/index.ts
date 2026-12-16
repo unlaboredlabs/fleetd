@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, lstatSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
-import { answerLine, type LeadSocketHooks, MAX_BROWSER_FRAME_BYTES } from "./channel.ts";
+import { answerLine, type LeadSocketHooks, MAX_JOB_FRAME_BYTES } from "./channel.ts";
 import { peerPid } from "./peer.ts";
 
 export {
@@ -65,9 +65,9 @@ export async function serveLeadSocket(path: string, hooks: LeadSocketHooks): Pro
         conn.buf += conn.decoder.decode(chunk, { stream: true });
         const nl = conn.buf.indexOf("\n");
         if (nl < 0) {
-          if (conn.buf.length > MAX_BROWSER_FRAME_BYTES) {
+          if (conn.buf.length > MAX_JOB_FRAME_BYTES) {
             conn.done = true;
-            answerWith(socket, { t: "lead_result", id: "invalid", error: { code: "invalid", message: `frame is larger than ${MAX_BROWSER_FRAME_BYTES} bytes` } });
+            answerWith(socket, { t: "lead_result", id: "invalid", error: { code: "invalid", message: `frame is larger than ${MAX_JOB_FRAME_BYTES} bytes` } });
           }
           return;
         }

@@ -1,6 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { readdir } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
 
@@ -77,6 +76,7 @@ async function mounts(): Promise<string[]> {
 async function backedUp(root: string): Promise<boolean> {
   const git = (...args: string[]) => output(["git", "-C", root, ...args]);
   if (!lstatSync(join(root, ".git")).isDirectory()) return false;
+  if (lstatSync(join(root, ".git/objects/info/alternates"), { throwIfNoEntry: false })) return false;
   if (await git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) return false;
   if ((await git("ls-files", "-vz", "--stage")).split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
   if (!(await git("for-each-ref", "--format=%(refname)", "refs/remotes")).trim()) return false;
@@ -84,33 +84,20 @@ async function backedUp(root: string): Promise<boolean> {
   return !["worktrees", "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "index.lock"].some((name) => existsSync(join(root, ".git", name)));
 }
 
-export async function protectStorage(path: string, checkout = false, releaseSibling?: (child: string) => Promise<void>): Promise<string[]> {
+export async function protectStorage(path: string, checkout = false): Promise<string[]> {
   if (!existsSync(path)) return [];
   const real = realpathSync(path);
   if (mountedUnder(real, await mounts())) throw new Error(`Storage is mounted: ${path}`);
   const paths: string[] = [];
-  const siblings = new Set(releaseSibling ? await readdir(real) : []);
-  let blocked: Error | undefined;
-  let borrowsObjects = false;
   const found = await output(["/usr/bin/find", real, "-xdev", "(", "-name", ".git", "-print0", "-prune", ")", "-o", "(", "-name", "HEAD", "-type", "f", "-print0", ")"]);
   if (found.includes("\ufffd")) throw new Error(`Could not verify repository paths in ${path}`);
   for (const entry of found.split("\0")) {
     if (!entry || (checkout && entry === join(real, ".git"))) continue;
     const root = dirname(entry);
     if (basename(entry) === "HEAD" && !existsSync(join(root, "objects"))) continue;
-    if (releaseSibling && basename(entry) === ".git" && existsSync(join(entry, "objects/info/alternates"))) borrowsObjects = true;
     const outputs = basename(entry) === ".git" && await backedUp(root) ? await checkOutputs(root, path) : undefined;
-    if (!outputs || outputs.held) {
-      blocked ??= new Error(`Storage holds a repository without a verified backup: ${root}`);
-      if (!releaseSibling || root === real || basename(entry) !== ".git" || !lstatSync(entry).isDirectory()) throw blocked;
-      siblings.delete(relative(real, root).split(sep)[0]!);
-      continue;
-    }
+    if (!outputs || outputs.held) throw new Error(`Storage holds a repository without a verified backup: ${root}`);
     for (const file of outputs.paths) paths.push(join(path, relative(real, file)));
-  }
-  if (blocked) {
-    if (!borrowsObjects) for (const name of siblings) await releaseSibling!(join(path, name));
-    throw blocked;
   }
   return paths;
 }

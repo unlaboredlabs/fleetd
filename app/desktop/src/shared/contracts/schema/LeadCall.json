@@ -2572,6 +2572,114 @@
           "type": "object"
         },
         {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "job_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "job_run",
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "description": "CPUs/GB, e.g. 8/16."
+            },
+            "setup": {
+              "type": "string",
+              "description": "Bash script content, run as root only after every hash matches."
+            },
+            "setupSha256": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Bash, unprivileged, in a fresh HOME."
+            },
+            "timeoutSec": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400,
+              "default": 7200
+            },
+            "files": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "$ref": "defs.json#/$defs/JobFile"
+              }
+            },
+            "secretName": {
+              "type": "string",
+              "description": "Name of one variable of this bot. Never its value."
+            },
+            "sealedSecret": {
+              "type": "string",
+              "description": "Instead of secretName: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+            }
+          },
+          "required": [
+            "op",
+            "size",
+            "setup",
+            "setupSha256",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "job_show",
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "jobId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "job_cancel",
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "jobId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "job_list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        },
+        {
           "$ref": "#/$defs/VaultItemsCall",
           "description": "An agent's `vault_items`: the vault items its session may use, never a value.",
           "properties": {

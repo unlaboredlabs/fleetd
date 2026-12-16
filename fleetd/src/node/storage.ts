@@ -138,27 +138,12 @@ export class Storage {
 
   async dropScratch(owner: string): Promise<void> {
     if (this.held(owner)) throw new Error(`Storage held by ${owner}`);
-    const kept: unknown[] = [];
+    const verified = new Map<string, string[]>();
     for (const entry of this.entries(owner)) {
       if (entry.kind !== "scratch" && entry.kind !== "home") continue;
-      try {
-        const releaseSibling = async (child: string) => {
-          if (this.held(owner) || identity(entry.path) !== entry.identity) throw new Error(`Storage held or changed: ${entry.path}`);
-          try {
-            const directory = lstatSync(child, { throwIfNoEntry: false })?.isDirectory() && identity(child);
-            if (directory) await removeTrash(child, directory);
-            else await rm(child, { force: true });
-          } catch (error) {
-            kept.push(error);
-          }
-        };
-        const nested = entry.trash ? [] : await protectStorage(entry.path, false, entry.kind === "scratch" ? releaseSibling : undefined);
-        await this.erase(entry.path, nested);
-      } catch (error) {
-        kept.push(error);
-      }
+      verified.set(entry.path, entry.trash ? [] : await protectStorage(entry.path));
     }
-    if (kept.length) throw kept[0];
+    for (const [path, nested] of verified) await this.erase(path, nested);
   }
 
   async releaseRetired(live: (id: string) => boolean): Promise<void> {
