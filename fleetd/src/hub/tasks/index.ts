@@ -564,6 +564,7 @@ export class Tasks {
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
     const chip = TaskRecords.modelChip(this.db, task.taskId);
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
+      task: { taskId: task.taskId, attempt: task.attempt, ...(task.helperOf ? { parentTaskId: task.helperOf } : {}) },
       ...(chip ? { chip } : {}),
       projectId: checkout.projectId,
       projectRef: r,
@@ -1043,8 +1044,8 @@ export class Tasks {
           ? COMPACT
           : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
         if (!start.compact) steer = this.ports.takeHeld(task.taskId, thread, id);
-        if (steer) await this.ports.sendSteer(thread, message, id, steer);
-        else await this.ports.send(thread, message, id);
+        if (steer) await this.ports.sendSteer(thread, message, id, steer, task.attempt);
+        else await this.ports.send(thread, message, id, task.attempt);
         // The node runs a send under the run id its request id gives.
         this.continuing.set(task.taskId, [sendRunId(thread, id), this.now()]);
         started = { thread };

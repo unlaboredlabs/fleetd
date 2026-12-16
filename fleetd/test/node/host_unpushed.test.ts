@@ -244,7 +244,8 @@ rl.on("line", (line) => {
     ).toBeUndefined();
   });
 
-  test("multi-round SessionService wake run IDs never collide across session-host restarts so stopIdle cannot kill round 2 mid-push", async () => {
+  for (const gated of [false, true]) test(gated ? "a Bench host cannot start its own unpushed-commit turn" :
+    "multi-round SessionService wake run IDs never collide across session-host restarts so stopIdle cannot kill round 2 mid-push", async () => {
     const repo = makeWriterRepo("fleetd/T10585-rounds");
     git(repo.mainRepo, "worktree", "remove", "--force", repo.wt);
     const homeDir = tempDir("fleetd-rounds-home-");
@@ -320,6 +321,10 @@ rl.on("line", async (line) => {
     const fleetdMain = join(import.meta.dir, "../../src/main.ts");
     const service = await SessionService.start({
       home: homeDir,
+      ...(gated ? { bench: {
+        projects: new Map([["p1", { trialId: "trial", repoId: "repo" }]]),
+        exchange: async event => event.request ? { ok: true, head: event.request.head, treeDigest: "a".repeat(64), gitlinksUnchanged: true } : { ok: true },
+      } } : {}),
       claudeEnv: join(homeDir, "claude.env"),
       baseEnv: { HOME: process.env.HOME ?? homeDir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
       claudeBin: fakeBin,
@@ -344,6 +349,13 @@ rl.on("line", async (line) => {
       role: "worker",
     });
     const wtPath = (launched.result as { ok: { summary: { worktreePath: string } } }).ok.summary.worktreePath;
+    if (gated) {
+      await until("the approved turn completed", () => service.store.runs("w2")[0]?.status === "completed");
+      expect(service.store.runs("w2").map(run => run.id)).toEqual(["r1"]);
+      expect(service.store.session("w2")?.summary.watchingUntil).toBeUndefined();
+      expect(git(wtPath, "rev-parse", "HEAD")).not.toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
+      return;
+    }
     await until(
       "round 1 wake pushed and completed",
       () => {

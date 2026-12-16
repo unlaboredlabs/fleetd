@@ -30,6 +30,7 @@ import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
+import { benchConfig, BenchTurn, PendingCheckouts, sessionTurn, type BenchConfig } from "./bench.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
 import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
@@ -225,6 +226,7 @@ export function parseEnvFile(text: string): [string, string][] {
 }
 
 export type SessionConfig = {
+  bench?: BenchConfig;
   /** The node home: `worktrees/`, `sessions/<id>/` and `hosts/<id>/` live here. */
   home: string;
   /** A dedicated `CLAUDE_CONFIG_DIR` for every session; undefined: the user's own claude setup. */
@@ -537,6 +539,10 @@ function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: st
 }
 
 export class SessionService {
+  readonly #bench: BenchConfig | undefined;
+  readonly #pendingCheckouts?: PendingCheckouts;
+  readonly #verifying = new Map<string, BenchTurn>();
+  readonly #benchSends = new Map<string, { runId: string; dispatched: Promise<void> }>();
   readonly store: NodeStore;
   readonly config: SessionConfig;
   #outlet: ((frame: NodeFrame) => void) | undefined;
@@ -611,6 +617,8 @@ export class SessionService {
   }
 
   private constructor(store: NodeStore, config: SessionConfig) {
+    this.#bench = config.bench ?? benchConfig();
+    if (this.#bench) this.#pendingCheckouts = new PendingCheckouts(store.db);
     this.store = store;
     this.config = config;
     this.storage = new Storage(config.home, store.db);
@@ -647,7 +655,7 @@ export class SessionService {
           const needsMask = link && !link.registration.liveOrderMask && row.local.orderId && hostedOf(row.local.hosted) === undefined && !offClaudeModel(row.summary.model);
           const outdated = needsMask || (link && service.#codexNeedsShellPolicy(id, row));
           if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
-          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated) {
+          if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated && !service.#gated(row)) {
             service.#adopt(row, link);
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
@@ -1273,7 +1281,9 @@ export class SessionService {
               if (request) text = `${text}\n\n${request}`;
             }
           }
-          const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, c.startRetry, account, account && c.keyFallback);
+          const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, {
+            startRetry: c.startRetry, account, keyFallback: account && c.keyFallback, attempt: c.taskAttempt,
+          });
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
@@ -1427,6 +1437,7 @@ export class SessionService {
           return { kind: "preview_serve", answering, ...(c.start && !answering ? { why } : {}) };
         }
         const sharer = this.store.session(c.thread);
+        if (c.start === true && (this.#verifying.has(c.thread) || this.#pendingCheckouts?.get(c.thread) || (sharer && this.#gated(sharer)))) throw invalid("Bench previews cannot start independent commands");
         // A session this machine no longer has (its bot erased, its folder kept) has no home to run its server in, and
         // the person's is never an agent's command's: its server isn't started.
         if (c.start === true && !sharer && agentHomesHere()) {
@@ -1533,6 +1544,10 @@ export class SessionService {
   }
 
   async #projectRemove(projectId: string, removeWorktrees: boolean, erase: boolean, removeFolder: boolean): Promise<SessionOutput> {
+    if ([...this.#verifying.values()].some(turn => turn.identity.projectId === projectId)) throw invalid("Bench checkout verification in progress");
+    if (removeWorktrees) {
+      for (const { session } of this.#pendingCheckouts?.sessions(projectId) ?? []) await this.#stop(session, true);
+    }
     const project = this.store.project(projectId);
     const ids = this.store.sessions().filter((r) => r.summary.projectId === projectId);
     if (removeWorktrees && ids.some((row) => clone.onVolume(this.home, row.local.cwd)) && !clone.mounted(this.home))
@@ -1573,6 +1588,11 @@ export class SessionService {
           await warm.dropPool(this.home, project.workspaceRoot);
         }
         if (erase && removeFolder && project) await rm(project.workspaceRoot, { recursive: true, force: true });
+        if (this.#bench?.projects.has(projectId)) {
+          for (const row of ids) {
+            if (row.local.bench && (row.local.baseRef ? removeWorktrees : erase && removeFolder)) await sessionTurn(this.#bench, row).teardown();
+          }
+        }
       } catch (error) {
         console.warn(`${nowIso()} WARN a removed bot's files weren't all removed: ${(error as Error).message} {"project":"${projectId}"}`);
       }
@@ -1646,10 +1666,77 @@ export class SessionService {
     this.#takeovers.set(owner, chain);
   }
 
-  #hasSuccessor(row: SessionRow): boolean {
+  #hasSuccessor(row: SessionRow, except?: string): boolean {
     const owner = scratchOwner(row);
     const id = row.summary.sessionId;
-    return (this.#takeovers.get(owner)?.at(-1) ?? owner) !== id || [...this.#launching.values()].some((launch) => launch.from === id);
+    return (this.#takeovers.get(owner)?.at(-1) ?? owner) !== id || [...this.#launching].some(([next, launch]) => next !== except && launch.from === id);
+  }
+
+  #gated(row: SessionRow): boolean {
+    return !!row.local.bench || !!this.#bench?.projects.has(row.summary.projectId);
+  }
+
+  #abortEvidence(row: SessionRow, runId: string): void {
+    if (row.local.bench && this.#bench) {
+      void sessionTurn(this.#bench, row, runId).record("aborted").catch(error => console.warn(`Bench abort not confirmed: ${error}`));
+    }
+  }
+
+  async #exclusive<Result>(turn: BenchTurn, start: () => Promise<Result>): Promise<Result> {
+    const { sessionId, path, runId } = turn.identity;
+    if ([...this.#verifying.values()].some(other => other.identity.path === path || other.identity.sessionId === sessionId)) {
+      throw invalid("Bench checkout verification already in progress");
+    }
+    this.#verifying.set(sessionId, turn);
+    const previous = this.#live.get(sessionId);
+    try {
+      await turn.record("intent");
+      turn.abort.signal.throwIfAborted();
+      for (const row of this.store.sessions()) {
+        if (row.local.cwd !== path) continue;
+        const id = row.summary.sessionId;
+        if (this.#removing.has(scratchOwner(row)) || this.#spawning.has(id) || this.#settingUp.has(id) ||
+            (id !== sessionId && this.#live.has(id)) || this.store.runs(id).some(run => isActive(run.status) && (id !== sessionId || run.id !== runId))) {
+          throw invalid("Bench checkout is in use");
+        }
+      }
+      return await worktree.withoutCheckoutHooks(start);
+    } catch (error) {
+      const live = this.#live.get(sessionId);
+      if (live && live !== previous) await this.#stopSession(sessionId, false, "Bench handoff failed", false);
+      await turn.record(turn.abort.signal.aborted ? "aborted" : "failed");
+      if (!turn.awaitingVerifier && this.#pendingCheckouts?.get(sessionId)?.identity.generation === turn.identity.generation) await turn.teardown();
+      throw error;
+    } finally {
+      if (!turn.awaitingVerifier) this.#verifying.delete(sessionId);
+    }
+  }
+
+  #startLaunch(launch: SessionLaunch): Promise<SessionOutput> {
+    const { projectId, sessionId, workspace } = launch;
+    const config = this.#bench;
+    const pending = this.#pendingCheckouts?.get(sessionId);
+    if (pending && (pending.identity.projectId !== projectId || workspace.type === "root" ||
+      (workspace.type === "worktree" ? workspace.fromSession || workspace.branch !== pending.branch : pending.branch !== undefined))) {
+      throw invalid("Bench checkout assignment changed");
+    }
+    if (!config?.projects.has(projectId) || this.store.session(sessionId)) return this.#launch(launch);
+    const from = workspace.type === "worktree" && workspace.fromSession ? this.store.session(workspace.fromSession) : undefined;
+    const path = from?.local.cwd ?? (workspace.type === "root" ? this.store.project(projectId)?.workspaceRoot ?? "" : join(this.#worktreesDir(projectId), sessionId));
+    const prior = from ?? (workspace.type === "root" ? this.store.sessions().find(row => row.local.cwd === path && row.local.bench) : undefined);
+    if (pending && (this.#removing.has(sessionId) || pending.identity.path !== path || !existsSync(path) || pending.root !== this.store.project(projectId)?.workspaceRoot)) {
+      throw invalid("Pending Bench checkout is not available");
+    }
+    const generation = pending?.identity.generation ?? (prior?.local.bench && existsSync(path) ? prior.local.bench.generation : crypto.randomUUID());
+    const turn = new BenchTurn(config, projectId, sessionId, launch.ahead ? null : launch.runId, path, { generation, task: launch.task });
+    return this.#exclusive(turn, async () => {
+      if (hostedOf(launch.place) || launch.isolated) throw invalid("Bench requires a native checkout");
+      if (workspace.type === "worktree" && workspace.fromSession && (!from?.local.bench || from.summary.projectId !== projectId || from.local.branch !== workspace.branch)) {
+        throw invalid("Unknown Bench takeover lineage");
+      }
+      if (!prior && !pending && workspace.type !== "root" && existsSync(path)) throw invalid("Unknown Bench checkout generation");
+      return this.#launch(launch, turn, !!prior || !!pending);
+    });
   }
 
   #launchOnce(launch: SessionLaunch): Promise<SessionOutput> {
@@ -1663,7 +1750,7 @@ export class SessionService {
     }
     const from = launch.workspace.type === "worktree" ? launch.workspace.fromSession : undefined;
     const taking = from && !this.store.session(id);
-    const next = this.#launch(launch).catch((error) => {
+    const next = this.#startLaunch(launch).catch((error) => {
       const row = taking && this.store.session(id);
       if (row && row.local.scratchOf && !row.summary.latestRun?.startedAt) {
         const chain = this.#takeovers.get(row.local.scratchOf);
@@ -1679,7 +1766,7 @@ export class SessionService {
     return next;
   }
 
-  async #launch(launch: SessionLaunch): Promise<SessionOutput> {
+  async #launch(launch: SessionLaunch, turn?: BenchTurn, reused = false): Promise<SessionOutput> {
     const id = launch.sessionId;
     const stages = new Stages("node launch", id);
     const existing = this.store.session(id);
@@ -1690,6 +1777,7 @@ export class SessionService {
       throw invalid("A review requires a detached checkout of the assigned head.");
     }
     if (existing) {
+      if (this.#gated(existing) && !launch.ahead && !existing.local.bench?.ready) throw invalid("Bench launch did not reach handoff");
       if (existing.local.takeoverFailed) throw invalid(`session ${id} failed to take over its working folder`);
       if (launch.exactModel !== existing.local.exactModel || (launch.exactModel && (launch.model !== existing.summary.model ||
           launch.effort !== existing.summary.effort || !!launch.fast !== !!existing.local.fast || !!launch.ultrafast !== !!existing.local.ultrafast))) {
@@ -1713,7 +1801,8 @@ export class SessionService {
     const taken = earlier?.local.baseRef && ws.type === "worktree" && earlier.local.branch === ws.branch ? earlier : undefined;
     if (taken) {
       if (this.#removing.has(scratchOwner(taken))) throw invalid(`worktree removal is in progress for ${taken.summary.sessionId}`);
-      if (this.#hasSuccessor(taken)) throw invalid(`another session took over the working folder of ${taken.summary.sessionId}`);
+      if (this.#hasSuccessor(taken, id)) throw invalid(`another session took over the working folder of ${taken.summary.sessionId}`);
+      if (this.#gated(taken) && !turn) throw invalid("Bench takeover requires verification");
     }
     stages.done("checks");
     // The order's GitHub token, which the workspace hands this machine at the task's launch: its fetches go with it, so
@@ -1771,12 +1860,17 @@ export class SessionService {
       [cwd, addDirs, baseRef] = [path, [root], sha];
       // A reader's setup: its project's, time-boxed and never stopping it, else installs for the apps it touches.
       readerPlan = await warm.readerSetup(launch.setup, path, base.sha);
-      if (await warm.take(this.home, root, path)) prompt = `${prompt.trimEnd()}\n\n${warm.WARM_NOTE}`;
+      if (!reused && await warm.take(this.home, root, path)) prompt = `${prompt.trimEnd()}\n\n${warm.WARM_NOTE}`;
     } else if (launch.isolated) {
       cwd = join(this.home, "isolated");
       mkdirPrivate(cwd);
     }
     stages.done("worktree");
+    if (turn) {
+      if (cwd !== turn.identity.path) throw invalid("Bench checkout changed");
+      if (baseRef && !taken) this.#pendingCheckouts!.keep({ identity: turn.identity, root, baseRef, branch });
+      await turn.check(recreatedFrom || launch.restore ? "restore" : taken ? "takeover" : reused ? "reuse" : "fresh");
+    }
     if (baseRef) this.storage.claim(cwd, "worktree", taken ? storageOwner(taken) : `session:${id}`);
     const at = nowIso();
     const profile = launch.profile ?? claude.profileOf(launch.model ?? "", launch.effort ?? "high");
@@ -1808,6 +1902,7 @@ export class SessionService {
         addDirs,
         configDir: claude.configDir(runnerEnv(this.config)),
         workspaceRoot: root,
+        ...(turn ? { bench: turn.state } : {}),
         ...(baseRef ? { baseRef } : {}),
         ...(branch ? { branch } : {}),
         started: false,
@@ -1858,26 +1953,30 @@ export class SessionService {
       throw new Refusal("internal", `cannot keep the session's skills: ${(error as Error).message}`);
     }
     stages.done("record");
-    this.store.commit(row, [], false);
+    if (turn) this.store.tx(() => {
+      this.store.commit(row, [], false);
+      this.#pendingCheckouts!.forget(id);
+    });
+    else this.store.commit(row, [], false);
     if (taken) this.#takeOver(scratchOwner(taken), id);
     if (launch.restore) dropStaged(this.home, id);
     stages.done("store");
     // A new worktree is set up first, while the run shows as starting; the brief goes to claude once it is done. One
     // started ahead starts claude now, unasked: a start that fails says nothing, and the first send starts it again.
     if (launch.ahead) {
-      if (!plan) {
+      if (!plan && !turn) {
         this.#ahead.add(id);
         void this.#ensureLive(id, true)
           .catch((error: Error) => console.log(`${nowIso()} INFO a session started ahead didn't start; its first send starts it {"sessionId":"${id}","error":${JSON.stringify(error.message)}}`))
           .finally(() => this.#ahead.delete(id));
       }
       stages.done("ahead");
-    } else if (plan && !launch.steer) {
+    } else if (plan && !launch.steer && !turn) {
       if (this.#recordRun(id, launch.runId, prompt, launch.leadGroup)) this.#setUpThenSend(id, launch.runId, prompt, "plain", plan);
       stages.done("setup queued");
     } else {
       // A tagged handoff goes through the normal receipt path, including any setup still due.
-      await this.#beginRun(id, launch.runId, prompt, "plain", launch.steer, launch.leadGroup);
+      await this.#beginRun(id, launch.runId, prompt, "plain", launch.steer, launch.leadGroup, { turn });
       stages.done("run");
     }
     stages.end();
@@ -1909,7 +2008,12 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string, startRetry?: true, account?: ClaudeAccount, keyFallback?: true): Promise<{ queued: boolean; differentText?: true }> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string,
+    options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true; attempt?: number; turn?: BenchTurn | undefined } = {},
+  ): Promise<{ queued: boolean; differentText?: true }> {
+    const { startRetry, account, keyFallback, attempt, turn } = options;
+    const pending = this.#benchSends.get(id);
+    if (pending?.runId === runId) await pending.dispatched;
     const session = this.store.session(id);
     if (session && this.#removing.has(scratchOwner(session))) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (session && (session.local.superseded || this.#hasSuccessor(session))) throw invalid(`session ${id} was superseded by a newer thread`);
@@ -1917,7 +2021,9 @@ export class SessionService {
     let moved = false;
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean; held?: true } => {
       const known = c.runs.find((r) => r.id === runId);
+      if (known && this.#gated(c.row) && (known.status === "failed" || known.status === "interrupted")) throw invalid("Bench run failed or was interrupted");
       if (known) return { again: known.status === "queued" };
+      if (this.#gated(c.row) && (c.runs.some(run => isActive(run.status)) || this.#verifying.get(id) !== turn)) throw invalid("Bench checkout is in use");
       // A turn for another account than the session's process runs on: started on it, between turns.
       const other = account !== undefined && !sameAccount(account, planOf(c.row));
       for (const run of pausedLegacy(c)) {
@@ -1970,6 +2076,19 @@ export class SessionService {
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
+    if (session && this.#gated(session)) {
+      const dispatched = this.#dispatch(id, { Send: { run_id: runId, text, mode } }, undefined, turn, attempt);
+      this.#benchSends.set(id, { runId, dispatched });
+      try {
+        await dispatched;
+        return recorded;
+      } catch (error) {
+        this.#failRun(id, runId, failureOf(error), (error as Error).message);
+        throw error;
+      } finally {
+        this.#benchSends.delete(id);
+      }
+    }
     if (recorded.held) {
       if (!session?.summary.activeRunId) this.#restartLegacy(id);
       if (mode === "now") live?.link.send("Interrupt");
@@ -2198,10 +2317,42 @@ export class SessionService {
     }
   }
 
-  async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string]): Promise<void> {
+  async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string], turn?: BenchTurn, attempt?: number): Promise<void> {
+    const row = this.#session(id);
+    if (!this.#gated(row)) return this.#deliver(id, command, alias);
+    if (!this.#bench || row.local.hosted) throw invalid("Bench requires a verified native checkout");
+    const runId = alias?.[1] ?? command.Send.run_id;
+    if (!turn) {
+      const reuse = sessionTurn(this.#bench, row, runId, attempt);
+      const lost = !existsSync(row.local.cwd);
+      if (lost) {
+        reuse.state.generation = reuse.identity.generation = crypto.randomUUID();
+        delete reuse.state.ready;
+      }
+      return this.#exclusive(reuse, async () => {
+        if (this.#hasSuccessor(row) || row.local.superseded || (lost && this.#live.has(id))) throw invalid("Bench checkout is no longer available");
+        const [recreated, note] = await this.#restoreWorktree(id, row);
+        if (recreated !== lost) throw invalid("Bench checkout changed during restore");
+        if (recreated) this.#saveWorktree(row);
+        this.update(id, change => { change.row.local.bench = reuse.state; });
+        await reuse.check(recreated ? "restore" : "reuse");
+        if (note) command.Send.text = `${note}\n\n${command.Send.text}`;
+        return this.#dispatch(id, command, alias, reuse);
+      });
+    }
+    const due = this.#setupDue(id);
+    if (due) {
+      if (alias) throw invalid("Bench retry needs a new setup");
+      const started = await this.#setUp(id, runId, command.Send.text, command.Send.mode ?? "plain", due, turn.abort.signal, turn);
+      if (!started) throw invalid("Bench setup did not start the session");
+    } else await this.#deliver(id, command, alias, turn);
+  }
+
+  async #deliver(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string], turn?: BenchTurn): Promise<void> {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
-    const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
+    const [live, note] = await this.#ensureLive(id, false, turn).finally(() => this.#dispatching.delete(runId));
+    turn?.abort.signal.throwIfAborted();
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     live.lastActive = Date.now();
     if (alias) {
@@ -2214,8 +2365,16 @@ export class SessionService {
       if (!active) return;
       live.aliases.set(alias[0], alias[1]);
     }
-    if (!this.#onItsAccount(id, live, runId, note)) return;
-    this.#handoff(id, live, runId, command, note);
+    if (!this.#onItsAccount(id, live, runId, note)) {
+      if (turn) throw invalid("Bench handoff account changed");
+      return;
+    }
+    if (turn) {
+      await turn.record("ready");
+      turn.abort.signal.throwIfAborted();
+    }
+    this.#handoff(id, live, runId, command, note, turn);
+    if (turn) this.update(id, change => { change.row.local.bench!.ready = true; });
   }
 
   /**
@@ -2242,7 +2401,8 @@ export class SessionService {
     return false;
   }
 
-  #handoff(id: string, live: Live, runId: string, command: Extract<SessionCommand, { Send: unknown }>, note?: string): void {
+  #handoff(id: string, live: Live, runId: string, command: Extract<SessionCommand, { Send: unknown }>, note?: string, turn?: BenchTurn): void {
+    if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench handoff requires verification");
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
     const { local, summary } = this.#session(id);
@@ -2284,14 +2444,14 @@ export class SessionService {
 
   /** The live process, spawning (first start) or resuming the session when there is none. One spawn per session at a
    * time, so two sends never start two processes. */
-  #ensureLive(id: string, ahead = false): Promise<[Live, string | undefined]> {
+  #ensureLive(id: string, ahead = false, turn?: BenchTurn): Promise<[Live, string | undefined]> {
     const stages = new Stages("node spawn", id);
     const prior = this.#spawning.get(id) ?? Promise.resolve();
     const next = prior
       .catch(() => {})
       .then(() => {
         stages.done("spawn lock");
-        return this.#spawn(id, stages, ahead);
+        return this.#spawn(id, stages, ahead, turn);
       }).finally(() => {
         if (this.#spawning.get(id) === next) this.#spawning.delete(id);
       });
@@ -2300,10 +2460,14 @@ export class SessionService {
   }
 
   /** `ahead`: started with no send (`SessionLaunch.ahead`), so its note waits with the launch's prompt for the first. */
-  async #spawn(id: string, stages: Stages, ahead = false): Promise<[Live, string | undefined]> {
+  async #spawn(id: string, stages: Stages, ahead = false, turn?: BenchTurn): Promise<[Live, string | undefined]> {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
+    if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench start requires verification");
     const current = this.#live.get(id);
-    if (current && !current.closing) return [current, undefined];
+    if (current && !current.closing) {
+      if (turn) await turn.check("handoff");
+      return [current, undefined];
+    }
     if (current) {
       await Promise.race([current.exited, Bun.sleep(EXIT_WAIT_MS)]);
       stages.done("exit wait");
@@ -2331,7 +2495,7 @@ export class SessionService {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     // A worktree that is gone (a crash, a stop that removed it, a person) comes back first, at the same path.
-    const [recreated, rebuilt] = await this.#restoreWorktree(id, row);
+    const [recreated, rebuilt] = turn ? [false, undefined] : await this.#restoreWorktree(id, row);
     if (recreated) this.#saveWorktree(row);
     stages.done("worktree");
     if (!existsSync(row.local.cwd)) throw invalid(`the session's workspace ${row.local.cwd} is missing`);
@@ -2396,6 +2560,11 @@ export class SessionService {
     // it, the box gone meanwhile): a lead tries once more in a new box after a while; a task's recovery does that.
     const notReady = (error: unknown) => provider !== undefined && (error instanceof BoxNotReady || !(error instanceof LaunchError));
     let link: HostLink;
+    if (turn) {
+      launch.env.FLEETD_BENCH_GATE = "1";
+      await turn.check("handoff");
+      turn.startingHost = true;
+    } else delete launch.env.FLEETD_BENCH_GATE;
     try {
       link = await place.start(launch).catch(async (error: unknown) => {
         if (!notReady(error) || row.local.role !== "lead") throw error;
@@ -2417,6 +2586,11 @@ export class SessionService {
       throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`);
     }
     stages.done("session host");
+    if (turn?.abort.signal.aborted) {
+      link.send(shutdown(0));
+      await place.stop(launch.dir);
+      turn.abort.signal.throwIfAborted();
+    }
     // A send may have queued during startup. Commit only this spawn's fields onto the current row.
     const latest = this.#session(id);
     // A replacement may have retired this thread while its program installed or its box started.
@@ -2814,7 +2988,7 @@ exec /bin/sh "$@"
       allowedTools: allowed,
       allowedOnly: !!row.local.allowedOnly,
       ...(systemPrompt ? { systemPrompt } : {}),
-      disallowedTools: [...claude.ALWAYS_DISALLOWED, ...claude.roleDisallowed(role), ...(row.local.disallowedTools ?? [])],
+      disallowedTools: [...claude.ALWAYS_DISALLOWED, ...claude.roleDisallowed(role), ...(row.local.disallowedTools ?? []), ...(this.#gated(row) ? ["Monitor"] : [])],
       mcpConfig,
       strictMcp: sessionMcp.strict,
       settings,
@@ -3633,13 +3807,13 @@ exec /bin/sh "$@"
 
   /** Runs the setup commands, each shown as an item of the run, then sends the run's message with what setup did;
    * true once it went to claude. Setup is due again until it has run to its end. */
-  async #setUp(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", plan: setup.Plan, signal: AbortSignal): Promise<boolean> {
+  async #setUp(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", plan: setup.Plan, signal: AbortSignal, turn?: BenchTurn): Promise<boolean> {
     const row = this.store.session(id);
     if (!row) return false;
     // A worktree that is gone comes back first: setup runs in it.
     let rebuilt: string | undefined;
     try {
-      const [recreated, note] = await this.#restoreWorktree(id, row);
+      const [recreated, note] = turn ? [false, undefined] : await this.#restoreWorktree(id, row);
       if (recreated) {
         this.#saveWorktree(row);
         rebuilt = note;
@@ -3730,7 +3904,7 @@ exec /bin/sh "$@"
     if (rebuilt) message = `${rebuilt}\n\n${message}`;
     if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return false;
     try {
-      await this.#dispatch(id, { Send: { run_id: runId, text: message, mode } });
+      await this.#deliver(id, { Send: { run_id: runId, text: message, mode } }, undefined, turn);
       return true;
     } catch (error) {
       // Setup's note says only that its box didn't come up: the next start's setup says what it did.
@@ -4005,12 +4179,23 @@ exec /bin/sh "$@"
   }
 
   async #interrupt(id: string, runId: string | undefined, reason: string | undefined): Promise<SessionOutput> {
+    const turn = this.#verifying.get(id);
+    if (turn && (!runId || turn.identity.runId === runId)) {
+      turn.abort.abort();
+      if (turn.startingHost) {
+        await this.#spawning.get(id)?.catch(() => undefined);
+        if (this.#live.has(id)) return this.#stopSession(id, false, "Bench handoff interrupted", false);
+      }
+      if (!this.store.session(id)) return { kind: "done" };
+    }
     const { retryWaits } = this.#session(id).local;
     let active = this.store.runs(id).find((r) => isActive(r.status));
     const why = reason?.trim() ? reason : "interrupted";
     const cause: state.EndCause = { kind: "requested", why };
     if (!active && !preservesQueued(cause)) this.#withdrawLegacy(id, runId);
     if (!active || (runId && runId !== active.id)) return { kind: "done" };
+    const row = this.#session(id);
+    if (!turn) this.#abortEvidence(row, active.id);
     if (retryWaits?.length && !runId && !preservesQueued(cause)) {
       this.#withdrawLegacy(id);
       const pending = new Set(retryWaits.map((wait) => wait.runId));
@@ -4079,6 +4264,43 @@ exec /bin/sh "$@"
 
   async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
     const row = this.store.session(id);
+    const turn = this.#verifying.get(id);
+    if (turn && !removeWorktree) {
+      turn.abort.abort();
+      if (turn.startingHost) await this.#spawning.get(id)?.catch(() => undefined);
+      if (!row) return { kind: "done" };
+    }
+    if (row && removeWorktree && [...this.#verifying.values()].some(other => other.identity.path === row.local.cwd)) throw invalid("Bench checkout verification in progress");
+    if (!turn && !removeWorktree && row?.summary.activeRunId) this.#abortEvidence(row, row.summary.activeRunId);
+    if (!row && removeWorktree === true && this.#bench && this.#pendingCheckouts) {
+      const pending = this.#pendingCheckouts.get(id);
+      if (pending) {
+        if (turn || this.#removing.has(id)) throw invalid("Bench checkout is in use");
+        const { identity, root, baseRef, branch } = pending;
+        const { projectId, runId, path, generation, taskId, attempt, parentTaskId } = identity;
+        if (clone.onVolume(this.home, path) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${path}`);
+        const task = taskId && attempt !== null ? { taskId, attempt, ...(parentTaskId ? { parentTaskId } : {}) } : undefined;
+        const owner = new BenchTurn(this.#bench, projectId, id, runId, path, { generation, task });
+        this.#removing.add(id);
+        try {
+          await worktree.withoutCheckoutHooks(async () => {
+            const cleanup = { owner: `session:${id}`, nested: await protectStorage(path, true), invalidate: () => setup.invalidate(path) };
+            if (branch) await worktree.remove(root, path, branch, baseRef, undefined, branch, undefined, cleanup);
+            else await worktree.removeDetached(root, path, baseRef, undefined, cleanup);
+            worktree.requireAbsent(path);
+          });
+          this.storage.forget(path);
+          await owner.teardown();
+          this.#pendingCheckouts.forget(id);
+          return { kind: "done" };
+        } catch (error) {
+          if (error instanceof worktree.KeptWork) await owner.teardown();
+          throw error;
+        } finally {
+          this.#removing.delete(id);
+        }
+      }
+    }
     if (!removeWorktree && (!row || row.local.baseRef)) return this.#stopSession(id, false, why, superseded);
     if (!row) throw invalid(`session ${id} not removed: cannot verify its working folder`);
     const owner = scratchOwner(row);
@@ -4086,7 +4308,12 @@ exec /bin/sh "$@"
     this.#removing.add(owner);
     if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
     try {
-      return await this.#stopSession(id, removeWorktree, why, superseded);
+      const result = await this.#stopSession(id, removeWorktree, why, superseded);
+      if (removeWorktree === true && row.local.bench && this.#bench) await sessionTurn(this.#bench, row).teardown();
+      return result;
+    } catch (error) {
+      if (error instanceof worktree.KeptWork && row.local.bench && this.#bench) await sessionTurn(this.#bench, row).teardown();
+      throw error;
     } finally {
       this.#removing.delete(owner);
       if (removeWorktree === true) {
@@ -4595,6 +4822,7 @@ exec /bin/sh "$@"
   /** The node stops: every host is let go of (its session runs on, and the next node re-adopts it). */
   async shutdown(): Promise<void> {
     this.#stopping = true;
+    for (const turn of this.#verifying.values()) turn.abort.abort();
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
     clearInterval(this.#warmPruner);
@@ -4622,6 +4850,7 @@ exec /bin/sh "$@"
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */
   async stopAll(): Promise<void> {
+    for (const turn of this.#verifying.values()) turn.abort.abort();
     clearInterval(this.#storageTimer);
     this.#stopping = true;
     await this.#storageScan;
