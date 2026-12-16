@@ -127,10 +127,11 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
     }
   }
 
-  async function destroy(id: string, signal?: AbortSignal) {
-    await http.call("DELETE", box(id), { headers: { "X-Ascii-Confirm-Delete": id }, ok: [404], signal });
+  const destroy: Provider["destroy"] = async (id, { signal, confirmed } = {}) => {
+    const { status } = await http.call("DELETE", box(id), { headers: { "X-Ascii-Confirm-Delete": id }, ok: [404], signal });
     for (const k of hosted.keys()) if (k.startsWith(`${id}:`)) hosted.delete(k);
-  }
+    confirmed?.(status === 404 ? "absent" : "delete_acknowledged");
+  };
 
   /** Runs `command` detached; with `wait`, until it ends (at most STEP_MS), failing on a non-zero exit or past the
    * deadline, its error naming `step` (a recipe step's start) and the output's end, each without a URL's query (a
@@ -211,7 +212,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
       return { id, labels };
     },
 
-    destroy: (id, d = {}) => destroy(id, d.signal),
+    destroy,
 
     async list(l = {}) {
       const out: Box[] = [];
