@@ -115,17 +115,7 @@ button.press:hover::before {
 .part {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-.strip {
-  color: var(--text);
-}
-.dot {
-  flex: none;
-  width: 3px;
-  height: 3px;
-  background: var(--quiet);
-  opacity: 0.6;
+  gap: 3px;
 }
 .glyph {
   display: inline-grid;
@@ -141,18 +131,18 @@ button.press:hover::before {
   color: var(--warning);
 }
 .count {
-  min-width: 1ch;
+  min-width: 2ch;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 .word {
-  margin-left: -2px;
+  margin-left: -1px;
   color: var(--quiet);
 }
 /* A band squeezed past any use (the chat beside a wide panel in a small window): the strips and words go first, then the lead's
    step, so what is left, how many agents and the red dot, stays inside the glass. */
 @container (width < 160px) {
-  .strip,
-  .dot,
+  .part .mark,
   .word {
     display: none;
   }

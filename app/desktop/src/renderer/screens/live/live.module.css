@@ -121,17 +121,10 @@
   background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .mark {
-  justify-self: start;
+  justify-self: safe center;
 }
 .waiting .mark {
   color: var(--quiet);
-}
-/* Waiting on what says nothing of its progress: one still cell where the strip would start. */
-.dot {
-  width: 3px;
-  height: 3px;
-  background: currentColor;
-  opacity: 0.5;
 }
 .markAttention {
   display: inline-grid;

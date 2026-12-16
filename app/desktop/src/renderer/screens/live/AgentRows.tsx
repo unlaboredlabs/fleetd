@@ -10,7 +10,7 @@ import { StateGlyph, Text, Tooltip, cx, type GlyphState } from "../../ui";
 import { panelRoute, toHash } from "../shell/routes";
 import { useNow } from "./clock";
 import { useSteadyLine } from "./parts";
-import { PixelStrip } from "./PixelStrip";
+import { AgentMark, PixelStrip } from "./PixelStrip";
 import { SPARK_COLS, sparkAt, type AgentGroup, type ProjectRef, type Strip, type StripAgent, stripPrs } from "./strip";
 import { waitedWords } from "./waits";
 import s from "./live.module.css";
@@ -98,8 +98,6 @@ function Group({ label, count, children }: { label: string; count: number; child
   );
 }
 
-/** The row's mark: at work its strip of work; waiting, a bar as far as it has got where that is known, else a still
- * dot; wanting attention its glyph. */
 function Mark({ a, now, thinking }: { a: StripAgent; now: number; thinking: boolean }) {
   if (a.group === "attention") {
     return (
@@ -108,9 +106,12 @@ function Mark({ a, now, thinking }: { a: StripAgent; now: number; thinking: bool
       </span>
     );
   }
-  if (a.group === "working") return <PixelStrip className={s.mark} kind="work" samples={a.spark === undefined ? [] : sparkAt(a.spark, now)} cols={SPARK_COLS} />;
+  if (a.group === "working" && a.spark !== undefined) {
+    const samples = sparkAt(a.spark, now);
+    if (samples.some((sample) => sample > 0)) return <PixelStrip className={s.mark} kind="work" samples={samples} cols={SPARK_COLS} />;
+  }
   if (a.progress !== undefined) return <PixelStrip className={s.mark} kind="progress" done={a.progress.done} total={a.progress.total} cols={SPARK_COLS} />;
-  return <span className={cx(s.mark, s.dot)} aria-hidden />;
+  return <AgentMark className={s.mark} state={a.group} />;
 }
 
 /** One agent's row: its mark, title, what it does or waits on, its model and how long; all of it in full on hover. */
