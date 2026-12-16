@@ -341,6 +341,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
           b.onLog?.("checking what a start needs is in the template");
           await run(id, `bash -c ${shq(`set -e; ${b.check}`)}`, true, b.signal);
         }
+        if (b.beforeSave) await b.beforeSave(id);
         return await save(id, b.name, b.signal);
       } finally {
         await destroy(id).catch(() => {});
