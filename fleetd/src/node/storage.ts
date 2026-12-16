@@ -144,7 +144,13 @@ export class Storage {
       try {
         const releaseSibling = async (child: string) => {
           if (this.held(owner) || identity(entry.path) !== entry.identity) throw new Error(`Storage held or changed: ${entry.path}`);
-          await rm(child, { recursive: true, force: true });
+          try {
+            const directory = lstatSync(child, { throwIfNoEntry: false })?.isDirectory() && identity(child);
+            if (directory) await removeTrash(child, directory);
+            else await rm(child, { force: true });
+          } catch (error) {
+            kept.push(error);
+          }
         };
         const nested = entry.trash ? [] : await protectStorage(entry.path, false, entry.kind === "scratch" ? releaseSibling : undefined);
         await this.erase(entry.path, nested);

@@ -211,6 +211,67 @@ test("ended scratch drops backed-up clones and siblings but keeps dirty and unpu
   }
 });
 
+test("a retained shared clone keeps its sibling object store and unpublished parent", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const scratch = join(home.dir, "scratch");
+  const remote = join(home.dir, "remote.git");
+  const source = join(scratch, "source");
+  const saved = join(scratch, "saved");
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@devbox.test", ...args]);
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  try {
+    git("init", "--bare", "-b", "main", remote);
+    git("clone", remote, source);
+    git("-C", source, "commit", "--allow-empty", "-qm", "upstream");
+    git("-C", source, "push", "origin", "main");
+    git("-C", source, "commit", "--allow-empty", "-qm", "local");
+    git("clone", "--shared", source, saved);
+    git("-C", source, "reset", "--hard", "origin/main");
+    git("-C", saved, "commit", "--allow-empty", "-qm", "wip");
+    storage.claim(scratch, "scratch", "session:ended");
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
+    expect(git("-C", saved, "log", "--format=%s")).toBe("wip\nlocal\nupstream");
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("a retained repository releases read-only siblings without modifying external links", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const scratch = join(home.dir, "scratch");
+  const cache = join(scratch, "cache");
+  const external = join(home.dir, "external");
+  try {
+    const repo = join(scratch, "keep");
+    expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+    writeFileSync(join(repo, "draft"), "only copy");
+    mkdirSync(cache);
+    writeFileSync(external, "keep", { mode: 0o444 });
+    linkSync(external, join(cache, "module"));
+    symlinkSync(home.dir, join(cache, "outside"));
+    chmodSync(cache, 0o555);
+    storage.claim(scratch, "scratch", "session:ended");
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
+    expect(existsSync(cache)).toBe(false);
+    expect(statSync(external).mode & 0o777).toBe(0o444);
+    expect(readFileSync(join(repo, "draft"), "utf8")).toBe("only copy");
+  } finally {
+    if (existsSync(cache)) chmodSync(cache, 0o755);
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("scratch with a Git file keeps siblings that may hold its repository", async () => {
   const home = tempHome();
   const db = new Database(":memory:");

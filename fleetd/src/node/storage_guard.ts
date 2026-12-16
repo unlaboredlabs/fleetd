@@ -91,12 +91,14 @@ export async function protectStorage(path: string, checkout = false, releaseSibl
   const paths: string[] = [];
   const siblings = new Set(releaseSibling ? await readdir(real) : []);
   let blocked: Error | undefined;
+  let borrowsObjects = false;
   const found = await output(["/usr/bin/find", real, "-xdev", "(", "-name", ".git", "-print0", "-prune", ")", "-o", "(", "-name", "HEAD", "-type", "f", "-print0", ")"]);
   if (found.includes("\ufffd")) throw new Error(`Could not verify repository paths in ${path}`);
   for (const entry of found.split("\0")) {
     if (!entry || (checkout && entry === join(real, ".git"))) continue;
     const root = dirname(entry);
     if (basename(entry) === "HEAD" && !existsSync(join(root, "objects"))) continue;
+    if (releaseSibling && basename(entry) === ".git" && existsSync(join(entry, "objects/info/alternates"))) borrowsObjects = true;
     const outputs = basename(entry) === ".git" && await backedUp(root) ? await checkOutputs(root, path) : undefined;
     if (!outputs || outputs.held) {
       blocked ??= new Error(`Storage holds a repository without a verified backup: ${root}`);
@@ -107,7 +109,7 @@ export async function protectStorage(path: string, checkout = false, releaseSibl
     for (const file of outputs.paths) paths.push(join(path, relative(real, file)));
   }
   if (blocked) {
-    for (const name of siblings) await releaseSibling!(join(path, name));
+    if (!borrowsObjects) for (const name of siblings) await releaseSibling!(join(path, name));
     throw blocked;
   }
   return paths;
