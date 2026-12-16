@@ -21,7 +21,8 @@ import { sendToNode } from "../../../cli/agent_mcp/socket.ts";
 import { followJob } from "../../../cli/mac_tool.ts";
 import { newCallId } from "../../../shared/lead_once.ts";
 import { nowIso } from "../../util.ts";
-import { dedupe, signal, type Proc } from "../procs.ts";
+import { dedupe, signal, statOf, type Proc } from "../procs.ts";
+import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
 import type { PermissionDecision, SendMode } from "../../../shared/sessions.ts";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -308,6 +309,7 @@ class Live {
   #quietTimer: ReturnType<typeof setTimeout> | undefined;
   /** Everything any sweep of this session found, killed again at the exit. */
   #swept: Proc[] = [];
+  readonly #allowed: (p: Proc) => boolean;
   #queue: RunnerEvent[] = [];
   #pendingDelta: { Delta: { message_id: string; append: string } } | undefined;
   #stdinOpen = true;
@@ -342,6 +344,7 @@ class Live {
     readonly onEvent: (event: RunnerEvent) => void,
   ) {
     this.pid = child.pid!;
+    this.#allowed = sessionCgroups(new Set([sessionId]));
     this.#nodeSocket = env.FLEETD_THREAD_ID === sessionId ? env.FLEETD_NODE_SOCK : undefined;
     this.#writer = isWriterSession(cwd, env);
     this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
@@ -500,6 +503,11 @@ class Live {
     this.#swept = dedupe([...this.#swept, ...sweep(this.pid, this.marker)]);
     // claude's own group. Its pid can't be reused before the session reaps it.
     const group = (sig: NodeJS.Signals) => {
+      if (process.platform === "linux") {
+        const root = statOf(this.pid);
+        if (root) signal([root, ...this.#swept.filter((p) => p.pgid === this.pid)], sig, this.#allowed);
+        return;
+      }
       if (this.pid > 1)
         try {
           process.kill(-this.pid, sig);
@@ -510,7 +518,7 @@ class Live {
       this.#phase = "terming";
       this.#timer = setTimeout(() => this.#escalate(), TERM_GRACE_MS);
     } else if (this.#phase === "terming") {
-      signal(this.#swept, "SIGKILL");
+      signal(this.#swept, "SIGKILL", this.#allowed);
       group("SIGKILL");
       this.#phase = "killed";
     }
@@ -698,8 +706,8 @@ class Live {
     clearTimeout(this.#timer);
     clearTimeout(this.#quietTimer);
     // Whatever the session started dies with it, which also releases any pipe a descendant held.
-    this.#swept = dedupe([...this.#swept, ...sweep(this.pid, this.marker)]);
-    signal(this.#swept, "SIGKILL");
+    this.#swept = dedupe([...this.#swept, ...sweep(this.pid, this.marker)]).filter(this.#allowed);
+    signal(this.#swept, "SIGKILL", this.#allowed);
     if (this.#ended < 2) {
       await Promise.race([
         new Promise<void>((resolve) => (this.#endedWaiter = () => this.#ended >= 2 && resolve())),
@@ -715,20 +723,20 @@ class Live {
     this.#push(this.mapper.exited(exit, systemNow()));
     this.#phase = "killed";
     // On its own, so the exit is not held up by it. A later spawn of the session has another marker.
-    void resweep(this.marker);
+    void resweep(this.marker, this.#allowed);
     this.#deliver();
   }
 }
 
 /** Sweeps the exited spawn marked `marker` again, for what the sweep at the exit missed: a process that was mid-`exec`
  * then had an empty environment, so no readable marker. By the marker alone: claude's pid may be another's now. */
-async function resweep(marker: string): Promise<void> {
+async function resweep(marker: string, allowed: (p: Proc) => boolean): Promise<void> {
   for (let i = 0; i < RESWEEPS; i++) {
     await Bun.sleep(RESWEEP_AFTER_MS);
-    const found = sweepMarked(marker);
+    const found = sweepMarked(marker).filter(allowed);
     if (!found.length) return;
     warn(`killing ${found.length} process(es) the sweep at claude's exit missed {"marker":"${marker}"}`);
-    signal(found, "SIGKILL");
+    signal(found, "SIGKILL", allowed);
     await reap(found, REAP_MS);
   }
 }

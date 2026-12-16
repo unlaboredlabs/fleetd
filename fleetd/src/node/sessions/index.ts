@@ -619,6 +619,7 @@ export class SessionService {
     const service = new SessionService(new NodeStore(join(config.home, "sessions.sqlite")), config);
     setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
     const hosts = join(config.home, "hosts");
+    const known = new Set<string>();
     const adopted = new Set<string>();
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
     // their sessions' markers, as it finds them then.
@@ -628,6 +629,7 @@ export class SessionService {
     const lost: string[] = [];
     for (const row of service.store.sessions()) {
       const id = row.summary.sessionId;
+      known.add(id);
       if (row.local.scratchOf && !row.local.takeoverFailed && (row.local.started || row.summary.latestRun || row.local.unsent))
         service.#takeOver(row.local.scratchOf, id);
       // A wake for lost Monitors the last node recorded but never got to claude: the agent still hasn't been told.
@@ -674,8 +676,9 @@ export class SessionService {
     // The rest of what the VMs left (their tools, disks and homes), now that each one's transcript is back here.
     const vmLeft = sweepVm(config.home);
     if (vmLeft) console.log(`${nowIso()} INFO removed what local VMs left on this machine {"entries":${vmLeft}}`);
-    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted });
+    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known });
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
+    else if (process.platform === "linux") console.log(`${nowIso()} INFO swept processes sessions of a previous node left running {"killed":0}`);
     const storage = service.storage;
     await storage.reconcile(true);
     const temp = process.env.TMPDIR;
@@ -3672,7 +3675,11 @@ exec /bin/sh "$@"
     };
     const place = pick({ sessionId: id, dir: hostDir(this.home, id), role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(hostedOf(row.local.hosted) ? { hosted: hostedOf(row.local.hosted)! } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     // Installs on this machine copy packages out of bun's shared cache, as the agent's own do (bun_copies.ts).
-    if (place.kind === "process") bunCopies.addToPath(this.home, env, row.local.cwd);
+    if (place.kind === "process") {
+      env[claude.SESSION_MARKER] = marker(id);
+      env.FLEETD_NODE_SOCK = leadSocketPath(this.home);
+      bunCopies.addToPath(this.home, env, row.local.cwd);
+    }
     // Setup runs where the agent's commands will: in the agent's own home, not the person's (../agent_home.ts).
     const setupHome = place.kind === "process" ? this.#agentHome(row) : undefined;
     if (setupHome !== undefined) intoHome(env, setupHome);

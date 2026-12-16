@@ -379,6 +379,35 @@ const readCgroup = (pid: number | string) => {
   }
 };
 
+function fleetdScopes(sessions: ReadonlySet<string>): Set<string> {
+  const paths = new Set<string>();
+  try {
+    const result = Bun.spawnSync(["systemctl", "--user", "show", "--property=ControlGroup,Description", "*.scope"], {
+      timeout: 2_000, stderr: "ignore",
+    });
+    if (!result.success) return paths;
+    for (const unit of result.stdout.toString().split("\n\n")) {
+      const path = /^ControlGroup=(\/.+\.scope)$/m.exec(unit)?.[1];
+      const session = /^Description=fleetd agent (.+)$/m.exec(unit)?.[1];
+      if (path && ((session && sessions.has(session)) || /^Description=fleetd heavy run$/m.test(unit))) paths.add(path);
+    }
+  } catch {}
+  return paths;
+}
+
+export function sessionCgroups(sessions: ReadonlySet<string>) {
+  if (process.platform !== "linux") return () => true;
+  const own = readCgroup("self");
+  let scopes: Set<string> | undefined;
+  return ({ pid }: { pid: number }) => {
+    const group = readCgroup(pid);
+    if (!group || !own) return false;
+    if (group === own) return true;
+    const path = /^0::(\/.+\.scope)$/m.exec(group)?.[1];
+    return !!path && (scopes ??= fleetdScopes(sessions)).has(path);
+  };
+}
+
 /** Whether a process whose cgroup file reads `cgroup` sits in a scope that the node, reading `own`, isn't in. */
 export function inScope(cgroup: string, own: string): boolean {
   const path = (c: string) => c.split("\n").find((l) => l.startsWith("0::"))?.slice(3) ?? "";

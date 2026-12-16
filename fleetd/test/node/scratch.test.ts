@@ -223,12 +223,12 @@ test.each(["ignored", "unpushed"])("a retained %s change loses only proven outpu
     await kit.call("launch", {
       sessionId: "writer", projectId: "p1", runtimeMode: "full-access", role: "worker",
       workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" },
-      prompt: "write it", runId: "run", setup: { commands: ["mkdir -p node_modules && echo dep > node_modules/dep"] },
+      prompt: "write it", runId: "run", setup: { commands: ['mkdir -p node_modules && echo "$FLEETD_NODE_SOCK" > node_modules/dep'] },
     });
     await until("the writer", kit.done("writer", "run"));
     const path = kit.service.store.session("writer")!.summary.worktreePath!;
     const dep = join(path, "node_modules/dep");
-    expect(existsSync(dep)).toBe(true);
+    expect(readFileSync(dep, "utf8").trim()).toBe(join(kit.node, "node.sock"));
     const draft = join(path, "node_modules/draft");
     if (kind === "unpushed") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
     else writeFileSync(draft, "uncommitted");
@@ -237,7 +237,7 @@ test.each(["ignored", "unpushed"])("a retained %s change loses only proven outpu
     await kit.reopen();
     expect((await kit.call("send", { sessionId: "writer", runId: "next", text: "continue" })).result).toMatchObject({ ok: { kind: "sent" } });
     await until("the continuation", kit.done("writer", "next"));
-    expect(readFileSync(dep, "utf8")).toBe("dep\n");
+    expect(readFileSync(dep, "utf8").trim()).toBe(join(kit.node, "node.sock"));
     if (kind === "unpushed") expect(git(path, "log", "-1", "--format=%s").stdout.trim()).toBe("local");
     else expect(readFileSync(draft, "utf8")).toBe("uncommitted");
   } finally {

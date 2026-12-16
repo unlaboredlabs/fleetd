@@ -10,8 +10,9 @@ import { join } from "node:path";
 import type { Env } from "../util.ts";
 import { agentSpawn } from "../oom.ts";
 import { noteFile } from "./host/memory.ts";
-import { failed as scopeFailed, hostScope, type Scope, spawnScoped } from "./scope.ts";
-import { dedupe, descendants, gone, signal, statOf, table, unkept, type Proc } from "./procs.ts";
+import { marked } from "./host/reaper.ts";
+import { failed as scopeFailed, hostScope, sessionCgroups, type Scope, spawnScoped } from "./scope.ts";
+import { dedupe, descendants, gone, markerSession, signal, statOf, table, unkept, type Proc } from "./procs.ts";
 import { destroyBox } from "../place/left_vm.ts";
 import { HostLink as Link, type HostDial, type Registration } from "./host_link.ts";
 
@@ -230,23 +231,20 @@ export async function endLeft(dir: string): Promise<number> {
   return found.length;
 }
 
-/** Every pid whose environment carries `marker` (Linux). */
-function marked(markerValue: string): number[] {
-  if (process.platform !== "linux" || !markerValue) return [];
-  const want = `FLEETD_RUNNER_SESSION=${markerValue}`;
-  const found: number[] = [];
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-    try {
-      if (readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(want)) found.push(Number(name));
-    } catch {}
-  }
-  return found;
-}
-
 /** SIGKILLs what's left of a host: claude's group, every process carrying the spawn's marker but a dev server a share
  * link keeps (./kept.ts), and the host. */
 export function killTree(r: Registration): void {
+  if (process.platform === "linux") {
+    const allowed = sessionCgroups(new Set([markerSession(r.marker ?? "") ?? r.marker]));
+    const procs = table();
+    const root = r.pid > 1 && procs.find((p) => p.pid === r.pid && p.start === r.start && !p.zombie);
+    const group = root && allowed(root) ? procs.filter((p) => p.pgid === r.pid || p.pid === r.pid) : [];
+    const found = dedupe([...group, ...marked(procs, r.marker)]).filter((p) => p.pid !== r.hostPid);
+    const host = procs.find((p) => p.pid === r.hostPid && p.start === r.hostStart);
+    if (host) found.push(host);
+    signal(found, "SIGKILL", allowed);
+    return;
+  }
   const kill = (pid: number, group = false) => {
     if (pid <= 1 || pid === process.pid) return;
     try {
@@ -254,8 +252,6 @@ export function killTree(r: Registration): void {
     } catch {}
   };
   if (r.pid && alive(r.pid, r.start)) kill(r.pid, true);
-  const markedNow = marked(r.marker).flatMap((pid) => statOf(pid) ?? []);
-  for (const p of unkept(markedNow)) if (p.pid !== r.hostPid) kill(p.pid);
   if (r.pid && alive(r.pid, r.start)) kill(r.pid);
   if (hostAlive(r)) kill(r.hostPid);
 }

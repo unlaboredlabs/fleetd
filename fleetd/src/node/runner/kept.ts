@@ -7,10 +7,9 @@
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { keptFile, readKept, type KeptGroup } from "../../shared/share_kept.ts";
-import { markerSession } from "../sessions/proc.ts";
 import { SESSION_MARKER } from "./host/reaper.ts";
 import { readRegistration } from "./host.ts";
-import { argsAndEnv, spareGroups, statOf, table } from "./procs.ts";
+import { argsAndEnv, markerSession, spareGroups, statOf, table } from "./procs.ts";
 
 const linux = process.platform === "linux";
 
