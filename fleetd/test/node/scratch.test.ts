@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync,
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { HostMonitors, sendMonitorRequest } from "../../src/node/runner/host/monitor.ts";
+import { HostLink } from "../../src/node/runner/host_link.ts";
 import { CHECK_PID_FILE } from "../../src/node/runner/host/unpushed.ts";
 import { why } from "../../src/hub/link/guard.ts";
 import { diskRoom } from "../../src/hub/slots/sizing.ts";
@@ -544,10 +545,11 @@ test("the newest writer cannot release scratch still used by a live intermediate
   }
 });
 
-test.if(process.platform === "linux")("a detached check keeps the recovered writer's Monitor and git home between turns", async () => {
+test.if(process.platform === "linux" || process.platform === "darwin")("a detached check keeps the recovered writer's Monitor and git home between turns", async () => {
   const kit = await nodeKit();
   const scratch = kit.scratch("first");
   const home = join(kit.node, "homes", scratchName("first"));
+  const short = fs.mkdtempSync("/tmp/fleetd-mon-test-");
   const remove = () => kit.call("stop", { sessionId: "next", removeWorktree: true });
   try {
     writeFileSync(join(kit.home.dir, ".gitconfig"), "[credential]\n\thelper = test-helper\n");
@@ -556,8 +558,9 @@ test.if(process.platform === "linux")("a detached check keeps the recovered writ
     const path = kit.service.store.session("first")!.local.cwd;
     const gitDir = git(path, "rev-parse", "--absolute-git-dir").stdout.trim();
     const env = { HOME: home, TMPDIR: scratch };
-    const fd = fs.openSync(scratch, "r");
-    const monitors = new HostMonitors({ cwd: path, env, dir: `/proc/self/fd/${fd}`, marker: "test", onWake() {} });
+    const dir = join(short, "scratch");
+    fs.symlinkSync(scratch, dir);
+    const monitors = new HostMonitors({ cwd: path, env, dir, marker: "test", onWake() {} });
     const check = Bun.spawn(["/bin/sh", "-c", "read line", "check.sh"], { cwd: path, env, stdin: "pipe", detached: true });
     try {
       writeFileSync(join(gitDir, CHECK_PID_FILE), `${check.pid}\n`);
@@ -568,6 +571,15 @@ test.if(process.platform === "linux")("a detached check keeps the recovered writ
       expect(kit.service.store.session("next")?.local.pid).toBeDefined();
       expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
       unlinkSync(join(gitDir, CHECK_PID_FILE));
+      const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      const commands = spyOn(HostLink.prototype, "send");
+      try {
+        await kit.service.reapIdle();
+        expect(commands).not.toHaveBeenCalledWith({ Shutdown: expect.anything() });
+      } finally {
+        commands.mockRestore();
+        clock.mockRestore();
+      }
       await kit.call("stop", { sessionId: "next", idle: true });
       expect(kit.service.store.session("next")?.local.pid).toBeDefined();
       await kit.call("stop", { sessionId: "next" });
@@ -578,12 +590,12 @@ test.if(process.platform === "linux")("a detached check keeps the recovered writ
       check.stdin.end();
       await check.exited;
       monitors.stop();
-      fs.closeSync(fd);
     }
     expect((await remove()).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(scratch)).toBe(false);
     expect(existsSync(home)).toBe(false);
   } finally {
+    fs.rmSync(short, { recursive: true, force: true });
     await kit.service.stopAll();
     kit.home.done();
   }

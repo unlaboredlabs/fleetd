@@ -58,6 +58,34 @@ test("a bind mount holds the whole checkout but not a similarly named one", () =
   expect(mountedUnder("/work/devbox", ["/work/devbox-2/data"])).toBe(false);
 });
 
+test.if(process.platform === "linux" || process.platform === "darwin")("a detached build holds its parent scratch but not a sibling with a common prefix", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const scratch = join(home.dir, "tmp-build");
+  const sibling = join(home.dir, "tmp");
+  const nested = join(scratch, "private");
+  mkdirSync(nested, { recursive: true });
+  mkdirSync(sibling);
+  storage.claim(scratch, "scratch", "session:build");
+  storage.claim(sibling, "scratch", "session:other");
+  const job = Bun.spawn([process.execPath, "-e", 'console.log("ready"); await Bun.stdin.text()'], {
+    cwd: home.dir, env: { HOME: nested, TMPDIR: nested }, stdin: "pipe", stdout: "pipe", detached: true,
+  });
+  try {
+    expect((await job.stdout.getReader().read()).done).toBe(false);
+    expect(await storage.dropScratch("session:other")).toBe(true);
+    expect(await storage.dropScratch("session:build")).toBe(false);
+    expect(existsSync(nested)).toBe(true);
+  } finally {
+    job.stdin.end();
+    await job.exited;
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("an unavailable Docker API keeps possible bind holders but an unrelated QEMU guest permits cleanup", async () => {
   const home = tempHome();
   const db = new Database(":memory:");

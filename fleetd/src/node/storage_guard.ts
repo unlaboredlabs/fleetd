@@ -1,19 +1,42 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
-import { gone, statOf, type Proc } from "./runner/procs.ts";
+import { ARGS_MAX, darwinEnvOf } from "./lead/peer.ts";
+import { gone, statOf, table, type Proc } from "./runner/procs.ts";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
 
-export async function scratchBusy(paths: string[], drainMs = 0): Promise<boolean> {
-  if (process.platform !== "linux" || !paths.length) return false;
-  const vars = new Set(paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`]));
+async function darwinUsers(paths: string[], checkout: string | undefined, uses: (value: string) => boolean): Promise<Proc[]> {
+  const buf = new Uint8Array(ARGS_MAX);
+  const procs = table();
+  if (!procs.length) throw new Error("Could not check running processes");
+  const roots = [...paths, ...(checkout ? [checkout] : [])].filter(path => existsSync(path)).map(path => realpathSync(path));
+  const files = await output(["/usr/sbin/lsof", "-nP", "-a", "-u", String(process.getuid!()), "-d", "cwd", "-Fn0"]);
+  const inside = new Set<number>();
+  for (const match of files.matchAll(/p(\d+)\0\nfcwd\0n([^\0]+)/g)) {
+    if (roots.some(path => match[2] === path || match[2]!.startsWith(`${path}/`))) inside.add(Number(match[1]));
+  }
+  return procs.filter(proc => {
+    if (proc.pid <= 1 || proc.pid === process.pid || proc.zombie) return false;
+    const env = darwinEnvOf(proc.pid, buf);
+    return env?.length ? env.some(uses) : inside.has(proc.pid);
+  });
+}
+
+export async function scratchBusy(paths: string[], drainMs = 0, checkout?: string): Promise<boolean> {
+  if (!paths.length || (process.platform !== "linux" && process.platform !== "darwin")) return false;
+  const vars = paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`]);
+  const uses = (value: string) => (value.startsWith("HOME=") || value.startsWith("TMPDIR=")) && vars.some(root => value === root || value.startsWith(`${root}/`));
+  if (process.platform === "darwin") {
+    const users = await darwinUsers(paths, checkout, uses);
+    return users.length > 0 && (!drainMs || !(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout));
+  }
   const users: Proc[] = [];
   const pids = (await readdir("/proc")).map(Number).filter(pid => pid > 1 && pid !== process.pid);
   for (let offset = 0; offset < pids.length; offset += 32) {
     await Promise.all(pids.slice(offset, offset + 32).map(async pid => {
       const env = await readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined);
-      if (!env?.split("\0").some(value => vars.has(value))) return;
+      if (!env?.split("\0").some(uses)) return;
       const proc = statOf(pid);
       if (proc && !proc.zombie) users.push(proc);
     }));

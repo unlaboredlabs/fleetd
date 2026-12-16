@@ -138,12 +138,13 @@ export class Storage {
 
   async dropScratch(owner: string, live?: () => boolean): Promise<boolean> {
     if (this.held(owner)) throw new Error(`Storage held by ${owner}`);
-    const entries = this.entries(owner).filter(entry => entry.kind === "scratch" || entry.kind === "home");
+    const entries = this.entries(owner);
     const verified = new Map<string, string[]>();
     for (const entry of entries) {
+      if (entry.kind !== "scratch" && entry.kind !== "home") continue;
       verified.set(entry.path, entry.trash ? [] : await protectStorage(entry.path));
     }
-    if (await scratchBusy([...verified.keys()], 500)) return false;
+    if (await scratchBusy([...verified.keys()], 500, entries.find(entry => entry.kind === "worktree")?.path)) return false;
     for (const [path, nested] of verified) {
       if (live?.()) return false;
       await this.erase(path, nested);

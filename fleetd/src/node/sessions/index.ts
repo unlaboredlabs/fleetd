@@ -631,6 +631,11 @@ export class SessionService {
     return !!recordedCheck(dir, readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
   }
 
+  async #writerBusy(row: SessionRow): Promise<boolean> {
+    if (!row.local.branch || row.local.hosted || keepsOpen(hostDir(this.home, row.summary.sessionId), this.#now())) return false;
+    return scratchBusy([agentHomeDir(this.home, scratchName(scratchOwner(row)))], 0, row.local.cwd);
+  }
+
   private constructor(store: NodeStore, config: SessionConfig) {
     this.#bench = config.bench ?? benchConfig();
     if (this.#bench) this.#pendingCheckouts = new PendingCheckouts(store.db);
@@ -734,7 +739,7 @@ export class SessionService {
     }, 60_000);
     const partials = removePartials(homeDir());
     if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
-    service.#reaper = setInterval(() => service.#reap(), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
+    service.#reaper = setInterval(() => service.reapIdle().catch(console.warn), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
     // Once a day every checkout's warm builds are pruned to node.json's `warmBuilds`.
     service.#warmPruner = setInterval(() => void warm.prune(config.home, warm.keep(config.home)), warm.PRUNE_EVERY_MS);
     // Periodically push active writers' own task branches so a machine dropping loses no committed work.
@@ -3702,21 +3707,19 @@ exec /bin/sh "$@"
 
   /** Closes the processes idle for idleReapMs (60 min for local leads, matching LEAD_FRESH_AFTER_MS); one with a
    * Monitor that may still fire waits for its deadline. */
-  #reap(): void {
-    const now = Date.now();
+  async reapIdle(): Promise<void> {
     for (const [id, live] of this.#live) {
-      const row = this.store.session(id);
-      const limitMs = state.idleReapLimitMs(
-        this.config.idleReapMs,
-        this.#idleReapMs,
-        hostedOf(row?.local.hosted) !== undefined,
-        row?.local.role,
-      );
-      if (live.closing || now - live.lastActive < limitMs) continue;
-      if ([...live.watching.values()].some((until) => until > this.#now())) continue;
-      if (row?.summary.activeRunId || (row && this.#checking(row))) continue;
-      // A screen it holds waits for its next turn, until the screen's own idle limit ends it.
-      if (this.screens?.holdsScreen(id)) continue;
+      const idle = () => {
+        if (this.#stopping || this.#live.get(id) !== live || live.closing) return;
+        const row = this.store.session(id);
+        if (!row || row.summary.activeRunId) return;
+        const limitMs = state.idleReapLimitMs(this.config.idleReapMs, this.#idleReapMs, hostedOf(row.local.hosted) !== undefined, row.local.role);
+        if (Date.now() - live.lastActive < limitMs || this.#checking(row) || this.screens?.holdsScreen(id)) return;
+        if ([...live.watching.values()].some(until => until > this.#now())) return;
+        return row;
+      };
+      const row = idle();
+      if (!row || await this.#writerBusy(row) || !idle()) continue;
       console.log(`${nowIso()} INFO reaping an idle claude process {"sessionId":"${id}"}`);
       live.closing = true;
       live.link.send(shutdown(REAP_GRACE_MS));
@@ -4360,9 +4363,7 @@ exec /bin/sh "$@"
     };
     checkRemoval();
     if (removeWorktree && this.#live.has(id)) {
-      const session = this.#session(id);
-      const home = agentHomeDir(this.home, scratchName(scratchOwner(session)));
-      if (session.local.branch && !session.local.hosted && !keepsOpen(hostDir(this.home, id), this.#now()) && await scratchBusy([home])) {
+      if (await this.#writerBusy(this.#session(id))) {
         if (removeWorktree === "release") return { kind: "done" };
         throw invalid(`session ${id} not removed: a command is still using its home`);
       }
