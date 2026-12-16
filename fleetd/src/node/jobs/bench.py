@@ -19,7 +19,9 @@ def validate_bench(job):
         raise ValueError('incomplete Bench binding')
     if hashlib.sha256(encoded(manifest)).hexdigest() != binding['manifestSha256']:
         raise ValueError('wrong Bench manifest')
-    if 'grader' in job:
+    if 'connected' in job:
+        validate_connected(job, binding, manifest)
+    elif 'grader' in job:
         if (manifest['mode'] != 'lifecycle' or 'integrity' not in manifest or
                 job.get('runtime') != 'podman' or manifest.get('runtime') != 'podman'):
             raise ValueError('incomplete offline grader controls')
@@ -74,14 +76,18 @@ def check_staging(manifest, projects):
     return base / 'bench_gate.py'
 
 
+def bench_scope():
+    group = Path('/proc/self/cgroup').read_text().strip()
+    if not group.startswith('0::/') or '\n' in group or '..' in Path(group[3:]).parts:
+        raise ValueError('cgroup v2 required')
+    parent = Path('/sys/fs/cgroup' + group[3:])
+    protected(parent)
+    return parent
+
+
 class Trial:
     def __init__(self):
-        group = Path('/proc/self/cgroup').read_text().strip()
-        if not group.startswith('0::/') or '\n' in group or '..' in Path(group[3:]).parts:
-            raise ValueError('cgroup v2 required')
-        parent = Path('/sys/fs/cgroup' + group[3:])
-        protected(parent)
-        self.path = parent / f'bench-{os.getpid()}'
+        self.path = bench_scope() / f'bench-{os.getpid()}'
         self.path.mkdir(mode=0o700)
         for path in (self.path, self.path / 'setup', self.path / 'command', self.path / 'service'):
             if path != self.path:
@@ -282,6 +288,8 @@ def supervise(job, deadline):
     if not SPOOL or os.geteuid() != 0 or 'deadlineMs' not in job:
         raise ValueError('private hosted spool required')
     projects = validate_bench(job)
+    if 'connected' in job:
+        return supervise_connected(job, deadline)
     if 'grader' in job:
         return supervise_grader(job, deadline)
     owner = Supervisor(job, deadline, projects)

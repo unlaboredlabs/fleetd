@@ -9,15 +9,43 @@
         "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 86400 },
         "runtime": { "const": "podman" },
         "integrity": {
-          "type": "object",
-          "properties": {
-            "imageSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "entrypointSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "networkSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "relayId": { "const": null }
-          },
-          "required": ["imageSha256", "entrypointSha256", "networkSha256", "relayId"],
-          "additionalProperties": false
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "imageSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "entrypointSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "networkSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "relayId": { "const": null }
+              },
+              "required": ["entrypointSha256", "networkSha256", "relayId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "imageSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "entrypointSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "networkSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "relayId": { "type": "string", "minLength": 1 },
+                "relay": {
+                  "type": "object",
+                  "properties": {
+                    "origin": { "type": "string", "pattern": "^https://[^/@?#\\s]+$" },
+                    "tlsSpkiSha256": {
+                      "type": "array", "minItems": 1, "maxItems": 2,
+                      "items": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+                    },
+                    "publicKey": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" }
+                  },
+                  "required": ["origin", "tlsSpkiSha256", "publicKey"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["entrypointSha256", "networkSha256", "relayId", "relay"],
+              "additionalProperties": false
+            }
+          ]
         },
         "setupSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "commandSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
