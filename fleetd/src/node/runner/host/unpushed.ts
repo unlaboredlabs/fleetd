@@ -204,8 +204,7 @@ function isLiveCheckPid(pid: number, marker: string, prePush: PrePushConfig | un
   }
 }
 
-/** Finds a background pre-push check still running for this worktree/session. */
-export function findRunningCheck(
+export function recordedCheck(
   gitDir: string,
   prePush: PrePushConfig | undefined,
   sessionPid: number,
@@ -222,6 +221,18 @@ export function findRunningCheck(
     } catch {}
   }
 
+  return undefined;
+}
+
+/** Finds a background pre-push check still running for this worktree/session. */
+export function findRunningCheck(
+  gitDir: string,
+  prePush: PrePushConfig | undefined,
+  sessionPid: number,
+  marker: string,
+): RunningCheck | undefined {
+  const recorded = recordedCheck(gitDir, prePush, sessionPid, marker);
+  if (recorded) return recorded;
   if (prePush?.check && process.platform === "linux") {
     const found: number[] = [];
     for (const proc of sweep(sessionPid, marker)) {

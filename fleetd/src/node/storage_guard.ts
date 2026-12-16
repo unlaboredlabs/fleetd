@@ -1,7 +1,26 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
+import { gone, statOf, type Proc } from "./runner/procs.ts";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
+
+export async function scratchBusy(paths: string[], drainMs = 0): Promise<boolean> {
+  if (process.platform !== "linux" || !paths.length) return false;
+  const vars = new Set(paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`]));
+  const users: Proc[] = [];
+  const pids = (await readdir("/proc")).map(Number).filter(pid => pid > 1 && pid !== process.pid);
+  for (let offset = 0; offset < pids.length; offset += 32) {
+    await Promise.all(pids.slice(offset, offset + 32).map(async pid => {
+      const env = await readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined);
+      if (!env?.split("\0").some(value => vars.has(value))) return;
+      const proc = statOf(pid);
+      if (proc && !proc.zombie) users.push(proc);
+    }));
+    if (users.length && !drainMs) return true;
+  }
+  return users.length > 0 && (!(await gone(users, drainMs)) || await scratchBusy(paths));
+}
 
 async function output(argv: string[]): Promise<string> {
   const result = await exec(argv, 30_000);
