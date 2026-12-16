@@ -8,17 +8,6 @@
         "size": { "type": "string", "pattern": "^[1-9]\\d{0,3}/[1-9]\\d{0,3}$" },
         "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 86400 },
         "runtime": { "const": "podman" },
-        "integrity": {
-          "type": "object",
-          "properties": {
-            "imageSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "entrypointSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "networkSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "relayId": { "const": null }
-          },
-          "required": ["imageSha256", "entrypointSha256", "networkSha256", "relayId"],
-          "additionalProperties": false
-        },
         "setupSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "commandSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "inputs": {
@@ -54,28 +43,6 @@
       "required": ["mode", "trialId", "size", "timeoutSec", "setupSha256", "commandSha256", "inputs", "projects"],
       "additionalProperties": false
     },
-    "GraderBinding": {
-      "type": "object",
-      "properties": {
-        "workspaceId": { "type": "string" },
-        "botId": { "type": "string" },
-        "attemptRef": { "type": "string" },
-        "jobId": { "type": "string" },
-        "allocationId": { "type": "string" },
-        "manifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
-      },
-      "required": ["workspaceId", "botId", "attemptRef", "jobId", "allocationId", "manifestSha256"],
-      "additionalProperties": false
-    },
-    "GraderInterval": {
-      "type": "object",
-      "properties": {
-        "startNs": { "type": "integer", "minimum": 0, "maximum": 86400000000000 },
-        "durationNs": { "type": "integer", "minimum": 1, "maximum": 86400000000000 }
-      },
-      "required": ["startNs", "durationNs"],
-      "additionalProperties": false
-    },
     "BenchReceipt": {
       "type": "object",
       "properties": {
@@ -99,55 +66,7 @@
         "mode": { "type": "string", "enum": ["native", "lifecycle"] },
         "status": { "type": "string", "enum": ["complete", "unknown"] },
         "cause": { "type": ["string", "null"] },
-        "lines": { "type": "array", "items": { "type": "string" } },
-        "graderGate": {
-          "type": "object",
-          "properties": {
-            "phase": { "const": "confirmed" },
-            "runnerVersion": { "const": 8 },
-            "binding": { "$ref": "#/$defs/GraderBinding" },
-            "descriptorSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "grantId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
-            "seq": { "const": 14 },
-            "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "populated": { "const": 0 },
-            "nonce": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
-          },
-          "required": ["phase", "runnerVersion", "binding", "descriptorSha256", "grantId", "seq", "digest", "populated", "nonce"],
-          "additionalProperties": false
-        },
-        "graderLive": {
-          "type": "object",
-          "properties": {
-            "nonce": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
-            "checkedAtMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
-          },
-          "required": ["nonce", "checkedAtMs"],
-          "additionalProperties": false
-        },
-        "graderTiming": {
-          "type": "object",
-          "properties": {
-            "binding": { "$ref": "#/$defs/GraderBinding" },
-            "closureSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-            "stages": {
-              "type": "array", "minItems": 2, "maxItems": 2,
-              "items": {
-                "type": "object",
-                "properties": {
-                  "stage": { "type": "string", "enum": ["hidden", "full"] },
-                  "prep": { "$ref": "#/$defs/GraderInterval" },
-                  "execution": { "$ref": "#/$defs/GraderInterval" }
-                },
-                "required": ["stage", "prep", "execution"],
-                "additionalProperties": false
-              }
-            },
-            "chargeableNs": { "type": "integer", "minimum": 1, "maximum": 86400000000000 }
-          },
-          "required": ["binding", "closureSha256", "stages", "chargeableNs"],
-          "additionalProperties": false
-        }
+        "lines": { "type": "array", "items": { "type": "string" } }
       },
       "required": ["binding", "seq", "digest", "count", "sealed", "coverage", "mode", "status", "cause"]
     },
