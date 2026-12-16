@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { landingAudit } from "./activity.ts";
 import { score, summarize } from "./report.ts";
 
 const minute = 60_000;
@@ -8,8 +9,9 @@ const run = { start: minute, end: 4 * minute, writer: true, model: "gpt-6", inpu
 const facts = {
   request: minute, missingThreads: 0, rounds: 3,
   merges: [
-    { at: 2 * minute, sha: "preliminary", lines: 4 }, { at: 9 * minute, sha: "verified", lines: 9 },
-    { at: 10 * minute, sha: "last", lines: 1 },
+    { repo: "example", pr: 1, at: 2 * minute, sha: "preliminary", lines: 4 },
+    { repo: "example", pr: 2, at: 9 * minute, sha: "verified", lines: 9 },
+    { repo: "example", pr: 3, at: 10 * minute, sha: "last", lines: 1 },
   ],
   runs: [run, { ...run, writer: false, model: "claude-opus", write: 20 }],
   rebases: [{ start: minute, end: 3 * minute }, { start: 2 * minute, end: 4 * minute }],
@@ -47,4 +49,29 @@ test("unknown grades and incomplete accounting are not successes or free work", 
   expect(summarize([score(attempt, { ...facts, missingThreads: 1 })]).perSuccess).toBeNull();
   const legacy = score(attempt, { ...facts, runs: [{ ...run, model: null, profileModel: run.model }] });
   expect(legacy.workers).toMatchObject({ inferredModels: 1, missing: 0, tokens: 105 });
+});
+
+test("only grading waits up to each endpoint stop its clock, without double counting", () => {
+  const gradeQueues: [number, number][] = [[3 * minute, 5 * minute], [4 * minute, 6 * minute], [8 * minute, 11 * minute]];
+  const trial = { ...attempt, capMs: 4 * minute, gradeQueues };
+  expect(score(trial, facts)).toMatchObject({
+    success: true, observedFirst: 1, gradeQueueMinutes: 6, pass: 4, first: 4, last: 4, workerMinutes: 6,
+  });
+  expect(score({ ...trial, capMs: 3 * minute }, facts)).toMatchObject({ success: false, first: 3 });
+  expect(() => score({ ...trial, gradeQueues: [[2, 1]] }, facts)).toThrow();
+});
+
+test("audit uses full main SHA and GitHub event time, keeping the train timestamp", async () => {
+  const landing = { repo: "github.com/example/project", pr: 14, sha: "a".repeat(40), at: 5500 };
+  const event = { ref: "refs/heads/main", after: landing.sha, timestamp: "1970-01-01T00:00:05Z" };
+  const check = landingAudit(async (repo, kind) => [
+    { ...event, activity_type: kind, ref: "refs/heads/other" },
+    { ...event, activity_type: kind, after: landing.sha.slice(0, 12) },
+    { ...event, activity_type: kind, after: repo === "example/project" && kind === "push" ? "b".repeat(40) : landing.sha },
+  ]);
+  expect(await check(landing)).toEqual({ pr: 14, trainMs: 5500, activity: "pr_merge", githubMs: 5000, deltaMs: 500 });
+  expect(await check({ ...landing, repo: "github.com/example/other" })).toMatchObject({ activity: "push" });
+  expect(await check({ ...landing, sha: "c".repeat(40) })).toMatchObject({ activity: "unknown", githubMs: null });
+  const unavailable = landingAudit(async () => { throw Error("unavailable"); });
+  expect(await unavailable(landing)).toMatchObject({ activity: "unknown", deltaMs: null });
 });
