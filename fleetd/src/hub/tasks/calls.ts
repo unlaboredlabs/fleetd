@@ -112,7 +112,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       requireTurnAccount(hub, caller, spawn.workstreamId, undefined, await spawnLaunch(hub, t, r, spawn));
       const asked = !chips.length && spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawnKey = new Bun.CryptoHasher("sha256").update(sortedJson(call)).digest("hex");
-      const spawned = await t.spawnNoted({ ...lead, chips }, spawn, spawnKey);
+      const spawned = await t.spawnNoted({ ...lead, chips }, spawn, spawnKey, caller.missingSpawn);
       const task = spawned.task;
       if ("reused" in spawned) return frame(task, "An identical request already created this agent in the last five minutes. No second agent was started.");
       const based = task.base ? `Its worktree is ${baseLine(task.base, t.nowIso())}.` : undefined;

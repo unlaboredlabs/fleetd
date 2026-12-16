@@ -64,14 +64,12 @@ const KEEP_MS = 5 * 60_000;
 const KEEP_CHARS = 64 * 1024;
 /** A repeat this hub can't match to its first: it may have run before the hub restarted, or on a node that didn't
  * forward its id, so it isn't run again. */
-const unknownRepeat = (id: string): LeadResultFrame => ({
-  id,
-  error: new ToolError(
-    "machine_offline",
-    "this call was cut before its answer, and the workspace can't tell whether it ran; the call may or may not have gone through",
-    "try again shortly",
-  ).toJSON(),
-});
+const unknownRepeatError = () => new ToolError(
+  "machine_offline",
+  "this call was cut before its answer, and the workspace can't tell whether it ran; the call may or may not have gone through",
+  "try again shortly",
+);
+const unknownRepeat = (id: string): LeadResultFrame => ({ id, error: unknownRepeatError().toJSON() });
 const ranAlready = (id: string): LeadResultFrame => ({
   id,
   error: new ToolError("failed", "this call ran already, and its answer was too long to keep for a repeat", "make the call again if you still need its answer").toJSON(),
@@ -195,7 +193,10 @@ export class LeadCalls {
     const key = JSON.stringify([machineId, sent.threadId ?? null, sent.callId]);
     const kept = this.kept.get(key);
     if (kept) return { ...(await kept.answer), id: sent.id };
-    if (sent.resent && now - this.started < KEEP_MS) return unknownRepeat(sent.id);
+    if (sent.resent && now - this.started < KEEP_MS) {
+      if (sent.call?.op !== "task_spawn") return unknownRepeat(sent.id);
+      return this.answerOnce(machineId, sent, unknownRepeatError());
+    }
     const answer = this.answerOnce(machineId, sent);
     const entry = { at: now, answer };
     this.kept.set(key, entry);
@@ -208,11 +209,11 @@ export class LeadCalls {
    * Decodes a forwarded call against its contract, attributes it to the project its cwd is in, on the machine whose
    * node sent it, and answers it. Handlers only ever see a decoded call.
    */
-  private async answerOnce(machineId: MachineId, sent: LeadCallFrame): Promise<LeadResultFrame> {
+  private async answerOnce(machineId: MachineId, sent: LeadCallFrame, missingSpawn?: ToolError): Promise<LeadResultFrame> {
     const { id } = sent;
     try {
       const frame = decodeFrame(sent);
-      const result = await this.outcome(machineId, frame);
+      const result = await this.outcome(machineId, frame, missingSpawn);
       return { id, result: { ...result, op: frame.call.op } };
     } catch (error) {
       if (error instanceof ToolError) return { id, error: error.toJSON() };
@@ -226,7 +227,7 @@ export class LeadCalls {
     }
   }
 
-  private async outcome(machineId: MachineId, frame: LeadCallFrame): Promise<Record<string, unknown>> {
+  private async outcome(machineId: MachineId, frame: LeadCallFrame, missingSpawn?: ToolError): Promise<Record<string, unknown>> {
     const hosted = this.answerHosted(machineId, frame);
     if (hosted) return await hosted;
     const screen = this.answerScreen(machineId, frame);
@@ -252,6 +253,7 @@ export class LeadCalls {
     checkCall(agent, frame.call);
     const caller: LeadCaller = { by: leadBy(projectRef), projectRef, agent, via: machineId };
     if (frame.threadId !== undefined) caller.threadId = frame.threadId;
+    if (missingSpawn) caller.missingSpawn = missingSpawn;
     const result = await handler(caller, frame.call);
     // What the lead's turn did for an order is what its chat messages are about (chat/about.ts).
     if (agent.kind === "lead" && TOUCHING_OPS.includes(frame.call.op)) {

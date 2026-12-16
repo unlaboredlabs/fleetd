@@ -53,6 +53,7 @@ export type LeadCaller = {
   threadId?: ThreadId;
   /** The machine whose node sent the call: the project's own, or the runner hosting a session for it. */
   via?: string;
+  missingSpawn?: ToolError;
 };
 
 /** The agent a runner's node hosts a session for, on another machine (hub/machine_roles). */

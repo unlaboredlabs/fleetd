@@ -2140,16 +2140,17 @@ export class Tasks {
    * `spawn`, with what a writer's duplicate check has to say, and the writers' changed paths it gathered. A writer that
    * repeats work in flight is refused.
    */
-  async spawnNoted(caller: TaskCaller, input: SpawnInput, spawnKey?: string): Promise<Spawned> {
-    if (input.placement === "hosted") {
-      throw leadError("invalid", "This self-hosted hub can't use fleetd's computers.", "Omit placement to use the workspace's own machines.");
-    }
+  async spawnNoted(caller: TaskCaller, input: SpawnInput, spawnKey?: string, missingSpawn?: ToolError): Promise<Spawned> {
     const r = caller.projectRef;
     const recent = () => spawnKey === undefined
       ? undefined
       : TaskRecords.recentSpawn(this.db, r, input.workstreamId, spawnKey, isoMs(this.now() - SPAWN_RETRY_MS));
     const existing = recent();
     if (existing) return { task: existing, reused: true };
+    if (missingSpawn) throw missingSpawn;
+    if (input.placement === "hosted") {
+      throw leadError("invalid", "This self-hosted hub can't use fleetd's computers.", "Omit placement to use the workspace's own machines.");
+    }
     // An archived project (W79) starts nothing: its directory is another project's repo now.
     let holder: { project: ProjectRef; repo: ProjectRepo } | undefined;
     let isArchived: boolean;

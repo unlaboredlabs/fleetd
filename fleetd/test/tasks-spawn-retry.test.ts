@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
+import { LeadCalls, leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { registerLeadCalls } from "../src/hub/tasks/calls.ts";
@@ -30,8 +30,24 @@ function setup() {
   const call = (call: LeadCall = spawn) => leadCalls(hub).answer(bot.machineId, {
     id: crypto.randomUUID(), callId: newCallId(1, crypto.randomUUID()), cwd: workspaceRoot, call, threadId: "th-lead",
   });
-  return { tasks, clock, ports, spawn, call };
+  return { hub, workspaceRoot, tasks, clock, ports, spawn, call };
 }
+
+test("a hub restart recovers an automatic resend only when the spawn was committed", async () => {
+  const { hub, workspaceRoot, tasks, ports, spawn } = setup();
+  const frame = { id: "first", callId: newCallId(1, crypto.randomUUID()), cwd: workspaceRoot, threadId: "th-lead", call: spawn };
+  const original = leadCalls(hub);
+  const task = { taskId: "T1", state: "running" };
+  expect(await original.answer(bot.machineId, frame)).toMatchObject({ result: { task } });
+  const fresh = new LeadCalls(hub);
+  fresh.register(spawn.op, original.handler(spawn.op)!);
+  const resend = { ...frame, id: "retry", resent: true };
+  expect(await fresh.answer(bot.machineId, resend)).toMatchObject({ id: "retry", result: { task, next: expect.stringContaining("already") } });
+  const unmatched = { ...resend, callId: newCallId(1, crypto.randomUUID()), call: { ...spawn, title: "Missing" } };
+  expect(await fresh.answer(bot.machineId, unmatched)).toMatchObject({ error: { code: "machine_offline", message: expect.stringContaining("can't tell") } });
+  expect(tasks.list({ projectRef: bot, limit: 10 })).toHaveLength(1);
+  expect(ports.launches).toHaveLength(1);
+});
 
 test("a node lost during launch leaves one queued agent, even when the lead retries with a new call id", async () => {
   const { tasks, ports, call } = setup();
