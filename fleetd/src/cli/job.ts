@@ -45,7 +45,7 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
     positionals: true,
     options: verb === "run" ? {
       ...options, size: "str", setup: "str", "setup-sha256": "str", command: "str", timeout: "str",
-      input: "multi", "secret-file": "str", "secret-name": "str",
+      input: "multi", "secret-file": "str", "secret-name": "str", "setup-secret-file": "str", runtime: "str",
     } : options,
   });
   if (args instanceof ArgError) throw args;
@@ -56,6 +56,7 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
   const setup = args.str("setup");
   if (!setup || !args.has("setup-sha256")) throw new ArgError("Give --setup and --setup-sha256.");
   const secret = args.str("secret-file");
+  const setupSecret = args.str("setup-secret-file");
   if (secret !== undefined && args.has("secret-name")) throw new ArgError("Choose --secret-file or --secret-name, not both.");
   let remaining = MAX_INPUT_BYTES;
   const files = args.multi("input").map((given) => {
@@ -68,12 +69,17 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
   const input = validateJob({
     size: args.str("size"), setup: read(setup, 1 << 20).toString("utf8"), setupSha256: args.str("setup-sha256"),
     command: args.str("command"), timeoutSec: args.has("timeout") ? Number(args.str("timeout")) : undefined,
-    files, secretName: args.str("secret-name"),
+    files, secretName: args.str("secret-name"), runtime: args.str("runtime"),
   });
   const send = await connect(args);
-  if (secret !== undefined) {
-    const path = resolve(secret);
-    input.sealedSecret = sealJobFile(path, [dirname(path)], at(await send("job_key", {}), "sealTo"));
+  if (secret !== undefined || setupSecret !== undefined) {
+    const sealTo = at(await send("job_key", {}), "sealTo");
+    const seal = (file: string) => {
+      const path = resolve(file);
+      return sealJobFile(path, [dirname(path)], sealTo);
+    };
+    if (secret !== undefined) input.sealedSecret = seal(secret);
+    if (setupSecret !== undefined) input.sealedSetupSecret = seal(setupSecret);
   }
   return send("job_run", input);
 }

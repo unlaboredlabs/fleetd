@@ -29,16 +29,17 @@ export function sha256(bytes: string | Uint8Array): string {
 
 export function validateJob(input: unknown): JobInput & { timeoutSec: number } {
   if (!input || typeof input !== "object") invalid("Give a job to run.");
-  const { size, setup, setupSha256, command, timeoutSec = 7200, files, secretName, sealedSecret } = input as JobInput;
+  const { size, setup, setupSha256, command, timeoutSec = 7200, files, secretName, sealedSecret, sealedSetupSecret, runtime } = input as JobInput;
+  if (runtime !== undefined && runtime !== "podman") invalid("The only supported job runtime is podman.");
   if (typeof size !== "string" || !/^[1-9]\d{0,3}\/[1-9]\d{0,3}$/.test(size)) invalid("Give the computer size as CPUs/GB, for example 8/16.");
   if (typeof setup !== "string" || setup.includes("\0") || Buffer.byteLength(setup) > 1 << 20) invalid("Give a setup script of at most 1 MiB.");
   if (typeof setupSha256 !== "string" || sha256(setup) !== setupSha256.toLowerCase()) invalid("Setup SHA-256 mismatch; nothing ran.");
   if (typeof command !== "string" || !command.trim() || command.includes("\0") || Buffer.byteLength(command) > 65536) invalid("Give a command of at most 64 KiB.");
   if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > MAX_TIMEOUT_SEC) invalid("timeoutSec must be 1 to 86400 seconds.");
   if (secretName !== undefined && (typeof secretName !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(secretName))) invalid("Give a bot variable name.");
-  if (sealedSecret !== undefined) {
-    if (secretName !== undefined) invalid("Choose either a sealed file or a bot variable, not both.");
-    if (data(sealedSecret, MAX_SECRET_BYTES + SEAL_OVERHEAD).length <= SEAL_OVERHEAD) invalid("Give a nonempty secret sealed to the workspace.");
+  if (sealedSecret !== undefined && secretName !== undefined) invalid("Choose either a sealed file or a bot variable, not both.");
+  for (const sealed of [sealedSecret, sealedSetupSecret]) {
+    if (sealed !== undefined && data(sealed, MAX_SECRET_BYTES + SEAL_OVERHEAD).length <= SEAL_OVERHEAD) invalid("Give a nonempty secret sealed to the workspace.");
   }
   let remaining = MAX_INPUT_BYTES;
   const names = new Set<string>();
@@ -52,5 +53,5 @@ export function validateJob(input: unknown): JobInput & { timeoutSec: number } {
     if (typeof file.sha256 !== "string" || file.sha256.toLowerCase() !== digest) invalid("Input SHA-256 mismatch; nothing ran.");
     return { name: file.name, data: file.data, sha256: digest };
   });
-  return { size, setup, setupSha256: setupSha256.toLowerCase(), command, timeoutSec, files: checked, secretName, sealedSecret };
+  return { size, setup, setupSha256: setupSha256.toLowerCase(), command, timeoutSec, files: checked, secretName, sealedSecret, sealedSetupSecret, ...(runtime && { runtime }) };
 }

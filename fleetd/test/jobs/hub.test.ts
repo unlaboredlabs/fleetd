@@ -16,19 +16,27 @@ const setup = "echo preparing\n";
 const spec = { size: "8/16", setup, setupSha256: sha256(setup), command: "echo done" };
 const input = { projectRef: PROJECT, ...spec };
 const privateBytes = Buffer.from("one-job-test-canary\0\n");
+const setupBytes = Buffer.from("setup-only-canary\n");
 let kit: VaultHub;
 let released: string[];
 let received: (string | undefined)[];
+let setupReceived: (string | undefined)[];
+let runtimes: (string | undefined)[];
 let port: JobPort;
 
 beforeEach(() => {
   kit = vaultHub();
   released = [];
   received = [];
+  setupReceived = [];
+  runtimes = [];
   port = {
-    async launch(_project, id, launch, secret) {
+    async launch(_project, id, launch, secret, setupSecret) {
       expect(launch).not.toHaveProperty("sealedSecret");
+      expect(launch).not.toHaveProperty("sealedSetupSecret");
+      runtimes.push(launch.runtime);
       received.push(secret && sha256(secret));
+      setupReceived.push(setupSecret && sha256(setupSecret));
       jobs(kit.hub).started(id);
     },
     async release(_project, id) {
@@ -50,6 +58,10 @@ test("no computer provider, wrong grants, script or input hashes, or invalid lim
   await expect(call(memberDevice, "job_run", { ...input, files: [file] })).rejects.toThrow("SHA-256");
   expect(() => validateJob({ ...input, files: [{ ...file, name: "../data" }] })).toThrow("filename");
   expect(() => validateJob({ ...input, secretName: "ONE", sealedSecret: "another" })).toThrow("not both");
+  expect(() => validateJob({ ...input, runtime: "other" })).toThrow("podman");
+  expect(() => validateJob({ ...input, sealedSetupSecret: "" })).toThrow("nonempty");
+  expect(() => validateJob({ ...input, sealedSetupSecret: Buffer.alloc(2 << 20).toString("base64") })).toThrow("oversized");
+  await expect(call(memberDevice, "job_run", { ...input, sealedSetupSecret: Buffer.alloc(64).toString("base64") })).rejects.toThrow("sealed");
   expect(() => validateJob({ ...input, timeoutSec: 86401 })).toThrow("86400");
   expect(validateJob({ ...input, timeoutSec: 86400 }).timeoutSec).toBe(86400);
   expect(received).toEqual([]);
@@ -140,10 +152,13 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
   const script = join(home, "setup.sh");
   const file = join(home, "payload");
   const secret = join(home, "private");
+  const setupSecret = join(home, "setup-private");
   writeFileSync(script, setup);
   writeFileSync(file, "archive");
   writeFileSync(secret, privateBytes, { mode: 0o600 });
-  const args = ["run", "--size", spec.size, "--setup", script, "--setup-sha256", spec.setupSha256, "--command", spec.command, "--secret-file", secret];
+  writeFileSync(setupSecret, setupBytes, { mode: 0o600 });
+  const args = ["run", "--size", spec.size, "--setup", script, "--setup-sha256", spec.setupSha256, "--command", spec.command,
+    "--secret-file", secret, "--setup-secret-file", setupSecret, "--runtime", "podman"];
   const frames: unknown[] = [];
   tools.observe((_hub, _caller, _tool, fields) => { frames.push(fields); return undefined; });
   const keyFile = join(home, "client");
@@ -154,11 +169,15 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
     await expect(cli(...args, "--input", `${file}:${sha256("other")}`)).rejects.toThrow("mismatch");
     expect(frames).toBeEmpty();
     const { job } = await cli(...args, "--input", `${file}:${sha256("archive")}`) as JobOutput;
-    expect(frames[1]).toMatchObject({ timeoutSec: 7200, files: [{ name: "payload", sha256: sha256("archive"), data: "YXJjaGl2ZQ==" }] });
+    expect(frames[1]).toMatchObject({ runtime: "podman", timeoutSec: 7200, files: [{ name: "payload", sha256: sha256("archive"), data: "YXJjaGl2ZQ==" }] });
     expect(received).toEqual([sha256(privateBytes)]);
+    expect(setupReceived).toEqual([sha256(setupBytes)]);
+    expect(runtimes).toEqual(["podman"]);
     const trace = JSON.stringify([args, frames, job, hub.db.all("SELECT * FROM model_free_jobs")]);
     expect(trace).not.toContain("one-job-test-canary");
     expect(trace).not.toContain(privateBytes.toString("base64"));
+    expect(trace).not.toContain("setup-only-canary");
+    expect(trace).not.toContain(setupBytes.toString("base64"));
     expect(hub.db.all("SELECT * FROM vault_items")).toBeEmpty();
     expect(await cli("show", job.jobId)).toEqual({ job });
     expect(await cli("list")).toEqual({ jobs: [job] });
@@ -173,14 +192,19 @@ test("worker and lead tools seal the local file and use only their attributed bo
   jobs(hub).install(port);
   registerLeadCalls(hub);
   const secretFile = join(home, "producer");
+  const setupSecretFile = join(home, "setup-private");
   writeFileSync(secretFile, privateBytes, { mode: 0o600 });
+  writeFileSync(setupSecretFile, setupBytes, { mode: 0o600 });
   for (const role of ["worker", "lead"] as const) {
     const agent = role === "worker" ? { kind: "task" as const, taskId: "T7" } : { kind: "lead" as const };
-    const message = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "job_run", arguments: { ...spec, secretFile } } };
+    const args = role === "worker" ? { ...spec, secretFile, runtime: "podman" } : { ...spec, setupSecretFile };
+    const message = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "job_run", arguments: args } };
     const out = await handle(role, message, {
       pwd: home, cwd: home, tmp: home, sock: undefined, thread: "job", send: async (_socket, frame) => {
         expect(JSON.stringify(frame)).not.toContain("one-job-test-canary");
         expect(JSON.stringify(frame)).not.toContain(secretFile);
+        expect(JSON.stringify(frame)).not.toContain(setupSecretFile);
+        expect(JSON.stringify(frame)).not.toContain("setup-only-canary");
         const call = frame.call as LeadCall;
         check(agent, call.op);
         const result = await leadCalls(hub).handler(call.op)!({ agent, projectRef: PROJECT, by: "test" }, call);
@@ -190,5 +214,7 @@ test("worker and lead tools seal the local file and use only their attributed bo
     expect(out).toMatchObject({ result: { isError: false } });
     expect(JSON.stringify(out)).not.toContain("one-job-test-canary");
   }
-  expect(received).toEqual([sha256(privateBytes), sha256(privateBytes)]);
+  expect(received).toEqual([sha256(privateBytes), undefined]);
+  expect(setupReceived).toEqual([undefined, sha256(setupBytes)]);
+  expect(runtimes).toEqual(["podman", undefined]);
 });

@@ -388,7 +388,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
   [
     "Jobs",
     [
-      ["job_run", "Run a command without a model on a fresh computer, with hash-checked setup and an optional private file."],
+      ["job_run", "Run a command without a model on a fresh computer. Hash-checked root setup can read `setupSecretFile` at `$FLEETD_SETUP_SECRET_FILE`, deleted before the command. The unprivileged command can read a separate `secretFile` or `secretName` at `$FLEETD_SECRET_FILE`. Give 0600 file paths, never values. Opt into rootless containers with `runtime: \"podman\"`; use `podman run --cgroup-parent \"$FLEETD_CGROUP_PARENT\"` for container limits."],
       ["job_show", "Read one job's state, output tail, exit code, times and cost."],
       ["job_list", "List recent jobs of the bot."],
       ["job_cancel", "Stop a job and release its computer."],

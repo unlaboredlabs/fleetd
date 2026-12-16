@@ -10,10 +10,10 @@ import { projectSet } from "../vault/deliver.ts";
 import { vault } from "../vault/index.ts";
 import { openRawToHub } from "../vault/items.ts";
 
-type Launch = Omit<JobInput, "secretName" | "sealedSecret"> & { timeoutSec: number };
+type Launch = Omit<JobInput, "secretName" | "sealedSecret" | "sealedSetupSecret"> & { timeoutSec: number };
 
 export interface JobPort {
-  launch(project: ProjectRef, jobId: string, input: Launch, secret?: Uint8Array): Promise<void>;
+  launch(project: ProjectRef, jobId: string, input: Launch, secret?: Uint8Array, setupSecret?: Uint8Array): Promise<void>;
   release(project: ProjectRef, jobId: string): Promise<number | null>;
 }
 
@@ -67,23 +67,26 @@ export class Jobs {
 
   async run(project: ProjectRef, request: unknown): Promise<JobRecord> {
     if (!this.port) throw new ToolError("invalid", "Jobs need fleetd's computers. This workspace has none connected.");
-    const { secretName, sealedSecret, ...input } = validateJob(request);
+    const { secretName, sealedSecret, sealedSetupSecret, ...input } = validateJob(request);
     const bot = store(this.hub).projectGet(project);
     if (!bot || bot.archivedAt !== undefined) throw unknownProject(project);
     const jobId = crypto.randomUUID();
-    const secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;
+    const setupSecret = sealedSetupSecret ? openRawToHub(this.hub, sealedSetupSecret) : undefined;
+    let secret: Uint8Array | undefined;
     try {
+      secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;
       const now = this.hub.clock.now();
       this.hub.db.conn.query(`INSERT INTO model_free_jobs(job_id, machine_id, project_id, state, size, created_at, deadline_ms)
         VALUES (?, ?, ?, 'starting', ?, ?, ?)`).run(jobId, project.machineId, project.projectId, input.size, isoMs(now), now + input.timeoutSec * 1000);
       try {
-        await this.port.launch(project, jobId, input, secret);
+        await this.port.launch(project, jobId, input, secret, setupSecret);
       } catch {
         await this.finish(jobId, { state: "failed", exitCode: null, outputTail: "Could not launch the job." });
         throw new ToolError("failed", `Could not launch job ${jobId}.`);
       }
     } finally {
       secret?.fill(0);
+      setupSecret?.fill(0);
     }
     return this.show(project, jobId);
   }
