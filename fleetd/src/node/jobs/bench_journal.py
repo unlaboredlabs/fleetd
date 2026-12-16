@@ -60,8 +60,10 @@ class Journal:
 
     def seal(self, cause, coverage, deadline, check):
         self.emit(dict(event='seal', mode=self.mode, cause=cause, coverage=coverage))
-        self.sealed = True
+        self.broken = True
         self.wait(deadline, check)
+        self.sealed = True
+        self.broken = False
         self.coverage = coverage
 
     def checkpoint(self):
@@ -106,7 +108,8 @@ class GateJournal:
                 self.failed = True
             self.turns.pop(key, None)
             return
-        if event == 'intent' and stage in (None, 'ready'):
+        first_send = stage == 'verified' and pending is None and current[0] is None and identity[0] is not None
+        if event == 'intent' and (stage in (None, 'ready') or first_send):
             self.turns[key] = ('intent', identity, None)
             return
         if identity != current:

@@ -53,6 +53,21 @@ class JournalTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.journal.emit({})
 
+    def test_first_send_after_speculative_verification_checks_again(self):
+        self.identity['runId'] = None
+        self.send('intent')
+        self.send('check', request=dict(self.identity, reason='fresh', head='abc'))
+        self.send('verified', reason='fresh', head='abc')
+        self.identity['runId'] = 'send'
+        self.send('intent')
+        for reason in ('reuse', 'handoff'):
+            self.send('check', request=dict(self.identity, reason=reason, head='abc'))
+            self.send('verified', reason=reason, head='abc')
+        self.send('ready')
+        self.assertEqual(json.loads((self.root / 'bench.ack').read_text())['seq'], 9)
+        self.send('removed')
+        self.assertTrue(self.gate.complete())
+
     def test_stalled_ack_never_authorizes_handoff(self):
         self.verified()
         self.persist()
@@ -71,6 +86,9 @@ class JournalTest(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             self.journal.seal('exit', 'complete', time.monotonic() + 1, Mock(side_effect=InterruptedError))
         self.assertEqual(self.journal.checkpoint()['coverage'], 'unknown')
+        self.assertFalse(self.journal.checkpoint()['sealed'])
+        with self.assertRaises(ValueError):
+            self.journal.emit({})
 
     def test_incomplete_check_or_changed_identity_cannot_authorize(self):
         self.send('intent')
