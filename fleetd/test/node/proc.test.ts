@@ -4,7 +4,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { marker } from "../../src/node/runner/host.ts";
+import { killTree, marker } from "../../src/node/runner/host.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
 import { killOrphans, killRecorded } from "../../src/node/sessions/proc.ts";
 import { tempHome } from "../helpers.ts";
@@ -44,7 +44,60 @@ const goneSoon = async (pids: number[]) => {
   return pids.filter(alive);
 };
 
+function cleanup(...trees: Awaited<ReturnType<typeof leftover>>[]) {
+  for (const { child, sleep } of trees) {
+    child.kill("SIGKILL");
+    if (alive(sleep)) process.kill(sleep, "SIGKILL");
+  }
+}
+
 describe.if(linux)("on Linux", () => {
+  test("a restart reaps a session's leftovers, not a separate process that inherited only its TMPDIR", async () => {
+    const home = tempHome();
+    const session = `gone-${process.pid}`;
+    const TMPDIR = join(home.dir, "tmp", "scratch");
+    const other = await leftover({ TMPDIR }, "", [], true);
+    const unknown = await leftover({ TMPDIR, FLEETD_RUNNER_SESSION: marker("unknown") }, "");
+    const ours = await leftover({ TMPDIR, FLEETD_RUNNER_SESSION: marker(session) }, "setsid", [], true);
+    try {
+      const killed = await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: new Set([session]) });
+      expect(await goneSoon([ours.child.pid, ours.sleep])).toEqual([]);
+      expect([other.child.pid, other.sleep, unknown.child.pid, unknown.sleep].every(alive)).toBe(true);
+      expect(killed).toBe(2);
+    } finally {
+      cleanup(other, unknown, ours);
+      home.done();
+    }
+  });
+
+  const scoped = linux && Bun.which("systemctl") && Bun.which("systemd-run") && Bun.spawnSync(["systemd-run", "--user", "--scope", "--quiet", "true"]).success;
+  test.skipIf(!scoped)("a restart spares a separate user scope even under a marked process in the same process group", async () => {
+    const home = tempHome();
+    const session = `scoped-${process.pid}`;
+    const env = {
+      TMPDIR: join(home.dir, "tmp", "scratch"),
+      FLEETD_RUNNER_SESSION: marker(session),
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR!,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS!,
+    };
+    const scope = "systemd-run --user --scope --quiet --collect";
+    const other = await leftover(env, scope, [], true);
+    const ours = await leftover(env, `${scope} --description='fleetd agent ${session}'`, [], true);
+    const build = await leftover(env, `${scope} --description='fleetd heavy run'`, [], true);
+    try {
+      expect(statOf(other.sleep)?.pgid).toBe(other.child.pid);
+      await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: new Set([session]) });
+      expect(await goneSoon([other.child.pid, ours.child.pid, ours.sleep, build.child.pid, build.sleep])).toEqual([]);
+      expect(alive(other.sleep)).toBe(true);
+      await killRecorded(other.child.pid, "0", session, SOCK, 100);
+      killTree({ protocol: 1, pid: other.child.pid, hostPid: 0, marker: env.FLEETD_RUNNER_SESSION });
+      expect(alive(other.sleep)).toBe(true);
+    } finally {
+      cleanup(other, ours, build);
+      home.done();
+    }
+  });
+
   /** On Nov 22 a node's start took a CLI a test had just started (66 ms old) and a box's bootstrap for orphans, and
    * SIGTERM'd them: the node had read what each re-adopted session ran as it re-adopted it, before the sweep looked. */
   test("a re-adopted session's processes are spared as the sweep finds them: one started after its re-adoption, and one of its marker", async () => {
@@ -67,7 +120,7 @@ describe.if(linux)("on Linux", () => {
     const marked = await leftover({ TMPDIR: scratch, FLEETD_RUNNER_SESSION: marker("s-adopted") }, "");
     const gone = await leftover({ TMPDIR: scratch, FLEETD_RUNNER_SESSION: marker("s-gone") }, "");
     try {
-      expect(await killOrphans(home.dir, { hosts: [host.pid], sessions: new Set(["s-adopted"]) })).toBe(2);
+      expect(await killOrphans(home.dir, { hosts: [host.pid], sessions: new Set(["s-adopted"]), known: new Set(["s-adopted", "s-gone"]) })).toBe(2);
       await gone.child.exited;
       expect(gone.child.signalCode).toBe("SIGTERM");
       for (const p of [host.pid, late, marked.child.pid, marked.sleep]) expect(alive(p)).toBe(true);

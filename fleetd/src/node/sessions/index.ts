@@ -619,6 +619,7 @@ export class SessionService {
     const service = new SessionService(new NodeStore(join(config.home, "sessions.sqlite")), config);
     setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
     const hosts = join(config.home, "hosts");
+    const known = new Set<string>();
     const adopted = new Set<string>();
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
     // their sessions' markers, as it finds them then.
@@ -628,6 +629,7 @@ export class SessionService {
     const lost: string[] = [];
     for (const row of service.store.sessions()) {
       const id = row.summary.sessionId;
+      known.add(id);
       if (row.local.scratchOf && !row.local.takeoverFailed && (row.local.started || row.summary.latestRun || row.local.unsent))
         service.#takeOver(row.local.scratchOf, id);
       // A wake for lost Monitors the last node recorded but never got to claude: the agent still hasn't been told.
@@ -674,8 +676,9 @@ export class SessionService {
     // The rest of what the VMs left (their tools, disks and homes), now that each one's transcript is back here.
     const vmLeft = sweepVm(config.home);
     if (vmLeft) console.log(`${nowIso()} INFO removed what local VMs left on this machine {"entries":${vmLeft}}`);
-    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted });
+    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known });
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
+    else if (process.platform === "linux") console.log(`${nowIso()} INFO swept processes sessions of a previous node left running {"killed":0}`);
     const storage = service.storage;
     await storage.reconcile(true);
     const temp = process.env.TMPDIR;
@@ -3646,6 +3649,7 @@ exec /bin/sh "$@"
     mkdirPrivate(scratch);
     this.storage.claim(scratch, "scratch", storageOwner(row));
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
+    env[claude.SESSION_MARKER] = marker(id);
     const commands = plan.commands ?? [];
     const startedAt: string[] = [];
     const item = (i: number, ran: setup.Ran | undefined, cancelled = false) => {

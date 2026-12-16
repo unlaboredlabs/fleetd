@@ -2,8 +2,10 @@
 // with its tool children, and the browsers and servers of sessions' scratch dirs. A process is known by pid plus
 // start time, so a pid the kernel has since reused is never signalled.
 import { join, sep } from "node:path";
+import { leadSocketPath } from "../lead/index.ts";
 import { SESSION_MARKER } from "../runner/claude.ts";
-import { argsAndEnv, dedupe, descendants, gone, signal, statOf, table, unkept, type Proc } from "../runner/procs.ts";
+import { argsAndEnv, dedupe, descendants, gone, markerSession, signal, statOf, table, unkept, type Proc } from "../runner/procs.ts";
+import { sessionCgroups } from "../runner/scope.ts";
 
 /** After SIGTERM, how long a leftover gets to go before SIGKILL. */
 const ORPHAN_GRACE_MS = 2_000;
@@ -16,17 +18,19 @@ export const orphanRoots = (home: string): [string, string] => [join(home, "tmp"
 
 const under = (dir: string, roots: string[]) => roots.some((root) => dir.startsWith(`${root}${sep}`) && dir.length > root.length + 1);
 
-/** Whether a process (its command line and environment) is a session's or a screen's: a browser whose profile
- * (`--user-data-dir`) is under `roots`, or a process whose TMPDIR is a session's scratch dir (`roots[0]`). One that
- * merely names such a path (a person's `less` or `tail -f` of a file there) is not. */
-export function orphaned(args: string[], env: string[], roots: string[]): boolean {
+function browserProfile(args: string[], roots: string[]): boolean {
   let profile: string | undefined;
   for (let i = 0; i < args.length && profile === undefined; i++) {
     if (args[i]!.startsWith("--user-data-dir=")) profile = args[i]!.slice("--user-data-dir=".length);
     else if (args[i] === "--user-data-dir") profile = args[i + 1];
   }
-  const tmpdir = env.find((v) => v.startsWith("TMPDIR="))?.slice("TMPDIR=".length);
-  return (profile !== undefined && under(profile, roots)) || (tmpdir !== undefined && under(tmpdir, roots.slice(0, 1)));
+  return profile !== undefined && under(profile, roots);
+}
+
+function sessionOf(env: string[]): string | undefined {
+  const prefix = `${SESSION_MARKER}=`;
+  const marker = env.find((v) => v.startsWith(prefix));
+  return marker && markerSession(marker.slice(prefix.length));
 }
 
 /** Stops what sessions and screens of a node that went away left running, with everything they started: as the node
@@ -38,40 +42,36 @@ export function orphaned(args: string[], env: string[], roots: string[]): boolea
  * got SIGTERM. How many it found. Linux only: elsewhere a process's environment can't be read here. */
 export async function killOrphans(
   home: string,
-  adopted: { hosts: number[]; sessions: Set<string> },
+  { hosts, sessions: adopted, known }: { hosts: number[]; sessions: Set<string>; known: Set<string> },
   graceMs = ORPHAN_GRACE_MS,
 ): Promise<number> {
   if (process.platform !== "linux") return 0;
   const roots = orphanRoots(home);
+  const socket = `${NODE_SOCK}${leadSocketPath(home)}`;
+  const allowed = sessionCgroups(new Set([...known].filter((session) => !adopted.has(session))));
   const procs = table();
-  const hosts = new Set(adopted.hosts.flatMap((h) => [h, ...descendants(procs, h).map((p) => p.pid)]));
-  const prefix = `${SESSION_MARKER}=`;
-  const spared = (p: Proc, env: string[]) => {
-    if (p.pid === process.pid || hosts.has(p.pid)) return true;
-    const marker = env.find((v) => v.startsWith(prefix));
-    return marker !== undefined && adopted.sessions.has(markerSession(marker.slice(prefix.length)) ?? "");
-  };
+  const live = new Set(hosts.flatMap((host) => [host, ...descendants(procs, host).map((p) => p.pid)]));
+  const spared = (p: Proc, session: string | undefined) => p.pid === process.pid || live.has(p.pid) || (session !== undefined && adopted.has(session));
   // A dev server a share link keeps outlives its node too (../runner/kept.ts).
   const found = unkept(
     procs.filter((p) => {
       if (p.zombie) return false;
       const [args, env] = argsAndEnv(p.pid);
-      return !spared(p, env) && orphaned(args, env, roots);
+      const session = sessionOf(env);
+      if (spared(p, session)) return false;
+      const node = env.find((v) => v.startsWith(NODE_SOCK));
+      const local = node === undefined ? env.some((v) => v.startsWith(`TMPDIR=${roots[0]}${sep}`)) : node === socket;
+      const marked = local && session !== undefined && known.has(session);
+      return (marked || browserProfile(args, roots)) && allowed(p);
     }),
   );
   const count = found.length;
-  const all = unkept(dedupe([...found, ...found.flatMap((p) => descendants(procs, p.pid))]).filter((p) => !spared(p, argsAndEnv(p.pid)[1])));
+  const tree = dedupe([...found, ...found.flatMap((p) => descendants(procs, p.pid))]);
+  const all = unkept(tree.filter((p) => allowed(p) && !spared(p, sessionOf(argsAndEnv(p.pid)[1]))));
   if (!all.length) return 0;
-  signal(all, "SIGTERM");
-  if (!(await gone(all, graceMs))) signal(all, "SIGKILL");
+  signal(all, "SIGTERM", allowed);
+  if (!(await gone(all, graceMs))) signal(all, "SIGKILL", allowed);
   return count;
-}
-
-/** The session id in a spawn's marker, `<session>.<node pid>.<nanos>.<n>` (../runner/host.ts `marker`). Session ids
- * may hold dots themselves, so it is everything before the last three fields. */
-export function markerSession(marker: string): string | undefined {
-  const fields = marker.split(".");
-  return fields.length > 3 ? fields.slice(0, -3).join(".") : undefined;
 }
 
 /** The variable each spawn's environment names its node by: the node's socket (sessions/index.ts sets it). */
@@ -81,13 +81,11 @@ const NODE_SOCK = "FLEETD_NODE_SOCK=";
  * another node on the machine (a second hub's, a test's) may run a session of the same id, whose processes are never
  * this node's to stop. One with no node named (a spawn from before nodes named themselves) counts as this node's. */
 function spawnedFor(procs: Proc[], session: string, nodeSock: string): Proc[] {
-  const prefix = `${SESSION_MARKER}=`;
   return procs.filter((p) => {
     if (p.pid === process.pid || p.zombie) return false;
     const env = argsAndEnv(p.pid)[1];
-    const marker = env.find((v) => v.startsWith(prefix));
     const node = env.find((v) => v.startsWith(NODE_SOCK));
-    return marker !== undefined && markerSession(marker.slice(prefix.length)) === session && (node === undefined || node === `${NODE_SOCK}${nodeSock}`);
+    return sessionOf(env) === session && (node === undefined || node === `${NODE_SOCK}${nodeSock}`);
   });
 }
 
@@ -99,32 +97,24 @@ function sweep(root: number | undefined, session: string, nodeSock: string): Pro
   return unkept(dedupe([...(root ? descendants(procs, root) : []), ...spawnedFor(procs, session, nodeSock).filter((p) => p.pid !== root)]));
 }
 
-/** Stops what session `session` left running when the node at `nodeSock` went away: SIGTERM to claude's process group (claude
- * kills its tool children on SIGTERM), SIGKILL after `graceMs`, then SIGKILL to every swept process and group. The
+/** Stops what session `session` left running when the node at `nodeSock` went away: SIGTERM to claude and the members
+ * of its process group in the session's cgroups, SIGKILL after `graceMs`, then SIGKILL to every swept process. The
  * sweep comes before each signal, because once claude is gone its children can no longer be found by ppid. claude
  * itself is signalled only while `pid` still has the recorded start time. */
 export async function killRecorded(pid: number, started: string, session: string, nodeSock: string, graceMs: number): Promise<void> {
   if (process.platform !== "linux") return;
-  const alive = () => {
-    const p = statOf(pid);
-    return p !== undefined && !p.zombie && String(p.start) === started;
-  };
-  const root = pid > 1 && alive() ? pid : undefined;
-  let swept = sweep(root, session, nodeSock);
+  const allowed = sessionCgroups(new Set([session]));
+  const recorded = pid > 1 ? statOf(pid) : undefined;
+  const root = recorded && !recorded.zombie && String(recorded.start) === started && allowed(recorded) ? recorded : undefined;
+  let swept = sweep(root?.pid, session, nodeSock).filter(allowed);
   if (root === undefined && !swept.length) return;
   console.warn(`${new Date().toISOString()} WARN stopping claude processes left from before the node restarted {"pid":${pid},"sessionId":"${session}","leftover":${swept.length}}`);
   if (root !== undefined) {
-    const kill = (sig: NodeJS.Signals) => {
-      try {
-        process.kill(-root, sig);
-      } catch {}
-    };
-    kill("SIGTERM");
-    const until = Date.now() + graceMs;
-    while (alive() && Date.now() < until) await Bun.sleep(100);
-    swept = dedupe([...swept, ...sweep(alive() ? root : undefined, session, nodeSock)]);
-    if (alive()) kill("SIGKILL");
+    signal([root, ...swept.filter((p) => p.pgid === root.pid)], "SIGTERM", allowed);
+    const exited = await gone([root], graceMs);
+    swept = dedupe([...swept, ...sweep(exited ? undefined : root.pid, session, nodeSock).filter(allowed)]);
+    if (!exited) signal([root], "SIGKILL", allowed);
   }
-  signal(swept, "SIGKILL");
+  signal(swept, "SIGKILL", allowed);
   await gone(swept, KILL_WAIT_MS);
 }

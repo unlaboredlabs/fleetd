@@ -76,6 +76,13 @@ export function descendants(procs: Proc[], root: number): Proc[] {
 
 export const dedupe = (procs: Proc[]): Proc[] => [...new Map(procs.map((p) => [p.pid, p])).values()];
 
+/** The session id in a spawn's marker, `<session>.<node pid>.<nanos>.<n>` (./host.ts `marker`). Session ids
+ * may hold dots themselves, so it is everything before the last three fields. */
+export function markerSession(marker: string): string | undefined {
+  const fields = marker.split(".");
+  return fields.length > 3 ? fields.slice(0, -3).join(".") : undefined;
+}
+
 /** Still the process that was found (its pid not reused since). */
 export function same(p: Proc): boolean {
   if (p.start === undefined) {
@@ -101,9 +108,9 @@ export function unkept(procs: Proc[]): Proc[] {
   return groups.size ? procs.filter((p) => !groups.has(p.pgid)) : procs;
 }
 
-/** Signals every process found: first each group one of them leads (catching members forked since), then each pid.
- * Never the node's own group or pid, nor a spared group (`unkept`); errors (already gone, not ours) are ignored. */
-export function signal(found: Proc[], sig: NodeJS.Signals): void {
+/** Signals every process found. A group can span several systemd units: with a cgroup guard, only signal individual
+ * pids. Never the node's own group or pid, nor a spared group (`unkept`). */
+export function signal(found: Proc[], sig: NodeJS.Signals, allowed?: (p: Proc) => boolean): void {
   const procs = unkept(found);
   const own = statOf(process.pid);
   const kill = (pid: number) => {
@@ -111,8 +118,10 @@ export function signal(found: Proc[], sig: NodeJS.Signals): void {
       process.kill(pid, sig);
     } catch {}
   };
-  for (const leader of procs) if (leader.pgid === leader.pid && leader.pgid > 1 && leader.pgid !== own?.pgid && same(leader)) kill(-leader.pgid);
-  for (const p of procs) if (p.pid > 1 && p.pid !== process.pid && same(p)) kill(p.pid);
+  if (!allowed || process.platform !== "linux") {
+    for (const leader of procs) if (leader.pgid === leader.pid && leader.pgid > 1 && leader.pgid !== own?.pgid && same(leader)) kill(-leader.pgid);
+  }
+  for (const p of procs) if (p.pid > 1 && p.pid !== process.pid && (!allowed || allowed(p)) && same(p)) kill(p.pid);
 }
 
 /** Waits up to `ms` for every process of `procs` to be gone; whether they all went. */
