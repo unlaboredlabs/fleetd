@@ -2,6 +2,7 @@
 // detached one, the base it starts from, what a session changed, and their removal. Git runs with no prompt for
 // credentials or an editor; git that talks to a remote never waits on ssh and is killed at its timeout. Every git runs
 // off the event loop: a worktree add that takes a minute under load never stalls the node's link or its sessions.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +18,12 @@ const LS_REMOTE_TIMEOUT_MS = 10_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const HEAD_FRESH_MS = 3600_000;
 
+const selecting = new AsyncLocalStorage<boolean>();
+export const withoutCheckoutHooks = <Result>(start: () => Promise<Result>) => selecting.run(true, start);
+const gitArgs = (dir: string, args: string[]) => selecting.getStore()
+  ? ["-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args]
+  : ["-C", dir, ...args];
+
 const gitEnv = (extra: Record<string, string> = {}) => ({
   ...process.env,
   GIT_TERMINAL_PROMPT: "0",
@@ -31,7 +38,7 @@ const failed = (args: string[], stderr: string) => new GitError(`git ${args.join
 export async function git(dir: string, args: string[]): Promise<string> {
   let child: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
-    child = Bun.spawn(["git", "-C", dir, ...args], { env: gitEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    child = Bun.spawn(["git", ...gitArgs(dir, args)], { env: gitEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   } catch (error) {
     throw new GitError(`cannot run git: ${(error as Error).message}`);
   }
@@ -53,7 +60,7 @@ export async function gitRemote(dir: string, args: string[], timeoutMs: number, 
   const sshSet = process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await tryGit(dir, ["config", "--get", "core.sshCommand"]))?.trim();
   const env = withGithubTokens(gitEnv(sshSet ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10" }), token);
   return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-C", dir, ...args], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn("git", gitArgs(dir, args), { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (b: Buffer) => (stdout += b));

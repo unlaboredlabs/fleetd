@@ -1,0 +1,110 @@
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { git, refSha } from "../worktree/index.ts";
+import type { SessionLaunch } from "./types.ts";
+import type { SessionRow } from "./store.ts";
+
+type Project = { trialId: string; repoId: string };
+type Reason = "fresh" | "reuse" | "restore" | "takeover" | "handoff";
+type Identity = Project & {
+  projectId: string;
+  sessionId: string;
+  runId: string | null;
+  taskId: string | null;
+  attempt: number | null;
+  parentTaskId: string | null;
+  generation: string;
+  path: string;
+};
+export type BenchState = { generation: string; task?: SessionLaunch["task"]; ready?: boolean };
+type Receipt = { ok?: boolean; head?: string; treeDigest?: string; gitlinksUnchanged?: boolean };
+type Event = Identity & { event: string; request?: Identity & { reason: Reason; head: string } };
+export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt> };
+
+export function exchange(event: Event, path = "/run/fleetd-bench/gate.sock", timeout = 31_000): Promise<Receipt> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(path);
+    const timer = setTimeout(() => socket.destroy(new Error("Bench verifier timed out")), timeout);
+    let response = "";
+    socket.on("connect", () => socket.write(`${JSON.stringify(event)}\n`));
+    socket.on("data", (part) => {
+      response += part;
+      if (response.length > 4096) socket.destroy(new Error("Invalid Bench response"));
+    });
+    socket.on("error", reject);
+    socket.on("close", () => {
+      clearTimeout(timer);
+      try { resolve(JSON.parse(response)); } catch { reject(new Error("Missing Bench acknowledgment")); }
+    });
+  });
+}
+
+export function benchConfig(): BenchConfig | undefined {
+  if (process.platform !== "linux") return;
+  const file = "/etc/fleetd-bench.json";
+  let stat;
+  try { stat = lstatSync(file); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (!stat.isFile() || stat.uid !== 0 || stat.mode & 0o022) throw new Error("Untrusted Bench configuration");
+  const projects = new Map(Object.entries<Project>(JSON.parse(readFileSync(file, "utf8")).projects));
+  for (const [id, project] of projects) {
+    if (!id || ![project.trialId, project.repoId].every(value => typeof value === "string" && value.trim())) throw new Error("Invalid Bench project");
+  }
+  return { projects, exchange: event => {
+    const dir = lstatSync("/run/fleetd-bench");
+    if (!dir.isDirectory() || dir.uid !== 0 || dir.mode & 0o022) throw new Error("Untrusted Bench socket directory");
+    return exchange(event);
+  } };
+}
+
+export class BenchTurn {
+  readonly abort = new AbortController();
+  readonly identity: Identity;
+  readonly state: BenchState;
+  constructor(readonly config: BenchConfig, projectId: string, sessionId: string, runId: string | null, path: string, state: BenchState) {
+    const project = config.projects.get(projectId);
+    if (!project) throw new Error("Missing Bench project");
+    this.state = state;
+    this.identity = { ...project, projectId, sessionId, runId, path, generation: state.generation,
+      taskId: state.task?.taskId ?? null, attempt: state.task?.attempt ?? null, parentTaskId: state.task?.parentTaskId ?? null };
+  }
+
+  async record(event: string, detail: Record<string, unknown> = {}) {
+    const answer = await this.config.exchange({ ...this.identity, event, ...detail });
+    if (answer.ok !== true) throw new Error("Bench journal refused the event");
+  }
+
+  async check(reason: Reason) {
+    this.abort.signal.throwIfAborted();
+    const { path } = this.identity;
+    const head = await refSha(path, "HEAD");
+    if (!head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new Error("Unknown Bench HEAD");
+    const request = { ...this.identity, reason, head };
+    const reply = await this.config.exchange({ ...this.identity, event: "check", request });
+    if (reply.ok !== true || reply.head !== head || reply.gitlinksUnchanged !== true || typeof reply.treeDigest !== "string" ||
+        !/^[a-f0-9]{64}$/.test(reply.treeDigest) || await refSha(path, "HEAD") !== head) throw new Error("Bench verification refused");
+    await this.record("verified", { reason, head, treeDigest: reply.treeDigest, gitlinksUnchanged: true });
+    this.abort.signal.throwIfAborted();
+  }
+
+  async teardown() {
+    const { path } = this.identity;
+    let present;
+    try { present = lstatSync(path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") await this.record("removed");
+      return;
+    }
+    if (!present.isDirectory()) return;
+    const entries = await git(path, ["ls-files", "--stage", "-z"]).catch(() => undefined);
+    if (existsSync(path)) await this.record("retained", { gitlinks: entries === undefined ? null : /(?:^|\0)160000 /.test(entries) });
+  }
+}
+
+export function sessionTurn(config: BenchConfig, row: SessionRow, runId = row.summary.latestRun?.id ?? null, attempt?: number) {
+  const state = row.local.bench;
+  if (!state) throw new Error("Unknown Bench workspace generation");
+  const task = state.task && attempt !== undefined ? { ...state.task, attempt } : state.task;
+  return new BenchTurn(config, row.summary.projectId, row.summary.sessionId, runId, row.local.cwd, { ...state, task });
+}

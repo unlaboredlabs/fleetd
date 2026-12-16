@@ -4,6 +4,7 @@
 import { Database } from "bun:sqlite";
 import type { ClaudeAccount } from "../../shared/contracts.ts";
 import type { Plan } from "../worktree/setup.ts";
+import type { BenchState } from "./bench.ts";
 import type { Track } from "./steers.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
 
@@ -46,6 +47,7 @@ PRAGMA user_version = 2;
 /** What the node keeps about a session beyond its summary: everything a respawn needs to resume it in place. Fields
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
 export type SessionLocal = {
+  bench?: BenchState;
   cwd: string;
   addDirs: string[];
   configDir: string;

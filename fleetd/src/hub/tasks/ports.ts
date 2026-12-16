@@ -34,7 +34,6 @@ import { ExecutorError, executors, READ_TIMEOUT_MS, STOP_TIMEOUT_MS } from "../e
 import {
   launch as executorLaunch,
   missingRuntime,
-  send as executorSend,
   sendBrief,
   sendWith,
   startedRun as executorStartedRun,
@@ -153,11 +152,11 @@ export interface TaskPorts {
   caughtUp(machineId: MachineId): { atMs: number; head: number } | undefined;
   /** The thread, and where its worktree's branch started when it has one. Throws a PortError. */
   launch(machineId: MachineId, request: LaunchRequest): Promise<{ threadId: string; base?: WorktreeBase }>;
-  send(thread: ThreadRef, message: string, clientRequestId: string): Promise<void>;
+  send(thread: ThreadRef, message: string, clientRequestId: string, taskAttempt?: number): Promise<void>;
   /** `send` that waits at most 15 s for the node, never two minutes: for a send made under the tasks lock. */
   sendBrief(thread: ThreadRef, message: string, clientRequestId: string): Promise<void>;
   /** A send as a steer's run: at the turn's boundary, with its id and riders. */
-  sendSteer(thread: ThreadRef, message: string, clientRequestId: string, steer: HeldSteer): Promise<void>;
+  sendSteer(thread: ThreadRef, message: string, clientRequestId: string, steer: HeldSteer, taskAttempt?: number): Promise<void>;
   /** What the node rebuilt the thread's worktree from the last time it was gone, and when. */
   recreatedFrom(thread: ThreadRef): Rebuilt | undefined;
   /** The run the thread is on, not a send queued behind it; undefined when unknown. */
@@ -355,6 +354,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             usageProjectRef: request.projectRef,
+            ...(request.task ? { task: request.task } : {}),
             role: "worker",
             ...(request.chip ? { chip: request.chip } : {}),
             ...(request.steer ? { steer: request.steer } : {}),
@@ -374,10 +374,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           },
         );
       }),
-    send: (thread, message, id) => call(async () => void (await executorSend(hub, thread, message, id))),
+    send: (thread, message, id, taskAttempt) => call(async () => void (await sendWith(hub, thread, message, id, { taskAttempt }))),
     sendBrief: (thread, message, id) => call(async () => void (await sendBrief(hub, thread, message, id))),
-    sendSteer: (thread, message, id, steer) =>
-      call(async () => void (await sendWith(hub, thread, message, id, { mode: "boundary", steer: steer.id, riders: steer.riders }))),
+    sendSteer: (thread, message, id, steer, taskAttempt) =>
+      call(async () => void (await sendWith(hub, thread, message, id, { mode: "boundary", steer: steer.id, riders: steer.riders, taskAttempt }))),
     recreatedFrom: (thread) => ex().tracked(thread)?.recreatedFrom,
     startedRun: (thread) => executorStartedRun(hub, thread),
     stop: (thread, opts) =>

@@ -39,7 +39,7 @@ import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type S
 
 export { type LaunchGot, type LaunchInput, launchCall, type LaunchOptions, oldNodeLaunch, type SessionRules } from "./launch_call.ts";
 
-export type SendOpts = { mode?: SendMode; steer?: string; riders?: string[] };
+export type SendOpts = { mode?: SendMode; steer?: string; riders?: string[]; taskAttempt?: number | undefined };
 export type SendOutcome = { runId?: string; queued: boolean; differentText?: true };
 
 /**
@@ -533,6 +533,7 @@ async function sendWithin(
     "send",
     {
       op: "send",
+      ...(opts.taskAttempt !== undefined ? { taskAttempt: opts.taskAttempt } : {}),
       sessionId: r.threadId,
       runId,
       text: update ? update.prefix + message : message,
