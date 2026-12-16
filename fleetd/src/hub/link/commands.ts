@@ -3,6 +3,7 @@
 // sealed secrets, approved (gated) commands, the doctor's node actions, hosted sessions, the agents' Mac, and session
 // calls.
 import type { HubToNodeTag } from "../../shared/wire_tags.ts";
+import type { RunnerInfo } from "../../shared/sessions.ts";
 import { type HubFrame, type NodeFrame, REPLY_OF, type ReplyTag, type RequestTag } from "../../shared/node_link.ts";
 
 export const DEFAULT_TIMEOUT_SEC = 120;
@@ -281,6 +282,18 @@ export class NodeCommands {
   /** `session_call` -> `session_reply`: `call` is the SessionCall (`{ op, … }`); the reply's `result` is `{ ok } | { err }`. */
   sessionCall(machineId: string, call: { op: string } & Record<string, unknown>, waitSec = SESSION_CALL_WAIT_SEC) {
     return this.request(machineId, { t: "session_call", call }, { waitSec });
+  }
+
+  async checkRunner(machineId: string, waitSec: number): Promise<{ info: RunnerInfo } | { problem: string }> {
+    const link = this.links.get(machineId);
+    const call = { op: "runner_info" };
+    const reply = await this.sessionCall(machineId, call, waitSec).catch((error) => {
+      if (!(error instanceof NodeCommandError) || error.reason !== "no_reply" || this.links.get(machineId) !== link) throw error;
+      return this.sessionCall(machineId, call, waitSec * 2);
+    });
+    const result = reply.result as { ok?: RunnerInfo & { kind?: string }; err?: { message?: string } } | undefined;
+    if (result?.ok) return result.ok.kind === "runner_info" ? { info: result.ok } : { problem: `${machineId}'s node answered runner_info with something else` };
+    return { problem: `fleetd on ${machineId} refused or failed the read request: ${result?.err?.message ?? "no result"}` };
   }
 }
 

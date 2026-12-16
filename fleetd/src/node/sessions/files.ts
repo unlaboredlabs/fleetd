@@ -1,8 +1,8 @@
 // A project's files for its chat and its sessions: @-mention search over
 // git's file list, and the attachments the hub places under `.fleetd/attachments/`, kept out of git.
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { git } from "../worktree/index.ts";
 import { ATTACHMENTS_DIR, attachmentPathOk, MAX_FILES } from "./file_rules.ts";
@@ -76,32 +76,32 @@ export async function excludeInCheckout(root: string, dir: string): Promise<bool
 }
 
 /** Whether `relPath` is a plain file holding the bytes whose sha256 is `sha256`. */
-export function hasFile(root: string, relPath: string, sha256: string): boolean {
+export async function hasFile(root: string, relPath: string, sha256: string): Promise<boolean> {
   if (!attachmentPathOk(relPath)) return false;
   try {
-    const real = realpathSync(join(root, relPath));
-    if (real !== join(realpathSync(root), relPath) || !statSync(real).isFile()) return false;
-    return createHash("sha256").update(readFileSync(real)).digest("hex") === sha256;
+    const real = await realpath(join(root, relPath));
+    if (real !== join(await realpath(root), relPath) || !(await stat(real)).isFile()) return false;
+    return createHash("sha256").update(await readFile(real)).digest("hex") === sha256;
   } catch {
     return false;
   }
 }
 
 /** A file under the project's root, at most 1 MiB, never through a symlink out of it. */
-export function readProjectFile(root: string, path: string): string | undefined {
+export async function readProjectFile(root: string, path: string): Promise<string | undefined> {
   if (path.startsWith("/") || path.split("/").some((p) => p === ".."))
     throw Object.assign(new Error(`${path} is not a path inside the bot`), { code: "invalid" });
   let real: string;
   try {
-    real = realpathSync(join(root, path));
+    real = await realpath(join(root, path));
   } catch {
     return undefined;
   }
   let rootReal = root;
   try {
-    rootReal = realpathSync(root);
+    rootReal = await realpath(root);
   } catch {}
   if (real !== rootReal && !real.startsWith(rootReal + sep)) throw Object.assign(new Error(`${path} leads outside the bot`), { code: "invalid" });
-  if (statSync(real).size > 1024 * 1024) throw Object.assign(new Error(`${path} is larger than 1 MiB`), { code: "invalid" });
-  return readFileSync(real, "utf8");
+  if ((await stat(real)).size > 1024 * 1024) throw Object.assign(new Error(`${path} is larger than 1 MiB`), { code: "invalid" });
+  return readFile(real, "utf8");
 }
