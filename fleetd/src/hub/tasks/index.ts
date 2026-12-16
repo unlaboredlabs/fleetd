@@ -2704,12 +2704,6 @@ export class Tasks {
     return (await this.stop(caller, taskId, reason)).task;
   }
 
-  /**
-   * `cancel`, saying what it did (`said`) when that was something else: a done task whose Monitor still runs in its
-   * claude (its thread's `watchingUntil` is ahead), or with a wait_ci still open, is still at work for the person (the
-   * agents list shows it idle), so its stop ends that claude, its Monitor with it, drops its waits, and the task stays
-   * done. One with nothing left running or waiting has nothing to cancel.
-   */
   async stop(caller: TaskCaller, taskId: TaskId, reason?: string): Promise<{ task: Task; said?: string }> {
     const release = await this.lockTask(taskId);
     let task: Task;
@@ -2717,47 +2711,28 @@ export class Tasks {
     try {
       task = this.owned(caller, taskId).task;
       if (task.state === "cancelled") return { task };
-      if (task.state === "done" || task.state === "failed") {
-        const monitor = task.state === "done" && task.threadRef ? this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso())) : undefined;
-        const ci = task.state === "done" ? (this.tryDb(() => openCiWaits(this.db).get(taskId)) ?? []) : [];
-        if ((!monitor || !task.threadRef) && ci.length === 0) throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
-        // Its waits on CI go first: nothing to reach, so the stop holds even where its Monitor's can't.
-        if (ci.length > 0) this.tryDb(() => this.db.query("DELETE FROM ci_waits WHERE task_id = ?").run(taskId));
-        const onCi = ci.length > 0 ? `wait_ci for ${ci.join(", ")}` : undefined;
-        if (!monitor || !task.threadRef) {
-          // The lists read it done again at their next read (the board's each second).
-          return { task, said: `${taskId} had already ended (done), but its agent still waited on ${onCi}: its wait is dropped now. The task stays done.` };
-        }
-        const named = monitor.watching.length > 0 ? ` (${monitor.watching.join(", ")})` : "";
-        const still = `${taskId} had already ended (done), but its agent still waited on a Monitor${named}${onCi ? ` and ${onCi}` : ""}`;
-        try {
-          await this.ports.stop(task.threadRef);
-        } catch (error) {
-          const e = portError(error);
-          console.warn(`task cancel: its Monitor's stop failed (${taskId}):`, e.message);
-          const why = e.offline ? `machine ${task.threadRef.machineId} has no live node link` : e.message;
-          const kept = onCi ? "its wait_ci is dropped, but its Monitor keeps running" : "it keeps running";
-          throw leadError("failed", `${still}, and it could not be stopped (${why}): ${kept}.`, "Call stop_agent again shortly.");
-        }
-        // Its node says the Monitor is gone with its claude, on the thread's next summary.
-        return { task, said: `${still}: ${onCi ? "they are" : "its Monitor is"} stopped now. The task stays done.` };
-      }
+      if (task.state === "failed") throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
+      const monitor = task.state === "done" && task.threadRef && TaskRecords.monitorWait(this.db, numberOf(taskId), "");
+      const dropped = task.state === "done" && this.tryDb(() => this.db.query("DELETE FROM ci_waits WHERE task_id = ?").run(taskId).changes);
       // The slot goes only once the agent's claude has exited: a cancel the node could not carry out leaves the task
       // as it was, still holding it, and says so.
-      if ((task.state === "running" || task.state === "idle") && task.threadRef) {
+      if ((task.state === "running" || task.state === "idle" || monitor) && task.threadRef) {
         try {
           await this.ports.stop(task.threadRef);
         } catch (error) {
           const e = portError(error);
           console.warn(`task cancel: stop failed (${taskId}):`, e.message);
           const why = e.offline ? `machine ${task.threadRef.machineId} has no live node link` : e.message;
-          throw leadError("failed", `${taskId} could not be stopped (${why}); it keeps running and keeps its slot.`, "Call stop_agent again shortly.");
+          const kept = monitor ? `${dropped ? "its wait_ci is dropped, but " : ""}its Monitor may still wake it` : "it keeps running and keeps its slot";
+          throw leadError("failed", `${taskId} could not be stopped (${why}); ${kept}.`, "Call stop_agent again shortly.");
         }
       }
-      const at = this.nowIso();
+      const finished = task.state === "done" ? task.result : undefined;
+      const at = finished?.at ?? this.nowIso();
       const result: TaskResult = {
+        ...finished,
         status: "cancelled",
-        tail: tailOf(reason ?? `Cancelled by ${caller.by}.`, TAIL_MAX),
+        tail: tailOf(reason ?? finished?.tail ?? `Cancelled by ${caller.by}.`, TAIL_MAX),
         ...(task.branch !== undefined ? { branch: task.branch } : {}),
         endCause: "requested",
         at,
@@ -2765,7 +2740,7 @@ export class Tasks {
       const { queuedReason: _q, ...rest } = task;
       next = { ...rest, state: "cancelled", result, endedAt: at };
       // A stopped writer's files and commits too, before its stop is said.
-      if (task.kind === "write" && task.threadRef) {
+      if (task.state !== "done" && task.kind === "write" && task.threadRef) {
         const paths = (await within(OBSERVE_TIMEOUT_MS, this.ports.changes(task.threadRef)))?.paths;
         next = { ...next, result: { ...result, ...(await this.readWork(next, task.threadRef, paths)) } };
       }
@@ -2775,6 +2750,11 @@ export class Tasks {
         this.emit(next, "task.cancelled", `${taskId} cancelled: ${task.title}`);
       } catch (error) {
         throw storeError(error);
+      }
+      if (task.state === "done") {
+        clearTimeout(this.wakesDue.get(taskId));
+        this.wakesDue.delete(taskId);
+        return { task: next, said: `${taskId} is stopped for good. Messages and waits can't wake it again.` };
       }
       // A helper's writer may have ended its turn to wait for it: it is told no answer comes.
       if (next.helperOf !== undefined) this.answerWriter(next, next.result ?? result);

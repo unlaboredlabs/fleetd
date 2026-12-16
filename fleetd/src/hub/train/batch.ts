@@ -46,11 +46,12 @@ export function ownChecks(runs: CheckRun[], statuses: CommitStatus[], fast: Fast
 
 /** A check that failed on a PR's own head, with its log (the run's page, the status's target). */
 export type Red = { name: string; url?: string };
+type HeadChecks = { why?: string; red: Red[]; pending?: boolean; empty?: boolean };
 
 /** `ownChecks`, with the checks of it that failed. */
-function ownVerdict(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | undefined, batch: string[]): { why?: string; red: Red[] } {
+function ownVerdict(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | undefined, batch: string[]): HeadChecks {
   // Statuses alone are its checks only where the fast set names them (`Train.statusRuns` stands the others in).
-  if (runs.length === 0 && (statuses.length === 0 || (fast?.set.length ?? 0) === 0)) return { why: "its own head has no checks yet", red: [] };
+  if (runs.length === 0 && (statuses.length === 0 || (fast?.set.length ?? 0) === 0)) return { why: "its own head has no checks yet", red: [], empty: true };
   const judged = ownJudged(runs, fast, batch);
   const red: Red[] = judged.filter(isRed).map((r) => (r.html_url ? { name: r.name, url: r.html_url } : { name: r.name }));
   const set = fast?.set ?? [];
@@ -64,7 +65,7 @@ function ownVerdict(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | und
     else missing.push(name);
   }
   const running = judged.filter((r) => r.status !== "completed").map((r) => r.name);
-  if (red.length > 0) return { why: `its own head's ${named(red.map((r) => r.name))} failed`, red };
+  if (red.length > 0) return { why: `its own head's ${named(red.map((r) => r.name))} failed`, red, pending: running.length > 0 || missing.length > 0 };
   if (running.length > 0) return { why: `its own head's ${named(running)} still running`, red };
   if (missing.length > 0) return { why: `its own head hasn't reported ${named(missing)} yet`, red };
   return { red };
@@ -332,7 +333,7 @@ export async function ownCi(t: Train, repo: string, change: Change, base: string
 }
 
 /** `ownCi`, with the checks that failed on the head. */
-export async function ownCiRed(t: Train, repo: string, change: Change, base: string): Promise<{ why?: string; red: Red[] }> {
+export async function ownCiRed(t: Train, repo: string, change: Change, base: string): Promise<HeadChecks> {
   let runs: CheckRun[];
   try {
     runs = await t.github.checkRuns(repo, change.headSha);
@@ -366,6 +367,10 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
     }
   }
   const verdict = ownVerdict(runs, statuses, fast, batch);
+  if (workflows.label.length && t.gate.collecting?.(change)) {
+    const label = next.labelled(t, repo, change.prNumber, t.nextLabels.labelled.get(repo)?.has(change.prNumber) ?? false);
+    if (next.unprovenSkips(runs, { label, gate: { kind: "checks", names: workflows.label } }).length) verdict.pending = true;
+  }
   // Still running, none failed: a check GitHub left pending under a finished run goes again (`rerunStale`).
   const judged = ownJudged(runs, fast, batch);
   if (verdict.why !== undefined && !judged.some(isRed)) {
@@ -428,6 +433,7 @@ export async function sweepScratch(t: Train, repo: string): Promise<void> {
 export function rereviewing(t: Train, change: Change): boolean {
   return (
     change.state === "reviewing" &&
+    !t.gate.collecting?.(change) &&
     !t.overdueReview(change) &&
     change.patchId !== undefined &&
     change.reviews.some((r) => r.blocking === 0 && (r.patchId !== change.patchId || r.prHeadSha !== change.headSha)) &&

@@ -6,13 +6,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
 import { tagUserAgent } from "../usage_tags.ts";
+import type { WriterRecord } from "./writer_record.ts";
 
 export type ClaudeRelay = { url: string; stop: () => void };
 
 const DEFAULT_ANTHROPIC_ENDPOINT = "https://api.anthropic.com";
 
 /** Starts a relay on 127.0.0.1 forwarding to `target`, masking outbound JSON request bodies with `masker`. */
-export function startClaudeRelay(target: string, source?: RequestMasker, tags?: string): ClaudeRelay {
+export function startClaudeRelay(target: string, source?: RequestMasker, tags?: string, record?: WriterRecord): ClaudeRelay {
   const base = target.replace(/\/+$/, "");
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -26,15 +27,17 @@ export function startClaudeRelay(target: string, source?: RequestMasker, tags?: 
       headers.delete("accept-encoding");
       let body: RequestInit["body"] = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
       const masker = typeof source === "function" ? source() : source;
-      if (body && masker && !masker.empty) {
+      const writer = url.pathname.endsWith("/messages") ? record : undefined;
+      if (body && (writer || (masker && !masker.empty))) {
         const text = await request.text();
         let masked = text;
         try {
           const parsed = JSON.parse(text);
-          const next = masker.jsonValue(parsed);
+          const compact = writer ? await writer.request(parsed, "messages") : parsed;
+          const next = masker && !masker.empty ? masker.jsonValue(compact) : compact;
           if (next !== parsed) masked = JSON.stringify(next);
         } catch {
-          masked = masker.text(text);
+          masked = masker?.text(text) ?? text;
         }
         if (masked !== text) headers.delete("content-length");
         body = masked;
@@ -67,15 +70,15 @@ function readSettingsBaseUrl(file: string): string | undefined {
 
 /** Points both `env.ANTHROPIC_BASE_URL` and the session's `--settings` overlay `env.ANTHROPIC_BASE_URL` at a local
  * masking relay, forwarding to the upstream URL from the overlay, process env, `~/.claude/settings.json`, or default. */
-export function claudeRelay(env: Record<string, string | undefined>, masker?: RequestMasker, args: string[] = [], tags?: string): ClaudeRelay | undefined {
-  if (!tags && (!masker || (typeof masker !== "function" && masker.empty))) return undefined;
+export function claudeRelay(env: Record<string, string | undefined>, masker?: RequestMasker, args: string[] = [], tags?: string, record?: WriterRecord): ClaudeRelay | undefined {
+  if (!record && !tags && (!masker || (typeof masker !== "function" && masker.empty))) return undefined;
   const settingsIdx = args.indexOf("--settings");
   const overlayFile = settingsIdx >= 0 ? args[settingsIdx + 1] : undefined;
   const overlayUrl = overlayFile ? readSettingsBaseUrl(overlayFile) : undefined;
   const userSettingsFile = join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homedir(), ".claude"), "settings.json");
   const userUrl = readSettingsBaseUrl(userSettingsFile);
   const target = overlayUrl || env.ANTHROPIC_BASE_URL || userUrl || DEFAULT_ANTHROPIC_ENDPOINT;
-  const relay = startClaudeRelay(target, masker, tags);
+  const relay = startClaudeRelay(target, masker, tags, record);
   env.ANTHROPIC_BASE_URL = relay.url;
   if (overlayFile && existsSync(overlayFile)) {
     try {

@@ -12,8 +12,10 @@ import { classify, evidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { instructionChange, MAX_PASSES } from "./lead_inputs.ts";
 import { SpanBuilder } from "./spans.ts";
+import type { WriterRecord } from "./writer_record.ts";
 
 export type CodexOptions = {
+  record?: WriterRecord;
   cwd: string;
   model: string;
   effort: string;
