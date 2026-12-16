@@ -4078,8 +4078,8 @@ exec /bin/sh "$@"
   }
 
   async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
-    if (!removeWorktree) return this.#stopSession(id, false, why, superseded);
     const row = this.store.session(id);
+    if (!removeWorktree && (!row || row.local.baseRef)) return this.#stopSession(id, false, why, superseded);
     if (!row) throw invalid(`session ${id} not removed: cannot verify its working folder`);
     const owner = scratchOwner(row);
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
