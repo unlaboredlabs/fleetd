@@ -323,12 +323,16 @@ export const CHAT_USAGE = `  chat <machine>/<bot> "<text>" [--now] [--wait | --f
 
 export const JOB_USAGE = `  job run --size <cpu/gb> --setup <path> --setup-sha256 <hex> --command <bash>
         [--timeout <seconds>] [--input <path>[:sha256]]... [--secret-file <path> | --secret-name <variable>]
+        [--setup-secret-file <path>] [--runtime podman]
         [--bot <machine>/<bot> --workspace <url> --key-file <key>]
              start a command without a model on a fresh fleetd computer (e.g. 8/16). Return JSON
              with job.jobId. Pin the root setup script and inputs (16 MiB total); setup reads them
              in $FLEETD_INPUT_DIR and puts what the command needs in $FLEETD_WORK_DIR. The command
              runs there unprivileged. A local 0600 file (1 MiB max, original kept) is sealed here;
-             it or a bot variable arrives only as a file at $FLEETD_SECRET_FILE. Timeout includes
+             it or a bot variable arrives only as a file at $FLEETD_SECRET_FILE. A separate sealed
+             --setup-secret-file arrives at $FLEETD_SETUP_SECRET_FILE for root setup only, then
+             is deleted. Opt into rootless Podman with --runtime podman; use podman run
+             --cgroup-parent "$FLEETD_CGROUP_PARENT" for container limits. Timeout includes
              setup: default 7200 seconds, maximum 86400. All job commands use the current bot via
              the node, or --bot with fleetd login or --key-file and an optional --workspace
   job show <id> [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]

@@ -652,6 +652,7 @@ Start a command without a model on a fresh fleetd computer (e.g. 8/16).
 ```text
 fleetd job run --size <cpu/gb> --setup <path> --setup-sha256 <hex> --command <bash>
     [--timeout <seconds>] [--input <path>[:sha256]]... [--secret-file <path> | --secret-name <variable>]
+    [--setup-secret-file <path>] [--runtime podman]
     [--bot <machine>/<bot> --workspace <url> --key-file <key>]
 ```
 

@@ -6,6 +6,7 @@
 // provider: boat (which builds no images) replays them on a fresh box before saving it as a snapshot, and a provider
 // with a build API would take them as its steps.
 import base from "../image/Dockerfile" with { type: "text" };
+import { podmanCheck, withPodman } from "../image/podman.ts";
 import {
   ADB_SERVER_PORT,
   AGENT_DEVICE_SHA256,
@@ -284,10 +285,11 @@ export function templateName(dockerfile: string): string {
 /** The hosted template's Dockerfile as fleetd builds it: its base (../image/Dockerfile) and the Claude Code fleetd was
  * tested with. Whoever builds a team's template names it from this (`templateName`), so every builder finds the same
  * one. */
-export const hostedDockerfile = (fleetd?: HostedPins["fleetd"]): string => hosted(base, { claude: TESTED, ...(fleetd ? { fleetd } : {}) });
+export const hostedDockerfile = (fleetd?: HostedPins["fleetd"], runtime?: "podman"): string =>
+  hosted(runtime === "podman" ? withPodman(base) : base, { claude: TESTED, ...(fleetd ? { fleetd } : {}) });
 /** The check every hosted template's build passes before its save: `templateCheck` at the Claude Code fleetd was tested
  * with. */
-export const hostedCheck = (): string => templateCheck(TESTED);
+export const hostedCheck = (runtime?: "podman"): string => templateCheck(TESTED) + (runtime === "podman" ? ` && ${podmanCheck}` : "");
 
 /** The name a hosted template holding fleetd `sha256` (`hostedDockerfile(fleetd)`) is saved under: its recipe's own
  * name (`templateName(hostedDockerfile())`, which a bot's computer image keys on, so a release builds none of those

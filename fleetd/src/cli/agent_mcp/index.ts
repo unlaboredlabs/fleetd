@@ -265,15 +265,18 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   }
   if (call.op === "attachment_read") return saveAttachment(call, deps);
   if (call.op === "vault_store") return storeSecret(call, deps, role);
-  if (call.op === "job_run" && typeof call.secretFile === "string") {
-    if (call.secretName !== undefined) return errorResult("Choose either secretName or secretFile.");
+  if (call.op === "job_run" && (typeof call.secretFile === "string" || typeof call.setupSecretFile === "string")) {
+    if (call.secretName !== undefined && call.secretFile !== undefined) return errorResult("Choose either secretName or secretFile.");
     try {
       const answer = await sendCall({ op: "job_key" }, deps);
       if (!("result" in answer)) return toolResult(answer);
       const roots = [deps.tmp ?? tmpdir()];
       if (role === "worker") roots.push(deps.cwd);
-      call.sealedSecret = sealJobFile(call.secretFile, roots, at(answer.result, "sealTo"));
+      const sealTo = at(answer.result, "sealTo");
+      if (typeof call.secretFile === "string") call.sealedSecret = sealJobFile(call.secretFile, roots, sealTo);
+      if (typeof call.setupSecretFile === "string") call.sealedSetupSecret = sealJobFile(call.setupSecretFile, roots, sealTo);
       delete call.secretFile;
+      delete call.setupSecretFile;
     } catch (error) {
       return errorResult(String(error));
     }

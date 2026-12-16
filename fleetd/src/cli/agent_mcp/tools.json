@@ -2719,7 +2719,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Fresh CPU/GB (8/16), no model. Pinned root setup, then unprivileged Bash. Bot variable name or 0600 file path in TMPDIR, never a value: $FLEETD_SECRET_FILE.",
+   "description": "Fresh CPU/GB (8/16), no model. Pinned root setup ($FLEETD_SETUP_SECRET_FILE), then unprivileged Bash ($FLEETD_SECRET_FILE, optional rootless Podman). Give 0600 file paths in TMPDIR or a bot variable name for Bash, never values.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2760,7 +2760,9 @@
       }
      },
      "secretName": { "type": "string" },
-     "secretFile": { "type": "string" }
+     "secretFile": { "type": "string" },
+     "setupSecretFile": { "type": "string" },
+     "runtime": { "type": "string", "enum": ["podman"] }
     },
     "required": [
      "size",

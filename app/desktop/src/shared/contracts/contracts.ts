@@ -13320,6 +13320,8 @@ export type JobRunInput = {
   files?: JobFile[];
   secretName?: string;
   sealedSecret?: string;
+  sealedSetupSecret?: string;
+  runtime?: "podman";
 };
 
 export type JobTarget = {

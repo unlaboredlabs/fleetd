@@ -2625,6 +2625,13 @@
             "sealedSecret": {
               "type": "string",
               "description": "Instead of secretName: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+            },
+            "sealedSetupSecret": {
+              "type": "string",
+              "description": "Setup only: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+            },
+            "runtime": {
+              "const": "podman"
             }
           },
           "required": [
