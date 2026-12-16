@@ -47,7 +47,8 @@ export function targetOf(url: string): Target | undefined {
 
 /** What GitHub says of a target now. */
 export type Read =
-  | { kind: "running" }
+  /** A PR head's checks still running: how many of its `total` have `done`, when it has any yet. */
+  | { kind: "running"; done?: number; total?: number }
   /** Every job (a run's) or check (a PR head's) completed: `failing` names those that didn't pass, of `total`. */
   | { kind: "finished"; conclusion?: string; label: string; failing: string[]; total: number }
   /** Nothing more will happen: why, in a few words. */
@@ -64,7 +65,7 @@ export function headRead(sha: string, runs: string[], checks: Check[], now: numb
   const done = checks.map((c) => c.completedMs).filter((x): x is number => x !== undefined);
   const last = done.length > 0 ? Math.max(...done) : undefined;
   if (checks.length === 0 || runs.some((r) => r !== "completed") || checks.some((c) => c.status !== "completed") || last === undefined || now - last < SETTLE_MS) {
-    return { kind: "running" };
+    return checks.length === 0 ? { kind: "running" } : { kind: "running", done: checks.filter((c) => c.status === "completed").length, total: checks.length };
   }
   return { kind: "finished", label: [...sha].slice(0, 7).join(""), failing: checks.filter((c) => !passed(c.conclusion)).map((c) => c.name), total: checks.length };
 }

@@ -1,0 +1,31 @@
+/* PixelStrip.tsx: StateGlyph's square cells, a size up, in a strip. Every cell is always there, barely, so nothing
+   shifts; a lit one is in full. Light is the only moving part. At work, the text's own colour; waiting, a quieter one
+   (the row sets it). */
+.strip {
+  --cell: 3px;
+  --gap: 1px;
+  flex: none;
+  display: inline-grid;
+  grid-auto-rows: var(--cell);
+  gap: var(--gap);
+  color: var(--text);
+}
+.cell {
+  background: currentColor;
+  opacity: 0.1;
+  transition: opacity var(--dur-quick) var(--ease-snap);
+}
+.cell[data-lit] {
+  opacity: 1;
+}
+.strip[data-kind="progress"] .cell {
+  opacity: 0.22;
+}
+.strip[data-kind="progress"] .cell[data-lit] {
+  opacity: 0.85;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cell {
+    transition: none;
+  }
+}
