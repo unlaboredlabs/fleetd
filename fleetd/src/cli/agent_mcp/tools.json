@@ -2723,6 +2723,7 @@
    "inputSchema": {
     "type": "object",
     "properties": {
+     "attemptRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Unique in this bot. Retry with the same reference to get the original job." },
      "size": { "type": "string" },
      "setup": { "type": "string" },
      "setupSha256": {
@@ -2779,17 +2780,15 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Job state, exit, tail, times and cost.",
+   "description": "Job state, acknowledgments, exit, tail, times and cost. Give jobId or attemptRef, not both.",
    "inputSchema": {
     "type": "object",
     "properties": {
+     "attemptRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
      "jobId": {
       "type": "string"
      }
     },
-    "required": [
-     "jobId"
-    ],
     "additionalProperties": false
    }
   },
