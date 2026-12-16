@@ -4,14 +4,14 @@
 // bare Electron window in the same job: the start over a bare window's, the composer's CPU relative to a bare textarea's.
 
 export interface Results {
-  /** Fastest warm launch, ms from spawning the app until its window is shown and has painted its first content (startTimes). */
+  /** Warm launch p20, ms from spawning the app until its window is shown and has painted its first content (startTimes). */
   readonly firstPaintMs: number;
   /** The same for a bare Electron window that paints one line of text (perf/reference), launched alternately with the app. */
   readonly firstPaintRefMs: number;
   /** firstPaintMs minus firstPaintRefMs: what the app adds to Electron's own start, which CI gates. */
   readonly firstPaintOverMs: number;
   /**
-   * Fastest, ms from spawning the app until the chat it opens on shows its words (three rows in, no markdown
+   * p20, ms from spawning the app until the chat it opens on shows its words (three rows in, no markdown
    * placeholder left, and its composer): the same warm launches as first paint.
    */
   readonly chatShownMs: number;
@@ -78,7 +78,7 @@ interface Rule {
 export const RULES: Record<Metric, Rule> = {
   firstPaintMs: { label: "first paint", unit: "ms", higher: false, limit: 600 },
   firstPaintRefMs: { label: "bare Electron", unit: "ms", higher: false },
-  firstPaintOverMs: { label: "app over bare", unit: "ms", higher: false, regress: { ratio: 0.3, slack: 60 }, scaledBy: "firstPaintRefMs" },
+  firstPaintOverMs: { label: "app over bare", unit: "ms", higher: false, regress: { ratio: 0.2, slack: 60 }, scaledBy: "firstPaintRefMs" },
   chatShownMs: { label: "chat shown", unit: "ms", higher: false },
   // What a start costs past first paint (the hub's data, the chat's rows and their markdown), which "app over bare"
   // never sees: rows that mounted blank and filled in ~300 ms later read as shown at first paint there.
@@ -169,21 +169,18 @@ export interface Launches {
 }
 
 /**
- * The start's results from warm launches: the fastest of each. A shared runner's noise only ever adds time, and comes
- * in bursts of a second or so that slow a few launches in a row, the app's (which does more work) more than the bare
- * window's: on main at 6e93c42a7 the app read 368 to 911 ms and bare 195 to 404, and medians put the app 492 ms over
- * bare where its fastest launches put it 173, as on the green commit after it (176). On the 81 runs of Nov 22 and 23,
- * app over bare read 0.75 to 1.00× the bare start by the fastest launches and 0.30 to 2.19× by the medians.
+ * The second fastest of ten in CI (still the fastest of five on the budget machine). A burst of load can spoil
+ * several launches in a row: at 6e93c42a7 medians put the app 492 ms over bare instead of 173. But a single fast
+ * bare launch both inflates the difference and lowers its limit. Use the same lower quantile on both sides.
+ * Linux first paint baseline: median of (app p20 / bare p20 - 1) × 288 across the 25 main runs ending at 48fee52ad
+ * (first attempts, Dec 16): 317 ms, up from 252 on Nov 23. The 20% allowance at that speed is 63 ms, down from 76.
  */
 export const startTimes = ({ app, chat, bare }: Launches): Pick<Results, "firstPaintMs" | "firstPaintRefMs" | "firstPaintOverMs" | "chatShownMs" | "chatOverMs"> => {
-  const firstPaintMs = Math.min(...app);
-  const firstPaintRefMs = Math.min(...bare);
-  const chatShownMs = Math.min(...chat);
+  const firstPaintMs = quantile(app, 0.2);
+  const firstPaintRefMs = quantile(bare, 0.2);
+  const chatShownMs = quantile(chat, 0.2);
   return { firstPaintMs, firstPaintRefMs, firstPaintOverMs: firstPaintMs - firstPaintRefMs, chatShownMs, chatOverMs: chatShownMs - firstPaintRefMs };
 };
-
-/** The gated start metrics, which perf/run.ts times again once before a regression in them counts. */
-export const START: ReadonlyArray<Metric> = ["firstPaintOverMs", "chatOverMs"];
 
 export const median = (values: ReadonlyArray<number>): number => quantile(values, 0.5);
 

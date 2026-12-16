@@ -55,6 +55,80 @@ for (const id of ["boat"] as const) {
       expect(server.boxes.size).toBe(0);
     });
 
+    function holdFirstSave() {
+      const { s: server, p: second } = make(id);
+      const saving = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const first = provider(id, { key: KEY }, {
+        urls: { api: `${server.url}/api/v1` }, pollMs: 5,
+        fetch: (async (url, init) => {
+          const response = await fetch(url, init);
+          if (init?.method === "POST" && String(url).endsWith("/saved-snapshots")) {
+            saving.resolve();
+            await release.promise;
+          }
+          return response;
+        }) as typeof fetch,
+      });
+      return { server, first, second, saving, release };
+    }
+
+    test("a concurrent build with beforeSave cannot publish another box's save as its own", async () => {
+      const { server, first, second, saving, release } = holdFirstSave();
+      const measured: string[] = [];
+      const published: string[] = [];
+      const build = async (client: Provider) => {
+        let inventory = "";
+        await client.build("FROM ubuntu:24.04", {
+          name: "devbox",
+          beforeSave: async (box) => { measured.push(box); inventory = box; },
+        });
+        published.push(inventory);
+      };
+      const winner = build(first);
+      await saving.promise;
+      try {
+        await expect(build(second)).rejects.toMatchObject({ code: "save_in_progress" });
+      } finally {
+        release.resolve();
+        await winner;
+      }
+      expect(new Set(measured).size).toBe(2);
+      expect(published).toEqual([measured[0]!]);
+      expect(server.saved?.get("devbox")?.asked).toBe(2);
+      expect(server.boxes.size).toBe(0);
+    });
+
+    test("a build with beforeSave rejects a ready snapshot replaced before settlement", async () => {
+      const { server, first, second, saving, release } = holdFirstSave();
+      const measured: string[] = [];
+      const build = (client: Provider) => client.build("FROM ubuntu:24.04", {
+        name: "devbox",
+        beforeSave: async (box) => { measured.push(box); },
+      });
+      const original = build(first);
+      await saving.promise;
+      try {
+        await second.settled!("devbox");
+        expect(await build(second)).toBe("devbox");
+      } finally {
+        release.resolve();
+        await expect(original).rejects.toThrow("inspected box");
+      }
+      expect(new Set(measured).size).toBe(2);
+      expect(server.saved?.get("devbox")?.sourceSandboxId).toBe(measured[1]);
+      expect(server.boxes.size).toBe(0);
+    });
+
+    test("without beforeSave a build waits for an existing save of the same name", async () => {
+      const { s: server, p: client } = make(id);
+      const existing = { asked: 0, at: new Date().toISOString() };
+      server.saved!.set("devbox", existing);
+      expect(await client.build("FROM ubuntu:24.04", { name: "devbox" })).toBe("devbox");
+      expect(existing.asked).toBe(2);
+      expect(server.boxes.size).toBe(0);
+    });
+
     test("without beforeSave a build still saves and removes the box", async () => {
       const { s: server, p: client } = make(id);
       expect(await client.build("FROM ubuntu:24.04", { name: "plain" })).toBe("plain");
