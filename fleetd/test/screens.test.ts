@@ -52,6 +52,30 @@ function lab(steps: UserStep[] | null = STEPS, config = CONFIG) {
   return { k, reviews, checks: () => ids(true), reviewers: () => ids(false), verdict, ended, body: (n: number) => k.gh.pulls.get(n)!.body };
 }
 
+test("a frozen candidate carries a proven clean rebase but not its screen check", async () => {
+  const { k, checks, reviewers, reviews, verdict } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
+  const first = await k.enqueue(7);
+  await verdict(checks()[0]!, first.headSha);
+  await verdict(reviewers()[0]!, first.headSha);
+  expect(k.change(7).state).toBe("ready");
+  k.commitMain({ "other.txt": "moved\n" });
+  await k.train.github.updateBranch(first.repo, 7, false);
+  await k.train.readyMoved(k.change(7), await k.train.github.pull(first.repo, 7));
+  const second = k.change(7);
+  expect(second.patchId).toBe(first.patchId);
+  expect(second.headSha).not.toBe(first.headSha);
+  expect(reviewers()).toHaveLength(1);
+  expect(checks()).toHaveLength(2);
+  expect((await reviews.again(second)).kind).toBe("pending");
+  await verdict(checks()[1]!, first.headSha);
+  expect(k.change(7).state).toBe("reviewing");
+  expect(checks()).toHaveLength(3);
+  await verdict(checks()[2]!, second.headSha);
+  expect(k.change(7).state).toBe("ready");
+});
+
 test("a hidden step that fails twice holds the merge and goes to the writer once; its words stay in the hub", async () => {
   const { k, reviews, checks, reviewers, verdict, body } = lab();
   k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });

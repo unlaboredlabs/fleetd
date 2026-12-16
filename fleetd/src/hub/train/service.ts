@@ -1961,6 +1961,10 @@ export class Train {
         this.records.endWait(change.changeId, STRANDED);
         continue;
       }
+      else if (pull.draft && this.host.frozenCandidate?.(change)) {
+        if (change.state === "queued") this.holdDraft(change, pull);
+        else if (moved) this.update(change.changeId, [change.state], current => ({ ...current, headSha: pull.head.sha.toLowerCase(), state: "queued", lastError: DRAFT }));
+      }
       else if (change.state === "queued" && pull.draft) this.holdDraft(change, pull);
       else if (inLine && conflicts(pull) && pull.base.ref === this.sync.base(repo)) {
         await conflicted(this, change, pull, `conflicts with ${pull.base.ref}, so GitHub runs no CI on it`);
@@ -2015,6 +2019,19 @@ export class Train {
       `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you dispute them, ` +
       "call `change_enqueue` for an independent recheck of all open findings. Otherwise check on its writer.";
     await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
+  }
+
+  async startCandidateChecks(change: Change, pull: Pull): Promise<void> {
+    const base = pull.base.ref;
+    await Promise.all([
+      next.labelGate(this, change.repo, base).then(async gate => {
+        if (gate.kind !== "checks" || !gate.names.length || hasLabel(pull, NEXT_LABEL) || isHeld(pull)) return;
+        const live = this.records.get(change.changeId);
+        if (live?.headSha === change.headSha && live.patchId === change.patchId) await next.label(this, change.repo, change.prNumber, false);
+      }),
+      this.unstartedChecks(change, base),
+      batch.ownCi(this, change.repo, change, base),
+    ]);
   }
 
   /** A Change in line whose head has no check `checksStartWait` after the train first saw it (D191). */

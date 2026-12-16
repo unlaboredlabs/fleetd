@@ -38,6 +38,7 @@ import {
   withLine,
 } from "./screens_rules.ts";
 import { readFindings } from "./verdict_input.ts";
+import { runOf } from "./run.ts";
 
 export const SCREENS_BY = "hub:screens";
 const KIND = WAIT_SCREENS;
@@ -98,6 +99,16 @@ export class Screens {
     return w ? [w.head, parse(w.state)] : undefined;
   }
 
+  private candidate(change: Change) {
+    const run = runOf(this.db, change.changeId);
+    return run?.headSha === change.headSha && run.patchId === change.patchId ? run.candidate : undefined;
+  }
+
+  private key(change: Change): string | undefined {
+    const candidate = this.candidate(change);
+    return candidate ? `${change.patchId}:${change.headSha}:${candidate.tree}:${candidate.base}:${candidate.baseRef}` : change.patchId;
+  }
+
   private save(changeId: string, patch: string, s: State): void {
     this.train.records.setWait(changeId, KIND, patch, JSON.stringify(s));
   }
@@ -128,6 +139,7 @@ export class Screens {
    * work is cancelled, and its hold goes.
    */
   async start(change: Change, patchId: string): Promise<void> {
+    patchId = this.key(change) ?? patchId;
     const before = this.state(change.changeId);
     const steps = this.steps(change);
     const key = stepsKey(steps);
@@ -158,7 +170,7 @@ export class Screens {
     }
     let config;
     try {
-      config = await this.config(change.repo, pull.base.ref);
+      config = await this.config(change.repo, this.candidate(change)?.base ?? pull.base.ref);
     } catch (error) {
       // GitHub away: the next look tries again.
       this.train.warnHourly([`screens: ${CONFIG_PATH} on ${change.repo} ${pull.base.ref}`], (error as Error).message, `screens: ${CONFIG_PATH} not read on ${change.repo} ${pull.base.ref}: ${(error as Error).message}`);
@@ -276,11 +288,12 @@ export class Screens {
   }
 
   /** What a run found: its verdict, else (it ended without one) that it couldn't run. */
-  private found(run: Run, ended: boolean): Seen | undefined {
+  private found(run: Run, ended: boolean, head?: string): Seen | undefined {
     const row = this.db
-      .query<{ blocking: number; data: string }, [string]>("SELECT blocking, data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1")
+      .query<{ sha: string; blocking: number; data: string }, [string]>("SELECT sha, blocking, data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1")
       .get(run.task);
     if (row) {
+      if (head && row.sha !== head) return noVerdict("the check was not on the assigned head");
       try {
         const data = JSON.parse(row.data) as { findings?: unknown };
         return seen(readFindings(data.findings ?? []), row.blocking);
@@ -304,11 +317,11 @@ export class Screens {
     const [changeId, patch, s] = own;
     const run = s.runs.find((r) => r.task === taskId)!;
     if (run.seen !== undefined || s.final) return undefined;
-    const found = this.found(run, ended);
+    const change = this.train.records.get(changeId);
+    const found = this.found(run, ended, change && this.candidate(change) ? change.headSha : undefined);
     if (!found) return undefined;
     run.seen = found;
-    const change = this.train.records.get(changeId);
-    if (!change || change.patchId !== patch) {
+    if (!change || this.key(change) !== patch) {
       this.save(changeId, patch, s);
       return undefined;
     }
@@ -350,7 +363,7 @@ export class Screens {
     let config;
     try {
       const pull = await this.train.github.pull(change.repo, change.prNumber);
-      config = await this.config(change.repo, pull.base.ref);
+      config = await this.config(change.repo, this.candidate(change)?.base ?? pull.base.ref);
     } catch (error) {
       const message = (error as Error).message;
       this.train.warnHourly([`screens: rerun of ${change.changeId}`], message, `screens: ${change.prUrl} runs its check again once GitHub can be read: ${message}`);
@@ -366,7 +379,7 @@ export class Screens {
    */
   async hold(change: Change): Promise<"go" | "wait" | "blocked"> {
     const own = this.state(change.changeId);
-    if (!own || own[0] !== change.patchId) return "go";
+    if (!own || own[0] !== this.key(change)) return "go";
     const [patch, s] = own;
     if (s.skip) return "go";
     const steps = this.steps(change);
@@ -392,7 +405,7 @@ export class Screens {
   /** Whether the check of the Change's patch failed: the last look before it merges. */
   failed(change: Change): boolean {
     const own = this.state(change.changeId);
-    return own !== undefined && own[0] === change.patchId && own[1].final?.kind === "failed" && own[1].stepsKey === stepsKey(this.steps(change));
+    return own !== undefined && own[0] === this.key(change) && own[1].final?.kind === "failed" && own[1].stepsKey === stepsKey(this.steps(change));
   }
 
   /** The failed check's hold on the Change, and its writer told once, as red CI is. */
