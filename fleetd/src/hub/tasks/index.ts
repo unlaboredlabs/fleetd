@@ -554,7 +554,7 @@ export class Tasks {
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           elsewhere,
           memory: memory.text,
-          leanWriters: write ? projectSettings(this.hub).env(r).find(v => v.name === "SPEED_LEAN_WRITERS" && v.kind === "plain")?.value : undefined,
+          leanWriters: write ? projectSettings(this.hub).env(r).find(v => v.name === "SPEED_LEAN_WRITERS" && v.kind === "plain")?.value ?? process.env.FLEETD_LEAN_WRITERS : undefined,
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
         });
     let prompt = rendered.first;

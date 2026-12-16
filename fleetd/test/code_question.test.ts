@@ -9,8 +9,8 @@ import { writerBase, writerRule } from "../src/shared/lean_writer.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
 test("the bot override takes precedence; only writers get the checkout rule", async () => {
-  expect(writerRule("trunk", "0", "1")).toBe("");
-  expect(writerBase(writerRule("trunk", undefined, "1"))).toBe("trunk");
+  expect(writerRule("trunk", "0")).toBe("");
+  expect(writerBase(writerRule("trunk", "1"))).toBe("trunk");
   const kit = tasksKit();
   try {
     projectSettings(kit.hub).envApply(P, [{ name: "SPEED_LEAN_WRITERS", value: "1", bytes: 1 }], [], new Date(0).toISOString());
