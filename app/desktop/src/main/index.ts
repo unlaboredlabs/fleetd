@@ -284,9 +284,8 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
   return win;
 };
 
-void app.whenReady().then(async () => {
+void app.whenReady().then(() => {
   if (!primary) return;
-  await new Promise((resolve) => setTimeout(resolve, 120));
   // fleetd's own use (in-use.ts): input to any of its windows, and their focus coming or going. Updates wait on it, not
   // on the computer's idle time, so typing in another app doesn't hold one back.
   const ownUse = new OwnUse(Date.now());
