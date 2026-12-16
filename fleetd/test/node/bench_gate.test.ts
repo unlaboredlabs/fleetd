@@ -1,6 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { processPlace } from "../../src/node/place/process.ts";
 import { exchange, type BenchConfig } from "../../src/node/sessions/bench.ts";
@@ -19,13 +20,14 @@ const setup = { commands: ["touch setup-ran"] };
 let clean: () => Promise<void>;
 afterEach(async () => { await clean(); });
 
-async function fixture() {
+async function fixture(offline = false) {
   const home = tempHome();
   const root = join(home.dir, "repo");
   gitRepo(root);
   const events: Event[] = [];
   const qa: { verify: BenchConfig["exchange"] } = { verify: async event => approved(event) };
   const bench: BenchConfig = {
+    ...(offline ? { offlineSocket: join(root, "host.sock") } : {}),
     projects: new Map([["demo", { trialId: "trial", repoId: "repo" }]]),
     exchange: async event => {
       events.push(event);
@@ -40,6 +42,112 @@ async function fixture() {
   const reasons = () => events.flatMap(event => event.request ? [event.request.reason] : []);
   return { service, bench, qa, root, events, reasons, ok, call, done, path: join(home.dir, "node/worktrees/demo/writer") };
 }
+
+const protectedLaunch = { ...launch, model: "openai/gpt-6.3-astra", effort: "medium", exactModel: true };
+
+async function protectedFixture(accept: boolean) {
+  const setup = await fixture(true);
+  const path = setup.bench.offlineSocket!;
+  const hosts: any[] = [];
+  const requests: any[] = [];
+  const server = createServer(client => {
+    let dispatchId: string;
+    const send = (packet: unknown) => client.write(`${JSON.stringify({ dispatchId, ...packet as object })}\n`);
+    createInterface({ input: client }).on("line", line => {
+      const frame = JSON.parse(line);
+      if (frame.event === "launch") {
+        hosts.push(frame);
+        dispatchId = frame.dispatchId;
+        send({ pid: 999_999_999 });
+        return;
+      }
+      const { id, method, params } = frame.rpc;
+      if (method === "initialize") send({ rpc: { id, result: {} } });
+      if (method === "thread/start") send({ rpc: { id, result: { ...params, thread: { id: "thread" } } } });
+      if (method !== "turn/start") return;
+      requests.push(params);
+      const turn = { id: `turn-${requests.length}`, status: "completed", items: [{ type: "agentMessage", id: "msg", text: "settled", phase: "final_answer" }] };
+      send({ rpc: { id, result: { turn } }, ...(accept ? { turnId: turn.id } : {}) });
+      send({ rpc: { method: "turn/completed", params: { threadId: "thread", turn } } });
+      client.end();
+    });
+  });
+  await new Promise<void>(resolve => server.listen(path, resolve));
+  const teardown = clean;
+  clean = async () => { server.close(); await teardown(); };
+  return { ...setup, hosts, requests };
+}
+
+test("offline Bench isolates reviews and starts a fresh protected host per wake and repair with settled context", async () => {
+  const { ok, done, hosts, requests, events, service, root } = await protectedFixture(true);
+  const projectId = "demo";
+  const path = ".fleetd/policy.yaml";
+  expect(await ok("read_file", { projectId, path })).toEqual({ kind: "file" });
+  mkdirSync(join(root, ".fleetd"), { recursive: true });
+  writeFileSync(join(root, path), "version: 1\n");
+  expect(await ok("read_file", { projectId, path })).toEqual({ kind: "file", contents: "version: 1\n" });
+  await expect(ok("read_file", { projectId, path: ".git/config" })).rejects.toThrow("offline Bench");
+  await expect(ok("default_branch", { projectId: "other" })).rejects.toThrow("offline Bench");
+  expect(await ok("default_branch", { projectId })).toEqual({ kind: "default_branch", branch: "main" });
+  await ok("launch", protectedLaunch);
+  await done();
+  await ok("send", { sessionId: "writer", runId: "wake", text: "continue" });
+  await done();
+  const head = (await git(root, ["rev-parse", "HEAD"])).trim();
+  await ok("launch", { ...protectedLaunch, sessionId: "review", runId: "check", task: { ...task, taskId: "reader" },
+    exactReview: true, workspace: { type: "detached", baseRef: "main", pr: 1, head }, prompt: "review" });
+  await done("review");
+  await ok("send", { sessionId: "writer", runId: "repair", taskAttempt: 2, text: "repair the finding" });
+  await done();
+  expect(new Set(hosts.map(host => host.dispatchId)).size).toBe(4);
+  expect(hosts[2]).toMatchObject({ taskId: "reader", sessionId: "review", writer: false, review: true });
+  expect(hosts[3]).toMatchObject({ generation: hosts[0].generation, attempt: 2, taskId: "child", runId: "repair" });
+  expect(hosts[0].config.mcp_servers.fleetd.env).toEqual({ FLEETD_NODE_SOCK: "/run/broker.sock", FLEETD_THREAD_ID: "writer" });
+  expect(requests.map(request => request.clientUserMessageId)).toEqual(["first", "wake", "check", "repair"]);
+  expect(requests[1].input[0].text).toContain("hello");
+  expect(requests[1].input[0].text).toContain("settled");
+  expect(requests[2].input[0].text).not.toContain("settled");
+  expect(requests[3].input[0].text).toContain("continue");
+  expect(requests[3].input[1].text).toBe("repair the finding");
+  expect(events.filter(event => event.event === "ready")).toHaveLength(4);
+  await service.shutdown();
+  expect(events.filter(event => event.event === "retained")).toMatchObject([
+    { runId: "repair", sessionId: "writer" }, { runId: "check", sessionId: "review" },
+  ]);
+});
+
+test("offline Bench disposes a kept checkout exactly once, including at shutdown", async () => {
+  const { ok, done, events, service, path } = await protectedFixture(true);
+  await ok("launch", protectedLaunch);
+  await done();
+  writeFileSync(join(path, "dirty.txt"), "keep this");
+  await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow("uncommitted changes");
+  await service.shutdown();
+  expect(events.filter(event => event.event === "retained")).toHaveLength(1);
+});
+
+test("offline Bench can shut down after a refused pre-commit verification", async () => {
+  const { ok, qa, events, service } = await protectedFixture(true);
+  qa.verify = async () => ({ ok: false });
+  await expect(ok("launch", protectedLaunch)).rejects.toThrow("verification refused");
+  await service.shutdown();
+  expect(events.filter(event => event.event === "retained")).toHaveLength(1);
+});
+
+test("offline Bench refuses even an apparent Codex completion without the protected post-send witness", async () => {
+  const { ok, service, requests } = await protectedFixture(false);
+  await expect(ok("launch", protectedLaunch)).rejects.toThrow("turn acceptance");
+  expect(requests).toHaveLength(1);
+  expect(service.store.session("writer")?.local.bench?.ready).not.toBe(true);
+});
+
+test("offline Bench never falls back to ordinary projects, setup, or non-Codex hosts", async () => {
+  const { ok, hosts, root } = await protectedFixture(true);
+  await expect(ok("project_upsert", { projectId: "other", workspaceRoot: root, title: "other" })).rejects.toThrow("offline Bench");
+  await expect(ok("launch", { ...launch, setup })).rejects.toThrow("staged project");
+  await expect(ok("launch", launch)).rejects.toThrow("supports only assigned Codex");
+  expect(hosts).toEqual([]);
+});
 
 test("the pre-commit intent survives a refusal; incomplete and mismatched approvals never run setup", async () => {
   const { service, events, qa, ok, root } = await fixture();

@@ -1,0 +1,376 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+import uuid
+
+if sys.platform != 'linux' or sys.version_info < (3, 12):
+    raise unittest.SkipTest('Linux with Python 3.12 required')
+
+from bench_native import IDENTITY, PROFILE, Trial
+from bench_native_host import Witness, broker_call, encoded, exchange, host, review, sha
+from bench_native_linux import Parent, group
+
+
+def assignment(**fields):
+    return {**dict(sessionId='review', generation=str(uuid.uuid4()), trialId='trial', taskId='review-task',
+                   projectId='project', repoId='repo', path='/checkout', parentTaskId=None, attempt=1,
+                   dispatchId=str(uuid.uuid4()), runId='first', alias=None, role='worker', review=True), **fields}
+
+
+def start(run='first'):
+    return dict(id=3, method='turn/start', params=dict(threadId='thread', clientUserMessageId=run,
+                                                     effort='medium', input=[dict(type='text', text='review')]))
+
+
+class Protected(unittest.TestCase):
+    def test_only_the_response_to_this_actual_send_witnesses_acceptance(self):
+        request = assignment(alias='retry')
+        witness = Witness(request)
+        reply = dict(id=3, result=dict(turn=dict(id='accepted')))
+        self.assertIsNone(witness.received(reply))
+        with self.assertRaises(ValueError):
+            witness.sending(start())
+        witness.sending(start('retry'))
+        self.assertIsNone(witness.received(dict(reply, id=4)))
+        self.assertIsNone(witness.received(dict(method='turn/started', params=reply)))
+        for invalid in [dict(reply, error={}), dict(id=3, result=dict(turn=dict(id=''))),
+                        dict(method='turn/completed', params=dict(threadId='thread', turn=dict(id='accepted')))]:
+            with self.assertRaises(ValueError):
+                witness.received(invalid)
+        self.assertEqual(witness.received(reply), dict(event='turnAccepted', threadId='thread', requestId=3,
+                                                       inputSha256=sha(start()['params']['input']),
+                                                       turnId='accepted'))
+        with self.assertRaises(ValueError):
+            witness.received(reply)
+
+    def test_witness_reads_a_real_child_private_protocol_after_ready(self):
+        source = '''import json,sys
+message = json.loads(sys.stdin.readline())
+turn = dict(id='real-turn',status='completed')
+print(json.dumps(dict(id=message['id'],result=dict(turn=turn))),flush=True)
+print(json.dumps(dict(method='turn/completed',params=dict(threadId='thread',turn=turn))),flush=True)
+sys.stdin.readline()
+'''
+        protocol, harness = socket.socketpair()
+        with protocol, harness:
+            process = subprocess.Popen([sys.executable, '-I', '-c', source], stdin=harness, stdout=harness)
+            process.stdin = protocol.makefile('wb', buffering=0)
+            process.stdout = protocol.makefile('rb', buffering=0)
+        request = assignment(pid=process.pid)
+        trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']})
+        node, host = socket.socketpair()
+        try:
+            with node, host, socket.socket(socket.AF_UNIX) as server:
+                server.bind('')
+                server.listen()
+                node.sendall(encoded(dict(rpc=start())))
+                check = Mock()
+                _, event = exchange(trial, host, process, server, request, None, {}, request, check, {})
+                self.assertEqual(event['turnId'], 'real-turn')
+                self.assertEqual(check.call_count, 3)
+                trial.emit.assert_called_once_with(dict(request, event='turnAccepted', requestId=3,
+                                                        inputSha256=sha(start()['params']['input']),
+                                                        threadId='thread', turnId='real-turn'))
+                with node.makefile('rb') as lines:
+                    self.assertEqual(json.loads(lines.readline())['pid'], process.pid)
+                    accepted = json.loads(lines.readline())
+                    self.assertEqual(accepted['turnId'], accepted['rpc']['result']['turn']['id'])
+        finally:
+            process.kill()
+            process.stdin.close()
+            process.stdout.close()
+            process.wait(timeout=2)
+
+    def test_only_same_session_reviewer_can_report_no_other_routes_or_targets(self):
+        current = assignment()
+        call = dict(op='review_verdict', findings=[], summary='A complete summary of the checks and review verdict.')
+        frame = dict(t='lead_call', cwd='/work', id='cli-original', threadId='review', call=call)
+        self.assertEqual(review(frame, current)['call'], call)
+        for invalid in [dict(frame, threadId='other'), dict(frame, t='browser_call'), dict(frame, url='other'),
+                        dict(frame, call=dict(call, taskId='other')), dict(frame, call=dict(call, checks=[])),
+                        *(dict(frame, call={'op': op}) for op in ('job_run', 'fetch', 'share_port', 'remote_exec',
+                                                                  'mcp_relay', 'agent_message'))]:
+            with self.assertRaises(ValueError):
+                review(invalid, current)
+        with self.assertRaises(ValueError):
+            review(frame, dict(current, review=False))
+        client, peer = socket.socketpair()
+        with client, peer:
+            client.sendall(encoded(frame))
+            with self.assertRaises(ValueError):
+                broker_call(peer, current, os.getuid(), Path('/stale'))
+            old, forwarded = broker_call(peer, current, os.getuid(), group('self'))
+            self.assertNotEqual(forwarded['id'], old)
+
+    def test_broker_carries_large_review_evidence_within_node_budget(self):
+        finding = dict(severity='blocking', claim='Example drops data',
+                       repro=dict(command='bun test', test='a' * 8000, output='b' * 4000))
+        call = dict(op='review_verdict', findings=[finding] * 6, summary='Checked each failure against the attached sample.')
+        frame = encoded(dict(t='lead_call', cwd='/work', id='cli-original', threadId='review', call=call))
+        self.assertGreater(len(frame), 65536)
+        client, peer = socket.socketpair()
+        with client, peer:
+            client.sendall(frame)
+            _, forwarded = broker_call(peer, assignment(), os.getuid(), group('self'))
+            self.assertEqual(forwarded['call'], call)
+
+    @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
+    def test_isolated_home_and_self_executable(self):
+        program = '''import os, sys
+from pathlib import Path
+import bench_native_linux as linux
+root = Path(sys.argv[1])
+for name in ('home', 'tmp', 'proc'):
+    (root / name).mkdir()
+linux.session_mounts(root, os.getuid(), os.getgid())
+env = linux.harness_env(root)
+assert Path(env['CODEX_HOME']).is_dir() and not Path(env['CODEX_HOME']).is_relative_to(env['TMPDIR'])
+assert os.readlink(root / 'proc/self') == '1' and not (root / 'proc/sys').exists()
+assert (root / 'proc/self/exe').samefile('/proc/self/exe')
+os.chdir(root)
+linux.restrict()
+os.execve(sys.argv[2], sys.argv[2:], env)
+'''
+        request = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
+                       clientInfo=dict(name='fleetd', version='1'), capabilities={}))
+        probe = '''import json, os, sys
+assert os.path.samefile('/proc/self/exe', sys.executable)
+assert os.access(os.environ['CODEX_HOME'], os.W_OK)
+print(json.dumps(dict(id=json.loads(input())['id'], result={})))
+'''
+        for name, args in [('probe', ['-I', '-c', probe]), ('codex', ['app-server', '--stdio']),
+                           ('fleetd', ['agent-mcp', '--role', 'worker'])]:
+            binary = sys.executable if name == 'probe' else os.environ.get('BENCH_TEST_' + name.upper())
+            if not binary:
+                continue
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                cmd = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc',
+                       sys.executable, '-B', '-c', program, root, binary, *args]
+                result = subprocess.run(cmd, input=encoded(request), capture_output=True, timeout=15,
+                                        cwd=Path(__file__).parent)
+                if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
+                    self.skipTest('user namespaces disabled')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(b'Cannot create Codex helper binaries', result.stderr)
+                self.assertTrue(any(json.loads(line).get('id') == 1 and 'result' in json.loads(line)
+                                    for line in result.stdout.splitlines()), result.stderr)
+
+    @unittest.skipUnless(shutil.which('unshare') and shutil.which('ip'), 'needs Linux namespace tools')
+    def test_workload_can_only_reach_loopback(self):
+        program = '''import errno, socket, bench_native_linux as linux
+linux.network()
+linux.restrict()
+with socket.socket() as listener, socket.socket() as local, socket.socket() as external:
+    listener.bind(('127.0.0.1',0))
+    listener.listen()
+    local.connect(listener.getsockname())
+    assert external.connect_ex(('192.0.2.1',443)) == errno.ENETUNREACH
+'''
+        result = subprocess.run(['unshare', '--user', '--map-root-user', sys.executable, '-B', '-c', program],
+                                cwd=Path(__file__).parent, capture_output=True, text=True, timeout=5)
+        if result.stderr.startswith('unshare:') and 'Operation not permitted' in result.stderr:
+            self.skipTest('user namespaces disabled')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class Closure(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.events = folder / 'cgroup.events'
+        self.events.write_text('populated 0\nfrozen 0\n')
+        self.parent = Parent.__new__(Parent)
+        self.parent.path = folder
+        self.parent.scope = dict(parentDev='1', parentIno='2', netnsIno='3', bootId='devbox')
+        self.parent.fd = os.open(folder, os.O_DIRECTORY)
+        self.addCleanup(os.close, self.parent.fd)
+        self.parent.fenced = False
+        self.enterContext(patch('bench_native_linux.trusted'))
+        self.enterContext(patch('bench_native.pwd.getpwnam', side_effect=lambda name: Mock(pw_uid=len(name))))
+
+    def trial(self, bridge=None):
+        self.parent.fenced = False
+        self.journal = Mock(seq=0)
+        self.records = []
+
+        def append(record):
+            self.records.append(record)
+            self.journal.seq += 1
+        self.journal.emit.side_effect = append
+        manifest = dict(trialId='trial', projects=[dict(projectId='project', repoId='repo')],
+                        integrity=dict(networkSha256='f' * 64, relayId='relay' if bridge else None))
+        trial = Trial(self.parent, manifest, dict(sessionUids=[5001]), self.journal,
+                      time.monotonic() + 5, threading.Event(), bridge)
+        trial.ready.add('dispatch')
+        trial.completed.add('dispatch')
+        trial.turns['dispatch'] = dict(identity=assignment())
+        return trial
+
+    def test_gate_requires_exact_identity_handoff_and_ack_before_release(self):
+        trial = self.trial()
+        self.parent.fenced = False
+        turn = assignment()
+        request = {key: turn[key] for key in IDENTITY if key not in ('dispatchId', 'alias')}
+        expected = dict(ok=True, head='a' * 40, treeDigest='b' * 64, gitlinksUnchanged=True)
+        trial.request = Mock(return_value=expected)
+
+        def gate(name, **detail):
+            return trial.gate(Mock(), {**turn, 'event': name, **detail})
+
+        gate('intent')
+        with self.assertRaisesRegex(ValueError, 'dispatch changed'):
+            gate('ready', taskId='other')
+        with self.assertRaisesRegex(ValueError, 'no protected host'):
+            gate('ready')
+        for reason in ('fresh', 'handoff'):
+            gate('check', request=dict(request, head=expected['head'], reason=reason))
+            gate('verified', reason=reason, **expected)
+        with patch('bench_native.host', return_value={}) as run, patch('bench_native.workspace'):
+            gate('launch', profile=PROFILE, writer=False)
+            run.assert_called_once()
+        with self.assertRaisesRegex(ValueError, 'no protected host'):
+            gate('ready')
+        trial.turns[turn['dispatchId']]['state'] = 'exec'
+        self.journal.wait.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            gate('ready')
+        self.assertNotIn(turn['dispatchId'], trial.ready)
+        self.parent.fenced = True
+        with self.assertRaisesRegex(ValueError, 'fenced'):
+            gate('intent', dispatchId=str(uuid.uuid4()))
+
+    def test_live_descendant_or_unfenced_or_substituted_parent_blocks_seal(self):
+        trial = self.trial()
+        trial.lock_network()
+        with self.assertRaisesRegex(ValueError, 'missing fence'):
+            trial.finish()
+        trial.fence()
+        trial.stopped()
+        self.events.write_text('populated 1\nfrozen 0\n')
+        with self.assertRaisesRegex(ValueError, 'not empty'):
+            trial.finish()
+        self.events.write_text('populated 0\nfrozen 0\n')
+        self.parent.fenced = False
+        with self.assertRaisesRegex(ValueError, 'not empty'):
+            trial.finish()
+        self.parent.fenced = True
+        self.parent.path = self.parent.path / 'other'
+        self.parent.path.mkdir()
+        with self.assertRaisesRegex(ValueError, 'parent changed'):
+            trial.finish()
+        self.journal.seal.assert_not_called()
+        self.assertEqual([record['event'] for record in self.records], ['networkLocked', 'fence', 'stop'])
+
+    def test_live_child_in_a_real_populated_cgroup_cannot_seal(self):
+        trial = self.trial()
+        trial.lock_network()
+        trial.fence()
+        trial.stopped()
+        with subprocess.Popen([sys.executable, '-I', '-c', 'input()'], stdin=subprocess.PIPE) as child:
+            path = group(child.pid)
+            if not (path / 'cgroup.events').is_file():
+                self.skipTest('no visible cgroup.events')
+            self.parent.path = path
+            self.parent.fd = os.open(path, os.O_DIRECTORY)
+            self.addCleanup(os.close, self.parent.fd)
+            with self.assertRaisesRegex(ValueError, 'not empty'):
+                trial.finish()
+            self.assertIsNone(child.poll())
+            child.communicate(b'finish\n')
+        self.journal.seal.assert_not_called()
+
+    def test_assignment_ack_then_retirement_before_successor_and_fence(self):
+        bridge = Mock()
+        bridge.ready.return_value = dict(bridgeId='bridge', intervalId='interval', relayId='relay', attestation={})
+        trial = self.trial(bridge)
+        trial.runtime = self.parent.path
+        trial.policy['args'] = ['app-server']
+        trial.manifest['integrity']['entrypointSha256'] = 'a' * 64
+        self.parent.net = Mock()
+        self.parent.network = Mock(return_value=Mock(getsockname=lambda: ('127.0.0.1', 1234)))
+        (trial.runtime / 'work').mkdir()
+        trial.lock_network()
+        server = dict(command='/bin/fleetd', args=['agent-mcp', '--role', 'worker'],
+                      env=dict(FLEETD_THREAD_ID='review', FLEETD_NODE_SOCK='/run/broker.sock'))
+        current = assignment(writer=False, model='gpt-6.3-astra', effort='medium', args=['app-server'],
+                             config=dict(mcp_servers=dict(fleetd=server)))
+        for run in ('first', 'wake'):
+            dispatch = str(uuid.uuid4())
+            event = dict(current, dispatchId=dispatch, runId=run)
+            trial.turns[dispatch] = dict(identity=event)
+            index = len(self.records)
+            ack = self.journal.wait.call_count
+            with patch('bench_native_host.launch', return_value=(Mock(), os.open(trial.runtime, os.O_DIRECTORY), {})), \
+                    patch('bench_native_host.exchange', return_value=({}, dict(event='turnCompleted', status='completed'))), \
+                    patch('bench_native_host.stop') as stop, patch('bench_native_host.os.chown'):
+                host(trial, Mock(), event, event, trial.runtime, os.getuid())
+            self.assertEqual(self.journal.wait.call_count, ack + 1)
+            self.assertEqual(self.records[index], dict(event='modelAssigned', sessionId='review', dispatchId=dispatch,
+                                                       api='codex', model='gpt-6.3-astra', effort='medium'))
+            bridge.serve.assert_called_with(self.parent.network.return_value, 'review', dispatch, 'codex',
+                                            'gpt-6.3-astra', index + 1)
+            stop.assert_called_once()
+            bridge.revoke.assert_called_with('review', dispatch)
+        trial.fence()
+        self.assertEqual(self.records[-1]['event'], 'fence')
+        self.assertEqual(bridge.revoke.call_count, 2)
+
+    def test_null_relay_no_attachment_and_no_implicit_turn_credit(self):
+        trial = self.trial()
+        trial.lock_network()
+        trial.fence()
+        trial.stopped()
+        trial.completed.clear()
+        with self.assertRaisesRegex(ValueError, 'missing dispatch'):
+            trial.finish()
+        self.journal.seal.assert_not_called()
+        trial.completed.add('dispatch')
+        trial.finish()
+        self.assertEqual(self.records, [dict(trial.lock, event='networkLocked'),
+                                        dict(trial.lock, event='fence'),
+                                        dict(trial.lock, event='stop'),
+                                        dict(trial.lock, event='empty', populated=0),
+                                        dict(trial.lock, event='networkDrained')])
+        self.assertIsNone(trial.lock['relayId'])
+        self.assertNotIn('attestation', trial.lock)
+        self.journal.seal.assert_called_once()
+
+    def test_no_drain_before_exact_empty_ack(self):
+        bridge = Mock()
+        fields = dict(bridgeId='bridge', intervalId='interval', relayId='relay')
+        bridge.ready.return_value = dict(fields, attestation=dict(body='ready', signature='ready-signature'))
+        bridge.drain.return_value = dict(fields, attestation=dict(body='drained', signature='drained-signature'))
+        trial = self.trial(bridge)
+        trial.lock_network()
+        self.assertEqual(self.records[0], dict(trial.lock, event='networkLocked', **bridge.ready.return_value))
+        bridge.activate.assert_called_once_with(1)
+        trial.fence()
+        trial.stopped()
+        bridge.fence.assert_called_once()
+        self.journal.wait.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            trial.finish()
+        bridge.drain.assert_not_called()
+        self.journal.seal.assert_not_called()
+        trial = self.trial(bridge)
+        trial.lock_network()
+        trial.fence()
+        trial.stopped()
+        trial.finish()
+        self.assertEqual(self.records[1], dict(trial.lock, event='fence'))
+        self.assertEqual(self.records[2], dict(trial.lock, event='stop'))
+        self.assertEqual(self.records[3], dict(trial.lock, event='empty', populated=0))
+        bridge.drain.assert_called_once_with(4)
+        self.assertEqual(self.records[4], dict(trial.lock, event='networkDrained', **bridge.drain.return_value))
+
+
+if __name__ == '__main__':
+    unittest.main()
