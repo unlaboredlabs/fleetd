@@ -48,7 +48,7 @@ def verify(request, executable, timeout=30):
         return json.loads(output) if child.returncode == 0 else {'ok': False}
 
 
-def serve(conn, node, journal=JOURNAL, executable=BASE / 'verify'):
+def serve(conn, node, journal=JOURNAL, executable=BASE / 'verify', *, saturated=False):
     with conn:
         peer = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if peer[0] != node.pid or node.poll() is not None:
@@ -60,17 +60,17 @@ def serve(conn, node, journal=JOURNAL, executable=BASE / 'verify'):
             record(journal, event)
             answer = {'ok': True}
             if event['event'] == 'check':
-                answer = verify(event['request'], executable)
+                answer = {'ok': False} if saturated else verify(event['request'], executable)
             conn.sendall(json.dumps(answer, allow_nan=False).encode() + b'\n')
         except (ValueError, KeyError, TypeError, OSError):
             return
 
 
-def admit(workers, available, conn, node):
+def admit(workers, available, conn, node, journal=JOURNAL):
     if not available.acquire(blocking=False):
-        conn.close()
+        serve(conn, node, journal, saturated=True)
         return
-    workers.submit(serve, conn, node).add_done_callback(lambda _: available.release())
+    workers.submit(serve, conn, node, journal).add_done_callback(lambda _: available.release())
 
 
 def main():

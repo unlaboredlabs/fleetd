@@ -5,7 +5,7 @@ import socket
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import bench_gate
 
@@ -37,17 +37,30 @@ class Gate(unittest.TestCase):
         self.client({'event': 'check', 'request': {}}, None)
         self.assertFalse(self.journal.exists())
 
-    def test_saturated_pool_never_queues_a_verifier(self):
+    def test_saturated_pool_refuses_checks_but_keeps_journaling(self):
         workers = Mock()
-        available = threading.BoundedSemaphore(1)
-        bench_gate.admit(workers, available, Mock(), self.node)
-        refused = Mock()
-        bench_gate.admit(workers, available, refused, self.node)
-        refused.close.assert_called_once()
-        workers.submit.assert_called_once()
+        available = threading.BoundedSemaphore(4)
+        for _ in range(4):
+            bench_gate.admit(workers, available, Mock(), self.node)
+
+        def exchange(event):
+            client, server = socket.socketpair()
+            with client:
+                client.sendall(json.dumps(event).encode() + b'\n')
+                bench_gate.admit(workers, available, server, self.node, self.journal)
+                return json.loads(client.recv(4096))
+
+        with patch.object(bench_gate, 'verify') as verify:
+            self.assertEqual(exchange({'event': 'check', 'request': {}}), {'ok': False})
+            self.assertEqual(exchange({'event': 'failed'}), {'ok': True})
+            self.assertEqual(exchange({'event': 'retained'}), {'ok': True})
+            verify.assert_not_called()
+        self.assertEqual([json.loads(line)['event'] for line in self.journal.read_text().splitlines()],
+                         ['check', 'failed', 'retained'])
+        self.assertEqual(workers.submit.call_count, 4)
         workers.submit.return_value.add_done_callback.call_args.args[0](None)
         bench_gate.admit(workers, available, Mock(), self.node)
-        self.assertEqual(workers.submit.call_count, 2)
+        self.assertEqual(workers.submit.call_count, 5)
 
     def test_persistent_intent_and_precheck_before_verifier(self):
         self.assertEqual(self.exchange({'event': 'intent'}), {'ok': True})
