@@ -61,7 +61,8 @@ test("the shared job decoder preserves approved manifest bytes and refuses unsup
     inputs: [{ sha256: sha256("archive"), name: "archive" }], gateSha256: sha256("gate"),
     verifierSha256: sha256("verify"), policySha256: sha256("policy"), nodeSha256: sha256("node"),
   };
-  for (const manifest of [bench, native]) {
+  const integrity = { imageSha256: sha256("archive"), entrypointSha256: sha256("plan"), networkSha256: sha256("offline"), relayId: null };
+  for (const manifest of [bench, native, { ...bench, runtime: "podman", integrity }]) {
     const request = { ...input, attemptRef: "attempt", bench: manifest };
     const decoded = decodeInput("job_run", request) as JobRunInput;
     expect(JSON.stringify(decoded.bench)).toBe(JSON.stringify(manifest));
@@ -69,6 +70,8 @@ test("the shared job decoder preserves approved manifest bytes and refuses unsup
   }
   expect(() => decodeInput("job_run", { ...input, bench })).toThrow("attemptRef");
   for (const invalid of [null, { ...bench, integrity: {} }, { ...bench, runtime: null }, { ...bench, setupSha256: "wrong" },
+    { ...bench, integrity: { ...integrity, extra: true } }, { ...bench, integrity: { ...integrity, relayId: "online" } },
+    { ...bench, integrity: { ...integrity, imageSha256: "wrong" } },
     { ...native, projects: [{ ...native.projects[0], unexpected: true }] }]) {
     expect(() => decodeInput("job_run", { ...input, attemptRef: "attempt", bench: invalid })).toThrow();
   }
@@ -98,8 +101,22 @@ test("both lookup variants accept only bounded Bench cursors and preserve receip
       manifestSha256: sha256(JSON.stringify(bench)) },
   };
   const line = '{"event":"setup"}\n';
-  for (const evidence of [receipt, { ...receipt, binding: { ...receipt.binding, allocationId: "computer" },
-    seq: 1, count: 1, digest: sha256(line), lines: [line] }]) {
+  const binding = { ...receipt.binding, allocationId: "computer" };
+  const nonce = "00112233445566778899aabbccddeeff";
+  const graderGate: BenchReceipt["graderGate"] = {
+    phase: "confirmed", runnerVersion: 8, binding, descriptorSha256: sha256("descriptor"), grantId: "example",
+    seq: 14, digest: sha256("closure"), populated: 0, nonce,
+  };
+  const graderTiming: BenchCheckpoint["graderTiming"] = {
+    binding, closureSha256: graderGate.digest, chargeableNs: 14000000000,
+    stages: [
+      { stage: "hidden", prep: { startNs: 1000000000, durationNs: 2000000000 }, execution: { startNs: 8000000000, durationNs: 3000000000 } },
+      { stage: "full", prep: { startNs: 12000000000, durationNs: 4000000000 }, execution: { startNs: 20000000000, durationNs: 5000000000 } },
+    ],
+  };
+  for (const evidence of [receipt, { ...receipt, binding, seq: 1, count: 1, digest: sha256(line), lines: [line] },
+    { ...receipt, binding, graderGate, graderLive: { nonce, checkedAtMs: 2000000000000 } },
+    { ...receipt, binding, graderGate, graderTiming }]) {
     const output = { job: { ...job, bench: evidence } };
     expect(decodeOutput("job_show", output)).toEqual(output);
   }
