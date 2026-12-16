@@ -13330,11 +13330,15 @@ export type JobTarget = {
   jobId: string;
 };
 
-export type JobLookup = {
-  projectRef: ProjectRef;
-  jobId?: string;
-  attemptRef?: string;
-};
+export type JobLookup =
+  | {
+      projectRef: ProjectRef;
+      jobId: string;
+    }
+  | {
+      projectRef: ProjectRef;
+      attemptRef: string;
+    };
 
 export type JobAck = {
   setupSha256?: string;

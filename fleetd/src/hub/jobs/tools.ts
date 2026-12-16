@@ -10,9 +10,9 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate", input.projectRef.machineId);
     return { job: await jobs(hub).run(input.projectRef, input) };
   });
-  tools.add("job_show", (hub, caller, { projectRef, jobId, attemptRef }) => {
-    requireRole(caller, "read", projectRef.machineId);
-    return { job: jobs(hub).show(projectRef, jobId, attemptRef) };
+  tools.add("job_show", (hub, caller, input) => {
+    requireRole(caller, "read", input.projectRef.machineId);
+    return { job: jobs(hub).show(input.projectRef, "jobId" in input ? input.jobId : undefined, "attemptRef" in input ? input.attemptRef : undefined) };
   });
   tools.add("job_list", (hub, caller, { projectRef }) => {
     requireRole(caller, "read", projectRef.machineId);

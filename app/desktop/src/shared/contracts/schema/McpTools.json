@@ -81,12 +81,26 @@
     },
     "JobLookup": {
       "type": "object",
-      "properties": {
-        "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
-        "jobId": { "type": "string" },
-        "attemptRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
-      },
-      "required": ["projectRef"]
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
+            "jobId": { "type": "string" }
+          },
+          "required": ["projectRef", "jobId"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
+            "attemptRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
+          },
+          "required": ["projectRef", "attemptRef"],
+          "additionalProperties": false
+        }
+      ]
     },
     "JobAck": {
       "type": "object",

@@ -83,8 +83,8 @@ test("a lost admission response is recoverable by reference only in its bot, wit
   expect(await call(memberDevice, "job_run", request)).toEqual({ job });
   expect(received).toHaveLength(1);
   await expect(call(memberDevice, "job_show", { ...target, projectRef: OTHER })).rejects.toThrow("No such job");
-  await expect(call(memberDevice, "job_show", { ...target, jobId: job.jobId })).rejects.toThrow("exactly one");
-  await expect(call(memberDevice, "job_show", { projectRef: PROJECT })).rejects.toThrow("exactly one");
+  await expect(call(memberDevice, "job_show", { ...target, jobId: job.jobId })).rejects.toThrow("invalid");
+  await expect(call(memberDevice, "job_show", { projectRef: PROJECT })).rejects.toThrow("invalid");
   expect((await service.run(OTHER, request)).jobId).not.toBe(job.jobId);
   await service.cancel(PROJECT, job.jobId);
   expect(await call(memberDevice, "job_show", target)).toMatchObject({ job: { state: "cancelled", ack: { stopCause: "cancel" } } });
