@@ -187,6 +187,12 @@ export class Storage {
     return !this.held(owner) && now >= held.ended + 7 * 24 * 60 * 60_000;
   }
 
+  canArchive(path: string, owner: string): boolean {
+    const entry = this.entry(path);
+    return this.removing.has(owner) && entry?.kind === "worktree" && entry.owner === owner && !entry.trash
+      && entry.identity === identity(path) && this.releaseIgnored(owner);
+  }
+
   deferScan(owner: string, now: number): void {
     this.db.run("INSERT OR REPLACE INTO storage_retry VALUES (?, ?)", [owner, now + 24 * 60 * 60_000]);
   }

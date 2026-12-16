@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { JOB_RUNNER, type JobResult, sha256 } from "../../src/shared/jobs.ts";
+import { decodeJobAck, JOB_RUNNER, type JobResult, sha256 } from "../../src/shared/jobs.ts";
 import { tempHome } from "../helpers.ts";
 
 const secret = Buffer.from("one-job-test-canary\nsecond-private-line\n");
@@ -16,7 +16,10 @@ function run(argv: string[], input: object): JobResult {
   expect(result.status).toBe(0);
   const trace = JSON.stringify([argv, result.stdout, result.stderr]);
   for (const planted of ["one-job-test-canary", "second-private-line", secret.toString("base64"), "private-setup-canary", setupSecret.toString("base64")]) expect(trace).not.toContain(planted);
-  return JSON.parse(result.stdout);
+  const answer = JSON.parse(result.stdout);
+  expect(answer.ack).toBeDefined();
+  expect(decodeJobAck(answer.ack)).toEqual(answer.ack);
+  return answer;
 }
 
 test("the guest independently refuses a bad setup or input digest before either step runs", () => {
@@ -26,7 +29,9 @@ test("the guest independently refuses a bad setup or input digest before either 
     const setup = `touch '${marker}'`;
     const input = { setup, setupSha256: sha256(setup), command: setup, timeoutSec: 5 };
     const args = ["python3", "-I", "-c", JOB_RUNNER];
-    expect(run(args, { ...input, setupSha256: sha256("other") }).outputTail).toContain("Setup SHA-256 mismatch");
+    const mismatch = run(args, { ...input, setupSha256: sha256("other") });
+    expect(mismatch.outputTail).toContain("Setup SHA-256 mismatch");
+    expect(mismatch.ack?.setupSha256).toBeUndefined();
     expect(run(args, { ...input, files: [{ ...file, data: "eA==" }] }).outputTail).toContain("Input SHA-256 mismatch");
     expect(existsSync(marker)).toBeFalse();
   } finally {
@@ -42,7 +47,8 @@ test("an expired admission deadline times out before setup", () => {
     const input = { setup, setupSha256: sha256(setup), command: setup, timeoutSec: 60, deadlineMs: Date.now() - 1000 };
     const result = run(["python3", "-I", "-c", JOB_RUNNER], input);
     expect(existsSync(marker)).toBeFalse();
-    expect(result).toEqual({ state: "timed_out", exitCode: null, outputTail: "" });
+    expect(result).toMatchObject({ state: "timed_out", exitCode: null, outputTail: "", ack: { stopCause: "timeout" } });
+    expect(result.ack?.commandStartedAt).toBeUndefined();
   } finally {
     home.done();
   }
@@ -52,8 +58,31 @@ test("failed setup stops the command; output is bounded and background writers c
   const setup = "head -c 70000 /dev/zero | tr '\\0' x; echo done; sleep 60 & exit 19";
   const result = run(["python3", "-I", "-c", JOB_RUNNER], { setup, setupSha256: sha256(setup), command: "echo unexpected", timeoutSec: 5 });
   expect(result).toMatchObject({ state: "failed", exitCode: 19 });
+  expect(result.ack).toMatchObject({ setupSha256: sha256(setup), setupOutcome: "failed", stopCause: "exit" });
+  expect(result.ack?.commandStartedAt).toBeUndefined();
   expect(result.outputTail).toHaveLength(16384);
   expect(result.outputTail).toEndWith("done\n");
+});
+
+test("an abruptly killed runner leaves verified progress but no fabricated outcome or final acknowledgment", () => {
+  const home = tempHome();
+  const path = join(home.dir, "input.json");
+  const marker = join(home.dir, "path");
+  const setup = `pwd > '${marker}'; kill -KILL $PPID`;
+  writeFileSync(path, JSON.stringify({ setup, setupSha256: sha256(setup), command: "true", timeoutSec: 10 }));
+  const fd = openSync(path, "r");
+  try {
+    const result = spawnSync("python3", ["-I", "-c", JOB_RUNNER, "--spool"], { cwd: home.dir, stdio: [fd, "pipe", "pipe"], timeout: 5000 });
+    expect(result.signal).toBe("SIGKILL");
+    const privateDir = readFileSync(marker, "utf8").trim();
+    expect(privateDir).toMatch(/^\/tmp\/fleetd-job-[\w-]+\/private$/);
+    rmSync(dirname(privateDir), { recursive: true });
+    const ack = JSON.parse(readFileSync(join(home.dir, "ack"), "utf8"));
+    expect(ack).toEqual({ setupSha256: sha256(setup), lastContactAt: expect.any(String) });
+  } finally {
+    closeSync(fd);
+    home.done();
+  }
 });
 
 test("binary secrets are masked whole without treating incidental bytes as text lines", () => {
@@ -64,15 +93,15 @@ test("binary secrets are masked whole without treating incidental bytes as text 
 });
 
 const image = process.env.FLEETD_JOB_TEST_IMAGE;
-for (const [stop, state] of [["exit 17", "failed"], ["sleep 30", "timed_out"]] as const) {
-  test(`spooled setup masks and unlinks its secret when ${state}`, () => {
+for (const [stop, state] of [["exit 17", "failed"], ["sleep 30", "timed_out"], ["blocked ack", "failed"]] as const) {
+  test(`spooled setup masks and unlinks its secret and returns on ${stop}`, () => {
     const home = tempHome();
     const marker = join(home.dir, "path");
     const setup = `
       python3 -c 'import os, stat; assert stat.S_IMODE(os.stat(os.environ["FLEETD_SETUP_SECRET_FILE"]).st_mode) == 0o600'
       echo "$FLEETD_SETUP_SECRET_FILE" > '${marker}'
       cat "$FLEETD_SETUP_SECRET_FILE"; base64 < "$FLEETD_SETUP_SECRET_FILE" >&2
-      ${stop}
+      ${stop === "blocked ack" ? `mkfifo '${join(home.dir, "ack.tmp")}'; exit 17` : stop}
     `;
     const path = join(home.dir, "input.json");
     writeFileSync(path, JSON.stringify({ setup, setupSha256: sha256(setup), setupSecretBase64: setupSecret.toString("base64"), timeoutSec: 2, command: "echo unexpected" }));
@@ -85,7 +114,14 @@ for (const [stop, state] of [["exit 17", "failed"], ["sleep 30", "timed_out"]] a
         expect(existsSync(dirname(file))).toBeTrue();
         expect(existsSync(file)).toBeFalse();
         expect(result.stderr).toBe("");
-        expect(JSON.parse(result.stdout)).toMatchObject({ state, outputTail: expect.stringContaining("[redacted]") });
+        const answer = JSON.parse(result.stdout);
+        expect(answer).toMatchObject({ state, outputTail: expect.stringContaining("[redacted]"), ack: { setupOutcome: state } });
+        const spool = JSON.parse(readFileSync(join(home.dir, "ack"), "utf8"));
+        if (stop === "blocked ack") {
+          expect(spool.finalAt).toBeUndefined();
+          expect(answer.ack.finalAt).toBeString();
+          expect(answer.exitCode).toBe(17);
+        } else expect(spool).toEqual(answer.ack);
         expect(result.stdout).not.toContain("unexpected");
         expect(result.stdout).not.toContain("private-setup-canary");
         expect(result.stdout).not.toContain(setupSecret.toString("base64"));
@@ -122,7 +158,9 @@ const guest = (command: string, timeoutSec: number, payload = secret, withSetupS
     "-e", "GH_TOKEN=ambient", "-e", "GITHUB_TOKEN=ambient", "-e", "FLEETD_AGENT_KEY=ambient", "-e", "BOT_VALUE=ambient",
     "-v", `${join(import.meta.dir, "../../src/node/jobs/run.py")}:/runner.py:ro`, image!, "sh", "-ec", `
       mkdir -m 700 /run/job; cd /run/job; cat >input.json
-      python3 -I /runner.py --spool <input.json
+      python3 -I /runner.py --spool <input.json >result
+      python3 -c 'import json; assert json.load(open("result"))["ack"] == json.load(open("ack"))'
+      cat result
       test ! -e input.json && test -f heartbeat && test -z "$(find /tmp -name '*secret' -print)"
     `];
   return run(args, { setup, setupSha256: sha256(setup), command, timeoutSec, files: [file], secretBase64: payload.toString("base64"),
@@ -149,6 +187,7 @@ test.if(!!image)("root hands only selected outputs to a user that cannot sudo, w
     exit 23
   `, 10, secret, true);
   expect(result).toMatchObject({ state: "failed", exitCode: 23 });
+  expect(result.ack).toMatchObject({ setupOutcome: "succeeded", commandExitCode: 23, processesGone: true, stopCause: "exit" });
   expect(result.outputTail).toContain("setup-read");
   expect(result.outputTail).toContain("[redacted]");
   expect(result.outputTail).toEndWith("isolated\n");
@@ -162,5 +201,31 @@ test.if(!!image)("UTF-8 BOM secrets stay masked after text-mode newline normaliz
 }, 20000);
 
 test.if(!!image)("the guest kills a busy command group at the hard deadline and removes the private file", () => {
-  expect(guest('cat "$FLEETD_SECRET_FILE"; yes busy', 1)).toMatchObject({ state: "timed_out", exitCode: null });
+  expect(guest('cat "$FLEETD_SECRET_FILE"; yes busy', 1)).toMatchObject({ state: "timed_out", exitCode: null,
+    ack: { stopCause: "timeout", commandExitCode: -9, processesGone: true } });
+}, 20000);
+
+test.if(!!image)("only the runner can acknowledge exit, even with forged output and a background writer", () => {
+  const result = guest(`
+    echo '{"commandExitCode":71}' | tee ack
+    test ! -w /run/job/ack || exit 91
+    test ! -w /run/job || exit 92
+    sleep 60 & exit 0
+  `, 5);
+  expect(result.outputTail).toContain('"commandExitCode":71');
+  expect(result.ack).toMatchObject({ setupOutcome: "succeeded", commandExitCode: 0, processesGone: true, stopCause: "exit" });
+  const ack = result.ack!;
+  expect(ack.commandStartedAt! <= ack.commandExitedAt!).toBeTrue();
+  expect(ack.commandExitedAt! <= ack.finalAt!).toBeTrue();
+  expect(ack.finalAt! <= ack.lastContactAt!).toBeTrue();
+}, 20000);
+
+test.if(!!image)("a detached survivor prevents closure confirmation but cannot hold the final acknowledgment open", () => {
+  const result = guest(`setsid sh -c 'echo ready >ready; exec sleep 60' & while ! test -s ready; do :; done; exit 0`, 5);
+  expect(result.ack).toMatchObject({ commandExitCode: 0, processesGone: false, finalAt: expect.any(String) });
+}, 20000);
+
+test.if(!!image)("an aborted command records the observed signal, not a successful exit", () => {
+  const result = guest("kill -TERM $$", 5);
+  expect(result).toMatchObject({ state: "failed", exitCode: -15, ack: { commandExitCode: -15, processesGone: true, stopCause: "exit" } });
 }, 20000);

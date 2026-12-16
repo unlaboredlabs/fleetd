@@ -5,7 +5,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { inTurn } from "../util.ts";
 import { withGithubTokens } from "../repos/github.ts";
@@ -264,7 +265,7 @@ export function requireAbsent(path: string): void {
   if (entry(path)) throw new GitError(`${path} still exists after git worktree remove`);
 }
 
-type Cleanup = { nested: string[]; invalidate: () => void };
+type Cleanup = { owner: string; nested: string[]; invalidate: () => void };
 
 async function removeVerified(root: string, path: string, paths: string[], cleanup?: Cleanup): Promise<void> {
   await git(root, [...REMOVE, path]);
@@ -312,12 +313,51 @@ export const UNCOMMITTED = "it has uncommitted changes";
 export const UNPUSHED = "not pushed";
 export class KeptWork extends GitError {}
 
+async function clean(path: string): Promise<boolean> {
+  return !(await git(path, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])) && await safeIndex(path);
+}
+
+async function archiveTip(home: string, path: string, owner: string): Promise<void> {
+  const head = await refSha(path, "HEAD");
+  if (!head || await git(path, ["for-each-ref", "--count=1", "refs/worktree", "refs/rewritten", "refs/bisect"]))
+    throw new KeptWork(`${KEPT}${path}: cannot verify its local refs`);
+  const branch = await currentBranch(path);
+  if (await git(path, ["--no-replace-objects", "rev-list", "-1", head, "--not", "--remotes"]))
+    await bundleTip(home, path, owner, head, branch);
+  await git(path, ["update-ref", "--no-deref", `refs/fleetd/archive/${head}`, head]);
+  if (!(await clean(path)) || await refSha(path, "HEAD") !== head || await currentBranch(path) !== branch || !storageAt(path)?.canArchive(path, owner))
+    throw new KeptWork(`${KEPT}${path}: checkout changed while archiving`);
+}
+
+async function bundleTip(home: string, path: string, owner: string, head: string, branch: string | undefined): Promise<void> {
+  const root = join(dirname(home), "archive");
+  const leaf = join(root, basename(path));
+  for (const dir of [root, leaf]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!entry(dir)?.isDirectory()) throw new GitError(`Not an archive directory: ${dir}`);
+  }
+  const saved = await mkdtemp(join(leaf, "tip-"));
+  const bundle = join(saved, "local.bundle");
+  try {
+    await git(path, ["--no-replace-objects", "-c", "pack.threads=1", "bundle", "create", bundle, "HEAD", "--not", "--remotes"]);
+    await git(path, ["bundle", "verify", bundle]);
+    if ((await git(path, ["bundle", "list-heads", bundle, "HEAD"])).trim() !== `${head} HEAD`)
+      throw new GitError(`${path}: archive does not contain its HEAD`);
+    await writeFile(join(saved, "manifest.json"), JSON.stringify({ owner, path, head, branch: branch ?? null, bytes: (await stat(bundle)).size }));
+  } catch (error) {
+    await rm(saved, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 async function checkDisposable(path: string, reason?: string, cleanup?: Cleanup) {
-  if (!reason && (await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) || !(await safeIndex(path))))
-    reason = UNCOMMITTED;
-  const outputs = await checkOutputs(path, path, !!reason, cleanup?.invalidate);
-  if (reason) throw new KeptWork(`${KEPT}${path}: ${reason}`);
+  const storage = storageAt(path);
+  const archive = reason && cleanup && storage?.canArchive(path, cleanup.owner) ? { home: storage.home, owner: cleanup.owner } : undefined;
+  const dirty = (!reason || archive) && !(await clean(path));
+  const outputs = await checkOutputs(path, path, !!reason || !!dirty, cleanup?.invalidate);
+  if (dirty || (reason && !archive)) throw new KeptWork(`${KEPT}${path}: ${dirty ? UNCOMMITTED : reason}`);
   if (outputs.held) throw new KeptWork(`${KEPT}${path}: it has unverified ignored files`);
+  if (archive) await archiveTip(archive.home, path, archive.owner);
   return outputs;
 }
 

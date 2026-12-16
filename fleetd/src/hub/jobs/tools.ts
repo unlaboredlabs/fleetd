@@ -10,9 +10,9 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate", input.projectRef.machineId);
     return { job: await jobs(hub).run(input.projectRef, input) };
   });
-  tools.add("job_show", (hub, caller, { projectRef, jobId }) => {
-    requireRole(caller, "read", projectRef.machineId);
-    return { job: jobs(hub).show(projectRef, jobId) };
+  tools.add("job_show", (hub, caller, input) => {
+    requireRole(caller, "read", input.projectRef.machineId);
+    return { job: jobs(hub).show(input.projectRef, "jobId" in input ? input.jobId : undefined, "attemptRef" in input ? input.attemptRef : undefined) };
   });
   tools.add("job_list", (hub, caller, { projectRef }) => {
     requireRole(caller, "read", projectRef.machineId);
@@ -28,7 +28,7 @@ export function registerLeadCalls(hub: Hub): void {
   const calls = leadCalls(hub);
   calls.register("job_key", () => ({ sealTo: boxPublic(hub) }));
   calls.register("job_run", async ({ projectRef }, call) => ({ job: await jobs(hub).run(projectRef, call) }));
-  calls.register("job_show", ({ projectRef }, call) => ({ job: jobs(hub).show(projectRef, String(call.jobId)) }));
+  calls.register("job_show", ({ projectRef }, call) => ({ job: jobs(hub).show(projectRef, call.jobId, call.attemptRef) }));
   calls.register("job_list", ({ projectRef }) => ({ jobs: jobs(hub).list(projectRef) }));
   calls.register("job_cancel", async ({ projectRef }, call) => ({ job: await jobs(hub).cancel(projectRef, String(call.jobId)) }));
 }

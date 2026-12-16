@@ -24,3 +24,24 @@ Each node heartbeat reports whichever disk has less space above its own reserve:
 volume or the node home that holds scratch data. The workspace checks reported storage owners
 against ended tasks and pending wakes before requesting the node's normal safe removal. Do not
 delete folders by age or by a local session's idle status.
+
+## Recovering a retained commit
+
+If a linked worktree is kept for a local-only commit, the node waits seven days from the
+ended owner's first retention hold. On a subsequent approved removal it saves the clean
+branch or detached `HEAD` in `~/.fleetd/archive/<worktree-name>/tip-*/` alongside a
+`manifest.json` with the session owner, path, branch and commit. The node verifies the
+bundle and checks the checkout again before removal. Shared branches and stashes stay in
+the original repository. Dirty files, unsafe indexes, unverified outputs or failed backups
+keep the checkout. This does not authorize removal of unverified scratch repositories.
+
+The node pins the retained tip at `refs/fleetd/archive/<commit>` in the original repository
+so pruning a remote branch and running Git garbage collection cannot remove the bundle's
+prerequisites. A changed detached tip already reachable through a remote-tracking ref gets
+only the pin, not an empty bundle. To restore either kind in the original repository, run
+`git branch recovered-tip refs/fleetd/archive/<commit>` with the actual SHA. To use a bundle
+in a clone with the prerequisite history, set `saved` to the chosen `tip-*` directory and run:
+
+```sh
+git bundle verify "$saved/local.bundle" && git fetch "$saved/local.bundle" HEAD && git branch recovered-tip FETCH_HEAD
+```
