@@ -1,6 +1,7 @@
 // Adding a project, the machine's half (cli/setup/detect.rs): find checkouts, look
 // at one. Clones and `gh repo list` are ../actions/clone.ts's.
-import { type Dirent, existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { type Dirent, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultBranch, git as runGit } from "../worktree/index.ts";
 
@@ -37,8 +38,16 @@ export function removePartials(home: string): number {
   return removed;
 }
 
+const isDirectory = async (path: string) => (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
+
 /** Where a clone goes by default: the first of ~/src, ~/code, ~/projects that exists, else ~/src. */
-export const cloneRoot = (home: string) => ["src", "code", "projects"].map((d) => join(home, d)).find((d) => existsSync(d) && statSync(d).isDirectory()) ?? join(home, "src");
+export async function cloneRoot(home: string): Promise<string> {
+  for (const name of ["src", "code", "projects"]) {
+    const path = join(home, name);
+    if (await isDirectory(path)) return path;
+  }
+  return join(home, "src");
+}
 /** Where a new project's folder goes by default. */
 export const projectsRoot = (home: string) => join(home, "fleetd", "projects");
 
@@ -63,13 +72,14 @@ export function parseGitRemote(config: string): string | undefined {
 
 export type Repo = { path: string; remote?: string };
 
-/** Git checkouts under `roots`, at most two levels down, without looking inside a checkout. */
-export function findRepos(roots: string[]): Repo[] {
-  const found: Repo[] = [];
-  const visit = (dir: string, depth: number) => {
+/** Git checkouts under the usual roots, at most two levels down, without looking inside a checkout. */
+export async function scan(home: string): Promise<{ cloneRoot: string; repos: Repo[] }> {
+  const repos: Repo[] = [];
+  const seen = new Set<string>();
+  const visit = async (dir: string, depth: number): Promise<void> => {
     let names: string[];
     try {
-      names = readdirSync(dir, { withFileTypes: true })
+      names = (await readdir(dir, { withFileTypes: true }))
         .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules" && e.name !== "target")
         .map((e) => e.name)
         .sort();
@@ -77,29 +87,27 @@ export function findRepos(roots: string[]): Repo[] {
       return;
     }
     for (const name of names) {
+      if (repos.length === MAX_REPOS) return;
       const path = join(dir, name);
+      if (path.includes(PARTIAL)) continue;
       const git = join(path, ".git");
-      if (existsSync(git) && statSync(git).isDirectory()) {
+      if (await isDirectory(git)) {
+        const key = path.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
         let remote: string | undefined;
         try {
-          remote = parseGitRemote(readFileSync(join(git, "config"), "utf8"));
+          remote = parseGitRemote(await readFile(join(git, "config"), "utf8"));
         } catch {}
-        found.push({ path, ...(remote ? { remote } : {}) });
-      } else if (depth < 2) visit(path, depth + 1);
+        repos.push({ path, ...(remote ? { remote } : {}) });
+      } else if (depth < 2) await visit(path, depth + 1);
     }
   };
-  for (const root of roots) visit(root, 1);
-  return found;
-}
-
-export function scan(home: string): { cloneRoot: string; repos: Repo[] } {
-  const repos: Repo[] = [];
-  for (const r of findRepos(REPO_ROOTS.map((d) => join(home, d)))) {
-    if (r.path.includes(PARTIAL)) continue;
-    if (repos.some((x) => x.path.toLowerCase() === r.path.toLowerCase())) continue;
-    repos.push(r);
+  for (const root of REPO_ROOTS) {
+    if (repos.length === MAX_REPOS) break;
+    await visit(join(home, root), 1);
   }
-  return { cloneRoot: cloneRoot(home), repos: repos.slice(0, MAX_REPOS) };
+  return { cloneRoot: await cloneRoot(home), repos };
 }
 
 export type RepoFacts = { exists: boolean; isGit: boolean; remote?: string; defaultBranch?: string; workflowFiles: string[] };

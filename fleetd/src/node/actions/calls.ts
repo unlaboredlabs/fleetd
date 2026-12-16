@@ -474,7 +474,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       if (!path) throw invalid(`${call.name} is no download of screen ${call.sessionId}`);
       let file;
       try {
-        file = readImage(dirname(path), call.name, call.offset ?? 0, true);
+        file = await readImage(dirname(path), call.name, call.offset ?? 0, true);
       } catch (error) {
         throw invalid((error as Error).message);
       }
