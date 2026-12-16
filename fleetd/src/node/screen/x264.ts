@@ -7,6 +7,7 @@
 // decoding from its start), and comes out as FLV: its tags say their length, so each frame is whole as soon as it is
 // written (raw Annex B would be whole only once the next one starts). A keyframe on demand is a new encoder: ~90 ms.
 
+import { LIVE_VIDEO_FPS } from "../../shared/screens_wire.ts";
 import { type Encoded, type Input, kbpsFor, type LiveEncoding, type MakeEncoder } from "./live.ts";
 
 export { type Encoded, type Input, kbpsFor, LINK_SHARE, MAX_KBPS } from "./live.ts";
@@ -92,12 +93,13 @@ export const ONE_THREAD_PIXELS = 2_100_000;
 export const threadsFor = (pixels: number, cores: number) => (pixels > ONE_THREAD_PIXELS && cores > 2 ? 2 : 1);
 
 /** ffmpeg's arguments for `input` at `kbps` at most, on a machine of `cores`. NV12 goes in as it is (no conversion in
- * ffmpeg); BGRA is converted there, and JPEGs decoded and converted. */
+ * ffmpeg); BGRA is converted there. JPEGs arrive with their length: raw MJPEG waits for the next picture to delimit
+ * this one, which can leave the last keystroke on a still page invisible indefinitely. */
 export function encoderArgs(input: Input, kbps: number, cores = navigator.hardwareConcurrency): string[] {
   const [w, h] = "raw" in input ? input.raw : "nv12" in input ? input.nv12 : input.jpeg;
   const from =
     "jpeg" in input
-      ? ["-f", "mjpeg", "-framerate", "30"]
+      ? ["-f", "mpjpeg", "-probesize", "32", "-r", String(LIVE_VIDEO_FPS)]
       : ["-f", "rawvideo", "-pix_fmt", "raw" in input ? "bgra" : "nv12", "-s", `${w}x${h}`, "-framerate", "30"];
   return [
     "-hide_banner", "-loglevel", "error", ...from, "-i", "pipe:0", "-an",
@@ -109,10 +111,17 @@ export function encoderArgs(input: Input, kbps: number, cores = navigator.hardwa
   ];
 }
 
+export function writeJpeg(pipe: { write(chunk: string | Uint8Array): void }, frame: Uint8Array): void {
+  pipe.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.byteLength}\r\n\r\n`);
+  pipe.write(frame);
+  pipe.write("\r\n");
+}
+
 /** One encoder: frames in with `put`, out to `onFrame` as they are made, one for one and in order, each with the time
  * it was put at. `stop` ends it. */
 export class X264 {
   private readonly proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+  private readonly multipart: boolean;
   private stopped = false;
   /** The times of the frames put and not yet out, and when each went in (performance.now()). */
   private readonly times: number[] = [];
@@ -120,6 +129,7 @@ export class X264 {
   readonly ended: Promise<string | undefined>;
 
   constructor(ffmpeg: string, input: Input, kbps: number, onFrame: (frame: Encoded, atMs: number) => void) {
+    this.multipart = "jpeg" in input;
     const proc = Bun.spawn([ffmpeg, ...encoderArgs(input, kbps)], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     this.proc = proc;
     const reader = new FlvReader((f) => {
@@ -143,7 +153,8 @@ export class X264 {
     this.times.push(atMs);
     this.putAt.push(performance.now());
     try {
-      this.proc.stdin.write(frame);
+      if (this.multipart) writeJpeg(this.proc.stdin, frame);
+      else this.proc.stdin.write(frame);
       void this.proc.stdin.flush();
     } catch {}
   }

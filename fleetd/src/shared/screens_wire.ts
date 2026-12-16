@@ -48,6 +48,7 @@ export const RECORDING_PART_BYTES = 512 * 1024;
 export const DEFAULT_RETENTION_DAYS = 30;
 export const DEFAULT_MAX_GB_PER_PROJECT = 20;
 export const SCREEN_WAIT_MINUTES = 30;
+export const LIVE_VIDEO_FPS = 60;
 export const THUMB_SIDE = 640;
 export const THUMB_EVERY_SECS = 20;
 export const SCREEN_STEPS_MAX = 64;
