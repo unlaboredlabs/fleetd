@@ -38,6 +38,7 @@ function fixture(ownerSlug = slug) {
   const rules: string[] = [];
   const tags = [...assignment.snapshotTags];
   const faults = { rulesStatus: 0, planless: false, truncated: false, checkRun: "", statusSha: "", rejectIntent: false };
+  const generated = { fault: "", merge: "" };
   const abort = new AbortController();
   const request: Request = async call => {
     calls.push(call);
@@ -66,10 +67,22 @@ function fixture(ownerSlug = slug) {
       if (path.startsWith("/rulesets")) return faults.rulesStatus ? { exitCode: 1, stderr: `HTTP ${faults.rulesStatus}`, stdout: "[]" } : answer(rules);
       if (path === "/rules/branches/main" && faults.planless) return { exitCode: 1, stderr: "HTTP 403",
         stdout: JSON.stringify({ message: "Upgrade to GitHub Pro or make this repository public to enable this feature." }) };
-      if (path === "/git/matching-refs/") return answer([
-        ...["main", ...(head ? [branch] : [])].map(ref => ({ ref: `refs/heads/${ref}`, object: { sha: gh.headOf(ref), type: "commit" } })),
-        ...tags.map(ref => ({ ref, object: { sha: assignment.base, type: "commit" } })),
-      ]);
+      if (path === "/git/matching-refs/") {
+        const refs = [
+          ...["main", ...(head ? [branch] : [])].map(ref => ({ ref: `refs/heads/${ref}`, object: { sha: gh.headOf(ref), type: "commit" } })),
+          ...tags.map(ref => ({ ref, object: { sha: assignment.base, type: "commit" } })),
+        ];
+        if (pull && head && main) {
+          refs.push({ ref: "refs/pull/1/head", object: { sha: generated.fault === "head" ? main : head, type: "commit" } });
+          if (generated.fault === "foreign") refs.push({ ref: "refs/pull/2/head", object: { sha: head, type: "commit" } });
+          if (!pull.merged) {
+            generated.merge = generated.fault === "parents" ? head : git(origin, ["commit-tree",
+              `${generated.fault === "tree" ? main : head}^{tree}`, "-p", main, "-p", head, "-m", "test merge"]);
+            refs.push({ ref: "refs/pull/1/merge", object: { sha: generated.merge, type: "commit" } });
+          }
+        }
+        return answer(refs);
+      }
       if (path.startsWith("/git/commits/")) {
         const sha = path.split("/").at(-1)!;
         return answer({ sha, tree: { sha: git(origin, ["rev-parse", `${sha}^{tree}`]) },
@@ -84,6 +97,7 @@ function fixture(ownerSlug = slug) {
       if (path.includes("/actions/workflows")) return answer({ total_count: 0, workflows: [] });
       if (path.startsWith("/pulls?")) return answer(pull ? [{ number: 1 }] : []);
       if (path === "/pulls/1" && pull) return answer({ ...gh.pullJson(1, pull), comments: 0, review_comments: 0,
+        merge_commit_sha: pull.merged ? pull.mergeSha : generated.fault === "identity" ? head : generated.merge,
         head: { ref: branch, sha: head, repo }, base: { ref: "main", sha: main, repo } });
       return answer([]);
     }
@@ -121,7 +135,7 @@ function fixture(ownerSlug = slug) {
     const reviews = withReviews(train, host);
     return { train, reviews };
   }
-  return { kit, bench, start, revision, records, writes, calls, rules, tags, abort, faults };
+  return { kit, bench, start, revision, records, writes, calls, rules, tags, abort, faults, generated };
 }
 
 test("verified transfer runs real review, sends blockers back internally, leases the same PR and verifies the reviewed merge", async () => {
@@ -160,6 +174,17 @@ test("verified transfer runs real review, sends blockers back internally, leases
   expect(JSON.stringify(calls)).not.toContain("private ");
   expect(records.at(-1)).toMatchObject({ event: "mergeVerified", head: repair.seal.head, tree: repair.seal.tree, merged: kit.gh.headOf("main") });
   train.stop();
+});
+
+test.each(["head", "foreign", "identity", "parents", "tree"])("holds an unverified PR ref (%s) before review", async fault => {
+  const trial = fixture();
+  await trial.start();
+  trial.generated.fault = fault;
+  const { seal, pack } = trial.revision();
+  await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
+  expect(trial.writes).toEqual(["push", "open"]);
+  expect(trial.kit.host.spawns).toHaveLength(0);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
 });
 
 test.each(["head", "treeDigest", "metadataSha256", "previous", "workflow"])("refuses mismatched %s before an external write", async field => {

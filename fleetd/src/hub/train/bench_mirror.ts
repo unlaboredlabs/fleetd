@@ -70,7 +70,19 @@ export class BenchMirror {
     const allowed = new Map(this.target.snapshotTags.map(tag => [tag, base]));
     allowed.set("refs/heads/main", main.commit.sha);
     if (expected) allowed.set(`refs/heads/${expected.branch}`, expected.head);
-    requireBench(Array.isArray(refs) && refs.length === allowed.size);
+    requireBench(Array.isArray(refs));
+    let preview: string | undefined;
+    if (expected?.number) {
+      allowed.set(`refs/pull/${expected.number}/head`, expected.head);
+      const mergeRef = `refs/pull/${expected.number}/merge`;
+      const generated = !landed && refs.find(ref => ref.ref === mergeRef);
+      if (generated) {
+        preview = generated.object.sha;
+        requireBench(oid(preview));
+        allowed.set(mergeRef, preview);
+      }
+    }
+    requireBench(refs.length === allowed.size);
     for (const ref of refs) {
       requireBench(ref.object.type === "commit" && allowed.get(ref.ref) === ref.object.sha && allowed.delete(ref.ref));
     }
@@ -102,7 +114,16 @@ export class BenchMirror {
       pull.comments === 0 && pull.review_comments === 0);
     empty(pull.labels);
     empty(await this.api(`/pulls/${expected.number}/reviews?per_page=1`));
-    if (!landed) return requireBench(pull.state === "open" && pull.merged === false && pull.base.sha === base);
+    if (!landed) {
+      requireBench(pull.state === "open" && pull.merged === false && pull.base.sha === base);
+      if (preview) {
+        requireBench(pull.merge_commit_sha === preview);
+        const commit = await this.api<Commit>(`/git/commits/${preview}`);
+        requireBench(commit.sha === preview && commit.tree.sha === expected.tree && commit.parents.length === 2 &&
+          commit.parents[0]?.sha === base && commit.parents[1]?.sha === expected.head);
+      }
+      return;
+    }
     requireBench(pull.state === "closed" && pull.merged === true && pull.merge_commit_sha === landed.sha);
     const merged = await this.api<Commit>(`/git/commits/${landed.sha}`);
     const parents = landed.method === "merge" ? [base, expected.head] : [base];
