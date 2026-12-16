@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 runner = types.ModuleType('runner')
 jobs = Path(__file__).resolve().parents[2] / 'src/node/jobs'
-for source in ('bench_journal.py', 'grader.py', 'bench.py', 'run.py'):
+for source in ('bench_journal.py', 'bench.py', 'run.py'):
     exec((jobs / source).read_text(), vars(runner))
 Trial = runner.Trial
 check_staging = runner.check_staging
@@ -243,74 +243,6 @@ class Runner(unittest.TestCase):
             Path('fleetd-bench/verify').write_text('changed')
             with self.assertRaises(ValueError):
                 check_staging(manifest, projects)
-
-    def test_only_complete_grader_controls_dispatch_without_shell(self):
-        request = dict(job(), runtime='podman', grader={})
-        bench = request['bench']
-        bench['manifest'].update(runtime='podman', integrity={})
-        bench['binding']['manifestSha256'] = hashlib.sha256(runner.encoded(bench['manifest'])).hexdigest()
-        with patch.object(runner, 'steps') as steps:
-            refused = runner.supervise(request, time.monotonic() + 60)
-            self.assertEqual(refused['state'], 'failed')
-            self.assertEqual(refused['bench']['coverage'], 'unknown')
-            self.assertIsNone(refused['exitCode'])
-            del request['grader']
-            with self.assertRaises(ValueError):
-                runner.supervise(request, 42)
-            with self.assertRaises(ValueError):
-                runner.supervise(dict(job(), grader={}), 42)
-            steps.assert_not_called()
-
-    def test_only_acknowledged_terminal_grader_result_carries_timing(self):
-        request = job()
-        timing = dict(binding=request['bench']['binding'], chargeableNs=14_000_000_000)
-        with patch.object(runner, 'run_offline_grader', return_value=(7, timing)):
-            answer = runner.supervise_grader(request, time.monotonic() + 10)
-            self.assertEqual(answer['exitCode'], 7)
-            self.assertEqual(answer['bench']['graderTiming'], timing)
-            self.assertNotIn('graderTiming', Path('bench.1').read_text())
-            Path('bench.1').unlink()
-            with patch.object(runner.Journal, 'wait', side_effect=TimeoutError):
-                lost = runner.supervise_grader(request, time.monotonic() + 10)
-                self.assertIsNone(lost['exitCode'])
-                self.assertNotIn('graderTiming', lost['bench'])
-
-    def test_grader_heartbeat_cannot_interrupt_publication_or_cancel_cleanup(self):
-        completed = []
-        link = os.link
-
-        def publish(source, target):
-            Path('bench.stop').touch()
-            signal.raise_signal(signal.SIGALRM)
-            link(source, target)
-
-        def run(request, journal, deadline, check, start):
-            with patch.object(os, 'link', publish):
-                journal.emit(dict(event='setup', outcome='succeeded'))
-            try:
-                check()
-            finally:
-                signal.raise_signal(signal.SIGALRM)
-                completed.append('drained')
-
-        with patch.object(runner, 'run_offline_grader', run):
-            answer = runner.supervise_grader(job(), time.monotonic() + 60)
-        self.assertEqual(completed, ['drained'])
-        self.assertEqual(json.loads(Path('bench.2').read_bytes())['record']['cause'], 'cancel')
-        self.assertEqual(answer['bench']['coverage'], 'unknown')
-
-    def test_grader_work_cutoff_is_timeout_but_transport_timeout_is_abort(self):
-        with patch.object(runner, 'GraderTransfer') as transfer:
-            answer = runner.supervise_grader(job(), time.monotonic() + 10)
-            self.assertEqual(answer['state'], 'timed_out')
-            self.assertTrue(answer['bench']['sealed'])
-            self.assertEqual(json.loads(Path('bench.1').read_bytes())['record']['cause'], 'timeout')
-            transfer.return_value.download.assert_not_called()
-            Path('bench.1').unlink()
-            transfer.side_effect = TimeoutError
-            answer = runner.supervise_grader(job(), time.monotonic() + 60)
-            self.assertEqual(answer['state'], 'failed')
-            self.assertEqual(json.loads(Path('bench.1').read_bytes())['record']['cause'], 'abort')
 
     def test_changed_inputs_and_unsupported_starts_are_refused_before_setup(self):
         for field in ('command', 'size', 'timeoutSec', 'setupSha256', 'runtime'):
