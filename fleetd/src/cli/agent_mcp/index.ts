@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newCallId } from "../../shared/lead_once.ts";
 import { VERSION } from "../../shared/version.ts";
+import { CODE_CHECKOUT } from "../../shared/lean_writer.ts";
+import { codeQuestion, codeTool } from "./code_question.ts";
 import { checkArguments } from "./check.ts";
 import { at, isObject, rustJson } from "./json.ts";
 import { browserResult, errorResult, toolResult, type ToolResult } from "./results.ts";
@@ -84,6 +86,7 @@ export interface LeadDeps {
   tmp?: string;
   /** `FLEETD_MONITOR_SOCK`: unix socket on the session host for the `monitor` tool. */
   monitorSock?: string;
+  checkout?: string;
   send: (socket: string, frame: Call) => Promise<Record<string, unknown>>;
 }
 
@@ -95,6 +98,7 @@ export const envDeps = (): LeadDeps => ({
   cwd: process.cwd(),
   tmp: process.env.TMPDIR || tmpdir(),
   monitorSock: process.env[MONITOR_SOCK_ENV],
+  checkout: process.env[CODE_CHECKOUT],
   send: (socket, frame) => sendToNode(socket, frame, NODE_TIMEOUT_MS),
 });
 
@@ -250,6 +254,7 @@ export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolRe
 
 async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   const name = at(params, "name");
+  if (role === "worker" && deps.checkout && name === codeTool.name) return codeQuestion(deps.checkout, at(at(params, "arguments"), "symbol"));
   let call: Call;
   try {
     call = callOf(role, typeof name === "string" ? name : "", at(params, "arguments"));
@@ -311,9 +316,12 @@ export async function handle(role: Role, message: unknown, deps: LeadDeps): Prom
     case "ping":
       result = {};
       break;
-    case "tools/list":
-      result = toolList(role);
+    case "tools/list": {
+      const list = toolList(role);
+      if (role === "worker" && deps.checkout) list.tools.push(codeTool);
+      result = list;
       break;
+    }
     case "tools/call":
       result = await toolCall(role, message.params, deps);
       break;
