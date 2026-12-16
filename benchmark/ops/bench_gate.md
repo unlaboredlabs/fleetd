@@ -45,6 +45,41 @@ checkpoint matching the exact sequence and digest of `ready` before replying;
 socket failure or refusal is fatal to the supervised trial. The local journal
 and the standalone invocation alone provide no such durability guarantee.
 
+### Hosted journal profile (not qualification)
+
+Only the authorized hosted job service selects `BENCH_JOB_RUNNER` instead of
+`JOB_RUNNER`. Use the same `--spool` invocation and private fresh directory.
+Supply the original size, timeout and admission deadline, plus `bench` with
+`binding` (workspaceId, botId, attemptRef, jobId, allocationId, manifestSha256)
+and the approved `manifest` in its original JSON property order. The service
+owns approval, immutable reference matching and allocation identity. The
+guest rechecks the digest, job bytes, ordered inputs and runtime before setup.
+The root owner requires private writable cgroup v2 subgroups and stays outside
+them. Setup must be trusted, pinned, and must not start external services.
+
+`lifecycle` observes the outer Bash command, not any inner grader. `native`
+also requires the staging above, an unused service account pair, an empty
+journal location and a `fleetd-qa`-private `/var/lib/fleetd-bench/policy.json`.
+The manifest pins the exact node, gate, verifier and policy bytes, trial ID
+and entire project mapping; the controller must still enforce the assignment.
+Podman and integrity requests are refused. Neither mode provides network
+isolation, per-turn process attestation or control over external user scopes.
+The empty observation covers the local trial cgroup only.
+
+The owner publishes `bench.<seq>` from 1, each a single UTF-8 JSON line
+`{binding,seq,previous,record}` including LF. `previous` is the preceding
+raw line's lowercase SHA-256 or null. Read contiguous files only. After durable
+off-computer commit, atomically replace `bench.ack` with `{seq,digest}` for
+the last committed line. The owner pauses emission at gate ready and final
+seal until the exact acknowledgment, at most 20 seconds within the job budget.
+Supervised jobs reserve the last quarter of the remaining budget (at most
+five seconds) for local shutdown, including up to three seconds for node and
+gate drain. A timeout seal can be durable while coverage remains unknown.
+Touch `bench.stop` best-effort on cancellation, never wait for the guest to
+finish. Require a matching final `result.bench` checkpoint and complete
+coverage; preserve the prefix and report unknown on gaps or loss. This is
+journal coverage, never proof that every expected workload ran or stopped.
+
 One JSON line on stdin, cwd `/`, clean environment, 30 seconds. Fields:
 `trialId`, `repoId`, `projectId`, `path` (absolute checkout), `generation`
 (UUID), `taskId`, `attempt` (integer), `parentTaskId`, `sessionId`, `runId`,

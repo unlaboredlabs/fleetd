@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import bench from "../node/jobs/bench.py" with { type: "text" };
+import journal from "../node/jobs/bench_journal.py" with { type: "text" };
 import runner from "../node/jobs/run.py" with { type: "text" };
 import type { JobAck, JobRecord, JobRunInput } from "./contracts.ts";
 import { ToolError } from "./errors.ts";
@@ -8,6 +10,7 @@ export type { JobAck, JobRecord, JobReceipts } from "./contracts.ts";
 export type JobInput = Omit<JobRunInput, "projectRef">;
 export type JobResult = Pick<JobRecord, "exitCode" | "outputTail" | "ack"> & { state: "succeeded" | "failed" | "timed_out" };
 export const JOB_RUNNER = runner;
+export const BENCH_JOB_RUNNER = `${journal}\n${bench}\n${runner}`;
 export const MAX_INPUT_BYTES = 16 << 20;
 export const MAX_SECRET_BYTES = 1 << 20;
 export const MAX_TIMEOUT_SEC = 86400;
