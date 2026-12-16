@@ -137,6 +137,7 @@ export class Storage {
   }
 
   async dropScratch(owner: string): Promise<void> {
+    if (this.held(owner)) throw new Error(`Storage held by ${owner}`);
     const kept: unknown[] = [];
     for (const entry of this.entries(owner)) {
       if (entry.kind !== "scratch" && entry.kind !== "home") continue;
