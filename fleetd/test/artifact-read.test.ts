@@ -2,16 +2,74 @@
 // a task reads back a report another task published in its project, newest or one version; a task of another project
 // can't, and a report past the cap comes cut, with a note saying so.
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { handle, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
 import { registerLeadCalls } from "../src/hub/artifacts/calls.ts";
 import { ARTIFACT_READ_CAP } from "../src/hub/artifacts/index.ts";
 import { leadBy, leadCalls } from "../src/hub/lead_calls/index.ts";
 import { checkCall } from "../src/hub/lead_calls/policy.ts";
 import type { CallerAgent, LeadCall } from "../src/hub/leads/seams.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
+import { artifactPage } from "../src/shared/artifact_page.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const REPORT = "# Sweep\n\nThree crates are behind:\n\n- tokio 1.40\n- axum 0.7\n- serde 1.0.200\n";
+
+test("ranges stop on UTF-8 boundaries and never return a stuck cursor", () => {
+  expect(artifactPage("a🐝", { length: 4 })).toEqual({ content: "a", offset: 0, total: 5, next: 1, truncated: true });
+  expect(artifactPage("a🐝", { offset: 1 })).toEqual({ content: "🐝", offset: 1, total: 5, next: null });
+  expect(() => artifactPage("a🐝", { offset: 2 })).toThrow("character boundary");
+  expect(() => artifactPage("a🐝", { offset: 1, length: 2 })).toThrow("cannot fit");
+  expect(() => artifactPage("a🐝", { offset: 0, save: true })).toThrow("without offset");
+});
+
+test("agent-mcp returns an intact 16,866-byte report and reads larger reports by byte cursor or local file", async () => {
+  const { hub, home, done } = testHub();
+  try {
+    registerLeadCalls(hub);
+    const caller = { projectRef: PROJECT, by: leadBy(PROJECT), agent: { kind: "lead" } as const };
+    const deps: LeadDeps = {
+      pwd: home,
+      cwd: home,
+      tmp: home,
+      sock: "unused",
+      thread: "lead",
+      send: async (_, frame) => {
+        const call = frame.call as LeadCall;
+        return { result: await leadCalls(hub).handler(call.op)!(caller, call) };
+      },
+    };
+    const read = async (options: Record<string, unknown>) => {
+      const params = { name: "artifact_read", arguments: { name: "probe", ...options } };
+      const out = await handle("worker", { jsonrpc: "2.0", id: 1, method: "tools/call", params }, deps) as { result: { content: { text: string }[]; isError: boolean } };
+      expect(out.result.isError).toBe(false);
+      return JSON.parse(out.result.content[0]!.text);
+    };
+    const probe = "a".repeat(8430) + "middle" + "b".repeat(8430);
+    const source = "🐝café\r\n".repeat(10000);
+    for (const content of [probe, source]) {
+      await leadCalls(hub).handler("artifact_publish")!(caller, { op: "artifact_publish", name: "probe", title: "Probe", content } as LeadCall);
+    }
+    expect((await read({ version: 1 })).content).toBe(probe);
+    let assembled = "";
+    for (let offset = 0; ; ) {
+      const page = await read({ version: 2, offset, length: 4096 });
+      expect(page.total).toBe(Buffer.byteLength(source));
+      expect(page.offset).toBe(offset);
+      assembled += page.content;
+      if (page.next === null) break;
+      expect(page.next).toBeGreaterThan(offset);
+      offset = page.next;
+    }
+    expect(assembled).toBe(source);
+    const saved = await read({ save: true });
+    expect(saved.content).toBeUndefined();
+    expect(readFileSync(saved.path, "utf8")).toBe(source);
+  } finally {
+    done();
+  }
+});
 
 test("an agent reads its bot's artifacts, whoever published them, and only those", async () => {
   const { hub, done } = testHub();
