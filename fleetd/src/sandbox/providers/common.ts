@@ -104,7 +104,7 @@ export interface Provider {
   /** Creates a box from `template`; the same `key` again answers the same box. */
   create(o: CreateOptions): Promise<Box>;
   /** Deletes the box and its data; a box already gone is no error. */
-  destroy(id: string, o?: { signal?: AbortSignal }): Promise<void>;
+  destroy(id: string, o?: { signal?: AbortSignal; confirmed?: (state: "absent" | "delete_acknowledged") => void }): Promise<void>;
   /** fleetd's own boxes in the account (label `fleetd`), whatever their state: for the leak sweep and Settings' Test. */
   list(o?: { signal?: AbortSignal }): Promise<Box[]>;
   /** Starts a detached command, with no time limit and no stdin; resolves once it runs. */

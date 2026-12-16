@@ -1,6 +1,45 @@
-/* PixelStrip.tsx: StateGlyph's square cells, a size up, in a strip. Every cell is always there, barely, so nothing
-   shifts; a lit one is in full. Light is the only moving part. At work, the text's own colour; waiting, a quieter one
-   (the row sets it). */
+.working,
+.waiting {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 14px;
+  gap: 2px;
+  color: var(--text);
+}
+.waiting {
+  gap: 3px;
+  color: var(--quiet);
+}
+.working > span,
+.waiting > span {
+  width: 3px;
+  height: 10px;
+  border-radius: 0.5px;
+  background: currentColor;
+}
+.working > span {
+  height: 12px;
+  animation: wave 1.2s ease-in-out -0.6s infinite;
+}
+.working > :first-child {
+  animation-delay: -1s;
+}
+.working > :last-child {
+  animation-delay: -0.2s;
+}
+@keyframes wave {
+  0%,
+  100% {
+    transform: scaleY(0.25);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
 .strip {
   --cell: 3px;
   --gap: 1px;
@@ -25,6 +64,15 @@
   opacity: 0.85;
 }
 @media (prefers-reduced-motion: reduce) {
+  .working > span {
+    animation: none;
+  }
+  .working > :first-child {
+    transform: scaleY(0.5);
+  }
+  .working > :last-child {
+    transform: scaleY(0.75);
+  }
   .cell {
     transition: none;
   }

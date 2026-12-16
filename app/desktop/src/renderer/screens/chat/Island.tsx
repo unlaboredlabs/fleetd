@@ -1,22 +1,21 @@
 // The island over the composer (W651): one small glass capsule, centred in the band, as wide as what it says. What the
 // lead does now, in words only when they say more than its avatar's motion does ("Reading `rounding.ts`", never a bare
 // "Thinking"), but never while the bot stands in the reply's place (WakeRow.tsx) or on the lead's own turns: those
-// leave the band as it is; its glyph alone, still, only offline beside the composer's held Stop; a glyph per agent at
-// work (three at most, those waiting on you first, in the attention color) and how many;
+// leave the band as it is; its glyph alone, still, only offline beside the composer's held Stop;
 // a red dot while main is red. Nothing to say, nothing drawn. A click (or Enter) opens a card above it: main's
 // reason in full, a row per agent (live/Lanes), and the count of the agents' DMs, a way to Activity's log of them; a
 // second click, a press outside or Escape closes it. With none of those (the lead's step alone), it is no button. A file name too long for the room is cut once, in the middle.
 import { useId, useLayoutEffect, useRef, useState, useEffect } from "react";
 import { useSteady } from "../../../shared/steady";
 import { cx, InlineCode, StateGlyph, Text } from "../../ui";
-import { useData, useDataIf, useToolQuery } from "../../src/data/react";
+import { useData, useToolQuery } from "../../src/data/react";
 import { leadLaneId, selectLeadAtWork } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { useDmTotal } from "../dms/hooks";
 import { countWords } from "../dms/count";
 import { HubText } from "../projects/HubText";
 import { panelRoute, toHash } from "../shell/routes";
-import { Lanes, middleEllipsis, PixelStrip, selectStrip, sparkAt, stripHeadline, useNow, type Strip, type StripAgent } from "../live";
+import { AgentMark, Lanes, middleEllipsis, selectStrip, stripHeadline, type Strip } from "../live";
 import { leadDoing, sentenceCase } from "./activity";
 import type { ProjectRef } from "./slots";
 import s from "./island.module.css";
@@ -25,9 +24,6 @@ import { useOwnTurnIn, useWake } from "./wake";
 
 /** Steps the lead's avatar already says by its motion: the island says nothing for them. */
 const BARE = new Set(["working", "thinking", "writing"]);
-
-/** How many 2 s buckets the pill's strip of work shows. */
-const PILL_COLS = 6;
 
 /** The whole fleet's agents list: the card's rows for the agents a trimmed board leaves off (live/strip.ts offBoard). */
 const ALL_AGENTS = {} as const;
@@ -190,12 +186,9 @@ function FitName({ name }: { name: string }) {
   );
 }
 
-/** The agents in play, in words: how many want you, how many are at work after a strip of their work together (each
- * column their average 2 s), how many wait after a still dot. The figures are plain text in tabular numerals: a
- * change swaps the digit, nothing moves, replays or flashes; the strip steps once a bucket, the beat of the work. */
 function Fleet({ strip }: { strip: Strip }) {
   const attention = strip.lanes.filter((a) => a.group === "attention").length;
-  const working = strip.lanes.filter((a) => a.group === "working");
+  const working = strip.lanes.filter((a) => a.group === "working").length;
   const waiting = strip.lanes.filter((a) => a.group === "waiting").length;
   return (
     <span className={s.fleet}>
@@ -206,16 +199,16 @@ function Fleet({ strip }: { strip: Strip }) {
           <span className={s.word}>{attention === 1 ? "needs you" : "need you"}</span>
         </span>
       ) : null}
-      {working.length > 0 ? (
+      {working > 0 ? (
         <span className={s.part}>
-          <WorkStrip working={working} />
-          <span className={s.count}>{working.length}</span>
+          <AgentMark state="working" className={s.mark} />
+          <span className={s.count}>{working}</span>
           <span className={s.word}>working</span>
         </span>
       ) : null}
       {waiting > 0 ? (
         <span className={cx(s.part, s.waitingPart)}>
-          <span className={s.dot} aria-hidden />
+          <AgentMark state="waiting" className={s.mark} />
           <span className={s.count}>{waiting}</span>
           <span className={s.word}>waiting</span>
         </span>
@@ -228,15 +221,6 @@ function Fleet({ strip }: { strip: Strip }) {
       ) : null}
     </span>
   );
-}
-
-/** The pill's strip of work: the agents' work together, on average, in each of the last buckets, slid on by the second. */
-function WorkStrip({ working }: { working: readonly StripAgent[] }) {
-  const skew = useDataIf((d) => d?.live.skewMs ?? 0);
-  const now = useNow(true) + skew;
-  const each = working.flatMap((a) => (a.spark === undefined ? [] : [sparkAt(a.spark, now, PILL_COLS)]));
-  const samples = Array.from({ length: PILL_COLS }, (_, i) => (each.length === 0 ? 0 : each.reduce((sum, e) => sum + (e[i] ?? 0), 0) / each.length));
-  return <PixelStrip kind="work" samples={samples} cols={PILL_COLS} className={s.strip} />;
 }
 
 /** What wants attention: one block in the attention colour. */

@@ -254,6 +254,7 @@ import m250 from "../hub/store/migrations/202612151808_remove_project_computer.s
 import m251 from "../hub/store/migrations/202612161556_task_spawn_key.sql" with { type: "text" };
 import m252 from "../hub/store/migrations/202612161621_jobs.sql" with { type: "text" };
 import m253 from "../hub/store/migrations/202612161632_ci_waits_progress.sql" with { type: "text" };
+import m254 from "../hub/store/migrations/202612161835_job_attempts.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -510,4 +511,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612161556_task_spawn_key", sql: m251 },
   { name: "202612161621_jobs", sql: m252 },
   { name: "202612161632_ci_waits_progress", sql: m253 },
+  { name: "202612161835_job_attempts", sql: m254 },
 ];

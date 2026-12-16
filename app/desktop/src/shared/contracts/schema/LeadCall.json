@@ -2590,6 +2590,10 @@
               "const": "job_run",
               "type": "string"
             },
+            "attemptRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
             "size": {
               "type": "string",
               "description": "CPUs/GB, e.g. 8/16."
@@ -2625,6 +2629,13 @@
             "sealedSecret": {
               "type": "string",
               "description": "Instead of secretName: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+            },
+            "sealedSetupSecret": {
+              "type": "string",
+              "description": "Setup only: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+            },
+            "runtime": {
+              "const": "podman"
             }
           },
           "required": [
@@ -2642,13 +2653,16 @@
               "const": "job_show",
               "type": "string"
             },
+            "attemptRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
             "jobId": {
               "type": "string"
             }
           },
           "required": [
-            "op",
-            "jobId"
+            "op"
           ]
         },
         {

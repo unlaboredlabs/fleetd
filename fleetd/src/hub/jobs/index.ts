@@ -1,6 +1,6 @@
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { type JobInput, type JobRecord, type JobResult, validateJob } from "../../shared/jobs.ts";
+import { decodeJobAck, type JobAck, type JobInput, type JobRecord, type JobResult, validateAttemptRef, validateJob } from "../../shared/jobs.ts";
 import type { Hub } from "../api/hub.ts";
 import { unknownProject } from "../api/refusals.ts";
 import { every } from "../serve/every.ts";
@@ -10,18 +10,23 @@ import { projectSet } from "../vault/deliver.ts";
 import { vault } from "../vault/index.ts";
 import { openRawToHub } from "../vault/items.ts";
 
-type Launch = Omit<JobInput, "secretName" | "sealedSecret"> & { timeoutSec: number };
+type Launch = Omit<JobInput, "secretName" | "sealedSecret" | "sealedSetupSecret"> & { timeoutSec: number };
 
 export interface JobPort {
-  launch(project: ProjectRef, jobId: string, input: Launch, secret?: Uint8Array): Promise<void>;
+  launch(project: ProjectRef, jobId: string, input: Launch, secret?: Uint8Array, setupSecret?: Uint8Array): Promise<void>;
   release(project: ProjectRef, jobId: string): Promise<number | null>;
 }
 
 type Target = ProjectRef & { jobId: string };
 const target = "machine_id AS machineId, project_id AS projectId, job_id AS jobId";
-const fields = `job_id AS jobId, state, size, created_at AS createdAt, started_at AS startedAt,
+type Row = Omit<JobRecord, "ack"> & { ack: string };
+const fields = `job_id AS jobId, attempt_ref AS attemptRef, ack, state, size, created_at AS createdAt, started_at AS startedAt,
   stopped_at AS stoppedAt, exit_code AS exitCode, output_tail AS outputTail, cost_usd AS costUsd`;
 const timeout = { state: "timed_out", exitCode: null, outputTail: "" } as const;
+
+function record({ ack, ...job }: Row): JobRecord {
+  return ack === "{}" ? job : { ...job, ack: JSON.parse(ack) };
+}
 
 function variable(hub: Hub, project: ProjectRef, name: string, jobId: string): Uint8Array {
   const service = vault(hub);
@@ -50,40 +55,52 @@ export class Jobs {
     });
   }
 
-  show(project: ProjectRef, jobId: string): JobRecord {
-    const row = this.hub.db.conn.query<JobRecord, string[]>(
-      `SELECT ${fields} FROM model_free_jobs WHERE machine_id = ? AND project_id = ? AND job_id = ?`,
-    ).get(project.machineId, project.projectId, jobId);
+  private find(project: ProjectRef, key: "job_id" | "attempt_ref", value: string): Row | null {
+    return this.hub.db.conn.query<Row, string[]>(
+      `SELECT ${fields} FROM model_free_jobs WHERE machine_id = ? AND project_id = ? AND ${key} = ?`,
+    ).get(project.machineId, project.projectId, value);
+  }
+
+  show(project: ProjectRef, jobId: unknown, attemptRef?: unknown): JobRecord {
+    if ((jobId === undefined) === (attemptRef === undefined)) throw new ToolError("invalid", "Give exactly one jobId or attemptRef.");
+    const row = attemptRef === undefined ? this.find(project, "job_id", String(jobId)) : this.find(project, "attempt_ref", validateAttemptRef(attemptRef));
     if (!row) throw new ToolError("not_found", "No such job in this bot.");
-    return row;
+    return record(row);
   }
 
   list(project: ProjectRef): JobRecord[] {
-    return this.hub.db.all<JobRecord>(
+    return this.hub.db.all<Row>(
       `SELECT ${fields} FROM model_free_jobs WHERE machine_id = ? AND project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 50`,
       [project.machineId, project.projectId],
-    );
+    ).map(record);
   }
 
   async run(project: ProjectRef, request: unknown): Promise<JobRecord> {
     if (!this.port) throw new ToolError("invalid", "Jobs need fleetd's computers. This workspace has none connected.");
-    const { secretName, sealedSecret, ...input } = validateJob(request);
+    const { attemptRef = crypto.randomUUID(), secretName, sealedSecret, sealedSetupSecret, ...input } = validateJob(request);
     const bot = store(this.hub).projectGet(project);
     if (!bot || bot.archivedAt !== undefined) throw unknownProject(project);
+    const existing = this.find(project, "attempt_ref", attemptRef);
+    if (existing) return record(existing);
     const jobId = crypto.randomUUID();
-    const secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;
+    const setupSecret = sealedSetupSecret ? openRawToHub(this.hub, sealedSetupSecret) : undefined;
+    let secret: Uint8Array | undefined;
     try {
+      secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;
       const now = this.hub.clock.now();
-      this.hub.db.conn.query(`INSERT INTO model_free_jobs(job_id, machine_id, project_id, state, size, created_at, deadline_ms)
-        VALUES (?, ?, ?, 'starting', ?, ?, ?)`).run(jobId, project.machineId, project.projectId, input.size, isoMs(now), now + input.timeoutSec * 1000);
+      const admitted = this.hub.db.conn.query(`INSERT INTO model_free_jobs(job_id, machine_id, project_id, attempt_ref, state, size, created_at, deadline_ms)
+        VALUES (?, ?, ?, ?, 'starting', ?, ?, ?) ON CONFLICT(machine_id, project_id, attempt_ref) DO NOTHING`)
+        .run(jobId, project.machineId, project.projectId, attemptRef, input.size, isoMs(now), now + input.timeoutSec * 1000);
+      if (!admitted.changes) return this.show(project, undefined, attemptRef);
       try {
-        await this.port.launch(project, jobId, input, secret);
+        await this.port.launch(project, jobId, input, secret, setupSecret);
       } catch {
         await this.finish(jobId, { state: "failed", exitCode: null, outputTail: "Could not launch the job." });
         throw new ToolError("failed", `Could not launch job ${jobId}.`);
       }
     } finally {
       secret?.fill(0);
+      setupSecret?.fill(0);
     }
     return this.show(project, jobId);
   }
@@ -91,6 +108,12 @@ export class Jobs {
   started(jobId: string): void {
     this.hub.db.conn.query("UPDATE model_free_jobs SET state = 'running', started_at = ? WHERE job_id = ? AND state = 'starting'")
       .run(isoMs(this.hub.clock.now()), jobId);
+  }
+
+  acknowledge(jobId: string, ack: JobAck): void {
+    const checked = decodeJobAck(ack);
+    if (checked) this.hub.db.conn.query("UPDATE model_free_jobs SET ack = json_patch(ack, ?) WHERE job_id = ? AND stopped_at IS NULL")
+      .run(JSON.stringify(checked), jobId);
   }
 
   async cancel(project: ProjectRef, jobId: string): Promise<JobRecord> {
@@ -101,11 +124,20 @@ export class Jobs {
 
   async finish(jobId: string, result: JobResult | { state: "cancelled"; exitCode: null; outputTail: "" }): Promise<void> {
     const outputTail = result.outputTail.slice(-16384);
+    const ack = decodeJobAck("ack" in result ? result.ack : undefined);
+    const stopCause = result.state === "cancelled" ? "cancel" : result.state === "timed_out" ? "timeout"
+      : ack?.stopCause ?? (result.exitCode === null ? "lost" : "exit");
+    const evidence = JSON.stringify({ ...ack, stopCause });
     const row = this.hub.db.conn.query<Target, (string | number | null)[]>(`UPDATE model_free_jobs
-      SET state = ?, stopped_at = ?, exit_code = ?, output_tail = ? WHERE job_id = ? AND stopped_at IS NULL RETURNING ${target}`)
-      .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, outputTail, jobId);
-    if (row) await this.release(row);
-    else if (outputTail) {
+      SET state = ?, stopped_at = ?, exit_code = ?, output_tail = ?, ack = json_patch(ack, ?)
+      WHERE job_id = ? AND stopped_at IS NULL RETURNING ${target}`)
+      .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, outputTail, evidence, jobId);
+    if (row) return this.release(row);
+    if (result.state === "timed_out" && ack) {
+      this.hub.db.conn.query(`UPDATE model_free_jobs SET ack = json_patch(ack, ?)
+        WHERE job_id = ? AND state = 'timed_out' AND json_extract(ack, '$.finalAt') IS NULL`).run(evidence, jobId);
+    }
+    if (outputTail) {
       this.hub.db.conn.query("UPDATE model_free_jobs SET output_tail = ? WHERE job_id = ? AND state = 'timed_out' AND output_tail = ''")
         .run(outputTail, jobId);
     }

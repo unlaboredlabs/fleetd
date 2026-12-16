@@ -3,6 +3,11 @@
     "JobRunInput": {
       "type": "object",
       "properties": {
+        "attemptRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Unique in this bot. A retry with the same reference returns the original job."
+        },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef"
         },
@@ -41,6 +46,13 @@
         "sealedSecret": {
           "type": "string",
           "description": "Instead of secretName: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+        },
+        "sealedSetupSecret": {
+          "type": "string",
+          "description": "Setup only: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+        },
+        "runtime": {
+          "const": "podman"
         }
       },
       "required": [
@@ -67,9 +79,76 @@
         "jobId"
       ]
     },
+    "JobLookup": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
+            "jobId": { "type": "string" }
+          },
+          "required": ["projectRef", "jobId"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
+            "attemptRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
+          },
+          "required": ["projectRef", "attemptRef"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "JobAck": {
+      "type": "object",
+      "properties": {
+        "setupSha256": { "type": "string" },
+        "setupOutcome": { "type": "string", "enum": ["succeeded", "failed", "timed_out"] },
+        "commandStartedAt": { "type": "string" },
+        "commandExitedAt": { "type": "string" },
+        "commandExitCode": { "type": "integer" },
+        "processesGone": { "type": "boolean" },
+        "finalAt": { "type": "string" },
+        "lastContactAt": { "type": "string" },
+        "stopCause": { "type": "string", "enum": ["exit", "timeout", "cancel", "lost"] }
+      }
+    },
+    "JobReceipts": {
+      "type": "object",
+      "properties": {
+        "allocated": {
+          "type": ["object", "null"],
+          "properties": {
+            "computerRef": { "type": "string" },
+            "size": { "type": "string" },
+            "at": { "type": "string" }
+          },
+          "required": ["computerRef", "size", "at"]
+        },
+        "releaseRequestedAt": { "type": ["string", "null"] },
+        "stoppedAt": { "type": ["string", "null"] },
+        "stopCause": { "type": ["string", "null"] },
+        "billingEndedAt": { "type": ["string", "null"] },
+        "physical": {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "enum": ["unknown", "absent", "delete_acknowledged"] },
+            "at": { "type": ["string", "null"] }
+          },
+          "required": ["state", "at"]
+        }
+      },
+      "required": ["allocated", "releaseRequestedAt", "stoppedAt", "stopCause", "billingEndedAt", "physical"]
+    },
     "JobRecord": {
       "type": "object",
       "properties": {
+        "attemptRef": { "type": "string" },
+        "ack": { "$ref": "#/$defs/JobAck" },
+        "receipts": { "$ref": "#/$defs/JobReceipts" },
         "jobId": {
           "type": "string"
         },
@@ -12104,7 +12183,7 @@
           "$ref": "#/$defs/JobOutput"
         },
         "job_show.input": {
-          "$ref": "#/$defs/JobTarget"
+          "$ref": "#/$defs/JobLookup"
         },
         "job_show.output": {
           "$ref": "#/$defs/JobOutput"

@@ -25,6 +25,18 @@ const create = (p: Provider, key = "sess-1", labels: Record<string, string> = { 
 
 for (const id of ["boat"] as const) {
   describe(id, () => {
+    test("delete acknowledgment and confirmed absence are distinct, and refusal confirms neither", async () => {
+      const { s: server, p: client } = make(id);
+      const box = await create(client);
+      const confirmations: string[] = [];
+      const options = { confirmed: (state: string) => confirmations.push(state) };
+      await client.destroy(box.id, options);
+      await client.destroy(box.id, options);
+      server.fail({ path: /DELETE \/api\/v1\/sandboxes/, status: 403, body: { message: "refused" } });
+      await expect(client.destroy(box.id, options)).rejects.toThrow();
+      expect(confirmations).toEqual(["delete_acknowledged", "absent"]);
+    });
+
     test("a cancelled port lookup never opens the guest socket even when the lookup answers", async () => {
       const release = new AbortController();
       let dials = 0;

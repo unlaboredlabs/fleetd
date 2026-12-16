@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { MAX_INPUT_BYTES, sha256, validateJob } from "../shared/jobs.ts";
+import { MAX_INPUT_BYTES, sha256, validateAttemptRef, validateJob } from "../shared/jobs.ts";
 import { envDeps, sendCall } from "./agent_mcp/index.ts";
 import { at } from "./agent_mcp/json.ts";
 import { ArgError, parse, type Parsed } from "./args.ts";
@@ -44,18 +44,24 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
   const args = parse(rest, {
     positionals: true,
     options: verb === "run" ? {
-      ...options, size: "str", setup: "str", "setup-sha256": "str", command: "str", timeout: "str",
-      input: "multi", "secret-file": "str", "secret-name": "str",
-    } : options,
+      ...options, ref: "str", size: "str", setup: "str", "setup-sha256": "str", command: "str", timeout: "str",
+      input: "multi", "secret-file": "str", "secret-name": "str", "setup-secret-file": "str", runtime: "str",
+    } : verb === "show" ? { ...options, ref: "str" } : options,
   });
   if (args instanceof ArgError) throw args;
   if (verb !== "run" && verb !== "show" && verb !== "cancel" && verb !== "list") throw new ArgError("Expected run, show, list or cancel.");
+  if (verb === "show" && args.has("ref")) {
+    if (args.positionals.length) throw new ArgError("Give one job id or --ref, not both.");
+    const attemptRef = validateAttemptRef(args.str("ref"));
+    return (await connect(args))("job_show", { attemptRef });
+  }
   const target = verb === "show" || verb === "cancel";
   if (args.positionals.length !== (target ? 1 : 0)) throw new ArgError(target ? "Give one job id." : "Unexpected positional argument.");
   if (verb !== "run") return (await connect(args))(`job_${verb}`, target ? { jobId: args.positionals[0] } : {});
   const setup = args.str("setup");
   if (!setup || !args.has("setup-sha256")) throw new ArgError("Give --setup and --setup-sha256.");
   const secret = args.str("secret-file");
+  const setupSecret = args.str("setup-secret-file");
   if (secret !== undefined && args.has("secret-name")) throw new ArgError("Choose --secret-file or --secret-name, not both.");
   let remaining = MAX_INPUT_BYTES;
   const files = args.multi("input").map((given) => {
@@ -68,12 +74,17 @@ export async function jobRequest(argv: string[]): Promise<unknown> {
   const input = validateJob({
     size: args.str("size"), setup: read(setup, 1 << 20).toString("utf8"), setupSha256: args.str("setup-sha256"),
     command: args.str("command"), timeoutSec: args.has("timeout") ? Number(args.str("timeout")) : undefined,
-    files, secretName: args.str("secret-name"),
+    files, secretName: args.str("secret-name"), runtime: args.str("runtime"), attemptRef: args.str("ref"),
   });
   const send = await connect(args);
-  if (secret !== undefined) {
-    const path = resolve(secret);
-    input.sealedSecret = sealJobFile(path, [dirname(path)], at(await send("job_key", {}), "sealTo"));
+  if (secret !== undefined || setupSecret !== undefined) {
+    const sealTo = at(await send("job_key", {}), "sealTo");
+    const seal = (file: string) => {
+      const path = resolve(file);
+      return sealJobFile(path, [dirname(path)], sealTo);
+    };
+    if (secret !== undefined) input.sealedSecret = seal(secret);
+    if (setupSecret !== undefined) input.sealedSetupSecret = seal(setupSecret);
   }
   return send("job_run", input);
 }

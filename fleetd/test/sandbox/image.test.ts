@@ -3,10 +3,22 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { hosted } from "../../src/sandbox/providers/recipe.ts";
+import { hosted, hostedCheck, hostedDockerfile, templateCheck } from "../../src/sandbox/providers/recipe.ts";
 import { TESTED } from "../../src/node/runner/claude.ts";
 
 const DOCKERFILE = readFileSync(join(import.meta.dir, "../../src/sandbox/image/Dockerfile"), "utf8");
+
+test("only the Podman recipe installs and checks the pinned runtime and its userns profile", () => {
+  expect(hostedDockerfile()).toBe(hosted(DOCKERFILE, { claude: TESTED }));
+  expect(hostedCheck()).toBe(templateCheck(TESTED));
+  const runtime = hostedDockerfile(undefined, "podman");
+  for (const name of ["podman", "crun", "uidmap", "catatonit", "apparmor"]) {
+    expect(hostedDockerfile()).not.toContain(` ${name}=`);
+    expect(runtime).toContain(` ${name}=`);
+    expect(hostedCheck("podman")).toContain(` ${name})`);
+  }
+  expect(hostedCheck("podman")).toContain("/etc/apparmor.d/podman");
+});
 
 // What goes into an image is fleetd's to say (W756): a source that changes under a build broke the hosted template on
 // 2026-11-20 (a PPA boat.dev's base image carries). So every download is checked against a SHA-256 written here, and
