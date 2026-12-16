@@ -9,6 +9,9 @@
   animation: scrimIn 160ms var(--ease-out) both;
   /* No backdrop filter: the app under it blurs itself (ui/lib/under.ts). */
 }
+:root[data-platform="darwin"]:not([data-shell="web"], [data-full-screen]) .scrim {
+  padding-top: var(--top-bar-height);
+}
 @keyframes scrimIn {
   from {
     background: transparent;
