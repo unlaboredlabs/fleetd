@@ -20,7 +20,7 @@ export { how, note, SETUP_TIMEOUT_SEC, timeoutOf, type FromImage, type Outcome, 
 const ok = (r: Ran) => r.exitCode === 0;
 
 /** The git directory of the worktree at `cwd`: `.git` itself, or where a linked worktree's `.git` file points. */
-function gitDir(cwd: string): string | undefined {
+export function gitDir(cwd: string): string | undefined {
   const dot = join(cwd, ".git");
   try {
     if (statSync(dot).isDirectory()) return dot;
