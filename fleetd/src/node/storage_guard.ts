@@ -1,6 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { lstat, readdir, readlink, realpath } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
 
@@ -77,6 +76,7 @@ async function mounts(): Promise<string[]> {
 async function backedUp(root: string): Promise<boolean> {
   const git = (...args: string[]) => output(["git", "-C", root, ...args]);
   if (!lstatSync(join(root, ".git")).isDirectory()) return false;
+  if (lstatSync(join(root, ".git/objects/info/alternates"), { throwIfNoEntry: false })) return false;
   if (await git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) return false;
   if ((await git("ls-files", "-vz", "--stage")).split("\0").some((line) => line && !/^H (100644|100755|120000) /.test(line))) return false;
   if (!(await git("for-each-ref", "--format=%(refname)", "refs/remotes")).trim()) return false;
@@ -84,58 +84,20 @@ async function backedUp(root: string): Promise<boolean> {
   return !["worktrees", "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "index.lock"].some((name) => existsSync(join(root, ".git", name)));
 }
 
-async function keepGitData(git: string, scratch: string, siblings: Set<string>): Promise<boolean> {
-  const directories = new Set([git]);
-  for (const directory of directories) {
-    const redirects = await output([
-      "/usr/bin/find", directory, "-xdev", "(", "-type", "l", "-o", "-name", "alternates", "-o", "-name", "commondir", "-o", "-name", "gitdir", ")", "-print0",
-    ]);
-    if (redirects.includes("\ufffd")) return false;
-    for (const entry of redirects.split("\0")) {
-      if (!entry) continue;
-      if (["alternates", "commondir", "gitdir"].includes(basename(entry))) return false;
-      const target = await realpath(entry);
-      const link = await readlink(entry);
-      if (target.includes("\ufffd") || !target.startsWith(`${scratch}/`)) return false;
-      if (link !== target && link !== relative(dirname(entry), target)) return false;
-      siblings.delete(relative(scratch, target).split(sep)[0]!);
-      if (!target.startsWith(`${git}/`) && (await lstat(target)).isDirectory()) directories.add(target);
-    }
-  }
-  return true;
-}
-
-export async function protectStorage(path: string, checkout = false, releaseSibling?: (child: string) => Promise<void>): Promise<string[]> {
+export async function protectStorage(path: string, checkout = false): Promise<string[]> {
   if (!existsSync(path)) return [];
   const real = realpathSync(path);
   if (mountedUnder(real, await mounts())) throw new Error(`Storage is mounted: ${path}`);
   const paths: string[] = [];
-  const siblings = new Set(releaseSibling ? await readdir(real) : []);
-  let blocked: Error | undefined;
   const found = await output(["/usr/bin/find", real, "-xdev", "(", "-name", ".git", "-print0", "-prune", ")", "-o", "(", "-name", "HEAD", "-type", "f", "-print0", ")"]);
   if (found.includes("\ufffd")) throw new Error(`Could not verify repository paths in ${path}`);
-  const entries = found.split("\0");
-  for (const entry of entries) {
+  for (const entry of found.split("\0")) {
     if (!entry || (checkout && entry === join(real, ".git"))) continue;
     const root = dirname(entry);
     if (basename(entry) === "HEAD" && !existsSync(join(root, "objects"))) continue;
     const outputs = basename(entry) === ".git" && await backedUp(root) ? await checkOutputs(root, path) : undefined;
-    if (!outputs || outputs.held) {
-      blocked ??= new Error(`Storage holds a repository without a verified backup: ${root}`);
-      if (!releaseSibling || root === real || basename(entry) !== ".git" || !lstatSync(entry).isDirectory()) throw blocked;
-      siblings.delete(relative(real, root).split(sep)[0]!);
-      continue;
-    }
+    if (!outputs || outputs.held) throw new Error(`Storage holds a repository without a verified backup: ${root}`);
     for (const file of outputs.paths) paths.push(join(path, relative(real, file)));
-  }
-  if (blocked) {
-    for (const entry of entries) {
-      if (!siblings.size) break;
-      if (basename(entry) !== ".git" || siblings.has(relative(real, entry).split(sep)[0]!)) continue;
-      if (!await keepGitData(entry, real, siblings)) throw blocked;
-    }
-    for (const name of siblings) await releaseSibling!(join(path, name));
-    throw blocked;
   }
   return paths;
 }

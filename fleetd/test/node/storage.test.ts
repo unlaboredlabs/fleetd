@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
 import { checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
@@ -31,20 +31,21 @@ test("cleanup samples large removals and bounds the receipt log without losing p
   }
 });
 
-test("removing setup outputs from a retained tree samples once across unlink batches", async () => {
+test.each(["worktree", "scratch"] as const)("only retained worktrees prune setup outputs and sample across batches (%s)", async (kind) => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
   const path = join(home.dir, "tree");
   try {
     expect(Bun.spawnSync(["git", "init", "-q", path]).exitCode).toBe(0);
-    storage.claim(path, "worktree", "session:ended");
+    storage.claim(path, kind, "session:ended");
     writeFileSync(join(path, ".gitignore"), "out-*\n");
     for (let index = 0; index < 130; index++) writeFileSync(join(path, `out-${index}`), "generated");
     await recordOutputs(path, new Set());
-    await checkOutputs(path, path, true);
-    expect(existsSync(join(path, "out-129"))).toBe(false);
-    expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[8]]);
+    writeFileSync(join(path, "out-draft"), "unknown");
+    expect((await checkOutputs(path)).held).toBe(true);
+    expect(existsSync(join(path, "out-129"))).toBe(kind === "scratch");
+    expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[kind === "scratch" ? 0 : 8]]);
   } finally {
     await storage.close();
     db.close();
@@ -135,7 +136,7 @@ test("ignored holds expire in seven days, never while leased", async () => {
   }
 });
 
-test("an ended task's nested local repository survives independently of its other disposable files", async () => {
+test("a local repository holds both scratch and home until its work is backed up", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
@@ -150,7 +151,7 @@ test("an ended task's nested local repository survives independently of its othe
     storage.claim(path, "scratch", "session:ended");
     storage.claim(folder, "home", "session:ended");
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
-    expect(existsSync(folder)).toBe(false);
+    expect(existsSync(folder)).toBe(true);
     expect(existsSync(nested)).toBe(true);
     git("init", "--bare", join(home.dir, "remote.git"));
     git("-C", nested, "remote", "add", "origin", join(home.dir, "remote.git"));
@@ -162,7 +163,7 @@ test("an ended task's nested local repository survives independently of its othe
     db.run("UPDATE storage_ignored SET ended = 0");
     await storage.dropScratch("session:ended");
     expect(existsSync(nested)).toBe(false);
-    expect(db.query("SELECT path FROM storage_freed WHERE owner = 'session:ended' ORDER BY rowid").values()).toEqual([[folder], [path], [draft]]);
+    expect(db.query("SELECT path FROM storage_freed WHERE owner = 'session:ended' ORDER BY path").values()).toEqual([[folder], [path], [draft]]);
   } finally {
     await storage.close();
     db.close();
@@ -170,7 +171,7 @@ test("an ended task's nested local repository survives independently of its othe
   }
 });
 
-test("ended scratch drops backed-up clones and siblings but keeps dirty and unpushed repositories", async () => {
+test("dirty and unpushed repositories keep the entire scratch, including backed-up clones", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
@@ -199,8 +200,8 @@ test("ended scratch drops backed-up clones and siblings but keeps dirty and unpu
     expect(existsSync(clean)).toBe(true);
     storage.release("live");
     await expect(storage.dropScratch(owner)).rejects.toThrow("verified backup");
-    expect(existsSync(clean)).toBe(false);
-    expect(existsSync(join(scratch, "build.log"))).toBe(false);
+    expect(existsSync(clean)).toBe(true);
+    expect(existsSync(join(scratch, "build.log"))).toBe(true);
     expect(readFileSync(join(dirty, "draft"), "utf8")).toBe("only copy");
     git("-C", unpushed, "rev-parse", "--verify", "refs/heads/local");
     expect(storage.entry(scratch)?.owner).toBe(owner);
@@ -211,7 +212,7 @@ test("ended scratch drops backed-up clones and siblings but keeps dirty and unpu
   }
 });
 
-test("a retained shared clone keeps its sibling object store and unpublished parent", async () => {
+test.each(["local commit", "dirty sibling", "clean"])("a shared clone keeps its sibling object store and unpublished parent (%s)", async (layout) => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
@@ -232,10 +233,15 @@ test("a retained shared clone keeps its sibling object store and unpublished par
     git("-C", source, "commit", "--allow-empty", "-qm", "local");
     git("clone", "--shared", source, saved);
     git("-C", source, "reset", "--hard", "origin/main");
-    git("-C", saved, "commit", "--allow-empty", "-qm", "wip");
+    if (layout === "local commit") git("-C", saved, "commit", "--allow-empty", "-qm", "wip");
+    if (layout === "dirty sibling") {
+      const dirty = join(scratch, "dirty");
+      git("clone", remote, dirty);
+      writeFileSync(join(dirty, "draft"), "only copy");
+    }
     storage.claim(scratch, "scratch", "session:ended");
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
-    expect(git("-C", saved, "log", "--format=%s")).toBe("wip\nlocal\nupstream");
+    expect(git("-C", saved, "log", "--format=%s")).toBe(layout === "local commit" ? "wip\nlocal\nupstream" : "local\nupstream");
   } finally {
     await storage.close();
     db.close();
@@ -243,13 +249,36 @@ test("a retained shared clone keeps its sibling object store and unpublished par
   }
 });
 
-test.each(["git-new-workdir", "nested objects", "chained links"])("a retained checkout keeps Git data symlinked into a sibling (%s)", async (layout) => {
+test("a repository keeps drafts in a sibling selected by core.worktree", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
   const scratch = join(home.dir, "scratch");
   const repo = join(scratch, "checkout");
-  const shared = join(scratch, "shared");
+  const work = join(scratch, "work");
+  try {
+    mkdirSync(work, { recursive: true });
+    expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-C", repo, "config", "core.worktree", work]).exitCode).toBe(0);
+    writeFileSync(join(work, "draft"), "only copy");
+    expect(Bun.spawnSync(["git", "-C", repo, "status", "--porcelain"]).stdout.toString().trim()).toBe("?? draft");
+    storage.claim(scratch, "scratch", "session:ended");
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
+    expect(readFileSync(join(work, "draft"), "utf8")).toBe("only copy");
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test.each(["git-new-workdir", "home first", "scratch first"])("a retained checkout keeps symlinked Git data (%s)", async (layout) => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const scratch = join(home.dir, "scratch");
+  const repo = join(scratch, "checkout");
+  const shared = layout === "git-new-workdir" ? join(scratch, "shared") : join(home.dir, "agent-home");
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@devbox.test", ...args]);
     expect(result.exitCode).toBe(0);
@@ -260,23 +289,23 @@ test.each(["git-new-workdir", "nested objects", "chained links"])("a retained ch
     mkdirSync(shared);
     git("init", "-qb", "main");
     git("commit", "--allow-empty", "-qm", "unpublished");
-    const linked = layout === "chained links" ? join(scratch, "alias") : shared;
-    if (linked !== shared) symlinkSync("shared", linked);
-    const entries = layout === "nested objects" ? [`objects/${git("rev-parse", "HEAD").slice(0, 2)}`] : ["objects", "refs", "config"];
+    const entries = layout === "git-new-workdir" ? ["objects", "refs", "config"] : ["objects"];
     for (const name of entries) {
       const source = join(repo, ".git", name);
-      renameSync(source, join(shared, basename(name)));
-      symlinkSync(relative(dirname(source), join(linked, basename(name))), source);
+      renameSync(source, join(shared, name));
+      symlinkSync(join(shared, name), source);
     }
     writeFileSync(join(scratch, "build.log"), "old");
     writeFileSync(join(repo, "draft"), "only copy");
     git("add", "draft");
     expect(git("log", "-1", "--format=%s")).toBe("unpublished");
+    if (layout === "home first") storage.claim(shared, "home", "session:ended");
     storage.claim(scratch, "scratch", "session:ended");
+    if (layout === "scratch first") storage.claim(shared, "home", "session:ended");
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
     expect(git("log", "-1", "--format=%s")).toBe("unpublished");
     expect(git("show", ":draft")).toBe("only copy");
-    expect(existsSync(join(scratch, "build.log"))).toBe(layout === "chained links");
+    expect(existsSync(join(scratch, "build.log"))).toBe(true);
   } finally {
     await storage.close();
     db.close();
@@ -284,7 +313,7 @@ test.each(["git-new-workdir", "nested objects", "chained links"])("a retained ch
   }
 });
 
-test("a retained repository releases read-only siblings without modifying external links", async () => {
+test("a retained repository keeps read-only siblings and links untouched", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
   const storage = new Storage(home.dir, db);
@@ -303,8 +332,8 @@ test("a retained repository releases read-only siblings without modifying extern
     chmodSync(cache, 0o555);
     storage.claim(scratch, "scratch", "session:ended");
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
-    expect(existsSync(cache)).toBe(false);
-    expect(existsSync(join(scratch, "outside"))).toBe(false);
+    expect(statSync(cache).mode & 0o777).toBe(0o555);
+    expect(existsSync(join(scratch, "outside"))).toBe(true);
     expect(statSync(external).mode & 0o777).toBe(0o444);
     expect(readFileSync(join(repo, "draft"), "utf8")).toBe("only copy");
   } finally {
