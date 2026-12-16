@@ -1,7 +1,7 @@
 import { LIVE_VIDEO_FPS } from "../../shared/screens_wire.ts";
 
 const VIDEO_WINDOW = Math.ceil(LIVE_VIDEO_FPS * 0.2);
-const DELTA_BYTES = 96 << 10;
+const WINDOW_BYTES = 96 << 10;
 
 type Picture = { text: string; h264: boolean; key: boolean };
 
@@ -10,6 +10,7 @@ export class ScreenLane {
   private flying = 0;
   private keyInFlight = false;
   private deltaBytes = 0;
+  private jpegBytes = 0;
   private lost = false;
 
   constructor(
@@ -40,16 +41,19 @@ export class ScreenLane {
     while (this.waiting.length && this.flying < VIDEO_WINDOW) {
       const frame = this.waiting[0]!;
       const delta = frame.h264 && !frame.key;
-      const bytes = delta ? Buffer.byteLength(frame.text) : 0;
-      if (this.flying && (!frame.h264 || (delta ? this.deltaBytes + bytes > DELTA_BYTES : this.keyInFlight))) return;
+      const bytes = Buffer.byteLength(frame.text);
+      if (this.flying && !frame.h264 && (this.keyInFlight || this.deltaBytes || this.jpegBytes + bytes > WINDOW_BYTES)) return;
+      if (this.flying && frame.h264 && (delta ? this.deltaBytes + bytes > WINDOW_BYTES : this.keyInFlight)) return;
       this.waiting.shift();
       this.flying++;
       if (frame.key) this.keyInFlight = true;
-      this.deltaBytes += bytes;
+      if (delta) this.deltaBytes += bytes;
+      if (!frame.h264) this.jpegBytes += bytes;
       this.write(frame.text, () => {
         this.flying--;
         if (frame.key) this.keyInFlight = false;
-        this.deltaBytes -= bytes;
+        if (delta) this.deltaBytes -= bytes;
+        if (!frame.h264) this.jpegBytes -= bytes;
         this.pump();
         if (!this.flying && !this.lost) this.idle();
       });

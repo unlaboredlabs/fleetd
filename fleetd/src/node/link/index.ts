@@ -9,8 +9,8 @@
 // until the ping behind it is answered; one the hub said is coming, until it arrives), the bound is BULK_DEAD (30 s),
 // heartbeats from the other side keeping it alive. A hub that doesn't list `link_bulk` (an older hub or cloud) never
 // says a frame is coming, so its link always has BULK_DEAD. A large frame that takes longer than that to arrive still counts
-// as silence, where the Rust node waits for it. A watched screen sends one JPEG and one keyframe at a time, with a bounded
-// window of H.264 deltas, so a screen faster than the machine's uplink never queues unbounded ahead of agents' output.
+// as silence, where the Rust node waits for it. A watched screen sends one keyframe at a time, with bounded windows
+// of JPEGs and H.264 deltas, so it never queues unbounded ahead of agents' output.
 import { HUB_TO_NODE } from "../../shared/wire_tags.ts";
 import { PROTOCOL_VERSION } from "../../shared/contracts.ts";
 import { systemClock, type Clock } from "../../shared/clock.ts";
