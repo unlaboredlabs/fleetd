@@ -6,9 +6,8 @@
 //   --baseline FILE      exit 1 when a number regressed past budgets.ts's limit from FILE (the Linux CI job)
 //   --parts A,B          measure only these parts (start, open, stream, scroll, keys), as CI's jobs side by side do
 //   --keys N             type N keys a round instead of all of KEYS (CI gates CPU, not the p95)
-//   (CI gates first paint only over a bare Electron window, perf/reference, which moves with the runner too, and times
-//   the start again once before a regression in it counts: a runner's slow spell can outlast a set; keypress only over
-//   a bare textarea typed in turn with the composer, in one pass)
+//   (CI gates first paint only over a bare Electron window, perf/reference, which moves with the runner too;
+//   keypress only over a bare textarea typed in turn with the composer)
 //
 // First paint is timed from this script's spawn to the page's first contentful paint (FLEETD_PERF's stderr line),
 // with no debugger attached. Memory is the RSS of every process in the app's tree after 10 s idle. Scroll and
@@ -20,7 +19,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, chromium, type Locator, type Page } from "@playwright/test";
 import { devtoolsPort, launch, type Launched, type Memory, openChat, sleep } from "./app.ts";
-import { frameStats, type KeyRound, keyTimes, type Launches, median, type Metric, METRICS, quantile, regressions, type Results, RULES, START, startTimes, withinBudget } from "./budgets.ts";
+import { frameStats, type KeyRound, keyTimes, type Launches, median, type Metric, METRICS, quantile, regressions, type Results, RULES, startTimes, withinBudget } from "./budgets.ts";
 import { chatButtons, chatTitle, type Open, openFromSidebar } from "./frames.ts";
 import { keyLatencies, traced } from "./trace.ts";
 import { STREAM_IN_LONG_ARRIVE_MS, STREAM_IN_LONG_FROM_MS, STREAM_IN_LONG_TO_MS } from "../fixtures/stream/index.ts";
@@ -41,8 +40,8 @@ const parts: ReadonlyArray<Part> =
         if (!(PARTS as ReadonlyArray<string>).includes(p)) throw new Error(`--parts: "${p}" is none of ${PARTS.join(", ")}`);
         return p as Part;
       });
-/** Launches timed for first paint after an untimed first one; the fastest counts (budgets.ts startTimes). */
-const RUNS = 5;
+/** Launches timed for first paint after an untimed first one; p20 counts (budgets.ts startTimes). */
+const RUNS = flags.baseline === undefined ? 5 : 10;
 const IDLE_MS = 10_000;
 const SCROLL_MS = 4_000;
 /**
@@ -98,9 +97,8 @@ const firstPaint = async (): Promise<Launches & { coldApp: number }> => {
   return { coldApp: app[0]?.paint ?? Number.NaN, app: timed.map((t) => t.paint), chat: timed.map((t) => t.chat), bare: bare.slice(1) };
 };
 
-/** The start's lines of the report, for `paints` timed in `sets` sets. */
-const startDetail = (paints: Launches & { coldApp: number }, sets: number) => ({
-  firstPaintMs: `fastest of ${paints.app.length} warm launches${sets > 1 ? `, timed in ${sets} sets` : ""}: ${paints.app.map((p) => p.toFixed(0)).join(", ")} ms (the untimed first: ${paints.coldApp.toFixed(0)} ms)`,
+const startDetail = (paints: Launches & { coldApp: number }) => ({
+  firstPaintMs: `p20 of ${paints.app.length} warm launches: ${paints.app.map((p) => p.toFixed(0)).join(", ")} ms (the untimed first: ${paints.coldApp.toFixed(0)} ms)`,
   firstPaintRefMs: `the same for a bare Electron window with one line of text, launched alternately: ${paints.bare.map((p) => p.toFixed(0)).join(", ")} ms`,
   chatShownMs: `the same launches, until the chat-long fixture's chat shows its words: ${paints.chat.map((p) => p.toFixed(0)).join(", ")} ms`,
 });
@@ -385,26 +383,12 @@ const withApp = async <T>(use: (browser: Browser, page: Page) => Promise<T>, bef
   }
 };
 
-/**
- * The start, timed again once when a baseline is given and a gated start metric regressed past it: a fresh set pooled
- * with the first. The fastest launch already drops a slow one, but a slow spell can outlast a set, and a real
- * regression slows every launch of both.
- */
-const startPart = async (baseline: Results | undefined): Promise<Measured> => {
-  let paints = await firstPaint();
-  let results: Partial<Results> = startTimes(paints);
-  let sets = 1;
-  if (baseline !== undefined && regressed(results, baseline).some((r) => START.includes(r.metric))) {
-    console.log(`the start read ${results.firstPaintOverMs?.toFixed(0)} ms over bare Electron, ${results.chatOverMs?.toFixed(0)} ms before the chat; timing it again`);
-    const again = await firstPaint();
-    paints = { coldApp: paints.coldApp, app: [...paints.app, ...again.app], chat: [...paints.chat, ...again.chat], bare: [...paints.bare, ...again.bare] };
-    results = startTimes(paints);
-    sets = 2;
-  }
+const startPart = async (): Promise<Measured> => {
+  const paints = await firstPaint();
   return {
-    results,
+    results: startTimes(paints),
     detail: {
-      ...startDetail(paints, sets),
+      ...startDetail(paints),
       firstPaintOverMs: "what the app adds to Electron's own start; CI gates this, not the runner-bound first paint",
       chatOverMs: "what the app adds before its chat reads, over Electron's own start; CI gates this",
     },
@@ -482,7 +466,7 @@ const keysPart = (): Promise<Measured> =>
     }
   });
 
-const PART_RUNS: Record<Part, (baseline: Results | undefined) => Promise<Measured>> = { start: startPart, open: openPart, stream: streamPart, scroll: scrollPart, keys: keysPart };
+const PART_RUNS: Record<Part, () => Promise<Measured>> = { start: startPart, open: openPart, stream: streamPart, scroll: scrollPart, keys: keysPart };
 
 /** The regressions among the metrics `results` has: a run of some parts measures only theirs. */
 const regressed = (results: Partial<Results>, baseline: Results) => regressions(results as Results, baseline).filter((r) => results[r.metric] !== undefined);
@@ -496,7 +480,7 @@ const main = async () => {
   let detail: Partial<Record<Metric, string>> = {};
   for (const part of parts) {
     const began = Date.now();
-    const measured = await PART_RUNS[part](baseline);
+    const measured = await PART_RUNS[part]();
     results = { ...results, ...measured.results };
     detail = { ...detail, ...measured.detail };
     console.log(`${part}: ${((Date.now() - began) / 1000).toFixed(0)} s`);
