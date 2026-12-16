@@ -131,7 +131,7 @@ export async function launch(l: Launch): Promise<HostLink> {
   let connected = false;
   child.on("exit", (code, signal) => {
     exited = `it exited at once (${signal ?? `exit status: ${code}`})`;
-    if (!connected) killHostScope(scope, l.sessionId);
+    if (!connected || signal) killHostScope(scope, l.sessionId);
   });
   child.on("error", (e) => (exited = `it didn't start: ${e.message}`));
   child.unref();

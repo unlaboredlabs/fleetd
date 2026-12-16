@@ -3,10 +3,11 @@
 // restart` of the node leaves the host running, and the node that comes up re-adopts it. Without the scope the
 // restart kills the host, as it did before scopes. Skipped where no user systemd manager answers (most CI runners).
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HostLink, launch, marker, shutdown, startOf } from "../../src/node/runner/host.ts";
-import { AGENTS_SLICE_ENV, current, machineCores, sliceCpuQuota } from "../../src/node/runner/scope.ts";
+import { spareGroups, statOf } from "../../src/node/runner/procs.ts";
+import { AGENTS_SLICE_ENV, current, killHostScope, machineCores, scopePath, sliceCpuQuota } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
 
 setDefaultTimeout(120_000);
@@ -99,8 +100,8 @@ async function node(mode: "scoped" | "unscoped") {
 
 const cgroup = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8");
 
-for (const ending of ["killed", "stopped"]) {
-  test.skipIf(!scopes)(`a ${ending} session host leaves no detached, unmarked process in its scope`, async () => {
+for (const ending of ["killed", "stopped", "detached"]) {
+  test.skipIf(!scopes)(`a ${ending} session host leaves no unmarked child in its scope on exit`, async () => {
     const sessionId = `devbox-${process.pid}-${ending}`;
     const dir = join(home.dir, sessionId);
     const tool = `read pid rest </proc/self/stat; echo "$pid" > ${sessionId}.pid; exec /bin/sleep 60`;
@@ -112,7 +113,7 @@ for (const ending of ["killed", "stopped"]) {
       scope: await current(),
       env: { PATH: process.env.PATH ?? "", FLEETD_RUNNER_SESSION: marker(sessionId) },
       program: "/bin/sh",
-      args: ["-c", `setsid env -i /bin/sh -c '${tool}' </dev/null >/dev/null 2>&1 & exec cat >/dev/null`],
+      args: ["-c", `(setsid env -i /bin/sh -c '${tool}' </dev/null >/dev/null 2>&1 &); exec cat >/dev/null`],
     });
     const host = link.registration.hostPid;
     const group = cgroup(host);
@@ -127,7 +128,11 @@ for (const ending of ["killed", "stopped"]) {
     const other = Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "--collect", `--description=fleetd agent ${sessionId}`, "sleep", "60"]);
     try {
       await until("another scope for the same session", () => cgroup(other.pid) !== cgroup(process.pid));
-      if (ending === "killed") {
+      if (ending === "detached") {
+        await link.detach();
+        expect(startOf(child)).toBeDefined();
+        process.kill(host, "SIGTERM");
+      } else if (ending === "killed") {
         await link.detach();
         link = await HostLink.connect(dir);
         expect(startOf(child)).toBeDefined();
@@ -143,6 +148,43 @@ for (const ending of ["killed", "stopped"]) {
     }
   });
 }
+
+test.skipIf(!scopes)("scope cleanup catches a fork while resolving spared groups and leaves the shared group alive", async () => {
+  const session = `devbox-fork-${process.pid}`;
+  const fork = join(home.dir, "fork");
+  const pidFile = join(home.dir, "pid");
+  expect(run(["mkfifo", fork, pidFile]).success).toBe(true);
+  const worker = Bun.spawn([
+    "systemd-run", "--user", "--scope", "--quiet", "--collect", `--description=fleetd agent ${session}`, "sh", "-c",
+    `setsid sh -c 'read pid rest </proc/self/stat; echo "$pid" > kept; exec sleep 60' &
+     read go < fork
+     setsid env -i /bin/sh -c 'read pid rest </proc/self/stat; echo "$pid" > pid; exec /bin/sleep 60' & wait`,
+  ], { cwd: home.dir });
+  const ready = join(home.dir, "kept");
+  await until("the shared group", () => existsSync(ready) && Number(readFileSync(ready, "utf8")) > 1);
+  const group = scopePath(worker.pid);
+  expect(group).toBeDefined();
+  expect(group).not.toBe(scopePath(process.pid));
+  hostScopes.push(group!.split("/").at(-1)!);
+  const kept = Number(readFileSync(ready, "utf8"));
+  expect(statOf(kept)?.pgid).toBe(kept);
+  let late = 0;
+  spareGroups(() => {
+    if (!late) {
+      writeFileSync(fork, "go\n");
+      late = Number(readFileSync(pidFile, "utf8"));
+    }
+    return new Set([kept]);
+  });
+  try {
+    killHostScope(group, session);
+    expect(late).toBeGreaterThan(1);
+    await until("the worker and its late child to exit", () => startOf(worker.pid) === undefined && startOf(late) === undefined, 5_000);
+    expect(startOf(kept)).toBeDefined();
+  } finally {
+    spareGroups(() => new Set());
+  }
+});
 
 test.skipIf(!scopes)("an agent's host in its own scope survives its node's restart, and the next node re-adopts it", async () => {
   const n = await node("scoped");

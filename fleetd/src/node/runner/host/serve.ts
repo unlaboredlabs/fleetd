@@ -16,7 +16,7 @@ import { fence } from "./fence.ts";
 import { noteFile, watchMemory } from "./memory.ts";
 import { adoptOrphans, recordLeftIn, SESSION_MARKER } from "./reaper.ts";
 import { keepFor } from "../kept.ts";
-import { scopePath } from "../scope.ts";
+import { drainOwnHostScope, scopePath } from "../scope.ts";
 import { startSession, type Session } from "./session.ts";
 
 /** How long a host waits for a node. */
@@ -76,6 +76,10 @@ export class Server {
   constructor(readonly bounds: Bounds) {
     // Since when no node is connected; the node that launched the host connects at once.
     this.#startAlone();
+  }
+
+  get connected(): boolean {
+    return this.#conn !== undefined;
   }
 
   /** Binds the socket in `dir` (through an open fd of the dir when its own path is too long for an address). */
@@ -269,6 +273,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   process.on("SIGTERM", () => server.stop());
   await server.done;
+  if (!server.connected) drainOwnHostScope(session);
   return 0;
 }
 

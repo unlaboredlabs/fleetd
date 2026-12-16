@@ -399,23 +399,39 @@ function fleetdScopes(sessions: ReadonlySet<string>, includeHeavy = true): Set<s
 export const scopePath = (pid: number) => /^0::(\/.*\/run-[^/]+\.scope)$/m.exec(readCgroup(pid))?.[1];
 
 export function killHostScope(path: string | undefined, session: string): void {
-  if (!path || process.platform !== "linux" || !/\/run-[^/]+\.scope$/.test(path) || path === scopePath(process.pid)) return;
+  if (path && path !== scopePath(process.pid)) drainScope(path, session);
+}
+
+export function drainOwnHostScope(session: string): void {
+  const path = scopePath(process.pid);
+  if (path) drainScope(path, session);
+}
+
+function drainScope(path: string, session: string): void {
+  if (process.platform !== "linux" || !/\/run-[^/]+\.scope$/.test(path)) return;
   const dir = `/sys/fs/cgroup${path}`;
   if (!existsSync(dir) || !fleetdScopes(new Set([session]), false).has(path)) return;
-  let members: number[];
-  try {
-    members = readFileSync(`${dir}/cgroup.procs`, "utf8").split("\n").map(Number).filter((pid) => pid > 1);
-  } catch {
-    return;
-  }
-  const found = unkept(members.flatMap((pid) => statOf(pid) ?? []));
-  if (found.length === members.length) {
+  const signalled = new Map<number, number | undefined>();
+  for (;;) {
+    let members: number[];
     try {
-      writeFileSync(`${dir}/cgroup.kill`, "1");
+      members = readFileSync(`${dir}/cgroup.procs`, "utf8").split("\n").map(Number).filter((pid) => pid > 1);
+    } catch {
       return;
-    } catch {}
+    }
+    const found = unkept(members.filter((pid) => pid !== process.pid).flatMap((pid) => statOf(pid) ?? []));
+    if (!found.length) return;
+    if (found.length === members.length) {
+      try {
+        writeFileSync(`${dir}/cgroup.kill`, "1");
+        return;
+      } catch {}
+    }
+    const fresh = found.filter(({ pid, start }) => !signalled.has(pid) || signalled.get(pid) !== start);
+    if (!fresh.length) return;
+    signal(fresh, "SIGKILL", (proc) => scopePath(proc.pid) === path);
+    for (const proc of fresh) signalled.set(proc.pid, proc.start);
   }
-  signal(found, "SIGKILL", (proc) => scopePath(proc.pid) === path);
 }
 
 export function sessionCgroups(sessions: ReadonlySet<string>) {
