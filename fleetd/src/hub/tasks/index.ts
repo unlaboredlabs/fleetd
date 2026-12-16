@@ -2712,7 +2712,7 @@ export class Tasks {
       task = this.owned(caller, taskId).task;
       if (task.state === "cancelled") return { task };
       if (task.state === "failed") throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
-      const monitor = task.state === "done" && task.threadRef && this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso()));
+      const monitor = task.state === "done" && task.threadRef && TaskRecords.monitorWait(this.db, numberOf(taskId), "");
       const dropped = task.state === "done" && this.tryDb(() => this.db.query("DELETE FROM ci_waits WHERE task_id = ?").run(taskId).changes);
       // The slot goes only once the agent's claude has exited: a cancel the node could not carry out leaves the task
       // as it was, still holding it, and says so.
@@ -2723,7 +2723,7 @@ export class Tasks {
           const e = portError(error);
           console.warn(`task cancel: stop failed (${taskId}):`, e.message);
           const why = e.offline ? `machine ${task.threadRef.machineId} has no live node link` : e.message;
-          const kept = monitor ? `${dropped ? "its wait_ci is dropped, but " : ""}its Monitor keeps running` : "it keeps running and keeps its slot";
+          const kept = monitor ? `${dropped ? "its wait_ci is dropped, but " : ""}its Monitor may still wake it` : "it keeps running and keeps its slot";
           throw leadError("failed", `${taskId} could not be stopped (${why}); ${kept}.`, "Call stop_agent again shortly.");
         }
       }
