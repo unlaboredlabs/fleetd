@@ -13,6 +13,7 @@ import { CAP_EXACT_REVIEW } from "../../shared/node_link.ts";
 import { link } from "../link/index.ts";
 import { store } from "../store/hub_store.ts";
 import { ChangeRecords } from "../train/records.ts";
+import { offlineBench } from "../train/bench.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
@@ -91,9 +92,11 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
   const now = hub.clock.now();
   // A check on screens's verdict is its own (reviews/screens.ts): the PR's reviews and their counts leave it out.
   const key = task.pr === undefined || task.screens !== undefined ? null : prKey(task.pr);
-  hub.db.conn
+  const retained = encode(recorded);
+  const inserted = hub.db.conn
     .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(task.taskId, key, sha, recorded.blocking, now, encode(recorded));
+    .run(task.taskId, key, sha, recorded.blocking, now, retained);
+  offlineBench(hub)?.submitted(Number(inserted.lastInsertRowid), caller.benchCallId, caller.threadId, task, sha, retained);
   const data: Record<string, unknown> = {
     taskId: task.taskId,
     workstreamId: task.workstreamId,

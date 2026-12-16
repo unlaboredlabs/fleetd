@@ -55,7 +55,7 @@ class Trial:
         self.admission, self.transport, self.records = threading.RLock(), threading.Lock(), threading.RLock()
         self.failed = threading.Event()
         self.phase = 'setup'
-        self.turns, self.active, self.generations = {}, {}, set()
+        self.turns, self.active, self.generations = {}, {}, {}
         self.ready, self.completed = set(), set()
         self.accounts = {name: pwd.getpwnam(f'fleetd-{name}') for name in ('bench', 'qa', 'driver')}
         users = {account.pw_uid for account in self.accounts.values()}
@@ -114,6 +114,13 @@ class Trial:
         self.emit({**identity, **revision, 'event': 'workStaged' if op == 'stage' else 'revisionPublished'})
         return revision
 
+    def pin(self, op, identity, **digests):
+        request = {field: identity[field] for field in (*IDENTITY, 'role', 'writer', 'review', 'head', 'treeDigest')}
+        answer = self.request('revision', dict(request, op=op, **digests))
+        require(answer['ok'] is True and answer == dict(ok=True, op=op, dispatchId=identity['dispatchId'], **digests),
+                'unconfirmed dispatch pin')
+        self.check()
+
     def start_host(self, connection, event, turn):
         identity = turn['identity']
         generation = identity['generation']
@@ -151,9 +158,10 @@ class Trial:
         key = (identity['sessionId'], generation, identity['path'])
         if name in ('removed', 'retained'):
             with self.admission:
-                require(generation not in self.active and key in self.generations, 'unexpected checkout disposition')
+                require(generation not in self.active and self.generations.get(key) == identity,
+                        'unexpected checkout disposition')
                 self.emit(event)
-                self.generations.remove(key)
+                del self.generations[key]
             return {'ok': True}
         self.check()
         if name == 'intent':
@@ -161,7 +169,7 @@ class Trial:
                 require(dispatch not in self.turns and generation not in self.active and
                         identity['sessionId'] not in self.active.values(), 'busy or repeated dispatch')
                 self.turns[dispatch] = dict(state='intent', identity=identity)
-                self.generations.add(key)
+                self.generations[key] = identity
             self.emit(event)
             return {'ok': True}
         turn = self.turns[dispatch]

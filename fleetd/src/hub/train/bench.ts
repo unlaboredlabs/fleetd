@@ -1,11 +1,14 @@
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
+import { isCallId } from "../../shared/lead_once.ts";
 import type { Hub } from "../api/hub.ts";
 import type { LeadCallFrame } from "../lead_calls/types.ts";
 import { reviewCanResume } from "../reviews/run.ts";
+import { type BenchDispatch, BenchEvidence, type BenchPin, type BenchWitness } from "./bench_evidence.ts";
 import { BenchMirror, benchRequest, BODY, TITLE, type Mirror, type Published, type Request } from "./bench_mirror.ts";
 import { benchPush, type BenchPush, type BenchRevision, oid, requireBench, withBenchStore } from "./bench_store.ts";
 import type { GhOut, GhRunner } from "./gh.ts";
 import type { ApiCall } from "./gh_api.ts";
+import { Mutex } from "./mutex.ts";
 import { sameRef } from "./seams.ts";
 import type { Train } from "./service.ts";
 
@@ -19,7 +22,7 @@ export type BenchAssignment = Mirror & {
 };
 
 export type BenchSeal = BenchRevision & {
-  taskId: string; attempt: number; sessionId: string; runId: string; generation: string; dispatch: string;
+  taskId: string; attempt: number; sessionId: string; runId: string; alias: string | null; generation: string; dispatch: string;
   revision: number; previous: string | null; checks: "passed" | "not-configured";
 };
 
@@ -27,6 +30,7 @@ export type BenchSupervisor = {
   scratch: string;
   signal: AbortSignal;
   verify(assignment: BenchAssignment, seal?: BenchSeal): Promise<boolean>;
+  witness(assignment: BenchAssignment, key: { dispatchId: string } | { callId: string }): Promise<BenchWitness[]>;
   record(record: Record<string, unknown>): Promise<boolean>;
   reviewFile(head: string, path: string): Promise<string | undefined | null>;
 };
@@ -47,6 +51,8 @@ export class BenchTrain {
   readonly assignment: BenchAssignment;
   readonly reader: GhRunner;
   private readonly mirror: BenchMirror;
+  private readonly evidence: BenchEvidence;
+  private readonly pins = new Mutex();
   private readonly stop = new AbortController();
   private readonly signal: AbortSignal;
   private current?: Published;
@@ -68,6 +74,7 @@ export class BenchTrain {
     Object.freeze(this.assignment);
     this.signal = AbortSignal.any([signal, this.stop.signal, AbortSignal.timeout(Math.max(0, deadlineMs - Date.now()))]);
     this.mirror = new BenchMirror(this.assignment, request);
+    this.evidence = new BenchEvidence(this.assignment, supervisor);
     this.reader = this.mirror.reader(() => this.available(), call => this.merge(call));
   }
 
@@ -122,9 +129,18 @@ export class BenchTrain {
     requireBench(this.admitted && sameRef(this.assignment.project, project) && sameRef(project, checkout) && order === this.assignment.order);
   }
 
+  async pin(identity: BenchDispatch, pin: BenchPin) {
+    const dispatch = structuredClone(identity);
+    const intent = structuredClone(pin);
+    await this.pins.run(() => this.checked(async () => {
+      requireBench(this.admitted);
+      await this.record(intent.op, this.evidence.pin(dispatch, intent));
+    }));
+  }
+
   allowsReport(machineId: string, frame: LeadCallFrame): boolean {
     return this.admitted && !this.signal.aborted && Date.now() < this.assignment.deadlineMs && !!this.current &&
-      machineId === this.assignment.project.machineId && !!frame.threadId && frame.call?.op === "review_verdict" &&
+      machineId === this.assignment.project.machineId && !!frame.threadId && isCallId(frame.callId) && frame.call?.op === "review_verdict" &&
       Array.isArray(frame.call.findings) && Object.keys(frame.call).every(key => ["op", "summary", "findings", "resolved"].includes(key));
   }
 
@@ -135,6 +151,18 @@ export class BenchTrain {
     const db = this.train.records.db;
     const binding = db.conn.query<{ head_sha: string }, [string]>("SELECT head_sha FROM review_tasks WHERE role = 'reviewer' AND task_id = ?").get(taskId);
     return binding?.head_sha === this.current.head && reviewCanResume(db, taskId);
+  }
+
+  submitted(...args: Parameters<BenchEvidence["submitted"]>) {
+    this.evidence.submitted(...args);
+  }
+
+  async acceptReview(change: Change, taskId: string, reportId: number, blocked: boolean) {
+    await this.checked(async () => {
+      requireBench(this.train && this.current);
+      const accepted = await this.evidence.accept(this.train, this.current, change, taskId, reportId, blocked);
+      if (accepted) await this.record("reviewAccepted", accepted);
+    });
   }
 
   async publish(seal: BenchSeal, pack: Uint8Array): Promise<void> {
@@ -155,7 +183,8 @@ export class BenchTrain {
       const output = { branch, head, tree, treeDigest, metadataSha256, number: this.current?.number ?? 0 };
       await withBenchStore(this.supervisor.scratch, this.live(), pack, this.assignment, previous ?? base, seal, async store => {
         await this.mirror.inspect(this.current);
-        await this.record("revisionIntent", { seal, branch, number: output.number });
+        const turn = await this.evidence.writer(train, seal, this.current);
+        await this.record("revisionIntent", { seal, turn, branch, number: output.number });
         await this.push(store, this.live(), slug, branch, head, previous);
         await this.mirror.inspect(output);
         if (!output.number) {
@@ -205,9 +234,13 @@ export class BenchTrain {
     return this.checked(async () => {
       requireBench(await this.supervisor.verify(this.assignment) === true);
       await this.mirror.inspect(current);
-      await this.record("mergeIntent", { ...current, method });
+      const candidate = train.records.openFor(slug, current.number);
+      requireBench(candidate?.state === "merging" && candidate.headSha === sha);
+      const chain = this.evidence.checkChain(train, current, candidate);
+      await this.record("mergeIntent", { ...current, method, chain });
       const latest = train.records.openFor(slug, current.number);
       requireBench(latest?.state === "merging" && latest.headSha === sha && train.gate.gateReady?.(latest) === true);
+      this.evidence.checkChain(train, current, latest);
       const fields: ApiCall["fields"] = [["merge_method", method], ["sha", sha], ["commit_message", BODY]];
       if (method === "squash") fields.push(["commit_title", TITLE]);
       const result = await this.request({ ...call, fields, include: false });
@@ -215,7 +248,8 @@ export class BenchTrain {
       const merged = JSON.parse(result.stdout);
       requireBench(merged.merged === true && oid(merged.sha));
       await this.mirror.inspect(current, { sha: merged.sha, method });
-      await this.record("mergeVerified", { ...current, method, merged: merged.sha, parents: method === "merge" ? [base, sha] : [base] });
+      this.evidence.checkChain(train, current, latest);
+      await this.record("mergeVerified", { ...current, method, chain, merged: merged.sha, parents: method === "merge" ? [base, sha] : [base] });
       this.stop.abort();
       return result;
     });

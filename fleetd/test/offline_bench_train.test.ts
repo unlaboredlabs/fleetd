@@ -4,12 +4,18 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
 import { renewNow } from "../src/hub/github_app/sessions.ts";
-import { LeadCalls } from "../src/hub/lead_calls/index.ts";
+import { LeadCalls, leadCalls } from "../src/hub/lead_calls/index.ts";
+import { link } from "../src/hub/link/index.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
+import { reviewedHeads } from "../src/hub/reviews/verdicts.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { benchBranch, BenchTrain, type BenchAssignment, type BenchSeal } from "../src/hub/train/bench.ts";
+import type { BenchDispatch, BenchWitness } from "../src/hub/train/bench_evidence.ts";
+import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { BODY, TITLE, type Request } from "../src/hub/train/bench_mirror.ts";
 import type { ApiCall } from "../src/hub/train/gh_api.ts";
 import { Train } from "../src/hub/train/service.ts";
+import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
 import { git, GIT_ENV, Kit, PROJECT, REPO, WS } from "./train_kit.ts";
 
 const slug = "unlabored-bench/bench-fixture-p-abcdef";
@@ -23,6 +29,7 @@ function fixture(ownerSlug = slug) {
   kits.push(kit);
   const { host, gh, origin, clone } = kit;
   gh.noCi = true;
+  host.picked = [{ model: "gpt-6.3-astra", effort: "medium", fast: false }];
   const assignment: BenchAssignment = {
     profile: "offline-native-train-v1", trialId: "fixture", project: PROJECT, order: WS, deadlineMs: Date.now() + 60_000,
     binding: { workspaceId: "workspace", botId: JSON.stringify([PROJECT.machineId, PROJECT.projectId]), attemptRef: "attempt",
@@ -33,11 +40,12 @@ function fixture(ownerSlug = slug) {
   host.tasks.set("T1", { taskId: "T1", projectRef: PROJECT, workstreamId: WS, kind: "write", state: "running" });
   host.branches.set("T1", branch);
   const records: Record<string, unknown>[] = [];
+  const witnesses: BenchWitness[] = [];
   const calls: ApiCall[] = [];
   const writes: string[] = [];
   const rules: string[] = [];
   const tags = [...assignment.snapshotTags];
-  const faults = { rulesStatus: 0, planless: false, truncated: false, checkRun: "", statusSha: "", rejectIntent: false };
+  const faults = { rulesStatus: 0, planless: false, truncated: false, checkRun: "", statusSha: "", reject: "" };
   const generated = { fault: "", merge: "", pending: [] as string[] };
   const abort = new AbortController();
   const request: Request = async call => {
@@ -106,7 +114,9 @@ function fixture(ownerSlug = slug) {
   };
   const bench = new BenchTrain(assignment, {
     signal: abort.signal, scratch: kit.dir, verify: async () => true,
-    record: async record => { records.push(record); return !(faults.rejectIntent && record.event === "revisionIntent"); }, reviewFile: async () => undefined,
+    witness: async (_, key) => witnesses.filter(turn => "dispatchId" in key ? turn.dispatchId === key.dispatchId :
+      turn.event === "reviewSubmitted" && turn.callId === key.callId),
+    record: async record => { records.push(record); return record.event !== faults.reject; }, reviewFile: async () => undefined,
   }, request, async (store, signal, repo, ref, sha, previous) => {
     expect([signal.aborted, repo, ref, previous]).toEqual([false, slug, branch, gh.headOf(branch) ?? null]);
     expect(records.at(-1)?.event).toBe("revisionIntent");
@@ -114,7 +124,40 @@ function fixture(ownerSlug = slug) {
     git(store, ["push", `--force-with-lease=refs/heads/${ref}:${previous ?? ""}`, origin, `${sha}:refs/heads/${ref}`]);
     if (previous) generated.pending.push("null", "stale", ...(generated.fault === "stuck" ? ["stale"] : []));
   });
-  function revision(number = 1, workflow = false) {
+  const hub = new Hub({ home: kit.dir, listen: { host: "127.0.0.1", port: 0 } }, kit.db, kit.clock);
+  hub.area("offline_bench_train", () => bench);
+  registerLeadCalls(hub);
+  link(hub).can = (_, cap) => cap === CAP_EXACT_REVIEW;
+  reviewedHeads(hub).of = async () => gh.headOf(branch);
+  const at = new Date(kit.clock.ms).toISOString();
+  kit.db.conn.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, '', ?, ?)")
+    .run(PROJECT.machineId, PROJECT.projectId, at, JSON.stringify({ ...PROJECT, workspaceRoot: clone }));
+  async function dispatch(taskId: string, attempt: number, callId?: string, failed = false) {
+    const sessionId = `session-${taskId}`;
+    const threadRef = { machineId: PROJECT.machineId, threadId: sessionId };
+    const task = { ...host.tasks.get(taskId), attempt, threadRef };
+    kit.db.conn.query("INSERT OR REPLACE INTO tasks (n, machine_id, project_id, thread_id, workstream_id, state, data) VALUES (?, ?, ?, ?, ?, 'running', ?)")
+      .run(Number(taskId.slice(1)), PROJECT.machineId, PROJECT.projectId, sessionId, WS, JSON.stringify(task));
+    if (callId) store(hub).threadUpsert({ thread: { ...PROJECT, ...threadRef, status: "running", model: host.picked[0]!.model, effort: "medium",
+      asOf: at, lastProgressAt: at, stale: false, title: "Review", headline: "", latestMessageTail: "" } });
+    const dispatchId = `dispatch-${taskId}-${attempt}${failed ? "-failed" : ""}`;
+    const prior = records.findLast(row => row.event === "revisionVerified");
+    const identity = { trialId: assignment.trialId, projectId: PROJECT.projectId, repoId: "repo", taskId, attempt, sessionId,
+      generation: `generation-${taskId}`, dispatchId, runId: `run-${taskId}-${attempt}`, alias: attempt > 1 && !failed ? "retry" : null,
+      role: "worker", writer: !callId, review: !!callId, head: gh.headOf(branch) ?? assignment.base,
+      treeDigest: (prior?.treeDigest as string) ?? "a".repeat(64) } satisfies BenchDispatch;
+    const launch = { argsSha256: "b".repeat(64), configSha256: "c".repeat(64), nodeConfigSha256: "d".repeat(64), listenerPort: 1234 };
+    const inputSha256 = hash(Buffer.from(dispatchId));
+    await bench.pin(identity, { op: "launchIntent", ...launch });
+    await bench.pin(identity, { op: "sendIntent", inputSha256 });
+    if (failed) return identity;
+    const accepted = { ...identity, ...launch, binding: assignment.binding, profile: assignment.profile, inputSha256,
+      threadId: `thread-${dispatchId}`, requestId: 3, turnId: `turn-${dispatchId}` };
+    witnesses.push(callId ? { ...accepted, writer: false, review: true, event: "reviewSubmitted", callId } :
+      { ...accepted, writer: true, review: false, event: "turnCompleted", status: "completed" });
+    return identity;
+  }
+  async function revision(number = 1, workflow = false) {
     writeFileSync(join(clone, "change"), `revision ${number}`);
     if (workflow) {
       mkdirSync(join(clone, ".github/workflows"), { recursive: true });
@@ -124,7 +167,9 @@ function fixture(ownerSlug = slug) {
     git(clone, ["commit", "-m", "Bench revision"]);
     const bytes = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: clone, env: GIT_ENV }).stdout;
     const commit = bytes("cat-file", "commit", "HEAD");
-    const seal: BenchSeal = { taskId: "T1", attempt: 1, sessionId: "session", runId: "run", generation: "generation", dispatch: `turn-${number}`,
+    if (number > 1) await dispatch("T1", number, undefined, true);
+    const { taskId, attempt, sessionId, runId, alias, generation, dispatchId } = await dispatch("T1", number);
+    const seal: BenchSeal = { taskId, attempt, sessionId, runId, alias, generation, dispatch: dispatchId,
       revision: number, previous: gh.headOf(branch) ?? null, head: git(clone, ["rev-parse", "HEAD"]), tree: git(clone, ["rev-parse", "HEAD^{tree}"]),
       metadataSha256: hash(commit.subarray(commit.indexOf("author "))), treeDigest: hash(bytes("ls-tree", "-rz", "HEAD")), checks: "not-configured" };
     const pack = Bun.spawnSync(["git", "pack-objects", "--stdout", "--revs"], { cwd: clone, env: GIT_ENV, stdin: Buffer.from("HEAD\n") }).stdout;
@@ -134,39 +179,45 @@ function fixture(ownerSlug = slug) {
     await bench.admit();
     const train = new Train(host, kit.clock, kit.db, gh, { ...kit.train.options, bench });
     const reviews = withReviews(train, host);
-    return { train, reviews };
+    async function submit(taskId: string, blocking: boolean, repair = false) {
+      const callId = `cli-42-${crypto.randomUUID()}`;
+      const { sessionId } = await dispatch(taskId, 1, callId);
+      const findings = blocking ? [{ severity: "blocking", path: "change", line: 1, claim: "private blocker", evidence: "failing test" }] : [];
+      const resolved = repair ? [{ id: "M1", status: "fixed", why: "repaired" }] : [];
+      const response = await leadCalls(hub).answer(PROJECT.machineId, { id: "lc-1", callId, threadId: sessionId, cwd: clone,
+        call: { op: "review_verdict", summary: "Checked the private review fixture and its tests.", findings, resolved } });
+      expect(response).toHaveProperty("result");
+      return async () => {
+        await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId } });
+        await reviews.posted();
+      };
+    }
+    return { train, reviews, submit };
   }
-  return { kit, bench, start, revision, records, writes, calls, rules, tags, abort, faults, generated };
+  return { kit, bench, start, revision, records, witnesses, writes, calls, rules, tags, abort, faults, generated };
 }
 
 test("verified transfer runs real review, reconciles a stale repair preview and verifies the reviewed merge", async () => {
   const { kit, bench, start, revision, records, writes, calls, generated } = fixture();
-  const { train, reviews } = await start();
-  const first = revision();
+  const { train, submit } = await start();
+  const first = await revision();
   await bench.publish(first.seal, first.pack);
   expect(kit.host.spawns).toHaveLength(1);
   expect(kit.host.spawns[0]!.prompt).toContain(`git diff ${bench.assignment.base}...${first.seal.head}`);
   expect(kit.host.spawns[0]!.prompt).not.toContain("gh pr diff");
-  async function verdict(taskId: string, sha: string, blocking: number) {
-    const findings = blocking ? [{ severity: "blocking", path: "change", line: 1, claim: "private blocker", evidence: "failing test" }] : [];
-    const resolved = blocking ? [] : [{ id: "M1", status: "fixed", why: "repaired" }];
-    const data = { taskId, prHeadSha: sha, blocking, nonBlocking: 0, summary: "private review", findings, resolved };
-    kit.db.conn.query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify(data));
-    await reviews.handle({ seq: 0, eventType: "review.verdict", data });
-    await reviews.posted();
-  }
-  await verdict("T50", first.seal.head, 1);
+  const accept = await submit("T50", true);
+  expect(records.some(row => row.event === "reviewAccepted")).toBe(false);
+  await accept();
   expect(JSON.stringify(kit.host.sends)).toContain("private blocker");
   expect(writes).toEqual(["push", "open"]);
-  const repair = revision(2);
+  const repair = await revision(2);
   const oldPreview = generated.merge;
   await bench.publish(repair.seal, repair.pack);
   expect(generated.pending).toEqual([]);
   expect(generated.merge).not.toBe(oldPreview);
   await train.step(slug);
   expect(kit.host.spawns).toHaveLength(2);
-  await verdict("T51", repair.seal.head, 0);
+  await (await submit("T51", false, true))();
   await train.step(slug);
   expect(train.records.latestFor(slug, 1)?.state).toBe("merged");
   expect(writes).toEqual(["push", "open", "push", "merge"]);
@@ -176,17 +227,95 @@ test("verified transfer runs real review, reconciles a stale repair preview and 
     expect(calls.some(call => call.path.endsWith(`/commits/${sha}/check-runs?filter=all&per_page=1`))).toBe(true);
   }
   expect(JSON.stringify(calls)).not.toContain("private ");
-  expect(records.at(-1)).toMatchObject({ event: "mergeVerified", head: repair.seal.head, tree: repair.seal.tree, merged: kit.gh.headOf("main") });
+  expect(JSON.stringify(records)).not.toContain("private ");
+  expect(records.filter(row => row.event === "sendIntent").slice(2, 4)).toMatchObject([
+    { dispatch: { runId: "run-T1-2", alias: null, dispatchId: "dispatch-T1-2-failed" } },
+    { dispatch: { runId: "run-T1-2", alias: "retry", dispatchId: repair.seal.dispatch } },
+  ]);
+  const retained = kit.db.conn.query<{ data: string }, []>("SELECT data FROM review_verdicts ORDER BY n").all();
+  expect(records.filter(row => row.event === "revisionIntent")).toMatchObject([first, repair].map(({ seal }) => ({ seal,
+    binding: bench.assignment.binding, turn: { turnId: `turn-${seal.dispatch}`, dispatchId: seal.dispatch, attempt: seal.attempt, alias: seal.alias } })));
+  expect(records.filter(row => row.event === "reviewAccepted")).toMatchObject([first, repair].map(({ seal }, index) => ({
+    head: seal.head, revision: index + 1, round: index + 1, reportId: index + 1, disposition: index ? "approved" : "blocked",
+    turn: { taskId: `T5${index}`, turnId: `turn-dispatch-T5${index}-1` }, verdictSha256: hash(Buffer.from(retained[index]!.data)) })));
+  expect(records.at(-1)).toMatchObject({ event: "mergeVerified", head: repair.seal.head, tree: repair.seal.tree, merged: kit.gh.headOf("main"),
+    chain: [first, repair].map(({ seal }) => ({ revision: seal.revision, head: seal.head, dispatch: seal.dispatch, reportIds: [seal.revision] })) });
   train.stop();
+});
+
+test("a broker submission refused by the train is not an accepted disposition", async () => {
+  const trial = fixture();
+  const { submit } = await trial.start();
+  const { seal, pack } = await trial.revision();
+  await trial.bench.publish(seal, pack);
+  const evaluate = await submit("T50", false);
+  trial.kit.host.tasks.get("T50")!.model = "other";
+  await evaluate();
+  expect(trial.records.some(row => row.event === "reviewAccepted")).toBe(false);
+  expect(trial.writes).toEqual(["push", "open"]);
+});
+
+test.each(["missing", "ambiguous", "input", "config", "binding", "alias"])("holds publication on a %s writer join", async fault => {
+  const trial = fixture();
+  await trial.start();
+  const { seal, pack } = await trial.revision();
+  const witness = trial.witnesses[0]!;
+  if (fault === "missing") trial.witnesses.pop();
+  if (fault === "ambiguous") trial.witnesses.push(witness);
+  if (fault === "input") witness.inputSha256 = "f".repeat(64);
+  if (fault === "config") witness.configSha256 = "f".repeat(64);
+  if (fault === "binding") witness.binding = { ...witness.binding, jobId: "other" };
+  if (fault === "alias") seal.alias = "wrong";
+  await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
+  expect(trial.writes).toEqual([]);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
+});
+
+test.each(["launchIntent", "sendIntent"])("a refused %s cannot dispatch", async event => {
+  const trial = fixture();
+  await trial.start();
+  trial.faults.reject = event;
+  await expect(trial.revision()).rejects.toThrow();
+  expect(trial.witnesses).toEqual([]);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
+});
+
+test.each(["missing", "ambiguous", "wrong head", "unacknowledged"])("a %s reviewer join cannot authorize landing", async fault => {
+  const trial = fixture();
+  const { submit } = await trial.start();
+  const { seal, pack } = await trial.revision();
+  await trial.bench.publish(seal, pack);
+  const accept = await submit("T50", false);
+  const review = trial.witnesses.at(-1)!;
+  if (fault === "missing") trial.witnesses.pop();
+  if (fault === "ambiguous") trial.witnesses.push(review);
+  if (fault === "wrong head") review.head = trial.bench.assignment.base;
+  if (fault === "unacknowledged") trial.faults.reject = "reviewAccepted";
+  await expect(accept()).rejects.toThrow();
+  expect(trial.writes).toEqual(["push", "open"]);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
+});
+
+test("landing rechecks retained verdict bytes, not just the gate counts", async () => {
+  const trial = fixture();
+  const { train, submit } = await trial.start();
+  const { seal, pack } = await trial.revision();
+  await trial.bench.publish(seal, pack);
+  await (await submit("T50", false))();
+  trial.kit.db.conn.exec("UPDATE review_verdicts SET data = data || ' '");
+  await train.step(slug);
+  expect(trial.writes).toEqual(["push", "open"]);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
 });
 
 test("a persistently stale preview holds the repair without repeating the push", async () => {
   const trial = fixture();
-  await trial.start();
-  const first = trial.revision();
+  const { submit } = await trial.start();
+  const first = await trial.revision();
   await trial.bench.publish(first.seal, first.pack);
+  await (await submit("T50", true))();
   trial.generated.fault = "stuck";
-  const repair = trial.revision(2);
+  const repair = await trial.revision(2);
   await expect(trial.bench.publish(repair.seal, repair.pack)).rejects.toThrow();
   expect(trial.generated.pending).toEqual([]);
   expect(trial.writes).toEqual(["push", "open", "push"]);
@@ -197,7 +326,7 @@ test.each(["head", "foreign", "identity", "parents", "tree"])("holds an unverifi
   const trial = fixture();
   await trial.start();
   trial.generated.fault = fault;
-  const { seal, pack } = trial.revision();
+  const { seal, pack } = await trial.revision();
   await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
   expect(trial.writes).toEqual(["push", "open"]);
   expect(trial.kit.host.spawns).toHaveLength(0);
@@ -207,7 +336,7 @@ test.each(["head", "foreign", "identity", "parents", "tree"])("holds an unverifi
 test.each(["head", "treeDigest", "metadataSha256", "previous", "workflow"])("refuses mismatched %s before an external write", async field => {
   const { start, bench, revision, writes } = fixture();
   await start();
-  const { seal, pack } = revision(1, field === "workflow");
+  const { seal, pack } = await revision(1, field === "workflow");
   if (field !== "workflow") Object.assign(seal, { [field]: "a".repeat(40) });
   await expect(bench.publish(seal, pack)).rejects.toThrow();
   expect(writes).toEqual([]);
@@ -251,7 +380,7 @@ test("even a successful fleetd/train commit status holds admission or continued 
   expect(initial.writes).toEqual([]);
   const trial = fixture();
   await trial.start();
-  const { seal, pack } = trial.revision();
+  const { seal, pack } = await trial.revision();
   trial.faults.statusSha = seal.head;
   await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
   expect(trial.writes).toEqual(["push"]);
@@ -261,10 +390,10 @@ test("even a successful fleetd/train commit status holds admission or continued 
 test("a missing durable intent fences publication and subsequent retries", async () => {
   const trial = fixture();
   await trial.start();
-  trial.faults.rejectIntent = true;
-  const { seal, pack } = trial.revision();
+  trial.faults.reject = "revisionIntent";
+  const { seal, pack } = await trial.revision();
   await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
-  trial.faults.rejectIntent = false;
+  trial.faults.reject = "";
   await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
   expect(trial.writes).toEqual([]);
   expect(trial.records.at(-1)?.event).toBe("transferUnknown");
@@ -277,7 +406,7 @@ test("inherited rules and canceled trials cannot publish", async () => {
   expect(writes).toEqual([]);
   const trial = fixture();
   await trial.start();
-  const { seal, pack } = trial.revision();
+  const { seal, pack } = await trial.revision();
   trial.abort.abort();
   await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
   expect(trial.writes).toEqual([]);
