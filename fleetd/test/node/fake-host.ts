@@ -28,6 +28,16 @@ if (!dir || !session) {
 }
 // As the Rust host: its dir is the node's to make (launch makes it); one swept away is no host.
 if (!existsSync(dir)) process.exit(1);
+if (session === "devbox-mcp") {
+  const { fleetd } = JSON.parse(readFileSync(flag("--mcp-config")!, "utf8")).mcpServers;
+  const server = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/main.ts"), ...fleetd.args], {
+    env: { ...process.env, ...fleetd.env }, stdin: "pipe", stdout: "pipe", detached: true,
+  });
+  server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n');
+  await server.stdin.flush();
+  if ((await server.stdout.getReader().read()).done) throw new Error("agent-mcp exited before initialization");
+  process.on("exit", () => server.stdin.end());
+}
 const kept: [number, string][] = [];
 let seq = 0;
 let conn: Bun.Socket<undefined> | undefined;

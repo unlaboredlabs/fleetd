@@ -545,6 +545,33 @@ test("the newest writer cannot release scratch still used by a live intermediate
   }
 });
 
+test.each(["timer", "idle", "remove"])("an attached worker MCP server does not block writer cleanup (%s)", async (mode) => {
+  const kit = await nodeKit();
+  const sessionId = "devbox-mcp";
+  try {
+    await kit.launch(sessionId, "one");
+    await until("the writer with its MCP server", kit.done(sessionId, "one"));
+    expect(kit.service.store.session(sessionId)?.local.pid).toBeDefined();
+    if (mode === "timer") {
+      const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      try {
+        await kit.service.reapIdle();
+      } finally {
+        clock.mockRestore();
+      }
+      await until("the idle host's exit", () => !kit.service.store.session(sessionId)?.local.pid);
+    } else if (mode === "idle") {
+      await kit.call("stop", { sessionId, idle: true });
+      expect(kit.service.store.session(sessionId)?.local.pid).toBeUndefined();
+    }
+    expect((await kit.call("stop", { sessionId, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(kit.scratch(sessionId))).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 if (process.platform === "linux" || process.platform === "darwin") test.each(["checkout", "private build"])("a detached check keeps the recovered writer's Monitor and git home between turns (%s)", async (kind) => {
   const kit = await nodeKit();
   const scratch = kit.scratch("first");

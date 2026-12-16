@@ -636,7 +636,7 @@ export class SessionService {
     const name = scratchName(scratchOwner(row));
     const paths = [agentHomeDir(this.home, name), join(this.home, "tmp", name)];
     const host = this.#live.get(row.summary.sessionId)?.link.registration;
-    return scratchBusy(paths, drainMs, row.local.cwd, host ? [host.hostPid, host.pid] : []);
+    return scratchBusy(paths, drainMs, row.local.cwd, host);
   }
 
   private constructor(store: NodeStore, config: SessionConfig) {
@@ -2907,7 +2907,12 @@ exec /bin/sh "$@"
     // hosted session: its claude runs in a box, whose reach isn't this machine's.
     let mcpJson = sessionMcp.json;
     if (hostedOf(row.local.hosted) === undefined) {
-      const servers = (JSON.parse(sessionMcp.json) as { mcpServers: Record<string, unknown> }).mcpServers;
+      const servers = (JSON.parse(sessionMcp.json) as { mcpServers: Record<string, { type: string; env?: Env }> }).mcpServers;
+      if (row.local.branch) {
+        for (const server of Object.values(servers)) {
+          if (server.type === "stdio") server.env = { ...server.env, FLEETD_STDIO_MCP: "1" };
+        }
+      }
       const skipped = await reach.unanswered(servers);
       // A lead's summary says what each start left out, none included, and what changed from the start before it,
       // which the hub's chat line says (src/hub/leads/loops.ts `mcpSkipped`); any other agent hears it with its next
@@ -2921,8 +2926,8 @@ exec /bin/sh "$@"
         row.summary.mcpChange = reach.startChange(before, skipped, reach.addressed(servers).map((s) => s.name));
         row.summary.mcpSkippedAt = nowIso();
       } else if (skipped.length) this.#mcpSkipped.set(id, reach.skippedNote(skipped));
+      if (row.local.branch || skipped.length) mcpJson = `${JSON.stringify({ mcpServers: reach.without(servers, skipped) })}\n`;
       if (skipped.length) {
-        mcpJson = `${JSON.stringify({ mcpServers: reach.without(servers, skipped) })}\n`;
         console.log(`${nowIso()} WARN MCP server left out of this start: it didn't answer within ${reach.MCP_REACH_MS / 1000} s {"session":"${id}","servers":${JSON.stringify(skipped)}}`);
       }
     }
