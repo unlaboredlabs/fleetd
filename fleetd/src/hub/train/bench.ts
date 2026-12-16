@@ -52,12 +52,12 @@ export class BenchTrain {
   readonly reader: GhRunner;
   private readonly mirror: BenchMirror;
   private readonly evidence: BenchEvidence;
-  private readonly pins = new Mutex();
+  private readonly operations = new Mutex();
   private readonly stop = new AbortController();
   private readonly signal: AbortSignal;
   private current?: Published;
   private revision = 0;
-  private busy = false;
+  private mirrorBusy = false;
   private admitted = false;
   private train?: Train;
 
@@ -86,7 +86,7 @@ export class BenchTrain {
 
   private available(): void {
     this.live();
-    requireBench(this.admitted && !this.busy);
+    requireBench(this.admitted && !this.mirrorBusy);
   }
 
   private async record(event: string, data: Record<string, unknown> = {}): Promise<void> {
@@ -94,19 +94,20 @@ export class BenchTrain {
     this.live();
   }
 
-  private async checked<T>(operation: () => Promise<T>): Promise<T> {
-    this.live();
-    requireBench(!this.busy);
-    this.busy = true;
-    try {
-      return await operation();
-    } catch (error) {
-      this.stop.abort();
-      await this.supervisor.record({ ...this.assignment, event: "transferUnknown", revision: this.revision }).catch(() => false);
-      throw error;
-    } finally {
-      this.busy = false;
-    }
+  private checked<T>(operation: () => Promise<T>, kind: "mirror" | "evidence" = "mirror"): Promise<T> {
+    return this.operations.run(async () => {
+      this.live();
+      this.mirrorBusy = kind === "mirror";
+      try {
+        return await operation();
+      } catch (error) {
+        this.stop.abort();
+        await this.supervisor.record({ ...this.assignment, event: "transferUnknown", revision: this.revision }).catch(() => false);
+        throw error;
+      } finally {
+        this.mirrorBusy = false;
+      }
+    });
   }
 
   async admit(): Promise<void> {
@@ -132,10 +133,10 @@ export class BenchTrain {
   async pin(identity: BenchDispatch, pin: BenchPin) {
     const dispatch = structuredClone(identity);
     const intent = structuredClone(pin);
-    await this.pins.run(() => this.checked(async () => {
+    await this.checked(async () => {
       requireBench(this.admitted);
       await this.record(intent.op, this.evidence.pin(dispatch, intent));
-    }));
+    }, "evidence");
   }
 
   allowsReport(machineId: string, frame: LeadCallFrame): boolean {
@@ -162,7 +163,7 @@ export class BenchTrain {
       requireBench(this.train && this.current);
       const accepted = await this.evidence.accept(this.train, this.current, change, taskId, reportId, blocked);
       if (accepted) await this.record("reviewAccepted", accepted);
-    });
+    }, "evidence");
   }
 
   async publish(seal: BenchSeal, pack: Uint8Array): Promise<void> {
@@ -220,7 +221,10 @@ export class BenchTrain {
 
   async currentBase(change: Change): Promise<"current"> {
     const current = this.match(change.repo, change.prNumber, change.headSha);
-    await this.checked(() => this.mirror.inspect(current));
+    await this.checked(() => {
+      requireBench(current === this.current);
+      return this.mirror.inspect(current);
+    });
     return "current";
   }
 
@@ -232,6 +236,7 @@ export class BenchTrain {
     const { sha, merge_method: method } = Object.fromEntries(call.fields);
     requireBench(sha === current.head && (method === "squash" || method === "merge"));
     return this.checked(async () => {
+      requireBench(current === this.current);
       requireBench(await this.supervisor.verify(this.assignment) === true);
       await this.mirror.inspect(current);
       const candidate = train.records.openFor(slug, current.number);

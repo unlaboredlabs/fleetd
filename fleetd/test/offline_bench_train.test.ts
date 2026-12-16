@@ -40,6 +40,7 @@ function fixture(ownerSlug = slug) {
   host.tasks.set("T1", { taskId: "T1", projectRef: PROJECT, workstreamId: WS, kind: "write", state: "running" });
   host.branches.set("T1", branch);
   const records: Record<string, unknown>[] = [];
+  const receipt = { hold: "", started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
   const witnesses: BenchWitness[] = [];
   const calls: ApiCall[] = [];
   const writes: string[] = [];
@@ -116,7 +117,14 @@ function fixture(ownerSlug = slug) {
     signal: abort.signal, scratch: kit.dir, verify: async () => true,
     witness: async (_, key) => witnesses.filter(turn => "dispatchId" in key ? turn.dispatchId === key.dispatchId :
       turn.event === "reviewSubmitted" && turn.callId === key.callId),
-    record: async record => { records.push(record); return record.event !== faults.reject; }, reviewFile: async () => undefined,
+    record: async record => {
+      if (record.event === receipt.hold) {
+        receipt.started.resolve();
+        await receipt.release.promise;
+      }
+      records.push(record);
+      return record.event !== faults.reject;
+    }, reviewFile: async () => undefined,
   }, request, async (store, signal, repo, ref, sha, previous) => {
     expect([signal.aborted, repo, ref, previous]).toEqual([false, slug, branch, gh.headOf(branch) ?? null]);
     expect(records.at(-1)?.event).toBe("revisionIntent");
@@ -194,7 +202,7 @@ function fixture(ownerSlug = slug) {
     }
     return { train, reviews, submit };
   }
-  return { kit, bench, start, revision, records, witnesses, writes, calls, rules, tags, abort, faults, generated };
+  return { kit, bench, start, revision, records, witnesses, writes, calls, rules, tags, abort, faults, generated, receipt };
 }
 
 test("verified transfer runs real review, reconciles a stale repair preview and verifies the reviewed merge", async () => {
@@ -240,6 +248,36 @@ test("verified transfer runs real review, reconciles a stale repair preview and 
     turn: { taskId: `T5${index}`, turnId: `turn-dispatch-T5${index}-1` }, verdictSha256: hash(Buffer.from(retained[index]!.data)) })));
   expect(records.at(-1)).toMatchObject({ event: "mergeVerified", head: repair.seal.head, tree: repair.seal.tree, merged: kit.gh.headOf("main"),
     chain: [first, repair].map(({ seal }) => ({ revision: seal.revision, head: seal.head, dispatch: seal.dispatch, reportIds: [seal.revision] })) });
+  train.stop();
+});
+
+test.each(["reviewAccepted", "launchIntent"])("two assigned reviewers can overlap acceptance and launch while %s is pending", async held => {
+  const { kit, bench, start, revision, receipt, records } = fixture();
+  kit.host.picked.push({ ...kit.host.picked[0]! });
+  const { train, submit } = await start();
+  const { seal, pack } = await revision();
+  await bench.publish(seal, pack);
+  expect(kit.host.spawns).toHaveLength(2);
+  const accept = await submit("T50", false);
+  const before = records.length;
+  receipt.hold = held;
+  const launch = () => submit("T51", false);
+  const first = held === "reviewAccepted" ? accept() : launch();
+  await receipt.started.promise;
+  const second = held === "reviewAccepted" ? launch() : accept();
+  const result = Promise.allSettled([first, second]);
+  try {
+    if (held === "launchIntent") await bench.reviewFile(seal.head, "change");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(records).toHaveLength(before);
+  } finally {
+    receipt.release.resolve();
+  }
+  const outcomes = await result;
+  expect(outcomes.map(outcome => outcome.status)).toEqual(["fulfilled", "fulfilled"]);
+  for (const outcome of outcomes) if (outcome.status === "fulfilled" && outcome.value) await outcome.value();
+  expect(records[before]?.event).toBe(held);
+  expect(records.filter(row => row.event === "reviewAccepted")).toHaveLength(2);
   train.stop();
 });
 
