@@ -81,9 +81,10 @@ export class Session implements GuardSession {
   private last: BrowserFrame | undefined;
   /** The followed page's size in CSS pixels: a person's clicks come in frame pixels. */
   private pageSize: [number, number] = [WIDTH, HEIGHT];
-  private sent: { at: number; seq: number } | undefined;
+  private sent: { at: number; seq: number; encoded: boolean } | undefined;
   private flushTimer: Timer | undefined;
-  private readonly pacer = new Pacer();
+  private fitting: BrowserFrame | undefined;
+  private readonly pacer = new Pacer("browser");
   private stopEvents: (() => void) | undefined;
   private ua: UserAgentHandle | undefined;
   private uaSession: string | undefined;
@@ -591,7 +592,13 @@ export class Session implements GuardSession {
   private offer(frame: BrowserFrame): void {
     const w = this.watcher;
     if (!w) return;
-    void this.pacer.fit(w.kbps, frame).then((fitted) => this.watcher?.send(fitted));
+    this.fitting = frame;
+    void this.pacer.fit(w.kbps, frame).then((fitted) => {
+      if (this.fitting !== frame) return;
+      this.fitting = undefined;
+      if (this.watcher === w && (!this.sent || this.sent.seq <= frame.seq)) w.send(fitted);
+      if (this.last && this.last.seq > frame.seq && this.last.seq !== this.sent?.seq) this.schedule();
+    });
   }
 
   /** One screencast frame of the followed page: the newest, and sent while the hub watches, as the frame gap allows. */
@@ -609,13 +616,19 @@ export class Session implements GuardSession {
     const css = (key: string, or: number) => (typeof metadata[key] === "number" && (metadata[key] as number) > 0 ? (metadata[key] as number) : or);
     this.pageSize = [css("deviceWidth", width), css("deviceHeight", height)];
     this.last = attachBytes({ sessionId: this.id, seq: this.seq, jpegB64: data, width, height, control: this.controlNow, ...this.frameUrl() }, raw);
+    if (!this.fitting) this.schedule();
+  }
+
+  private schedule(): void {
     if (!this.watcher) return;
     const now = performance.now();
-    const gap = this.watcher.video === true && this.encoder !== undefined ? LIVE_GAP_H264 : LIVE_GAP;
-    const budgetWait = this.watcher.video === true && this.encoder !== undefined ? 0 : this.pacer.wait(this.watcher.kbps);
+    const video = this.watcher.video === true && this.encoder !== undefined && this.sent?.encoded !== false;
+    const gap = video ? LIVE_GAP_H264 : LIVE_GAP;
+    const budgetWait = video ? 0 : this.pacer.wait(this.watcher.kbps);
     const due = this.sent ? Math.max(this.sent.at + gap, now + budgetWait) : now;
     // What gets through holds it where the budget waits longer than its own frame gap (../screen/perf.ts).
-    perf.note(this.id, { capBy: budgetWait > 0 && this.sent !== undefined && now + budgetWait > this.sent.at + gap ? "link" : undefined });
+    const limited = budgetWait > 0 && this.sent !== undefined && now + budgetWait > this.sent.at + gap && this.pacer.linkLimited(this.watcher.kbps);
+    perf.note(this.id, { capBy: limited ? "link" : undefined });
     if (due > now) {
       // A frame that waits for its turn goes then, unless a newer one went first.
       this.flushTimer ??= setTimeout(() => {
@@ -631,6 +644,8 @@ export class Session implements GuardSession {
     const w = this.watcher;
     const last = this.last;
     if (!w || !last) return;
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
     // Stream H.264 whenever every watcher decodes it (~10x less bandwidth than MJPEG at 60 fps); falls back to JPEG
     // automatically if the encoder isn't ready yet or fails.
     const raw = rawBytesOf(last) ?? (last.jpegB64 !== undefined ? Buffer.from(last.jpegB64, "base64") : undefined);
@@ -640,7 +655,7 @@ export class Session implements GuardSession {
     // Chrome makes its screencast at the rate the page paints, which nothing here holds.
     perf.note(this.id, { encoder: encoded ? "x264" : "jpeg" });
     if (!encoded) this.offer(last);
-    this.sent = { at: performance.now(), seq: last.seq };
+    this.sent = { at: performance.now(), seq: last.seq, encoded };
   }
 
   private async event(e: Event): Promise<void> {
