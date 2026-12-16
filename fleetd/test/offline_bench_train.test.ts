@@ -38,7 +38,7 @@ function fixture(ownerSlug = slug) {
   const rules: string[] = [];
   const tags = [...assignment.snapshotTags];
   const faults = { rulesStatus: 0, planless: false, truncated: false, checkRun: "", statusSha: "", rejectIntent: false };
-  const generated = { fault: "", merge: "" };
+  const generated = { fault: "", merge: "", pending: [] as string[] };
   const abort = new AbortController();
   const request: Request = async call => {
     calls.push(call);
@@ -76,7 +76,7 @@ function fixture(ownerSlug = slug) {
           refs.push({ ref: "refs/pull/1/head", object: { sha: generated.fault === "head" ? main : head, type: "commit" } });
           if (generated.fault === "foreign") refs.push({ ref: "refs/pull/2/head", object: { sha: head, type: "commit" } });
           if (!pull.merged) {
-            generated.merge = generated.fault === "parents" ? head : git(origin, ["commit-tree",
+            if (!generated.pending.length) generated.merge = generated.fault === "parents" ? head : git(origin, ["commit-tree",
               `${generated.fault === "tree" ? main : head}^{tree}`, "-p", main, "-p", head, "-m", "test merge"]);
             refs.push({ ref: "refs/pull/1/merge", object: { sha: generated.merge, type: "commit" } });
           }
@@ -97,7 +97,7 @@ function fixture(ownerSlug = slug) {
       if (path.includes("/actions/workflows")) return answer({ total_count: 0, workflows: [] });
       if (path.startsWith("/pulls?")) return answer(pull ? [{ number: 1 }] : []);
       if (path === "/pulls/1" && pull) return answer({ ...gh.pullJson(1, pull), comments: 0, review_comments: 0,
-        merge_commit_sha: pull.merged ? pull.mergeSha : generated.fault === "identity" ? head : generated.merge,
+        merge_commit_sha: pull.merged ? pull.mergeSha : generated.pending.shift() === "null" ? null : generated.fault === "identity" ? head : generated.merge,
         head: { ref: branch, sha: head, repo }, base: { ref: "main", sha: main, repo } });
       return answer([]);
     }
@@ -112,6 +112,7 @@ function fixture(ownerSlug = slug) {
     expect(records.at(-1)?.event).toBe("revisionIntent");
     writes.push("push");
     git(store, ["push", `--force-with-lease=refs/heads/${ref}:${previous ?? ""}`, origin, `${sha}:refs/heads/${ref}`]);
+    if (previous) generated.pending.push("null", "stale", ...(generated.fault === "stuck" ? ["stale"] : []));
   });
   function revision(number = 1, workflow = false) {
     writeFileSync(join(clone, "change"), `revision ${number}`);
@@ -138,8 +139,8 @@ function fixture(ownerSlug = slug) {
   return { kit, bench, start, revision, records, writes, calls, rules, tags, abort, faults, generated };
 }
 
-test("verified transfer runs real review, sends blockers back internally, leases the same PR and verifies the reviewed merge", async () => {
-  const { kit, bench, start, revision, records, writes, calls } = fixture();
+test("verified transfer runs real review, reconciles a stale repair preview and verifies the reviewed merge", async () => {
+  const { kit, bench, start, revision, records, writes, calls, generated } = fixture();
   const { train, reviews } = await start();
   const first = revision();
   await bench.publish(first.seal, first.pack);
@@ -159,7 +160,10 @@ test("verified transfer runs real review, sends blockers back internally, leases
   expect(JSON.stringify(kit.host.sends)).toContain("private blocker");
   expect(writes).toEqual(["push", "open"]);
   const repair = revision(2);
+  const oldPreview = generated.merge;
   await bench.publish(repair.seal, repair.pack);
+  expect(generated.pending).toEqual([]);
+  expect(generated.merge).not.toBe(oldPreview);
   await train.step(slug);
   expect(kit.host.spawns).toHaveLength(2);
   await verdict("T51", repair.seal.head, 0);
@@ -174,6 +178,19 @@ test("verified transfer runs real review, sends blockers back internally, leases
   expect(JSON.stringify(calls)).not.toContain("private ");
   expect(records.at(-1)).toMatchObject({ event: "mergeVerified", head: repair.seal.head, tree: repair.seal.tree, merged: kit.gh.headOf("main") });
   train.stop();
+});
+
+test("a persistently stale preview holds the repair without repeating the push", async () => {
+  const trial = fixture();
+  await trial.start();
+  const first = trial.revision();
+  await trial.bench.publish(first.seal, first.pack);
+  trial.generated.fault = "stuck";
+  const repair = trial.revision(2);
+  await expect(trial.bench.publish(repair.seal, repair.pack)).rejects.toThrow();
+  expect(trial.generated.pending).toEqual([]);
+  expect(trial.writes).toEqual(["push", "open", "push"]);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
 });
 
 test.each(["head", "foreign", "identity", "parents", "tree"])("holds an unverified PR ref (%s) before review", async fault => {

@@ -1,6 +1,6 @@
 import type { GhOut, GhRunner } from "./gh.ts";
 import { parseApi, requestOf, type ApiCall } from "./gh_api.ts";
-import { CLASSIC_RULE, type MergeMethod } from "./github.ts";
+import { CLASSIC_RULE, type MergeMethod, READ_TRIES } from "./github.ts";
 import { type BenchBase, type BenchRevision, oid, requireBench, trialSlug } from "./bench_store.ts";
 
 export type Mirror = BenchBase & { slug: string; repositoryId: number; snapshotTags: string[] };
@@ -35,6 +35,7 @@ function empty(value: unknown): void {
 
 export class BenchMirror {
   private readonly revisions = new Set<string>();
+  private lastOpen?: Published;
 
   constructor(readonly target: Mirror, private readonly request: Request) {
     requireBench(trialSlug(target.slug) && Number.isSafeInteger(target.repositoryId) &&
@@ -50,7 +51,7 @@ export class BenchMirror {
     return JSON.parse(result.stdout);
   }
 
-  async inspect(expected?: Published, landed?: { sha: string; method: MergeMethod }): Promise<void> {
+  async inspect(expected?: Published, landed?: { sha: string; method: MergeMethod }, attempt = 1): Promise<void> {
     const { slug, repositoryId, base, baseTree } = this.target;
     const repo = await this.api<{ id: number; full_name: string; private: boolean; archived: boolean; default_branch: string }>("");
     requireBench(repo.id === repositoryId && repo.full_name === slug && repo.private === true && repo.archived === false && repo.default_branch === "main");
@@ -117,11 +118,19 @@ export class BenchMirror {
     if (!landed) {
       requireBench(pull.state === "open" && pull.merged === false && pull.base.sha === base);
       if (preview) {
-        requireBench(pull.merge_commit_sha === preview);
         const commit = await this.api<Commit>(`/git/commits/${preview}`);
-        requireBench(commit.sha === preview && commit.tree.sha === expected.tree && commit.parents.length === 2 &&
-          commit.parents[0]?.sha === base && commit.parents[1]?.sha === expected.head);
+        requireBench(commit.sha === preview && commit.parents.length === 2 && commit.parents[0]?.sha === base);
+        const previous = this.lastOpen;
+        const stale = previous?.number === expected.number && previous.head !== expected.head &&
+          commit.parents[1]?.sha === previous.head && commit.tree.sha === previous.tree;
+        requireBench(stale || (commit.parents[1]?.sha === expected.head && commit.tree.sha === expected.tree));
+        if (stale || pull.merge_commit_sha === null) {
+          requireBench(attempt < READ_TRIES);
+          return this.inspect(expected, landed, attempt + 1);
+        }
+        requireBench(pull.merge_commit_sha === preview);
       }
+      this.lastOpen = expected;
       return;
     }
     requireBench(pull.state === "closed" && pull.merged === true && pull.merge_commit_sha === landed.sha);
