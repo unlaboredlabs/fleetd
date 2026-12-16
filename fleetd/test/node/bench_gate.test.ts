@@ -50,6 +50,7 @@ async function protectedFixture(accept: boolean) {
   const path = setup.bench.offlineSocket!;
   const hosts: any[] = [];
   const requests: any[] = [];
+  const plans: any[] = [];
   const server = createServer(client => {
     let dispatchId: string;
     const send = (packet: unknown) => client.write(`${JSON.stringify({ dispatchId, ...packet as object })}\n`);
@@ -61,10 +62,15 @@ async function protectedFixture(accept: boolean) {
         send({ pid: 999_999_999 });
         return;
       }
+      if (frame.plannedInput) return plans.push(frame.plannedInput);
       const { id, method, params } = frame.rpc;
       if (method === "initialize") send({ rpc: { id, result: {} } });
-      if (method === "thread/start") send({ rpc: { id, result: { ...params, thread: { id: "thread" } } } });
+      if (method === "thread/start") {
+        expect(params.config).toEqual(hosts.at(-1).config);
+        send({ rpc: { id, result: { ...params, thread: { id: "thread" } } } });
+      }
       if (method !== "turn/start") return;
+      expect(plans[requests.length]).toEqual(params.input);
       requests.push(params);
       const turn = { id: `turn-${requests.length}`, status: "completed", items: [{ type: "agentMessage", id: "msg", text: "settled", phase: "final_answer" }] };
       send({ rpc: { id, result: { turn } }, ...(accept ? { turnId: turn.id } : {}) });
@@ -112,7 +118,7 @@ test("offline Bench isolates reviews and starts a fresh protected host per wake 
   expect(events.filter(event => event.event === "ready")).toHaveLength(4);
   await service.shutdown();
   expect(events.filter(event => event.event === "retained")).toMatchObject([
-    { runId: "repair", sessionId: "writer" }, { runId: "check", sessionId: "review" },
+    { runId: "repair", sessionId: "writer", dispatchId: hosts[3].dispatchId }, { runId: "check", sessionId: "review", dispatchId: hosts[2].dispatchId },
   ]);
 });
 

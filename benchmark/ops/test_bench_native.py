@@ -54,6 +54,7 @@ class Protected(unittest.TestCase):
 
     def test_witness_reads_a_real_child_private_protocol_after_ready(self):
         source = '''import json,sys
+json.loads(sys.stdin.readline())
 message = json.loads(sys.stdin.readline())
 turn = dict(id='real-turn',status='completed')
 print(json.dumps(dict(id=message['id'],result=dict(turn=turn))),flush=True)
@@ -65,21 +66,30 @@ sys.stdin.readline()
             process = subprocess.Popen([sys.executable, '-I', '-c', source], stdin=harness, stdout=harness)
             process.stdin = protocol.makefile('wb', buffering=0)
             process.stdout = protocol.makefile('rb', buffering=0)
-        request = assignment(pid=process.pid)
+        config = dict(mcp_servers={}, web_search='disabled', agents=dict(enabled=False), features={},
+                      shell_environment_policy=dict(inherit='all', exclude=['BENCH_MODEL']))
+        params = dict(model='gpt-6.3-astra', modelProvider='fleetd', cwd='/work', approvalPolicy='untrusted',
+                      approvalsReviewer='user', allowProviderModelFallback=False, serviceTier=None, config=config)
+        request = assignment(pid=process.pid, config=config, listenerPort=0,
+                             configSha256=sha(dict(config, model_providers=dict(fleetd={}))))
         trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']})
         node, host = socket.socketpair()
         try:
             with node, host, socket.socket(socket.AF_UNIX) as server:
                 server.bind('')
                 server.listen()
+                node.sendall(encoded(dict(plannedInput=start()['params']['input'])))
+                node.sendall(encoded(dict(rpc=dict(method='thread/start', params=params))))
                 node.sendall(encoded(dict(rpc=start())))
                 check = Mock()
                 _, event = exchange(trial, host, process, server, request, None, {}, request, check, {})
                 self.assertEqual(event['turnId'], 'real-turn')
                 self.assertEqual(check.call_count, 3)
-                trial.emit.assert_called_once_with(dict(request, event='turnAccepted', requestId=3,
-                                                        inputSha256=sha(start()['params']['input']),
-                                                        threadId='thread', turnId='real-turn'))
+                trial.pin.assert_called_once_with('sendIntent', request, inputSha256=sha(start()['params']['input']))
+                self.assertEqual(trial.emit.call_args_list[0].args[0]['event'], 'threadConfig')
+                trial.emit.assert_called_with(dict(request, event='turnAccepted', requestId=3,
+                                                   inputSha256=sha(start()['params']['input']),
+                                                   threadId='thread', turnId='real-turn'))
                 with node.makefile('rb') as lines:
                     self.assertEqual(json.loads(lines.readline())['pid'], process.pid)
                     accepted = json.loads(lines.readline())
@@ -89,6 +99,25 @@ sys.stdin.readline()
             process.stdin.close()
             process.stdout.close()
             process.wait(timeout=2)
+
+    def test_no_rpc_without_send_pin(self):
+        request = assignment(pid=42)
+        trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']})
+        trial.pin.side_effect = ValueError('pin refused')
+        for plan in (None, ['private']):
+            node, host = socket.socketpair()
+            protocol, harness = socket.socketpair()
+            with node, host, protocol, harness, socket.socket(socket.AF_UNIX) as server:
+                server.bind('')
+                server.listen()
+                if plan:
+                    node.sendall(encoded(dict(plannedInput=plan)))
+                node.sendall(encoded(dict(rpc=start())))
+                process = Mock(stdout=protocol)
+                with self.assertRaisesRegex(ValueError, 'pin refused' if plan else 'missing send plan'):
+                    exchange(trial, host, process, server, request, None, {}, request, Mock(), {})
+                process.stdin.write.assert_not_called()
+                trial.emit.assert_not_called()
 
     def test_only_same_session_reviewer_can_report_no_other_routes_or_targets(self):
         current = assignment()
@@ -247,6 +276,19 @@ class Closure(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'fenced'):
             gate('intent', dispatchId=str(uuid.uuid4()))
 
+    def test_disposition_uses_last_dispatch_in_generation_not_checkout_run(self):
+        trial = self.trial()
+        first = assignment(event='intent')
+        repair = dict(first, dispatchId=str(uuid.uuid4()), runId='repair', attempt=2)
+        retry = dict(repair, dispatchId=str(uuid.uuid4()), alias='retry')
+        for dispatch in (first, repair, retry):
+            trial.gate(Mock(), dispatch)
+        for stale in (first, repair, dict(retry, runId='first')):
+            with self.assertRaisesRegex(ValueError, 'unexpected checkout disposition'):
+                trial.gate(Mock(), dict(stale, event='retained'))
+        trial.gate(Mock(), dict(retry, event='retained'))
+        self.assertFalse(trial.generations)
+
     def test_live_descendant_or_unfenced_or_substituted_parent_blocks_seal(self):
         trial = self.trial()
         trial.lock_network()
@@ -301,10 +343,26 @@ class Closure(unittest.TestCase):
         server = dict(command='/bin/fleetd', args=['agent-mcp', '--role', 'worker'],
                       env=dict(FLEETD_THREAD_ID='review', FLEETD_NODE_SOCK='/run/broker.sock'))
         current = assignment(writer=False, model='gpt-6.3-astra', effort='medium', args=['app-server'],
+                             head='a' * 40, treeDigest='b' * 64,
                              config=dict(mcp_servers=dict(fleetd=server)))
+        def acknowledge(executable, request):
+            self.assertEqual(executable, 'revision')
+            self.assertEqual(request['op'], 'launchIntent')
+            self.assertEqual(request['listenerPort'], 1234)
+            self.assertEqual(request['nodeConfigSha256'], sha(current['config']))
+            self.assertNotIn('config', request)
+            return dict(ok=True, **{key: request[key] for key in ('op', 'dispatchId', 'argsSha256', 'listenerPort',
+                                                                  'nodeConfigSha256', 'configSha256')})
+        trial.request = Mock(side_effect=acknowledge)
+        def publish(op, identity, work):
+            self.assertEqual(op, 'publish')
+            self.assertEqual(self.records[-1]['event'], 'turnCompleted')
+            self.assertEqual(self.journal.wait.call_count, ack + 2)
+
+        trial.revision = Mock(side_effect=publish)
         for run in ('first', 'wake'):
             dispatch = str(uuid.uuid4())
-            event = dict(current, dispatchId=dispatch, runId=run)
+            event = dict(current, dispatchId=dispatch, runId=run, writer=True, review=False)
             trial.turns[dispatch] = dict(identity=event)
             index = len(self.records)
             ack = self.journal.wait.call_count
@@ -312,7 +370,8 @@ class Closure(unittest.TestCase):
                     patch('bench_native_host.exchange', return_value=({}, dict(event='turnCompleted', status='completed'))), \
                     patch('bench_native_host.stop') as stop, patch('bench_native_host.os.chown'):
                 host(trial, Mock(), event, event, trial.runtime, os.getuid())
-            self.assertEqual(self.journal.wait.call_count, ack + 1)
+            self.assertEqual(self.journal.wait.call_count, ack + 2)
+            self.assertEqual(self.records[index + 1]['configSha256'], trial.request.call_args.args[1]['configSha256'])
             self.assertEqual(self.records[index], dict(event='modelAssigned', sessionId='review', dispatchId=dispatch,
                                                        api='codex', model='gpt-6.3-astra', effort='medium'))
             bridge.serve.assert_called_with(self.parent.network.return_value, 'review', dispatch, 'codex',
@@ -322,6 +381,7 @@ class Closure(unittest.TestCase):
         trial.fence()
         self.assertEqual(self.records[-1]['event'], 'fence')
         self.assertEqual(bridge.revoke.call_count, 2)
+        self.assertEqual(trial.revision.call_count, 2)
 
     def test_null_relay_no_attachment_and_no_implicit_turn_credit(self):
         trial = self.trial()

@@ -118,6 +118,7 @@ class Witness:
 def exchange(trial, connection, process, server, assignment, leaf, plan, identity, recheck, provider):
     dispatch = assignment['dispatchId']
     witness = Witness(assignment)
+    planned = configured = None
     pending = None
     buffers = {connection: b'', process.stdout: b''}
 
@@ -138,11 +139,14 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                         try:
                             require(witness.turn and pending is None, 'broker not accepting calls')
                             original, message = broker_call(peer, assignment, plan['uid'], leaf)
-                            trial.check()
-                            send(broker=message)
-                            pending = (peer, original, message['id'])
                         except (OSError, ValueError, TypeError, KeyError):
                             peer.close()
+                            continue
+                        trial.check()
+                        trial.emit(dict(identity, event='reviewSubmitted', turnId=witness.turn,
+                                        callId=message['id']), durable=True)
+                        send(broker=message)
+                        pending = (peer, original, message['id'])
                         continue
                     part = os.read(source.fileno(), 65536)
                     require(part, 'protected dispatch interrupted')
@@ -154,6 +158,12 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                         trial.check()
                         if source is connection:
                             require(dispatch in trial.ready, 'send before durable ready')
+                            if 'plannedInput' in packet:
+                                require(planned is None and packet['plannedInput'], 'repeated or empty send plan')
+                                planned = sha(packet['plannedInput'])
+                                trial.pin('sendIntent', identity, inputSha256=planned)
+                                continue
+                            require(planned is not None, 'missing send plan')
                             if 'result' in packet:
                                 require(pending and pending[2] == packet['result']['id'], 'unexpected broker response')
                                 with pending[0] as peer:
@@ -163,7 +173,8 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                             message = packet['rpc']
                             if message.get('method') == 'thread/start':
                                 params = message['params']
-                                require(params['model'] == MODEL and params['modelProvider'] == 'fleetd' and
+                                require(configured is None and params['config'] == assignment['config'] and
+                                        params['model'] == MODEL and params['modelProvider'] == 'fleetd' and
                                         params['cwd'] == '/work' and params['approvalPolicy'] == 'untrusted' and
                                         params['approvalsReviewer'] == 'user' and params['config']['web_search'] == 'disabled'
                                         and params['allowProviderModelFallback'] is False and params['serviceTier'] is None
@@ -172,9 +183,14 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
                                         and params['config']['agents'] == dict(enabled=False)
                                         and all(value is False for value in params['config']['features'].values()),
                                         'wrong Codex assignment')
+                                node_config = sha(params['config'])
                                 params['config']['model_providers'] = {'fleetd': provider}
-                                trial.emit(dict(identity, event='threadConfig', configSha256=sha(params['config'])))
+                                configured = sha(params['config'])
+                                require(configured == identity['configSha256'], 'different thread config')
+                                trial.emit(dict(identity, event='threadConfig', configSha256=configured,
+                                                nodeConfigSha256=node_config, listenerPort=identity['listenerPort']))
                             if message.get('method') == 'turn/start':
+                                require(configured and sha(message['params']['input']) == planned, 'different turn input')
                                 recheck()
                             witness.sending(message)
                             data = memoryview(encoded(message))
@@ -221,6 +237,7 @@ def host(trial, connection, assignment, identity, work, user):
                         request_max_retries=0, stream_max_retries=0,
                         base_url='http://127.0.0.1:0/v1')
         process = None
+        port = 0
         try:
             if trial.bridge:
                 with trial.transport, trial.records:
@@ -228,8 +245,13 @@ def host(trial, connection, assignment, identity, work, user):
                     seq = trial.emit(dict(event='modelAssigned', sessionId=session, dispatchId=dispatch,
                                           api='codex', model=MODEL, effort=EFFORT), durable=True)
                     listener = trial.parent.network(listener=True)
-                    provider.update(env_key='BENCH_MODEL', base_url=f'http://127.0.0.1:{listener.getsockname()[1]}/v1')
+                    port = listener.getsockname()[1]
+                    provider.update(env_key='BENCH_MODEL', base_url=f'http://127.0.0.1:{port}/v1')
                     plan['env']['BENCH_MODEL'] = trial.bridge.serve(listener, session, dispatch, 'codex', MODEL, seq)
+            config = dict(assignment['config'], model_providers={'fleetd': provider})
+            identity = dict(identity, configSha256=sha(config), listenerPort=port)
+            trial.pin('launchIntent', identity, argsSha256=sha(plan['args']), configSha256=identity['configSha256'],
+                      nodeConfigSha256=sha(assignment['config']), listenerPort=port)
             with trial.admission:
                 trial.check()
                 process, pidfd, observed = launch(leaf, trial.parent.net, plan, trial.check)
@@ -257,8 +279,8 @@ def host(trial, connection, assignment, identity, work, user):
                         trial.bridge.revoke(session, dispatch)
         with trial.transport:
             trial.check()
+            trial.emit({**identity, **event}, durable=assignment['writer'])
             if assignment['writer'] and event['status'] == 'completed':
                 trial.revision('publish', identity, work)
-        trial.emit({**identity, **event})
         trial.completed.add(dispatch)
         return dict(dispatchId=dispatch, rpc=packet)
