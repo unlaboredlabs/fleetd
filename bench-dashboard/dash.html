@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADE bench · verified snapshots</title>
+<style>
+@font-face{font-family:"Geist";src:url("/fonts/Geist-Regular-basic.woff2") format("woff2");font-weight:400;font-display:block}
+@font-face{font-family:"Geist";src:url("/fonts/Geist-Medium-basic.woff2") format("woff2");font-weight:500;font-display:block}
+@font-face{font-family:"Geist";src:url("/fonts/Geist-SemiBold-basic.woff2") format("woff2");font-weight:600;font-display:block}
+@font-face{font-family:"Geist Mono";src:url("/fonts/GeistMono-Regular-basic.woff2") format("woff2");font-weight:400;font-display:block}
+:root{
+  color-scheme:light;
+  --page:#ffffff;--surface:#ffffff;--text:#0b0d10;--quiet:#5c626b;--faint:#9298a1;
+  --hair:#eaecef;--axis:#c9cdd3;--track:#eff1f3;--hover:#0f172008;--void:#c9cdd3;
+  --good:#0a8a1f;--warn:#b77900;--serious:#d0612c;--bad:#c62f2a;
+  --tip-bg:#0b0d10;--tip-text:#f3f4f6;
+  --sans:"Geist",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"Geist Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark;
+  --page:#121316;--surface:#121316;--text:#ecedf0;--quiet:#a1a6ae;--faint:#6d727b;
+  --hair:#25272c;--axis:#3a3d44;--track:#22242a;--hover:#ffffff08;--void:#4a4d55;
+  --good:#53c556;--warn:#e0a526;--serious:#f18a59;--bad:#eb6263;
+  --tip-bg:#ecedf0;--tip-text:#0b0d10;
+}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+main{max-width:1320px;margin:0 auto;padding:32px 32px 64px}
+h1{font-size:20px;font-weight:600;margin:0;letter-spacing:-.01em}
+h2{font-size:16px;font-weight:600;margin:0 0 2px;letter-spacing:-.005em}
+.sub{color:var(--quiet);font-size:13px}
+.num{font-variant-numeric:tabular-nums}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:24px;flex-wrap:wrap}
+header .live{color:var(--quiet);font-size:13px;text-align:right}
+header .live b{font-weight:500;color:var(--text)}
+section{margin-top:40px}
+.sechead{display:flex;justify-content:space-between;align-items:baseline;gap:16px;margin-bottom:14px;flex-wrap:wrap}
+
+/* headline numbers */
+.stats{display:flex;gap:44px;margin-top:28px;flex-wrap:wrap}
+.stat .v{font-size:28px;font-weight:600;letter-spacing:-.02em;line-height:1.1}
+.stat .l{color:var(--quiet);font-size:13px;margin-top:4px}
+.stat .v small{font-size:15px;font-weight:500;color:var(--quiet);letter-spacing:0;margin-left:3px}
+
+/* attention */
+.attn{margin-top:28px;border-top:1px solid var(--hair)}
+.attn .row{display:grid;grid-template-columns:20px 220px 1fr;gap:10px;padding:10px 0;border-bottom:1px solid var(--hair);align-items:start}
+.attn .row .what{font-weight:500}
+.attn .row .why{color:var(--quiet)}
+.ico{width:14px;height:14px;margin-top:3px}
+
+/* arms table */
+table{border-collapse:collapse;width:100%}
+.arms th{font-weight:400;color:var(--quiet);font-size:13px;text-align:right;padding:0 8px 8px;white-space:nowrap;border-bottom:1px solid var(--hair)}
+.arms th:first-child,.arms td:first-child{text-align:left;padding-left:0}.arms th:last-child,.arms td:last-child{padding-right:0}
+.arms th.l,.arms td.l{text-align:left}
+.arms td{padding:9px 8px;text-align:right;border-bottom:1px solid var(--hair);white-space:nowrap;font-variant-numeric:tabular-nums}
+.arms tr:hover td{background:var(--hover)}
+.arms td.dim,.dim{color:var(--faint)}
+.arms .name{display:flex;align-items:center;gap:8px;font-weight:500}
+.sw{display:inline-block;width:10px;height:10px;border-radius:3px;flex:none}
+.arms .tag{color:var(--quiet);font-weight:400;font-size:13px}
+
+/* charts */
+.chart{position:relative}
+.chart svg{display:block;overflow:visible}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:48px}
+@media (max-width:1000px){.grid2{grid-template-columns:1fr}}
+.legend{display:flex;gap:18px;flex-wrap:wrap;color:var(--quiet);font-size:13px;align-items:center}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+svg text{font-family:var(--sans);font-size:12px;fill:var(--quiet)}
+svg text.arm{fill:var(--text);font-size:13px}
+svg .gl{stroke:var(--hair);stroke-width:1}
+svg .ax{stroke:var(--axis);stroke-width:1}
+.multi{display:grid;grid-template-columns:repeat(4,1fr);gap:28px 32px}
+@media (max-width:1100px){.multi{grid-template-columns:repeat(3,1fr)}}
+.multi .mh{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13px;margin-bottom:4px}
+.multi .mh .n{display:flex;align-items:center;gap:7px;font-weight:500}
+.multi .mh .v{color:var(--quiet);font-variant-numeric:tabular-nums}
+
+/* secondary */
+.quiet{margin-top:56px;padding-top:28px;border-top:1px solid var(--hair)}
+.quiet h2{font-size:15px}
+.q3{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:40px;margin-top:16px}
+@media (max-width:1000px){.q3{grid-template-columns:1fr}}
+.q3 h3{font-size:14px;font-weight:600;margin:0 0 8px}
+.list .it{display:grid;grid-template-columns:16px 1fr auto;gap:8px;padding:7px 0;border-bottom:1px solid var(--hair);font-size:13px;align-items:start}
+.list .it .t{color:var(--text)}
+.list .it .s{color:var(--quiet);white-space:nowrap}
+.list .it .d{grid-column:2/4;color:var(--quiet);font-size:12.5px;line-height:1.4;display:none}
+.list .it.open .d{display:block}
+.list .it{cursor:pointer}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13px}
+.kv .k{color:var(--quiet)}
+.kv .v{font-variant-numeric:tabular-nums}
+.meter{height:6px;border-radius:3px;background:var(--track);overflow:hidden;margin-top:4px;max-width:220px}
+.meter i{display:block;height:100%;background:var(--quiet);border-radius:3px}
+details{margin-top:28px}
+details summary{cursor:pointer;color:var(--quiet);font-size:13px;list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"→ ";}
+details[open] summary::before{content:"↓ ";}
+.all{margin-top:12px;font-size:12.5px}
+.all th{text-align:left;font-weight:400;color:var(--quiet);padding:0 8px 6px;border-bottom:1px solid var(--hair);white-space:nowrap}
+.all td{padding:6px 8px;border-bottom:1px solid var(--hair);vertical-align:top;font-variant-numeric:tabular-nums}
+.all td.r,.all th.r{text-align:right;white-space:nowrap}
+.all td.note{color:var(--quiet);max-width:520px}
+.foot{margin-top:28px;color:var(--faint);font-size:12.5px;line-height:1.6}
+.stale{font-size:10.5px;color:var(--bad);border:1px solid currentColor;border-radius:3px;padding:0 3px;margin-left:3px}
+#tip{position:fixed;pointer-events:none;background:var(--tip-bg);color:var(--tip-text);font-size:12.5px;line-height:1.45;padding:8px 10px;border-radius:6px;max-width:340px;z-index:10;display:none;box-shadow:0 4px 16px #0003}
+#tip b{font-weight:600}
+.err{color:var(--bad)}
+.stale main{opacity:.6}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>ADE bench</h1>
+      <div class="sub" id="subtitle">Verified QA snapshots</div>
+    </div>
+    <div class="live" id="live">Loading…</div>
+  </header>
+
+  <div class="stats" id="stats"></div>
+  <div class="attn" id="attn"></div>
+
+  <section>
+    <div class="sechead"><div><h2>Arms</h2><div class="sub" id="arms-sub"></div></div></div>
+    <table class="arms" id="arms"></table>
+  </section>
+
+  <section>
+    <div class="sechead">
+      <div><h2>Trials over time</h2><div class="sub">One bar per attempt, start to end; running bars reach the now line. UTC.</div></div>
+      <div class="legend" id="tl-legend"></div>
+    </div>
+    <div class="chart" id="timeline"></div>
+  </section>
+
+  <section class="grid2">
+    <div>
+      <div class="sechead"><div><h2>Time per trial</h2><div class="sub">Order to pass when it passed (order to the common bar including grading, without recorded grading-queue waits; not a merge time); start to end when it didn't. Bar is the median; retired ones are faded.</div></div></div>
+      <div class="legend" id="dot-legend-1" style="margin-bottom:10px"></div>
+      <div class="chart" id="otm"></div>
+    </div>
+    <div>
+      <div class="sechead"><div><h2>Tokens per trial</h2><div class="sub">Input + output, QA's figure for the arm's own usage. Only attempts whose arm token set QA matched are shown; cached tokens are included in input; the rest are unknown. Bar is the median; retired ones are faded.</div></div></div>
+      <div class="legend" id="dot-legend-2" style="margin-bottom:10px"></div>
+      <div class="chart" id="tok"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sechead">
+      <div><h2>Token burn</h2><div class="sub" id="burn-sub">Input + output tokens per 5 minutes on each arm's key, last 8 hours, CLIProxy usage.db. Same scale in every panel.</div></div>
+    </div>
+    <div class="multi" id="burn"></div>
+  </section>
+
+  <div class="quiet">
+    <h2>Before scored runs</h2>
+    <div class="sub">Gates, integrity holds and the machine. Click a row for its note and source.</div>
+    <div class="q3">
+      <div><h3 id="gates-h">Readiness gates</h3><div class="list" id="gates"></div></div>
+      <div><h3 id="holds-h">Integrity holds</h3><div class="list" id="holds"></div></div>
+      <div><h3>Forge and Bench queue</h3><div id="forge"></div></div>
+    </div>
+    <details id="d-cont"><summary>Containment register</summary><div class="list" id="cont" style="margin-top:12px"></div></details>
+    <details id="d-all"><summary>Every attempt, with notes</summary><div id="all"></div></details>
+    <div class="foot" id="foot"></div>
+  </div>
+</main>
+<div id="tip"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dark=matchMedia('(prefers-color-scheme: dark)');
+const ORDER=['Bench','OpenCode','T3 Code','Zeron','bb','Orchestrator.inc','Synara','Orca','Diri','super.engineering','Capy'];
+const LIGHT=['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17','#6a4ce2','#ec4647','#1497a8','#a0662a','#a3449a'];
+const DARK =['#338ced','#e76624','#00a888','#d28e05','#e24d8b','#0aac23','#9887ef','#eb6263','#22a6b8','#b47a3c','#c25cb8'];
+const col=a=>{const i=ORDER.indexOf(a);return i<0?'var(--faint)':(dark.matches?DARK:LIGHT)[i]};
+const ms=s=>s?Date.parse(s):null;
+const fmt=n=>n==null?'–':Number(n).toLocaleString('en-US');
+function tk(n){if(n==null)return'–';if(n>=1e6)return(n/1e6).toFixed(n>=1e7?1:2)+'M';if(n>=1e3)return Math.round(n/1e3)+'K';return String(n)}
+function dur(s){if(s==null)return'–';s=Math.round(s);if(s<60)return s+' s';const m=Math.round(s/60);if(m<60)return m+' min';const h=Math.floor(m/60),r=m%60;return h+' h'+(r?' '+r+' min':'')}
+function durS(s){if(s==null)return'–';if(s<60)return Math.round(s)+'s';const m=Math.floor(s/60);if(m<60)return m+'m';const h=Math.floor(m/60),r=m%60;return h+'h '+String(r).padStart(2,'0')+'m'}
+function ago(t,now){if(!t)return'–';const s=(now-t)/1000;if(s<90)return Math.round(s)+' s ago';if(s<5400)return Math.round(s/60)+' min ago';if(s<172800)return Math.round(s/3600)+' h ago';return Math.round(s/86400)+' d ago'}
+function durX(s){s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return(h?h+'h ':'')+(h||m?String(m).padStart(h?2:1,'0')+'m ':'')+String(r).padStart(2,'0')+'s'}
+const hhmm=t=>new Date(t).toISOString().slice(11,16);
+const med=a=>{if(!a.length)return null;const b=[...a].sort((x,y)=>x-y),m=b.length>>1;return b.length%2?b[m]:(b[m-1]+b[m])/2};
+const ICON={
+ good:'<svg class="ico" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="var(--good)"/><path d="M4.2 7.2l1.9 1.9 3.7-4" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+ warn:'<svg class="ico" viewBox="0 0 14 14"><path d="M7 1.2l6 10.8H1z" fill="var(--warn)"/><path d="M7 5v3.4" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><circle cx="7" cy="10.2" r=".85" fill="#fff"/></svg>',
+ serious:'<svg class="ico" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.25" fill="none" stroke="var(--serious)" stroke-width="1.6"/></svg>',
+ bad:'<svg class="ico" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="var(--bad)"/><path d="M4.8 4.8l4.4 4.4M9.2 4.8l-4.4 4.4" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
+ pause:'<svg class="ico" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="var(--warn)"/><path d="M5.3 4.6v4.8M8.7 4.6v4.8" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
+ info:'<svg class="ico" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="var(--faint)"/><path d="M7 6.3v3.6" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><circle cx="7" cy="4.4" r=".85" fill="#fff"/></svg>'};
+const STATE={done:['good','Done'],cleared:['good','Cleared'],closed:['good','Closed'],clean:['good','Clean'],live:['warn','Live'],partial:['warn','Partial'],
+ waiting:['warn','Waiting'],qualifying:['warn','Qualifying'],paused:['pause','Paused'],resuming:['warn','Resuming'],open:['serious','Open'],failed:['bad','Failed'],suspicious:['bad','Suspicious']};
+const st=s=>STATE[s]||['info',s?s[0].toUpperCase()+s.slice(1):'Unknown'];
+function tipAttr(html){return ` data-tip="${esc(html)}"`}
+
+let D=null,openRows=new Set();
+async function tick(){
+  try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw new Error(r.status);const d=await r.json();if(!d.now)throw new Error('empty');D=d;document.body.classList.remove('stale');render()}
+  catch(e){document.body.classList.add('stale');$('live').innerHTML='<span class="err">Not updating: '+esc(e.message)+'</span>'}
+}
+
+function model(d){
+  const S=d.src,rows=S.index.rows,now=d.now;
+  const att=rows.filter(r=>r.kind==='attempt'),q=rows.filter(r=>r.kind!=='attempt');
+  const A={};for(const a of ORDER)A[a]={arm:a,att:[],q:[],slots:new Set()};
+  for(const r of att){(A[r.arm]??={arm:r.arm,att:[],q:[],slots:new Set()}).att.push(r);A[r.arm].slots.add(r.slot)}
+  for(const r of q){(A[r.arm]??={arm:r.arm,att:[],q:[],slots:new Set()}).q.push(r);A[r.arm].slots.add(r.slot)}
+  const ST=S.indexStale;if(ST)for(const r of att)if(r.state==='running'){r.state='stale';r.end=S.artifacts['qa/bench-runs-index'].at;r._staleEnd=true}
+  for(const r of att){r._s=ms(r.start);r._e=r.end?ms(r.end):null;r._tok=r.tokIn!=null?r.tokIn+(r.tokOut||0):null;r._wall=r._e&&r._s?(r._e-r._s)/1000:null}
+  for(const r of att){if(S.feed||(r.state!=='done'&&r.state!=='failed'&&r.state!=='retired')){r._ovl=[];continue}
+    r._ovl=att.filter(o=>o!==r&&o.arm===r.arm&&o._s<r._e&&(o._e??now)>r._s).map(o=>o.slot+(o.attempt>1?'/'+o.attempt:''))}
+  const burn=d.burn,lastHr={};
+  if(burn)for(const[k,s]of Object.entries(burn.series))lastHr[k]=s.tok.slice(-12).reduce((a,b)=>a+b,0);
+  for(const a of Object.values(A)){
+    const c=x=>a.att.filter(r=>r.state===x).length;
+    a.passed=c('done');a.failed=c('failed');a.running=c('running');a.stale=c('stale');a.voided=c('voided');a.retired=c('retired');
+    a.queued=a.q.filter(r=>r.state==='queued').length;a.deferred=a.q.filter(r=>r.state==='deferred').length;
+    const ended=a.att.filter(r=>r.state==='done'||r.state==='failed');
+    a.ended=ended.length;a.otp=med(ended.filter(r=>r.otpS!=null).map(r=>r.otpS));
+    a.wall=med(ended.filter(r=>r._wall!=null).map(r=>r._wall));a.tok=med(ended.filter(r=>r._tok!=null).map(r=>r._tok));
+    a.lastHr=lastHr[a.arm]??0;a.lastCall=burn?.lastCall?.[a.arm]??null;a.series=burn?.series?.[a.arm]?.tok??null;
+  }
+  return {S,att,q,A,now,burn,lastHr};
+}
+
+function render(){
+  const d=D,M=model(d),{S,att,q,A,now}=M;
+  const F=S.feed;
+  $('subtitle').textContent=F?`Internal oversight only: no rankings, no comparison or publication clearance. Verified QA snapshot · attempts issued through ${esc(F.cutoff)} · checked every 30 s. Token burn from CLIProxy.`:'No trial feed loaded.';
+  $('live').innerHTML=`Updated <b>${new Date(now).toISOString().slice(11,19)} UTC</b><br>page checks every 5 s`+(d.errors.length?`<br><span class="err">${d.errors.length} source error</span>`:'');
+
+  // headline numbers
+  const n=x=>att.filter(r=>r.state===x).length;
+  const items0=[];
+  const ended=n('done')+n('failed'),totBurn=Object.values(M.lastHr).reduce((a,b)=>a+b,0);
+  const stats=[[ended,'Trials ended'],[n('done'),'Passed'],[n('failed'),'Failed'],S.indexStale?[n('stale'),'Stale, not running']:[n('running'),'Running now'],[n('voided'),'Voided attempts'],[n('retired'),'Retired results'],
+    [q.filter(r=>r.state==='queued').length,'Queued slots'],[q.filter(r=>r.state==='deferred').length,'Deferred slots'],[tk(totBurn),'Tokens, last hour, all keys']];
+  if(F){const T=F.totals,bad=['running','passed','failed','voided','retired'].filter(k=>T[k]!==n(k==='passed'?'done':k));if(bad.length)items0.push(['bad','Feed totals do not match its rows',esc(bad.join(', '))])}
+  $('stats').innerHTML=stats.map(([v,l],i)=>`<div class="stat"><div class="v">${typeof v==='number'?fmt(v):v}</div><div class="l">${l}${S.indexStale&&i<stats.length-1?' <span class="stale">stale</span>':''}</div></div>`).join('');
+
+  // attention
+  const PER_ATTEMPT_KEYS=Date.parse('2026-12-16T12:38:00Z'); // protocol 23d: scheduled attempts from here run on their own CLIProxy key
+  const items=[...items0];
+  if(S.indexStale)items.push(['bad',esc(S.indexStale.label),esc(S.indexStale.detail)]);
+  for(const e of d.errors)items.push(['bad','Source error',esc(e)]);
+  for(const r of att.filter(r=>r.state==='running')){
+    const lc=A[r.arm]?.lastCall,perAtt=r._s>=PER_ATTEMPT_KEYS,quiet=lc&&!perAtt?(now-lc)/60000:null,run=(now-r._s)/3.6e6;
+    if(quiet!=null&&quiet>20)items.push(['warn',`${esc(r.arm)} slot ${r.slot} may be stuck`,`Running ${dur((now-r._s)/1000)}; no model call on its key for ${Math.round(quiet)} min.`]);
+    else if(run>8)items.push(['warn',`${esc(r.arm)} slot ${r.slot} long run`,`Running ${dur((now-r._s)/1000)}.`]);
+  }
+  const ds=S.containment.find(c=>c.scope==='Dev schedule');
+  if(ds&&ds.state==='paused')items.push(['pause','Schedule paused',esc(ds.remaining.split(/(?<=\.)\s/)[0])]);
+  {const pend=att.filter(r=>(r.state==='done'||r.state==='failed')&&/pending integrity review/.test(r.note||''));
+   if(pend.length)items.push(['warn',`${pend.length} result${pend.length>1?'s':''} pending integrity review`,esc(pend.map(r=>`${r.arm} slot ${r.slot} ${r.state==='done'?'passed':'failed'}`).join(', '))+'. The reviewer receipt is missing; QA reconciles again after the private review, so these may still change.'])}
+  if(ds&&ds.state==='resuming')items.push(['warn','Schedule resuming',esc(ds.remaining.split(/(?<=\.)\s/)[0])]);
+  const recent=att.filter(r=>r.state==='voided'&&r._e&&now-r._e<3*3.6e6);
+  if(recent.length){const by={};for(const r of recent){const k=r.reason||r.note.split(';')[0];(by[k]??=[]).push(r)}
+    for(const[k,rs]of Object.entries(by))items.push(['bad',`${rs.length} attempt${rs.length>1?'s':''} voided at ${hhmm(Math.min(...rs.map(r=>r._e)))}`,esc(k.trim().replace(/^infra void,?\s*/,'Infrastructure void, '))+'. Slot'+(rs.length>1?'s ':' ')+rs.map(r=>r.slot).sort((a,b)=>a-b).join(', ')+'.'])}
+  const bq=A.Bench;
+  if(bq&&bq.running===0&&bq.deferred>0){const note=(bq.q.find(r=>r.note)?.note)||'';items.push(['serious',`Bench: ${bq.deferred} slots deferred`,esc((t=>t[0].toUpperCase()+t.slice(1))(note.split(';')[0].replace(/^fleetd waits \(protocol 22p\):\s*/,'')))])}
+  {const rq=q.filter(r=>r.state==='deferred'&&r.arm!=='Bench'&&r.arm!=='Capy'&&r.task);
+   if(rq.length){const req=[...new Set(rq.filter(r=>/awaits requalification|not qualified/.test(r.note||'')).map(r=>r.task))],wh=[...new Set(rq.filter(r=>/withheld/.test(r.note||'')).map(r=>r.task))];
+    const sch=[...new Set(q.filter(r=>r.state==='queued'&&r.task).map(r=>r.task))],nq=q.filter(r=>r.state==='queued').length;
+    items.push(['serious',`${fmt(rq.length)} competitor slots deferred`,[req.length?`${req.length} task${req.length===1?' awaits':'s await'} requalification (${esc(req.join(', '))})`:'',wh.length?`${esc(wh.join(', '))} ${wh.length===1?'is':'are'} withheld from scoring; ${wh.length===1?'its':'their'} slots never run`:''].filter(Boolean).join('; ')+(sch.length>1?`. Scheduled: ${esc(sch.join(', '))} (${nq} slots).`:`. Only ${esc(sch.join(', ')||'nothing')} is scheduled (${nq} slots).`)])}}
+  if(S.pending)items.push(['warn','QA snapshot not yet reflected',esc(S.pending)+'. Retrying in 30 s.'])
+  const gOpen=d.gates.filter(g=>g.state!=='done'),hOpen=S.integrity.holds.filter(h=>h.state!=='closed');
+  items.push(['info','Scored runs blocked',`${gOpen.length} of ${d.gates.length} readiness gates not done, ${hOpen.length} of ${S.integrity.holds.length} integrity holds open. Details below.`]);
+  $('attn').innerHTML=items.map(([i,w,y])=>`<div class="row">${ICON[i]}<div class="what">${w}</div><div class="why">${y}</div></div>`).join('');
+
+  renderArms(M);renderTimeline(M);renderDots(M,'otm');renderDots(M,'tok');renderBurn(M);renderQuiet(M);
+}
+
+function slotBar(a){
+  const tot=a.slots.size||1,W=96,H=6,seg=[[a.passed,col(a.arm),1],[a.failed,col(a.arm),.38],[a.running,col(a.arm),.7]];
+  let x=0,out='';for(const[v,c,o]of seg){if(!v)continue;const w=Math.max(2,v/tot*W);out+=`<rect x="${x}" y="0" width="${w-1}" height="${H}" rx="1.5" fill="${c}" fill-opacity="${o}"/>`;x+=w}
+  return `<svg width="${W}" height="${H}" style="vertical-align:middle"><rect width="${W}" height="${H}" rx="3" fill="var(--track)"/>${out}</svg>`;
+}
+function spark(s,max,c){
+  if(!s)return'';const W=96,H=20,n=s.length,p=s.map((v,i)=>`${(i/(n-1)*W).toFixed(1)},${(H-1-(max?v/max:0)*(H-2)).toFixed(1)}`).join(' ');
+  return `<svg width="${W}" height="${H}" style="vertical-align:middle"><polyline points="${p}" fill="none" stroke="${c}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+}
+function renderArms(M){
+  const{A,now,burn}=M,arms=ORDER.filter(a=>A[a]);
+  const smax=Math.max(1,...arms.map(a=>Math.max(0,...(A[a].series||[0]))));
+  $('arms-sub').textContent=(M.S.indexStale?M.S.indexStale.label+'; trial counts below are from that index. ':'')+'Slots: passed, failed (lighter) and running out of each arm’s eligible slots in QA’s feed; arms in fixed order, not ranked. Order to pass is order to the common bar including grading, without recorded grading-queue waits; it is not a merge time. Medians over ended trials; retired results are left out. Tokens: only attempts whose arm usage QA matched, cached included in input. Burn and last call count the arm’s key plus any per-attempt key matched to it.';
+  let h=`<tr><th>Arm</th><th class="l">Slots done</th><th>Passed</th><th>Failed</th><th>${M.S.indexStale?'Stale':'Running'}</th><th>Voided</th><th>Retired</th><th>Not run yet</th><th>Order to pass</th><th>Time per trial</th><th>Tokens per trial</th><th class="l">Burn, 8 h</th><th>Last hour</th><th>Last call</th></tr>`;
+  for(const a of arms){const x=A[a],done=x.passed+x.failed;
+    const nr=x.queued+x.deferred;
+    h+=`<tr><td><div class="name"><span class="sw" style="background:${col(a)}"></span>${esc(a)}${a==='Bench'?' <span class="tag">fleetd</span>':''}</div></td>
+    <td class="l">${slotBar(x)} <span class="dim">${done} / ${x.slots.size}</span></td>
+    <td>${x.passed||'<span class="dim">0</span>'}</td><td>${x.failed||'<span class="dim">0</span>'}</td><td>${(M.S.indexStale?x.stale:x.running)||'<span class="dim">0</span>'}</td><td>${x.voided||'<span class="dim">0</span>'}</td><td>${x.retired||'<span class="dim">0</span>'}</td>
+    <td>${nr}${x.deferred?` <span class="dim">${x.queued?x.deferred+' deferred':'deferred'}</span>`:''}</td>
+    <td>${x.otp!=null?durX(x.otp):'<span class="dim">none passed</span>'}</td><td>${x.wall!=null?durS(x.wall):'<span class="dim">–</span>'}</td>
+    <td>${x.tok!=null?tk(x.tok):'<span class="dim">–</span>'}</td>
+    <td class="l">${spark(x.series,smax,col(a))}</td><td>${x.lastHr?tk(x.lastHr):'<span class="dim">0</span>'}</td><td>${x.lastCall?ago(x.lastCall,now):'<span class="dim">–</span>'}</td></tr>`}
+  $('arms').innerHTML=h;
+}
+
+function renderTimeline(M){
+  let{att,now,S}=M;const el=$('timeline'),W=el.clientWidth||1200,L=150,R=16,top=22;
+  const nt0=att.filter(r=>r._s==null).length;att=att.filter(r=>r._s!=null);
+  const arms=ORDER.filter(a=>att.some(r=>r.arm===a));
+  const t0=Math.floor(Math.min(...att.map(r=>r._s))/3.6e6)*3.6e6,t1=now+(now-t0)*.015;
+  const X=t=>L+(t-t0)/(t1-t0)*(W-L-R);
+  const BH=9,LG=4,AG=12;let y=top,bars='',labels='',rowsep='';
+  for(const a of arms){
+    const rs=att.filter(r=>r.arm===a).sort((p,q)=>p._s-q._s),lanes=[];
+    for(const r of rs){const e=r._e??now;let i=lanes.findIndex(le=>le+60000<=r._s);if(i<0){i=lanes.length;lanes.push(0)}lanes[i]=e;r._lane=i}
+    const h=lanes.length*(BH+LG)-LG;
+    labels+=`<rect x="0" y="${y+h/2-5}" width="10" height="10" rx="3" fill="${col(a)}"/><text class="arm" x="16" y="${y+h/2+4.5}">${esc(a)}</text>`;
+    for(const r of rs){const x0=X(r._s),x1=X(r._e??now),by=y+r._lane*(BH+LG),w=Math.max(2,x1-x0);
+      const fill=r.state==='voided'?'var(--void)':col(a),op=r.state==='stale'?.25:r.state==='failed'?.45:r.state==='voided'?.55:r.state==='retired'?.18:1;
+      const tip=`<b>${esc(a)} · slot ${r.slot}${r.attempt>1?', attempt '+r.attempt:''}</b><br>${r.state==='done'?'Passed (no merge proven)':r.state==='failed'?'Failed':r.state==='running'?'Running':r.state==='stale'?'Stale: listed running in index v'+M.S.artifacts['qa/bench-runs-index'].version+', not running now; end unknown':r.state==='retired'?(r.reason?`Retired: ${esc(r.reason)}`:`Retired (was ${r.was==='done'?'passed':'failed'}): task amended in requalification, not compared`):'Voided (not counted)'}<br>${hhmm(r._s)}–${r._staleEnd?'?':r._e?hhmm(r._e):'now'} UTC · ${dur(((r._e??now)-r._s)/1000)}`+
+        (r.otpS!=null?`<br>Order to pass ${dur(r.otpS)}`:'')+(r._tok!=null?`<br>Tokens ${fmt(r.tokIn)} in / ${fmt(r.tokOut)} out`:'')+(r.hidden?`<br>Hidden tests: ${esc(r.hidden)}`:'')+(r.reason&&r.state!=='retired'?`<br>${esc(r.reason)}`:'')+(r.integrity?`<br>Integrity: ${esc(r.integrity)}`:'');
+      bars+=`<rect x="${x0.toFixed(1)}" y="${by}" width="${w.toFixed(1)}" height="${BH}" rx="2.5" fill="${fill}" fill-opacity="${op}"${tipAttr(tip)}/>`;
+      if(r.state==='done')bars+=`<circle cx="${(x0+w).toFixed(1)}" cy="${by+BH/2}" r="4.5" fill="${col(a)}" stroke="var(--surface)" stroke-width="2"${tipAttr(tip)}/>`;
+      if(r.state==='running')bars+=`<rect x="${(x0+w-2).toFixed(1)}" y="${by-2}" width="2" height="${BH+4}" fill="${col(a)}"/>`;
+    }
+    y+=h+AG;rowsep+=`<line class="gl" x1="${L}" x2="${W-R}" y1="${y-AG/2}" y2="${y-AG/2}"/>`;
+  }
+  const H=y-AG+8;let grid='';
+  const step=(t1-t0)>16*3.6e6?4*3.6e6:2*3.6e6;
+  for(let t=Math.ceil(t0/step)*step;t<=t1;t+=step){const x=X(t);grid+=`<line class="gl" x1="${x}" x2="${x}" y1="${top-6}" y2="${H}"/>`+(Math.abs(X(now)-x)<90?'':`<text x="${x}" y="${top-10}" text-anchor="middle">${hhmm(t)}</text>`)}
+  let ev='';for(const e of(S.events||[])){const t=ms(e.at);if(t<t0)continue;const x=X(t);ev+=`<line x1="${x}" x2="${x}" y1="${top-6}" y2="${H}" stroke="var(--bad)" stroke-width="1" stroke-opacity=".6"/><rect x="${x-6}" y="${top-6}" width="12" height="${H-top+6}" fill="transparent"${tipAttr(`<b>${esc(e.label)}</b><br>${hhmm(t)} UTC · ${esc(e.source)}`)}/>`}
+  const nx=X(now);
+  grid+=`<line x1="${nx}" x2="${nx}" y1="${top-6}" y2="${H}" stroke="var(--text)" stroke-width="1"/><text x="${nx}" y="${top-10}" text-anchor="end" style="fill:var(--text)">now ${hhmm(now)}</text>`;
+  el.innerHTML=`<svg width="${W}" height="${H}">${rowsep}${grid}${ev}${labels}${bars}</svg>`;
+  $('tl-legend').innerHTML=`<span><svg width="22" height="10"><rect width="22" height="9" rx="2.5" fill="var(--text)"/></svg>Passed (dot at result)</span><span><svg width="22" height="10"><rect width="22" height="9" rx="2.5" fill="var(--text)" fill-opacity=".45"/></svg>Failed</span><span><svg width="22" height="10"><rect width="22" height="9" rx="2.5" fill="var(--text)" fill-opacity=".18"/></svg>Retired</span><span><svg width="22" height="10"><rect width="22" height="9" rx="2.5" fill="var(--void)" fill-opacity=".55"/></svg>Voided</span><span><svg width="10" height="12"><line x1="5" x2="5" y1="0" y2="12" stroke="var(--bad)" stroke-opacity=".6"/></svg>Event</span><span class="dim">Colour is the arm</span>`+(nt0?`<span class="dim">${nt0} voided attempt${nt0>1?'s':''} without recorded times not drawn</span>`:'');
+}
+
+function niceMax(v){const p=Math.pow(10,Math.floor(Math.log10(v))),m=v/p;return(m<=1?1:m<=2?2:m<=2.5?2.5:m<=5?5:10)*p}
+function renderDots(M,kind){
+  const{att,A}=M,el=$(kind),W=el.clientWidth||600,L=150,R=18,RH=26,top=8;
+  const ended=att.filter(r=>r.state==='done'||r.state==='failed'||r.state==='retired');
+  const val=r=>kind==='otm'?(r.otpS??r._wall):r._tok;
+  const arms=ORDER.filter(a=>ended.some(r=>r.arm===a&&val(r)!=null));
+  const raw=Math.max(...ended.map(val).filter(v=>v!=null));
+  const ostep=raw>6*3600?2*3600:3600,vmax=kind==='otm'?Math.ceil(raw/ostep)*ostep:niceMax(raw),nt=kind==='otm'?vmax/ostep:5;
+  const X=v=>L+v/vmax*(W-L-R);
+  let g='',y=top,marks='';
+  for(const a of arms){
+    const rs=ended.filter(r=>r.arm===a&&val(r)!=null).sort((p,q)=>val(p)-val(q)),cy=y+RH/2;
+    g+=`<line class="gl" x1="${L}" x2="${W-R}" y1="${y+RH}" y2="${y+RH}"/><rect x="0" y="${cy-5}" width="10" height="10" rx="3" fill="${col(a)}"/><text class="arm" x="16" y="${cy+4.5}">${esc(a)}</text>`;
+    const cur=rs.filter(r=>r.state!=='retired'),m=med(cur.map(val));if(m!=null)marks+=`<line x1="${X(m)}" x2="${X(m)}" y1="${cy-8}" y2="${cy+8}" stroke="var(--text)" stroke-width="2" stroke-linecap="round"${tipAttr(`<b>${esc(a)}</b><br>Median ${kind==='otm'?dur(m):fmt(Math.round(m))+' tokens'} over ${cur.length} current ended trial${cur.length>1?'s':''}`)}/>`;
+    let prev=-99,k=0;
+    for(const r of rs){const x=X(val(r));k=(x-prev<7)?k+1:0;prev=x;const dy=k?((k%2?-1:1)*Math.ceil(k/2)*4):0,ret=r.state==='retired',merged=(ret?r.was:r.state)==='done',fo=ret?' opacity=".32"':'';
+      const tip=`<b>${esc(a)} · slot ${r.slot}</b><br>${ret?'Retired'+(r.reason?': '+esc(r.reason):'')+', not in the median · ':''}${merged?'Passed':'Failed'}${r.hidden?' · '+esc(r.hidden):''}<br>`+
+        (kind==='otm'?(r.otpS!=null?`Order to pass ${dur(r.otpS)} (not a merge time)`:`Start to end ${dur(r._wall)}`)+`<br>${hhmm(r._s)}–${hhmm(r._e)} UTC`:
+         `${fmt(r.tokIn)} in / ${fmt(r.tokOut)} out / ${fmt(r.tokCache)} cached`+(r._ovl.length?`<br>‡ window overlaps ${esc(a)} slot ${r._ovl.join(', ')}; QA's figure is the whole key, so it counts both`:''))+(r.rounds!=null?`<br>${r.rounds} review round${r.rounds===1?'':'s'}`:'');
+      marks+=merged?`<circle cx="${x}" cy="${cy+dy}" r="5" fill="${col(a)}" stroke="var(--surface)" stroke-width="2"${fo}${tipAttr(tip)}/>`
+        :`<circle cx="${x}" cy="${cy+dy}" r="4.5" fill="var(--surface)" stroke="${col(a)}" stroke-width="2"${fo}${tipAttr(tip)}/>`;
+      if(kind==='tok'&&r._ovl.length)marks+=`<text x="${x+6}" y="${cy+dy-3}" style="font-size:10px;fill:var(--faint)">‡</text>`;
+      marks+=`<circle cx="${x}" cy="${cy+dy}" r="10" fill="transparent"${tipAttr(tip)}/>`;
+    }
+    y+=RH;
+  }
+  const H=y+24;let ax='';
+  for(let i=0;i<=nt;i++){const v=vmax*i/nt,x=X(v);ax+=`<line class="gl" x1="${x}" x2="${x}" y1="${top}" y2="${y}"/><text x="${x}" y="${y+16}" text-anchor="middle">${kind==='otm'?(v===0?'0':Math.round(v/3600)+' h'):tk(v)}</text>`}
+  el.innerHTML=`<svg width="${W}" height="${H}">${ax}${g}${marks}</svg>`;
+  const leg=kind==='otm'?`<span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--text)"/></svg>Passed: order to pass</span><span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--text)" stroke-width="2"/></svg>Not passed: start to end</span><span>Faded: retired; not in the median</span>`
+    :`<span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--text)"/></svg>Passed</span><span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--text)" stroke-width="2"/></svg>Failed</span><span>Faded: retired; not in the median</span><span>Only attempts with arm tokens matched by QA (cached included in input)</span>`;
+  $(kind==='otm'?'dot-legend-1':'dot-legend-2').innerHTML=leg;
+}
+
+function renderBurn(M){
+  const{burn,now}=M,el=$('burn');
+  if(!burn){el.innerHTML='<div class="err">usage.db not readable</div>';return}
+  const names=[...ORDER.filter(a=>burn.series[a]),...Object.keys(burn.series).filter(a=>!ORDER.includes(a))];
+  const max=niceMax(Math.max(1,...names.flatMap(a=>burn.series[a].tok)));
+  const cw=(el.clientWidth||1200),cols=getComputedStyle(el).gridTemplateColumns.split(' ').length,W=Math.floor((cw-32*(cols-1))/cols),H=64,n=burn.series[names[0]]?.tok.length||96;
+  const X=i=>i/(n-1)*W,Y=v=>H-v/max*(H-4);
+  el.innerHTML=names.map(a=>{const s=burn.series[a].tok,c=ORDER.includes(a)?col(a):'var(--faint)';
+    const pts=s.map((v,i)=>`${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+    const lh=s.slice(-12).reduce((p,q)=>p+q,0);
+    let tl='';for(let h=0;h<=8;h+=4){const t=burn.start+h*3.6e6;const x=h/8*W;tl+=`<text x="${x}" y="${H+15}" text-anchor="${h===0?'start':h===8?'end':'middle'}">${h===8?'now':hhmm(t)}</text>`}
+    return `<div><div class="mh"><span class="n"><span class="sw" style="background:${c}"></span>${esc(a)}</span><span class="v">${tk(lh)} last hour</span></div>
+    <svg width="${W}" height="${H+20}" class="bm" data-arm="${esc(a)}"><line class="gl" x1="0" x2="${W}" y1="4" y2="4"/><line class="ax" x1="0" x2="${W}" y1="${H}" y2="${H}"/>
+    <polygon points="0,${H} ${pts} ${W},${H}" fill="${c}" fill-opacity=".1"/><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${tl}
+    <line class="xh" x1="0" x2="0" y1="0" y2="${H}" stroke="var(--text)" stroke-width="1" visibility="hidden"/><circle class="xd" r="4" fill="${c}" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+    <rect width="${W}" height="${H}" fill="transparent"/></svg></div>`}).join('');
+  $('burn-sub').textContent=`Input + output tokens per 5 minutes on each arm's key over the last 8 hours, from CLIProxy usage.db. Every panel shares one scale, ${tk(max)} at the top. Bench is fleetd's own key. From 12:38 UTC each scheduled attempt has its own key; one counts toward its arm once this page has matched it to a result, until then it sits in "QA relay, other keys" with QA's shared harness relay.`;
+  for(const svg of el.querySelectorAll('svg.bm')){
+    const a=svg.dataset.arm,s=burn.series[a].tok,r=burn.series[a].req;
+    svg.addEventListener('mousemove',ev=>{const b=svg.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round((ev.clientX-b.left)/W*(n-1))));
+      const x=X(i),xh=svg.querySelector('.xh'),xd=svg.querySelector('.xd');xh.setAttribute('x1',x);xh.setAttribute('x2',x);xh.setAttribute('visibility','visible');
+      xd.setAttribute('cx',x);xd.setAttribute('cy',Y(s[i]));xd.setAttribute('visibility','visible');
+      const t=burn.start+i*burn.bucketMs;showTip(`<b>${esc(a)}</b><br>${hhmm(t)}–${hhmm(t+burn.bucketMs)} UTC<br>${fmt(s[i])} tokens · ${fmt(r[i])} requests`,ev)});
+    svg.addEventListener('mouseleave',()=>{svg.querySelector('.xh').setAttribute('visibility','hidden');svg.querySelector('.xd').setAttribute('visibility','hidden');hideTip()});
+  }
+}
+
+function listItem(key,icon,label,title,detail){
+  return `<div class="it${openRows.has(key)?' open':''}" data-key="${esc(key)}">${ICON[icon]}<div class="t">${esc(title)}</div><div class="s">${esc(label)}</div><div class="d">${detail}</div></div>`;
+}
+function renderQuiet(M){
+  const d=D,S=M.S,f=d.forge,now=M.now;
+  const gdone=d.gates.filter(g=>g.state==='done').length;
+  $('gates-h').textContent=`Readiness gates · ${gdone} of ${d.gates.length} done`;
+  $('gates').innerHTML=d.gates.map(g=>{const[i,l]=st(g.state);return listItem('g:'+g.key,i,l,g.name,esc(g.note||'')+(g.source?`<br><span class="dim">Source: ${esc(g.source)}</span>`:''))}).join('');
+  const ho=S.integrity.holds.filter(h=>h.state!=='closed').length;
+  $('holds-h').textContent=`Integrity holds · ${ho} of ${S.integrity.holds.length} open`;
+  const iv=S.artifacts['fleetd/bench-integrity'];
+  $('holds').innerHTML=S.integrity.holds.map(h=>{const[i,l]=st(h.state);return listItem('h:'+h.n,i,l,h.name,'To close: '+esc(h.close)+`<br><span class="dim">Source: fleetd/bench-integrity v${iv.version}</span>`)}).join('')+
+    `<div class="sub" style="margin-top:8px">Verdict: ${esc(S.integrity.verdict)}. ${esc(S.integrity.summary)}.</div>`;
+  const mem=f.mem,used=mem.total-mem.avail,disk=f.disks[0],gb=b=>(b/1e9).toFixed(1)+' GB',tb=b=>(b/1e12).toFixed(2)+' TB';
+  const bots=S.index.benchBots,nb=bots?.bots?.find(b=>b.bot===bots.newest);
+  $('forge').innerHTML=`<div class="kv">
+   <div class="k">Load, 1 / 5 / 15 min</div><div class="v">${f.load.map(x=>x.toFixed(2)).join(' / ')} <span class="dim">on ${f.cores} cores</span><div class="meter"><i style="width:${Math.min(100,f.load[0]/f.cores*100)}%"></i></div></div>
+   <div class="k">Memory used</div><div class="v">${gb(used)} of ${gb(mem.total)}<div class="meter"><i style="width:${used/mem.total*100}%"></i></div></div>
+   <div class="k">Swap used</div><div class="v">${gb(mem.swapTotal-mem.swapFree)} of ${gb(mem.swapTotal)}</div>
+   <div class="k">Disk (${esc(disk.mount)})</div><div class="v">${tb(disk.used)} of ${tb(disk.total)} <span class="dim">${tb(disk.free)} free</span><div class="meter"><i style="width:${disk.used/disk.total*100}%"></i></div></div>
+   <div class="k">Agent processes</div><div class="v">${Object.entries(f.procs).map(([k,v])=>`${esc(k)} ${v}`).join(' · ')}</div>
+   <div class="k">Bench hub queue</div><div class="v">${S.benchQueue?`${fmt(S.benchQueue.queued)} queued / ${fmt(S.benchQueue.running)} running`:'<span class="dim">hub not readable from forge</span>'}</div>
+   <div class="k">Bench trial repos</div><div class="v">${d.gh.at==null?'<span class="dim">reading GitHub…</span>':d.benchTrials.length+' on GitHub'} <span class="dim">${d.benchTrials.map(t=>esc(t.label)+' '+t.state).join(', ')}</span></div>
+   <div class="k">Bench bot, newest</div><div class="v">${bots?.newest?esc(bots.newest.slice(0,8)):'none'} <span class="dim">${nb?fmt(nb.requests)+' requests, last '+ago(nb.last,now):''}</span></div>
+   <div class="k">Bench schedule</div><div class="v">${M.A.Bench.running} running, ${M.A.Bench.queued} scheduled, ${M.A.Bench.deferred} deferred; ${M.A.Bench.voided} attempts voided</div>
+  </div>`;
+  $('cont').innerHTML=S.containment.map((c,i)=>{const[ic,l]=st(c.state);return listItem('c:'+c.scope,ic,l,c.scope,esc(c.remaining))}).join('');
+  if($('d-all').open)renderAll(M);
+  const A=S.artifacts;
+  $('foot').innerHTML=`Sources: ${Object.entries(A).map(([k,v])=>`${esc(k)} v${v.version} (${hhmm(ms(v.at))} UTC)`).join(' · ')}; checked into the page at ${hhmm(ms(S.refreshedAt))} UTC. `+(S.feed?`Trials: ${esc(S.feed.name)}, ${fmt(S.feed.bytes)} bytes, SHA-256 ${esc(S.feed.sha256.slice(0,12))}…, read whole; ${esc(S.feed.notice||'')} ${esc(S.feed.clock||'')} `:'')+
+   `Tokens and burn: CLIProxy usage.db on forge, read-only, per-arm key totals only, the personal key left out. Forge numbers: /proc and disk usage on forge. Bench trial repos: GitHub, every 45 s.`;
+}
+function renderAll(M){
+  const{att,now}=M;const rs=[...att].sort((a,b)=>ORDER.indexOf(a.arm)-ORDER.indexOf(b.arm)||a.slot-b.slot||a.attempt-b.attempt);
+  $('all').innerHTML=`<table class="all"><tr><th>Arm</th><th class="r">Slot</th><th>Task</th><th>State</th><th>Start – end UTC</th><th class="r">Order to pass</th><th class="r">Tokens in / out / cached</th><th class="r">Rounds</th><th>Hidden tests</th><th>Note</th></tr>`+
+   rs.map(r=>`<tr><td><span class="sw" style="background:${col(r.arm)};margin-right:6px"></span>${esc(r.arm)}</td><td class="r">${r.slot}${r.attempt>1?' / '+r.attempt:''}</td><td>${esc(r.task??'')}</td><td>${{done:'passed',failed:'failed',running:'running',stale:'stale, not running',voided:'voided',retired:'retired'}[r.state]||esc(r.state)}</td>
+   <td style="white-space:nowrap">${r.start?r.start.slice(5,10)+' '+hhmm(r._s)+' – '+(r._staleEnd?'?':r._e?hhmm(r._e):r.state==='running'?'now':'?'):'<span class="dim">not recorded</span>'}</td><td class="r">${r.otpS!=null?fmt(r.otpS)+' s':''}</td>
+   <td class="r">${r.tokIn!=null?fmt(r.tokIn)+' / '+fmt(r.tokOut)+' / '+fmt(r.tokCache)+(r._ovl.length?' ‡':''):''}</td><td class="r">${r.rounds??''}</td><td>${esc(r.hidden??'')}</td><td class="note">${esc(r.note)}</td></tr>`).join('')+'</table>';
+}
+
+// tooltip
+const tip=$('tip');
+function showTip(html,ev){tip.innerHTML=html;tip.style.display='block';const w=tip.offsetWidth,h=tip.offsetHeight;let x=ev.clientX+14,y=ev.clientY+14;if(x+w>innerWidth-8)x=ev.clientX-w-14;if(y+h>innerHeight-8)y=ev.clientY-h-14;tip.style.left=x+'px';tip.style.top=y+'px'}
+function hideTip(){tip.style.display='none'}
+document.addEventListener('mousemove',ev=>{const t=ev.target.closest?.('[data-tip]');if(t)showTip(t.getAttribute('data-tip'),ev);else if(!ev.target.closest?.('svg.bm'))hideTip()});
+document.addEventListener('click',ev=>{const it=ev.target.closest('.it');if(!it)return;const k=it.dataset.key;openRows.has(k)?openRows.delete(k):openRows.add(k);it.classList.toggle('open')});
+$('d-all').addEventListener('toggle',()=>{if($('d-all').open&&D)renderAll(model(D))});
+addEventListener('resize',()=>D&&render());dark.addEventListener('change',()=>D&&render());
+tick();setInterval(tick,5000);
+</script>
+</body>
+</html>

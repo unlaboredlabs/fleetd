@@ -1,0 +1,5 @@
+sources.json*
+dev1.json
+fonts/
+.lock
+__pycache__/
