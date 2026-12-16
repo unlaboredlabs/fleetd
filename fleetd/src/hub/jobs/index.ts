@@ -127,12 +127,17 @@ export class Jobs {
     const ack = decodeJobAck("ack" in result ? result.ack : undefined);
     const stopCause = result.state === "cancelled" ? "cancel" : result.state === "timed_out" ? "timeout"
       : ack?.stopCause ?? (result.exitCode === null ? "lost" : "exit");
+    const evidence = JSON.stringify({ ...ack, stopCause });
     const row = this.hub.db.conn.query<Target, (string | number | null)[]>(`UPDATE model_free_jobs
       SET state = ?, stopped_at = ?, exit_code = ?, output_tail = ?, ack = json_patch(ack, ?)
       WHERE job_id = ? AND stopped_at IS NULL RETURNING ${target}`)
-      .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, outputTail, JSON.stringify({ ...ack, stopCause }), jobId);
-    if (row) await this.release(row);
-    else if (outputTail) {
+      .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, outputTail, evidence, jobId);
+    if (row) return this.release(row);
+    if (result.state === "timed_out" && ack) {
+      this.hub.db.conn.query(`UPDATE model_free_jobs SET ack = json_patch(ack, ?)
+        WHERE job_id = ? AND state = 'timed_out' AND json_extract(ack, '$.finalAt') IS NULL`).run(evidence, jobId);
+    }
+    if (outputTail) {
       this.hub.db.conn.query("UPDATE model_free_jobs SET output_tail = ? WHERE job_id = ? AND state = 'timed_out' AND output_tail = ''")
         .run(outputTail, jobId);
     }
