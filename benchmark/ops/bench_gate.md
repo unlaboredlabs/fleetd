@@ -35,6 +35,16 @@ trial on the strength of the project setup log or a session row.
 
 ## Verifier and evidence
 
+For a supervised job the root lifecycle owner calls the pinned module's
+`supervised(fd)` entry point instead of `main`. The inherited private Linux
+sequenced-packet socket is not passed to the node or verifier. The gate sends
+`{node: pid}` after dropping privileges, then `{record: entry}` in fsync order,
+then `{stopped: true}` after node exit and worker drain, one JSON packet each.
+Only `ok` authorizes progress. The owner must wait for an off-computer durable
+checkpoint matching the exact sequence and digest of `ready` before replying;
+socket failure or refusal is fatal to the supervised trial. The local journal
+and the standalone invocation alone provide no such durability guarantee.
+
 One JSON line on stdin, cwd `/`, clean environment, 30 seconds. Fields:
 `trialId`, `repoId`, `projectId`, `path` (absolute checkout), `generation`
 (UUID), `taskId`, `attempt` (integer), `parentTaskId`, `sessionId`, `runId`,
