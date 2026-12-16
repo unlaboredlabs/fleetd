@@ -62,8 +62,8 @@ async function setup() {
   taskCalls(hub);
   startSteering(hub);
   const callLead = (call: LeadCall) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, call, threadId: thread.threadId });
-  const spawn = async (workstreamId: string) => {
-    const launched = await callLead({ op: "task_spawn", kind: "read", workstreamId, title: "Report", prompt: "Check the report" });
+  const spawn = async (workstreamId: string, title = "Report") => {
+    const launched = await callLead({ op: "task_spawn", kind: "read", workstreamId, title, prompt: "Check the report" });
     if ("error" in launched) throw new Error(launched.error.message);
     return launched.result.task as Task;
   };
@@ -147,7 +147,7 @@ test("another provider's workspace key doesn't bar a member from a shared agent 
   // launched on the machine's login.
   accounts.removeHubApi();
   accounts.putGeminiKey({ sealedOn: [{ machineId: bot.machineId, fingerprint: "ab12cd34" }], updatedAt: AT });
-  const local = await k.spawn(k.orders.shared.order);
+  const local = await k.spawn(k.orders.shared.order, "Local report");
   expect(accounts.threadAccountKey(bot.machineId, local.threadRef!.threadId)).toBeUndefined();
   const onKey = k.orders.shared.task;
   const steer = (taskId: string) => ({ target: { taskId }, text: "Rewrite the report", clientRequestId: `steer-${taskId}` });
