@@ -315,6 +315,14 @@ async function archiveTip(home: string, path: string, owner: string): Promise<vo
   if (!head || await git(path, ["for-each-ref", "--count=1", "refs/worktree", "refs/rewritten", "refs/bisect"]))
     throw new KeptWork(`${KEPT}${path}: cannot verify its local refs`);
   const branch = await currentBranch(path);
+  if (await git(path, ["--no-replace-objects", "rev-list", "-1", head, "--not", "--remotes"]))
+    await bundleTip(home, path, owner, head, branch);
+  await git(path, ["update-ref", "--no-deref", `refs/fleetd/archive/${head}`, head]);
+  if (!(await clean(path)) || await refSha(path, "HEAD") !== head || await currentBranch(path) !== branch || !storageAt(path)?.canArchive(path, owner))
+    throw new KeptWork(`${KEPT}${path}: checkout changed while archiving`);
+}
+
+async function bundleTip(home: string, path: string, owner: string, head: string, branch: string | undefined): Promise<void> {
   const root = join(dirname(home), "archive");
   const leaf = join(root, basename(path));
   for (const dir of [root, leaf]) {
@@ -333,8 +341,6 @@ async function archiveTip(home: string, path: string, owner: string): Promise<vo
     await rm(saved, { recursive: true, force: true });
     throw error;
   }
-  if (!(await clean(path)) || await refSha(path, "HEAD") !== head || await currentBranch(path) !== branch || !storageAt(path)?.canArchive(path, owner))
-    throw new KeptWork(`${KEPT}${path}: checkout changed while archiving`);
 }
 
 async function checkDisposable(path: string, reason?: string, cleanup?: Cleanup) {

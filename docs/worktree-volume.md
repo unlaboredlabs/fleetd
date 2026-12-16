@@ -35,8 +35,12 @@ bundle and checks the checkout again before removal. Shared branches and stashes
 the original repository. Dirty files, unsafe indexes, unverified outputs or failed backups
 keep the checkout. This does not authorize removal of unverified scratch repositories.
 
-The bundle excludes history already reachable through remote-tracking refs. From a clone
-with that history, set `saved` to the chosen `tip-*` directory and run:
+The node pins the retained tip at `refs/fleetd/archive/<commit>` in the original repository
+so pruning a remote branch and running Git garbage collection cannot remove the bundle's
+prerequisites. A changed detached tip already reachable through a remote-tracking ref gets
+only the pin, not an empty bundle. To restore either kind in the original repository, run
+`git branch recovered-tip refs/fleetd/archive/<commit>` with the actual SHA. To use a bundle
+in a clone with the prerequisite history, set `saved` to the chosen `tip-*` directory and run:
 
 ```sh
 git bundle verify "$saved/local.bundle" && git fetch "$saved/local.bundle" HEAD && git branch recovered-tip FETCH_HEAD

@@ -296,6 +296,38 @@ test.each(["writer", "reader"])("after seven days a clean local-only %s tip is r
   }
 });
 
+test.each(["local", "remote"])("a changed detached %s tip survives pruning its remote base after retention", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("reader", "run", { type: "detached", baseRef: "main" });
+    await until("the reader", kit.done("reader", "run"));
+    const path = kit.service.store.session("reader")!.summary.worktreePath!;
+    const feature = "refs/remotes/origin/feature";
+    expect(git(path, "commit", "-qm", "feature", "--allow-empty").status).toBe(0);
+    expect(git(path, "update-ref", feature, "HEAD").status).toBe(0);
+    if (kind === "local") expect(git(path, "commit", "-qm", "local", "--allow-empty").status).toBe(0);
+    const tip = git(path, "rev-parse", "HEAD").stdout.trim();
+    const remove = () => kit.call("stop", { sessionId: "reader", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    kit.service.storage.db.run("UPDATE storage_ignored SET ended = 0");
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(git(kit.repo, "update-ref", "-d", feature).status).toBe(0);
+    expect(git(kit.repo, "reflog", "expire", "--expire=now", "--all").status).toBe(0);
+    expect(git(kit.repo, "gc", "--quiet", "--prune=now").status).toBe(0);
+    const archive = join(kit.home.dir, "archive", "reader");
+    if (kind === "local") {
+      const bundle = join(archive, fs.readdirSync(archive)[0]!, "local.bundle");
+      expect(git(kit.repo, "fetch", bundle, "HEAD").status).toBe(0);
+      expect(git(kit.repo, "rev-parse", "FETCH_HEAD").stdout.trim()).toBe(tip);
+    } else expect(existsSync(archive)).toBe(false);
+    expect(git(kit.repo, "cat-file", "-e", `${tip}^{commit}`).status).toBe(0);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test("remembers the exact pushed tip after pruning but never accepts a later commit", async () => {
   const branch = "fleetd/T1-feature-2";
   const kit = await nodeKit();
