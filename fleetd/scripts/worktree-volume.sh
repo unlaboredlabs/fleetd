@@ -14,12 +14,12 @@ growth() {
   local threshold=$((size / 5))
   (( threshold >= 40 * gib )) || threshold=$((40 * gib))
   (( threshold <= 128 * gib )) || threshold=$((128 * gib))
-  local add=$(((spare - size / gib) / 2))
-  (( add + size / gib <= 192 )) || add=$((192 - size / gib))
+  local add=0
   if (( free < threshold )); then
     add=$(((spare + 1) / 2))
   fi
   (( add <= 128 )) || add=128
+  (( add <= (192 * gib - size) / gib )) || add=$(((192 * gib - size) / gib))
   (( add >= 1 )) || add=0
   echo $((add * gib))
 }

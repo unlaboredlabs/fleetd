@@ -8,6 +8,8 @@ type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profil
 type Entry = { path: string; owner: string; kind: Kind; identity: string; trash: string | null };
 
 const nodes = new Map<string, Storage>();
+const RECEIPT_SAMPLE = 8;
+const RECEIPTS_KEPT = 10_000;
 
 export function storageAt(path: string): Storage | undefined {
   for (let dir = resolve(path); dir !== dirname(dir); dir = dirname(dir)) {
@@ -135,11 +137,22 @@ export class Storage {
   }
 
   async dropScratch(owner: string): Promise<void> {
+    if (this.held(owner)) throw new Error(`Storage held by ${owner}`);
     const kept: unknown[] = [];
     for (const entry of this.entries(owner)) {
       if (entry.kind !== "scratch" && entry.kind !== "home") continue;
       try {
-        const nested = entry.trash ? [] : await protectStorage(entry.path);
+        const releaseSibling = async (child: string) => {
+          if (this.held(owner) || identity(entry.path) !== entry.identity) throw new Error(`Storage held or changed: ${entry.path}`);
+          try {
+            const directory = lstatSync(child, { throwIfNoEntry: false })?.isDirectory() && identity(child);
+            if (directory) await removeTrash(child, directory);
+            else await rm(child, { force: true });
+          } catch (error) {
+            kept.push(error);
+          }
+        };
+        const nested = entry.trash ? [] : await protectStorage(entry.path, false, entry.kind === "scratch" ? releaseSibling : undefined);
         await this.erase(entry.path, nested);
       } catch (error) {
         kept.push(error);
@@ -172,8 +185,15 @@ export class Storage {
     const record = this.db.query("INSERT INTO storage_freed VALUES (?, ?, ?, ?)");
     const at = Date.now();
     this.db.transaction(() => {
-      for (const path of paths) record.run(entry.owner, entry.kind, path, at);
+      for (const path of paths.slice(0, RECEIPT_SAMPLE)) record.run(entry.owner, entry.kind, path, at);
+      this.pruneReceipts();
     })();
+  }
+
+  private pruneReceipts(): void {
+    this.db.run(`DELETE FROM storage_freed WHERE rowid IN (
+      SELECT rowid FROM storage_freed WHERE rowid <= (SELECT max(rowid) FROM storage_freed) - ? LIMIT 4096
+    )`, [RECEIPTS_KEPT]);
   }
 
   releaseIgnored(owner: string, now = Date.now()): boolean {
@@ -227,7 +247,7 @@ export class Storage {
     const trash = entry.trash ?? join(dirname(path), `.fleetd-trash-${crypto.randomUUID()}`);
     if (identity(trash)) throw new Error(`Storage destination occupied: ${trash}`);
     this.db.transaction(() => {
-      this.db.run("INSERT OR IGNORE INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([path, ...nested])]);
+      this.db.run("INSERT OR IGNORE INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([path, ...nested.slice(0, RECEIPT_SAMPLE - 1)])]);
       this.db.run("UPDATE storage_paths SET trash = ? WHERE path = ?", [trash, path]);
     })();
     renameSync(path, trash);
@@ -259,6 +279,8 @@ export class Storage {
   }
 
   async reconcile(start = false): Promise<void> {
+    this.pruneReceipts();
+    this.db.exec("PRAGMA incremental_vacuum(128)");
     for (const entry of this.entries()) {
       try {
         if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {

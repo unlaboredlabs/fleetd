@@ -218,12 +218,9 @@ if [ -n "$run_desktop" ]; then
   step desktop pnpm -C app/desktop build:web
 fi
 
-# pnpm fixtures, unless what it reads is what it last built from (scripts/fixtures-key.ts, CI's cache key for them).
 fixtures() {
-  local key stamp=app/desktop/node_modules/.fixtures-key
-  key=$(cd app/desktop && node scripts/fixtures-key.ts) || return
-  [ "$(cat "$stamp" 2>/dev/null)" = "$key" ] && [ -e app/desktop/fixtures/typical.json ] && return
-  pnpm -C app/desktop fixtures && echo "$key" >"$stamp"
+  export FLEETD_CHECK_FIXTURES="$tmp/fixtures"
+  pnpm -C app/desktop fixtures
 }
 # Past this many tests, the screens a change reaches through imports are too many to run: only its own ones run.
 qa_most=150

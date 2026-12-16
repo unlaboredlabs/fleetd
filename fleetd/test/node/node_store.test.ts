@@ -11,6 +11,16 @@ const open = () => {
   return { store: new NodeStore(join(home.dir, "sessions.sqlite")), home };
 };
 
+test("new node databases support incremental space reclamation", () => {
+  const { store, home } = open();
+  try {
+    expect(store.db.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
+  } finally {
+    store.close();
+    home.done();
+  }
+});
+
 test("the items prune takes old steps in batches, but no chat nor a working session's", () => {
   const { store, home } = open();
   try {

@@ -11,7 +11,7 @@ import { type FixtureName, type Screen, type SizeName, sizes, type Theme } from 
 
 const qaDir = import.meta.dirname;
 export const desktopDir = path.resolve(qaDir, "..");
-export const fixturesDir = path.join(desktopDir, "fixtures");
+export const fixturesDir = process.env.FLEETD_CHECK_FIXTURES ?? path.join(desktopDir, "fixtures");
 export const resultsDir = path.join(desktopDir, "qa-results");
 export const appMain = path.join(desktopDir, "out", "main", "index.js");
 export const scale = Number(process.env.QA_SCALE ?? "1");

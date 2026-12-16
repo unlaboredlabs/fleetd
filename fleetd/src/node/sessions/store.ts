@@ -135,6 +135,7 @@ export class NodeStore {
     readonly eventsKept = EVENTS_KEPT,
   ) {
     this.db = new Database(path, { create: true, strict: true });
+    if (this.db.query("PRAGMA page_count").values()[0]?.[0] === 0) this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
     // As the Rust store: WAL with NORMAL syncs at checkpoints, not on every commit.
     this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.db.exec(SCHEMA);
