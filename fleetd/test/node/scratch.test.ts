@@ -464,6 +464,34 @@ test.each(["skills", "first dispatch"])("a takeover failing at %s does not claim
   }
 });
 
+test("a send cannot resume a stopped session without a worktree during its scratch scan", async () => {
+  const kit = await nodeKit();
+  const send = () => kit.call("send", { sessionId: "worker", runId: "resume", text: "continue" });
+  const storage = kit.service.storage;
+  const drop = storage.dropScratch.bind(storage);
+  let duringScan: ReturnType<typeof send> | undefined;
+  const scan = spyOn(storage, "dropScratch").mockImplementation((owner) => {
+    const pending = drop(owner);
+    duringScan = send();
+    return pending;
+  });
+  try {
+    await kit.launch("worker", "first", { type: "root" });
+    await until("the first run", kit.done("worker", "first"));
+    expect(existsSync(kit.scratch("worker"))).toBe(true);
+    expect((await kit.call("stop", { sessionId: "worker" })).result).toEqual({ ok: { kind: "done" } });
+    expect((await duringScan)?.result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("removal") } });
+    expect(existsSync(kit.scratch("worker"))).toBe(false);
+    expect((await send()).result).toMatchObject({ ok: { kind: "sent" } });
+    await until("the retry", kit.done("worker", "resume"));
+    expect(existsSync(kit.scratch("worker"))).toBe(true);
+  } finally {
+    scan.mockRestore();
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test("a send cannot start while removal waits for the host or deletes the checkout", async () => {
   const kit = await nodeKit();
   const send = (runId: string) => kit.call("send", { sessionId: "writer", runId, text: "continue" });

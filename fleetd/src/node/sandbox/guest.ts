@@ -208,6 +208,7 @@ export class Guest {
     this.#mux = mux;
     const h = this.#live();
     mux.control({ op: "hello", protocol: GUEST_PROTOCOL, hostProtocol: HOST_PROTOCOL, version: VERSION, host: h ? { ...h.info, lines: h.pipe.lines } : null });
+    this.#tailnet?.attached();
     const held = [...this.#held];
     this.#held.clear();
     for (const c of held) (clearTimeout(c.timer), c.open(mux));

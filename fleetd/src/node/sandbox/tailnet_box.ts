@@ -32,6 +32,8 @@ export const TUNNEL = PIN.path;
 export const KEPT = "/etc/resolv.conf.fleetd";
 const RUN = "/run/fleetd-tailnet";
 const DIAL_MS = 25_000;
+const HOLD_MS = 15_000;
+const HANDOFF = "the box bridge is handing off";
 const UPSTREAM_MS = 4_000;
 
 /** How the guest reaches its node and runs as root. */
@@ -46,6 +48,7 @@ export type BoxTailnetOptions = {
   socksPort?: number;
   resolvConf?: string;
   upstreamPort?: number;
+  holdMs?: number;
   /** Tests: no TUN, no routes and no resolv.conf: only the guest's own listeners. */
   noSystem?: boolean;
 };
@@ -171,18 +174,18 @@ const read = (path: string) => {
 };
 
 /** Everything a stream gives until it ends, at most `max` bytes. */
-function drain(s: Duplex, max = 65_535, ms = 12_000): Promise<Uint8Array> {
+function drain(s: Duplex, max = 65_535, ms = 12_000): Promise<Uint8Array | undefined> {
   return new Promise((resolve) => {
     const parts: Buffer[] = [];
     let n = 0;
     const done = () => (clearTimeout(t), resolve(new Uint8Array(Buffer.concat(parts))));
-    const t = setTimeout(() => (s.destroy(), done()), ms);
+    const t = setTimeout(() => (done(), s.destroy()), ms);
     s.on("data", (d: Buffer) => {
       n += d.length;
       if (n <= max) parts.push(d);
     });
     s.once("end", done);
-    s.once("close", done);
+    s.once("close", () => (clearTimeout(t), resolve(undefined)));
     s.once("error", done);
   });
 }
@@ -195,6 +198,8 @@ export class BoxTailnet {
   #tcp: Server | undefined;
   #upstream: string[] = [];
   #dials = new Map<number, (error: string | undefined) => void>();
+  #held = new Set<(attached: boolean) => void>();
+  #handoffUntil = 0;
 
   constructor(readonly o: BoxTailnetOptions) {}
 
@@ -204,7 +209,44 @@ export class BoxTailnet {
 
   /** The node's word on a channel the guest opened for a connection. */
   dialed(channel: number, error: string | undefined): void {
-    this.#dials.get(channel)?.(error);
+    const settle = this.#dials.get(channel);
+    if (!settle) return;
+    this.#dials.delete(channel);
+    const now = performance.now();
+    if (error === HANDOFF && this.#handoffUntil <= now) this.#handoffUntil = now + (this.o.holdMs ?? HOLD_MS);
+    settle(error);
+  }
+
+  attached(): void {
+    this.#handoffUntil = 0;
+    for (const wake of this.#held) wake(true);
+  }
+
+  async #through<T>(target: Target, attempt: (here: Duplex, there: Duplex, channel: number) => Promise<T | undefined>): Promise<T | undefined> {
+    let deadline = Infinity;
+    while (this.#on && performance.now() < deadline) {
+      const [here, there] = pair();
+      const parked = performance.now() < this.#handoffUntil;
+      const channel = parked ? undefined : this.o.open(target, there);
+      if (channel !== undefined) {
+        const result = await attempt(here, there, channel);
+        if (result !== undefined) return result;
+      }
+      here.destroy();
+      deadline = Math.min(deadline, parked ? this.#handoffUntil : performance.now() + (this.o.holdMs ?? HOLD_MS));
+      if (channel !== undefined) continue;
+      const attached = await new Promise<boolean>((resolve) => {
+        const wake = (ready: boolean) => {
+          clearTimeout(timer);
+          this.#held.delete(wake);
+          resolve(ready);
+        };
+        const timer = setTimeout(() => wake(false), Math.ceil(deadline - performance.now()));
+        this.#held.add(wake);
+      });
+      if (!attached) break;
+    }
+    return undefined;
   }
 
   /** On with the tailnet's `suffix` (its search domain), or off (null); what it did, in a few words. */
@@ -229,6 +271,8 @@ export class BoxTailnet {
   async #off(): Promise<string> {
     if (!this.#on && !this.#socks) return "off";
     this.#on = false;
+    this.#handoffUntil = 0;
+    for (const wake of this.#held) wake(false);
     this.#suffix = undefined;
     await this.#root(downScript(this.o.resolvConf ?? "/etc/resolv.conf", !this.o.noSystem), "the box's resolver couldn't be given back");
     for (const s of [this.#socks, this.#tcp]) s?.close();
@@ -307,22 +351,26 @@ export class BoxTailnet {
     const port = buf.readUInt16BE(at);
     // The TUN gives only tailnet addresses; a program speaking SOCKS here itself gets the tailnet and nothing else.
     if (!tailnetIp(host) && !tailnetName(host, this.#suffix)) return void c.end(reply(2));
-    const [here, there] = pair();
-    let settle!: (error: string | undefined) => void;
-    const said = new Promise<string | undefined>((resolve) => (settle = resolve));
-    const channel = this.o.open({ tailnet: { host, port } }, there);
-    if (channel === undefined) return void c.end(reply(1));
-    this.#dials.set(channel, settle);
-    // Ended before the node's word: the node refused it (a node from before the tailnet, say).
-    const early = () => settle("the node ended the connection");
-    there.once("finish", early);
-    there.once("close", early);
-    const timer = setTimeout(() => settle("the node didn't answer the dial"), DIAL_MS);
-    const error = await said;
-    clearTimeout(timer);
-    this.#dials.delete(channel);
-    there.off("finish", early);
-    there.off("close", early);
+    let failure = 1;
+    const dial = await this.#through({ tailnet: { host, port } }, async (here, there, channel) => {
+      failure = 4;
+      const { promise, resolve } = Promise.withResolvers<string | undefined>();
+      this.#dials.set(channel, resolve);
+      // Ended before the node's word: the node refused it (a node from before the tailnet, say).
+      const early = () => resolve("the node ended the connection");
+      const lost = () => resolve(HANDOFF);
+      there.once("finish", early);
+      there.once("close", lost);
+      const timer = setTimeout(() => resolve("the node didn't answer the dial"), DIAL_MS);
+      const error = await promise;
+      clearTimeout(timer);
+      this.#dials.delete(channel);
+      there.off("finish", early);
+      there.off("close", lost);
+      return error === HANDOFF ? undefined : { here, error };
+    });
+    if (!dial) return void c.end(reply(failure));
+    const { here, error } = dial;
     if (error !== undefined || here.destroyed) {
       here.destroy();
       return void c.end(reply(/refused/iu.test(error ?? "") ? 5 : 4));
@@ -351,7 +399,7 @@ export class BoxTailnet {
     for (let tries = want === 0 ? 5 : 1; ; tries--) {
       const udp = createSocket(isIP(addr) === 6 ? "udp6" : "udp4");
       udp.on("message", (msg, from) => {
-        void this.#answer(new Uint8Array(msg), "udp").then((a) => a && udp.send(a, from.port, from.address));
+        void this.#answer(new Uint8Array(msg), "udp").then((a) => a && this.#udp === udp && udp.send(a, from.port, from.address));
       });
       try {
         await new Promise<void>((resolve, reject) => {
@@ -402,11 +450,11 @@ export class BoxTailnet {
     const qn = question(query);
     if (!qn) return undefined;
     if (tailnetName(qn.name, this.#suffix)) {
-      const [here, there] = pair();
-      if (this.o.open({ tailnetDns: { name: qn.name, type: qn.type } }, there) === undefined) return servfail(query);
-      here.end();
-      const got = await drain(here);
-      return got.length >= 12 ? withId(got, query) : servfail(query);
+      const got = await this.#through({ tailnetDns: { name: qn.name, type: qn.type } }, (here) => {
+        here.end();
+        return drain(here);
+      });
+      return got && got.length >= 12 ? withId(got, query) : servfail(query);
     }
     for (const ns of this.#upstream) {
       const port = this.o.upstreamPort ?? 53;

@@ -3,6 +3,7 @@
 // node's Box carrying each connection and lookup the guest opens on to the gateway's hooks. No Tailscale, no TUN and no
 // root here: the capture's system half (TUN, routes, resolv.conf) is only checked as the scripts it runs.
 import { afterAll, expect, test } from "bun:test";
+import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -31,24 +32,77 @@ async function echoServer(host = "127.0.0.1"): Promise<number> {
   return (s.address() as { port: number }).port;
 }
 
-async function socksDial() {
-  const [link] = pair();
-  const mux = new Mux(link, { control() {}, open: () => undefined, closed() {} });
-  const opened = Promise.withResolvers<Duplex>();
+const query = Buffer.from("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06devbox\x08tail1234\x02ts\x03net\x00\x00\x01\x00\x01", "latin1");
+
+async function capture(holdMs = 2_000) {
+  const link = () => new Mux(pair()[0], { control() {}, open: () => undefined, closed() {} });
+  const original = link();
+  let mux = original;
+  const tcp = Promise.withResolvers<Duplex>();
+  const dns = Promise.withResolvers<void>();
+  const clients: Socket[] = [];
+  const udp = createSocket("udp4");
+  const opened: string[] = [];
   const tailnet = new BoxTailnet({
     noSystem: true,
+    holdMs,
     socksPort: 0,
     dnsAddr: "127.0.0.1",
     dnsPort: 0,
     root: async () => ({ code: 0, out: "" }),
     open(target, local) {
-      mux.open(2, target, local);
-      opened.resolve(local);
-      return 2;
+      if ("tailnetDns" in target) dns.resolve();
+      else tcp.resolve(local);
+      if (mux.closed) return undefined;
+      const channel = opened.length + 2;
+      mux.open(channel, target, local);
+      if ("tailnetDns" in target) {
+        opened.push(target.tailnetDns.name);
+        if (mux !== original) {
+          const answer = Buffer.from(query);
+          answer.writeUInt16BE(0, 0);
+          answer.writeUInt16BE(0x8180, 2);
+          local.end(answer);
+        }
+      } else {
+        opened.push("dial");
+        if (mux !== original) queueMicrotask(() => tailnet.dialed(channel, undefined));
+      }
+      return channel;
     },
   });
   await tailnet.set("tail1234.ts.net");
-  const client = connect({ host: "127.0.0.1", port: tailnet.socksPort!, allowHalfOpen: true });
+  return {
+    original,
+    opened,
+    tailnet,
+    tcp: tcp.promise,
+    dns: dns.promise,
+    replace() {
+      mux.close("link lost");
+      mux = link();
+      tailnet.attached();
+    },
+    dial() {
+      const client = connect({ host: "127.0.0.1", port: tailnet.socksPort!, allowHalfOpen: true });
+      clients.push(client);
+      return socksClient(client);
+    },
+    async lookup() {
+      const answer = once(udp, "message");
+      udp.send(query, tailnet.dnsPort!, "127.0.0.1");
+      return (await answer)[0] as Buffer;
+    },
+    async close() {
+      for (const client of clients) client.destroy();
+      udp.close();
+      mux.close("test over");
+      await tailnet.set(null);
+    },
+  };
+}
+
+function socksClient(client: Socket) {
   const ended = once(client, "end");
   const reply = Promise.withResolvers<number>();
   let bytes = Buffer.alloc(0);
@@ -57,58 +111,115 @@ async function socksDial() {
     if (bytes.length >= 12) reply.resolve(bytes[3]!);
   });
   client.write(Buffer.from([5, 1, 0, 5, 1, 0, 1, 100, 101, 102, 103, 0, 80]));
-  const channel = await opened.promise;
-  return {
-    client,
-    channel,
-    mux,
-    ended,
-    reply: reply.promise,
-    accept: () => tailnet.dialed(2, undefined),
-    async close() {
-      client.destroy();
-      mux.close("test over");
-      await tailnet.set(null);
-    },
-  };
+  return { client, ended, reply: reply.promise };
 }
 
-test.each(["before", "as"])("a guest link lost %s the node answers fails the pending SOCKS dial", async (when) => {
-  const dial = await socksDial();
+test.each(["missing", "lost"])("a %s guest link holds MagicDNS and unacknowledged SOCKS opens for its replacement", async (when) => {
+  const box = await capture();
   try {
-    if (when === "as") dial.accept();
-    dial.mux.close("link lost");
-    expect(await dial.reply).toBe(4);
-    await dial.ended;
+    if (when === "missing") box.original.close("link lost");
+    const dial = box.dial();
+    const answer = box.lookup();
+    await Promise.all([box.tcp, box.dns]);
+    box.replace();
+    expect(await dial.reply).toBe(0);
+    expect((await answer).readUInt32BE()).toBe(0x12348180);
+    expect(box.opened.slice(-2).sort()).toEqual(["devbox.tail1234.ts.net", "dial"]);
   } finally {
-    await dial.close();
+    await box.close();
   }
 });
 
-test("a lost guest link closes an established SOCKS connection", async () => {
-  const dial = await socksDial();
+test.each(["missing", "lost"])("a %s link without a replacement fails MagicDNS and SOCKS at the hold deadline", async (when) => {
+  const box = await capture(60);
   try {
-    dial.accept();
-    expect(await dial.reply).toBe(0);
-    dial.mux.close("link lost");
+    if (when === "missing") box.original.close("link lost");
+    const start = performance.now();
+    const dial = box.dial();
+    const answer = box.lookup();
+    await Promise.all([box.tcp, box.dns]);
+    box.original.close("link lost");
+    const attempts = box.opened.length;
+    const replied = dial.reply.then((code) => ({ code, elapsed: performance.now() - start }));
+    expect((await answer).readUInt32BE()).toBe(0x12348182);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(50);
+    expect((await replied).elapsed).toBeGreaterThanOrEqual(50);
+    expect((await replied).code).toBe(when === "missing" ? 1 : 4);
     await dial.ended;
+    box.replace();
+    await Promise.resolve();
+    expect(box.opened).toHaveLength(attempts);
   } finally {
-    await dial.close();
+    await box.close();
+  }
+});
+
+test("a planned handoff parks that dial and new ones until the replacement attaches", async () => {
+  const box = await capture();
+  try {
+    const first = box.dial();
+    await box.tcp;
+    box.tailnet.dialed(2, "the box bridge is handing off");
+    const second = box.dial();
+    await once(second.client, "data");
+    expect(box.opened).toEqual(["dial"]);
+    box.replace();
+    expect(await Promise.all([first.reply, second.reply])).toEqual([0, 0]);
+    expect(box.opened).toHaveLength(3);
+  } finally {
+    await box.close();
+  }
+});
+
+test("an expired handoff releases the old link and a normal refusal is final", async () => {
+  const box = await capture(60);
+  try {
+    const held = box.dial();
+    await box.tcp;
+    box.tailnet.dialed(2, "the box bridge is handing off");
+    expect(await held.reply).toBe(4);
+    const refused = box.dial();
+    await once(refused.client, "data");
+    expect(box.opened).toEqual(["dial", "dial"]);
+    box.tailnet.dialed(3, "connection refused");
+    box.replace();
+    expect(await refused.reply).toBe(5);
+    expect(box.opened).toHaveLength(2);
+  } finally {
+    await box.close();
+  }
+});
+
+test.each(["as", "after"])("a guest link lost %s the node acknowledges a dial closes it without replay", async (when) => {
+  const box = await capture();
+  try {
+    const dial = box.dial();
+    await box.tcp;
+    box.tailnet.dialed(2, undefined);
+    if (when === "after") expect(await dial.reply).toBe(0);
+    box.replace();
+    if (when === "as") expect(await dial.reply).toBe(4);
+    await dial.ended;
+    expect(box.opened).toEqual(["dial"]);
+  } finally {
+    await box.close();
   }
 });
 
 test("a normal channel half-close leaves the SOCKS client free to send", async () => {
-  const dial = await socksDial();
+  const box = await capture();
   try {
-    dial.accept();
+    const dial = box.dial();
+    const channel = await box.tcp;
+    box.tailnet.dialed(2, undefined);
     expect(await dial.reply).toBe(0);
-    dial.channel.end();
+    channel.end();
     await dial.ended;
-    const data = once(dial.channel, "data");
+    const data = once(channel, "data");
     dial.client.end("last");
     expect((await data)[0].toString()).toBe("last");
   } finally {
-    await dial.close();
+    await box.close();
   }
 });
 
