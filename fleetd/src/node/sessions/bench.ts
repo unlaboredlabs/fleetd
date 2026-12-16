@@ -20,7 +20,8 @@ type Identity = Project & {
 export type BenchState = { generation: string; task?: SessionLaunch["task"]; ready?: boolean };
 type Receipt = { ok?: boolean; head?: string; treeDigest?: string; gitlinksUnchanged?: boolean };
 type Event = Identity & { event: string; request?: Identity & { reason: Reason; head: string } };
-export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt> };
+export const OFFLINE = "offline-native-train-v1";
+export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt>; offlineSocket?: string };
 
 type Checkout = { identity: Identity; root: string; baseRef: string; branch?: string | undefined };
 
@@ -74,11 +75,13 @@ export function benchConfig(): BenchConfig | undefined {
     throw error;
   }
   if (!stat.isFile() || stat.uid !== 0 || stat.mode & 0o022) throw new Error("Untrusted Bench configuration");
-  const projects = new Map(Object.entries<Project>(JSON.parse(readFileSync(file, "utf8")).projects));
+  const { projects: mapping, profile } = JSON.parse(readFileSync(file, "utf8"));
+  const projects = new Map(Object.entries<Project>(mapping));
+  if (profile !== undefined && (profile !== OFFLINE || projects.size !== 1)) throw new Error("Invalid Bench profile");
   for (const [id, project] of projects) {
     if (!id || ![project.trialId, project.repoId].every(value => typeof value === "string" && value.trim())) throw new Error("Invalid Bench project");
   }
-  return { projects, exchange: event => {
+  return { projects, ...(profile === OFFLINE ? { offlineSocket: "/run/fleetd-bench/gate.sock" } : {}), exchange: event => {
     const dir = lstatSync("/run/fleetd-bench");
     if (!dir.isDirectory() || dir.uid !== 0 || dir.mode & 0o022) throw new Error("Untrusted Bench socket directory");
     return exchange(event);
@@ -86,6 +89,9 @@ export function benchConfig(): BenchConfig | undefined {
 }
 
 export class BenchTurn {
+  readonly dispatchId = crypto.randomUUID();
+  alias?: string;
+  accepted?: Promise<void>;
   readonly abort = new AbortController();
   awaitingVerifier = false;
   startingHost = false;
@@ -100,7 +106,8 @@ export class BenchTurn {
   }
 
   async record(event: string, detail: Record<string, unknown> = {}) {
-    const answer = await this.config.exchange({ ...this.identity, event, ...detail });
+    const answer = await this.config.exchange({ ...this.identity, event, ...detail,
+      ...(this.config.offlineSocket ? { dispatchId: this.dispatchId, alias: this.alias ?? null } : {}) });
     if (answer.ok !== true) throw new Error("Bench journal refused the event");
   }
 
@@ -111,7 +118,8 @@ export class BenchTurn {
     if (!head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new Error("Unknown Bench HEAD");
     const request = { ...this.identity, reason, head };
     this.awaitingVerifier = true;
-    const reply = await this.config.exchange({ ...this.identity, event: "check", request });
+    const reply = await this.config.exchange({ ...this.identity, event: "check", request,
+      ...(this.config.offlineSocket ? { dispatchId: this.dispatchId, alias: this.alias ?? null } : {}) });
     this.awaitingVerifier = false;
     if (reply.ok !== true || reply.head !== head || reply.gitlinksUnchanged !== true || typeof reply.treeDigest !== "string" ||
         !/^[a-f0-9]{64}$/.test(reply.treeDigest) || await refSha(path, "HEAD") !== head) throw new Error("Bench verification refused");

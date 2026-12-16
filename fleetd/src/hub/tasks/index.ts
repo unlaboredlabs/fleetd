@@ -33,6 +33,7 @@ import { bindReviewers, orderChips, requireChip } from "../leads/chips.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
+import { benchBranch, offlineBench } from "../train/bench.ts";
 import { approvals } from "../approvals/index.ts";
 import { chat } from "../chat/index.ts";
 import { profiles } from "../projects/profiles.ts";
@@ -532,7 +533,7 @@ export class Tasks {
     if (task.helperOf !== undefined && baseBranch === undefined) {
       throw new StartError(false, `a helper needs a worktree of its own: update ${checkout.machineId}, or ${workspaceRoot} has no commits yet`);
     }
-    const branch = write ? branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
+    const branch = write ? offlineBench(this.hub) ? benchBranch(task.taskId) : branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
     // A writer gets the memory of whoever started its order (a project's owner); a reader none.
@@ -559,6 +560,9 @@ export class Tasks {
           leanWriters: write ? projectSettings(this.hub).env(r).find(v => v.name === "SPEED_LEAN_WRITERS" && v.kind === "plain")?.value ?? process.env.FLEETD_LEAN_WRITERS : undefined,
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
         });
+    if (offlineBench(this.hub)) {
+      rendered.system += "\n## Offline Bench\nUse the pinned local checkout. No GitHub, remote Git, web or external tools. These transport rules replace all instructions to fetch, push, open PRs, use CI or post externally. Keep all required local checks. A writer ends each ready turn with one clean local commit on the assigned tip; protected control publishes it and repairs to the same PR. No stacking or rewriting history.";
+    }
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;

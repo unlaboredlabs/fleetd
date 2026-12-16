@@ -9,6 +9,7 @@ import type { MachineId, ProjectRef, ThreadId, ThreadRef } from "../../shared/co
 import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import { isCallId } from "../../shared/lead_once.ts";
 import type { Hub } from "../api/hub.ts";
+import { offlineBench } from "../train/bench.ts";
 import { callOrder, TOUCHING_OPS, touched } from "../chat/about.ts";
 import { outsideEveryProject, projectIndexForCwd } from "./cwd.ts";
 import { decodeFrame } from "./decode.ts";
@@ -184,6 +185,10 @@ export class LeadCalls {
    * (its first may have run before a restart), isn't run: it may have run already.
    */
   async answer(machineId: MachineId, sent: LeadCallFrame): Promise<LeadResultFrame> {
+    const bench = offlineBench(this.hub);
+    if (bench && !bench.allowsReport(machineId, sent)) {
+      return { id: sent.id, error: new ToolError("forbidden", "Offline Bench permits only the assigned reviewer's report").toJSON() };
+    }
     if (!isCallId(sent.callId)) return sent.resent ? unknownRepeat(sent.id) : this.answerOnce(machineId, sent);
     const now = this.hub.clock.now();
     for (const [key, k] of this.kept) {
@@ -250,6 +255,10 @@ export class LeadCalls {
       );
     }
     const agent = this.agentOf(thread, projectRef);
+    const bench = offlineBench(this.hub);
+    if (bench && (agent.kind !== "task" || !bench.reviewer(projectRef, agent.taskId))) {
+      throw new ToolError("forbidden", "Offline Bench requires a current trial reviewer");
+    }
     checkCall(agent, frame.call);
     const caller: LeadCaller = { by: leadBy(projectRef), projectRef, agent, via: machineId };
     if (frame.threadId !== undefined) caller.threadId = frame.threadId;
