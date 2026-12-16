@@ -383,6 +383,37 @@ class RelayTest(unittest.TestCase):
         self.assertEqual([frame['data']['sessionId'] for frame in self.frames if frame['type'] == 'request'],
                          ['session'] * 3)
 
+    def test_responses_baseline_vectors(self):
+        self.start()
+        self.session()
+        accepted = [
+            {'tools': [{'type': 'function'}, {'type': 'custom', 'format': None, 'extra': 1}]},
+            {'tools': [{'type': 'custom', 'format': {'type': 'grammar', 'syntax': 'lark', 'definition': 'x'}}]},
+            {'tool_choice': {'type': 'function', 'name': 'local', 'extra': None}},
+            {'tool_choice': None, 'input': []},
+            {'input': [{}, {'content': None, 'output': 'ok'}, {'type': 'reasoning', 'extra': True}]},
+            {'input': [{'type': 'function_call_output', 'output': [{'type': 'tool_result', 'content': 'ok'}]},
+                       {'content': [{'type': 'input_text', 'extra': 1}], 'output': None}]},
+            {'reasoning': {'effort': 'medium', 'extra': None}, 'text': {'extra': True}, 'temperature': -1,
+             'stream': None, 'max_output_tokens': None},
+        ]
+        for change in accepted:
+            payload = dict(REQUEST, **change)
+            self.assertEqual(self.http(payload=payload)[0], 200)
+            self.assertEqual(json.loads(self.calls[len(self.calls)]), payload)
+        refused = [
+            {'tools': None}, {'tools': [{'type': 'hosted'}]}, {'tools': [{'format': {}}]},
+            {'tool_choice': {'type': 'required'}}, {'tool_choice': 'any'}, {'input': None}, {'input': [None]},
+            {'input': [{'type': None}]}, {'input': [{'content': {}}]}, {'input': [{'output': ['text']}]},
+            {'input': [{'content': [{'type': 'image'}]}]}, {'input': [{'output': [{'type': 'tool_result'}]}]},
+            {'reasoning': None}, {'reasoning': {'effort': None}}, {'store': None}, {'store': 0},
+        ]
+        for change in refused:
+            self.assertEqual(self.http(payload=dict(REQUEST, **change))[0], 403)
+        self.assertEqual(self.http(payload={key: value for key, value in REQUEST.items() if key != 'input'})[0], 403)
+        self.assertEqual(self.http(payload=json.dumps(REQUEST).replace('true', '1e999').encode())[0], 403)
+        self.assertEqual(len(self.calls), len(accepted))
+
     def test_pinned_codex_refusals_never_forwarded(self):
         self.start()
         self.session()
