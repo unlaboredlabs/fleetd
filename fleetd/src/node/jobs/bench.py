@@ -152,7 +152,7 @@ class Service:
             if self.node is None:
                 return False
             signal.pidfd_send_signal(self.node, signal.SIGTERM)
-            until = min(self.deadline, time.monotonic() + 1)
+            until = min(self.deadline, time.monotonic() + 3)
             while time.monotonic() < until:
                 if select.select([self.channel], [], [], .025)[0]:
                     message = self.receive()
@@ -172,6 +172,7 @@ class Service:
 class Supervisor:
     def __init__(self, job, deadline, projects):
         self.deadline = deadline
+        self.work_deadline = deadline - min(5, max(0, deadline - time.monotonic()) / 4)
         self.manifest = job['bench']['manifest']
         self.journal = Journal(job['bench']['binding'], self.manifest['mode'])
         self.trial = Trial()
@@ -179,9 +180,9 @@ class Supervisor:
         self.next_beat = 0
         self.command_done = False
 
-    def check(self):
+    def check(self, finishing=False):
         now = time.monotonic()
-        if now >= self.deadline:
+        if now >= (self.deadline if finishing else self.work_deadline):
             raise TimeoutError()
         if Path('bench.stop').exists():
             raise InterruptedError()
@@ -213,7 +214,7 @@ class Supervisor:
             self.collect(child, output, keep)
         finally:
             child.stdout.close()
-            gone = self.trial.drain(group, deadline)
+            gone = self.trial.drain(group, self.deadline)
             if command:
                 ACK['processesGone'] = gone
             if not gone:
@@ -239,10 +240,10 @@ class Supervisor:
         while True:
             self.check()
             finished = child.poll() is not None
-            ready = select.select(sources, [], [], 0 if finished else .05)[0]
+            ready = select.select(sources, [], [], 0 if finished else min(.05, max(0, self.work_deadline - time.monotonic())))[0]
             if channel in ready and not finished:
                 message = self.service.receive()
-                self.service.events.accept(channel, message['record'], self.deadline, before_handoff)
+                self.service.events.accept(channel, message['record'], self.work_deadline, before_handoff)
             if stream in ready:
                 chunk = os.read(stream, 65536)
                 if not chunk:
@@ -270,7 +271,7 @@ class Supervisor:
         if empty:
             self.journal.emit(dict(event='trialEmpty', scope=str(self.trial.path), populated=False))
         coverage = 'complete' if complete and empty else 'unknown'
-        self.journal.seal(cause, coverage, self.deadline, self.check)
+        self.journal.seal(cause, coverage, self.deadline, lambda: self.check(finishing=True))
 
 
 def supervise(job, deadline):
@@ -280,14 +281,14 @@ def supervise(job, deadline):
     cause = 'abort'
     answer = result('failed', None, 'Bench job refused.')
     try:
-        answer = steps(job, deadline, owner.execute)
+        answer = steps(job, owner.work_deadline, owner.execute)
         if owner.command_done:
             cause = 'exit'
     except InterruptedError:
         cause = 'cancel'
     except Exception:
         pass
-    if time.monotonic() >= deadline:
+    if not owner.command_done and cause != 'cancel' and time.monotonic() >= owner.work_deadline:
         cause = 'timeout'
         answer = result('timed_out', None, '')
     try:

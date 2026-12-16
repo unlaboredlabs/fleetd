@@ -47,6 +47,16 @@ def send(**message):
     owner.sendall(json.dumps(message).encode())
     assert owner.recv(16) == b'ok'
 def stop(*args):
+    if Path('late').exists():
+        send(record=dict(identity, event='removed'))
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind('gate.sock')
+            server.listen()
+            server.settimeout(1)
+            try:
+                server.accept()
+            except TimeoutError:
+                pass
     send(stopped=True)
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
@@ -65,7 +75,8 @@ for reason in ('fresh', 'handoff'):
     send(record=dict(identity, event='verified', reason=reason, head='abc'))
 send(record=dict(identity, event='ready'))
 assert json.loads(Path('bench.ack').read_text())['seq'] == 9
-send(record=dict(identity, event='removed'))
+if not Path('late').exists():
+    send(record=dict(identity, event='removed'))
 Path('job/work/ready').write_text('handoff')
 signal.pause()
 '''
@@ -148,6 +159,35 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_job(True)['bench']['coverage'], 'unknown')
         self.assertEqual(self.records[-1]['cause'], 'cancel')
         self.assertFalse(self.trial.children)
+
+    def test_stop_allows_idle_gate_accept_after_last_disposition(self):
+        Path('late').touch()
+        result = self.run_job(native=True, deadline=time.monotonic() + 20)
+        self.assertEqual(result['bench']['coverage'], 'complete')
+        self.assertEqual([entry['event'] for entry in self.records[-5:]],
+                         ['commandExited', 'removed', 'serviceStopped', 'trialEmpty', 'seal'])
+
+    def test_local_timeout_reserves_drain_and_durable_seal_inside_hard_deadline(self):
+        clock = Mock(wraps=time)
+        clock.monotonic.return_value = 100
+        collect = runner.Supervisor.collect
+
+        def run_to_timeout(owner, child, output, keep):
+            if 'command' not in self.trial.children:
+                return collect(owner, child, output, keep)
+            for tick in range(101, 121):
+                clock.monotonic.return_value = tick
+                owner.check()
+
+        with patch.object(runner, 'time', clock), patch.object(runner.Supervisor, 'collect', run_to_timeout):
+            result = self.run_job(deadline=120)
+        self.assertEqual(result['state'], 'timed_out')
+        self.assertEqual(self.trial.drained, ['setup', 'command', ''])
+        self.assertEqual(self.records[-2]['event'], 'trialEmpty')
+        self.assertEqual(self.records[-1]['cause'], 'timeout')
+        self.assertEqual(result['bench']['coverage'], 'unknown')
+        self.assertTrue(result['bench']['sealed'])
+        self.assertLess(clock.monotonic(), 120)
 
     def test_stop_during_check_cannot_dispatch(self):
         Path('cancel').touch()

@@ -72,6 +72,9 @@ raw line's lowercase SHA-256 or null. Read contiguous files only. After durable
 off-computer commit, atomically replace `bench.ack` with `{seq,digest}` for
 the last committed line. The owner pauses emission at gate ready and final
 seal until the exact acknowledgment, at most 20 seconds within the job budget.
+Supervised jobs reserve the last quarter of the remaining budget (at most
+five seconds) for local shutdown, including up to three seconds for node and
+gate drain. A timeout seal can be durable while coverage remains unknown.
 Touch `bench.stop` best-effort on cancellation, never wait for the guest to
 finish. Require a matching final `result.bench` checkpoint and complete
 coverage; preserve the prefix and report unknown on gaps or loss. This is
