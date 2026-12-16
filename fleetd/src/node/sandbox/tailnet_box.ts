@@ -316,14 +316,16 @@ export class BoxTailnet {
     // Ended before the node's word: the node refused it (a node from before the tailnet, say).
     const early = () => settle("the node ended the connection");
     there.once("finish", early);
+    there.once("close", early);
     const timer = setTimeout(() => settle("the node didn't answer the dial"), DIAL_MS);
     const error = await said;
     clearTimeout(timer);
     this.#dials.delete(channel);
     there.off("finish", early);
-    if (error !== undefined) {
+    there.off("close", early);
+    if (error !== undefined || here.destroyed) {
       here.destroy();
-      return void c.end(reply(/refused/iu.test(error) ? 5 : 4));
+      return void c.end(reply(/refused/iu.test(error ?? "") ? 5 : 4));
     }
     c.off("data", onData);
     c.off("end", onEnd);
@@ -335,6 +337,9 @@ export class BoxTailnet {
     else c.pipe(here);
     here.pipe(c);
     here.on("error", () => c.destroy());
+    here.once("close", () => {
+      if (!here.readableEnded || !here.writableFinished) c.destroy();
+    });
     c.on("close", () => here.destroy());
   }
 

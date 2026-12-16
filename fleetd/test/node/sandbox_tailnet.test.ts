@@ -3,13 +3,15 @@
 // node's Box carrying each connection and lookup the guest opens on to the gateway's hooks. No Tailscale, no TUN and no
 // root here: the capture's system half (TUN, routes, resolv.conf) is only checked as the scripts it runs.
 import { afterAll, expect, test } from "bun:test";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import { Box } from "../../src/node/sandbox/box.ts";
 import { GUEST_PROTOCOL } from "../../src/node/sandbox/guest.ts";
-import { Mux } from "../../src/node/sandbox/mux.ts";
+import { Mux, pair } from "../../src/node/sandbox/mux.ts";
+import { BoxTailnet } from "../../src/node/sandbox/tailnet_box.ts";
 import { leadChannel, type LeadSocketHooks } from "../../src/node/lead/index.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-tailnet-box-"));
@@ -28,6 +30,87 @@ async function echoServer(host = "127.0.0.1"): Promise<number> {
   await new Promise<void>((r) => s.listen(0, host, () => r()));
   return (s.address() as { port: number }).port;
 }
+
+async function socksDial() {
+  const [link] = pair();
+  const mux = new Mux(link, { control() {}, open: () => undefined, closed() {} });
+  const opened = Promise.withResolvers<Duplex>();
+  const tailnet = new BoxTailnet({
+    noSystem: true,
+    socksPort: 0,
+    dnsAddr: "127.0.0.1",
+    dnsPort: 0,
+    root: async () => ({ code: 0, out: "" }),
+    open(target, local) {
+      mux.open(2, target, local);
+      opened.resolve(local);
+      return 2;
+    },
+  });
+  await tailnet.set("tail1234.ts.net");
+  const client = connect({ host: "127.0.0.1", port: tailnet.socksPort!, allowHalfOpen: true });
+  const ended = once(client, "end");
+  const reply = Promise.withResolvers<number>();
+  let bytes = Buffer.alloc(0);
+  client.on("data", (chunk: Buffer) => {
+    bytes = Buffer.concat([bytes, chunk]);
+    if (bytes.length >= 12) reply.resolve(bytes[3]!);
+  });
+  client.write(Buffer.from([5, 1, 0, 5, 1, 0, 1, 100, 101, 102, 103, 0, 80]));
+  const channel = await opened.promise;
+  return {
+    client,
+    channel,
+    mux,
+    ended,
+    reply: reply.promise,
+    accept: () => tailnet.dialed(2, undefined),
+    async close() {
+      client.destroy();
+      mux.close("test over");
+      await tailnet.set(null);
+    },
+  };
+}
+
+test.each(["before", "as"])("a guest link lost %s the node answers fails the pending SOCKS dial", async (when) => {
+  const dial = await socksDial();
+  try {
+    if (when === "as") dial.accept();
+    dial.mux.close("link lost");
+    expect(await dial.reply).toBe(4);
+    await dial.ended;
+  } finally {
+    await dial.close();
+  }
+});
+
+test("a lost guest link closes an established SOCKS connection", async () => {
+  const dial = await socksDial();
+  try {
+    dial.accept();
+    expect(await dial.reply).toBe(0);
+    dial.mux.close("link lost");
+    await dial.ended;
+  } finally {
+    await dial.close();
+  }
+});
+
+test("a normal channel half-close leaves the SOCKS client free to send", async () => {
+  const dial = await socksDial();
+  try {
+    dial.accept();
+    expect(await dial.reply).toBe(0);
+    dial.channel.end();
+    await dial.ended;
+    const data = once(dial.channel, "data");
+    dial.client.end("last");
+    expect((await data)[0].toString()).toBe("last");
+  } finally {
+    await dial.close();
+  }
+});
 
 let played = 0;
 /** The node's Box against a guest the test plays: a Mux on the other end of a unix socket. */
