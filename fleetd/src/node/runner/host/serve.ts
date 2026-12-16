@@ -16,6 +16,7 @@ import { fence } from "./fence.ts";
 import { noteFile, watchMemory } from "./memory.ts";
 import { adoptOrphans, recordLeftIn, SESSION_MARKER } from "./reaper.ts";
 import { keepFor } from "../kept.ts";
+import { scopePath } from "../scope.ts";
 import { startSession, type Session } from "./session.ts";
 
 /** How long a host waits for a node. */
@@ -196,7 +197,7 @@ export class Server {
 /** Writes `r` to `dir`'s host.json, atomically. */
 export function register(dir: string, r: Registration): void {
   const tmp = join(dir, ".host.json.tmp");
-  writeFileSync(tmp, JSON.stringify(r));
+  writeFileSync(tmp, JSON.stringify({ ...r, scope: scopePath(process.pid) }));
   renameSync(tmp, join(dir, "host.json"));
 }
 

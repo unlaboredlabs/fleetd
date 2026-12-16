@@ -28,10 +28,11 @@
 // Without a user manager (macOS, a container, a node started by hand outside a login session) sessions start in the
 // node's own cgroup.
 import { type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { availableParallelism, cpus, totalmem } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { nowIso } from "../util.ts";
+import { signal, statOf, unkept } from "./procs.ts";
 
 /** Shared systemd user slice that holds every agent scope, heavy run, held browser and local emulator under one cap. */
 export const AGENTS_SLICE = "fleetd-agents.slice";
@@ -379,7 +380,7 @@ const readCgroup = (pid: number | string) => {
   }
 };
 
-function fleetdScopes(sessions: ReadonlySet<string>): Set<string> {
+function fleetdScopes(sessions: ReadonlySet<string>, includeHeavy = true): Set<string> {
   const paths = new Set<string>();
   try {
     const result = Bun.spawnSync(["systemctl", "--user", "show", "--property=ControlGroup,Description", "*.scope"], {
@@ -389,10 +390,32 @@ function fleetdScopes(sessions: ReadonlySet<string>): Set<string> {
     for (const unit of result.stdout.toString().split("\n\n")) {
       const path = /^ControlGroup=(\/.+\.scope)$/m.exec(unit)?.[1];
       const session = /^Description=fleetd agent (.+)$/m.exec(unit)?.[1];
-      if (path && ((session && sessions.has(session)) || /^Description=fleetd heavy run$/m.test(unit))) paths.add(path);
+      if (path && ((session && sessions.has(session)) || (includeHeavy && /^Description=fleetd heavy run$/m.test(unit)))) paths.add(path);
     }
   } catch {}
   return paths;
+}
+
+export const scopePath = (pid: number) => /^0::(\/.*\/run-[^/]+\.scope)$/m.exec(readCgroup(pid))?.[1];
+
+export function killHostScope(path: string | undefined, session: string): void {
+  if (!path || process.platform !== "linux" || !/\/run-[^/]+\.scope$/.test(path) || path === scopePath(process.pid)) return;
+  const dir = `/sys/fs/cgroup${path}`;
+  if (!existsSync(dir) || !fleetdScopes(new Set([session]), false).has(path)) return;
+  let members: number[];
+  try {
+    members = readFileSync(`${dir}/cgroup.procs`, "utf8").split("\n").map(Number).filter((pid) => pid > 1);
+  } catch {
+    return;
+  }
+  const found = unkept(members.flatMap((pid) => statOf(pid) ?? []));
+  if (found.length === members.length) {
+    try {
+      writeFileSync(`${dir}/cgroup.kill`, "1");
+      return;
+    } catch {}
+  }
+  signal(found, "SIGKILL", (proc) => scopePath(proc.pid) === path);
 }
 
 export function sessionCgroups(sessions: ReadonlySet<string>) {

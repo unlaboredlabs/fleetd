@@ -5,6 +5,7 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { HostLink, launch, marker, shutdown, startOf } from "../../src/node/runner/host.ts";
 import { AGENTS_SLICE_ENV, current, machineCores, sliceCpuQuota } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -97,6 +98,51 @@ async function node(mode: "scoped" | "unscoped") {
 }
 
 const cgroup = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8");
+
+for (const ending of ["killed", "stopped"]) {
+  test.skipIf(!scopes)(`a ${ending} session host leaves no detached, unmarked process in its scope`, async () => {
+    const sessionId = `devbox-${process.pid}-${ending}`;
+    const dir = join(home.dir, sessionId);
+    const tool = `read pid rest </proc/self/stat; echo "$pid" > ${sessionId}.pid; exec /bin/sleep 60`;
+    let link = await launch({
+      fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
+      dir,
+      sessionId,
+      cwd: home.dir,
+      scope: await current(),
+      env: { PATH: process.env.PATH ?? "", FLEETD_RUNNER_SESSION: marker(sessionId) },
+      program: "/bin/sh",
+      args: ["-c", `setsid env -i /bin/sh -c '${tool}' </dev/null >/dev/null 2>&1 & exec cat >/dev/null`],
+    });
+    const host = link.registration.hostPid;
+    const group = cgroup(host);
+    const unit = /\/(run-[^/]+\.scope)\n/.exec(group)?.[1];
+    expect(group).not.toBe(cgroup(process.pid));
+    expect(unit).toBeDefined();
+    hostScopes.push(unit!);
+    const file = join(home.dir, `${sessionId}.pid`);
+    await until("the detached child", () => existsSync(file) && Number(readFileSync(file, "utf8")) > 1, 5_000);
+    const child = Number(readFileSync(file, "utf8"));
+    expect(cgroup(child)).toBe(group);
+    const other = Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "--collect", `--description=fleetd agent ${sessionId}`, "sleep", "60"]);
+    try {
+      await until("another scope for the same session", () => cgroup(other.pid) !== cgroup(process.pid));
+      if (ending === "killed") {
+        await link.detach();
+        link = await HostLink.connect(dir);
+        expect(startOf(child)).toBeDefined();
+        process.kill(host, "SIGKILL");
+      } else link.send(shutdown());
+      while (await link.next()) link.applied++;
+      await until("the host to exit", () => startOf(host) === undefined);
+      await until("the scope to empty", () => startOf(child) === undefined && startOf(link.pid) === undefined, 5_000);
+      expect(startOf(other.pid)).toBeDefined();
+    } finally {
+      other.kill();
+      await other.exited;
+    }
+  });
+}
 
 test.skipIf(!scopes)("an agent's host in its own scope survives its node's restart, and the next node re-adopts it", async () => {
   const n = await node("scoped");
