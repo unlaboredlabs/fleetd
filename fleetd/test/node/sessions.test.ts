@@ -71,30 +71,36 @@ test("runner checks and a steer finish while a chat file piece and a checkout co
   await fs.mkdir(join(checkout, ".git"), { recursive: true });
   const path = join(repo, "proof.csv");
   await fs.writeFile(path, "a,b\n1,2\n");
-  const handle = await fs.open(path);
   const pieceStarted = Promise.withResolvers<void>();
   const configStarted = Promise.withResolvers<void>();
   const disk = Promise.withResolvers<void>();
-  const open = spyOn(fs, "open").mockResolvedValueOnce(handle);
-  const file: { read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> } = handle;
-  const read = file.read.bind(file);
-  spyOn(file, "read").mockImplementation(async (buffer, offset, length, position) => {
-    if (position === 4) {
-      pieceStarted.resolve();
-      await disk.promise;
-    }
-    return read(buffer, offset, length, position);
+  const realPath = await fs.realpath(path);
+  const { open, readFile } = fs;
+  const openFile = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] !== realPath) return handle;
+    const file: { read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> } = handle;
+    const read = file.read.bind(file);
+    spyOn(file, "read").mockImplementation(async (buffer, offset, length, position) => {
+      if (position === 4) {
+        pieceStarted.resolve();
+        await disk.promise;
+      }
+      return read(buffer, offset, length, position);
+    });
+    return handle;
   });
   const base = spyOn(util, "homeDir").mockReturnValueOnce(home.dir);
   const files: { readFile(path: string, encoding: "utf8"): Promise<string> } = fs;
-  const configRead = spyOn(files, "readFile").mockImplementationOnce(async () => {
+  const configRead = spyOn(files, "readFile").mockImplementation(async (name, encoding) => {
+    if (name !== join(checkout, ".git", "config")) return readFile(name, encoding);
     configStarted.resolve();
     await disk.promise;
     return '[remote "origin"]\nurl = demo';
   });
   try {
-    const image = ok("read_image", { sessionId, path, file: true, offset: 4 });
     const scan = ok("repo_scan");
+    const image = ok("read_image", { sessionId, path, file: true, offset: 4 });
     expect(await Promise.race([pieceStarted.promise, image])).toBeUndefined();
     expect(await Promise.race([configStarted.promise, scan])).toBeUndefined();
     expect((await ok("runner_info")).kind).toBe("runner_info");
@@ -107,8 +113,8 @@ test("runner checks and a steer finish while a chat file piece and a checkout co
     disk.resolve();
     configRead.mockRestore();
     base.mockRestore();
-    open.mockRestore();
-    await handle.close();
+    openFile.mockRestore();
+    await fs.unlink(path);
     await ok("stop", { sessionId });
   }
 });
