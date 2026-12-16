@@ -29,6 +29,7 @@ export function sha256(bytes: string | Uint8Array): string {
 
 export function validateJob(input: unknown): JobInput & { timeoutSec: number } {
   if (!input || typeof input !== "object") invalid("Give a job to run.");
+  if ("deadlineMs" in input) invalid("Only the job service can set deadlineMs. Give timeoutSec instead.");
   const { size, setup, setupSha256, command, timeoutSec = 7200, files, secretName, sealedSecret, sealedSetupSecret, runtime } = input as JobInput;
   if (runtime !== undefined && runtime !== "podman") invalid("The only supported job runtime is podman.");
   if (typeof size !== "string" || !/^[1-9]\d{0,3}\/[1-9]\d{0,3}$/.test(size)) invalid("Give the computer size as CPUs/GB, for example 8/16.");

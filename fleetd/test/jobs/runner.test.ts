@@ -34,6 +34,20 @@ test("the guest independently refuses a bad setup or input digest before either 
   }
 });
 
+test("an expired admission deadline times out before setup", () => {
+  const home = tempHome();
+  try {
+    const marker = join(home.dir, "ran");
+    const setup = `touch '${marker}'; exit 17`;
+    const input = { setup, setupSha256: sha256(setup), command: setup, timeoutSec: 60, deadlineMs: Date.now() - 1000 };
+    const result = run(["python3", "-I", "-c", JOB_RUNNER], input);
+    expect(existsSync(marker)).toBeFalse();
+    expect(result).toEqual({ state: "timed_out", exitCode: null, outputTail: "" });
+  } finally {
+    home.done();
+  }
+});
+
 test("failed setup stops the command; output is bounded and background writers cannot hold it open", () => {
   const setup = "head -c 70000 /dev/zero | tr '\\0' x; echo done; sleep 60 & exit 19";
   const result = run(["python3", "-I", "-c", JOB_RUNNER], { setup, setupSha256: sha256(setup), command: "echo unexpected", timeoutSec: 5 });

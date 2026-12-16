@@ -63,6 +63,7 @@ test("no computer provider, wrong grants, script or input hashes, or invalid lim
   expect(() => validateJob({ ...input, sealedSetupSecret: Buffer.alloc(2 << 20).toString("base64") })).toThrow("oversized");
   await expect(call(memberDevice, "job_run", { ...input, sealedSetupSecret: Buffer.alloc(64).toString("base64") })).rejects.toThrow("sealed");
   expect(() => validateJob({ ...input, timeoutSec: 86401 })).toThrow("86400");
+  expect(() => validateJob({ ...input, deadlineMs: Date.now() })).toThrow("deadlineMs");
   expect(validateJob({ ...input, timeoutSec: 86400 }).timeoutSec).toBe(86400);
   expect(received).toEqual([]);
   expect(jobs(hub).list(PROJECT)).toEqual([]);
