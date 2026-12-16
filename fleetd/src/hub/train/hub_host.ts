@@ -22,6 +22,7 @@ import { companyOf, defaultEffortOf, pinned, type RunsOn, speedFlags } from "../
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { roster, type Reviewer, type Slot } from "../reviews/plan.ts";
+import { frozenCandidate } from "../reviews/candidate.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
@@ -314,6 +315,14 @@ export class HubHost implements TrainHost {
 
   whoMerges(r: ProjectRef): { merges: Merger; rules: RiskRules } {
     return { merges: mergesOf(this.hub.db.conn, r), rules: riskRulesOf(this.hub.db.conn, r) };
+  }
+
+  frozenCandidate(change: Change): boolean {
+    const { machineId, projectId } = change.projectRef;
+    const variable = this.hub.db.conn.query<{ value: string }, [string, string]>(
+      "SELECT value FROM project_env WHERE machine_id = ? AND project_id = ? AND kind = 'plain' AND name = 'SPEED_FROZEN_CANDIDATE'",
+    ).get(machineId, projectId);
+    return frozenCandidate(variable?.value ?? process.env.FLEETD_FROZEN_CANDIDATE, change.repo, change.prNumber);
   }
 
   mergeMode(r: ProjectRef): MergeMode {

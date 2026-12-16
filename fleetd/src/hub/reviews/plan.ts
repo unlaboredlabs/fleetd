@@ -3,6 +3,7 @@ import type { AiModel, ModelChip, ReviewSlot } from "../../shared/contracts.ts";
 import { companyOf, tierOf } from "../../shared/ai_models.ts";
 import { changedLines } from "../../shared/diff.ts";
 import type { StoredFinding } from "./council_view.ts";
+import type { Candidate } from "./candidate.ts";
 import type { LaneVerdict, Merged } from "./panel_rules.ts";
 import type { ReviewFinding, ReviewVerdict } from "./verdict_input.ts";
 
@@ -107,6 +108,7 @@ export type Slot = Reviewer & {
 };
 export type Pending = { request: string; kind: "plan" | "failure" | "dispute"; why: string; notified?: number };
 export type Run = {
+  candidate?: Candidate;
   chips?: ModelChip[];
   generation?: string;
   amended?: true;
