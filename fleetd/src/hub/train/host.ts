@@ -86,6 +86,7 @@ export interface TimeSink {
 }
 
 export interface TrainHost {
+  frozenCandidate?(change: Change): boolean;
   task(taskId: string): TaskView | undefined;
   /** The project's write tasks that are running or done, with their branches. */
   writers(projectRef: ProjectRef): [string, string][];

@@ -7,6 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { runOf } from "./run.ts";
 import { evaluateRound } from "./plan.ts";
+import { candidateFindingError } from "./candidate.ts";
 import { profiles } from "../projects/profiles.ts";
 import { CAP_EXACT_REVIEW } from "../../shared/node_link.ts";
 import { link } from "../link/index.ts";
@@ -83,6 +84,8 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
       if (recorded.checks || !recorded.findings || evaluateRound([{ taskId, lane: "reviewer", findings: recorded.findings, resolved: recorded.resolved }], run.earlier).incomplete.length) {
         throw new ToolError("invalid", "List findings (empty when clean) and answer every earlier id exactly once in resolved.");
       }
+      const missing = run.candidate && candidateFindingError(recorded.findings);
+      if (missing) throw new ToolError("invalid", missing);
     }
   }
   const now = hub.clock.now();
