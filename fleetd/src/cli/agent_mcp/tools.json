@@ -2321,7 +2321,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Publish a report too long or rich for chat: Markdown, or an HTML page (format html or a .html path; offline: inline everything). It posts nothing: link `[Title](artifact:name)` or `artifact:name@2` to show its card. A name's new version is refused while one is newer than you last read or published: read, merge, publish again. Markdown draws JSON fences: ```chart {\"x\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"PRs\",\"values\":[3,5]}]} (line, area, bar; stacked, horizontal, unit), ```stats [{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\"}], ```heatmap {\"rows\":[\"Mon\"],\"columns\":[\"9\",\"17\"],\"values\":[[3,9]]}, ```diagram {\"nodes\":[\"api\",\"db\"],\"edges\":[{\"from\":\"api\",\"to\":\"db\"}]}, ```checks [{\"label\":\"CI\",\"status\":\"pass\"}]. A bad one shows as a table and warns.",
+   "description": "Publish Markdown or offline HTML (format html or .html path; inline all). Link `[Title](artifact:name)` or `artifact:name@2` for a chat card. If a newer version blocks publication, read, merge and retry. Markdown JSON fences: ```chart {\"x\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"PRs\",\"values\":[3,5]}]} (line, area, bar; stacked, horizontal, unit), ```stats [{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\"}], ```heatmap {\"rows\":[\"Mon\"],\"columns\":[\"9\",\"17\"],\"values\":[[3,9]]}, ```diagram {\"nodes\":[\"api\",\"db\"],\"edges\":[{\"from\":\"api\",\"to\":\"db\"}]}, ```checks [{\"label\":\"CI\",\"status\":\"pass\"}]. A bad one shows as a table and warns.",
    "inputSchema": {
     "properties": {
      "content": {
@@ -2421,9 +2421,22 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read any published report's source, title, author and versions. name as in artifact:sweep-report or artifact:<bot>/<name>. Latest unless version given (artifact:sweep-report@2). Truncated at 64 KB.",
+   "description": "Read name or bot/name (latest unless version set). If truncated or elided, save:true returns the full local file path; or page UTF-8 bytes: offset:0, length:4096, reuse version and offset:next until null.",
    "inputSchema": {
     "properties": {
+     "length": {
+      "maximum": 65536,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "offset": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "save": {
+      "type": "boolean"
+     },
      "name": {
       "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,63}/)?[a-z0-9]+(-[a-z0-9]+)*$",
       "type": "string"
@@ -2446,7 +2459,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Save an attachment by id (F12 in chat or brief), even another bot's, then open its returned path with Read. Works across worktrees and hosted boxes where the sender's path doesn't.",
+   "description": "Save any bot’s attachment (F12 in chat or brief) locally. Open the returned path with Read.",
    "inputSchema": {
     "properties": {
      "attachmentId": {
@@ -4136,6 +4149,19 @@
    }
   },
   "artifact_read": {
+   "/length": {
+    "expected": "a JSON number",
+    "fraction": "expected an integer",
+    "range": "expected an integer between 1 and 65536"
+   },
+   "/offset": {
+    "expected": "a JSON number",
+    "fraction": "expected an integer",
+    "range": "expected an integer between 0 and 9007199254740991"
+   },
+   "/save": {
+    "expected": "a boolean"
+   },
    "/name": {
     "expected": "a string",
     "pattern": "expected a name like sweep-report, or another bot's like unlabored-labs/sweep-report, got {got}"
