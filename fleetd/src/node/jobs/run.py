@@ -160,6 +160,10 @@ def run():
     with open(0, "rb") as source:
         job = json.load(source)
     deadline = start + job["timeoutSec"]
+    if "deadlineMs" in job:
+        deadline = min(deadline, time.monotonic() + (job["deadlineMs"] / 1000 - time.time()))
+        if deadline <= time.monotonic():
+            return result("timed_out", None, "")
     setup = job["setup"].encode()
     if hashlib.sha256(setup).hexdigest() != job["setupSha256"]:
         return result("failed", None, "Setup SHA-256 mismatch; nothing ran.")
