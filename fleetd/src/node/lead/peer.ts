@@ -74,18 +74,17 @@ export function darwinParentOf(pid: number): number | undefined {
 }
 
 /** The most a process's arguments and environment take on macOS (ARG_MAX). */
-const ARGS_MAX = 1 << 20;
+export const ARGS_MAX = 1 << 20;
 
 /** A process's environment on macOS, from sysctl KERN_PROCARGS2: its argc, its executable's path, then its argv and
  * its environment, each NUL-terminated. Only another process of the node's own user is readable, and macOS gives no
  * environment for its own binaries (`/bin/sh`, `/bin/sleep`): such a detached child reads as outside every session. */
-export function darwinEnvOf(pid: number): string[] | undefined {
+export function darwinEnvOf(pid: number, buf = new Uint8Array(ARGS_MAX)): string[] | undefined {
   const lib = libSystem();
   if (!lib) return undefined;
   // CTL_KERN 1, KERN_PROCARGS2 49.
   const mib = new Int32Array([1, 49, pid]);
-  const buf = new Uint8Array(ARGS_MAX);
-  const size = new BigUint64Array([BigInt(ARGS_MAX)]);
+  const size = new BigUint64Array([BigInt(buf.length)]);
   if (lib.symbols.sysctl(ptr(mib), 3, ptr(buf), ptr(size), null, 0) !== 0) return undefined;
   return procArgsEnv(buf.subarray(0, Number(size[0])));
 }

@@ -16,7 +16,7 @@ import { access, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
-import { protectStorage } from "../storage_guard.ts";
+import { protectStorage, scratchBusy } from "../storage_guard.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
@@ -42,7 +42,7 @@ import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
 import { instructionChange, MAX_PASSES } from "../runner/host/lead_inputs.ts";
-import { WRITER_ENV } from "../runner/host/unpushed.ts";
+import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
@@ -616,7 +616,30 @@ export class SessionService {
   }
 
   #releaseRetired(): Promise<void> {
-    return this.storage.releaseRetired((id) => this.#live.has(id) || this.#spawning.has(id) || this.#settingUp.has(id) || keepsOpen(hostDir(this.home, id), this.#now()));
+    return this.storage.releaseRetired(id => (this.#takeovers.get(id) ?? [id]).some(session =>
+      this.#usingScratch(session) || keepsOpen(hostDir(this.home, session), this.#now())));
+  }
+
+  #usingScratch(id: string): boolean {
+    return this.#live.has(id) || this.#spawning.has(id) || this.#settingUp.has(id) || this.#launching.has(id) || this.#held.includes(id)
+      || this.screens?.holdsScreen(id) === true || this.store.runs(id).some(run => isActive(run.status))
+      || !!this.store.session(id)?.local.monitors?.some(watch => watch.untilMs > this.#now());
+  }
+
+  #checking(row: SessionRow): boolean {
+    if (!row.local.branch || !row.local.baseRef || row.local.hosted) return false;
+    const dir = setup.gitDir(row.local.cwd);
+    if (!dir || !existsSync(join(dir, CHECK_PID_FILE))) return false;
+    const live = this.#live.get(row.summary.sessionId);
+    return !!recordedCheck(dir, readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
+  }
+
+  async #writerBusy(row: SessionRow, drainMs = 0): Promise<boolean> {
+    if (!row.local.branch || row.local.hosted || keepsOpen(hostDir(this.home, row.summary.sessionId), this.#now())) return false;
+    const name = scratchName(scratchOwner(row));
+    const paths = [agentHomeDir(this.home, name), join(this.home, "tmp", name)];
+    const host = this.#live.get(row.summary.sessionId)?.link.registration;
+    return scratchBusy(paths, drainMs, row.local.cwd, host);
   }
 
   private constructor(store: NodeStore, config: SessionConfig) {
@@ -728,7 +751,7 @@ export class SessionService {
     }, 60_000);
     const partials = removePartials(homeDir());
     if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
-    service.#reaper = setInterval(() => service.#reap(), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
+    service.#reaper = setInterval(() => service.reapIdle().catch(console.warn), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
     // Once a day every checkout's warm builds are pruned to node.json's `warmBuilds`.
     service.#warmPruner = setInterval(() => void warm.prune(config.home, warm.keep(config.home)), warm.PRUNE_EVERY_MS);
     // Periodically push active writers' own task branches so a machine dropping loses no committed work.
@@ -2942,7 +2965,12 @@ exec /bin/sh "$@"
     // hosted session: its claude runs in a box, whose reach isn't this machine's.
     let mcpJson = sessionMcp.json;
     if (hostedOf(row.local.hosted) === undefined) {
-      const servers = (JSON.parse(sessionMcp.json) as { mcpServers: Record<string, unknown> }).mcpServers;
+      const servers = (JSON.parse(sessionMcp.json) as { mcpServers: Record<string, { type: string; env?: Env }> }).mcpServers;
+      if (row.local.branch) {
+        for (const server of Object.values(servers)) {
+          if (server.type === "stdio") server.env = { ...server.env, FLEETD_STDIO_MCP: "1" };
+        }
+      }
       const skipped = await reach.unanswered(servers);
       // A lead's summary says what each start left out, none included, and what changed from the start before it,
       // which the hub's chat line says (src/hub/leads/loops.ts `mcpSkipped`); any other agent hears it with its next
@@ -2956,8 +2984,8 @@ exec /bin/sh "$@"
         row.summary.mcpChange = reach.startChange(before, skipped, reach.addressed(servers).map((s) => s.name));
         row.summary.mcpSkippedAt = nowIso();
       } else if (skipped.length) this.#mcpSkipped.set(id, reach.skippedNote(skipped));
+      if (row.local.branch || skipped.length) mcpJson = `${JSON.stringify({ mcpServers: reach.without(servers, skipped) })}\n`;
       if (skipped.length) {
-        mcpJson = `${JSON.stringify({ mcpServers: reach.without(servers, skipped) })}\n`;
         console.log(`${nowIso()} WARN MCP server left out of this start: it didn't answer within ${reach.MCP_REACH_MS / 1000} s {"session":"${id}","servers":${JSON.stringify(skipped)}}`);
       }
     }
@@ -3747,21 +3775,19 @@ exec /bin/sh "$@"
 
   /** Closes the processes idle for idleReapMs (60 min for local leads, matching LEAD_FRESH_AFTER_MS); one with a
    * Monitor that may still fire waits for its deadline. */
-  #reap(): void {
-    const now = Date.now();
+  async reapIdle(): Promise<void> {
     for (const [id, live] of this.#live) {
-      const row = this.store.session(id);
-      const limitMs = state.idleReapLimitMs(
-        this.config.idleReapMs,
-        this.#idleReapMs,
-        hostedOf(row?.local.hosted) !== undefined,
-        row?.local.role,
-      );
-      if (live.closing || now - live.lastActive < limitMs) continue;
-      if ([...live.watching.values()].some((until) => until > this.#now())) continue;
-      if (row?.summary.activeRunId) continue;
-      // A screen it holds waits for its next turn, until the screen's own idle limit ends it.
-      if (this.screens?.holdsScreen(id)) continue;
+      const idle = () => {
+        if (this.#stopping || this.#live.get(id) !== live || live.closing) return;
+        const row = this.store.session(id);
+        if (!row || row.summary.activeRunId) return;
+        const limitMs = state.idleReapLimitMs(this.config.idleReapMs, this.#idleReapMs, hostedOf(row.local.hosted) !== undefined, row.local.role);
+        if (Date.now() - live.lastActive < limitMs || this.#checking(row) || this.screens?.holdsScreen(id)) return;
+        if ([...live.watching.values()].some(until => until > this.#now())) return;
+        return row;
+      };
+      const row = idle();
+      if (!row || await this.#writerBusy(row) || !idle()) continue;
       console.log(`${nowIso()} INFO reaping an idle claude process {"sessionId":"${id}"}`);
       live.closing = true;
       live.link.send(shutdown(REAP_GRACE_MS));
@@ -4313,7 +4339,7 @@ exec /bin/sh "$@"
     if (this.store.runs(id).some((r) => isActive(r.status))) return { kind: "done" };
     if (live && [...live.watching.values()].some((until) => until > this.#now())) return { kind: "done" };
     if ((this.#session(id).local.monitors ?? []).some((m) => m.untilMs > this.#now())) return { kind: "done" };
-    if (this.screens?.holdsScreen(id)) return { kind: "done" };
+    if (this.screens?.holdsScreen(id) || this.#checking(row)) return { kind: "done" };
     const release = row.local.role === "worker" && row.local.branch && row.local.baseRef && !row.local.hosted && row.summary.worktreePath === row.local.cwd;
     if (!release) return this.#stop(id, false, "its task ended");
     const pending = this.#releasing.get(id);
@@ -4407,11 +4433,22 @@ exec /bin/sh "$@"
         throw invalid(`session ${id} not removed: cannot verify its working folder`);
       if ((session.local.superseded && !superseded) || this.#hasSuccessor(session))
         throw invalid(`session ${id} not removed: a newer session took over its working folder`);
+      const shared = this.#takeovers.get(scratchOwner(session));
+      if (shared?.some(other => other !== id && this.#usingScratch(other)))
+        throw invalid(`session ${id} not removed: another session is still using its scratch directory`);
+      if (this.#checking(session)) throw invalid(`session ${id} not removed: a pre-push check is still running`);
       if (this.#settingUp.has(id) || this.store.runs(id).some((r) => isActive(r.status)))
         throw invalid(`session ${id} not removed: it has an active run`);
       if (this.#held.includes(id)) throw invalid(`session ${id} not removed: a Monitor wake is pending`);
     };
     checkRemoval();
+    if (removeWorktree && this.#live.has(id)) {
+      if (await this.#writerBusy(this.#session(id), removeWorktree === true ? 500 : 0)) {
+        if (removeWorktree === "release") return { kind: "done" };
+        throw invalid(`session ${id} not removed: a command is still using its home`);
+      }
+      checkRemoval();
+    }
     // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
     this.#held = this.#held.filter((h) => h !== id);
     // A run still in its worktree's setup ends with it: its command is killed and no claude starts.
@@ -4492,12 +4529,13 @@ exec /bin/sh "$@"
       return { kind: "done" };
     }
     if (this.#live.has(id) || this.#settingUp.has(id) || this.#spawning.has(id)) throw invalid(`session ${id} is still running`);
-    if (removeWorktree) this.storage.deferScan(storageOwner(row), this.#now());
     if (removeWorktree || !row.local.baseRef) {
-      try { await this.storage.dropScratch(storageOwner(row)); } catch (error) {
+      const dropped = await this.storage.dropScratch(storageOwner(row), () => (shared ?? [id]).some(session => this.#usingScratch(session))).catch(error => {
         console.warn(`Storage kept scratch for ${id}: ${error}`);
-      }
+      });
+      if (dropped === false && removeWorktree) throw invalid(`session ${id} not removed: its scratch directory is still in use`);
     }
+    if (removeWorktree) this.storage.deferScan(storageOwner(row), this.#now());
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;
       const cleanup = {

@@ -1,6 +1,7 @@
 """One protected lifecycle exec. The helper, never the tool, reports wait status."""
 
 import ctypes
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ from bench_native_linux import ENV, digest, drop, empty, group, mount, observe, 
 
 
 ENTRY = '/bin/tool'
+MAX_EVIDENCE = 16 << 20
 PTRACE_TRACEME = 0
 PTRACE_DETACH = 17
 
@@ -71,21 +73,46 @@ def verify_exec(pid, binary, pin, argv):
     return hashlib.sha256(actual).hexdigest()
 
 
-def launch(leaf, net, plan, check, started):
+def prompt_input(prompt):
+    with os.fdopen(os.memfd_create('prompt'), 'wb') as source:
+        source.write(prompt)
+        source.flush()
+        os.fchmod(source.fileno(), 0o400)
+        return open(f'/proc/self/fd/{source.fileno()}', 'rb')
+
+
+def launch(leaf, net, plan, check, started, attempt=None):
     local, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    streams = {}
+
+    def collect(stream):
+        chunk = os.read(stream.fileno(), 65536)
+        if not chunk:
+            del streams[stream]
+        else:
+            streams[stream].extend(chunk)
+            require(len(streams[stream]) <= MAX_EVIDENCE, 'lifecycle evidence overflow')
 
     def receive():
-        while not select.select([local], [], [], .05)[0]:
+        while True:
+            ready = select.select([local, *streams], [], [], .05)[0]
             check()
-        check()
-        return local.recv(128)
+            if local in ready:
+                return local.recv(128)
+            for stream in ready:
+                collect(stream)
 
-    with local, child:
+    with local, child, ExitStack() as stack:
+        source = stack.enter_context(prompt_input(attempt.prompt)) if attempt else subprocess.DEVNULL
+        target = subprocess.PIPE if attempt else subprocess.DEVNULL
         process = subprocess.Popen([sys.executable, '-I', __file__, leaf, str(child.fileno()), str(net)], env=ENV,
-                                   pass_fds=(child.fileno(), net), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, start_new_session=True)
+                                   pass_fds=(child.fileno(), net), stdin=source, stdout=target, stderr=target,
+                                   start_new_session=True)
         child.close()
         try:
+            if attempt:
+                streams[stack.enter_context(process.stdout)] = attempt.stdout
+                streams[stack.enter_context(process.stderr)] = attempt.stderr
             local.sendall(json.dumps(plan).encode())
             pid = int(receive())
             pidfd = os.pidfd_open(pid)
@@ -99,6 +126,9 @@ def launch(leaf, net, plan, check, started):
                 exited, code = json.loads(receive())
                 require(exited == pid and select.select([pidfd], [], [], 0)[0] and process.wait(timeout=1) == 0 and
                         empty(leaf), 'incomplete lifecycle exit or populated leaf')
+                while streams:
+                    check()
+                    collect(next(iter(streams)))
                 return code
             finally:
                 os.close(pidfd)
