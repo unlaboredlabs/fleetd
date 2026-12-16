@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { handle } from "../../src/cli/agent_mcp/index.ts";
 import { jobRequest } from "../../src/cli/job.ts";
+import { decodeLeadCall, decodeOutput } from "../../src/hub/api/decode.ts";
 import { serve, stop } from "../../src/hub/http/index.ts";
 import { jobs, type JobPort } from "../../src/hub/jobs/index.ts";
 import { registerLeadCalls } from "../../src/hub/jobs/tools.ts";
 import { leadCalls, type LeadCall } from "../../src/hub/lead_calls/index.ts";
 import { check } from "../../src/hub/lead_calls/policy.ts";
-import type { JobOutput } from "../../src/shared/contracts.ts";
+import { decodeInput } from "../../src/pkg/tools.ts";
+import type { BenchCheckpoint, BenchManifest, BenchReceipt, JobOutput, JobRunInput } from "../../src/shared/contracts.ts";
 import { decodeJobAck, sha256, validateJob } from "../../src/shared/jobs.ts";
 import { OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
 
@@ -47,6 +49,74 @@ beforeEach(() => {
 });
 
 afterEach(() => kit.done());
+
+const bench: BenchManifest = {
+  trialId: "trial", mode: "lifecycle", size: spec.size, timeoutSec: 7200,
+  setupSha256: spec.setupSha256, commandSha256: sha256(spec.command), inputs: [], projects: [],
+};
+
+test("the shared job decoder preserves approved manifest bytes and refuses unsupported opt-ins", () => {
+  const native: BenchManifest = {
+    ...bench, mode: "native", projects: [{ repoId: "repo", projectId: "project" }],
+    inputs: [{ sha256: sha256("archive"), name: "archive" }], gateSha256: sha256("gate"),
+    verifierSha256: sha256("verify"), policySha256: sha256("policy"), nodeSha256: sha256("node"),
+  };
+  for (const manifest of [bench, native]) {
+    const request = { ...input, attemptRef: "attempt", bench: manifest };
+    const decoded = decodeInput("job_run", request) as JobRunInput;
+    expect(JSON.stringify(decoded.bench)).toBe(JSON.stringify(manifest));
+    expect(decoded.bench).not.toBe(manifest);
+  }
+  expect(() => decodeInput("job_run", { ...input, bench })).toThrow("attemptRef");
+  for (const invalid of [null, { ...bench, integrity: {} }, { ...bench, runtime: null }, { ...bench, setupSha256: "wrong" },
+    { ...native, projects: [{ ...native.projects[0], unexpected: true }] }]) {
+    expect(() => decodeInput("job_run", { ...input, attemptRef: "attempt", bench: invalid })).toThrow();
+  }
+  expect(decodeInput("job_run", input)).toEqual({ ...input, timeoutSec: 7200 });
+});
+
+test("both lookup variants accept only bounded Bench cursors and preserve receipt lines", async () => {
+  const { call, hub, memberDevice } = kit;
+  jobs(hub).install(port);
+  const { job } = await call<JobOutput>(memberDevice, "job_run", input);
+  expect(job).not.toHaveProperty("bench");
+  for (const target of [{ jobId: job.jobId }, { attemptRef: job.attemptRef! }]) {
+    const lookup = { projectRef: PROJECT, ...target };
+    expect(decodeInput("job_show", lookup)).toEqual(lookup);
+    expect(await call(memberDevice, "job_show", lookup)).toEqual({ job });
+    for (const benchAfter of [0, 4096]) {
+      const request = { ...lookup, benchAfter };
+      expect(decodeInput("job_show", request)).toEqual(request);
+      await expect(call(memberDevice, "job_show", request)).rejects.toThrow("hosted workspace");
+    }
+    for (const benchAfter of [null, -1, 0.5, 4097, "1"]) expect(() => decodeInput("job_show", { ...lookup, benchAfter })).toThrow();
+  }
+  const checkpoint: BenchCheckpoint = { mode: "lifecycle", coverage: "unknown", count: 0, seq: 0, sealed: false, digest: null };
+  const receipt: BenchReceipt = {
+    ...checkpoint, status: "unknown", cause: null,
+    binding: { workspaceId: "workspace", botId: "devbox", jobId: job.jobId, attemptRef: job.attemptRef!, allocationId: null,
+      manifestSha256: sha256(JSON.stringify(bench)) },
+  };
+  const line = '{"event":"setup"}\n';
+  for (const evidence of [receipt, { ...receipt, binding: { ...receipt.binding, allocationId: "computer" },
+    seq: 1, count: 1, digest: sha256(line), lines: [line] }]) {
+    const output = { job: { ...job, bench: evidence } };
+    expect(decodeOutput("job_show", output)).toEqual(output);
+  }
+});
+
+test("self-hosted tools and node calls never downgrade Bench requests to ordinary jobs", async () => {
+  const { call, hub, memberDevice } = kit;
+  const request = { ...input, attemptRef: "attempt", bench };
+  await expect(call(memberDevice, "job_run", request)).rejects.toThrow("hosted workspace");
+  jobs(hub).install(port);
+  await expect(call(memberDevice, "job_run", request)).rejects.toThrow("hosted workspace");
+  await expect(jobs(hub).run(PROJECT, request)).rejects.toThrow("hosted admission");
+  expect(() => decodeLeadCall({ op: "job_run", ...spec, bench })).toThrow("hosted workspace");
+  expect(() => decodeLeadCall({ op: "job_show", jobId: "job", benchAfter: 0 })).toThrow("hosted workspace");
+  expect(received).toEqual([]);
+  expect(jobs(hub).list(PROJECT)).toEqual([]);
+});
 
 test("no computer provider, wrong grants, script or input hashes, or invalid limits never launch", async () => {
   const { call, hub, memberDevice, agent } = kit;

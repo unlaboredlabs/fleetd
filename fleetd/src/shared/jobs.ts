@@ -68,6 +68,7 @@ export function sha256(bytes: string | Uint8Array): string {
 
 export function validateJob(input: unknown): JobInput & { timeoutSec: number } {
   if (!input || typeof input !== "object") invalid("Give a job to run.");
+  if ("bench" in input) invalid("Bench jobs require hosted admission.");
   if ("deadlineMs" in input) invalid("Only the job service can set deadlineMs. Give timeoutSec instead.");
   const { attemptRef, size, setup, setupSha256, command, timeoutSec = 7200, files, secretName, sealedSecret, sealedSetupSecret, runtime } = input as JobInput;
   if (attemptRef !== undefined) validateAttemptRef(attemptRef);
