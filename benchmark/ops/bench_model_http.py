@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import secrets
 
 import h11
@@ -12,12 +13,14 @@ NATIVE = ('codex', 'gpt-6.3-astra', 'medium')
 PATHS = {'codex': '/v1/responses', 'messages': '/v1/messages', 'chat': '/v1/chat/completions'}
 FIELDS = {
     'codex': {'input', 'instructions', 'max_output_tokens', 'parallel_tool_calls', 'prompt_cache_key',
-              'reasoning', 'store', 'text', 'include', 'truncation', 'service_tier'},
+              'reasoning', 'store', 'text', 'include', 'truncation', 'service_tier', 'client_metadata'},
     'messages': {'messages', 'system', 'max_tokens', 'stop_sequences', 'top_k', 'output_config', 'thinking'},
     'chat': {'messages', 'max_tokens', 'max_completion_tokens', 'parallel_tool_calls', 'reasoning_effort',
              'response_format', 'stop', 'stream_options'},
 }
 COMMON = {'model', 'stream', 'tools', 'tool_choice', 'temperature', 'top_p'}
+CODEX_METADATA = {'x-codex-window-id', 'turn_id', 'x-codex-turn-metadata', 'thread_id',
+                  'root_turn_id', 'x-codex-installation-id', 'session_id'}
 REQUEST_LIMIT = 8 * 1024 * 1024
 
 
@@ -43,6 +46,26 @@ def parse(text):
     return value
 
 
+def validate_namespace(namespace):
+    def named(tool):
+        require(isinstance(tool['name'], str) and re.fullmatch('[A-Za-z0-9_-]{1,128}', tool['name']))
+        description = tool.get('description', '')
+        require(isinstance(description, str) and len(description.encode()) <= 16384)
+
+    require(namespace.keys() <= {'type', 'name', 'description', 'tools'})
+    named(namespace)
+    children = namespace['tools']
+    require(isinstance(children, list) and 1 <= len(children) <= 128)
+    for child in children:
+        require(isinstance(child, dict) and child.get('type') == 'function')
+        require(child.keys() <= {'type', 'name', 'description', 'parameters', 'strict'})
+        named(child)
+        require(isinstance(child.get('strict', False), bool))
+        schema = child.get('parameters', {})
+        require(isinstance(schema, dict))
+        require(len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) <= 65536)
+
+
 def validate(payload, assignment):
     api = assignment['api']
     require(payload.keys() <= COMMON | FIELDS[api] and payload['model'] == assignment['model'])
@@ -54,10 +77,17 @@ def validate(payload, assignment):
     require(payload.get('store', False) is False)
     tools = payload.get('tools', [])
     require(isinstance(tools, list))
+    if api == 'codex':
+        metadata = payload.get('client_metadata', {})
+        require(isinstance(metadata, dict) and metadata.keys() <= CODEX_METADATA)
+        require(all(isinstance(value, str) and len(value.encode()) <= 4096 for value in metadata.values()))
+        require(len(tools) <= 256)
     for tool in tools:
         require(isinstance(tool, dict))
         if api == 'messages':
             require(tool.keys() <= {'name', 'description', 'input_schema', 'cache_control'})
+        elif api == 'codex' and tool.get('type') == 'namespace':
+            validate_namespace(tool)
         else:
             require(tool.get('type') in ('function', 'custom'))
     choice = payload.get('tool_choice')

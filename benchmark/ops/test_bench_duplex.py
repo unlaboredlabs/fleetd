@@ -29,6 +29,16 @@ from bench_duplex import Bridge
 MODEL = 'gpt-6.3-astra'
 SCOPE = dict(bootId='boot', parentDev='2', parentIno='3', netnsIno='4')
 REQUEST = dict(model=MODEL, reasoning={'effort': 'medium'}, input='hello', stream=True)
+LOCAL = dict(type='function', name='request_user_input', description='Ask', strict=False,
+             parameters={'type': 'object', 'properties': {}})
+NAMESPACE = dict(type='namespace', name='message_user', description='Local', tools=[LOCAL])
+METADATA = {'x-codex-window-id': 'window', 'turn_id': 'turn', 'thread_id': 'thread',
+            'x-codex-turn-metadata': '{"model":"gpt-6.3-astra"}', 'root_turn_id': 'root',
+            'x-codex-installation-id': 'installation', 'session_id': 'not-the-assignment'}
+FIRST_TURN = dict(REQUEST, client_metadata=METADATA, reasoning={'effort': 'medium', 'summary': 'auto'},
+                  input=[{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'hello'}]}],
+                  tools=[dict(LOCAL, name='exec_command'), NAMESPACE], tool_choice='auto', include=[],
+                  parallel_tool_calls=True, prompt_cache_key='fixture', store=False)
 BINDING = dict(workspaceId='workspace', botId='["devbox","qa"]', attemptRef='attempt', jobId='job',
                allocationId='allocation', manifestSha256='1' * 64)
 
@@ -175,7 +185,7 @@ class RelayTest(unittest.TestCase):
                         number = pending.pop()
                         send('response', dict(id=number, status=200, contentType='text/event-stream'))
                         payload = json.loads(self.calls[number])
-                        answer = payload.get('input', payload['model'])
+                        answer = payload['input'] if isinstance(payload.get('input'), str) else payload['model']
                         for part in (b'data: ', answer.encode() + b'\n\n'):
                             send('body', dict(id=number, bytes=encoded(part)))
                         send('responseEnd', dict(id=number))
@@ -242,7 +252,8 @@ class RelayTest(unittest.TestCase):
     def http(self, path='/v1/responses', payload=REQUEST, token=None):
         client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
         try:
-            client.request('POST' if payload else 'GET', path, json.dumps(payload) if payload else None,
+            raw = payload if isinstance(payload, bytes) else json.dumps(payload) if payload else None
+            client.request('POST' if payload else 'GET', path, raw,
                            {'Authorization': 'Bearer ' + (token or self.token), 'Content-Type': 'application/json'})
             response = client.getresponse()
             return response.status, response.read()
@@ -360,6 +371,37 @@ class RelayTest(unittest.TestCase):
                         dict(REQUEST, reasoning={'effort': 'high'}), dict(REQUEST, tools=[{'type': 'web_search'}])):
             self.assertEqual(self.http(payload=payload)[0], 403)
         self.assertEqual(self.http(token='wrong')[0], 403)
+        self.assertEqual(self.kinds(), ['hello', 'assign'])
+
+    def test_pinned_codex_first_turn(self):
+        self.start()
+        self.session()
+        for payload in (dict(REQUEST, client_metadata={}), dict(REQUEST, tools=[NAMESPACE]), FIRST_TURN):
+            with self.subTest(fields=payload.keys()):
+                self.assertEqual(self.http(payload=payload)[0], 200)
+                self.assertEqual(json.loads(self.calls[len(self.calls)]), payload)
+        self.assertEqual([frame['data']['sessionId'] for frame in self.frames if frame['type'] == 'request'],
+                         ['session'] * 3)
+
+    def test_pinned_codex_refusals_never_forwarded(self):
+        self.start()
+        self.session()
+        for metadata in ([], {'upstream': 'other'}, {'turn_id': 1}, {'session_id': 'é' * 2049}):
+            self.assertEqual(self.http(payload=dict(FIRST_TURN, client_metadata=metadata))[0], 403)
+        for namespace in (dict(NAMESPACE, server_url='other'), dict(NAMESPACE, name='x' * 129),
+                          dict(NAMESPACE, description='x' * 16385), dict(NAMESPACE, tools=[]),
+                          dict(NAMESPACE, tools=[LOCAL] * 129), dict(NAMESPACE, tools='function')):
+            self.assertEqual(self.http(payload=dict(FIRST_TURN, tools=[namespace]))[0], 403)
+        for child in (NAMESPACE, dict(LOCAL, type='mcp'), dict(LOCAL, type='web_search'),
+                      dict(LOCAL, type='custom'), dict(LOCAL, url='other'), dict(LOCAL, strict=1),
+                      dict(LOCAL, name=1), dict(LOCAL, parameters=[]), dict(LOCAL, parameters={'x': 'a' * 65529})):
+            payload = dict(FIRST_TURN, tools=[dict(NAMESPACE, tools=[child])])
+            self.assertEqual(self.http(payload=payload)[0], 403)
+        self.assertEqual(self.http(payload=dict(FIRST_TURN, tools=[NAMESPACE] * 257))[0], 403)
+        for key in ('turn_id', 'strict'):
+            name = json.dumps(key) + ':'
+            raw = json.dumps(FIRST_TURN).replace(name, name + 'null,' + name).encode()
+            self.assertEqual(self.http(payload=raw)[0], 403)
         self.assertEqual(self.kinds(), ['hello', 'assign'])
 
     def test_lifecycle_approved_chat(self):
