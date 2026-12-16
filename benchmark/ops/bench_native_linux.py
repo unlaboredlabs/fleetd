@@ -171,7 +171,30 @@ def mount(*args):
     subprocess.run(['mount', *args], env=ENV, stdin=subprocess.DEVNULL, check=True)
 
 
+def session_mounts(root, uid, gid):
+    require(os.getpid() == 1, 'private PID namespace required')
+    mount('-t', 'proc', '-o', 'ro,nosuid,nodev,noexec,hidepid=2,subset=pid', 'proc', root / 'proc')
+    mount('-t', 'tmpfs', '-o', f'mode=0700,uid={uid},gid={gid},nosuid,nodev', 'tmpfs', root / 'home')
+    mount('-t', 'tmpfs', '-o', 'mode=1777,nosuid,nodev', 'tmpfs', root / 'tmp')
+
+
+def harness_env(root=Path('/')):
+    home = root / 'home'
+    (home / '.codex').mkdir(mode=0o700)
+    return {**ENV, 'HOME': str(home), 'CODEX_HOME': str(home / '.codex'), 'SHELL': '/bin/bash', 'TMPDIR': str(root / 'tmp')}
+
+
 def workload(control, net):
+    os.unshare(os.CLONE_NEWPID)
+    pid = os.fork()
+    if pid:
+        control.sendall(str(pid).encode())
+        control.close()
+        os.close(net)
+        os.close(0)
+        os.close(1)
+        os.waitpid(pid, 0)
+        os._exit(0)
     plan = json.loads(control.recv(65536))
     root = Path(plan['root'])
     os.setns(net, os.CLONE_NEWNET)
@@ -183,7 +206,7 @@ def workload(control, net):
     mount('-o', 'remount,bind,ro,nosuid,nodev', root)
     mount('--bind', plan['checkout'], root / 'work')
     mount('-o', 'remount,bind,nosuid,nodev', root / 'work')
-    mount('-t', 'tmpfs', '-o', 'mode=1777,nosuid,nodev', 'tmpfs', root / 'tmp')
+    session_mounts(root, plan['uid'], plan['gid'])
     mount('--bind', plan['broker'], root / 'run/broker.sock')
     for name in ('null', 'zero', 'random', 'urandom'):
         mount('--bind', '/dev/' + name, root / 'dev' / name)
@@ -191,54 +214,63 @@ def workload(control, net):
     os.chroot(root)
     os.chdir('/work')
     drop(plan['uid'], plan['gid'])
+    env = harness_env()
     control.set_inheritable(False)
     control.sendall(b'!')
     require(control.recv(1) == b'+', 'launch not released')
-    os.execve('/bin/codex', ['codex', *plan['args']], {**ENV, 'HOME': '/tmp', 'CODEX_HOME': '/tmp/codex',
-              'SHELL': '/bin/bash', 'TMPDIR': '/tmp', **plan['env']})
+    os.execve('/bin/codex', ['codex', *plan['args']], {**env, **plan['env']})
 
 
-def observe(process, pidfd, leaf, net, plan, executable=False):
-    proc = Path(f'/proc/{process.pid}')
+def observe(pid, pidfd, leaf, net, plan, executable=False):
+    proc = Path(f'/proc/{pid}')
     status = dict(line.split(':', 1) for line in (proc / 'status').read_text().splitlines() if ':' in line)
     for key in ('Uid', 'Gid'):
         require(status[key].split() == [str(plan[key.lower()])] * 4, 'wrong workload identity')
     require(status['NoNewPrivs'].strip() == '1' and status['Seccomp'].strip() == '2' and
             int(status['CapEff'], 16) == 0 and not status['Groups'].strip(), 'unconfined workload')
-    require(group(process.pid) == leaf and proc.joinpath('cwd').samefile(plan['checkout']) and
+    require(group(pid) == leaf and proc.joinpath('cwd').samefile(plan['checkout']) and
             proc.joinpath('root').samefile(plan['root']), 'workload placement changed')
     require(os.path.samestat((proc / 'ns/net').stat(), os.fstat(net)), 'wrong network')
     mount_ns = (proc / 'ns/mnt').stat().st_ino
+    pid_ns = (proc / 'ns/pid').stat().st_ino
+    require(pid_ns != Path('/proc/self/ns/pid').stat().st_ino and status['NSpid'].split()[-1] == '1',
+            'wrong PID namespace')
     require(mount_ns != Path('/proc/self/ns/mnt').stat().st_ino, 'shared mount namespace')
     if executable:
         binary = Path(plan['root']) / 'bin/codex'
         require((proc / 'exe').samefile(binary) and digest(proc / 'exe') == plan['sha256'], 'wrong harness exec')
     start = (proc / 'stat').read_text().rsplit(')', 1)[1].split()[19]
     require(not select.select([pidfd], [], [], 0)[0], 'harness exited')
-    return dict(pid=process.pid, start=start, uid=plan['uid'], leaf=leaf.name, mountNsIno=str(mount_ns),
+    return dict(pid=pid, start=start, uid=plan['uid'], leaf=leaf.name, mountNsIno=str(mount_ns), pidNsIno=str(pid_ns),
                 netnsIno=str(os.fstat(net).st_ino), checkoutIno=str((proc / 'cwd').stat().st_ino))
 
 
 def launch(leaf, net, plan, check):
     local, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    with local, child:
+    protocol, harness = socket.socketpair()
+    with local, child, protocol, harness:
         local.settimeout(8)
         process = subprocess.Popen([*HELPER, 'workload', leaf, str(child.fileno()), str(net)], env=ENV,
-                                   pass_fds=(child.fileno(), net), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   pass_fds=(child.fileno(), net), stdin=harness, stdout=harness,
                                    stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True)
         child.close()
-        pidfd = os.pidfd_open(process.pid)
+        pidfd = None
         try:
+            pid = int(local.recv(32))
+            pidfd = os.pidfd_open(pid)
             local.sendall(json.dumps(plan).encode())
             require(local.recv(1) == b'!', 'workload did not stop')
-            before = observe(process, pidfd, leaf, net, plan)
+            before = observe(pid, pidfd, leaf, net, plan)
             check()
             local.sendall(b'+')
             require(local.recv(1) == b'', 'bad exec barrier')
-            require(before == observe(process, pidfd, leaf, net, plan, True), 'changed process identity')
+            require(before == observe(pid, pidfd, leaf, net, plan, True), 'changed process identity')
+            process.stdin = protocol.makefile('wb', buffering=0)
+            process.stdout = protocol.makefile('rb', buffering=0)
             return process, pidfd, before
         except BaseException:
-            os.close(pidfd)
+            if pidfd is not None:
+                os.close(pidfd)
             process.kill()
             process.wait(timeout=1)
             raise

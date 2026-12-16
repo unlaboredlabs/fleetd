@@ -46,10 +46,13 @@ fixtures, not a way to run model work.
   those pins via the manifest, not measurements chosen by the workload.
 * `image/` contains only root-owned directories and regular files, including
   real `bin/codex` and `bin/fleetd` binaries, their runtime dependencies,
-  staged tools, empty `work/` and `tmp/`, and empty mount targets `dev/null`,
+  staged tools, empty `work/`, `tmp/`, `home/`, `proc/`, and empty mount targets `dev/null`,
   `dev/zero`, `dev/random`, `dev/urandom`, `run/broker.sock`. No ambient
   sockets, credentials, writable harness configuration, host `/proc`, service
-  managers or nested mounts. Configure Git for the shared `/work` checkout
+  managers or nested mounts. Each dispatch gets a private PID namespace with
+  read-only process-only procfs and a writable home on a separate tmpfs from
+  `/tmp`. The private protocol uses sockets, not pipes reopenable via procfs.
+  Configure Git for the shared `/work` checkout
   in the pinned tool tree. Do not copy host Git or Codex configuration.
 * Provide separate `fleetd-bench` (node), `fleetd-qa` (trusted setup and
   checks) and `fleetd-driver` accounts and dedicated unused UID/GID pairs for
@@ -96,5 +99,7 @@ cleanup or replace independent QA reconciliation of expected dispatches,
 interval, usage, timing, revisions, final checkpoint and exact merged tree.
 
 Focused tests: `python3 -B -m unittest -v test_bench_native` here and
-`bun test test/node/bench_gate.test.ts` in `fleetd/`. These are fixtures,
+`bun test test/node/bench_gate.test.ts` in `fleetd/`. To also exercise local
+initialization, set `BENCH_TEST_CODEX` and `BENCH_TEST_FLEETD` to absolute
+paths of the trusted test binaries. These are fixtures,
 not an end-to-end privileged allocation or model trial.

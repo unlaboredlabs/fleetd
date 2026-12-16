@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -80,6 +80,15 @@ async function protectedFixture(accept: boolean) {
 
 test("offline Bench isolates reviews and starts a fresh protected host per wake and repair with settled context", async () => {
   const { ok, done, hosts, requests, events, service, root } = await protectedFixture(true);
+  const projectId = "demo";
+  const path = ".fleetd/policy.yaml";
+  expect(await ok("read_file", { projectId, path })).toEqual({ kind: "file" });
+  mkdirSync(join(root, ".fleetd"), { recursive: true });
+  writeFileSync(join(root, path), "version: 1\n");
+  expect(await ok("read_file", { projectId, path })).toEqual({ kind: "file", contents: "version: 1\n" });
+  await expect(ok("read_file", { projectId, path: ".git/config" })).rejects.toThrow("offline Bench");
+  await expect(ok("default_branch", { projectId: "other" })).rejects.toThrow("offline Bench");
+  expect(await ok("default_branch", { projectId })).toEqual({ kind: "default_branch", branch: "main" });
   await ok("launch", protectedLaunch);
   await done();
   await ok("send", { sessionId: "writer", runId: "wake", text: "continue" });
@@ -105,6 +114,24 @@ test("offline Bench isolates reviews and starts a fresh protected host per wake 
   expect(events.filter(event => event.event === "retained")).toMatchObject([
     { runId: "repair", sessionId: "writer" }, { runId: "check", sessionId: "review" },
   ]);
+});
+
+test("offline Bench disposes a kept checkout exactly once, including at shutdown", async () => {
+  const { ok, done, events, service, path } = await protectedFixture(true);
+  await ok("launch", protectedLaunch);
+  await done();
+  writeFileSync(join(path, "dirty.txt"), "keep this");
+  await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow("uncommitted changes");
+  await service.shutdown();
+  expect(events.filter(event => event.event === "retained")).toHaveLength(1);
+});
+
+test("offline Bench can shut down after a refused pre-commit verification", async () => {
+  const { ok, qa, events, service } = await protectedFixture(true);
+  qa.verify = async () => ({ ok: false });
+  await expect(ok("launch", protectedLaunch)).rejects.toThrow("verification refused");
+  await service.shutdown();
+  expect(events.filter(event => event.event === "retained")).toHaveLength(1);
 });
 
 test("offline Bench refuses even an apparent Codex completion without the protected post-send witness", async () => {

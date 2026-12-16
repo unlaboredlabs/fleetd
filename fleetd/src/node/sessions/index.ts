@@ -542,7 +542,7 @@ function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: st
 
 export class SessionService {
   readonly #bench: BenchConfig | undefined;
-  readonly #offlinePending = new Set<string>();
+  readonly #offlinePending = new Map<string, BenchTurn>();
   readonly #pendingCheckouts?: PendingCheckouts;
   readonly #verifying = new Map<string, BenchTurn>();
   readonly #benchSends = new Map<string, { runId: string; dispatched: Promise<void> }>();
@@ -1216,9 +1216,17 @@ export class SessionService {
 
   async #call(call: SessionCallFrame["call"]): Promise<SessionOutput> {
     const c = call as Record<string, any>;
-    if (this.#bench?.offlineSocket && ((c.projectId && !this.#bench.projects.has(c.projectId)) ||
-      !["project_upsert", "launch", "send", "withdraw", "interrupt", "stop", "answer", "subscribe", "follow", "release", "window", "read_item"].includes(call.op))) {
-      throw invalid("Not available in offline Bench");
+    if (this.#bench?.offlineSocket) {
+      const assigned = this.#bench.projects.has(c.projectId);
+      if (assigned && call.op === "default_branch") {
+        if (!await worktree.refSha(this.#projectRoot(c.projectId), "refs/heads/main")) throw invalid("Offline Bench main is not staged");
+        return { kind: "default_branch", branch: "main" };
+      }
+      const policy = assigned && call.op === "read_file" && c.path === ".fleetd/policy.yaml";
+      if ((c.projectId && !assigned) || (!policy &&
+        !["project_upsert", "launch", "send", "withdraw", "interrupt", "stop", "answer", "subscribe", "follow", "release", "window", "read_item"].includes(call.op))) {
+        throw invalid("Not available in offline Bench");
+      }
     }
     const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
     while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
@@ -1704,7 +1712,7 @@ export class SessionService {
     const previous = this.#live.get(sessionId);
     try {
       await turn.record("intent");
-      if (this.offlineBench) this.#offlinePending.add(sessionId);
+      if (this.offlineBench) this.#offlinePending.set(sessionId, turn);
       turn.abort.signal.throwIfAborted();
       for (const row of this.store.sessions()) {
         if (row.local.cwd !== path) continue;
@@ -1719,7 +1727,7 @@ export class SessionService {
       const live = this.#live.get(sessionId);
       if (live && live !== previous) await this.#stopSession(sessionId, false, "Bench handoff failed", false);
       await turn.record(turn.abort.signal.aborted ? "aborted" : "failed");
-      if (!turn.awaitingVerifier && this.#pendingCheckouts?.get(sessionId)?.identity.generation === turn.identity.generation) await turn.teardown();
+      if (!turn.awaitingVerifier && this.#pendingCheckouts?.get(sessionId)?.identity.generation === turn.identity.generation) await this.#teardown(turn);
       throw error;
     } finally {
       if (!turn.awaitingVerifier) this.#verifying.delete(sessionId);
@@ -4315,6 +4323,15 @@ exec /bin/sh "$@"
     return stop;
   }
 
+  async #teardown(turn: BenchTurn) {
+    const id = turn.identity.sessionId;
+    if (!this.offlineBench) return turn.teardown();
+    const pending = this.#offlinePending.get(id);
+    if (!pending || pending.identity.generation !== turn.identity.generation) return;
+    this.#offlinePending.delete(id);
+    await pending.teardown();
+  }
+
   async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
     const row = this.store.session(id);
     const turn = this.#verifying.get(id);
@@ -4343,11 +4360,11 @@ exec /bin/sh "$@"
             worktree.requireAbsent(path);
           });
           this.storage.forget(path);
-          await owner.teardown();
+          await this.#teardown(owner);
           this.#pendingCheckouts.forget(id);
           return { kind: "done" };
         } catch (error) {
-          if (error instanceof worktree.KeptWork) await owner.teardown();
+          if (error instanceof worktree.KeptWork) await this.#teardown(owner);
           throw error;
         } finally {
           this.#removing.delete(id);
@@ -4363,12 +4380,11 @@ exec /bin/sh "$@"
     try {
       const result = await this.#stopSession(id, removeWorktree, why, superseded);
       if (removeWorktree === true && row.local.bench && this.#bench) {
-        await sessionTurn(this.#bench, row).teardown();
-        this.#offlinePending.delete(id);
+        await this.#teardown(sessionTurn(this.#bench, row));
       }
       return result;
     } catch (error) {
-      if (error instanceof worktree.KeptWork && row.local.bench && this.#bench) await sessionTurn(this.#bench, row).teardown();
+      if (error instanceof worktree.KeptWork && row.local.bench && this.#bench) await this.#teardown(sessionTurn(this.#bench, row));
       throw error;
     } finally {
       this.#removing.delete(owner);
@@ -4891,9 +4907,7 @@ exec /bin/sh "$@"
     for (const wait of this.#retryWaits.values()) clearTimeout(wait.timer);
     await Promise.all([...this.#live.values()].map((live) => live.link.detach()));
     this.#live.clear();
-    if (this.#bench?.offlineSocket) {
-      for (const id of this.#offlinePending) await sessionTurn(this.#bench, this.#session(id)).teardown();
-    }
+    for (const turn of this.#offlinePending.values()) await this.#teardown(turn);
     clearInterval(this.#storageTimer);
     await this.#storageScan;
     await this.storage.close();

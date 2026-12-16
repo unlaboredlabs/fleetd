@@ -344,7 +344,7 @@ def run_native(cgroup, manifest, journal, deadline, cancelled, authorization=Non
                  BASE / 'fleetd', BASE / 'stage', BASE / 'driver', BASE / 'bench_native.py',
                  BASE / 'verify', BASE / 'revision', BASE / 'bench_native_host.py', BASE / 'bench_native_linux.py'):
         trusted(path)
-    for target in ('dev/null', 'dev/random', 'dev/urandom', 'dev/zero', 'run/broker.sock', 'work', 'tmp'):
+    for target in ('dev/null', 'dev/random', 'dev/urandom', 'dev/zero', 'run/broker.sock', 'work', 'tmp', 'home', 'proc'):
         trusted(BASE / 'image' / target)
     require(Path(__file__).resolve() == BASE / 'bench_native.py' and
             digest(BASE / 'policy.json') == manifest['policySha256'], 'wrong supervisor or policy')

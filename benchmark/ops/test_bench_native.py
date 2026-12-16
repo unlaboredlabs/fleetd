@@ -60,9 +60,12 @@ print(json.dumps(dict(id=message['id'],result=dict(turn=turn))),flush=True)
 print(json.dumps(dict(method='turn/completed',params=dict(threadId='thread',turn=turn))),flush=True)
 sys.stdin.readline()
 '''
-        process = subprocess.Popen([sys.executable, '-I', '-c', source], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   bufsize=0)
-        request = assignment()
+        protocol, harness = socket.socketpair()
+        with protocol, harness:
+            process = subprocess.Popen([sys.executable, '-I', '-c', source], stdin=harness, stdout=harness)
+            process.stdin = protocol.makefile('wb', buffering=0)
+            process.stdout = protocol.makefile('rb', buffering=0)
+        request = assignment(pid=process.pid)
         trial = Mock(deadline=time.monotonic() + 3, ready={request['dispatchId']})
         node, host = socket.socketpair()
         try:
@@ -83,7 +86,9 @@ sys.stdin.readline()
                     self.assertEqual(accepted['turnId'], accepted['rpc']['result']['turn']['id'])
         finally:
             process.kill()
-            process.communicate()
+            process.stdin.close()
+            process.stdout.close()
+            process.wait(timeout=2)
 
     def test_only_same_session_reviewer_can_report_no_other_routes_or_targets(self):
         current = assignment()
@@ -105,6 +110,59 @@ sys.stdin.readline()
                 broker_call(peer, current, os.getuid(), Path('/stale'))
             old, forwarded = broker_call(peer, current, os.getuid(), group('self'))
             self.assertNotEqual(forwarded['id'], old)
+
+    def test_broker_carries_large_review_evidence_within_node_budget(self):
+        finding = dict(severity='blocking', claim='Example drops data',
+                       repro=dict(command='bun test', test='a' * 8000, output='b' * 4000))
+        call = dict(op='review_verdict', findings=[finding] * 6, summary='Checked each failure against the attached sample.')
+        frame = encoded(dict(t='lead_call', cwd='/work', id='cli-original', threadId='review', call=call))
+        self.assertGreater(len(frame), 65536)
+        client, peer = socket.socketpair()
+        with client, peer:
+            client.sendall(frame)
+            _, forwarded = broker_call(peer, assignment(), os.getuid(), group('self'))
+            self.assertEqual(forwarded['call'], call)
+
+    @unittest.skipUnless(shutil.which('unshare'), 'needs Linux namespace tools')
+    def test_isolated_home_and_self_executable(self):
+        program = '''import os, sys
+from pathlib import Path
+import bench_native_linux as linux
+root = Path(sys.argv[1])
+for name in ('home', 'tmp', 'proc'):
+    (root / name).mkdir()
+linux.session_mounts(root, os.getuid(), os.getgid())
+env = linux.harness_env(root)
+assert Path(env['CODEX_HOME']).is_dir() and not Path(env['CODEX_HOME']).is_relative_to(env['TMPDIR'])
+assert os.readlink(root / 'proc/self') == '1' and not (root / 'proc/sys').exists()
+assert (root / 'proc/self/exe').samefile('/proc/self/exe')
+os.chdir(root)
+linux.restrict()
+os.execve(sys.argv[2], sys.argv[2:], env)
+'''
+        request = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
+                       clientInfo=dict(name='fleetd', version='1'), capabilities={}))
+        probe = '''import json, os, sys
+assert os.path.samefile('/proc/self/exe', sys.executable)
+assert os.access(os.environ['CODEX_HOME'], os.W_OK)
+print(json.dumps(dict(id=json.loads(input())['id'], result={})))
+'''
+        for name, args in [('probe', ['-I', '-c', probe]), ('codex', ['app-server', '--stdio']),
+                           ('fleetd', ['agent-mcp', '--role', 'worker'])]:
+            binary = sys.executable if name == 'probe' else os.environ.get('BENCH_TEST_' + name.upper())
+            if not binary:
+                continue
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                cmd = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc',
+                       sys.executable, '-B', '-c', program, root, binary, *args]
+                result = subprocess.run(cmd, input=encoded(request), capture_output=True, timeout=15,
+                                        cwd=Path(__file__).parent)
+                if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
+                    self.skipTest('user namespaces disabled')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(b'Cannot create Codex helper binaries', result.stderr)
+                self.assertTrue(any(json.loads(line).get('id') == 1 and 'result' in json.loads(line)
+                                    for line in result.stdout.splitlines()), result.stderr)
 
     @unittest.skipUnless(shutil.which('unshare') and shutil.which('ip'), 'needs Linux namespace tools')
     def test_workload_can_only_reach_loopback(self):

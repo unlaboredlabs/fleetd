@@ -17,6 +17,7 @@ from bench_native_linux import group, launch, observe, require, stop
 MODEL = 'gpt-6.3-astra'
 EFFORT = 'medium'
 MAX_FRAME = 16 << 20
+MAX_REVIEW = 256 << 10
 
 
 def encoded(value):
@@ -70,8 +71,8 @@ def broker_call(peer, assignment, uid, leaf):
         require(group(pid) == leaf, 'wrong leaf')
         peer.settimeout(2)
         with peer.makefile('rb') as stream:
-            frame = stream.readline(65537)
-        require(frame.endswith(b'\n') and len(frame) <= 65536, 'invalid broker frame')
+            frame = stream.readline(MAX_REVIEW + 2)
+        require(frame.endswith(b'\n') and len(frame) <= MAX_REVIEW + 1, 'invalid broker frame')
         original = json.loads(frame)
         message = review(original, assignment)
         require(group(pid) == leaf and Path(f'/proc/{pid}').stat().st_uid == uid and
@@ -126,7 +127,7 @@ def exchange(trial, connection, process, server, assignment, leaf, plan, identit
     with selectors.DefaultSelector() as selector:
         for source in (*buffers, server):
             selector.register(source, selectors.EVENT_READ)
-        send(pid=process.pid)
+        send(pid=identity['pid'])
         try:
             while True:
                 trial.check()
@@ -219,6 +220,7 @@ def host(trial, connection, assignment, identity, work, user):
         provider = dict(name='fleetd', wire_api='responses', supports_websockets=False,
                         request_max_retries=0, stream_max_retries=0,
                         base_url='http://127.0.0.1:0/v1')
+        process = None
         try:
             if trial.bridge:
                 with trial.transport, trial.records:
@@ -233,7 +235,7 @@ def host(trial, connection, assignment, identity, work, user):
                 process, pidfd, observed = launch(leaf, trial.parent.net, plan, trial.check)
             try:
                 def recheck():
-                    require(observe(process, pidfd, leaf, trial.parent.net, plan, True) == observed,
+                    require(observe(observed['pid'], pidfd, leaf, trial.parent.net, plan, True) == observed,
                             'harness changed during handoff')
                 identity = {**identity, **observed, 'entrypointSha256': plan['sha256']}
                 trial.emit(dict(identity, event='harnessExec', argsSha256=sha(plan['args'])))
@@ -242,13 +244,13 @@ def host(trial, connection, assignment, identity, work, user):
                                          recheck, provider)
             finally:
                 os.close(pidfd)
-                process.kill()
                 process.stdin.close()
                 process.stdout.close()
-                process.wait(timeout=1)
         finally:
             broker.unlink(missing_ok=True)
             stop(leaf, trial.deadline)
+            if process:
+                process.wait(timeout=1)
             if trial.bridge:
                 with trial.transport:
                     if not trial.parent.fenced:
