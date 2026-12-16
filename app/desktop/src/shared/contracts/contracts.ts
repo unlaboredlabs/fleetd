@@ -13316,7 +13316,14 @@ export type BenchManifest = {
   size: string;
   timeoutSec: number;
   runtime?: "podman";
-  integrity?: { imageSha256: string; entrypointSha256: string; networkSha256: string; relayId: null };
+  integrity?: {
+    imageSha256?: string;
+    entrypointSha256: string;
+    networkSha256: string;
+  } & ({ relayId: null } | {
+    relayId: string;
+    relay: { origin: string; tlsSpkiSha256: string[]; publicKey: string };
+  });
   setupSha256: string;
   commandSha256: string;
   inputs: { name: string; sha256: string }[];
