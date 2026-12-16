@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { lstat, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { protectStorage } from "./storage_guard.ts";
+import { protectStorage, scratchBusy } from "./storage_guard.ts";
 
 type Kind = "worktree" | "scratch" | "home" | "transfer" | "node-temp" | "profile" | "held-profile" | "recording" | "downloads";
 type Entry = { path: string; owner: string; kind: Kind; identity: string; trash: string | null };
@@ -136,20 +136,29 @@ export class Storage {
     this.db.run("INSERT OR REPLACE INTO storage_ended VALUES (?, ?)", [owner, JSON.stringify(sessions)]);
   }
 
-  async dropScratch(owner: string): Promise<void> {
+  async dropScratch(owner: string, live?: () => boolean): Promise<boolean> {
     if (this.held(owner)) throw new Error(`Storage held by ${owner}`);
+    const entries = this.entries(owner);
     const verified = new Map<string, string[]>();
-    for (const entry of this.entries(owner)) {
+    for (const entry of entries) {
       if (entry.kind !== "scratch" && entry.kind !== "home") continue;
       verified.set(entry.path, entry.trash ? [] : await protectStorage(entry.path));
     }
-    for (const [path, nested] of verified) await this.erase(path, nested);
+    if (await scratchBusy([...verified.keys()], 500, entries.find(entry => entry.kind === "worktree")?.path)) return false;
+    for (const [path, nested] of verified) {
+      if (live?.()) return false;
+      await this.erase(path, nested);
+    }
+    return true;
   }
 
   async releaseRetired(live: (id: string) => boolean): Promise<void> {
     for (const { owner, sessions } of this.db.query<{ owner: string; sessions: string }, []>("SELECT * FROM storage_ended").all()) {
-      if (this.held(owner) || (JSON.parse(sessions) as string[]).some(live)) continue;
-      try { await this.dropScratch(owner); } catch (error) {
+      const ids = JSON.parse(sessions) as string[];
+      if (this.held(owner) || ids.some(live)) continue;
+      try {
+        if (!await this.dropScratch(owner, () => ids.some(live))) continue;
+      } catch (error) {
         console.warn(`Storage kept ${owner}: ${error}`);
         continue;
       }

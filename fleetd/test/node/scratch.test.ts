@@ -8,6 +8,9 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { HostMonitors, sendMonitorRequest } from "../../src/node/runner/host/monitor.ts";
+import { HostLink } from "../../src/node/runner/host_link.ts";
+import { CHECK_PID_FILE } from "../../src/node/runner/host/unpushed.ts";
 import { why } from "../../src/hub/link/guard.ts";
 import { diskRoom } from "../../src/hub/slots/sizing.ts";
 import { read } from "../../src/node/load/index.ts";
@@ -513,6 +516,120 @@ test("only the successor can remove a taken-over worktree and its shared scratch
     expect(existsSync(path)).toBe(false);
     expect(existsSync(draft)).toBe(false);
   } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("the newest writer cannot release scratch still used by a live intermediate takeover", async () => {
+  const kit = await nodeKit();
+  const takeover = (id: string, fromSession: string) => kit.launch(id, id, { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession });
+  const remove = () => kit.call("stop", { sessionId: "last", removeWorktree: true });
+  try {
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    await kit.call("stop", { sessionId: "first", superseded: true });
+    await takeover("middle", "first");
+    await until("the first recovery", kit.done("middle", "middle"));
+    await takeover("last", "middle");
+    await until("the second recovery", kit.done("last", "last"));
+    expect(kit.service.store.session("middle")?.local.pid).toBeDefined();
+    expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
+    expect(existsSync(kit.scratch("first"))).toBe(true);
+    await kit.call("stop", { sessionId: "middle", superseded: true });
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(kit.scratch("first"))).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["timer", "idle", "remove"])("an attached worker MCP server does not block writer cleanup (%s)", async (mode) => {
+  const kit = await nodeKit();
+  const sessionId = "devbox-mcp";
+  try {
+    await kit.launch(sessionId, "one");
+    await until("the writer with its MCP server", kit.done(sessionId, "one"));
+    expect(kit.service.store.session(sessionId)?.local.pid).toBeDefined();
+    if (mode === "timer") {
+      const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      try {
+        await kit.service.reapIdle();
+      } finally {
+        clock.mockRestore();
+      }
+      await until("the idle host's exit", () => !kit.service.store.session(sessionId)?.local.pid);
+    } else if (mode === "idle") {
+      await kit.call("stop", { sessionId, idle: true });
+      expect(kit.service.store.session(sessionId)?.local.pid).toBeUndefined();
+    }
+    expect((await kit.call("stop", { sessionId, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(kit.scratch(sessionId))).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+if (process.platform === "linux" || process.platform === "darwin") test.each(["checkout", "private build"])("a detached check keeps the recovered writer's Monitor and git home between turns (%s)", async (kind) => {
+  const kit = await nodeKit();
+  const scratch = kit.scratch("first");
+  const home = join(kit.node, "homes", scratchName("first"));
+  const short = fs.mkdtempSync("/tmp/fleetd-mon-test-");
+  const remove = () => kit.call("stop", { sessionId: "next", removeWorktree: true });
+  try {
+    writeFileSync(join(kit.home.dir, ".gitconfig"), "[credential]\n\thelper = test-helper\n");
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    const path = kit.service.store.session("first")!.local.cwd;
+    const gitDir = git(path, "rev-parse", "--absolute-git-dir").stdout.trim();
+    const env = { HOME: home, TMPDIR: scratch };
+    const dir = join(short, "scratch");
+    fs.symlinkSync(scratch, dir);
+    const monitors = new HostMonitors({ cwd: path, env, dir, marker: "test", onWake() {} });
+    const build = join(scratch, "build");
+    mkdirSync(build);
+    const command = kind === "checkout" ? "read line" : 'cd /; while read line; do echo "$line"; done > "$TMPDIR/build.log"';
+    const check = Bun.spawn(["/bin/sh", "-c", command, "check.sh"], {
+      cwd: path, env: kind === "checkout" ? env : { HOME: build, TMPDIR: build }, stdin: "pipe", detached: true,
+    });
+    try {
+      if (kind !== "checkout") await until("the build log", () => existsSync(join(build, "build.log")));
+      writeFileSync(join(gitDir, CHECK_PID_FILE), `${check.pid}\n`);
+      await kit.call("stop", { sessionId: "first", superseded: true });
+      await kit.launch("next", "two", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" });
+      await until("the recovery", kit.done("next", "two"));
+      await kit.call("stop", { sessionId: "next", idle: true });
+      expect(kit.service.store.session("next")?.local.pid).toBeDefined();
+      expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
+      unlinkSync(join(gitDir, CHECK_PID_FILE));
+      const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+      const commands = spyOn(HostLink.prototype, "send");
+      try {
+        await kit.service.reapIdle();
+        expect(commands).not.toHaveBeenCalledWith({ Shutdown: expect.anything() });
+      } finally {
+        commands.mockRestore();
+        clock.mockRestore();
+      }
+      await kit.call("stop", { sessionId: "next", idle: true });
+      expect(kit.service.store.session("next")?.local.pid).toBeDefined();
+      await kit.call("stop", { sessionId: "next" });
+      expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
+      expect((await sendMonitorRequest(monitors.sockPath, { command: "true" })).ok).toBe(true);
+      if (kind !== "checkout") expect(existsSync(join(build, "build.log"))).toBe(true);
+      expect(readFileSync(join(home, ".gitconfig"), "utf8")).toContain("test-helper");
+    } finally {
+      check.stdin.end();
+      await check.exited;
+      monitors.stop();
+    }
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(scratch)).toBe(false);
+    expect(existsSync(home)).toBe(false);
+  } finally {
+    fs.rmSync(short, { recursive: true, force: true });
     await kit.service.stopAll();
     kit.home.done();
   }
