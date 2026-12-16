@@ -261,9 +261,19 @@ class RelayTest(unittest.TestCase):
                     if self.chat_reply:
                         mime, raw = self.chat_reply
                         send('response', dict(**data, status=200, contentType=mime))
-                        split = raw.find(b'\xc3') + 1 or len(raw) // 2
-                        for part in (raw[:split], raw[split:]):
+                        split = min(raw.find(b'\xc3') + 1 or len(raw) // 2, 32768)
+                        outstanding = [len(self.responses)]
+                        for offset in range(0, len(raw), split):
+                            while len(outstanding) >= 60:
+                                beat = json.loads(ws.recv(timeout=2))
+                                self.assertEqual(beat['type'], 'heartbeat')
+                                ack += 1
+                                self.assertEqual(beat['seq'], ack)
+                                send('heartbeat', {})
+                                outstanding = [seq for seq in outstanding if seq > beat['ack']]
+                            part = raw[offset:offset + split]
                             send('body', dict(**data, bytes=encoded(part)))
+                            outstanding.append(len(self.responses))
                         if self.fault != 'cancel':
                             pending.remove(data['id'])
                             send('responseEnd', data)
@@ -580,6 +590,16 @@ class RelayTest(unittest.TestCase):
         self.assertFalse(self.stopped.is_set())
         self.assertEqual(self.kinds(), ['hello', 'assign'] + ['request', 'body', 'requestEnd'] * 2 +
                          ['retire', 'closure', 'drain'])
+
+    def test_lifecycle_chat_large_event_reaches_reader_before_drain(self):
+        self.chat_session()
+        wire = (CHAT / 'stream.response.sse').read_bytes().replace('café'.encode(), b'x' * (8 * 1024 * 1024))
+        self.chat_reply = 'text/event-stream', wire
+        self.assertEqual(self.http(CHAT_PATH, (CHAT / 'stream.request.json').read_bytes()), (200, wire))
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+        self.assertNotIn('cancel', self.kinds())
+        self.assertFalse(self.stopped.is_set())
 
     def test_lifecycle_chat_cancel_mid_stream(self):
         self.chat_session()

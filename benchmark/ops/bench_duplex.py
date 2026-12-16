@@ -364,15 +364,34 @@ class Bridge:
         if self._admitted(client):
             client.uploaded = True
             await self._send('requestEnd', dict(id=number), stream=True)
+            delivery = None
+            if client.chat:
+                delivery = asyncio.create_task(self._deliver_chat(client))
+                delivery.add_done_callback(self._supervise)
             try:
                 await client.reader.read(1)
             except OSError:
                 pass
+            finally:
+                if delivery:
+                    delivery.cancel()
         if number in self.streams:
             await self._wait(lambda: len(self.window) < WINDOW)
             if number in self.streams:
                 client.cancelled = True
                 await self._send('cancel', dict(id=number), stream=True)
+
+    async def _deliver_chat(self, client):
+        try:
+            while (raw := await client.chat.output.get()) is not None:
+                for offset in range(0, len(raw), BLOCK):
+                    client.write(h11.Data(data=raw[offset:offset + BLOCK]))
+                    async with asyncio.timeout(LAG):
+                        await client.writer.drain()
+            client.write(h11.EndOfMessage())
+            client.writer.close()
+        except (OSError, TimeoutError):
+            client.writer.transport.abort()
 
     def _response(self, kind, data):
         number = data['id']
@@ -393,8 +412,10 @@ class Bridge:
             require(0 < len(raw) <= BLOCK and client.size <= 32 * 1024 * 1024)
             if client.chat:
                 raw = client.chat.feed(raw)
-            if raw:
-                client.write(h11.Data(data=raw))
+                if raw:
+                    client.chat.output.put_nowait(raw)
+                return
+            client.write(h11.Data(data=raw))
             if client.writer.transport.get_write_buffer_size() > 2 * 1024 * 1024:
                 client.writer.transport.abort()
         else:
@@ -402,9 +423,11 @@ class Bridge:
             if client.chat and not client.cancelled:
                 raw = client.chat.finish()
                 if raw:
-                    client.write(h11.Data(data=raw))
-            client.write(h11.EndOfMessage())
-            client.writer.close()
+                    client.chat.output.put_nowait(raw)
+                client.chat.output.put_nowait(None)
+            else:
+                client.write(h11.EndOfMessage())
+                client.writer.close()
             del self.streams[number]
 
     def revoke(self, session_id, dispatch_id):

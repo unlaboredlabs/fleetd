@@ -265,6 +265,7 @@ class ChatResponse:
     def __init__(self, stream):
         self.stream = stream
         self.pending = bytearray()
+        self.output = asyncio.Queue()
         self.identity = None
         self.phase = 'first'
         self.text = False
