@@ -548,6 +548,34 @@ const waitOn = (k: { hub: { db: { conn: any } }; clock: { ms: number } }) =>
   k.hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms) VALUES ('T1', ?, ?)").run(CI, k.clock.ms);
 const waits = (k: { hub: { db: { conn: any } } }) => k.hub.db.conn.query("SELECT url FROM ci_waits WHERE task_id = 'T1'").all() as { url: string }[];
 
+for (const wait of ["Monitor", "wait_ci", "no wait"]) {
+  test(`stop_agent permanently stops a finished agent with ${wait}`, async () => {
+    const kit = await setup();
+    const prUrl = "https://github.com/acme/shop/pull/42";
+    kit.ports.branchPr = async () => prUrl;
+    await kit.ended();
+    await until(() => kit.t.get("T1")?.result?.prUrl === prUrl);
+    if (wait === "Monitor") kit.threadRow("s1", "completed", "done", { watchingUntil: new Date(kit.clock.ms + 60_000).toISOString() });
+    if (wait === "wait_ci") waitOn(kit);
+    if (wait === "no wait") {
+      await kit.dm(["T1"], "One more thing");
+      expect(kit.t.wakeDue("T1")).toBe(true);
+    }
+    const finished = kit.t.get("T1")!;
+    const stopped = await leadCall(kit.hub, kit.t, { ...kit.lead, agent: { kind: "lead" } }, { op: "task_cancel", taskId: "T1" });
+    const sent = await kit.dm(["T1"], "The checks passed");
+    expect(sent.to[0]?.outcome).toBe("refused");
+    expect(kit.t.wakeDue("T1")).toBe(false);
+    expect(stopped.next).toContain("stopped for good");
+    expect(kit.t.get("T1")).toMatchObject({ state: "cancelled", attempt: 1, branch: finished.branch, result: { status: "cancelled", prUrl } });
+    expect(kit.ports.stops).toEqual(wait === "Monitor" ? [finished.threadRef!] : []);
+    expect(waits(kit)).toEqual([]);
+    await expect(kit.answer("after-stop")).rejects.toThrow("was cancelled");
+    expect(kit.ports.sends).toEqual([]);
+    kit.hub.shutdown.abort();
+  });
+}
+
 test("a message to a finished agent that waits on wait_ci wakes it once, and its wait still fires later", async () => {
   const k = await setup();
   await k.ended();
