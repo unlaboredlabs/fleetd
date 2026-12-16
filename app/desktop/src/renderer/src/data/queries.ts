@@ -289,16 +289,17 @@ export const createDataLayer = (
   queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
   queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
   // An agent waiting on its PR's checks: the hub reads how far they have got each minute (fleetd/src/hub/tasks/ci_wait.ts)
-  // and sends no event for it, so while one waits on checks the board reads again each minute, for the agents card's
-  // "#3028 checks 9/14". A merge wait moves with the train's own events.
-  // Read loosely: a board read may be partial (a test's fake answers with less than the whole contract).
-  const checksWaiting = (query: Query) =>
-    (query.state.data as { orders?: Partial<ToolOutput<"orders_board">["orders"][number]>[] } | undefined)?.orders?.some((o) =>
-      o.lanes?.some((l) => l.status === "idle" && waitsOnChecks(l.statusReason)),
-    )
-      ? CHECKS_READ_MS
-      : false;
-  queryClient.setQueryDefaults(["call", "orders_board"], { refetchInterval: checksWaiting });
+  // and sends no event for it, so while one waits on checks the board, and the agents list the card takes the rows a
+  // trimmed board leaves off from (screens/live/strip.ts), read again each minute, for the card's "#3028 checks 9/14".
+  // A merge wait moves with the train's own events.
+  // Read loosely: a read may be partial (a test's fake answers with less than the whole contract).
+  type Loose = { status?: string; statusReason?: string | undefined };
+  const onChecks = (lanes: readonly Loose[] | undefined): boolean => lanes?.some((l) => l.status === "idle" && waitsOnChecks(l.statusReason)) === true;
+  const boardOnChecks = (query: Query) =>
+    (query.state.data as { orders?: { lanes?: Loose[] }[] } | undefined)?.orders?.some((o) => onChecks(o.lanes)) === true ? CHECKS_READ_MS : false;
+  const listOnChecks = (query: Query) => (onChecks((query.state.data as { agents?: Loose[] } | undefined)?.agents) ? CHECKS_READ_MS : false);
+  queryClient.setQueryDefaults(["call", "orders_board"], { refetchInterval: boardOnChecks });
+  queryClient.setQueryDefaults(["call", "agents_list"], { refetchInterval: listOnChecks });
   // Usage's slowest list: what the apps timed since it last showed comes with no event, so it reads them each time it shows.
   queryClient.setQueryDefaults(["call", "timings_get"], { refetchOnMount: "always" });
 

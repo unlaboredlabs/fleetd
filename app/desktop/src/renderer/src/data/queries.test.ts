@@ -106,4 +106,16 @@ describe("data layer", () => {
     expect(every("waiting on wait_ci for https://github.com/o/r/pull/7 (until it merges)")).toBe(false);
     expect(every("waiting on its lead's answer")).toBe(false);
   });
+
+  it("reads the agents list again each minute too while one of its agents waits on checks: the card's rows a trimmed board leaves off", () => {
+    const layer = createDataLayer(fakeHub().hub);
+    const every = (statusReason: string): unknown => {
+      const data = { agents: [{ ...lane("T1", "idle"), statusReason, projectRef: { machineId: "m", projectId: "p" }, projectTitle: "" }], at: "" };
+      const interval = layer.queryClient.getQueryDefaults(["call", "agents_list", {}]).refetchInterval;
+      return typeof interval === "function" ? interval({ state: { data } } as never) : interval;
+    };
+    expect(every("waiting on wait_ci for https://github.com/o/r/pull/42 (1 of 5 checks done)")).toBe(60_000);
+    expect(every("waiting on wait_ci for 4 waits (3 merges, 1 on checks)")).toBe(60_000);
+    expect(every("waiting on wait_ci for https://github.com/o/r/pull/7 (until it merges)")).toBe(false);
+  });
 });
