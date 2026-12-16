@@ -5,6 +5,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { killTree, marker } from "../../src/node/runner/host.ts";
+import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
 import { killOrphans, killRecorded } from "../../src/node/sessions/proc.ts";
 import { tempHome } from "../helpers.ts";
@@ -71,6 +72,35 @@ describe.if(linux)("on Linux", () => {
   });
 
   const scoped = linux && Bun.which("systemctl") && Bun.which("systemd-run") && Bun.spawnSync(["systemd-run", "--user", "--scope", "--quiet", "true"]).success;
+  test.skipIf(!scoped)("stopping an active Monitor leaves a separate scope in its process group alive", async () => {
+    const home = tempHome();
+    const ready = Promise.withResolvers<string>();
+    const { PATH, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
+    const monitors = new HostMonitors({
+      cwd: home.dir, marker: marker(`monitor-${process.pid}`), onWake: ready.resolve,
+      env: { PATH, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS, TMPDIR: home.dir },
+    });
+    const command = `systemd-run --user --scope --quiet --collect sh -c 'read pid comm state parent rest </proc/self/stat; echo "$pid $parent"; exec sleep 30' & wait`;
+    let dummy = 0;
+    try {
+      expect(monitors.arm({ command }).ok).toBe(true);
+      const wake = await ready.promise;
+      expect(wake).toMatch(/output:\n\d+ \d+$/);
+      const line = wake.split("\n")[1]!;
+      const [child, parent] = line.split(" ").map(Number);
+      expect(child).toBeGreaterThan(1);
+      dummy = child!;
+      expect(statOf(dummy)?.pgid).toBe(parent!);
+      monitors.stop();
+      expect(await goneSoon([parent!])).toEqual([]);
+      expect(alive(dummy)).toBe(true);
+    } finally {
+      monitors.stop();
+      if (dummy > 1 && alive(dummy)) process.kill(dummy, "SIGKILL");
+      home.done();
+    }
+  });
+
   test.skipIf(!scoped)("a restart spares a separate user scope even under a marked process in the same process group", async () => {
     const home = tempHome();
     const session = `scoped-${process.pid}`;

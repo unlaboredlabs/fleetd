@@ -3649,7 +3649,6 @@ exec /bin/sh "$@"
     mkdirPrivate(scratch);
     this.storage.claim(scratch, "scratch", storageOwner(row));
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
-    env[claude.SESSION_MARKER] = marker(id);
     const commands = plan.commands ?? [];
     const startedAt: string[] = [];
     const item = (i: number, ran: setup.Ran | undefined, cancelled = false) => {
@@ -3676,7 +3675,11 @@ exec /bin/sh "$@"
     };
     const place = pick({ sessionId: id, dir: hostDir(this.home, id), role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(hostedOf(row.local.hosted) ? { hosted: hostedOf(row.local.hosted)! } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     // Installs on this machine copy packages out of bun's shared cache, as the agent's own do (bun_copies.ts).
-    if (place.kind === "process") bunCopies.addToPath(this.home, env, row.local.cwd);
+    if (place.kind === "process") {
+      env[claude.SESSION_MARKER] = marker(id);
+      env.FLEETD_NODE_SOCK = leadSocketPath(this.home);
+      bunCopies.addToPath(this.home, env, row.local.cwd);
+    }
     // Setup runs where the agent's commands will: in the agent's own home, not the person's (../agent_home.ts).
     const setupHome = place.kind === "process" ? this.#agentHome(row) : undefined;
     if (setupHome !== undefined) intoHome(env, setupHome);

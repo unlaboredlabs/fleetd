@@ -12,6 +12,8 @@ import type { JobOutput } from "../../../cli/mac_tool.ts";
 import { intoHome, SHELL_HOME_ENV } from "../../agent_home.ts";
 import { AUTH_ENV as CODEX_AUTH_ENV } from "../codex_spec.ts";
 import { HARNESS_AUTH_VARS } from "../../secrets/env.ts";
+import { signal, table } from "../procs.ts";
+import { sessionCgroups } from "../scope.ts";
 import { SESSION_MARKER } from "./reaper.ts";
 
 export const MONITOR_SOCK_ENV = "FLEETD_MONITOR_SOCK";
@@ -59,6 +61,10 @@ export type HostMonitorsOptions = {
 
 function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
   if (!pid || pid <= 1) return;
+  if (process.platform === "linux") {
+    signal(table().filter((p) => p.pgid === pid), sig, sessionCgroups(new Set()));
+    return;
+  }
   try {
     process.kill(-pid, sig);
   } catch {}
