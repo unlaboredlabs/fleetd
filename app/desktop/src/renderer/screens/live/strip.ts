@@ -2,7 +2,7 @@
 // a line for each, and the PRs they are on (chat/Island.tsx, its card's Lanes). It reads only the data layer
 // (src/data). `selectStrip` keeps the same object until something it draws changes, so a lane's every token doesn't
 // redraw it.
-import { selectProjectWork, type ProjectWork } from "../../src/data/selectors";
+import { mergeLane, selectProjectWork } from "../../src/data/selectors";
 import type { DataState } from "../../src/data/store";
 import type { AgentLane, AgentRole, PrRef } from "./contracts";
 import { projectKey } from "./lanes";
@@ -20,7 +20,20 @@ export interface ProjectRef {
  * idle one waits (on its checks, its PR, a Monitor, its lead's answer: words.ts describe), and counts with the queued
  * as waiting.
  */
-const shownLanes = (w: ProjectWork): AgentLane[] => w.lanes.filter((l) => l.role !== "lead" && !isFinal(l.status));
+const shownLanes = (lanes: readonly AgentLane[]): AgentLane[] => lanes.filter((l) => l.role !== "lead" && !isFinal(l.status));
+
+/**
+ * The project's agents that no card lists, from the hub's agents list (agents_list, read by the island), live-merged:
+ * a board over its size keeps four lanes a card and then drops whole cards (fleetd/src/hub/orders/board.ts), and a card
+ * lists twelve at most, so those agents still get a row of their own.
+ */
+const offBoard = (s: DataState, key: string, listed: readonly AgentLane[]): AgentLane[] => {
+  if (s.agents === undefined) return [];
+  const on = new Set(listed.map((l) => l.laneId));
+  return s.agents
+    .filter((r) => !on.has(r.laneId) && projectKey(r.projectRef) === key)
+    .map((r) => mergeLane(r, s.live.lanes[r.laneId], s.live.ended[r.laneId]));
+};
 
 /** On a PR: checking it, or the writer whose task opened it. */
 const isOn = (l: AgentLane, pr: PrRef): boolean =>
@@ -150,13 +163,13 @@ const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefine
   const waits = l.status === "idle" ? ciWaitsIn(l.statusReason) : [];
   const one = waits.length === 1 ? waits[0] : undefined;
   const merge =
-    one?.merge === true && one.pr !== undefined
+    one?.kind === "merge" && one.pr !== undefined
       ? mergeWords(one.pr, prs.find((p) => isPrOf(p, one)))
       : wait !== undefined && waits.length === 0 && l.pr !== undefined && wait === `#${l.pr.number} to merge`
         ? mergeWords(l.pr.number, l.pr)
         : undefined;
   const waitsOn = merge?.words ?? wait;
-  const progress = one?.merge === false ? one.progress : undefined;
+  const progress = one?.kind === "checks" ? one.progress : undefined;
   const sparkEnd = working ? parseMs(l.live?.spark?.endAt) : undefined;
   const samples = sparkEnd === undefined ? undefined : l.live?.spark?.samples;
   // Parked at a usage limit: since the pause began, as the live feed has it.
@@ -239,7 +252,8 @@ export const stripPrs = (prs: readonly number[]): Array<string | number> => {
   return out;
 };
 
-/** How many of a project's agents in play its cards leave off: each card's unsettled lanes past those it lists. */
+/** How many of a project's agents in play its cards leave off: each card's unsettled lanes past those it lists. Those
+ * the agents list has get rows; the rest (that list not read yet, or past its own cap) are only counted. */
 const leftOut = (s: DataState, key: string): number =>
   Object.values(s.orders ?? {})
     .filter((o) => projectKey(o.projectRef) === key)
@@ -262,7 +276,9 @@ export const selectStrip = (project: ProjectRef): ((s: DataState) => Strip | und
   selector = (s: DataState) => {
     const w = work(s);
     if (w === undefined) return undefined;
-    const next = stripOf(shownLanes(w), w.prs, (m) => s.machines[m]?.status, leftOut(s, key));
+    const extra = shownLanes(offBoard(s, key, w.lanes));
+    const more = Math.max(0, leftOut(s, key) - extra.length);
+    const next = stripOf([...shownLanes(w.lanes), ...extra], w.prs, (m) => s.machines[m]?.status, more);
     if (last !== undefined && sameStrip(last, next)) return last;
     last = next;
     return next;

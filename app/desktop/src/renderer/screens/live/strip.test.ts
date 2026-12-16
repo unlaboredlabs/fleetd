@@ -52,6 +52,18 @@ describe("stripOf", () => {
     expect(run?.doing).toBe("CI run");
   });
 
+  it("words the waits the hub only counted (too many to list) by their kinds, inventing none", () => {
+    const merges = stripOf([lane({ laneId: "m", status: "idle", statusReason: "waiting on wait_ci for 4 waits (4 merges)" })]).lanes[0];
+    expect(merges?.doing).toBe("4 PRs to merge");
+    expect(merges?.line.words).toBe("waiting for 4 PRs to merge");
+    const mixed = stripOf([lane({ laneId: "x", status: "idle", statusReason: "waiting on wait_ci for 5 waits (3 merges, 1 on checks, 1 run)" })]).lanes[0];
+    expect(mixed?.doing).toBe("5 CI waits");
+    expect(mixed?.line.words).toBe("waiting for 3 PRs to merge, checks on 1 PR and 1 CI run");
+    const runs = stripOf([lane({ laneId: "r", status: "idle", statusReason: "waiting on wait_ci for https://github.com/o/r/actions/runs/1, https://github.com/o/r/actions/runs/2" })]).lanes[0];
+    expect(runs?.doing).toBe("2 CI runs");
+    expect(runs?.line.words).toBe("waiting for 2 CI runs");
+  });
+
   it("times an agent parked at its usage limit from when the pause began", () => {
     const a = stripOf([lane({ laneId: "p", status: "parked", live: { laneId: "p", status: "parked", activity: { since: "2026-12-16T10:00:00Z", activity: { kind: "retrying" } } } as never })]).lanes[0];
     expect(a?.doing).toBe("usage limit");
@@ -66,6 +78,28 @@ describe("stripOf", () => {
     expect(strip?.agents).toBe(13);
     expect(strip?.more).toBe(1);
     expect(strip === undefined ? "" : stripHeadline(strip)).toBe("12 waiting, 1 more");
+  });
+
+  it("gives a row to each agent a trimmed board leaves off, from the agents list, live-merged", () => {
+    const project = { machineId: "m", projectId: "trimmed" };
+    const other = { machineId: "m", projectId: "other" };
+    const row = (laneId: string, over: Partial<AgentLane> = {}, ref = project) => ({ ...lane({ laneId, status: "queued", ...over }), projectRef: ref, projectTitle: "" });
+    // A card trimmed to four of its six lanes, and a second card the board dropped whole.
+    const shown = ["T1", "T2", "T3", "T4"].map((id) => lane({ laneId: id, status: "queued" }));
+    const order = { workstreamId: "W1", projectRef: project, total: 6, settled: 0, lanes: shown, prs: [] };
+    const agents = [
+      ...["T1", "T2", "T3", "T4", "T5", "T6", "T7"].map((id) => row(id)),
+      row("T8", { status: "idle", statusReason: "waiting on wait_ci for https://github.com/o/r/pull/8 (until it merges)" }),
+      row("lead", { role: "lead", status: "working" }),
+      row("T9", { status: "done" }),
+      row("T10", {}, other),
+    ];
+    const live = { lanes: { T7: { laneId: "T7", status: "working" } }, ended: {} };
+    const strip = selectStrip(project)({ fresh: true, orders: { W1: order }, agents, live, machines: {}, details: {} } as never);
+    expect(strip?.lanes.map((a) => a.laneId)).toEqual(["T7", "T1", "T2", "T3", "T4", "T5", "T6", "T8"]);
+    expect(strip?.lanes.find((a) => a.laneId === "T8")?.doing).toBe("#8 to merge");
+    expect(strip?.more).toBe(0);
+    expect(strip === undefined ? "" : stripHeadline(strip)).toBe("1 working, 7 waiting");
   });
 
   it("keeps a working agent's sparkline with its end, and none for one waiting", () => {
@@ -108,7 +142,9 @@ describe("waits", () => {
   it("words the waits in full", () => {
     expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1 (8 of 15 checks done)").words).toBe("waiting for its PR's checks, 8 of 15 done");
     expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1 (until it merges)").words).toBe("waiting for its PR to merge");
-    expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1, https://github.com/o/r/pull/2 (until it merges)").words).toBe("waiting for its PRs' checks and merge");
+    expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1, https://github.com/o/r/pull/2 (until it merges)").words).toBe("waiting for 1 PR to merge and checks on 1 PR");
+    // Two Actions runs are no PR's checks.
+    expect(idleWords("waiting on wait_ci for https://github.com/o/r/actions/runs/5, https://github.com/o/r/actions/runs/6").words).toBe("waiting for 2 CI runs");
     expect(idleWords("waiting on wait_ci for https://github.com/o/r/actions/runs/5").words).toBe("waiting for a CI run");
   });
   it("words a PR on the train", () => {

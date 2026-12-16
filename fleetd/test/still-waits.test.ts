@@ -72,3 +72,11 @@ test("a done task waiting on its PR's checks says how far they have got, as the 
     done();
   }
 });
+
+test("too many wait_ci's to list in a lane's reason are counted by kind, never cut mid-URL", () => {
+  const pr = (n: number) => `https://github.com/unlaboredlabs/fleetd/pull/${n}`;
+  const ci = [...[3040, 3041, 3042].map((n) => `${pr(n)} (until it merges)`), `${pr(3043)} (7 of 12 checks done)`, "https://github.com/unlaboredlabs/fleetd/actions/runs/123456"];
+  expect(stillWaitingReason({ ci })).toBe("waiting on wait_ci for 5 waits (3 merges, 1 on checks, 1 run)");
+  // Two that fit are still each named.
+  expect(stillWaitingReason({ ci: ci.slice(0, 2) })).toBe(`waiting on wait_ci for ${pr(3040)} (until it merges), ${pr(3041)} (until it merges)`);
+});

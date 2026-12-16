@@ -9,7 +9,7 @@
 import { useId, useLayoutEffect, useRef, useState, useEffect } from "react";
 import { useSteady } from "../../../shared/steady";
 import { cx, InlineCode, StateGlyph, Text } from "../../ui";
-import { useData, useDataIf } from "../../src/data/react";
+import { useData, useDataIf, useToolQuery } from "../../src/data/react";
 import { leadLaneId, selectLeadAtWork } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { useDmTotal } from "../dms/hooks";
@@ -29,7 +29,11 @@ const BARE = new Set(["working", "thinking", "writing"]);
 /** How many 2 s buckets the pill's strip of work shows. */
 const PILL_COLS = 6;
 
+/** The whole fleet's agents list: the card's rows for the agents a trimmed board leaves off (live/strip.ts offBoard). */
+const ALL_AGENTS = {} as const;
+
 export function Island({ project, warning }: { project: ProjectRef; warning: string | undefined }) {
+  useToolQuery("agents_list", ALL_AGENTS);
   const loaded = useData(selectStrip(project));
   const strip = loaded === undefined || loaded.agents === 0 ? undefined : loaded;
   // A computer's start is the bot's in the reply's place to say (WakeRow.tsx): never held here, so it can't linger once

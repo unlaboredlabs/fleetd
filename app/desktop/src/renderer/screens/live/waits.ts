@@ -23,7 +23,6 @@ const MERGE = "waiting for its PR to merge";
 const PR_CHECKS = "waiting for its PR's checks";
 const LEAD = "waiting for its lead to answer its question";
 const CI_RUN = "waiting for a CI run";
-const CHECKS_AND_MERGE = "waiting for its PRs' checks and merge";
 
 /** The waits an agent's own job may be, most telling first: each a test on its description and its words. */
 const KINDS: readonly (readonly [RegExp, (watch: string) => string])[] = [
@@ -36,7 +35,7 @@ const KINDS: readonly (readonly [RegExp, (watch: string) => string])[] = [
 ];
 
 /** Whether a wait is on its PR, which the merge train moves: never stuck by time alone. */
-const onItsPr = (words: string): boolean => words === MERGE || words === PR_CHECKS || words === CI_RUN || words === CHECKS_AND_MERGE;
+const onItsPr = (words: string): boolean => words === MERGE || words === PR_CHECKS || words === CI_RUN;
 
 /**
  * What an agent waits for while a job of its own runs, from what it said it watches (each Monitor's description):
@@ -75,13 +74,7 @@ export function idleWords(reason: string): IdleWait {
     return { words, ownJob: !onItsPr(words) };
   }
   const waits = ciWaitsIn(reason);
-  if (waits.length > 0) {
-    if (waits.every((w) => w.merge)) return { words: MERGE, ownJob: false };
-    if (waits.length === 1 && waits[0]?.pr === undefined) return { words: CI_RUN, ownJob: false };
-    if (waits.some((w) => w.merge)) return { words: CHECKS_AND_MERGE, ownJob: false };
-    const got = checksProgress(reason);
-    return { words: got === undefined ? PR_CHECKS : `${PR_CHECKS}, ${got.done} of ${got.total} done`, ownJob: false };
-  }
+  if (waits.length > 0) return { words: ciWaitsWords(waits), ownJob: false };
   if (/^waiting on its lead's answer\b/iu.test(reason)) return { words: LEAD, ownJob: false };
   if (/^its box is still up\b/iu.test(reason)) return { words: "still running on fleetd's computers", ownJob: true };
   return { words: reason, ownJob: false };
@@ -162,19 +155,31 @@ export function waitedWords(ms: number): string {
   return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
 }
 
-/** One wait_ci of an idle agent's reason: its URL, the PR it names (none for an Actions run), whether it waits for the
- * merge, and how far the checks it waits on have got, as the hub last read them. */
+/** One wait_ci of an idle agent's reason: its URL, the PR it names, what it waits for (a PR's merge, a PR's checks, or
+ * an Actions run, which no PR is), and how far the checks it waits on have got, as the hub last read them. A wait the
+ * hub only counted (too many to list) has no URL. */
 export interface CiWait {
   readonly url: string;
   readonly pr?: number | undefined;
-  readonly merge: boolean;
+  readonly kind: "merge" | "checks" | "run";
   readonly progress?: { readonly done: number; readonly total: number } | undefined;
 }
 
-/** The waits a reason names: "waiting on wait_ci for <url>[ (until it merges)| (7 of 12 checks done)], <url>…"
- * (fleetd/src/hub/tasks/still_waits.ts), each with its own state; none for another reason. */
+/** "3 merges, 1 on checks": the waits the hub counted by kind, each one without a URL. */
+const counted = (kinds: string): CiWait[] => {
+  const n = (re: RegExp): number => Number(re.exec(kinds)?.[1] ?? 0);
+  const of = (count: number, kind: CiWait["kind"]): CiWait[] => Array.from({ length: count }, () => ({ url: "", kind }));
+  return [...of(n(/(\d+) merges?\b/u), "merge"), ...of(n(/(\d+) on checks\b/u), "checks"), ...of(n(/(\d+) runs?\b/u), "run")];
+};
+
+/** The waits a reason names: "waiting on wait_ci for <url>[ (until it merges)| (7 of 12 checks done)], <url>…", or
+ * too many to list, "waiting on wait_ci for 4 waits (3 merges, 1 on checks)" (fleetd/src/hub/orders/cards.ts
+ * stillWaitingReason), each with its own state; none for another reason. */
 export function ciWaitsIn(reason: string | undefined): CiWait[] {
-  const m = /^waiting on wait_ci for (.+)$/isu.exec(reason?.trim() ?? "");
+  const text = reason?.trim() ?? "";
+  const many = /^waiting on wait_ci for \d+ waits \(([^)]*)\)$/u.exec(text);
+  if (many !== null) return counted(many[1] ?? "");
+  const m = /^waiting on wait_ci for (.+)$/isu.exec(text);
   if (m === null) return [];
   return (m[1] ?? "").split(/,\s+(?=https?:\/\/)/u).map((part) => {
     const url = part.split(/\s/u)[0] ?? "";
@@ -184,10 +189,34 @@ export function ciWaitsIn(reason: string | undefined): CiWait[] {
     return {
       url,
       ...(pr === null ? {} : { pr: Number(pr[1]) }),
-      merge: /\(until it merges\)/u.test(part),
+      kind: /\(until it merges\)/u.test(part) ? "merge" : pr === null ? "run" : "checks",
       ...(got === null || total <= 0 ? {} : { progress: { done: Math.min(Number(got[1]), total), total } }),
     };
   });
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** "a, b and c". */
+const listed = (parts: readonly string[]): string => (parts.length < 2 ? (parts[0] ?? "") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1) ?? ""}`);
+
+/** An idle agent's wait_ci's in the hover's words: one as what it is ("waiting for its PR's checks, 7 of 12 done", "waiting
+ * for a CI run"), several by kind ("waiting for 2 CI runs", "waiting for 3 PRs to merge and checks on 1 PR"). */
+function ciWaitsWords(waits: readonly CiWait[]): string {
+  const [one] = waits;
+  if (one !== undefined && waits.length === 1) {
+    if (one.kind === "run") return CI_RUN;
+    if (one.kind === "merge") return MERGE;
+    return one.progress === undefined ? PR_CHECKS : `${PR_CHECKS}, ${one.progress.done} of ${one.progress.total} done`;
+  }
+  const merges = waits.filter((w) => w.kind === "merge").length;
+  const checks = waits.filter((w) => w.kind === "checks").length;
+  const runs = waits.filter((w) => w.kind === "run").length;
+  return `waiting for ${listed([
+    ...(merges > 0 ? [`${plural(merges, "PR", "PRs")} to merge`] : []),
+    ...(checks > 0 ? [`checks on ${plural(checks, "PR", "PRs")}`] : []),
+    ...(runs > 0 ? [plural(runs, "CI run", "CI runs")] : []),
+  ])}`;
 }
 
 /** How far a CI wait's checks have got, as its hub last read them: only an agent's one wait's, never another PR's. */
@@ -221,16 +250,19 @@ export function mergeWords(n: number, pr: { readonly state: string; readonly pos
 }
 
 /** A lane's wait_ci's in a few words: one by its PR ("#12 to merge", "#12 checks 7/12") or as a CI run, several as
- * what they are together ("2 PRs to merge", "checks on 2 PRs", "3 CI waits"), never one's state as another's. */
+ * what they are together ("2 PRs to merge", "checks on 2 PRs", "2 CI runs", "3 CI waits"), never one's state as
+ * another's. */
 export function ciWaitWords(waits: readonly CiWait[]): string {
   const [one] = waits;
   if (one !== undefined && waits.length === 1) {
-    if (one.pr === undefined) return "CI run";
-    if (one.merge) return `#${one.pr} to merge`;
-    return one.progress === undefined ? `#${one.pr} checks` : `#${one.pr} checks ${one.progress.done}/${one.progress.total}`;
+    if (one.kind === "run") return "CI run";
+    const pr = one.pr === undefined ? "its PR" : `#${one.pr}`;
+    if (one.kind === "merge") return `${pr} to merge`;
+    return one.progress === undefined ? `${pr} checks` : `${pr} checks ${one.progress.done}/${one.progress.total}`;
   }
-  if (waits.every((w) => w.merge)) return `${waits.length} PRs to merge`;
-  if (waits.every((w) => !w.merge && w.pr !== undefined)) return `checks on ${waits.length} PRs`;
+  if (waits.every((w) => w.kind === "merge")) return `${waits.length} PRs to merge`;
+  if (waits.every((w) => w.kind === "checks")) return `checks on ${waits.length} PRs`;
+  if (waits.every((w) => w.kind === "run")) return `${waits.length} CI runs`;
   return `${waits.length} CI waits`;
 }
 

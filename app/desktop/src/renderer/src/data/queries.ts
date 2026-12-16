@@ -66,9 +66,11 @@ const INVALIDATE_EVERY_MS = 100;
  * POLL_EVERY_MS). */
 const CHECKS_READ_MS = 60_000;
 
-/** Whether an idle lane's reason has a wait_ci on checks, not only merges: "waiting on wait_ci for <url>[ (…)], …"
- * (fleetd/src/hub/tasks/still_waits.ts). */
+/** Whether an idle lane's reason has a wait_ci on checks, not only merges: "waiting on wait_ci for <url>[ (…)], …", or
+ * the waits counted, "… for 4 waits (3 merges, 1 on checks)" (fleetd/src/hub/orders/cards.ts stillWaitingReason). */
 export const waitsOnChecks = (reason: string | undefined): boolean => {
+  const many = /^waiting on wait_ci for \d+ waits \(([^)]*)\)$/u.exec(reason ?? "");
+  if (many !== null) return /\b\d+ (?:on checks|runs?)\b/u.test(many[1] ?? "");
   const m = /^waiting on wait_ci for (.+)$/su.exec(reason ?? "");
   return m !== null && (m[1] ?? "").split(/,\s+(?=https?:\/\/)/u).some((part) => !part.includes("(until it merges)"));
 };
@@ -289,8 +291,11 @@ export const createDataLayer = (
   // An agent waiting on its PR's checks: the hub reads how far they have got each minute (fleetd/src/hub/tasks/ci_wait.ts)
   // and sends no event for it, so while one waits on checks the board reads again each minute, for the agents card's
   // "#3028 checks 9/14". A merge wait moves with the train's own events.
+  // Read loosely: a board read may be partial (a test's fake answers with less than the whole contract).
   const checksWaiting = (query: Query) =>
-    (query.state.data as ToolOutput<"orders_board"> | undefined)?.orders.some((o) => o.lanes.some((l) => l.status === "idle" && waitsOnChecks(l.statusReason)))
+    (query.state.data as { orders?: Partial<ToolOutput<"orders_board">["orders"][number]>[] } | undefined)?.orders?.some((o) =>
+      o.lanes?.some((l) => l.status === "idle" && waitsOnChecks(l.statusReason)),
+    )
       ? CHECKS_READ_MS
       : false;
   queryClient.setQueryDefaults(["call", "orders_board"], { refetchInterval: checksWaiting });
