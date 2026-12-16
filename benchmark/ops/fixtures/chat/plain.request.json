@@ -1,0 +1,17 @@
+{
+  "model": "gpt-6.3-astra",
+  "reasoning_effort": "medium",
+  "stream": false,
+  "messages": [
+    {"role":"system","content":"Synthetic fixture only."},
+    {"role":"developer","content":[{"type":"text","text":"Use the local function."}]},
+    {"role":"user","content":"Echo twice."},
+    {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"text\":\"one\"}"}}]},
+    {"role":"tool","tool_call_id":"call_1","content":"one"}
+  ],
+  "tools": [{"type":"function","function":{
+    "name":"echo","description":"Return text.","strict":true,
+    "parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}
+  }}],
+  "tool_choice": {"type":"function","function":{"name":"echo"}}
+}
