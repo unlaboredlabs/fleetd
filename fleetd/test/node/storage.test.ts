@@ -211,6 +211,28 @@ test("ended scratch drops backed-up clones and siblings but keeps dirty and unpu
   }
 });
 
+test("scratch with a Git file keeps siblings that may hold its repository", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  try {
+    const scratch = join(home.dir, "scratch");
+    const checkout = join(scratch, "checkout");
+    const admin = join(scratch, "admin");
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(admin);
+    writeFileSync(join(checkout, ".git"), "gitdir: ../admin\n");
+    writeFileSync(join(admin, "index"), "only copy");
+    storage.claim(scratch, "scratch", "session:ended");
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
+    expect(readFileSync(join(admin, "index"), "utf8")).toBe("only copy");
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("read-only scratch goes without changing an external hard link or following a directory link", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
