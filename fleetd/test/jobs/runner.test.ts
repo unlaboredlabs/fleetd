@@ -41,19 +41,28 @@ test("failed setup stops the command; output is bounded and background writers c
   expect(result.outputTail).toEndWith("done\n");
 });
 
+test("binary secrets are masked whole without treating incidental bytes as text lines", () => {
+  const secretBase64 = Buffer.from([0, 10, 97, 10, 255]).toString("base64");
+  const setup = `printf '\\000\\na\\n\\377'; echo '${secretBase64}'; echo 'launch successful: 12 tests passed'; exit 19`;
+  const result = run(["python3", "-I", "-c", JOB_RUNNER], { setup, setupSha256: sha256(setup), secretBase64, timeoutSec: 5 });
+  expect(result.outputTail).toBe("*************\nlaunch successful: 12 tests passed\n");
+});
+
 const image = process.env.FLEETD_JOB_TEST_IMAGE;
 const guest = (command: string, timeoutSec: number) => {
   const setup = `
     test "$(id -u)" = 0
     test -z "$FLEETD_SECRET_FILE$GH_TOKEN$GITHUB_TOKEN$FLEETD_AGENT_KEY$BOT_VALUE"
     test "$(cat "$FLEETD_INPUT_DIR/bundle")" = verified
+    echo private > root_output
+    mkdir cache; echo private > cache/blob
     install -m 644 "$FLEETD_INPUT_DIR/bundle" "$FLEETD_WORK_DIR/shared"
     install -m 600 "$FLEETD_INPUT_DIR/bundle" "$FLEETD_WORK_DIR/private"
   `;
   const args = ["docker", "run", "--rm", "-i", "--pull=never", "--cpus=2", "--network=none",
     "-e", "GH_TOKEN=ambient", "-e", "GITHUB_TOKEN=ambient", "-e", "FLEETD_AGENT_KEY=ambient", "-e", "BOT_VALUE=ambient",
     "-v", `${join(import.meta.dir, "../../src/node/jobs/run.py")}:/runner.py:ro`, image!, "sh", "-ec", `
-      umask 077; mkdir /run/job; cd /run/job; cat >input.json
+      mkdir -m 700 /run/job; cd /run/job; cat >input.json
       python3 -I /runner.py --spool <input.json
       test ! -e input.json && test -f heartbeat && test -z "$(find /tmp -name secret -print)"
     `];
@@ -67,6 +76,7 @@ test.if(!!image)("root hands only selected outputs to a user that cannot sudo, w
     test -z "$GH_TOKEN$GITHUB_TOKEN$FLEETD_AGENT_KEY$BOT_VALUE$FLEETD_INPUT_DIR"
     test "$(cat shared)" = verified
     test ! -r private && test ! -r ../inputs/bundle || exit 78
+    test ! -r ../root_output && test ! -r ../cache/blob || exit 81
     command -v sudo >/dev/null
     if sudo -n true 2>/dev/null; then exit 79; fi
     test "$(stat -c '%a:%u' "$FLEETD_SECRET_FILE")" = "600:$(id -u)"

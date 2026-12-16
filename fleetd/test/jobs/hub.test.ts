@@ -98,6 +98,28 @@ test("timeout includes startup, release retries and a late success cannot replac
   expect(released).toEqual([first.jobId, next.jobId]);
 });
 
+test("a hub timeout releases immediately and accepts the delayed guest tail without changing the outcome", async () => {
+  const { hub, clock } = kit;
+  const service = jobs(hub);
+  service.install({ ...port, launch: async (_project, id) => {
+    clock.advance(2000);
+    service.started(id);
+  } });
+  const { jobId } = await service.run(PROJECT, { ...spec, timeoutSec: 10 });
+  clock.advance(8000);
+  await service.sweep();
+  expect(released).toEqual([jobId]);
+  const stopped = service.show(PROJECT, jobId);
+  expect(stopped).toMatchObject({ state: "timed_out", exitCode: null, costUsd: 0.125 });
+  clock.advance(2000);
+  await service.finish(jobId, { state: "timed_out", exitCode: null, outputTail: "progress\n" });
+  const expected = { ...stopped, outputTail: "progress\n" };
+  expect(service.show(PROJECT, jobId)).toEqual(expected);
+  await service.finish(jobId, { state: "succeeded", exitCode: 0, outputTail: "late" });
+  expect(service.list(PROJECT)).toEqual([expected]);
+  expect(released).toEqual([jobId]);
+});
+
 test("a bot variable reaches only the requesting job; not another bot or a later launch", async () => {
   await kit.v.load();
   const service = jobs(kit.hub);

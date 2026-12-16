@@ -27,9 +27,11 @@ def output_tail(output, secret):
         encoded = base64.b64encode(secret)
         wrapped = base64.encodebytes(secret).rstrip(b"\n")
         forms = {secret, encoded, wrapped, wrapped.replace(b"\n", b"\r\n")}
-        for line in secret.splitlines():
-            if line:
-                forms.update((line, base64.b64encode(line)))
+        text = secret.decode("utf-8", "surrogateescape")
+        if all(char.isprintable() or char in "\r\n\t" for char in text):
+            for line in secret.splitlines():
+                if line:
+                    forms.update((line, base64.b64encode(line)))
         for form in sorted(forms, key=len, reverse=True):
             if output.find(form, -TAIL - len(form)) != -1:
                 replacement = b"[redacted]".ljust(len(form), b"*") if len(form) >= 10 else b"*" * len(form)
@@ -81,6 +83,7 @@ def execute(argv, directory, env, deadline, output, keep):
 
 
 def run():
+    os.umask(0o077)
     start = time.monotonic()
     if SPOOL:
         if not os.path.samestat(os.stat("input.json"), os.fstat(0)):

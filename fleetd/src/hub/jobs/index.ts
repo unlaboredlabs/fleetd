@@ -100,10 +100,15 @@ export class Jobs {
   }
 
   async finish(jobId: string, result: JobResult | { state: "cancelled"; exitCode: null; outputTail: "" }): Promise<void> {
+    const outputTail = result.outputTail.slice(-16384);
     const row = this.hub.db.conn.query<Target, (string | number | null)[]>(`UPDATE model_free_jobs
       SET state = ?, stopped_at = ?, exit_code = ?, output_tail = ? WHERE job_id = ? AND stopped_at IS NULL RETURNING ${target}`)
-      .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, result.outputTail.slice(-16384), jobId);
+      .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, outputTail, jobId);
     if (row) await this.release(row);
+    else if (outputTail) {
+      this.hub.db.conn.query("UPDATE model_free_jobs SET output_tail = ? WHERE job_id = ? AND state = 'timed_out' AND output_tail = ''")
+        .run(outputTail, jobId);
+    }
   }
 
   private async release({ jobId, ...project }: Target): Promise<void> {
