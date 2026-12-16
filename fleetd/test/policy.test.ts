@@ -23,7 +23,8 @@ test("a launch waits for a slow policy read and applies its denies", async () =>
     await executor.awaitLive(ref.machineId);
     const policies = new Policies(nodePolicySource(hub, 10), hub.clock);
     expect(await toolRules(policies, ref)).toEqual({ allow: [], deny: ["WebFetch"] });
-    expect(reads).toEqual([reads[0], reads[0]]);
+    expect(reads).toHaveLength(2);
+    expect(new Set(reads).size).toBe(1);
   } finally {
     executor.detach(ref.machineId);
   }
