@@ -28,6 +28,7 @@ CONFIG = HOME / ".fleetd/node/node.json"
 PID = HOME / "node.pid"
 DEVICE = Path.home() / ".config/bench/device.json"
 GUEST_SCRIPT = "/opt/bench/vm_node.py"
+TRIAL_MACHINE = re.compile(r"bench-[a-z0-9-]{1,26}")
 QUIET = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
@@ -109,10 +110,13 @@ class Supervisor:
 
     def machine(self, name):
         status = self.call("fleetd_status")
-        require(not status["projects"], "remove trial bots before managing machines")
-        own = [row for row in status["machines"] if not row.get("runner")]
-        require(not own or (len(own) == 1 and own[0]["machineId"] == name),
-                "another machine in workspace; expected dedicated Bench")
+        require(all(row.get("runner") or TRIAL_MACHINE.fullmatch(row["machineId"]) for row in status["machines"]),
+                "unexpected non-Bench machine in workspace")
+        own = [row for row in status["machines"] if row["machineId"] == name]
+        require(not own or (len(own) == 1 and not own[0].get("runner")), "expected a unique trial machine")
+        require(all(bot["machineId"] != name for bot in status["projects"]), "remove this trial's bot first")
+        if status.get("truncated"):
+            require(not self.call("project_get", machineId=name)["projects"], "remove this trial's bot first")
         return own[0] if own else None
 
     def mint(self, name, output):
@@ -247,7 +251,7 @@ def main(args):
     if args.step == "install":
         return install(args.version, args.sha256)
     name = args.machine
-    require(re.fullmatch(r"bench-[a-z0-9-]{1,26}", name), "expected a unique bench- machine name (max 32 characters)")
+    require(TRIAL_MACHINE.fullmatch(name), "expected a unique bench- machine name (max 32 characters)")
     if args.step == "link":
         return link(name)
     if args.step == "wipe":
@@ -269,7 +273,7 @@ def main(args):
     try:
         Supervisor().unlink(name)
     except Exception:
-        failure = "workspace removal failed; retry unlink after removing bots and checking connectivity"
+        failure = "workspace removal failed; retry unlink after removing this trial's bot and checking connectivity"
     try:
         subprocess.run([*args.transport, "python3", "-I", GUEST_SCRIPT, "wipe", name],
                        stdin=subprocess.DEVNULL, timeout=60, check=True, **QUIET)
