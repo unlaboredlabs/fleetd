@@ -46,16 +46,33 @@ test("a 60 fps takeover fits a 152 ms round trip without dropping the H.264 chai
   }
 });
 
-test("a screen limited to 70% of the minimum budget can recover on timely acks", () => {
+test.each([15, 60])("a %i fps screen limited to 70% of the minimum budget can recover on timely acks", (fps) => {
   const flow = new AckFlow();
   flow.target = MIN_KBPS;
-  for (let seq = 1; seq <= 70; seq++) {
-    const now = (seq * 1000) / 60;
+  for (let seq = 1; seq <= fps * 4; seq++) {
+    const now = (seq * 1000) / fps;
     flow.admit(seq, 720, now);
     flow.sent(seq, now);
     flow.ack(seq, now + 10);
   }
-  expect(flow.target).toBeGreaterThan(MIN_KBPS);
+  expect(flow.target).toBeGreaterThan(MIN_KBPS * 1.2);
+});
+
+test("the opening JPEG and a burst of large video frames keep the chain through the first round trip", () => {
+  const sent: string[] = [];
+  const pongs: (() => void)[] = [];
+  let keys = 0;
+  const lane = new ScreenLane((text, crossed) => {
+    sent.push(text[0]!);
+    pongs.push(crossed);
+  }, () => keys++, () => {});
+  lane.offer({ text: "still", h264: false, key: false });
+  lane.offer({ text: "key", h264: true, key: true });
+  for (const label of "abcdefghi") lane.offer({ text: label.repeat(18_000), h264: true, key: false });
+  expect(keys).toBe(0);
+  expect(sent.join("")).toBe("skabcde");
+  while (pongs.length) pongs.shift()!();
+  expect(sent.join("")).toBe("skabcdefghi");
 });
 
 test("the node pipelines a round trip of video, but a stalled link loses the chain only once and resumes at a key", () => {

@@ -211,7 +211,8 @@ export class AckFlow {
       this.depth.forget(now, this.standingWindow());
       this.network.forget(now, this.standingWindow());
     }
-    const busy = this.sampleStart > 0 && this.sampleAcks >= 8 && this.sampleBytes >= Math.min(65_536, (this.target * 250) / 8);
+    const active = this.sampleStart > 0 && this.sampleAcks >= 8;
+    const busy = active && this.sampleBytes >= Math.min(65_536, (this.target * 250) / 8);
     const span = this.sampleStart ? now - this.sampleStart : 0;
     if (busy && span >= 500) this.goodput = (this.sampleBytes * 8) / span;
     const state = this.level(this.standingAbove(now, this.network, this.networkBase()) + this.unsentAge(now));
@@ -220,7 +221,7 @@ export class AckFlow {
       if (busy && span >= 500) next = Math.min(next, this.goodput * 0.9);
       this.target = Math.max(MIN_KBPS, Math.round(next));
       this.cutAt = this.raisedAt = now;
-    } else if (busy && span >= 1_000 && state === 0 && now - this.raisedAt >= RAISE_EVERY && now - this.cutAt >= 2_000) {
+    } else if (active && span >= 1_000 && state === 0 && now - this.raisedAt >= RAISE_EVERY && now - this.cutAt >= 2_000) {
       this.target = Math.min(START_KBPS, Math.round(this.target * 1.1));
       this.raisedAt = now;
     }
