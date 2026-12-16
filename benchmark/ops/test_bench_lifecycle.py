@@ -2,6 +2,7 @@
 
 import base64
 from hashlib import sha256
+import http.client
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -126,7 +128,7 @@ class LifecycleTest(unittest.TestCase):
         self.bridge.activate.assert_called_once_with(2)
         self.bridge.drain.assert_called_once_with(11)
 
-    def relay_trial(self, api):
+    def relay_trial(self, api, truncated=False):
         relay = duplex.RelayTest()
         self.addCleanup(relay.doCleanups)
         relay.setUp()
@@ -150,13 +152,50 @@ class LifecycleTest(unittest.TestCase):
             endpoint.bind(('127.0.0.1', 0))
             return endpoint
 
+        def chat(leaf, net, plan, check, started):
+            code = self.exec_tool(leaf, net, plan, check, started)
+            relay.port = urlsplit(plan['env']['OPENAI_BASE_URL']).port
+            relay.token = plan['env']['OPENAI_API_KEY']
+            plain = plan['args'] == ['first']
+            mode = 'plain' if plain else 'stream'
+            request = (duplex.CHAT / f'{mode}.request.json').read_bytes()
+            forbidden = json.loads(request)
+            if plain:
+                forbidden['temperature'] = 0
+            else:
+                del forbidden['stream_options']
+            self.assertEqual(relay.http(duplex.CHAT_PATH, forbidden)[0], 403)
+            if truncated and not plain:
+                relay.chat_reply = 'text/event-stream', (duplex.CHAT / 'cancel.response.sse').read_bytes()
+                with self.assertRaises((OSError, http.client.HTTPException)):
+                    relay.http(duplex.CHAT_PATH, request)
+                self.assertTrue(self.cancelled.wait(1))
+                return code
+            reply = (duplex.CHAT / ('plain.response.json' if plain else 'stream.response.sse')).read_bytes()
+            relay.chat_reply = ('application/json' if plain else 'text/event-stream'), reply
+            self.assertEqual(relay.http(duplex.CHAT_PATH, request), (200, reply))
+            return code
+
         self.parent.network.side_effect = listen
+        if api == 'chat':
+            self.launch.side_effect = chat
+        if truncated:
+            with self.assertRaises((RuntimeError, TimeoutError)):
+                self.run_trial()
+            self.assertNotIn('drain', relay.kinds())
+            self.assertFalse(self.journal.sealed)
+            self.assertEqual(self.journal.checkpoint()['coverage'], 'unknown')
+            return
         self.assertTrue(self.run_trial()['sealed'])
-        self.assertEqual(relay.kinds(), ['hello', 'assign', 'retire', 'assign', 'retire', 'closure', 'drain'])
+        request = ['request', 'body', 'requestEnd'] if api == 'chat' else []
+        self.assertEqual(relay.kinds(), ['hello'] + ['assign', *request, 'retire'] * 2 + ['closure', 'drain'])
         self.assertEqual([frame['data']['api'] for frame in relay.frames if frame['type'] == 'assign'], [api, api])
 
     def test_chat_assigned_retired_and_verified_closure(self):
         self.relay_trial('chat')
+
+    def test_chat_repair_missing_usage_cannot_seal(self):
+        self.relay_trial('chat', truncated=True)
 
     def test_responses_assigned_retired_and_verified_closure(self):
         self.relay_trial('codex')
