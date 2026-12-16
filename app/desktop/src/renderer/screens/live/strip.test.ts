@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentLane, PrRef } from "./contracts";
 import { tickFor } from "./AgentRows";
 import { heightsOf, levelOf } from "./PixelStrip";
-import { doingWords, sparkAt, stripHeadline, stripOf } from "./strip";
-import { checksProgress, mergeWords } from "./waits";
+import { doingWords, selectStrip, sparkAt, stripHeadline, stripOf } from "./strip";
+import { checksProgress, idleWords, mergeWords } from "./waits";
 
 const lane = (over: Partial<AgentLane> & Pick<AgentLane, "laneId" | "status">): AgentLane => ({ role: "implementer", title: over.laneId, ...over });
 const line = (words: string, machine?: string) => ({ words, ...(machine === undefined ? {} : { machine }), tone: "quiet", thinking: false }) as never;
@@ -28,16 +28,44 @@ describe("stripOf", () => {
   });
 
   it("words a wait and carries its checks' progress from the hub's reason", () => {
-    const s = stripOf([lane({ laneId: "c", status: "idle", statusReason: "waiting on wait_ci for https://github.com/a/b/pull/3028; 9 of 14 checks done" })]);
+    const s = stripOf([lane({ laneId: "c", status: "idle", statusReason: "waiting on wait_ci for https://github.com/a/b/pull/3028 (9 of 14 checks done)" })]);
     const a = s.lanes[0];
     expect(a?.doing).toBe("#3028 checks 9/14");
     expect(a?.progress).toEqual({ done: 9, total: 14 });
   });
 
-  it("puts a merge wait where the train has its PR", () => {
-    const pr = { number: 3031, state: "queued", position: 1, reviewsDone: 0, reviewsNeeded: 0 } as unknown as PrRef;
-    const s = stripOf([lane({ laneId: "m", status: "idle", statusReason: "waiting on wait_ci for https://github.com/a/b/pull/3031 until it merges" })], [pr]);
-    expect(s.lanes[0]?.doing).toBe("#3031 2nd in line");
+  it("puts a merge wait where the train has that very PR, not another repo's of the same number", () => {
+    const pr = (repo: string, position: number) => ({ number: 3031, url: `https://github.com/${repo}/pull/3031`, state: "queued", position }) as unknown as PrRef;
+    const reason = "waiting on wait_ci for https://github.com/a/b/pull/3031 (until it merges)";
+    expect(stripOf([lane({ laneId: "m", status: "idle", statusReason: reason })], [pr("a/other", 0), pr("a/b", 1)]).lanes[0]?.doing).toBe("#3031 2nd in line");
+    expect(stripOf([lane({ laneId: "m", status: "idle", statusReason: reason })], [pr("a/other", 0)]).lanes[0]?.doing).toBe("#3031 to merge");
+  });
+
+  it("never gives one wait's state or progress to another PR", () => {
+    const mixed = stripOf([lane({ laneId: "x", status: "idle", statusReason: "waiting on wait_ci for https://github.com/o/r/pull/42 (3 of 10 checks done), https://github.com/o/r/pull/43 (until it merges)" })]).lanes[0];
+    expect(mixed?.doing).toBe("2 CI waits");
+    expect(mixed?.progress).toBeUndefined();
+    const checks = stripOf([lane({ laneId: "y", status: "idle", statusReason: "waiting on wait_ci for https://github.com/o/r/pull/7 (7 of 12 checks done), https://github.com/o/r/pull/8 (1 of 3 checks done)" })]).lanes[0];
+    expect(checks?.doing).toBe("checks on 2 PRs");
+    expect(checks?.progress).toBeUndefined();
+    const run = stripOf([lane({ laneId: "z", status: "idle", pr: { number: 9 } as PrRef, statusReason: "waiting on wait_ci for https://github.com/o/r/actions/runs/123" })]).lanes[0];
+    expect(run?.doing).toBe("CI run");
+  });
+
+  it("times an agent parked at its usage limit from when the pause began", () => {
+    const a = stripOf([lane({ laneId: "p", status: "parked", live: { laneId: "p", status: "parked", activity: { since: "2026-12-16T10:00:00Z", activity: { kind: "retrying" } } } as never })]).lanes[0];
+    expect(a?.doing).toBe("usage limit");
+    expect(a?.since).toBe(Date.parse("2026-12-16T10:00:00Z"));
+  });
+
+  it("counts the agents a card leaves off, and says so", () => {
+    const project = { machineId: "m", projectId: "p" };
+    const lanes = Array.from({ length: 12 }, (_, i) => lane({ laneId: `T${i + 1}`, status: "queued" }));
+    const order = { workstreamId: "W1", projectRef: project, total: 14, settled: 1, lanes, prs: [] };
+    const strip = selectStrip(project)({ fresh: true, orders: { W1: order }, live: { lanes: {}, ended: {} }, machines: {}, details: {} } as never);
+    expect(strip?.agents).toBe(13);
+    expect(strip?.more).toBe(1);
+    expect(strip === undefined ? "" : stripHeadline(strip)).toBe("12 waiting, 1 more");
   });
 
   it("keeps a working agent's sparkline with its end, and none for one waiting", () => {
@@ -54,7 +82,10 @@ describe("stripOf", () => {
 describe("sparkAt", () => {
   const spark = { endAt: 10_000, samples: [1, 2, 3, 4] };
   it("is the last buckets as the hub sent them", () => expect(sparkAt(spark, 10_500, 3)).toEqual([2, 3, 4]));
-  it("slides on by the buckets gone since, quiet ones empty", () => expect(sparkAt(spark, 14_100, 3)).toEqual([2, 0, 0]));
+  it("slides on by the buckets gone since: the oldest go out, quiet ones come in", () => {
+    expect(sparkAt(spark, 14_100, 3)).toEqual([4, 0, 0]);
+    expect(sparkAt({ endAt: 10_000, samples: [0, 0, 0, 16] }, 12_000, 3)).toEqual([0, 16, 0]);
+  });
   it("runs down to flat long after", () => expect(sparkAt(spark, 99_000, 3)).toEqual([0, 0, 0]));
 });
 
@@ -70,14 +101,22 @@ describe("doingWords", () => {
 
 describe("waits", () => {
   it("reads checks progress", () => {
-    expect(checksProgress("waiting on wait_ci for x; 8 of 15 checks done")).toEqual({ done: 8, total: 15 });
-    expect(checksProgress("waiting on wait_ci for x")).toBeUndefined();
+    expect(checksProgress("waiting on wait_ci for https://github.com/o/r/pull/1 (8 of 15 checks done)")).toEqual({ done: 8, total: 15 });
+    expect(checksProgress("waiting on wait_ci for https://github.com/o/r/pull/1")).toBeUndefined();
+    expect(checksProgress("waiting on wait_ci for https://github.com/o/r/pull/1 (8 of 15 checks done), https://github.com/o/r/pull/2")).toBeUndefined();
+  });
+  it("words the waits in full", () => {
+    expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1 (8 of 15 checks done)").words).toBe("waiting for its PR's checks, 8 of 15 done");
+    expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1 (until it merges)").words).toBe("waiting for its PR to merge");
+    expect(idleWords("waiting on wait_ci for https://github.com/o/r/pull/1, https://github.com/o/r/pull/2 (until it merges)").words).toBe("waiting for its PRs' checks and merge");
+    expect(idleWords("waiting on wait_ci for https://github.com/o/r/actions/runs/5").words).toBe("waiting for a CI run");
   });
   it("words a PR on the train", () => {
-    const pr = (state: string, more: object = {}) => ({ state, reviewsDone: 1, reviewsNeeded: 2, ...more });
+    const pr = (state: string, more: object = {}) => ({ state, ...more });
     expect(mergeWords(7, undefined)).toEqual({ words: "#7 to merge" });
     expect(mergeWords(7, pr("queued", { position: 0 })).words).toBe("#7 next to merge");
-    expect(mergeWords(7, pr("reviewing"))).toEqual({ words: "#7 in review 1/2", progress: { done: 1, total: 2 } });
+    // No count of reviews: the board's isn't the round's reviewers.
+    expect(mergeWords(7, pr("reviewing"))).toEqual({ words: "#7 in review" });
     expect(mergeWords(7, pr("merging")).words).toBe("#7 merging");
   });
 });

@@ -43,7 +43,22 @@
 .pr:hover {
   text-decoration: underline;
 }
+/* The agents the board left off, past the rows: a way to the panel's list, in the head's quiet words. */
+.more {
+  all: unset;
+  grid-column: 1 / -1;
+  justify-self: start;
+  cursor: pointer;
+  margin: var(--space-1) 0 0 calc(31px + var(--space-3));
+  font-size: var(--text-xs);
+  color: var(--faint);
+  border-radius: var(--radius-sm);
+}
+.more:hover {
+  color: var(--text);
+}
 .lane:focus-visible,
+.more:focus-visible,
 .all:focus-visible,
 .pr:focus-visible {
   outline: 2px solid var(--focus);

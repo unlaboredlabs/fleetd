@@ -72,6 +72,13 @@ export function Lanes({ id, project, strip, onOpened }: { id: string; project: P
             ))}
           </Group>
         ))}
+        {strip.more > 0 ? (
+          <Tooltip content="The board lists only so many: the panel's agents list has them all">
+            <a className={s.more} href={agentHref(project, null)} onClick={onOpened}>
+              {strip.more} more {strip.more === 1 ? "agent" : "agents"}
+            </a>
+          </Tooltip>
+        ) : null}
       </div>
     </div>
   );

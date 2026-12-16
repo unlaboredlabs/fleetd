@@ -7,7 +7,7 @@ import type { DataState } from "../../src/data/store";
 import type { AgentLane, AgentRole, PrRef } from "./contracts";
 import { projectKey } from "./lanes";
 import { parseMs } from "./format";
-import { checksProgress, mergeWords, waitWords } from "./waits";
+import { ciWaitsIn, isPrOf, mergeWords, waitWords } from "./waits";
 import { describe, isChecker, isFinal, isWorking, onOfflineMachine, type Line } from "./words";
 
 export interface ProjectRef {
@@ -63,7 +63,7 @@ export interface StripAgent {
   readonly doing: string;
   /** What it waits on, in a few words ("#3031 to merge", "lead's answer"); absent while it works. */
   readonly waitsOn?: string | undefined;
-  /** How far what it waits on has got, where that is known: its PR's checks, its PR's reviews on the train. */
+  /** How far what it waits on has got, where that is known: its one PR's checks. */
   readonly progress?: { readonly done: number; readonly total: number } | undefined;
   /** Its work over the last minute while it works: the hub's sparkline, 2 s buckets oldest first, the last ending at
    * `endAt` (epoch ms, the hub's clock). */
@@ -89,6 +89,9 @@ export interface Strip {
   readonly prs: readonly number[];
   /** Every agent counted, those waiting on you first, then at work, on hold and queued; the board's order within. */
   readonly lanes: readonly StripAgent[];
+  /** Agents still in play that the board left off its cards (a card lists 12, a big board 4): counted, not rowed; the
+   * panel's agents list has them. */
+  readonly more: number;
 }
 
 /** How many of the hub's sparkline buckets a row draws: the last 16 seconds. */
@@ -98,10 +101,9 @@ const SPARK_MS = 2000;
 /** The last `cols` buckets as of `now`: the hub's sparkline slid on by the buckets gone since it ended, so an agent
  * gone quiet runs down to a flat line between frames rather than freezing. */
 export const sparkAt = (spark: { readonly endAt: number; readonly samples: readonly number[] }, now: number, cols: number = SPARK_COLS): number[] => {
+  // Oldest first: the buckets gone since go in empty on the right, the oldest go out on the left.
   const gone = Math.max(0, Math.floor((now - spark.endAt) / SPARK_MS));
-  const kept = gone >= spark.samples.length ? [] : spark.samples.slice(0, spark.samples.length - gone);
-  const all = [...kept, ...Array.from({ length: Math.min(gone, cols) }, () => 0)];
-  return all.slice(-cols);
+  return [...spark.samples, ...Array.from({ length: Math.min(gone, cols) }, () => 0)].slice(-cols);
 };
 
 /** A step's words, shortened for a row: the kind of work, never its command or file (the hint has those). */
@@ -143,13 +145,24 @@ const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefine
   const line = describe(l, onOfflineMachine(l, machine));
   const working = isWorking(l.status);
   const wait = working ? undefined : waitWords(l, line);
-  const merging = wait === undefined ? null : /^#(\d+) to merge$/u.exec(wait);
-  const merge = merging === null ? undefined : mergeWords(Number(merging[1]), prs.find((p) => p.number === Number(merging[1])));
+  // Its one wait_ci, if that is all it waits on: a merge put where the train has that very PR (by its URL: another
+  // repo's PR of the same number isn't it), checks with their own progress.
+  const waits = l.status === "idle" ? ciWaitsIn(l.statusReason) : [];
+  const one = waits.length === 1 ? waits[0] : undefined;
+  const merge =
+    one?.merge === true && one.pr !== undefined
+      ? mergeWords(one.pr, prs.find((p) => isPrOf(p, one)))
+      : wait !== undefined && waits.length === 0 && l.pr !== undefined && wait === `#${l.pr.number} to merge`
+        ? mergeWords(l.pr.number, l.pr)
+        : undefined;
   const waitsOn = merge?.words ?? wait;
-  const progress = merge !== undefined ? merge.progress : wait !== undefined && / checks\b/u.test(wait) ? checksProgress(l.statusReason) : undefined;
+  const progress = one?.merge === false ? one.progress : undefined;
   const sparkEnd = working ? parseMs(l.live?.spark?.endAt) : undefined;
   const samples = sparkEnd === undefined ? undefined : l.live?.spark?.samples;
-  const since = isWorking(l.status) ? parseMs(l.startedAt) : (line.since ?? parseMs(l.waitingSince));
+  // Parked at a usage limit: since the pause began, as the live feed has it.
+  const since = isWorking(l.status)
+    ? parseMs(l.startedAt)
+    : (line.since ?? parseMs(l.waitingSince) ?? (l.status === "parked" ? parseMs(l.live?.activity?.since) : undefined));
   return {
     laneId: l.laneId,
     role: l.role,
@@ -171,16 +184,22 @@ const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefine
 };
 
 /** `machine`: a machine's status by its id, so an agent on one offline says so (words.ts onOfflineMachine). */
-export const stripOf = (lanes: readonly AgentLane[], prs: readonly PrRef[] = [], machine: (machineId: string) => string | undefined = () => undefined): Strip => {
+export const stripOf = (
+  lanes: readonly AgentLane[],
+  prs: readonly PrRef[] = [],
+  machine: (machineId: string) => string | undefined = () => undefined,
+  more = 0,
+): Strip => {
   const agents = lanes
     .map((l) => agentOf(l, machine, prs))
     .map((a, i) => ({ a, i }))
     .sort((x, y) => ORDER[x.a.group] - ORDER[y.a.group] || x.i - y.i)
     .map(({ a }) => a);
-  return { ...counts(lanes, prs), lanes: agents };
+  const c = counts(lanes, prs);
+  return { ...c, agents: c.agents + more, lanes: agents, more };
 };
 
-const counts = (lanes: readonly AgentLane[], prs: readonly PrRef[]): Omit<Strip, "lanes"> => ({
+const counts = (lanes: readonly AgentLane[], prs: readonly PrRef[]): Omit<Strip, "lanes" | "more"> => ({
   agents: lanes.length,
   working: lanes.filter((l) => isWorking(l.status)).length,
   waiting: lanes.filter((l) => l.status === "idle" || l.status === "queued" || l.status === "parked").length,
@@ -202,6 +221,7 @@ export const stripHeadline = (s: Strip): string => {
     ...(attention > 0 ? [`${attention} ${attention === 1 ? "needs" : "need"} you`] : []),
     ...count(s.lanes.filter((a) => a.group === "working").length, "working", "working"),
     ...count(s.lanes.filter((a) => a.group === "waiting").length, "waiting", "waiting"),
+    ...count(s.more, "more", "more"),
   ].join(", ");
 };
 
@@ -218,6 +238,12 @@ export const stripPrs = (prs: readonly number[]): Array<string | number> => {
   if (rest > 0) out.push(` and ${rest} more`);
   return out;
 };
+
+/** How many of a project's agents in play its cards leave off: each card's unsettled lanes past those it lists. */
+const leftOut = (s: DataState, key: string): number =>
+  Object.values(s.orders ?? {})
+    .filter((o) => projectKey(o.projectRef) === key)
+    .reduce((n, o) => n + Math.max(0, o.total - o.settled - o.lanes.length), 0);
 
 const sameStrip = (a: Strip, b: Strip): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -236,7 +262,7 @@ export const selectStrip = (project: ProjectRef): ((s: DataState) => Strip | und
   selector = (s: DataState) => {
     const w = work(s);
     if (w === undefined) return undefined;
-    const next = stripOf(shownLanes(w), w.prs, (m) => s.machines[m]?.status);
+    const next = stripOf(shownLanes(w), w.prs, (m) => s.machines[m]?.status, leftOut(s, key));
     if (last !== undefined && sameStrip(last, next)) return last;
     last = next;
     return next;

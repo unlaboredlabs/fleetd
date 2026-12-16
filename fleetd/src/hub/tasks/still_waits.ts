@@ -26,10 +26,13 @@ export function stillWaiting(db: Database, now: string): Map<string, { task: Tas
     out.set(task.taskId, {
       task,
       waits: {
-        ci: ci.get(task.taskId) ?? [],
+        // Each wait's checks' progress beside its own URL: "<url> (7 of 12 checks done)".
+        ci: (ci.get(task.taskId) ?? []).map((label) => {
+          const got = progress.get(task.taskId)?.get(label);
+          return got === undefined ? label : `${label} (${got})`;
+        }),
         ...(monitor ? { watching: monitor.watching } : {}),
         ...(asked.has(task.taskId) ? { asked: true as const } : {}),
-        ...(progress.has(task.taskId) ? { progress: progress.get(task.taskId) } : {}),
       },
     });
   }

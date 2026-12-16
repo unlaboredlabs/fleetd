@@ -63,11 +63,10 @@ test("a done task waiting on its PR's checks says how far they have got, as the 
     wait(unread, "https://github.com/acme/app/pull/9", null);
 
     const still = stillWaiting(db, at);
-    expect(still.get(read)?.waits.progress).toBe("8 of 15 checks done");
+    // Each wait's own progress beside its URL, never summed over another PR's.
     expect(stillWaitingReason(still.get(read)!.waits)).toBe(
-      "waiting on wait_ci for https://github.com/acme/app/pull/7, https://github.com/acme/app/pull/8; 8 of 15 checks done",
+      "waiting on wait_ci for https://github.com/acme/app/pull/7 (7 of 12 checks done), https://github.com/acme/app/pull/8 (1 of 3 checks done)",
     );
-    expect(still.get(unread)?.waits.progress).toBeUndefined();
     expect(stillWaitingReason(still.get(unread)!.waits)).toBe("waiting on wait_ci for https://github.com/acme/app/pull/9");
   } finally {
     done();

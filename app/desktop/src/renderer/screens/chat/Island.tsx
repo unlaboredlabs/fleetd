@@ -216,6 +216,12 @@ function Fleet({ strip }: { strip: Strip }) {
           <span className={s.word}>waiting</span>
         </span>
       ) : null}
+      {strip.more > 0 ? (
+        <span className={s.part}>
+          <span className={s.count}>{strip.more}</span>
+          <span className={s.word}>more</span>
+        </span>
+      ) : null}
     </span>
   );
 }

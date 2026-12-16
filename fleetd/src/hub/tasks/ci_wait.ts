@@ -133,17 +133,18 @@ export function openCiWaits(db: Database, except?: string): Map<string, string[]
 }
 
 
-/** How far each task's CI waits' checks have got, by task id, as last read: "7 of 12 checks done", the waits' summed.
- * A task with no running checks read yet has none. */
-export function ciProgress(db: Database): Map<string, string> {
-  const sums = new Map<string, [number, number]>();
+/** How far each task's CI waits' checks have got, by task id, then by the wait's URL, as last read: "7 of 12 checks
+ * done". A wait with no running checks read yet, or on a merge, has none. */
+export function ciProgress(db: Database): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
   for (const w of ciWaits(db)) {
     const m = /^(\d+)\/(\d+)$/u.exec(w.progress ?? "");
     if (m === null || w.merged !== null) continue;
-    const [d, t] = sums.get(w.task_id) ?? [0, 0];
-    sums.set(w.task_id, [d + Number(m[1]), t + Number(m[2])]);
+    const byUrl = out.get(w.task_id) ?? new Map<string, string>();
+    byUrl.set(w.url, `${m[1]} of ${m[2]} checks done`);
+    out.set(w.task_id, byUrl);
   }
-  return new Map([...sums].map(([taskId, [d, t]]) => [taskId, `${d} of ${t} checks done`]));
+  return out;
 }
 
 /** Keeps how far a CI wait's checks have got, when it moved: the apps say it while the task waits. */

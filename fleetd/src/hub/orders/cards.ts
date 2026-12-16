@@ -54,14 +54,12 @@ export type Lookups = {
 };
 
 /** What an ended task still waits on, which wakes it by itself: its open wait_ci's (each a URL, "(until it merges)"
- * for a merge), a Monitor of its own (what each watches, as it described it), if one may still fire, and an `ask_lead`
+ * for a merge, "(7 of 12 checks done)" for checks read running), a Monitor of its own (what each watches, as it described it), if one may still fire, and an `ask_lead`
  * question no message has answered yet (`asked`). */
 export type StillWaits = {
   readonly ci: readonly string[];
   readonly watching?: readonly string[] | undefined;
   readonly asked?: true | undefined;
-  /** How far its CI waits' checks have got, as last read ("7 of 12 checks done"). */
-  readonly progress?: string | undefined;
 };
 
 /** What a still-waiting lane says it waits on, in the lead's terms (the cloud's `upReason` words for a Monitor): its
@@ -73,7 +71,7 @@ export function stillWaitingReason(w: StillWaits): string {
     const named = w.watching.map((x) => `"${x}"`).join(", ");
     return `waiting on its Monitor${named ? ` ${named}` : ""}`;
   }
-  return `waiting on wait_ci for ${w.ci.join(", ")}${w.progress === undefined ? "" : `; ${w.progress}`}`;
+  return `waiting on wait_ci for ${w.ci.join(", ")}`;
 }
 
 export const text = (s: string, max: number) => jsPrefix(s, max);

@@ -1,7 +1,7 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDataLayer, type HubApi } from "./queries";
-import { card, event, live, snapshot } from "./fixtures.test-util";
+import { card, event, lane, live, snapshot } from "./fixtures.test-util";
 import type { HubFrame } from "../../../shared/hub";
 
 const fakeHub = () => {
@@ -90,5 +90,20 @@ describe("data layer", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(layer.store.getState().orders?.["W1"]?.state).toBe("stopped");
     stop();
+  });
+
+  it("reads the board again each minute while an agent waits on its PR's checks, not while it waits only on merges", () => {
+    const layer = createDataLayer(fakeHub().hub);
+    // The interval the board's query reads again at, given what it last answered (react-query runs no timers without a
+    // window, so this asks the query's own option rather than waiting on one).
+    const every = (statusReason: string): unknown => {
+      const data = { ...board, orders: [card("W1", { lanes: [{ ...lane("T1", "idle"), statusReason }] })] };
+      const interval = layer.queryClient.getQueryDefaults(["call", "orders_board", {}]).refetchInterval;
+      return typeof interval === "function" ? interval({ state: { data } } as never) : interval;
+    };
+    expect(every("waiting on wait_ci for https://github.com/o/r/pull/7 (until it merges), https://github.com/o/r/pull/8 (3 of 9 checks done)")).toBe(60_000);
+    expect(every("waiting on wait_ci for https://github.com/o/r/pull/8")).toBe(60_000);
+    expect(every("waiting on wait_ci for https://github.com/o/r/pull/7 (until it merges)")).toBe(false);
+    expect(every("waiting on its lead's answer")).toBe(false);
   });
 });
