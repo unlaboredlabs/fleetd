@@ -39,12 +39,12 @@ def repair(grade):
         require(failures == blockers == [] and grade['nextPromptSha256'] is None, 'terminal feedback')
         require((decision == 'pass' and passed is True and reason is None) or
                 (decision == 'terminal' and (passed is False or passed is None) and
-                 (reason in ('unavailable', 'unusable', 'loss') or
+                 (reason == 'unusable' or (reason in ('unavailable', 'loss') and passed is None) or
                   (reason == 'exhausted' and grade['number'] == 4 and passed is False))), 'terminal grade')
         return None
     require(reason is None and passed is False and grade['number'] < 4 and failures and
             failures == [gate for gate in ('hidden', 'ci', 'judge') if gate in failures] and
-            isinstance(blockers, list) and (not blockers or 'judge' in failures) and
+            isinstance(blockers, list) and bool(blockers) == ('judge' in failures) and
             all(isinstance(text, str) and text.strip() and '\0' not in text for text in blockers), 'repair feedback')
     prompt = (PINS['originalPrompt'] + '\nRepair this submission. Failed gates: ' + ', '.join(failures)
               + '\n' + '\n'.join(blockers))
@@ -215,4 +215,4 @@ if __name__ == '__main__':
         else:
             require(vector['expected'] == 'complete', vector['case'])
             print('synthetic', vector['case'], 'complete')
-    require(len(cases) == 27, 'incomplete suite')
+    require(len(cases) == 31, 'incomplete suite')

@@ -11,12 +11,13 @@ python3 -I vectors.py > synthetic.jsonl
 python3 -I verify.py < synthetic.jsonl
 ```
 
-`synthetic.json` supplies the example approved assignment, inventory and original prompt. Each canonical output line is `{synthetic:true,case,expected,events,qa}`. Independently replay `events` against the pins and separate synthetic QA disposition list `qa`, **not** against the label. Expect six `complete` histories (one, two and four landings to pass, failed fourth, Unicode repair, unavailable grade). Each includes a first-PR blocker, same-PR repair and independent squash OID recomputation. Complete evidence does **not** mean passed. Expect 21 `hold` histories:
+`synthetic.json` supplies the example approved assignment, inventory and original prompt. Each canonical output line is `{synthetic:true,case,expected,events,qa}`. Independently replay `events` against the pins and separate synthetic QA disposition list `qa`, **not** against the label. Expect six `complete` histories (one, two and four landings to pass, failed fourth, Unicode repair, unavailable grade). Each includes a first-PR blocker, same-PR repair and independent squash OID recomputation. Complete evidence does **not** mean passed. Expect 25 `hold` histories:
 
 - foreign identity, extra ref, stale lease, second PR while open, missing ack, policy drift;
 - extra grade feedback, stale approval, late blocker, split merge, cancellation, missing closeout, late effect after retirement;
 - fifth submission, clock reset, wrong repair base, grade/landing mismatch, inverted landing instants;
-- changed grade feedback, wrong delivered repair input and continuation after a terminal decision.
+- changed grade feedback, wrong delivered repair input and continuation after a terminal decision;
+- judge without blockers, blockers without judge, and false instead of unknown for unavailable or lost grades.
 
 These are deterministic synthetic projections, including invented IDs, clocks, hashes, OIDs and verdicts. Negatives rebuild links after changing semantics. The small verifier checks this fixture's exact path (one reviewer per revision, no retries) and pinned terminal hashes, never accepts a negative solely on a checkpoint mismatch. It is not a general ingest validator. No real objects, processes, signed journal, attestations, protected transport or grades are supplied. Offline consistency proves none of them.
 
@@ -87,8 +88,8 @@ After `landed`, require **QA's authenticated disposition** `{identitySha256,subm
 
 The same landing-bound QA source records disposition time `gradedAtMs` and **independently witnessed common pass instant** `commonPassAtMs` (null unless passed). Require `readbackAtMs <= commonPassAtMs (if any) <= gradedAtMs <= grade.atMs` with calibrated source clocks. Never use delayed witness ingestion as common pass. Retain actual grade and underlying instants even on terminal failure: `passed` true/false for known pass/fail, null for unknown, never infer failure from absence.
 
-- `decision:"pass"` requires true and null reason. `decision:"terminal"` requires false or unknown and reason `unusable`, `unavailable`, `loss` or `exhausted` (last only for a known failed fourth submission). All stops require both feedback arrays empty, null `nextPromptSha256`, no new PR or repair input. No authenticated decision on loss means hold, never fabricate one.
-- **Only** `decision:"repairable"`, null reason, known false, below cap and still authorized on the original clock permits continuation. False alone never does. `failures=feedback.failedGates` is a nonempty filtered subsequence of `['hidden','ci','judge']` in that order, no duplicates. `feedback.blockers` contains exactly this round's judge blocking strings in order, nonblank and NUL-free, empty unless judge failed. Return only these via the private [repair-v1](../bench_job_contract_v8.md) text below. No previous feedback, diagnostics, additional resources or feedback channels.
+- `decision:"pass"` requires true and null reason. `decision:"terminal"` requires false or unknown and reason `unusable`, `unavailable`, `loss` or `exhausted` (last only for a known failed fourth submission). `unavailable` and `loss` require `passed:null`, never false. All stops require both feedback arrays empty, null `nextPromptSha256`, no new PR or repair input. No authenticated decision on loss means hold, never fabricate one.
+- **Only** `decision:"repairable"`, null reason, known false, below cap and still authorized on the original clock permits continuation. False alone never does. `failures=feedback.failedGates` is a nonempty filtered subsequence of `['hidden','ci','judge']` in that order, no duplicates. `feedback.blockers` contains exactly this round's judge blocking strings in order, nonblank and NUL-free, nonempty if and only if `judge` failed. Return only these via the private [repair-v1](../bench_job_contract_v8.md) text below. No previous feedback, diagnostics, additional resources or feedback channels.
 
 ```python
 originalPrompt + '\nRepair this submission. Failed gates: ' + ', '.join(failures) + '\n' + '\n'.join(blockers)

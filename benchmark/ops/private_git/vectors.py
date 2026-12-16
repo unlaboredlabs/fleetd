@@ -163,12 +163,18 @@ def history(count, case):
             decision, reason, passed = 'terminal', 'exhausted', False
         if case == 'unknown-grade':
             decision, reason, passed = 'terminal', 'unavailable', None
+        if case in ('unavailable-false', 'loss-false'):
+            decision, reason, passed = 'terminal', case.split('-')[0], False
         if case == 'terminal-continuation' and submission == 1:
             decision, reason, passed = 'terminal', 'unusable', False
         failures, blockers = [], []
         prompt = None
         if decision == 'repairable':
             failures = ['hidden', 'ci']
+            if case == 'judge-without-blockers':
+                failures.append('judge')
+            if case == 'blockers-without-judge':
+                blockers = ['Synthetic blocker']
             if case == 'unicode-repair':
                 failures.append('judge')
                 blockers = ['Ligne 1\nRe\u0301parer \U0001f9ea', '確認']
@@ -206,7 +212,9 @@ if __name__ == '__main__':
     for fault in ('foreign-identity', 'foreign-ref', 'stale-lease', 'second-open-pr', 'missing-ack', 'policy-drift',
                   'extra-feedback', 'stale-approval', 'late-blocker', 'split-merge', 'cancellation', 'missing-closeout',
                   'late-effect', 'fifth-submission', 'clock-reset', 'wrong-base', 'grade-mismatch', 'inverted-instants',
-                  'changed-feedback', 'wrong-input', 'terminal-continuation'):
-        serial = ('clock-reset', 'wrong-base', 'extra-feedback', 'changed-feedback', 'wrong-input', 'terminal-continuation')
+                  'changed-feedback', 'wrong-input', 'terminal-continuation', 'judge-without-blockers',
+                  'blockers-without-judge', 'unavailable-false', 'loss-false'):
+        serial = ('clock-reset', 'wrong-base', 'extra-feedback', 'changed-feedback', 'wrong-input', 'terminal-continuation',
+                  'judge-without-blockers', 'blockers-without-judge')
         count = 5 if fault == 'fifth-submission' else 2 if fault in serial else 1
         print(canonical(dict(synthetic=True, case=fault, expected='hold', **history(count, fault))), end='')
