@@ -38,6 +38,10 @@ export async function changeDetail(git: Git, baseRef: string, head = "HEAD"): Pr
   const diff = stats(ours);
   const paths = new Set([...diff.map((file) => file.path), ...untracked.split("\0").filter(Boolean)]);
   const landed = stats(upstream).filter((file) => paths.has(file.path));
-  await Promise.all([symbols(git, range, diff), symbols(git, [base, sha], landed)]);
-  return { paths: [...paths].sort(), diff, upstream: { sha, diff: landed } };
+  const [history] = await Promise.all([
+    landed.length ? git(["rev-list", "--first-parent", "--max-count=100", `${base}..${sha}`, "--"]).catch(() => "") : "",
+    symbols(git, range, diff),
+    symbols(git, [base, sha], landed),
+  ]);
+  return { paths: [...paths].sort(), diff, upstream: { sha, diff: landed, commits: history.split("\n").filter(Boolean) } };
 }

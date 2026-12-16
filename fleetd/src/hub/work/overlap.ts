@@ -21,7 +21,7 @@ export function overlapNote(ours: SessionChanges, peers: Pending[], landed: Land
   if (upstream) {
     for (const file of upstream.diff) {
       if (!paths.has(file.path)) continue;
-      const recent = landed.find((entry) => entry.paths.includes(file.path));
+      const recent = landed.find((entry) => (entry.sha === upstream.sha || upstream.commits?.includes(entry.sha)) && entry.paths.includes(file.path));
       const owner = recent ? `${oneLine(recent.owner, 160)} @${shortSha(recent.sha)}` : "owner unknown";
       lines.push(`landed (base @${shortSha(upstream.sha)}): ${owner}: ${summary(file.path, file, mine.get(file.path))}`);
     }

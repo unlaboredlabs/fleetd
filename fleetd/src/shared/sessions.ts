@@ -472,7 +472,7 @@ export type SessionChanges = {
   worktreePath?: string;
   paths: string[];
   diff?: FileDelta[];
-  upstream?: { sha: string; diff: FileDelta[] };
+  upstream?: { sha: string; diff: FileDelta[]; commits?: string[] };
 };
 
 /** One session's bounded window: what `thread_tail` and `actions_list` read. */

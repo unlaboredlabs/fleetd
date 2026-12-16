@@ -34,12 +34,16 @@ test("the fetched base, not stale landing paths, determines what still overlaps 
   const git = async (args: string[]) => {
     if (args[0] === "rev-parse") return "b2345678\n";
     if (args[0] === "merge-base") return "a1234567\n";
+    if (args[0] === "rev-list" && args.includes("a1234567..b2345678")) return "b2345678\nc3456789\n";
     if (args[0] === "ls-files") return "new file.ts\0";
     if (args.includes("--numstat")) return args.includes("b2345678") ? "3\t2\tfile.ts\x001\t1\telsewhere\0" : "1\t1\tfile.ts\0";
     return "diff --git a/file.ts b/file.ts\n+++ b/file.ts\n@@ -3 +3 @@ function feature()\n+  return 'private content';\n";
   };
   const ours = await changeDetail(git, "origin/main");
   const landed = [{ owner: "Release", sha: "b2345678", paths: ["file.ts", "elsewhere"] }];
+  const stale = { owner: "Already rebased", sha: "a1234567", paths: ["file.ts"] };
+  expect(overlapNote(ours, [], [stale])).toContain("owner unknown");
+  expect(overlapNote(ours, [], [stale, { ...landed[0]!, sha: "c3456789" }])).toContain("Release @c345678");
   const note = overlapNote(ours, [{ owner: "Peer", changes: { paths: ["new file.ts", "peer.ts"] } }], landed);
   expect(note).toContain("landed (base @b234567): Release @b234567: file.ts +3/-2 (both: feature)");
   expect(note).toContain("pending: Peer: new file.ts");
