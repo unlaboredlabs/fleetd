@@ -545,7 +545,7 @@ test("the newest writer cannot release scratch still used by a live intermediate
   }
 });
 
-test.if(process.platform === "linux" || process.platform === "darwin")("a detached check keeps the recovered writer's Monitor and git home between turns", async () => {
+if (process.platform === "linux" || process.platform === "darwin") test.each(["checkout", "private build"])("a detached check keeps the recovered writer's Monitor and git home between turns (%s)", async (kind) => {
   const kit = await nodeKit();
   const scratch = kit.scratch("first");
   const home = join(kit.node, "homes", scratchName("first"));
@@ -561,8 +561,14 @@ test.if(process.platform === "linux" || process.platform === "darwin")("a detach
     const dir = join(short, "scratch");
     fs.symlinkSync(scratch, dir);
     const monitors = new HostMonitors({ cwd: path, env, dir, marker: "test", onWake() {} });
-    const check = Bun.spawn(["/bin/sh", "-c", "read line", "check.sh"], { cwd: path, env, stdin: "pipe", detached: true });
+    const build = join(scratch, "build");
+    mkdirSync(build);
+    const command = kind === "checkout" ? "read line" : 'cd /; while read line; do echo "$line"; done > "$TMPDIR/build.log"';
+    const check = Bun.spawn(["/bin/sh", "-c", command, "check.sh"], {
+      cwd: path, env: kind === "checkout" ? env : { HOME: build, TMPDIR: build }, stdin: "pipe", detached: true,
+    });
     try {
+      if (kind !== "checkout") await until("the build log", () => existsSync(join(build, "build.log")));
       writeFileSync(join(gitDir, CHECK_PID_FILE), `${check.pid}\n`);
       await kit.call("stop", { sessionId: "first", superseded: true });
       await kit.launch("next", "two", { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" });
@@ -585,6 +591,7 @@ test.if(process.platform === "linux" || process.platform === "darwin")("a detach
       await kit.call("stop", { sessionId: "next" });
       expect((await remove()).result).toMatchObject({ err: { code: "invalid" } });
       expect((await sendMonitorRequest(monitors.sockPath, { command: "true" })).ok).toBe(true);
+      if (kind !== "checkout") expect(existsSync(join(build, "build.log"))).toBe(true);
       expect(readFileSync(join(home, ".gitconfig"), "utf8")).toContain("test-helper");
     } finally {
       check.stdin.end();

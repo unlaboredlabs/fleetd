@@ -6,33 +6,40 @@ import { gone, statOf, table, type Proc } from "./runner/procs.ts";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
 
-async function darwinUsers(paths: string[], checkout: string | undefined, uses: (value: string) => boolean): Promise<Proc[]> {
+async function darwinUsers(paths: string[], checkout: string | undefined, uses: (value: string) => boolean, harness: number[]): Promise<Proc[]> {
   const buf = new Uint8Array(ARGS_MAX);
   const procs = table();
   if (!procs.length) throw new Error("Could not check running processes");
-  const roots = [...paths, ...(checkout ? [checkout] : [])].filter(path => existsSync(path)).map(path => realpathSync(path));
-  const files = await output(["/usr/sbin/lsof", "-nP", "-a", "-u", String(process.getuid!()), "-d", "cwd", "-Fn0"]);
+  const roots = paths.filter(path => existsSync(path)).map(path => realpathSync(path));
+  const worktree = checkout && existsSync(checkout) ? realpathSync(checkout) : undefined;
+  const files = await output(["/usr/sbin/lsof", "-nP", "-u", String(process.getuid!()), "-Ffn0"]);
   const inside = new Set<number>();
-  for (const match of files.matchAll(/p(\d+)\0\nfcwd\0n([^\0]+)/g)) {
-    if (roots.some(path => match[2] === path || match[2]!.startsWith(`${path}/`))) inside.add(Number(match[1]));
+  let pid = 0;
+  for (const match of files.matchAll(/(?:^|\0\n)(?:p(\d+)|f(cwd|\d+)\0n([^\0]+))/g)) {
+    if (match[1]) {
+      pid = Number(match[1]);
+      continue;
+    }
+    const file = match[3]!;
+    if (roots.some(path => file === path || file.startsWith(`${path}/`)) ||
+        (match[2] === "cwd" && worktree && (file === worktree || file.startsWith(`${worktree}/`)))) inside.add(pid);
   }
   return procs.filter(proc => {
-    if (proc.pid <= 1 || proc.pid === process.pid || proc.zombie) return false;
-    const env = darwinEnvOf(proc.pid, buf);
-    return env?.length ? env.some(uses) : inside.has(proc.pid);
+    if (proc.pid <= 1 || proc.pid === process.pid || harness.includes(proc.pid) || proc.zombie) return false;
+    return inside.has(proc.pid) || darwinEnvOf(proc.pid, buf)?.some(uses);
   });
 }
 
-export async function scratchBusy(paths: string[], drainMs = 0, checkout?: string): Promise<boolean> {
+export async function scratchBusy(paths: string[], drainMs = 0, checkout?: string, harness: number[] = []): Promise<boolean> {
   if (!paths.length || (process.platform !== "linux" && process.platform !== "darwin")) return false;
   const vars = paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`]);
   const uses = (value: string) => (value.startsWith("HOME=") || value.startsWith("TMPDIR=")) && vars.some(root => value === root || value.startsWith(`${root}/`));
   if (process.platform === "darwin") {
-    const users = await darwinUsers(paths, checkout, uses);
-    return users.length > 0 && (!drainMs || !(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout));
+    const users = await darwinUsers(paths, checkout, uses, harness);
+    return users.length > 0 && (!drainMs || !(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout, harness));
   }
   const users: Proc[] = [];
-  const pids = (await readdir("/proc")).map(Number).filter(pid => pid > 1 && pid !== process.pid);
+  const pids = (await readdir("/proc")).map(Number).filter(pid => pid > 1 && pid !== process.pid && !harness.includes(pid));
   for (let offset = 0; offset < pids.length; offset += 32) {
     await Promise.all(pids.slice(offset, offset + 32).map(async pid => {
       const env = await readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined);
@@ -42,7 +49,7 @@ export async function scratchBusy(paths: string[], drainMs = 0, checkout?: strin
     }));
     if (users.length && !drainMs) return true;
   }
-  return users.length > 0 && (!(await gone(users, drainMs)) || await scratchBusy(paths));
+  return users.length > 0 && (!(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout, harness));
 }
 
 async function output(argv: string[]): Promise<string> {

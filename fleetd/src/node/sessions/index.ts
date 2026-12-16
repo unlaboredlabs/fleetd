@@ -633,7 +633,10 @@ export class SessionService {
 
   async #writerBusy(row: SessionRow): Promise<boolean> {
     if (!row.local.branch || row.local.hosted || keepsOpen(hostDir(this.home, row.summary.sessionId), this.#now())) return false;
-    return scratchBusy([agentHomeDir(this.home, scratchName(scratchOwner(row)))], 0, row.local.cwd);
+    const name = scratchName(scratchOwner(row));
+    const paths = [agentHomeDir(this.home, name), join(this.home, "tmp", name)];
+    const host = this.#live.get(row.summary.sessionId)?.link.registration;
+    return scratchBusy(paths, 0, row.local.cwd, host ? [host.hostPid, host.pid] : []);
   }
 
   private constructor(store: NodeStore, config: SessionConfig) {
