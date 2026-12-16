@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 runner = types.ModuleType('runner')
 jobs = Path(__file__).resolve().parents[2] / 'src/node/jobs'
-for source in ('bench_journal.py', 'bench.py', 'run.py'):
+for source in ('bench_journal.py', 'grader.py', 'bench.py', 'run.py'):
     exec((jobs / source).read_text(), vars(runner))
 Trial = runner.Trial
 check_staging = runner.check_staging
@@ -243,6 +243,37 @@ class Runner(unittest.TestCase):
             Path('fleetd-bench/verify').write_text('changed')
             with self.assertRaises(ValueError):
                 check_staging(manifest, projects)
+
+    def test_only_complete_grader_controls_dispatch_without_shell(self):
+        request = dict(job(), runtime='podman', grader={})
+        bench = request['bench']
+        bench['manifest'].update(runtime='podman', integrity={})
+        bench['binding']['manifestSha256'] = hashlib.sha256(runner.encoded(bench['manifest'])).hexdigest()
+        with patch.object(runner, 'steps') as steps:
+            refused = runner.supervise(request, time.monotonic() + 60)
+            self.assertEqual(refused['state'], 'failed')
+            self.assertEqual(refused['bench']['coverage'], 'unknown')
+            self.assertIsNone(refused['exitCode'])
+            del request['grader']
+            with self.assertRaises(ValueError):
+                runner.supervise(request, 42)
+            with self.assertRaises(ValueError):
+                runner.supervise(dict(job(), grader={}), 42)
+            steps.assert_not_called()
+
+    def test_only_acknowledged_terminal_grader_result_carries_timing(self):
+        request = job()
+        timing = dict(binding=request['bench']['binding'], chargeableNs=14_000_000_000)
+        with patch.object(runner, 'run_offline_grader', return_value=(7, timing)):
+            answer = runner.supervise_grader(request, time.monotonic() + 10)
+            self.assertEqual(answer['exitCode'], 7)
+            self.assertEqual(answer['bench']['graderTiming'], timing)
+            self.assertNotIn('graderTiming', Path('bench.1').read_text())
+            Path('bench.1').unlink()
+            with patch.object(runner.Journal, 'wait', side_effect=TimeoutError):
+                lost = runner.supervise_grader(request, time.monotonic() + 10)
+                self.assertIsNone(lost['exitCode'])
+                self.assertNotIn('graderTiming', lost['bench'])
 
     def test_changed_inputs_and_unsupported_starts_are_refused_before_setup(self):
         for field in ('command', 'size', 'timeoutSec', 'setupSha256', 'runtime'):

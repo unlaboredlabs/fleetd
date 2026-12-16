@@ -19,7 +19,11 @@ def validate_bench(job):
         raise ValueError('incomplete Bench binding')
     if hashlib.sha256(encoded(manifest)).hexdigest() != binding['manifestSha256']:
         raise ValueError('wrong Bench manifest')
-    if 'runtime' in job or 'runtime' in manifest or 'integrity' in manifest or 'grader' in job:
+    if 'grader' in job:
+        if (manifest['mode'] != 'lifecycle' or 'integrity' not in manifest or
+                job.get('runtime') != 'podman' or manifest.get('runtime') != 'podman'):
+            raise ValueError('incomplete offline grader controls')
+    elif 'runtime' in job or 'runtime' in manifest or 'integrity' in manifest:
         raise ValueError('unsupported Bench controls')
     inputs = [dict(name=item['name'], sha256=item['sha256']) for item in job.get('files', [])]
     if (manifest['inputs'] != inputs or manifest['commandSha256'] != hashlib.sha256(job['command'].encode()).hexdigest()
@@ -277,7 +281,10 @@ class Supervisor:
 def supervise(job, deadline):
     if not SPOOL or os.geteuid() != 0 or 'deadlineMs' not in job:
         raise ValueError('private hosted spool required')
-    owner = Supervisor(job, deadline, validate_bench(job))
+    projects = validate_bench(job)
+    if 'grader' in job:
+        return supervise_grader(job, deadline)
+    owner = Supervisor(job, deadline, projects)
     cause = 'abort'
     answer = result('failed', None, 'Bench job refused.')
     try:
