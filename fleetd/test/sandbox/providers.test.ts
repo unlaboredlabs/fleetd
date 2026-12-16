@@ -25,6 +25,43 @@ const create = (p: Provider, key = "sess-1", labels: Record<string, string> = { 
 
 for (const id of ["boat"] as const) {
   describe(id, () => {
+    test("a build awaits beforeSave once on the checked box before saving it", async () => {
+      const { s: server, p: client } = make(id);
+      server.files.set("/inventory", new Uint8Array([42]));
+      const inspected: string[] = [];
+      await client.build("FROM ubuntu:24.04", {
+        name: "checked",
+        check: "test -f /inventory",
+        beforeSave: async (box) => {
+          inspected.push(box);
+          expect(server.boxes.get(box).commands.at(-1).command).toContain("test -f /inventory");
+          expect(server.calls.at(-1)?.path).toMatch(/\/commands\/\d+$/);
+          expect(await client.read(box, "/inventory", 10)).toEqual(new Uint8Array([42]));
+          expect(server.saved?.size).toBe(0);
+        },
+      });
+      const save = server.calls.find(call => call.method === "POST" && call.path.endsWith("/saved-snapshots"));
+      expect(inspected).toEqual([save?.body.sandboxId]);
+      expect(server.boxes.size).toBe(0);
+    });
+
+    test("a rejected beforeSave fails the build and removes the box without saving", async () => {
+      const { s: server, p: client } = make(id);
+      await expect(client.build("FROM ubuntu:24.04", {
+        name: "rejected",
+        beforeSave: async () => { throw new Error("inventory unavailable"); },
+      })).rejects.toThrow("inventory unavailable");
+      expect(server.saved?.size).toBe(0);
+      expect(server.boxes.size).toBe(0);
+    });
+
+    test("without beforeSave a build still saves and removes the box", async () => {
+      const { s: server, p: client } = make(id);
+      expect(await client.build("FROM ubuntu:24.04", { name: "plain" })).toBe("plain");
+      expect(server.saved?.has("plain")).toBe(true);
+      expect(server.boxes.size).toBe(0);
+    });
+
     test("delete acknowledgment and confirmed absence are distinct, and refusal confirms neither", async () => {
       const { s: server, p: client } = make(id);
       const box = await create(client);

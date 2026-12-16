@@ -93,6 +93,7 @@ export type BuildOptions = {
   /** A command the build's box runs last, as its own user (the one a session runs as), before the save: a non-zero exit
    * fails the build and saves nothing (recipe.ts templateCheck). */
   check?: string;
+  beforeSave?: (buildBoxId: string) => Promise<void>;
 };
 
 /** A template or image saved in the account (`build`'s, `snapshot`'s): its name, its state, and when it was saved. */
