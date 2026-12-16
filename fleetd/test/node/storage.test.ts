@@ -258,10 +258,12 @@ test("a retained repository releases read-only siblings without modifying extern
     writeFileSync(external, "keep", { mode: 0o444 });
     linkSync(external, join(cache, "module"));
     symlinkSync(home.dir, join(cache, "outside"));
+    symlinkSync(home.dir, join(scratch, "outside"));
     chmodSync(cache, 0o555);
     storage.claim(scratch, "scratch", "session:ended");
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
     expect(existsSync(cache)).toBe(false);
+    expect(existsSync(join(scratch, "outside"))).toBe(false);
     expect(statSync(external).mode & 0o777).toBe(0o444);
     expect(readFileSync(join(repo, "draft"), "utf8")).toBe("only copy");
   } finally {
