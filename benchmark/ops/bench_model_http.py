@@ -46,24 +46,40 @@ def parse(text):
     return value
 
 
-def validate_namespace(namespace):
-    def named(tool):
-        require(isinstance(tool['name'], str) and re.fullmatch('[A-Za-z0-9_-]{1,128}', tool['name']))
-        description = tool.get('description', '')
-        require(isinstance(description, str) and len(description.encode()) <= 16384)
+def validate_named(tool):
+    require(isinstance(tool['name'], str) and re.fullmatch('[A-Za-z0-9_-]{1,128}', tool['name']))
+    description = tool.get('description', '')
+    require(isinstance(description, str) and len(description.encode()) <= 16384)
 
+
+def validate_function(tool):
+    require(isinstance(tool, dict) and tool.get('type') == 'function')
+    require(tool.keys() <= {'type', 'name', 'description', 'parameters', 'strict'})
+    validate_named(tool)
+    require(isinstance(tool.get('strict', False), bool))
+    schema = tool.get('parameters', {})
+    require(isinstance(schema, dict))
+    require(len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) <= 65536)
+
+
+def validate_custom(tool):
+    require(tool.keys() <= {'type', 'name', 'description', 'format'})
+    validate_named(tool)
+    spec = tool.get('format')
+    if spec is None or spec == {'type': 'text'}:
+        return
+    require(isinstance(spec, dict) and spec.keys() == {'type', 'syntax', 'definition'})
+    require(spec['type'] == 'grammar' and spec['syntax'] in ('lark', 'regex'))
+    require(isinstance(spec['definition'], str) and 1 <= len(spec['definition'].encode()) <= 65536)
+
+
+def validate_namespace(namespace):
     require(namespace.keys() <= {'type', 'name', 'description', 'tools'})
-    named(namespace)
+    validate_named(namespace)
     children = namespace['tools']
     require(isinstance(children, list) and 1 <= len(children) <= 128)
     for child in children:
-        require(isinstance(child, dict) and child.get('type') == 'function')
-        require(child.keys() <= {'type', 'name', 'description', 'parameters', 'strict'})
-        named(child)
-        require(isinstance(child.get('strict', False), bool))
-        schema = child.get('parameters', {})
-        require(isinstance(schema, dict))
-        require(len(json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) <= 65536)
+        validate_function(child)
 
 
 def validate(payload, assignment):
@@ -86,13 +102,24 @@ def validate(payload, assignment):
         require(isinstance(tool, dict))
         if api == 'messages':
             require(tool.keys() <= {'name', 'description', 'input_schema', 'cache_control'})
-        elif api == 'codex' and tool.get('type') == 'namespace':
-            validate_namespace(tool)
+        elif api == 'codex':
+            if tool.get('type') == 'namespace':
+                validate_namespace(tool)
+            elif tool.get('type') == 'custom':
+                validate_custom(tool)
+            else:
+                validate_function(tool)
         else:
             require(tool.get('type') in ('function', 'custom'))
     choice = payload.get('tool_choice')
     if isinstance(choice, dict):
         require(choice.get('type') in ('function', 'custom', 'auto', 'any', 'tool', 'none'))
+        if api == 'codex':
+            if choice['type'] in ('auto', 'any', 'none'):
+                require(choice.keys() == {'type'})
+            else:
+                require(choice.keys() == {'type', 'name'})
+                validate_named(choice)
     else:
         require(choice in (None, 'auto', 'none', 'required'))
     items = payload['input' if api == 'codex' else 'messages']
