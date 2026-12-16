@@ -1456,7 +1456,7 @@ export class SessionService {
       case "repo_scan": {
         // The hub's runner keeps its bots' checkouts in its own home, never among the hub machine's own.
         const base = isRunner() ? this.home : homeDir();
-        const { cloneRoot, repos } = scan(base);
+        const { cloneRoot, repos } = await scan(base);
         return { kind: "repos", cloneRoot, repos, projectsRoot: projectsRoot(base) };
       }
       default:

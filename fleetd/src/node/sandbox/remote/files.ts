@@ -16,6 +16,7 @@
 // Each piece travels over the guest's link (`BoxFs`), never through the provider's own file calls. What only runs in the
 // box (`sh`, `prepare`, `unpack`) is ./box_files.ts, box side.
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, copyFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { refused } from "../../actions/chat_file.ts";
@@ -435,12 +436,12 @@ export async function readChatFile(box: BoxFs, root: string, path: string, offse
   const bytes = await box.read(real, ATTACHMENT_MAX_BYTES).catch((e: Error) => {
     throw new Error(`${path} is not readable here: ${e.message}`);
   });
-  const tmp = mkdtempSync(join(tmpdir(), "fleetd-chat-file-"));
+  const tmp = await mkdtemp(join(tmpdir(), "fleetd-chat-file-"));
   try {
-    writeFileSync(join(tmp, basename(real)), bytes);
-    return readImage(tmp, basename(real), offset, file);
+    await writeFile(join(tmp, basename(real)), bytes);
+    return await readImage(tmp, basename(real), offset, file);
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true });
   }
 }
 
