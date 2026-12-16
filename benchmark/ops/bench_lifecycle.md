@@ -8,6 +8,33 @@ attachment with the pinned chat policy. The two inline vector files in v7
 are checked in here as [lifecycle_approval_v7.json](lifecycle_approval_v7.json)
 and [lifecycle_journal_v7.jsonl](lifecycle_journal_v7.jsonl), respectively.
 
+## Dynamic rounds (opt-in only)
+
+For `connected-lifecycle-rounds-v1` use the [v8 wire and synthetic
+vector](bench_job_contract_v8.md) instead of v7's fixed dispatch loop. Same
+protected entry point, but measure `measured_network(relayId, ROUNDS)` and
+install `ROUND_MODULES` too. Only use an approved tool that consumes its
+prompt on stdin. The original prompt belongs in the **private** command
+plan, never in the journal. Nothing in this profile grants admission.
+
+In addition to the prerequisites below, provision `/usr/bin/git`, a
+root-owned immutable self-contained bare SHA-1 snapshot `base.git/` under
+`/opt/fleetd-bench`, readable by `fleetd-qa`, and a fresh `scratch/` there
+private to `fleetd-qa` (0700). The stage program must materialize the approved
+base as `work/`. Give the dedicated QA account read access to the resulting
+tree throughout; use umask 022 in this isolated allocation. The collector
+runs as that account in the gate leaf, never as the tool or as root. No
+gitlinks, nested repositories, special files, filters or ambient Git settings.
+Uncollectable revisions leave incomplete evidence, not a synthetic grade.
+
+The trusted off-workload caller must bridge the root-private spool to QA,
+including any scrubbed transcript and log by the exit ack. Provide a fresh
+directory per allocation; no group/world-writable files. Publish a decision
+by atomic no-replace once its submission is independently verified. Retain
+private bytes separately from the durable journal. A decision does not extend
+the deadline. Signal cancellation or release by setting the same irreversible
+event and independently stop the allocation without waiting for readback.
+
 ## Protected caller
 
 As for [native](bench_native.md), independently approve the entire binding,
@@ -53,6 +80,6 @@ before an approved repair. On exception retain the durable prefix as unknown;
 never downgrade or retry. Qualification still requires independent matching
 of dispatches, interval evidence, usage, actual outcomes and final checkpoint.
 
-Run `python3 -B -m unittest -v test_bench_lifecycle` here on Linux with
+Run `python3 -B -m unittest -v test_bench_lifecycle test_bench_lifecycle_rounds` here on Linux with
 `requirements-duplex.txt` installed. These tests use real kernel exec stops
 and local synthetic TLS, not a privileged allocation or live model job.
