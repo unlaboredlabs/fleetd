@@ -121,8 +121,8 @@ breaks a rule changes this page in the same PR and says why.
   A count of agents is the agents at work, the same number on the sidebar's row and the panel's tab; the list under the
   tab has every agent. The chat's band says its agents in words, at work and waiting apart ("5 working 6 waiting"), and
   its card lists every agent still in play, waiting ones too, each with what it does or waits on in a few grey words
-  and its live mark (`live/PixelStrip.tsx`): at work, its own last seconds of work; waiting, a bar where its progress
-  is known, else a still dot.
+  and its live mark (`live/PixelStrip.tsx`): the same three moving bars for work and two still pause bars for a wait
+  as in the band, replaced by the agent's recent activity or checks progress when there's data to show.
 - **One clock:** a time of day is said as the person's own locale says it (`shared/clock.ts`), "9:02 AM" on a US Mac
   and "09:02" on a British one, the same in the sidebar, the chat and every panel.
 - **Keys:** a list as long as a conversation is one Tab stop: ↑/↓ move through it, → reaches a row's own actions (a
@@ -145,7 +145,7 @@ breaks a rule changes this page in the same PR and says why.
       window's edge. The island growing with your words doesn't glide: the last message moves up with the pill in
       the same frame. Scrolled up, nothing glides.
   - Never scale text.
-- **Loops step on one beat, never on CSS animations.** While something live is on screen, `ui/lib/beat` advances
+- **Loops step on one beat, except for the working mark and bot below.** While something live is on screen, `ui/lib/beat` advances
   every 120 ms (24 beats) and hands each loop the beat to write onto its own elements, so every loop steps together
   and the page draws only on a beat. A running CSS animation would draw a frame every vsync, which keeps a key press
   waiting for the next one.
@@ -162,7 +162,9 @@ breaks a rule changes this page in the same PR and says why.
     before or after, takes the step onto its own frame: while you type, the beat draws no frame of its own for a key to wait out.
   - A new loop is CSS keyed on `data-step` plus `useBeatRef(live)` on its element, or `useBeat(live, step)` writing
     only what changes; never `animation: … infinite`.
-- **The bot is the one exception to the beat** (D377, `primitives/Bot`, `lib/botLife`): one character for every
+- **The agents' working mark** is a continuous wave so it reads even between updates. CSS scales three bars on the
+  compositor without React renders. Reduced motion holds them still at three different heights.
+- **The bot also moves off the beat** (D377, `primitives/Bot`, `lib/botLife`): one character for every
   project without a picture, whose motion says its state (idle, thinking, working, needs you, done, an error). Its
   channels are springs at the display's rate, so a state change blends from wherever it is. It draws frames only while
   it's on screen, the window is visible and focused, and it moves: idle bots in a list take turns for a blink or a

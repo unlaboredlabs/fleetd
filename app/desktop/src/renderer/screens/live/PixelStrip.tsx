@@ -1,10 +1,15 @@
-// An agent's work as a strip of square cells, the StateGlyph's kind (ui/DESIGN.md), a size up to read at a glance: at
-// work, its last seconds of work from the hub's sparkline (each column one 2 s bucket, its height how much the agent did
-// in it), so each agent keeps its own rhythm, the one its work has; waiting, one row filled as far as what it waits on
-// has got (its checks, its reviews). It moves only when its data does: a new bucket shifts the columns one step left, a
-// cell's light fades in or out quickly, and nothing loops on its own.
 import { cx } from "../../ui";
 import s from "./pixelStrip.module.css";
+
+export function AgentMark({ state, className }: { state: "working" | "waiting"; className?: string | undefined }) {
+  return (
+    <span className={cx(s[state], className)} aria-hidden>
+      <span />
+      <span />
+      {state === "working" ? <span /> : null}
+    </span>
+  );
+}
 
 const ROWS = 3;
 
