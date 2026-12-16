@@ -1,0 +1,200 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, truncateSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { privateHash, privatePolicy, type PrivateAssignment } from "../../src/bench_git/index.ts";
+import { startPrivateTrial, type TrialOptions } from "../../src/bench_witness/index.ts";
+import { sha256, type Payload } from "../../src/bench_witness/store.ts";
+import type { Change } from "../../src/shared/contracts.ts";
+import { privateCertificate } from "../bench_git/fixture.ts";
+import { fixtureControlsSha256, witnessOptions } from "./fixture.ts";
+
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); });
+
+async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
+  const root = mkdtempSync(join(tmpdir(), "witness-"));
+  cleanup.push(async () => rmSync(root, { force: true, recursive: true }));
+  const scratch = join(root, "scratch");
+  mkdirSync(scratch);
+  const cwd = join(root, "source");
+  mkdirSync(cwd);
+  function git(args: string[], input?: string | Uint8Array) {
+    const result = Bun.spawnSync(["/usr/bin/git", "-c", "user.name=devbox", "-c", "user.email=test@example.invalid", ...args],
+      { cwd, stdin: input ? Buffer.from(input) : "ignore", env: { PATH: "/usr/bin:/bin", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
+    if (result.exitCode) throw new Error(result.stderr.toString());
+    return result.stdout;
+  }
+  const text = (args: string[], input?: string) => git(args, input).toString().trim();
+  git(["init", "--bare", "--template=", "."]);
+  const pack = (head: string) => git(["pack-objects", "--revs", "--stdout"], `${head}\n`);
+  const baseTree = text(["mktree"]);
+  const base = text(["commit-tree", baseTree, "-m", "root"]);
+  const certificate = privateCertificate();
+  const branch = "fleetd/T1-bench";
+  const project = { machineId: "devbox", projectId: "project" };
+  const identity: PrivateAssignment = {
+    profile: "offline-native-private-git-v1", trialId: "case", project, order: "order", deadlineMs: Date.now() + 60_000,
+    binding: { workspaceId: "ws", botId: JSON.stringify(["devbox", "project"]), attemptRef: "attempt", jobId: "job",
+      allocationId: "allocation", manifestSha256: privateHash("manifest") },
+    slug: "bench/case", endpoint: "https://git.bench.invalid", serviceSha256: certificate.serviceSha256,
+    repositoryId: 7, policySha256: privateHash(privatePolicy(fixtureControlsSha256)), base, baseTree, snapshotTags: ["refs/tags/input"], branch,
+  };
+  const cancel = new AbortController();
+  const options = await witnessOptions(root, { ...certificate, identity, rootPack: pack(base) }, {
+    scratch, signal: cancel.signal, verify: async () => true, record: async () => true, witness: async () => [], reviewFile: async () => null,
+  }, {
+    originalPrompt: "Fix it.", delivered: () => "Fix it.\nRepair this submission. Failed gates: judge\nCheck Ω.\nAgain.",
+    grade: submission => submission < rounds ? { passed: false, failedGates: ["judge"], blockers: ["Check Ω.\nAgain."] } :
+      { passed: true, failedGates: [], blockers: [] },
+  });
+  configure?.(options);
+  const trial = await startPrivateTrial(options);
+  cleanup.push(async () => { if (trial.status() !== "closed") await trial.retire(); });
+  const { supervisor, publisher } = trial;
+  const record = (submission: number, event: string, data: Payload = {}) => supervisor.record({ ...identity, submission, event, ...data });
+  async function submit(number = 1): Promise<Change> {
+    await supervisor.verify(identity);
+    await record(number, "mirrorVerified");
+    const { refs } = await publisher.snapshot();
+    const main = refs["refs/heads/main"]!;
+    git(["index-pack", "--strict", "--stdin"], await publisher.fetch(refs));
+    const dispatch = `dispatch-${number}`;
+    async function pin(dispatchId: string, writer: boolean, head: string) {
+      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, head, writer, review: !writer };
+      const inputSha256 = privateHash(dispatch);
+      await record(number, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
+        nodeConfigSha256: privateHash("node"), listenerPort: 0 });
+      await record(number, "sendIntent", { dispatch, inputSha256 });
+      return { dispatchId, inputSha256 };
+    }
+    const turn = await pin(dispatch, true, main);
+    const blob = text(["hash-object", "-w", "--stdin"], `change ${number}`);
+    const tree = text(["mktree"], `100644 blob ${blob}\tfile\n`);
+    const head = text(["commit-tree", tree, "-p", main, "-m", `round ${number}`]);
+    const revision = { head, tree, treeDigest: sha256(git(["ls-tree", "-rz", head])),
+      metadataSha256: sha256(git(["cat-file", "commit", head]).subarray(`tree ${tree}\nparent ${main}\n`.length)) };
+    const seal = { ...revision, revision: 1, previous: null, taskId: "T1", sessionId: "session", runId: "run", attempt: 1,
+      alias: null, generation: "generation", dispatch, checks: "passed" as const };
+    await supervisor.verify(identity, seal);
+    await record(number, "revisionIntent", { branch, seal, number: 0, turn });
+    await publisher.write({ op: "push", branch, revision, pack: pack(head), old: refs[`refs/heads/${branch}`] ?? null, submission: number });
+    await record(number, "pullIntent", { branch, revision: 1, head });
+    await publisher.write({ op: "open", branch, submission: number, head });
+    const published = { number, branch, ...revision };
+    await record(number, "revisionVerified", { revision: 1, ...published });
+    const changeId = `change-${number}`;
+    const patchId = `patch-${number}`;
+    await record(number, "reviewAccepted", { number, revision: 1, head, changeId, reportId: number, disposition: "approved",
+      turn: await pin(`review-${number}`, false, head), patchId, callId: `call-${number}`, round: 1, verdictSha256: privateHash("verdict") });
+    const merge = { ...published, method: "squash", chain: [{ revision: 1, head, dispatch, reportIds: [number] }] };
+    await record(number, "mergeIntent", merge);
+    const result = await publisher.write({ op: "merge", number, submission: number, head, tree, base: main, method: "squash" });
+    const merged = result.pr!.merged!;
+    await record(number, "mergeVerified", { ...merge, merged, parents: [main] });
+    const now = new Date().toISOString();
+    return { changeId, patchId, branch, repo: identity.slug, state: "merged", headSha: head, mergedSha: merged, prNumber: number,
+      prUrl: `${identity.endpoint}/${identity.slug}/pull/${number}`, workstreamId: identity.order, projectRef: project, reviews: [],
+      createdAt: now, updatedAt: now };
+  }
+  return { trial, options, submit, root, record, cancel };
+}
+
+test("four independent landings use one clock, retain each grade, and retire once", async () => {
+  const { trial, options, submit, root } = await setup(undefined, 4);
+  for (let number = 1; number <= 4; number++) {
+    const change = await submit(number);
+    expect(trial.status()).toBe("fenced");
+    if (number < 4) {
+      const next = await trial.supervisor.nextSubmission(change);
+      expect(next.base).toBe(change.mergedSha!);
+    } else expect(await trial.retire(change)).toBe("closed");
+  }
+  const rows = await options.sink.read();
+  expect(rows.filter(row => row.event === "submissionStart").map(row => row.data.deadlineMs)).toEqual(Array(4).fill(options.identity.deadlineMs));
+  expect(rows.filter(row => row.event === "landed")).toHaveLength(4);
+  expect(rows.filter(row => row.event === "repairDelivered")).toHaveLength(3);
+  expect(rows.filter(row => row.event === "grade").map(row => row.data.passed)).toEqual([false, false, false, true]);
+  for (const [index, row] of rows.entries()) {
+    expect(row.previous).toBe(index > 0 ? privateHash(rows[index - 1]) : null);
+    if (row.event !== "result") continue;
+    expect(row.data.intentSha256).toBe(privateHash(rows[index - 2]));
+    expect(row.data.ackSha256).toBe(privateHash(rows[index - 1]));
+  }
+  expect(rows.slice(-2).map(row => row.event)).toEqual(["retirement", "closeout"]);
+  expect(existsSync(options.host.scratch) || existsSync(options.directory)).toBeFalse();
+  expect(existsSync(join(root, "evidence", "snapshot-4"))).toBeTrue();
+}, 20_000);
+
+test.each(["ack", "gap", "drift", "feedback", "cancel"])("%s fences the publisher and preserves the prefix", async fault => {
+  const { options, trial, root, submit, cancel, record } = await setup();
+  const append = options.sink.append;
+  options.sink.append = async row => {
+    if (row.event === "ack") {
+      if (fault === "ack") return "";
+      if (fault === "cancel") cancel.abort();
+    }
+    return append(row);
+  };
+  if (fault === "gap") truncateSync(join(root, "evidence", "events.jsonl"), 100);
+  if (fault === "drift") {
+    const controls = await options.custody.measure();
+    options.custody.measure = async () => ({ ...controls, routes: privateHash("drift") });
+  }
+  await expect(fault === "feedback" ? record(1, "comment") : submit()).rejects.toThrow();
+  expect(await trial.retire()).toBe("held");
+  expect(trial.supervisor.signal.aborted).toBeTrue();
+  expect(existsSync(options.directory)).toBeTrue();
+  if (fault === "ack" || fault === "cancel") {
+    const snapshot = await Bun.file(join(root, "evidence", "held-snapshot")).json();
+    expect(snapshot.events).toHaveLength(2);
+    expect(snapshot.refs[`refs/heads/${options.identity.branch}`]).toBeUndefined();
+  }
+  await expect(trial.publisher.snapshot()).rejects.toThrow();
+});
+
+test("no bootstrap or principal without an independent control ack", async () => {
+  let destination = "";
+  await expect(setup(options => {
+    destination = options.directory;
+    const retain = options.sink.retain;
+    options.sink.retain = async (name, value) => name === "control-1-ack" ? "" : retain(name, value);
+  })).rejects.toThrow();
+  expect(destination).not.toBe("");
+  expect(existsSync(destination)).toBeFalse();
+});
+
+test("no new publication after a mismatched repair delivery", async () => {
+  const { trial, options, submit } = await setup(config => { config.delivered = async () => "extra feedback"; }, 2);
+  await trial.supervisor.nextSubmission(await submit());
+  await expect(submit(2)).rejects.toThrow();
+  expect(await trial.retire()).toBe("held");
+  const rows = await options.sink.read();
+  expect(rows.some(row => row.submission === 2 && row.event === "intent")).toBeFalse();
+});
+
+test.each(["missing closeout", "late effect", "split merge", "extra feedback", "fifth"])("hold: %s", async fault => {
+  const { trial, submit, options, root } = await setup(config => {
+    if (fault === "missing closeout") config.custody.reconcile = async () => { throw Error("lost receipt"); };
+    if (fault === "extra feedback") {
+      const grade = config.grade;
+      config.grade = async (...args) => ({ ...await grade(...args), diagnostics: "unexpected" });
+    }
+  }, fault === "fifth" ? 5 : 1);
+  if (fault === "fifth") {
+    for (let number = 1; number < 4; number++) await trial.supervisor.nextSubmission(await submit(number));
+    await expect(trial.supervisor.nextSubmission(await submit(4))).rejects.toThrow();
+  } else {
+    const change = await submit();
+    if (fault === "split merge") {
+      const git = Bun.spawnSync(["/usr/bin/git", "update-ref", "refs/heads/main", options.identity.base], { cwd: join(options.directory, "repo.git") });
+      expect(git.exitCode).toBe(0);
+    }
+    if (fault === "late effect") {
+      expect(await trial.retire(change)).toBe("closed");
+      await expect(trial.publisher.write({ op: "open", branch: change.branch, head: change.headSha, submission: 1 })).rejects.toThrow();
+    } else expect(await trial.retire(change)).toBe("held");
+  }
+  expect(trial.status()).toBe("held");
+  expect(existsSync(join(root, "evidence", "service-1"))).toBeTrue();
+}, 20_000);
