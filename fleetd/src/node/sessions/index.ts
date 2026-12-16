@@ -27,7 +27,7 @@ import { leadSocketPath } from "../lead/index.ts";
 import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
-import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
+import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
@@ -1327,7 +1327,7 @@ export class SessionService {
             ? { ...(typeof c.offset === "number" ? { offset: c.offset } : {}), sha256: c.sha256 }
             : undefined;
         try {
-          return { kind: "folder_copy", ...folderCopyOf(c.projectId, root, held) };
+          return { kind: "folder_copy", ...await folderCopyOf(c.projectId, root, held) };
         } catch (error) {
           throw invalid((error as Error).message);
         }
@@ -3281,7 +3281,7 @@ exec /bin/sh "$@"
   }
 
   /** A lead's transcript, masked, from where the workspace's copy of it ends (./copy.ts). */
-  #sessionCopy(id: string, offset: unknown, sha256: unknown): SessionOutput {
+  async #sessionCopy(id: string, offset: unknown, sha256: unknown): Promise<SessionOutput> {
     const row = this.store.session(id);
     if (!row) throw notFound(`no session ${id} on this machine`);
     if (!COPIED_ROLES.includes(row.local.role ?? "plain")) throw invalid(`session ${id} is no lead's: only a lead's session is copied`);
@@ -3292,7 +3292,7 @@ exec /bin/sh "$@"
         sessionId: id,
         projectId: row.summary.projectId,
         cwd: row.local.cwd,
-        file: claude.sessionFile(row.local.configDir, row.local.cwd, id),
+        raw: await readTranscript(row.local.configDir, row.local.cwd, id),
         secrets: this.#secrets(row),
         filled: this.screens?.filledSince(id, 0) ?? [],
       },
