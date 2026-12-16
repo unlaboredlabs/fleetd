@@ -426,10 +426,12 @@ export class Screens {
     if (s.told) return;
     const review = runOf(this.db, change.changeId);
     const author = this.train.withWriter(now).taskId;
-    if (review?.candidate && !review.sent && (!review.settled || openFindings(review).length)) {
-      if (!review.settled && author) {
-        const text = `${change.prUrl}: Early screen blocker at ${change.headSha}. Review is still running; do not push until the repair packet arrives.\n${forWriter(steps, final)}`;
+    if (review?.candidate && (!review.sent || !s.lapsed)) {
+      if (!review.sent && (!review.settled || !openFindings(review).length) && author) {
+        const text = `${change.prUrl}: Early screen blocker at ${change.headSha}. The round is still running; do not push until the repair packet arrives.\n${forWriter(steps, final)}`;
         await this.host.messageTask(change.projectRef, SCREENS_BY, author, text).catch(error => console.warn(`screens: preview not delivered: ${error}`));
+        s.told = true;
+        this.save(change.changeId, patch, s);
       }
       return;
     }

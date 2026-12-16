@@ -367,6 +367,10 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
     }
   }
   const verdict = ownVerdict(runs, statuses, fast, batch);
+  if (workflows.label.length && t.gate.collecting?.(change)) {
+    const label = next.labelled(t, repo, change.prNumber, t.nextLabels.labelled.get(repo)?.has(change.prNumber) ?? false);
+    if (next.unprovenSkips(runs, { label, gate: { kind: "checks", names: workflows.label } }).length) verdict.pending = true;
+  }
   // Still running, none failed: a check GitHub left pending under a finished run goes again (`rerunStale`).
   const judged = ownJudged(runs, fast, batch);
   if (verdict.why !== undefined && !judged.some(isRed)) {

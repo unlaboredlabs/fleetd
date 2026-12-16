@@ -60,8 +60,8 @@ function lab() {
     k.db.conn.query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, 0, ?)")
       .run(taskId, prKey(change().prUrl), sha, blocking, JSON.stringify(data));
   };
-  const report = async (id: string, findings: ReviewFinding[] = [], resolved?: MustFixAnswer[]) => {
-    write(id, findings, resolved);
+  const report = async (id: string, findings: ReviewFinding[] = [], resolved?: MustFixAnswer[], sha?: string) => {
+    write(id, findings, resolved, sha);
     await reviews.handle({ seq: 1, eventType: "review.verdict", data: { taskId: id } });
   };
   const decide = (action: ReviewDecision["action"], extra: Partial<ReviewDecision> = {}) => ({
@@ -69,6 +69,12 @@ function lab() {
   });
   return { k, start, change, run, write, report, decide, get reviews() { return reviews; }, restart() { reviews = withReviews(k.train, k.host); } };
 }
+
+const labelledWorkflow = { ".github/workflows/ci.yml": `on: {pull_request: {types: [opened, labeled, synchronize]}}
+jobs:
+  ci:
+    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')
+` };
 
 test("a bot's frozen candidate starts checks and both slots together, previews once and returns one complete repair", async () => {
   const fixture = lab();
@@ -78,11 +84,7 @@ test("a bot's frozen candidate starts checks and both slots together, previews o
   k.db.conn.query("INSERT INTO project_env (machine_id, project_id, name, kind, value, bytes, updated_at) VALUES (?, ?, 'SPEED_FROZEN_CANDIDATE', 'plain', ?, 1, '')")
     .run(PROJECT.machineId, PROJECT.projectId, "1");
   Object.assign(k.host, { frozenCandidate: host.frozenCandidate.bind(host) });
-  k.commitMain({ ".github/workflows/ci.yml": `on: {pull_request: {types: [labeled, synchronize]}}
-jobs:
-  ci:
-    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')
-` });
+  k.commitMain(labelledWorkflow);
   const checks: string[] = [];
   k.gh.runs = sha => {
     checks.push(sha);
@@ -172,6 +174,38 @@ test("a frozen candidate previews the last review blocker while CI runs and send
   expect(k.host.sends[1]![1]).toContain("lost receipt");
   expect(k.host.sends[1]![1]).toContain("https://ci.example.invalid/7");
   expect(k.host.sends[1]![1]).toContain("https://ci.example.invalid/lint");
+});
+
+test("a frozen candidate waits past a pre-label skip before sending its packet", async () => {
+  const { k, start, report } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.commitMain(labelledWorkflow);
+  const skippedAt = new Date(k.clock.ms - 5000).toISOString();
+  k.gh.runs = () => [{ id: 1, name: "ci", status: "completed", conclusion: "skipped", completed_at: skippedAt }];
+  const first = await start();
+  await report("T50");
+  await report("T51", [{ ...bug("lost receipt"), evidence: "trace. Proposed edit: store it." }]);
+  expect(k.host.sends).toEqual([[first.taskId!, expect.stringContaining("do not push")]]);
+  k.gh.runs = () => [{ id: 2, name: "ci", status: "completed", conclusion: "failure", html_url: "https://ci.example.invalid/32" }];
+  await k.train.step(REPO);
+  expect(k.host.sends[1]![1]).toContain("https://ci.example.invalid/32");
+});
+
+test("a ready frozen candidate keeps its label while the train takes another PR", async () => {
+  const { k, start, report } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.commitMain(labelledWorkflow);
+  const first = await start();
+  await report("T50");
+  await report("T51");
+  k.pr(33, "fleetd/T33-b", { "b.ts": "export const b = 1;\n" });
+  k.gh.runs = sha => [{ id: 1, name: "ci", status: sha === first.headSha ? "completed" : "in_progress", conclusion: sha === first.headSha ? "failure" : null }];
+  const second = await k.enqueue(33);
+  for (const taskId of ["T52", "T53"]) await report(taskId, [], undefined, second.headSha);
+  await k.train.step(REPO);
+  expect(k.change(32).state).toBe("ci_failed");
+  expect(k.change(33).state).toBe("ready");
+  expect(k.gh.log.filter(line => line.includes("label #33"))).toEqual(["label #33"]);
 });
 
 test("a frozen candidate reports a check timeout without approving the change", async () => {

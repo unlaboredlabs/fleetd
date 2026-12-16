@@ -220,7 +220,14 @@ export class Reviews implements ReviewGate {
       console.warn(`reviews: check on screens of ${change.changeId} not read: ${(error as Error).message}`);
       return { kind: "pending" };
     }
-    if (hold === "blocked") return { kind: "blocked" };
+    if (hold === "blocked") {
+      const run = runOf(this.db, change.changeId);
+      if (run?.candidate && !run.sent && run.settled && !openFindings(run).length) {
+        await this.send(change, run);
+        if (!run.sent) return { kind: "pending" };
+      }
+      return { kind: "blocked" };
+    }
     if (hold === "wait" && (this.train.records.get(change.changeId)?.state ?? change.state) === "reviewing") return { kind: "pending" };
     return v;
   }
@@ -347,6 +354,7 @@ export class Reviews implements ReviewGate {
       }
       run.headSha = change.headSha;
       run.patchId = change.patchId!;
+      if (run.candidate) delete run.sent;
       delete run.candidate;
       run.generation = crypto.randomUUID();
       this.save(change, run);
@@ -974,6 +982,7 @@ export class Reviews implements ReviewGate {
   }
 
   private async send(change: Change, run: Run) {
+    const open = openFindings(run);
     let diagnostics = "";
     if (run.candidate) {
       const { red, why, pending, empty } = await ownCiRed(this.train, change.repo, change, run.candidate.baseRef);
@@ -983,7 +992,7 @@ export class Reviews implements ReviewGate {
       const screens = await this.screens.hold(change);
       if (waiting) run.candidate.waitingSince ??= this.nowMs();
       if (screens === "wait" || (waiting && this.nowMs() - run.candidate.waitingSince! < this.train.options.ciTimeoutMs)) {
-        await this.preview(change, run, run.slots.flatMap(slot => this.report(run, slot) ?? []));
+        if (open.length) await this.preview(change, run, run.slots.flatMap(slot => this.report(run, slot) ?? []));
         this.save(change, run);
         return;
       }
@@ -992,15 +1001,18 @@ export class Reviews implements ReviewGate {
       if (screens === "blocked") diagnostics += `\n${this.screens.failureText(change)}`;
     }
     change = this.withWriter(change, run);
-    const open = openFindings(run);
     const author = change.taskId;
     if (!author) return this.handoff(change, run, NO_WRITER);
     if (this.host.task(author)?.state === "cancelled") return this.handoff(change, run, `Could not send blockers to writer: ${author} was cancelled.`);
     const delivered = !run.candidate && run.writer === author && run.delivered ? new Set(run.delivered) : undefined;
     const fixes = delivered ? open.filter(f => !delivered.has(deliveryKey(f))) : open;
-    this.note(change.changeId, `${BLOCKED}review found ${open.length} must-fix at ${short(run.headSha)}; sent to ${author}`);
-    if (fixes.length) {
-      const failed = await tellWriter(this.train, change, author, this.message(change, run, author, fixes) + diagnostics, REVIEWS_BY, run.candidate ? change.prUrl : undefined);
+    if (open.length) this.note(change.changeId, `${BLOCKED}review found ${open.length} must-fix at ${short(run.headSha)}; sent to ${author}`);
+    const screenOnly = !open.length && run.candidate;
+    if (fixes.length || screenOnly) {
+      const text = screenOnly
+        ? fixYourPr(this.train.promptSet(change), change, "a screen check failed twice", packetHeader(run.headSha, screenOnly) + diagnostics)
+        : this.message(change, run, author, fixes) + diagnostics;
+      const failed = await tellWriter(this.train, change, author, text, REVIEWS_BY, run.candidate ? change.prUrl : undefined);
       if (failed !== undefined) return this.handoff(change, run, `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`);
       if (run.deliveryError && run.writer === author && this.train.records.get(change.changeId)?.taskId === author) {
         run.delivered = [...(run.delivered ?? []), ...fixes.map(deliveryKey)];

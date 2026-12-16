@@ -8,7 +8,7 @@ import { HOLD_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
 import { SCREENS_HOLD } from "../src/hub/reviews/screens.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { UserStep } from "../src/shared/contracts.ts";
-import { Kit } from "./train_kit.ts";
+import { Kit, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
 
@@ -99,6 +99,28 @@ for (const screensFirst of [true, false]) test(`a frozen candidate combines fail
   expect(packet).toContain("a hidden step failed both times");
   expect(packet).toContain("The name field takes no text.");
   expect(k.host.sends.some(([, text]) => text.includes(HIDDEN))).toBe(false);
+});
+
+test("a frozen candidate with clean reviews still combines failed screens and late CI", async () => {
+  const { k, checks, reviewers, reviews, verdict } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  let running = true;
+  k.gh.runs = () => [{ id: 1, name: "ci", status: running ? "in_progress" : "completed", conclusion: running ? null : "failure", html_url: "https://ci.example.invalid/7" }];
+  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
+  const change = await k.enqueue(7);
+  for (const index of [0, 1]) await verdict(checks()[index]!, change.headSha, [{ severity: "blocking", claim: "Step 2: name missing" }]);
+  await verdict(reviewers()[0]!, change.headSha);
+  expect(k.host.sends).toEqual([[change.taskId!, expect.stringContaining("do not push")]]);
+  running = false;
+  await k.train.step(REPO);
+  await reviews.again(k.change(7));
+  expect(reviews.gateReady(k.change(7))).toBe(false);
+  expect(k.host.sends).toHaveLength(2);
+  const packet = k.host.sends[1]![1];
+  expect(packet).toContain("Repair packet");
+  expect(packet).toContain("Name missing.");
+  expect(packet).not.toContain(HIDDEN);
+  expect(packet).toContain("https://ci.example.invalid/7");
 });
 
 test("a hidden step that fails twice holds the merge and goes to the writer once; its words stay in the hub", async () => {
