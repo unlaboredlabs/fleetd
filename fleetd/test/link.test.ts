@@ -89,6 +89,29 @@ test("an enroll token links once; the machine is online once its runner answers"
   await again.closed;
 });
 
+test("a slow runner read retries without taking a healthy machine out of service", async () => {
+  const saved = links.timings;
+  const node = await linked("devbox");
+  try {
+    await until(() => links.ready(node.machineId));
+    node.options.runner = false;
+    node.frames.length = 0;
+    links.timings = { ...saved, runnerMs: 200 };
+    links.recheckRunners();
+    const check = (previous?: unknown) => node.next(frame => frame.t === "session_call" && (frame.call as { op: string }).op === "runner_info" && frame.id !== previous);
+    const first = await check();
+    const retry = await check(first.id);
+    expect(links.ready(node.machineId)).toBe(true);
+    expect(store(hub).machineGet(node.machineId)?.status).toBe("online");
+    node.send({ t: "session_reply", id: retry.id, result: { ok: { kind: "runner_info", login: "logged_out", problem: "signed out" } } });
+    await until(() => !links.ready(node.machineId));
+    expect(store(hub).machineGet(node.machineId)?.degradedReason).toBe("signed out");
+  } finally {
+    links.timings = saved;
+    node.close();
+  }
+});
+
 test("the first held turn can use the workspace key when the node reports logged in before acknowledging the save", async () => {
   const workspace = kit();
   const local = serve(workspace.hub, workspace.tools, 0);

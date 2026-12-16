@@ -9,9 +9,10 @@ import { matchesRule, type AcpOut } from "./acp.ts";
 import type { DecidedBy } from "./events.ts";
 import type { Now } from "./mapper.ts";
 import type { SpanBuilder } from "./spans.ts";
+import type { WriterRecord } from "./writer_record.ts";
 
 type Wire = Record<string, any>;
-type Policy = { deny: string[]; allow: string[]; ask: string[]; approval: boolean; allowedOnly?: boolean };
+type Policy = { deny: string[]; allow: string[]; ask: string[]; approval: boolean; allowedOnly?: boolean; record?: WriterRecord };
 type Call = { toolName: string; input: unknown; summary: string; target?: string };
 type Ask = { id: string | number; call: Call; result: (allow: boolean) => unknown };
 /** `reply`: the model's reply the call came in, counted from 0 within the turn. */
@@ -163,6 +164,7 @@ export class CodexTools {
     const half = SCANNED / 2;
     this.pending.push({ tool: open.name, chars: text.length, head: headUtf16(text, text.length > SCANNED ? half : SCANNED), tail: text.length > SCANNED ? tailUtf16(text, half) : "", reply: open.reply });
     const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
+    if (result.outputOmitted) this.policy.record?.beforeTruncate(id, text);
     let kind = open.item.kind;
     if (kind.type === "tool") kind = { ...kind, ...result };
     if (kind.type === "command") kind = { ...kind, ...result, exitCode: exit };

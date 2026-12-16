@@ -16,6 +16,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { LeadRecords, threadOf } from "../src/hub/leads/records.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
+import { candidateFindingError } from "../src/hub/reviews/candidate.ts";
 import { openFindings, replacementModel, replanError, type ReviewDecision, unchangedFindings } from "../src/hub/reviews/plan.ts";
 import { latest, openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
 import { reviewCanResume, runOf, saveRun } from "../src/hub/reviews/run.ts";
@@ -59,8 +60,8 @@ function lab() {
     k.db.conn.query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, 0, ?)")
       .run(taskId, prKey(change().prUrl), sha, blocking, JSON.stringify(data));
   };
-  const report = async (id: string, findings: ReviewFinding[] = [], resolved?: MustFixAnswer[]) => {
-    write(id, findings, resolved);
+  const report = async (id: string, findings: ReviewFinding[] = [], resolved?: MustFixAnswer[], sha?: string) => {
+    write(id, findings, resolved, sha);
     await reviews.handle({ seq: 1, eventType: "review.verdict", data: { taskId: id } });
   };
   const decide = (action: ReviewDecision["action"], extra: Partial<ReviewDecision> = {}) => ({
@@ -68,6 +69,198 @@ function lab() {
   });
   return { k, start, change, run, write, report, decide, get reviews() { return reviews; }, restart() { reviews = withReviews(k.train, k.host); } };
 }
+
+const labelledWorkflow = { ".github/workflows/ci.yml": `on: {pull_request: {types: [opened, labeled, synchronize]}}
+jobs:
+  ci:
+    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')
+` };
+
+test("a bot's frozen candidate starts checks and both slots together, previews once and returns one complete repair", async () => {
+  const fixture = lab();
+  const { k, run, start, report, change } = fixture;
+  const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+  const host = new HubHost(hub);
+  k.db.conn.query("INSERT INTO project_env (machine_id, project_id, name, kind, value, bytes, updated_at) VALUES (?, ?, 'SPEED_FROZEN_CANDIDATE', 'plain', ?, 1, '')")
+    .run(PROJECT.machineId, PROJECT.projectId, "1");
+  Object.assign(k.host, { frozenCandidate: host.frozenCandidate.bind(host) });
+  k.commitMain(labelledWorkflow);
+  const checks: string[] = [];
+  k.gh.runs = sha => {
+    checks.push(sha);
+    return [{ id: 1, name: "ci", status: "completed", conclusion: checks[0] === sha ? "failure" : "success", html_url: "https://ci.example.invalid/1" }];
+  };
+  const started: string[] = [];
+  const watch = k.train.startCandidateChecks.bind(k.train);
+  k.train.startCandidateChecks = async (current, pull) => {
+    started.push(current.headSha);
+    await Promise.resolve();
+    expect(k.host.spawns).toHaveLength(2 * started.length);
+    await watch(current, pull);
+  };
+  const first = await start();
+  expect(started).toEqual([first.headSha]);
+  expect(checks).toContain(first.headSha);
+  expect(k.gh.pulls.get(32)!.labels).toContain("fleetd:next");
+  await k.train.step(REPO);
+  expect(k.gh.log.filter(line => line.includes("label #32"))).toEqual(["label #32"]);
+  const tree = git(k.origin, ["rev-parse", `${first.headSha}^{tree}`]);
+  expect(run().candidate?.tree).toBe(tree);
+  for (const slot of k.host.spawns) {
+    expect(slot.prompt).toContain(tree);
+    expect(slot.prompt).toContain(`git diff ${run().candidate!.base}...${first.headSha}`);
+    expect(slot.prompt).not.toContain("gh pr diff");
+    expect(slot.prompt).toContain("Proposed edit:");
+  }
+  const lost = { ...bug("lost receipt"), evidence: "trace: lost receipt. Proposed edit: store it first." };
+  const double = { ...bug("double charge"), evidence: "trace: double charge. Proposed edit: stop on retry." };
+  expect(candidateFindingError([lost, bug("no fix")])).toContain("Resubmit");
+  expect(candidateFindingError([lost, double])).toBeUndefined();
+  await report("T51", [lost]);
+  fixture.restart();
+  await fixture.reviews.again(change());
+  expect(k.host.sends).toEqual([[first.taskId!, expect.stringContaining("do not push")]]);
+  expect(run().settled).toBeUndefined();
+  await report("T50", [double]);
+  await fixture.reviews.again(change());
+  expect(k.host.sends).toHaveLength(2);
+  const packet = k.host.sends[1]![1];
+  expect(packet).toContain(`Repair packet for ${first.headSha}`);
+  expect(packet).toContain(lost.evidence);
+  expect(packet).toContain("trace: double charge");
+  expect(packet).toContain("ci https://ci.example.invalid/1");
+  k.pr(32, first.branch, { "a.ts": "export const a = 2;\n" });
+  await k.train.refresh(REPO);
+  await k.train.refresh(REPO);
+  const second = change();
+  expect(started).toEqual([first.headSha, second.headSha]);
+  expect(checks).toContain(second.headSha);
+  expect(k.host.spawns).toHaveLength(4);
+  for (const slot of k.host.spawns.slice(2)) {
+    expect(slot.prompt).toContain(`${first.headSha}..${second.headSha}`);
+    expect(slot.prompt).toContain("M1:");
+    expect(slot.prompt).toContain("M2:");
+  }
+  const fixed = ["M1", "M2"].map(id => ({ id, status: "fixed" as const }));
+  await report("T52", [], fixed);
+  expect(fixture.reviews.gateReady(change())).toBe(false);
+  await report("T53", [], fixed);
+  expect(change().state).toBe("ready");
+  expect(change().reviews.map(review => review.prHeadSha)).toEqual([second.headSha, second.headSha]);
+  hub.shutdown.abort();
+});
+
+test("a frozen candidate previews the last review blocker while CI runs and sends one packet after it fails", async () => {
+  const { k, start, report, run } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.commitMain({ ".github/workflows/ci.yml": "on: pull_request\njobs:\n  ci:\n    runs-on: ubuntu-latest\n" });
+  let running = true;
+  k.gh.runs = () => [{ id: 1, name: "ci", status: running ? "in_progress" : "completed", conclusion: running ? null : "failure", html_url: "https://ci.example.invalid/7" }];
+  const first = await start();
+  await report("T50");
+  await report("T51", [{ ...bug("lost receipt"), evidence: "trace. Proposed edit: store it." }]);
+  expect(k.host.sends).toEqual([[first.taskId!, expect.stringContaining("do not push")]]);
+  expect(run().sent).toBeFalsy();
+  await k.train.step(REPO);
+  expect(k.host.sends).toHaveLength(1);
+  const runs = k.gh.runs;
+  k.gh.runs = sha => [...runs(sha), { id: 2, name: "lint", status: "completed", conclusion: "failure", html_url: "https://ci.example.invalid/lint" }];
+  await k.train.step(REPO);
+  expect(k.host.sends).toHaveLength(1);
+  running = false;
+  await k.train.step(REPO);
+  await k.train.refresh(REPO);
+  expect(k.host.sends).toHaveLength(2);
+  expect(k.host.sends[1]![1]).toContain("lost receipt");
+  expect(k.host.sends[1]![1]).toContain("https://ci.example.invalid/7");
+  expect(k.host.sends[1]![1]).toContain("https://ci.example.invalid/lint");
+});
+
+test("a frozen candidate waits past a pre-label skip before sending its packet", async () => {
+  const { k, start, report } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.commitMain(labelledWorkflow);
+  const skippedAt = new Date(k.clock.ms - 5000).toISOString();
+  k.gh.runs = () => [{ id: 1, name: "ci", status: "completed", conclusion: "skipped", completed_at: skippedAt }];
+  const first = await start();
+  await report("T50");
+  await report("T51", [{ ...bug("lost receipt"), evidence: "trace. Proposed edit: store it." }]);
+  expect(k.host.sends).toEqual([[first.taskId!, expect.stringContaining("do not push")]]);
+  k.gh.runs = () => [{ id: 2, name: "ci", status: "completed", conclusion: "failure", html_url: "https://ci.example.invalid/32" }];
+  await k.train.step(REPO);
+  expect(k.host.sends[1]![1]).toContain("https://ci.example.invalid/32");
+});
+
+test("a ready frozen candidate keeps its label while the train takes another PR", async () => {
+  const { k, start, report } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.commitMain(labelledWorkflow);
+  const first = await start();
+  await report("T50");
+  await report("T51");
+  k.pr(33, "fleetd/T33-b", { "b.ts": "export const b = 1;\n" });
+  k.gh.runs = sha => [{ id: 1, name: "ci", status: sha === first.headSha ? "completed" : "in_progress", conclusion: sha === first.headSha ? "failure" : null }];
+  const second = await k.enqueue(33);
+  for (const taskId of ["T52", "T53"]) await report(taskId, [], undefined, second.headSha);
+  await k.train.step(REPO);
+  expect(k.change(32).state).toBe("ci_failed");
+  expect(k.change(33).state).toBe("ready");
+  expect(k.gh.log.filter(line => line.includes("label #33"))).toEqual(["label #33"]);
+});
+
+test("a frozen candidate reports a check timeout without approving the change", async () => {
+  const { k, start, report, change, reviews } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.gh.runs = () => [{ id: 1, name: "ci", status: "in_progress", conclusion: null }];
+  await start();
+  await report("T50");
+  await report("T51", [{ ...bug("lost receipt"), evidence: "trace. Proposed edit: store it." }]);
+  expect(k.host.sends).toHaveLength(1);
+  k.clock.ms += k.train.options.ciTimeoutMs;
+  await reviews.again(change());
+  expect(k.host.sends[1]![1]).toContain("Timed out waiting");
+  expect(reviews.gateReady(change())).toBe(false);
+});
+
+test("a frozen candidate with red CI on a changed push waits for both re-reviewers", async () => {
+  const { k, start, report, change } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  const first = await start();
+  await report("T50");
+  await report("T51");
+  expect(change().state).toBe("ready");
+  k.pr(32, first.branch, { "a.ts": "export const a = 2;\n" });
+  k.gh.runs = () => [{ id: 1, name: "ci", status: "completed", conclusion: "failure", html_url: "https://ci.example.invalid/8" }];
+  await k.train.step(REPO);
+  expect(change().state).toBe("reviewing");
+  await report("T52");
+  expect(k.host.sends.some(([, text]) => text.includes("Fix your PR"))).toBe(false);
+  await report("T53", [{ ...bug("wrong value"), evidence: "trace. Proposed edit: use 3." }]);
+  const repairs = k.host.sends.filter(([, text]) => text.includes("Fix your PR"));
+  expect(repairs).toHaveLength(1);
+  expect(repairs[0]![1]).toContain("wrong value");
+  expect(repairs[0]![1]).toContain("https://ci.example.invalid/8");
+});
+
+test("a frozen candidate moves only on a ready push; stale and clean siblings cannot erase a blocker", async () => {
+  const { k, start, run, report, change, reviews } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  const first = await start();
+  await report("T50");
+  k.pr(32, first.branch, { "a.ts": "export const a = 2;\n" }, { draft: true });
+  await report("T51");
+  expect(run().settled).toBeUndefined();
+  await k.train.refresh(REPO);
+  expect(k.host.spawns).toHaveLength(2);
+  k.pr(32, first.branch, { "a.ts": "export const a = 3;\n" });
+  await k.train.refresh(REPO);
+  expect(k.host.spawns).toHaveLength(4);
+  await report("T52");
+  await report("T53", [{ ...bug("double charge"), evidence: "retry charges twice. Proposed edit: stop on retry." }]);
+  expect(run().pending).toBeUndefined();
+  expect(reviews.gateReady(change())).toBe(false);
+  expect(k.host.sends).toEqual([[first.taskId!, expect.stringContaining(`Repair packet for ${change().headSha}`)]]);
+});
 
 test("cloud #1737: fresh demands on untouched lines cannot keep restarting review after each fix", async () => {
   const removed = [1, 2, 3].map(line => ({ ...bug("removed guard"), line }));

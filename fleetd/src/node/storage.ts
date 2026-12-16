@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { open, readdir, rm } from "node:fs/promises";
+import { lstat, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { protectStorage } from "./storage_guard.ts";
 
@@ -285,7 +285,13 @@ export class Storage {
       try {
         if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {
           await this.erase(entry.path);
-        } else if (!identity(entry.path)) this.forget(entry.path);
+        } else {
+          const info = await lstat(entry.path).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+          });
+          if (info && !info.isDirectory()) throw new Error(`Not an owned directory: ${entry.path}`);
+          if (!info && !identity(entry.path)) this.forget(entry.path);
+        }
       } catch (error) {
         console.warn(`Storage kept ${entry.path}: ${error}`);
       }
