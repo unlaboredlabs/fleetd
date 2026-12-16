@@ -44,6 +44,7 @@ function seedMachine(c: Database, tables: [string, Column[]][], machine: string,
       if (nullable) return "NULL";
       if (name === "kind" && type.includes("TEXT")) return "'plain'";
       if (t === "ai_picks" && name === "part") return "'agents'";
+      if (t === "model_free_jobs" && name === "state") return "'running'";
       if (["data", "items", "refs", "projects", "workstreams"].includes(name)) return "'{}'";
       if (type.includes("INT") || type.includes("REAL")) return String(n);
       return `'${machine}-${name}'`;

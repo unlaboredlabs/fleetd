@@ -141,6 +141,7 @@ export const MACHINE_KEEPS = [
   "metric_touches",
   // The Usage page's counts, kept with the orders and tasks they count.
   "usage_facts",
+  "model_free_jobs",
   "workstreams",
   "tasks",
   "mac_removals",

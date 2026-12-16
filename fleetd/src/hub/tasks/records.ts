@@ -154,14 +154,23 @@ export const TaskRecords = {
     return db.query<{ full_result: string | null }, [number]>("SELECT full_result FROM tasks WHERE n = ?").get(numberOf(taskId))?.full_result ?? undefined;
   },
 
+  recentSpawn(db: Database, project: ProjectRef, order: WorkstreamId, key: string, since: string): Task | undefined {
+    const row = db.query<{ data: string }, [string, string, string, string]>(
+      `SELECT data FROM tasks WHERE workstream_id = ? AND machine_id = ? AND project_id = ? AND spawn_key = ?
+       ORDER BY n DESC LIMIT 1`,
+    ).get(order, project.machineId, project.projectId, key);
+    const task = row && decode(db, row.data);
+    return task && task.createdAt >= since ? task : undefined;
+  },
+
   /** Numbers the task (`T<n>`) and stores it. `task.taskId` is ignored. */
-  create(db: Database, task: Task): Task {
+  create(db: Database, task: Task, spawnKey?: string): Task {
     return db.transaction(() => {
       const row = db
-        .query<{ n: number }, [string, string, string, string]>(
-          "INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?, ?, ?, ?, '') RETURNING n",
+        .query<{ n: number }, [string, string, string, string, string | null]>(
+          "INSERT INTO tasks (machine_id, project_id, workstream_id, state, spawn_key, data) VALUES (?, ?, ?, ?, ?, '') RETURNING n",
         )
-        .get(task.projectRef.machineId, task.projectRef.projectId, task.workstreamId, task.state);
+        .get(task.projectRef.machineId, task.projectRef.projectId, task.workstreamId, task.state, spawnKey ?? null);
       const numbered = { ...task, taskId: `T${row?.n}` };
       write(db, { task: numbered });
       return numbered;

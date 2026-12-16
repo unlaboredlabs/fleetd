@@ -3,6 +3,10 @@
 
 /** `[name, description]`, in the table's order. */
 export const DESCRIPTIONS: [name: string, description: string][] = [
+  ["job_run", "Start one model-free job on a fresh fleetd computer. Setup and input hashes are checked before root setup; the command then runs unprivileged. Give secretName or sealedSecret, never plaintext."],
+  ["job_show", "One job of this bot: state, exit code, output tail, times, size and cost."],
+  ["job_cancel", "Stop a job of this bot and release its computer."],
+  ["job_list", "Recent jobs of this bot, newest first."],
   ["ai_chip_catalog", "The workspace's available chat models, reasoning efforts and optional speeds. A person's chat_send chips bind agents and reviewers to these choices."],
   ["ai_presets_get", "List your saved chat model presets."],
   ["ai_preset_add", "Save a named chat model, effort and speed in your settings. Returns your presets."],

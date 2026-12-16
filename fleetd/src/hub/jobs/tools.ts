@@ -1,0 +1,34 @@
+import { requireRole } from "../api/grants.ts";
+import type { Hub } from "../api/hub.ts";
+import type { Registry } from "../api/registry.ts";
+import { boxPublic } from "../auth/box_key.ts";
+import { leadCalls } from "../lead_calls/index.ts";
+import { jobs } from "./index.ts";
+
+export function register(tools: Registry): void {
+  tools.add("job_run", async (hub, caller, input) => {
+    requireRole(caller, "operate", input.projectRef.machineId);
+    return { job: await jobs(hub).run(input.projectRef, input) };
+  });
+  tools.add("job_show", (hub, caller, { projectRef, jobId }) => {
+    requireRole(caller, "read", projectRef.machineId);
+    return { job: jobs(hub).show(projectRef, jobId) };
+  });
+  tools.add("job_list", (hub, caller, { projectRef }) => {
+    requireRole(caller, "read", projectRef.machineId);
+    return { jobs: jobs(hub).list(projectRef) };
+  });
+  tools.add("job_cancel", async (hub, caller, { projectRef, jobId }) => {
+    requireRole(caller, "operate", projectRef.machineId);
+    return { job: await jobs(hub).cancel(projectRef, jobId) };
+  });
+}
+
+export function registerLeadCalls(hub: Hub): void {
+  const calls = leadCalls(hub);
+  calls.register("job_key", () => ({ sealTo: boxPublic(hub) }));
+  calls.register("job_run", async ({ projectRef }, call) => ({ job: await jobs(hub).run(projectRef, call) }));
+  calls.register("job_show", ({ projectRef }, call) => ({ job: jobs(hub).show(projectRef, String(call.jobId)) }));
+  calls.register("job_list", ({ projectRef }) => ({ jobs: jobs(hub).list(projectRef) }));
+  calls.register("job_cancel", async ({ projectRef }, call) => ({ job: await jobs(hub).cancel(projectRef, String(call.jobId)) }));
+}

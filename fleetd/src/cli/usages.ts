@@ -321,6 +321,24 @@ export const CHAT_USAGE = `  chat <machine>/<bot> "<text>" [--now] [--wait | --f
              with --page
 `;
 
+export const JOB_USAGE = `  job run --size <cpu/gb> --setup <path> --setup-sha256 <hex> --command <bash>
+        [--timeout <seconds>] [--input <path>[:sha256]]... [--secret-file <path> | --secret-name <variable>]
+        [--bot <machine>/<bot> --workspace <url> --key-file <key>]
+             start a command without a model on a fresh fleetd computer (e.g. 8/16). Return JSON
+             with job.jobId. Pin the root setup script and inputs (16 MiB total); setup reads them
+             in $FLEETD_INPUT_DIR and puts what the command needs in $FLEETD_WORK_DIR. The command
+             runs there unprivileged. A local 0600 file (1 MiB max, original kept) is sealed here;
+             it or a bot variable arrives only as a file at $FLEETD_SECRET_FILE. Timeout includes
+             setup: default 7200 seconds, maximum 86400. All job commands use the current bot via
+             the node, or --bot with fleetd login or --key-file and an optional --workspace
+  job show <id> [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+             show state, exit code, output tail, times, computer size and cost
+  job list [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+             list the bot's recent jobs, newest first
+  job cancel <id> [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+             stop a job and release its computer
+`;
+
 export const WORK_USAGE = `  work [list] [--key-file <key>] [--workspace <url>]
              what is being worked on in this checkout's repo and base branch: fleetd's agents, PRs
              in the merge train, and what people have claimed

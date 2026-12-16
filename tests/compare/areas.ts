@@ -192,6 +192,7 @@ const ON_MACHINE: ReadonlyArray<readonly [tool: string, input: (ids: Ids, tool: 
 
 /** Tools a run with no machine and one hub can't call at all, by why (reads among them). */
 const NOT_HERE: Readonly<Record<string, string>> = {
+  job_run: "not called: a run has no fleetd computers to launch a billed job on",
   claude_hub_api_set: "not called: it seals the key to each machine, which takes it only while online, and no node joins",
   gemini_key_set: "not called: it seals the key to each machine, which takes it only while online, and no node joins",
   openai_key_set: "not called: it seals the key to each machine, which takes it only while online, and no node joins",

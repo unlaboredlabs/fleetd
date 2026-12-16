@@ -274,6 +274,10 @@ export const TOOLS = {
   chat_stop: { scope: "operate", module: "src/hub/chat" },
   chat_start_now: { scope: "operate", module: "src/hub/chat" },
   work_claim: { scope: "operate", module: "src/hub/work" },
+  job_run: { scope: "operate", module: "src/hub/jobs" },
+  job_show: { scope: "read", module: "src/hub/jobs" },
+  job_cancel: { scope: "operate", module: "src/hub/jobs" },
+  job_list: { scope: "read", module: "src/hub/jobs" },
   work_list: { scope: "read", module: "src/hub/work" },
   work_done: { scope: "operate", module: "src/hub/work" },
 } as const satisfies { [K in keyof ToolMap]: { scope: Role; module: string } };

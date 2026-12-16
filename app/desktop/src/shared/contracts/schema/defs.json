@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "JobFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "description": "Standard base64; at most 16 MiB total before encoding."
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "data",
+        "sha256"
+      ]
+    },
     "Activity": {
       "description": "What a lane is doing now, literally.",
       "oneOf": [

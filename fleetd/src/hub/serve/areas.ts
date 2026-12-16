@@ -18,6 +18,7 @@ import { register as r10 } from "../doctor/tools.ts";
 import { register as r11 } from "../executor/tools.ts";
 import { register as r12 } from "../github_app/tools.ts";
 import { register as r14 } from "../info/tools.ts";
+import { register as registerJobs } from "../jobs/tools.ts";
 import { register as r15 } from "../leads/tools.ts";
 import { register as r16 } from "../ledger/tools.ts";
 import { register as r17 } from "../machine_roles/tools.ts";
@@ -77,6 +78,7 @@ export function registerAll(tools: Registry): void {
   r11(tools); // hub/executor
   r12(tools); // hub/github_app
   r14(tools); // hub/info
+  registerJobs(tools);
   r15(tools); // hub/leads
   r16(tools); // hub/ledger
   r17(tools); // hub/machine_roles

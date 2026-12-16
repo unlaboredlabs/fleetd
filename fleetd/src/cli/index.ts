@@ -26,7 +26,7 @@ ${U.EXPORT_USAGE}
 bots:
 ${U.PROJECT_USAGE}
 running by hand:
-${U.WORKSPACE_USAGE}${U.WORKSPACE_KEY_USAGE}${U.NODE_USAGE}${U.PROMPTS_USAGE}${U.PUSH_RELAY_USAGE}${U.TIME_USAGE}${U.METRICS_USAGE}${U.STATUS_USAGE}${U.USAGE_USAGE}${U.STEER_USAGE}${U.CHAT_USAGE}${U.WORK_USAGE}${U.VAULT_USAGE}`;
+${U.WORKSPACE_USAGE}${U.WORKSPACE_KEY_USAGE}${U.NODE_USAGE}${U.PROMPTS_USAGE}${U.PUSH_RELAY_USAGE}${U.TIME_USAGE}${U.METRICS_USAGE}${U.STATUS_USAGE}${U.USAGE_USAGE}${U.STEER_USAGE}${U.CHAT_USAGE}${U.JOB_USAGE}${U.WORK_USAGE}${U.VAULT_USAGE}`;
 
 /** `fleetd <command> … --help` (or `-h`): that command's usage. After `--` they are arguments. */
 export function helpFor(argv: string[]): string | undefined {
@@ -88,6 +88,8 @@ export function helpFor(argv: string[]): string | undefined {
         return U.CHAT_USAGE;
       case "work":
         return U.WORK_USAGE;
+      case "job":
+        return U.JOB_USAGE;
       case "vault":
         return U.VAULT_USAGE;
       case "export":
@@ -134,6 +136,8 @@ async function longRunning(command: string, rest: string[]): Promise<number | un
       return (await import("./chat.ts")).chatCommand(rest);
     case "work":
       return (await import("./work.ts")).workCommand(rest);
+    case "job":
+      return (await import("./job.ts")).jobCommand(rest);
     case "update":
       return (await import("./update.ts")).updateCommand(rest);
     case "login":

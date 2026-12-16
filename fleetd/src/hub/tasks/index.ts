@@ -148,7 +148,9 @@ export type SpawnInput = {
 };
 
 /** A spawn's task, with what its duplicate check says and the writers' changed paths it gathered. */
-export type Spawned = { task: Task; note?: string; observed: Observed };
+export type Spawned = { task: Task; note?: string; observed: Observed } | { task: Task; reused: true };
+
+const SPAWN_RETRY_MS = 5 * 60_000;
 
 const THREAD_EVENTS: HubEventType[] = [
   ...RUN_EVENTS,
@@ -2138,11 +2140,17 @@ export class Tasks {
    * `spawn`, with what a writer's duplicate check has to say, and the writers' changed paths it gathered. A writer that
    * repeats work in flight is refused.
    */
-  async spawnNoted(caller: TaskCaller, input: SpawnInput): Promise<Spawned> {
+  async spawnNoted(caller: TaskCaller, input: SpawnInput, spawnKey?: string, missingSpawn?: ToolError): Promise<Spawned> {
+    const r = caller.projectRef;
+    const recent = () => spawnKey === undefined
+      ? undefined
+      : TaskRecords.recentSpawn(this.db, r, input.workstreamId, spawnKey, isoMs(this.now() - SPAWN_RETRY_MS));
+    const existing = recent();
+    if (existing) return { task: existing, reused: true };
+    if (missingSpawn) throw missingSpawn;
     if (input.placement === "hosted") {
       throw leadError("invalid", "This self-hosted hub can't use fleetd's computers.", "Omit placement to use the workspace's own machines.");
     }
-    const r = caller.projectRef;
     // An archived project (W79) starts nothing: its directory is another project's repo now.
     let holder: { project: ProjectRef; repo: ProjectRepo } | undefined;
     let isArchived: boolean;
@@ -2182,6 +2190,11 @@ export class Tasks {
     let stored: StoredTask;
     let note: string | undefined;
     try {
+      const concurrent = recent();
+      if (concurrent) {
+        release();
+        return { task: concurrent, reused: true };
+      }
       const ws = this.workstream(input.workstreamId);
       if (!ws || !sameProject(ws.projectRef, r)) {
         throw leadError("not_found", `No workstream ${input.workstreamId} in this bot.`, "Use a workstream id from your digest.");
@@ -2260,7 +2273,7 @@ export class Tasks {
       let task: Task;
       try {
         task = this.db.transaction(() => {
-          const created = TaskRecords.create(this.db, draft);
+          const created = TaskRecords.create(this.db, draft, spawnKey);
           if (chip) this.db.query("UPDATE tasks SET model_chip = ?, model_chips = ? WHERE n = ?")
             .run(JSON.stringify(chip), JSON.stringify(chips), Number(created.taskId.slice(1)));
           if (reviewers) {
