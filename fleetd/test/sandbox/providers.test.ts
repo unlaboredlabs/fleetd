@@ -109,7 +109,7 @@ for (const id of ["boat"] as const) {
       const original = build(first);
       await saving.promise;
       try {
-        await second.settled("devbox");
+        await second.settled!("devbox");
         expect(await build(second)).toBe("devbox");
       } finally {
         release.resolve();
