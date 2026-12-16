@@ -101,6 +101,19 @@
           "$ref": "#/$defs/ArtifactRef",
           "description": "Its name in the project: `sweep-report`, as in a link `artifact:sweep-report`; another bot's as\n`unlabored-labs/sweep-report`."
         },
+        "length": {
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "save": {
+          "type": "boolean"
+        },
         "version": {
           "description": "One version (`artifact:sweep-report@2`); absent, the newest.",
           "maximum": 9007199254740991,

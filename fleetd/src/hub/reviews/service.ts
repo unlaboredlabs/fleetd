@@ -151,6 +151,7 @@ export class Reviews implements ReviewGate {
 
   /** Reads people's reviews on every train's PRs that are due, and acts on what each read found. */
   async peoplePass(): Promise<void> {
+    if (this.train.options.bench) return;
     for (const t of this.train.records.trains()) {
       if (!(await this.people.read(t.repo, FRESH_MS))) continue;
       for (const change of this.train.records.inTrain(t.repo, WATCHED)) {
@@ -198,6 +199,7 @@ export class Reviews implements ReviewGate {
   }
 
   private async unlessHeld(change: Change, v: Verdict): Promise<Verdict> {
+    if (this.train.options.bench) return this.unlessScreens(change, v);
     await this.people.read(change.repo, FRESH_MS);
     const open = this.people.open(change.prUrl);
     if (open.length === 0) return this.unlessScreens(change, v);
@@ -508,7 +510,8 @@ export class Reviews implements ReviewGate {
       decisions: listDecisions(this.db, { scope: { kind: "workstream", workstreamId: change.workstreamId }, chain: { projectRef: change.projectRef }, limit: -1 }),
       earlierMustFixes: run.earlier.map(f => `${f.id}: ${findingText(asFinding(f), undefined)}`).join("\n"),
     }) + (run.reason ? `\nReassess the open findings independently. The lead asks: ${run.reason}` : "");
-    const prompt = run.candidate ? candidatePrompt(instructions, run.headSha, run.candidate) : instructions;
+    const normal = run.candidate ? candidatePrompt(instructions, run.headSha, run.candidate) : instructions;
+    const prompt = this.train.options.bench?.review(change, normal) ?? normal;
     await Promise.all(fresh.map(async slot => {
       const company = companyOf(slot.model);
       const bind = (id: string) => {
@@ -557,7 +560,7 @@ export class Reviews implements ReviewGate {
       for (const id of retired) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
       this.save(change, run);
     })();
-    this.posting = this.posting.then(() => this.train.github.commentOnce(change.repo, change.prNumber, notices.join("\n")))
+    if (!this.train.options.bench) this.posting = this.posting.then(() => this.train.github.commentOnce(change.repo, change.prNumber, notices.join("\n")))
       .catch(error => console.warn(`reviews: substitution not posted: ${error}`));
     await this.retire(change, run);
     return true;
@@ -574,7 +577,7 @@ export class Reviews implements ReviewGate {
       const verdict: ReviewVerdict = JSON.parse(row.data);
       if (!Array.isArray(verdict.findings)) continue;
       const notes = await unchangedFindings(verdict.findings, run.previous, run.headSha,
-        (path, sha) => this.train.github.reviewFile(change.repo, path, sha));
+        (path, sha) => this.train.options.bench?.reviewFile(sha, path) ?? this.train.github.reviewFile(change.repo, path, sha));
       slot.scope = { reportId: row.n, notes };
       updated = true;
       if (!notes.length) continue;
@@ -1377,6 +1380,7 @@ export class Reviews implements ReviewGate {
   }
 
   private postText(change: Change, sha: string, blocking: number, nonBlocking: number, summary: string): void {
+    if (this.train.options.bench) return;
     this.posting = this.posting.then(async () => {
       try {
         await postVerdict(this.train.github, this.db, change, { sha, blocking, nonBlocking, summary });

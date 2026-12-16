@@ -18,19 +18,40 @@ SOCKET = Path('/run/fleetd-bench/gate.sock')
 JOURNAL = Path('/var/lib/fleetd-bench/launch.jsonl')
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 WRITING = threading.Lock()
+OWNER = None
+
+
+def confirm(message):
+    if OWNER is None:
+        return
+    try:
+        OWNER.sendall(json.dumps(message, allow_nan=False).encode())
+        if OWNER.recv(16) != b'ok':
+            raise OSError('Bench owner refused event')
+    except (OSError, ValueError):
+        OWNER.close()
+        raise
 
 
 def record(path, event):
-    line = json.dumps({**event, 'atNs': str(time.time_ns())}, allow_nan=False).encode() + b'\n'
-    with WRITING, path.open('ab') as out:
-        out.write(line)
-        out.flush()
-        os.fsync(out.fileno())
-        directory = os.open(path.parent, os.O_DIRECTORY)
+    with WRITING:
         try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+            entry = {**event, 'atNs': str(time.time_ns())}
+            line = json.dumps(entry, allow_nan=False).encode() + b'\n'
+            with path.open('ab') as out:
+                out.write(line)
+                out.flush()
+                os.fsync(out.fileno())
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            confirm({'record': entry})
+        except (OSError, ValueError, TypeError):
+            if OWNER is not None:
+                OWNER.close()
+            raise
 
 
 def verify(request, executable, timeout=30):
@@ -109,6 +130,7 @@ def main():
             os.setgroups([])
             os.setgid(verifier.pw_gid)
             os.setuid(verifier.pw_uid)
+            confirm({'node': node.pid})
             available = threading.BoundedSemaphore(4)
             with ThreadPoolExecutor(max_workers=4) as workers:
                 while node.poll() is None:
@@ -117,7 +139,16 @@ def main():
                     except TimeoutError:
                         continue
                     admit(workers, available, conn, node)
+            confirm({'stopped': True})
             return node.returncode
+
+
+def supervised(fd):
+    global OWNER
+    with socket.socket(fileno=fd) as OWNER:
+        OWNER.set_inheritable(False)
+        OWNER.settimeout(25)
+        return main()
 
 
 if __name__ == '__main__':

@@ -19,6 +19,7 @@
 import type { MachineId, PersonId, ProjectRef, RepoId, TaskKind, WorkstreamId } from "../../shared/contracts.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
+import { offlineBench } from "../train/bench.ts";
 import { executors } from "../executor/index.ts";
 import * as seams from "../train/seams.ts";
 import { leadCalls } from "../lead_calls/index.ts";
@@ -272,6 +273,7 @@ async function hand(
   on: ProjectRef | undefined,
   wait: boolean,
 ): Promise<boolean> {
+  if (offlineBench(hub)) return true;
   const at = repoAt(hub, r, repoId);
   if (!at) return true;
   const checkout = on && on.machineId !== at.checkout.machineId ? on : at.checkout;
@@ -535,6 +537,7 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
  * unrenewed. Forgets closed orders'.
  */
 export async function renew(hub: Hub, machine?: MachineId): Promise<void> {
+  if (offlineBench(hub)) return;
   const now = hub.clock.now();
   const apps = githubApps(hub);
   for (const listed of kept(hub).filter((k) => machine === undefined || k.checkout.machineId === machine)) {
@@ -617,6 +620,7 @@ export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
  * doesn't ask GitHub again: it answers yes when the order holds a working token there.
  */
 export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId): Promise<RenewedNow> {
+  if (offlineBench(hub)) return { renewed: "no", problem: "Offline Bench agents have no GitHub token" };
   const here = kept(hub).filter((k) => k.order === order && k.checkout.machineId === machine);
   if (here.length === 0) return { renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" };
   let asks = asked.get(hub);

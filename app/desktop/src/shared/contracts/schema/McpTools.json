@@ -1,8 +1,79 @@
 {
   "$defs": {
+    "BenchManifest": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["native", "lifecycle"] },
+        "trialId": { "type": "string", "minLength": 1 },
+        "size": { "type": "string", "pattern": "^[1-9]\\d{0,3}/[1-9]\\d{0,3}$" },
+        "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "runtime": { "const": "podman" },
+        "setupSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "commandSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "inputs": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+            },
+            "required": ["name", "sha256"],
+            "additionalProperties": false
+          }
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projectId": { "type": "string", "minLength": 1 },
+              "repoId": { "type": "string", "minLength": 1 }
+            },
+            "required": ["projectId", "repoId"],
+            "additionalProperties": false
+          }
+        },
+        "nodeSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "gateSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "verifierSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "policySha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      },
+      "required": ["mode", "trialId", "size", "timeoutSec", "setupSha256", "commandSha256", "inputs", "projects"],
+      "additionalProperties": false
+    },
+    "BenchReceipt": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string" },
+            "botId": { "type": "string" },
+            "attemptRef": { "type": "string" },
+            "jobId": { "type": "string" },
+            "allocationId": { "type": ["string", "null"] },
+            "manifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          },
+          "required": ["workspaceId", "botId", "attemptRef", "jobId", "allocationId", "manifestSha256"]
+        },
+        "seq": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "digest": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "count": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "sealed": { "type": "boolean" },
+        "coverage": { "type": "string", "enum": ["complete", "unknown"] },
+        "mode": { "type": "string", "enum": ["native", "lifecycle"] },
+        "status": { "type": "string", "enum": ["complete", "unknown"] },
+        "cause": { "type": ["string", "null"] },
+        "lines": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["binding", "seq", "digest", "count", "sealed", "coverage", "mode", "status", "cause"]
+    },
     "JobRunInput": {
       "type": "object",
       "properties": {
+        "bench": { "$ref": "#/$defs/BenchManifest" },
         "attemptRef": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
@@ -85,6 +156,7 @@
         {
           "type": "object",
           "properties": {
+            "benchAfter": { "type": "integer", "minimum": 0, "maximum": 4096 },
             "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
             "jobId": { "type": "string" }
           },
@@ -94,6 +166,7 @@
         {
           "type": "object",
           "properties": {
+            "benchAfter": { "type": "integer", "minimum": 0, "maximum": 4096 },
             "projectRef": { "$ref": "defs.json#/$defs/ProjectRef" },
             "attemptRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
           },
@@ -149,6 +222,7 @@
         "attemptRef": { "type": "string" },
         "ack": { "$ref": "#/$defs/JobAck" },
         "receipts": { "$ref": "#/$defs/JobReceipts" },
+        "bench": { "$ref": "#/$defs/BenchReceipt" },
         "jobId": {
           "type": "string"
         },

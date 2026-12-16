@@ -13310,9 +13310,48 @@ export type JobFile = {
   sha256: string;
 };
 
+export type BenchManifest = {
+  mode: "native" | "lifecycle";
+  trialId: string;
+  size: string;
+  timeoutSec: number;
+  runtime?: "podman";
+  setupSha256: string;
+  commandSha256: string;
+  inputs: { name: string; sha256: string }[];
+  projects: { projectId: string; repoId: string }[];
+  nodeSha256?: string;
+  gateSha256?: string;
+  verifierSha256?: string;
+  policySha256?: string;
+};
+
+export type BenchReceipt = {
+  binding: {
+    workspaceId: string;
+    botId: string;
+    attemptRef: string;
+    jobId: string;
+    allocationId: string | null;
+    manifestSha256: string;
+  };
+  seq: number;
+  digest: string | null;
+  count: number;
+  sealed: boolean;
+  coverage: "complete" | "unknown";
+  mode: "native" | "lifecycle";
+  status: "complete" | "unknown";
+  cause: string | null;
+  lines?: string[];
+};
+
+export type BenchCheckpoint = Pick<BenchReceipt, "seq" | "digest" | "count" | "sealed" | "coverage" | "mode">;
+
 export type JobRunInput = {
   projectRef: ProjectRef;
   attemptRef?: string;
+  bench?: BenchManifest;
   size: string;
   setup: string;
   setupSha256: string;
@@ -13334,10 +13373,12 @@ export type JobLookup =
   | {
       projectRef: ProjectRef;
       jobId: string;
+      benchAfter?: number;
     }
   | {
       projectRef: ProjectRef;
       attemptRef: string;
+      benchAfter?: number;
     };
 
 export type JobAck = {
@@ -13366,6 +13407,7 @@ export type JobRecord = {
   attemptRef?: string;
   ack?: JobAck;
   receipts?: JobReceipts;
+  bench?: BenchReceipt;
   state: "starting" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled";
   size: string;
   createdAt: string;
