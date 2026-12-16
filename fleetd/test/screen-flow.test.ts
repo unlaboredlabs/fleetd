@@ -85,12 +85,13 @@ test.each([15, 60])("a %i fps screen limited to 70% of the minimum budget can re
   expect(flow.target).toBeGreaterThan(MIN_KBPS * 1.2);
 });
 
-test("large JPEGs paced by a low budget can recover on timely ACKs", () => {
+test.each([18_375, 30_750, 60_000])("a low budget can recover on timely ACKs for %i-byte JPEGs", (bytes) => {
   const flow = new AckFlow();
   flow.target = MIN_KBPS;
   for (let seq = 1; seq <= 12; seq++) {
-    const at = seq * 367.5;
-    flow.admit(seq, 18_375, at);
+    const at = seq * bytes / 50;
+    flow.update(at);
+    flow.admit(seq, bytes, at);
     flow.sent(seq, at);
     flow.ack(seq, at + 152);
   }

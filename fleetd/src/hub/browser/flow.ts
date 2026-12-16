@@ -190,7 +190,7 @@ export class AckFlow {
       this.network.push(now, total - w);
       this.depth.forget(now, this.standingWindow());
       const sentAt = f.sentAt!;
-      const gap = this.target < START_KBPS ? 500 : 100;
+      const gap = this.target < START_KBPS ? TIMEOUT : 100;
       if (this.previousSent && sentAt - this.previousSent > Math.max(gap, 3 * this.interval)) this.sampleStart = this.sampleBytes = this.sampleAcks = 0;
       if (!this.sampleStart) this.sampleStart = sentAt;
       this.previousSent = sentAt;
@@ -227,7 +227,8 @@ export class AckFlow {
       this.target = Math.min(START_KBPS, Math.round(this.target * 1.1));
       this.raisedAt = now;
     }
-    if (span >= 1_000) {
+    const awaitingSecondAck = this.target < START_KBPS && enoughBytes && this.sampleAcks === 1;
+    if (span >= 1_000 && !awaitingSecondAck) {
       this.sampleStart = now;
       this.sampleBytes = this.sampleAcks = 0;
     }
