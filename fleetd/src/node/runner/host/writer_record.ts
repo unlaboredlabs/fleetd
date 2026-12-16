@@ -72,6 +72,7 @@ export class WriterRecord {
   #full = new Map<string, string>();
   #state: RecordState = { goal: "", checks: [], recent: [] };
   #note?: Promise<string>;
+  #run?: string;
   #active = false;
   #cut?: number;
   #disabled = false;
@@ -117,19 +118,30 @@ export class WriterRecord {
     if (!this.#state.goal) this.#disabled = true;
   }
 
+  #resetRequest(compacted = false) {
+    this.#compacted = compacted;
+    this.#note = undefined;
+    this.#cut = undefined;
+  }
+
   observe(event: RunnerEvent) {
     if (this.#disabled) return;
     try {
-      if ("RunStarted" in event || ("Item" in event && event.Item.kind.type === "compaction")) {
-        this.#compacted = "Item" in event;
-        this.#note = undefined;
-        this.#cut = undefined;
+      if ("RunStarted" in event) {
+        if (this.#run !== undefined) this.#resetRequest();
+        this.#run = event.RunStarted.run_id;
+      } else if ("Item" in event && event.Item.kind.type === "compaction") {
+        this.#resetRequest(true);
       } else if ("Item" in event && event.Item.status !== "running") {
         this.#log(event.Item);
       } else if ("AssistantText" in event) {
         const text = event.AssistantText.text;
         this.#state.last = (this.#mask()?.text(text) ?? text).slice(-1200);
       } else if ("RunEnded" in event) {
+        if (event.RunEnded.run_id === this.#run) {
+          this.#run = undefined;
+          this.#resetRequest();
+        }
         this.#save();
       }
     } catch { this.#disabled = true; }

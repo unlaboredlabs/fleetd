@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Masker } from "../../src/node/mask.ts";
 import { startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
+import { StreamMapper } from "../../src/node/runner/host/mapper.ts";
 import { startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
+import type { Line } from "../../src/node/runner/host/protocol.ts";
 import { revision, WriterRecord } from "../../src/node/runner/host/writer_record.ts";
 import { writerRule } from "../../src/shared/lean_writer.ts";
 import type { ItemKind } from "../../src/shared/sessions.ts";
@@ -100,6 +102,41 @@ test("an unavailable checkout or unrelated helper request leaves the native conv
   missing.resume();
   missing.start("Not a replacement goal");
   expect(await missing.request(body, "messages")).toBe(body);
+});
+
+test("Claude's native Monitor wake gets a fresh checkpoint before the mapper sees the first reply", async () => {
+  const dir = scratch();
+  let revision = 0;
+  const record = new WriterRecord(join(dir, "state"), dir, async () => ({ ...stamp, head: `head${++revision}` }));
+  const mapper = new StreamMapper("local", () => undefined);
+  const now = { at: new Date(0).toISOString(), ms: 0 };
+  const feed = (line: Line) => {
+    for (const event of mapper.feed(line, now).events) record.observe(event);
+  };
+  const brief = { role: "user", content: goal };
+  record.start(goal);
+  mapper.send("first", goal, "plain", now);
+  feed({ type: "command_lifecycle", command_uuid: "first", state: "started" });
+  await record.request({ system: rules, messages: [brief] }, "messages");
+  mapper.send("queued", "cancel me", "plain", now);
+  mapper.withdraw("queued");
+  feed({ type: "command_lifecycle", command_uuid: "queued", state: "cancelled" });
+  mapper.send("joined", "also check the result", "plain", now);
+  feed({ type: "command_lifecycle", command_uuid: "joined", state: "started" });
+  const active = { system: rules, messages: [
+    brief,
+    { role: "assistant", content: [{ type: "tool_use", name: "Monitor", id: "mon" }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "mon", content: "old log" }] },
+  ] };
+  expect(await record.request(active, "messages")).toBe(active);
+  feed({ type: "result", subtype: "success", result: "Armed", is_error: false, user_message_uuid: "first" });
+  feed({ type: "system", subtype: "task_notification", status: "completed", tool_use_id: "mon" });
+  const wake = { system: rules, messages: [...active.messages, { role: "assistant", content: "Armed" }, { role: "user", content: "Job done" }] };
+  const first = await record.request(wake, "messages");
+  expect(JSON.stringify(first)).toContain("HEAD head2");
+  expect(JSON.stringify(first)).not.toContain("old log");
+  feed({ type: "assistant", message: { id: "second", content: [{ type: "text", text: "Checking" }] } });
+  expect(await record.request(wake, "messages")).toEqual(first);
 });
 
 test("a warm monitor wake keeps the exact brief and a steer joined to an older tool result", async () => {
