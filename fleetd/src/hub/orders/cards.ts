@@ -54,17 +54,40 @@ export type Lookups = {
 };
 
 /** What an ended task still waits on, which wakes it by itself: its open wait_ci's (each a URL, "(until it merges)"
- * for a merge), and a Monitor of its own (what each watches, as it described it), if one may still fire. */
-export type StillWaits = { readonly ci: readonly string[]; readonly watching?: readonly string[] | undefined };
+ * for a merge, "(7 of 12 checks done)" for checks read running), a Monitor of its own (what each watches, as it described it), if one may still fire, and an `ask_lead`
+ * question no message has answered yet (`asked`). Too many wait_ci's to list in a lane's reason are counted by kind
+ * instead (stillWaitingReason). */
+export type StillWaits = {
+  readonly ci: readonly string[];
+  readonly watching?: readonly string[] | undefined;
+  readonly asked?: true | undefined;
+};
 
-/** What a still-waiting lane says it waits on, in the lead's terms (the cloud's `upReason` words for a Monitor): a
- * Monitor of its own first, as the agent named what it watches, else its wait_ci's. The apps word it plainly. */
+/** The longest reason a lane carries; a longer one is cut (taskLane). */
+export const REASON_MAX = 200;
+
+/** What a still-waiting lane says it waits on, in the lead's terms (the cloud's `upReason` words for a Monitor): its
+ * lead's answer first, as nothing else of its goes on without it, then a Monitor of its own, as the agent named what it
+ * watches, else its wait_ci's. The apps word it plainly. */
 export function stillWaitingReason(w: StillWaits): string {
+  if (w.asked === true) return "waiting on its lead's answer";
   if (w.watching !== undefined) {
     const named = w.watching.map((x) => `"${x}"`).join(", ");
     return `waiting on its Monitor${named ? ` ${named}` : ""}`;
   }
-  return `waiting on wait_ci for ${w.ci.join(", ")}`;
+  const all = `waiting on wait_ci for ${w.ci.join(", ")}`;
+  if (all.length <= REASON_MAX) return all;
+  // Too many to list whole (a task may hold ten): how many of each kind, "for 4 waits (3 merges, 1 on checks)", so no
+  // app counts a URL the clip cut as a wait of its own, nor loses the rest.
+  const merges = w.ci.filter((c) => c.includes("(until it merges)")).length;
+  const checks = w.ci.filter((c) => !c.includes("(until it merges)") && /\/pull\/\d+/u.test(c)).length;
+  const runs = w.ci.length - merges - checks;
+  const kinds = [
+    ...(merges > 0 ? [`${merges} ${merges === 1 ? "merge" : "merges"}`] : []),
+    ...(checks > 0 ? [`${checks} on checks`] : []),
+    ...(runs > 0 ? [`${runs} ${runs === 1 ? "run" : "runs"}`] : []),
+  ];
+  return `waiting on wait_ci for ${w.ci.length} waits (${kinds.join(", ")})`;
 }
 
 export const text = (s: string, max: number) => jsPrefix(s, max);
@@ -253,7 +276,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
     ...(e !== undefined ? { effort: e } : {}),
     ...(profile !== undefined ? { profile } : {}),
     status,
-    ...(reason !== undefined ? { statusReason: text(reason, 200) } : {}),
+    ...(reason !== undefined ? { statusReason: text(reason, REASON_MAX) } : {}),
     ...(hosted !== undefined && isProvider(hosted) ? { sandbox: NAMES[hosted] } : {}),
     ...(task.startedAt !== undefined ? { startedAt: task.startedAt } : {}),
     ...(task.endedAt !== undefined ? { endedAt: task.endedAt } : {}),

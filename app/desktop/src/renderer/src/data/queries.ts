@@ -61,6 +61,19 @@ export interface HubApi {
 
 /** How long events coalesce before their refetches go out: a burst (a merge, a batch) costs one round. */
 const INVALIDATE_EVERY_MS = 100;
+
+/** How often the board reads again while an agent waits on its PR's checks: the hub's own reads of them (ci_rules.ts
+ * POLL_EVERY_MS). */
+const CHECKS_READ_MS = 60_000;
+
+/** Whether an idle lane's reason has a wait_ci on checks, not only merges: "waiting on wait_ci for <url>[ (…)], …", or
+ * the waits counted, "… for 4 waits (3 merges, 1 on checks)" (fleetd/src/hub/orders/cards.ts stillWaitingReason). */
+export const waitsOnChecks = (reason: string | undefined): boolean => {
+  const many = /^waiting on wait_ci for \d+ waits \(([^)]*)\)$/u.exec(reason ?? "");
+  if (many !== null) return /\b\d+ (?:on checks|runs?)\b/u.test(many[1] ?? "");
+  const m = /^waiting on wait_ci for (.+)$/su.exec(reason ?? "");
+  return m !== null && (m[1] ?? "").split(/,\s+(?=https?:\/\/)/u).some((part) => !part.includes("(until it merges)"));
+};
 /**
  * Reads that coalesce longer: work_list reads every project on the repo, and agents starting, finishing and opening
  * PRs fire task and change events in runs, so a run of them costs one read every two seconds at most.
@@ -275,6 +288,18 @@ export const createDataLayer = (
   };
   queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
   queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always", refetchInterval: nextReading });
+  // An agent waiting on its PR's checks: the hub reads how far they have got each minute (fleetd/src/hub/tasks/ci_wait.ts)
+  // and sends no event for it, so while one waits on checks the board, and the agents list the card takes the rows a
+  // trimmed board leaves off from (screens/live/strip.ts), read again each minute, for the card's "#3028 checks 9/14".
+  // A merge wait moves with the train's own events.
+  // Read loosely: a read may be partial (a test's fake answers with less than the whole contract).
+  type Loose = { status?: string; statusReason?: string | undefined };
+  const onChecks = (lanes: readonly Loose[] | undefined): boolean => lanes?.some((l) => l.status === "idle" && waitsOnChecks(l.statusReason)) === true;
+  const boardOnChecks = (query: Query) =>
+    (query.state.data as { orders?: { lanes?: Loose[] }[] } | undefined)?.orders?.some((o) => onChecks(o.lanes)) === true ? CHECKS_READ_MS : false;
+  const listOnChecks = (query: Query) => (onChecks((query.state.data as { agents?: Loose[] } | undefined)?.agents) ? CHECKS_READ_MS : false);
+  queryClient.setQueryDefaults(["call", "orders_board"], { refetchInterval: boardOnChecks });
+  queryClient.setQueryDefaults(["call", "agents_list"], { refetchInterval: listOnChecks });
   // Usage's slowest list: what the apps timed since it last showed comes with no event, so it reads them each time it shows.
   queryClient.setQueryDefaults(["call", "timings_get"], { refetchOnMount: "always" });
 

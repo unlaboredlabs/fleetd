@@ -8,15 +8,15 @@
 // second click, a press outside or Escape closes it. With none of those (the lead's step alone), it is no button. A file name too long for the room is cut once, in the middle.
 import { useId, useLayoutEffect, useRef, useState, useEffect } from "react";
 import { useSteady } from "../../../shared/steady";
-import { cx, InlineCode, StateGlyph, Text, type GlyphState } from "../../ui";
-import { useData } from "../../src/data/react";
+import { cx, InlineCode, StateGlyph, Text } from "../../ui";
+import { useData, useDataIf, useToolQuery } from "../../src/data/react";
 import { leadLaneId, selectLeadAtWork } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { useDmTotal } from "../dms/hooks";
 import { countWords } from "../dms/count";
 import { HubText } from "../projects/HubText";
 import { panelRoute, toHash } from "../shell/routes";
-import { Lanes, middleEllipsis, selectStrip, stripHeadline, useSteadyLine, type Strip, type StripAgent } from "../live";
+import { Lanes, middleEllipsis, PixelStrip, selectStrip, sparkAt, stripHeadline, useNow, type Strip, type StripAgent } from "../live";
 import { leadDoing, sentenceCase } from "./activity";
 import type { ProjectRef } from "./slots";
 import s from "./island.module.css";
@@ -26,12 +26,14 @@ import { useOwnTurnIn, useWake } from "./wake";
 /** Steps the lead's avatar already says by its motion: the island says nothing for them. */
 const BARE = new Set(["working", "thinking", "writing"]);
 
-/** Agents past this many are only in the count. */
-const MAX_GLYPHS = 3;
+/** How many 2 s buckets the pill's strip of work shows. */
+const PILL_COLS = 6;
 
-const GLYPH: Readonly<Record<StripAgent["state"], GlyphState>> = { working: "working", needsYou: "waiting", onHold: "paused", queued: "queued" };
+/** The whole fleet's agents list: the card's rows for the agents a trimmed board leaves off (live/strip.ts offBoard). */
+const ALL_AGENTS = {} as const;
 
 export function Island({ project, warning }: { project: ProjectRef; warning: string | undefined }) {
+  useToolQuery("agents_list", ALL_AGENTS);
   const loaded = useData(selectStrip(project));
   const strip = loaded === undefined || loaded.agents === 0 ? undefined : loaded;
   // A computer's start is the bot's in the reply's place to say (WakeRow.tsx): never held here, so it can't linger once
@@ -72,7 +74,7 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
   }, [open]);
   if (strip === undefined && step === undefined && !lead && warning === undefined) return null;
   const leadLabel = lead ? sentenceCase(doing ?? "working") : undefined;
-  const label = [step ?? leadLabel, strip === undefined ? undefined : stripHeadline(strip), warning === undefined ? undefined : "checks fail on main"].filter(Boolean).join(" · ");
+  const label = [step ?? leadLabel, strip === undefined ? undefined : stripHeadline(strip), warning === undefined ? undefined : "checks fail on main"].filter(Boolean).join(", ");
   const close = () => setOpen(false);
   const says = (
     <>
@@ -188,26 +190,60 @@ function FitName({ name }: { name: string }) {
   );
 }
 
-/** The agents: a glyph each, a few at most, then how many are at work, as the sidebar's row and the panel's tab count. */
+/** The agents in play, in words: how many want you, how many are at work after a strip of their work together (each
+ * column their average 2 s), how many wait after a still dot. The figures are plain text in tabular numerals: a
+ * change swaps the digit, nothing moves, replays or flashes; the strip steps once a bucket, the beat of the work. */
 function Fleet({ strip }: { strip: Strip }) {
+  const attention = strip.lanes.filter((a) => a.group === "attention").length;
+  const working = strip.lanes.filter((a) => a.group === "working");
+  const waiting = strip.lanes.filter((a) => a.group === "waiting").length;
   return (
     <span className={s.fleet}>
-      <span className={s.glyphs}>
-        {strip.lanes.slice(0, MAX_GLYPHS).map((a, i) => (
-          <FleetGlyph key={a.laneId} agent={a} phase={i} />
-        ))}
-      </span>
-      {strip.working > 0 ? <span className={s.count}>{strip.working}</span> : null}
+      {attention > 0 ? (
+        <span className={s.part}>
+          <AttentionMark />
+          <span className={s.count}>{attention}</span>
+          <span className={s.word}>{attention === 1 ? "needs you" : "need you"}</span>
+        </span>
+      ) : null}
+      {working.length > 0 ? (
+        <span className={s.part}>
+          <WorkStrip working={working} />
+          <span className={s.count}>{working.length}</span>
+          <span className={s.word}>working</span>
+        </span>
+      ) : null}
+      {waiting > 0 ? (
+        <span className={cx(s.part, s.waitingPart)}>
+          <span className={s.dot} aria-hidden />
+          <span className={s.count}>{waiting}</span>
+          <span className={s.word}>waiting</span>
+        </span>
+      ) : null}
+      {strip.more > 0 ? (
+        <span className={s.part}>
+          <span className={s.count}>{strip.more}</span>
+          <span className={s.word}>more</span>
+        </span>
+      ) : null}
     </span>
   );
 }
 
-/** One agent's glyph: thinking walks its ring, a tool's work is grain, held steady as its row's line is. */
-function FleetGlyph({ agent, phase }: { agent: StripAgent; phase: number }) {
-  const line = useSteadyLine(agent.line);
+/** The pill's strip of work: the agents' work together, on average, in each of the last buckets, slid on by the second. */
+function WorkStrip({ working }: { working: readonly StripAgent[] }) {
+  const skew = useDataIf((d) => d?.live.skewMs ?? 0);
+  const now = useNow(true) + skew;
+  const each = working.flatMap((a) => (a.spark === undefined ? [] : [sparkAt(a.spark, now, PILL_COLS)]));
+  const samples = Array.from({ length: PILL_COLS }, (_, i) => (each.length === 0 ? 0 : each.reduce((sum, e) => sum + (e[i] ?? 0), 0) / each.length));
+  return <PixelStrip kind="work" samples={samples} cols={PILL_COLS} className={s.strip} />;
+}
+
+/** What wants attention: one block in the attention colour. */
+function AttentionMark() {
   return (
-    <span className={cx(s.glyph, agent.state === "needsYou" && s.needs)}>
-      <StateGlyph state={agent.state === "working" && line.thinking ? "thinking" : GLYPH[agent.state]} size="sm" phase={phase} />
+    <span className={cx(s.glyph, s.needs)}>
+      <StateGlyph state="waiting" size="sm" />
     </span>
   );
 }

@@ -395,6 +395,20 @@ export const TaskRecords = {
     );
   },
 
+  /** Every done task of an open order whose `ask_lead` question no message has answered yet: the answer continues it.
+   * One of a closed order never runs again, whatever it asked. */
+  askingDone(db: Database): Task[] {
+    return decodeMany(
+      db,
+      db
+        .query<{ data: string }, []>(
+          `SELECT t.data FROM tasks t JOIN workstreams w ON w.n = CAST(substr(t.workstream_id, 2) AS INTEGER)
+           WHERE t.state = 'done' AND w.state = 'open' AND 'T' || t.n IN (SELECT task_id FROM task_questions)`,
+        )
+        .all(),
+    );
+  },
+
   /** `monitorWaits` of one task, by its number: what it watches and until when, or undefined. */
   monitorWait(db: Database, n: number, now: string): MonitorWait | undefined {
     const row = db
