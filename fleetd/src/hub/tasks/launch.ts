@@ -2,7 +2,7 @@
 // and its worktree, the session's workspace, why a start failed, and its request ids.
 import type { MachineId, ModelChip, ProjectRef, RepoId, TaskKind, Task, TaskScreens, WorkstreamId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import type { SessionWorkspace, SteerTag } from "../../shared/sessions.ts";
+import type { SessionLaunch, SessionWorkspace, SteerTag } from "../../shared/sessions.ts";
 import { ExecutorError } from "../executor/error.ts";
 import { parseMs } from "../store/time.ts";
 
@@ -44,6 +44,7 @@ export function portError(error: unknown): PortError {
 
 /** A task's thread launch (runtime mode full-access). */
 export type LaunchRequest = {
+  task?: SessionLaunch["task"];
   chip?: ModelChip;
   steer?: SteerTag;
   /** Train reviewers are checked against their exact assignment again after queuing. */

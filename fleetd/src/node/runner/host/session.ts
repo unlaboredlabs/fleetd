@@ -345,6 +345,7 @@ class Live {
   #lastMonitor = 0;
   #pendingWakes = 0;
   readonly #nodeSocket: string | undefined;
+  readonly #bench: boolean;
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
   #claudeWatches = new Map<string, number>();
@@ -367,7 +368,8 @@ class Live {
     this.pid = child.pid!;
     this.#allowed = sessionCgroups(new Set([sessionId]));
     this.#nodeSocket = env.FLEETD_THREAD_ID === sessionId ? env.FLEETD_NODE_SOCK : undefined;
-    this.#writer = isWriterSession(cwd, env);
+    this.#bench = env.FLEETD_BENCH_GATE === "1";
+    this.#writer = !this.#bench && isWriterSession(cwd, env);
     this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
     track(this.pid);
     child.on("error", (e) => warn(`claude: ${e.message}`));
@@ -479,7 +481,7 @@ class Live {
     this.#pendingWakes++;
     this.#monitorWakes = this.#monitorWakes.then(async () => {
       if (this.#phase !== "running" || epoch !== this.#monitorEpoch) return;
-      if (await this.#dispatchMonitor(wake, text)) return;
+      if (await this.#dispatchMonitor(wake, text) || this.#bench) return;
       if (this.#phase !== "running" || epoch !== this.#monitorEpoch) return;
       this.#command({ Send: { run_id: `${this.sessionId}-monitor-${wake}`, text, mode: "plain" } });
     }).finally(() => this.#pendingWakes--);
