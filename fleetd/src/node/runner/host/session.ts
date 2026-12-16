@@ -20,6 +20,7 @@ import { constants } from "node:os";
 import { sendToNode } from "../../../cli/agent_mcp/socket.ts";
 import { followJob } from "../../../cli/mac_tool.ts";
 import { newCallId } from "../../../shared/lead_once.ts";
+import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
 import { dedupe, signal, statOf, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
@@ -208,11 +209,12 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string)
 
 /** Attach the current host's socket on every start and resume. It belongs to fleetd's worker MCP only,
  * never the bot's additional servers. Keep both the thread id and the app-server home across restarts. */
-function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string): Driver {
+function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string, checkout?: string): Driver {
   const servers = spec.config.mcp_servers as Record<string, { args?: string[]; env?: Record<string, string> }>;
   const own = servers[FLEETD];
   if (own?.args?.includes("agent-mcp")) {
     own.env = { ...own.env, [MONITOR_SOCK_ENV]: monitorSock, FLEETD_CODEX_MCP: "1" };
+    if (checkout) own.env[CODE_CHECKOUT] = checkout;
     if (process.env.TMPDIR) own.env.TMPDIR = process.env.TMPDIR;
   }
   let resume: string | undefined;
@@ -250,6 +252,11 @@ export async function startSession(program: string, given: string[], sessionId: 
   const args = acpSpec || codexSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
   const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
+  const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
+  const prompt = args.indexOf("--append-system-prompt-file");
+  const system = codex?.systemPrompt ?? (prompt >= 0 ? readFileSync(args[prompt + 1]!, "utf8") : undefined);
+  delete env[CODE_CHECKOUT];
+  if (!spec && writerBase(system) && isWriterSession(cwd, env)) env[CODE_CHECKOUT] = cwd;
   // A linked node's host can read the current key directly. Don't keep using a revoked key or send a
   // replacement to the old endpoint. Boxes use their own host-only credential delivery channel.
   const currentKey = codex?.apiKey && maskHome ? () => {
@@ -263,7 +270,6 @@ export async function startSession(program: string, given: string[], sessionId: 
     : spec ? await geminiRelay(spec, env, undefined, masker, tags)
       : claudeRelay(env, liveMask ?? masker, args, tags);
   let live: Live | undefined;
-  const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const monitors = new HostMonitors({
     env,
     marker,
@@ -275,7 +281,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     onAllEnded: () => live?.monitorsEnded(),
   });
   const driver = codex
-    ? codexDriver(sessionId, codex, monitors.sockPath)
+    ? codexDriver(sessionId, codex, monitors.sockPath, env[CODE_CHECKOUT])
     : spec
       ? acpDriver(sessionId, spec, monitors.sockPath)
       : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));

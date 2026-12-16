@@ -19,6 +19,7 @@ import { Storage } from "../storage.ts";
 import { protectStorage } from "../storage_guard.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
+import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
@@ -423,10 +424,12 @@ const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant
 const TOOLS_FILE = "tools.json";
 
 /** The session's `--mcp-config` entry for fleetd's own MCP server; none for a plain thread. */
-function fleetdServer(fleetd: string[], role: SessionRole, sock: string, sessionId: string): Record<string, unknown> | undefined {
+export function fleetdServer(fleetd: string[], role: SessionRole, sock: string, sessionId: string, local: Pick<SessionLocal, "cwd" | "branch" | "systemPrompt">) {
   const arg = toolsRole(role);
   if (!arg) return undefined;
-  return { type: "stdio", command: fleetd[0], args: [...fleetd.slice(1), "agent-mcp", "--role", arg], alwaysLoad: true, env: { FLEETD_NODE_SOCK: sock, FLEETD_THREAD_ID: sessionId } };
+  const env: Record<string, string> = { FLEETD_NODE_SOCK: sock, FLEETD_THREAD_ID: sessionId };
+  if (arg === "worker" && local.branch && writerBase(local.systemPrompt)) env[CODE_CHECKOUT] = local.cwd;
+  return { type: "stdio", command: fleetd[0], args: [...fleetd.slice(1), "agent-mcp", "--role", arg], alwaysLoad: true, env };
 }
 
 /** The session's `--mcp-config` entry for a server that signs in with OAuth: `fleetd mcp-relay`, which asks the node
@@ -2686,7 +2689,7 @@ exec /bin/sh "$@"
     // `env.sh`, avoiding Claude Code's `${VAR}` expansion in `mcp.json`, `~/.claude/settings.json` / `--settings` env
     // inheritance, and empty-string `""` clears. Gated ACP sessions route configured servers through `fleetd mcp-gateway`,
     // which strips HARNESS_AUTH_VARS at the OS level, does not expand `${VAR}`, and masks their values on error.
-    const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id);
+    const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id, row.local);
     const stdio: mcp.StdioLaunch = offClaudeModel(row.summary.model) && fleetdEntry !== undefined
       ? { kind: "env", vars: botEnv }
       : { kind: "wrap", dir: join(dir, mcp.MCP_RUN_DIR), envFile };

@@ -26,6 +26,7 @@ class Trial(unittest.TestCase):
         self.supervisor = vm_node.Supervisor.__new__(vm_node.Supervisor)
         self.supervisor.url = URL
         self.supervisor.call = Mock()
+        self.enterContext(patch("time.sleep", side_effect=AssertionError("unexpected wait")))
         self.status = {"projects": [], "machines": [{"machineId": "hosted", "runner": True}]}
 
     def test_workspace_address(self):
@@ -54,6 +55,42 @@ class Trial(unittest.TestCase):
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(output.read_text()), JOIN)
 
+    def test_two_trials_share_a_workspace_without_touching_each_other(self):
+        other = "bench-second"
+        kept = {**ONLINE, "machineId": "bench-kept", "status": "offline"}
+        self.status["machines"].append(kept)
+        self.status["projects"].append({"machineId": "bench-kept"})
+        first_bot = {"machineId": NAME}
+        second_bot = {"machineId": other}
+
+        def workspace_call(tool, **args):
+            if tool == "fleetd_status":
+                return self.status
+            if tool == "sandbox_where_set":
+                return {"provided": True, **args}
+            machine = {**ONLINE, "machineId": args["machineId"]}
+            if tool == "machine_join":
+                self.status["machines"].append(machine)
+                return {**JOIN, "machineId": args["machineId"]}
+            self.assertEqual(tool, "machine_remove")
+            self.status["machines"].remove(machine)
+
+        self.supervisor.call.side_effect = workspace_call
+        self.supervisor.mint(NAME, self.root / NAME)
+        self.supervisor.wait_online(NAME, "0.9.526")
+        self.status["projects"].append(first_bot)
+        self.supervisor.mint(other, self.root / other)
+        self.supervisor.wait_online(other, "0.9.526")
+        self.status["projects"].append(second_bot)
+        self.status["projects"].remove(first_bot)
+        self.supervisor.unlink(NAME)
+        self.assertIn(second_bot, self.status["projects"])
+        self.assertIn({**ONLINE, "machineId": other}, self.status["machines"])
+        self.status["projects"].remove(second_bot)
+        self.supervisor.unlink(other)
+        self.assertIn(kept, self.status["machines"])
+        self.assertEqual(self.status["projects"], [{"machineId": "bench-kept"}])
+
     def test_refuse_other_machines_and_live_bots(self):
         for status in ({"machines": [{"machineId": "other"}], "projects": []},
                        {"machines": [ONLINE], "projects": [{"machineId": NAME}]}):
@@ -62,6 +99,23 @@ class Trial(unittest.TestCase):
                 self.supervisor.unlink(NAME)
             self.supervisor.call.assert_called_once_with("fleetd_status")
             self.supervisor.call.reset_mock()
+
+    def test_refuse_ambiguous_machine_runner_or_own_bot_before_any_change(self):
+        for machines, projects in (([ONLINE, ONLINE], []), ([{**ONLINE, "runner": True}], []),
+                                   ([], [{"machineId": NAME}])):
+            self.supervisor.call.return_value = {"machines": machines, "projects": projects}
+            for operation, args in ((self.supervisor.mint, (self.root / NAME,)),
+                                    (self.supervisor.wait_online, ("0.9.526",)), (self.supervisor.unlink, ())):
+                with self.assertRaises(vm_node.Stop):
+                    operation(NAME, *args)
+                self.supervisor.call.assert_called_once_with("fleetd_status")
+                self.supervisor.call.reset_mock()
+
+    def test_truncated_status_checks_for_bots_on_this_machine(self):
+        self.supervisor.call.side_effect = [{**self.status, "truncated": True}, {"projects": [{"machineId": NAME}]}]
+        with self.assertRaises(vm_node.Stop):
+            self.supervisor.unlink(NAME)
+        self.supervisor.call.assert_called_with("project_get", machineId=NAME)
 
     def test_mint_after_unlink_replaces_revoked_code_before_expiry(self):
         output = self.root / "join"
