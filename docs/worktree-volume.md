@@ -13,10 +13,10 @@ The installer requires a root-owned `/var/lib/fleetd` (0700) and `worktrees.btrf
 as a whole loop device at the `worktrees/.cow` path in `/etc/fstab`. It neither creates nor formats
 an image. Nodes without this layout need no timer. The node and its agents need no sudo access.
 
-The root-owned timer checks once a minute. It aims to give the volume half of the combined
-image and available host space above a 128 GiB host reserve, up to 192 GiB initially. When
-volume free space falls below 20% (minimum 40 GiB, maximum 128 GiB), it adds half the remaining
-host space above that reserve, up to 128 GiB at a time. It preallocates before updating the loop
+The root-owned timer checks once a minute. It grows the volume only when free space falls below
+20% (minimum 40 GiB). It adds half the available host space above a 128 GiB host reserve, up to
+128 GiB at a time, and never grows past 192 GiB. Re-run `--install` to update an existing timer.
+It preallocates before updating the loop
 device and btrfs. It never shrinks the image. See `journalctl -u fleetd-worktree-volume.service`
 for resizes or failures. To stop automatic growth, run `sudo systemctl disable --now fleetd-worktree-volume.timer`.
 

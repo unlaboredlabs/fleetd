@@ -15,8 +15,10 @@ import { findLeaks } from "./kit/leaks.ts";
 import { validateFixture } from "./kit/schema.ts";
 import { loadFixture } from "../src/main/hub/fixture.ts";
 import { buildShared } from "./kit/shared.ts";
+import { prepareOutput } from "./kit/output.ts";
 
 const DIR = import.meta.dirname;
+const OUTPUT = prepareOutput(DIR);
 /** The fixtures to build, when named on the command line; otherwise all of them. */
 const only = process.argv.length > 2 ? new Set(process.argv.slice(2)) : undefined;
 const wanted = (name: string) => only === undefined || only.has(name);
@@ -50,7 +52,7 @@ const base = (name: SharedName) => Fixture.from(get(name), name, get(name).note)
 // Each fixture is finished, checked and written to STAGING as soon as it's built and then let go, so memory holds one
 // group's fixtures at a time however many there are. The shared ones go last: every group's base() copies them as the
 // kit and the groups' extend left them, before finish() syncs them. Only if all pass do the files move into place.
-const STAGING = path.join(DIR, ".staging");
+const STAGING = path.join(OUTPUT, ".staging");
 fs.rmSync(STAGING, { recursive: true, force: true });
 fs.mkdirSync(STAGING);
 // However the build ends (a problem, a loader that throws, success), the staging files go with it.
@@ -132,6 +134,6 @@ if (problems.length > 0) {
 }
 
 // Only build output lives at the top level, so anything not rebuilt by a whole build is stale.
-if (only === undefined) for (const file of fs.readdirSync(DIR)) if (file.endsWith(".json") && !names.has(file.slice(0, -5))) fs.rmSync(path.join(DIR, file));
-for (const name of names) fs.renameSync(path.join(STAGING, `${name}.json`), path.join(DIR, `${name}.json`));
+if (OUTPUT === DIR && only === undefined) for (const file of fs.readdirSync(DIR)) if (file.endsWith(".json") && !names.has(file.slice(0, -5))) fs.rmSync(path.join(DIR, file));
+for (const name of names) fs.renameSync(path.join(STAGING, `${name}.json`), path.join(OUTPUT, `${name}.json`));
 for (const line of written) console.log(line);

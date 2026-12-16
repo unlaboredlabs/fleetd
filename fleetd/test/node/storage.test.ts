@@ -1,11 +1,56 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
+import { checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
+
+test("cleanup samples large removals and bounds the receipt log without losing pending work", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  try {
+    db.run("INSERT INTO storage_pending VALUES ('still-deleting', '[]')");
+    const entry = { owner: "session:ended", kind: "worktree" } as const;
+    storage.freed(entry, Array.from({ length: 20_000 }, (_, index) => `/build/${index}`));
+    expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[8]]);
+    db.run(`WITH RECURSIVE seq(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id < 15000)
+      INSERT INTO storage_freed SELECT 'session:old', 'scratch', 'old', 0 FROM seq`);
+    storage.freed(entry, ["/newest"]);
+    await storage.reconcile();
+    expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[10_000]]);
+    expect(db.query("SELECT path FROM storage_freed ORDER BY rowid DESC LIMIT 1").values()).toEqual([["/newest"]]);
+    expect(db.query("SELECT trash FROM storage_pending").values()).toEqual([["still-deleting"]]);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("removing setup outputs from a retained tree samples once across unlink batches", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const path = join(home.dir, "tree");
+  try {
+    expect(Bun.spawnSync(["git", "init", "-q", path]).exitCode).toBe(0);
+    storage.claim(path, "worktree", "session:ended");
+    writeFileSync(join(path, ".gitignore"), "out-*\n");
+    for (let index = 0; index < 130; index++) writeFileSync(join(path, `out-${index}`), "generated");
+    await recordOutputs(path, new Set());
+    await checkOutputs(path, path, true);
+    expect(existsSync(join(path, "out-129"))).toBe(false);
+    expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[8]]);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
 
 test("a bind mount holds the whole checkout but not a similarly named one", () => {
   expect(mountedUnder("/work/devbox", ["/work/devbox/data"])).toBe(true);
@@ -118,6 +163,47 @@ test("an ended task's nested local repository survives independently of its othe
     await storage.dropScratch("session:ended");
     expect(existsSync(nested)).toBe(false);
     expect(db.query("SELECT path FROM storage_freed WHERE owner = 'session:ended' ORDER BY rowid").values()).toEqual([[folder], [path], [draft]]);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("ended scratch drops backed-up clones and siblings but keeps dirty and unpushed repositories", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const scratch = join(home.dir, "scratch");
+  const owner = "session:done";
+  const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@devbox.test", ...args]).exitCode).toBe(0);
+  try {
+    const remote = join(home.dir, "remote.git");
+    const clean = join(scratch, "clean");
+    const dirty = join(scratch, "group", "dirty");
+    const unpushed = join(scratch, "unpushed");
+    git("init", "--bare", "-b", "main", remote);
+    git("clone", remote, clean);
+    git("-C", clean, "commit", "-qm", "published", "--allow-empty");
+    git("-C", clean, "push", "origin", "main");
+    git("clone", remote, dirty);
+    writeFileSync(join(dirty, "draft"), "only copy");
+    git("clone", remote, unpushed);
+    git("-C", unpushed, "checkout", "-qb", "local");
+    git("-C", unpushed, "commit", "-qm", "local", "--allow-empty");
+    git("-C", unpushed, "checkout", "-q", "main");
+    writeFileSync(join(scratch, "build.log"), "old");
+    storage.claim(scratch, "scratch", owner);
+    storage.lease(owner, "live");
+    await expect(storage.dropScratch(owner)).rejects.toThrow();
+    expect(existsSync(clean)).toBe(true);
+    storage.release("live");
+    await expect(storage.dropScratch(owner)).rejects.toThrow("verified backup");
+    expect(existsSync(clean)).toBe(false);
+    expect(existsSync(join(scratch, "build.log"))).toBe(false);
+    expect(readFileSync(join(dirty, "draft"), "utf8")).toBe("only copy");
+    git("-C", unpushed, "rev-parse", "--verify", "refs/heads/local");
+    expect(storage.entry(scratch)?.owner).toBe(owner);
   } finally {
     await storage.close();
     db.close();

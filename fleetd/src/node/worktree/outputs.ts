@@ -87,7 +87,7 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
     for (let offset = 0; offset < files.length; offset += 64) {
       const batch = files.slice(offset, offset + 64);
       const results = await Promise.allSettled(batch.map((file) => unlink(file)));
-      storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
+      if (offset === 0) storage.freed(entry, batch.filter((_, index) => results[index]?.status === "fulfilled"));
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
     }
