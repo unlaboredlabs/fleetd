@@ -386,6 +386,15 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
     ],
   ],
   [
+    "Jobs",
+    [
+      ["job_run", "Run a command without a model on a fresh computer, with hash-checked setup and an optional private file."],
+      ["job_show", "Read one job's state, output tail, exit code, times and cost."],
+      ["job_list", "List recent jobs of the bot."],
+      ["job_cancel", "Stop a job and release its computer."],
+    ],
+  ],
+  [
     "Bots and repos",
     [
       ["project_setup", "Set a repo's setup commands, or change the bot's settings when you ask."],

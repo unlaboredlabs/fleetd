@@ -2714,6 +2714,117 @@
    }
   },
   {
+   "name": "job_run",
+   "op": "job_run",
+   "lead": true,
+   "worker": true,
+   "browser": false,
+   "description": "Fresh CPU/GB (8/16), no model. Pinned root setup, then unprivileged Bash. Bot variable name or 0600 file path in TMPDIR, never a value: $FLEETD_SECRET_FILE.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "size": { "type": "string" },
+     "setup": { "type": "string" },
+     "setupSha256": {
+      "type": "string"
+     },
+     "command": { "type": "string" },
+     "timeoutSec": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 7200
+     },
+     "files": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "data": {
+         "type": "string",
+         "description": "Base64. Setup: $FLEETD_INPUT_DIR."
+        },
+        "sha256": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "name",
+        "data",
+        "sha256"
+       ]
+      }
+     },
+     "secretName": { "type": "string" },
+     "secretFile": { "type": "string" }
+    },
+    "required": [
+     "size",
+     "setup",
+     "setupSha256",
+     "command"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "job_show",
+   "op": "job_show",
+   "lead": true,
+   "worker": true,
+   "browser": false,
+   "description": "Job state, exit, tail, times and cost.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "jobId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "jobId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "job_cancel",
+   "op": "job_cancel",
+   "lead": true,
+   "worker": true,
+   "browser": false,
+   "description": "Stop and release a job.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "jobId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "jobId"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "job_list",
+   "op": "job_list",
+   "lead": true,
+   "worker": true,
+   "browser": false,
+   "description": "Recent jobs of this bot.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  },
+  {
    "name": "vault_items",
    "op": "vault_items",
    "lead": true,

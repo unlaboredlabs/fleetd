@@ -1,0 +1,194 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { handle } from "../../src/cli/agent_mcp/index.ts";
+import { jobRequest } from "../../src/cli/job.ts";
+import { serve, stop } from "../../src/hub/http/index.ts";
+import { jobs, type JobPort } from "../../src/hub/jobs/index.ts";
+import { registerLeadCalls } from "../../src/hub/jobs/tools.ts";
+import { leadCalls, type LeadCall } from "../../src/hub/lead_calls/index.ts";
+import { check } from "../../src/hub/lead_calls/policy.ts";
+import type { JobOutput } from "../../src/shared/contracts.ts";
+import { sha256, validateJob } from "../../src/shared/jobs.ts";
+import { OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
+
+const setup = "echo preparing\n";
+const spec = { size: "8/16", setup, setupSha256: sha256(setup), command: "echo done" };
+const input = { projectRef: PROJECT, ...spec };
+const privateBytes = Buffer.from("one-job-test-canary\0\n");
+let kit: VaultHub;
+let released: string[];
+let received: (string | undefined)[];
+let port: JobPort;
+
+beforeEach(() => {
+  kit = vaultHub();
+  released = [];
+  received = [];
+  port = {
+    async launch(_project, id, launch, secret) {
+      expect(launch).not.toHaveProperty("sealedSecret");
+      received.push(secret && sha256(secret));
+      jobs(kit.hub).started(id);
+    },
+    async release(_project, id) {
+      released.push(id);
+      return 0.125;
+    },
+  };
+});
+
+afterEach(() => kit.done());
+
+test("no computer provider, wrong grants, script or input hashes, or invalid limits never launch", async () => {
+  const { call, hub, memberDevice, agent } = kit;
+  await expect(call(memberDevice, "job_run", input)).rejects.toThrow("fleetd's computers");
+  jobs(hub).install(port);
+  await expect(call(agent([{ role: "operate", machines: ["elsewhere"] }]), "job_run", input)).rejects.toThrow("operate");
+  await expect(call(memberDevice, "job_run", { ...input, setup: "changed" })).rejects.toThrow("SHA-256");
+  const file = { name: "data", data: "eA==", sha256: sha256("y") };
+  await expect(call(memberDevice, "job_run", { ...input, files: [file] })).rejects.toThrow("SHA-256");
+  expect(() => validateJob({ ...input, files: [{ ...file, name: "../data" }] })).toThrow("filename");
+  expect(() => validateJob({ ...input, secretName: "ONE", sealedSecret: "another" })).toThrow("not both");
+  expect(() => validateJob({ ...input, timeoutSec: 86401 })).toThrow("86400");
+  expect(validateJob({ ...input, timeoutSec: 86400 }).timeoutSec).toBe(86400);
+  expect(received).toEqual([]);
+  expect(jobs(hub).list(PROJECT)).toEqual([]);
+});
+
+test("API records exit, bounded tail, times and final cost; immutable terminal state scoped to this bot", async () => {
+  const { call, hub, memberDevice, clock } = kit;
+  const service = jobs(hub);
+  service.install(port);
+  const { job } = await call<JobOutput>(memberDevice, "job_run", input);
+  expect(job).toMatchObject({ state: "running", startedAt: new Date(clock.now()).toISOString(), stoppedAt: null, size: "8/16" });
+  const target = { jobId: job.jobId, projectRef: PROJECT };
+  for (const op of ["job_show", "job_cancel"]) await expect(call(memberDevice, op, { ...target, projectRef: OTHER })).rejects.toThrow("No such job");
+  clock.advance(1400);
+  await service.finish(job.jobId, { state: "failed", exitCode: 23, outputTail: "a".repeat(20000) + "end" });
+  expect(released).toEqual([job.jobId]);
+  const done = await call<JobOutput>(memberDevice, "job_show", target);
+  expect(done.job).toMatchObject({ state: "failed", exitCode: 23, stoppedAt: new Date(clock.now()).toISOString(), costUsd: 0.125 });
+  expect(done.job.outputTail).toHaveLength(16384);
+  expect(done.job.outputTail).toEndWith("end");
+  expect(await call(memberDevice, "job_cancel", target)).toEqual(done);
+  expect(await call(memberDevice, "job_list", { projectRef: PROJECT })).toEqual({ jobs: [done.job] });
+  expect(await call(memberDevice, "job_list", { projectRef: OTHER })).toEqual({ jobs: [] });
+  expect(released).toEqual([job.jobId]);
+});
+
+test("timeout includes startup, release retries and a late success cannot replace cancellation", async () => {
+  const { hub, clock } = kit;
+  const service = jobs(hub);
+  let attempts = 0;
+  service.install({ ...port, launch: async () => {}, release: async (...args) => {
+    if (++attempts === 1) throw new Error("offline");
+    return port.release(...args);
+  } });
+  const first = await service.run(PROJECT, { ...spec, timeoutSec: 10 });
+  clock.advance(10000);
+  await service.sweep();
+  expect(attempts).toBe(1);
+  expect(service.show(PROJECT, first.jobId).state).toBe("timed_out");
+  await service.sweep();
+  const next = await service.run(PROJECT, spec);
+  await service.cancel(PROJECT, next.jobId);
+  await service.finish(next.jobId, { state: "succeeded", exitCode: 0, outputTail: "late" });
+  expect(service.show(PROJECT, next.jobId).state).toBe("cancelled");
+  expect(released).toEqual([first.jobId, next.jobId]);
+});
+
+test("a hub timeout releases immediately and accepts the delayed guest tail without changing the outcome", async () => {
+  const { hub, clock } = kit;
+  const service = jobs(hub);
+  service.install({ ...port, launch: async (_project, id) => {
+    clock.advance(2000);
+    service.started(id);
+  } });
+  const { jobId } = await service.run(PROJECT, { ...spec, timeoutSec: 10 });
+  clock.advance(8000);
+  await service.sweep();
+  expect(released).toEqual([jobId]);
+  const stopped = service.show(PROJECT, jobId);
+  expect(stopped).toMatchObject({ state: "timed_out", exitCode: null, costUsd: 0.125 });
+  clock.advance(2000);
+  await service.finish(jobId, { state: "timed_out", exitCode: null, outputTail: "progress\n" });
+  const expected = { ...stopped, outputTail: "progress\n" };
+  expect(service.show(PROJECT, jobId)).toEqual(expected);
+  await service.finish(jobId, { state: "succeeded", exitCode: 0, outputTail: "late" });
+  expect(service.list(PROJECT)).toEqual([expected]);
+  expect(released).toEqual([jobId]);
+});
+
+test("a bot variable reaches only the requesting job; not another bot or a later launch", async () => {
+  await kit.v.load();
+  const service = jobs(kit.hub);
+  service.install(port);
+  const value = "job-variable-canary";
+  await kit.call(kit.ownerDevice, "vault_save", { kind: "env", scope: "project", ...PROJECT, envName: "ONLY_THIS", sealed: kit.sealToHub({ value }) });
+  const request = { ...spec, secretName: "ONLY_THIS" };
+  await expect(service.run(OTHER, request)).rejects.toThrow("no such vault");
+  await service.run(PROJECT, request);
+  await service.run(PROJECT, spec);
+  expect(received).toEqual([sha256(value), undefined]);
+  expect(JSON.stringify(kit.hub.db.all("SELECT * FROM model_free_jobs"))).not.toContain(value);
+});
+
+test("CLI verifies setup inputs and seals binary producer bytes before any hub call carrying them", async () => {
+  const { home, hub, tools } = kit;
+  jobs(hub).install(port);
+  const script = join(home, "setup.sh");
+  const file = join(home, "payload");
+  const secret = join(home, "private");
+  writeFileSync(script, setup);
+  writeFileSync(file, "archive");
+  writeFileSync(secret, privateBytes, { mode: 0o600 });
+  const args = ["run", "--size", spec.size, "--setup", script, "--setup-sha256", spec.setupSha256, "--command", spec.command, "--secret-file", secret];
+  const frames: unknown[] = [];
+  tools.observe((_hub, _caller, _tool, fields) => { frames.push(fields); return undefined; });
+  const keyFile = join(home, "client");
+  writeFileSync(keyFile, hub.auth.keys.createKey("client", [{ role: "operate", machines: [PROJECT.machineId] }], "agent").key, { mode: 0o600 });
+  const server = serve(hub, tools, 0);
+  try {
+    const cli = (...argv: string[]) => jobRequest([...argv, "--bot", "devbox/p1", "--workspace", `http://127.0.0.1:${server.port}`, "--key-file", keyFile]);
+    await expect(cli(...args, "--input", `${file}:${sha256("other")}`)).rejects.toThrow("mismatch");
+    expect(frames).toBeEmpty();
+    const { job } = await cli(...args, "--input", `${file}:${sha256("archive")}`) as JobOutput;
+    expect(frames[1]).toMatchObject({ timeoutSec: 7200, files: [{ name: "payload", sha256: sha256("archive"), data: "YXJjaGl2ZQ==" }] });
+    expect(received).toEqual([sha256(privateBytes)]);
+    const trace = JSON.stringify([args, frames, job, hub.db.all("SELECT * FROM model_free_jobs")]);
+    expect(trace).not.toContain("one-job-test-canary");
+    expect(trace).not.toContain(privateBytes.toString("base64"));
+    expect(hub.db.all("SELECT * FROM vault_items")).toBeEmpty();
+    expect(await cli("show", job.jobId)).toEqual({ job });
+    expect(await cli("list")).toEqual({ jobs: [job] });
+    expect(await cli("cancel", job.jobId)).toMatchObject({ job: { state: "cancelled" } });
+  } finally {
+    await stop(server);
+  }
+});
+
+test("worker and lead tools seal the local file and use only their attributed bot", async () => {
+  const { hub, home } = kit;
+  jobs(hub).install(port);
+  registerLeadCalls(hub);
+  const secretFile = join(home, "producer");
+  writeFileSync(secretFile, privateBytes, { mode: 0o600 });
+  for (const role of ["worker", "lead"] as const) {
+    const agent = role === "worker" ? { kind: "task" as const, taskId: "T7" } : { kind: "lead" as const };
+    const message = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "job_run", arguments: { ...spec, secretFile } } };
+    const out = await handle(role, message, {
+      pwd: home, cwd: home, tmp: home, sock: undefined, thread: "job", send: async (_socket, frame) => {
+        expect(JSON.stringify(frame)).not.toContain("one-job-test-canary");
+        expect(JSON.stringify(frame)).not.toContain(secretFile);
+        const call = frame.call as LeadCall;
+        check(agent, call.op);
+        const result = await leadCalls(hub).handler(call.op)!({ agent, projectRef: PROJECT, by: "test" }, call);
+        return { result: { op: call.op, ...result } };
+      },
+    });
+    expect(out).toMatchObject({ result: { isError: false } });
+    expect(JSON.stringify(out)).not.toContain("one-job-test-canary");
+  }
+  expect(received).toEqual([sha256(privateBytes), sha256(privateBytes)]);
+});

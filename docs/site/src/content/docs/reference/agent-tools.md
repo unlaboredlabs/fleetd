@@ -74,6 +74,13 @@ Each tool below says when only one of them gets it.
 - <span id="artifact_read"></span>`artifact_read`: Read a published report.
 - <span id="attachment_read"></span>`attachment_read`: Open a file you attached.
 
+### Jobs
+
+- <span id="job_run"></span>`job_run`: Run a command without a model on a fresh computer, with hash-checked setup and an optional private file.
+- <span id="job_show"></span>`job_show`: Read one job's state, output tail, exit code, times and cost.
+- <span id="job_list"></span>`job_list`: List recent jobs of the bot.
+- <span id="job_cancel"></span>`job_cancel`: Stop a job and release its computer.
+
 ### Bots and repos
 
 - <span id="project_setup"></span>`project_setup`: Set a repo's setup commands, or change the bot's settings when you ask. Lead only.
