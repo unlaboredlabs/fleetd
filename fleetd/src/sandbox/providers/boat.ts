@@ -158,12 +158,13 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
   }
 
   /** Saves box `id` as the snapshot `name`, waiting until boat says it is ready (at most SAVE_MS). A save of that name
-   * already under way (another machine's build of the same recipe) is waited for instead, never saved over. */
-  async function save(id: string, name: string, signal?: AbortSignal): Promise<string> {
+   * already under way is waited for instead, unless beforeSave inspected this particular box. */
+  async function save(id: string, name: string, signal?: AbortSignal, beforeSave?: BuildOptions["beforeSave"]): Promise<string> {
+    if (beforeSave) await beforeSave(id);
     try {
       await http.call("POST", "/saved-snapshots", { body: { sandboxId: id, name }, signal });
     } catch (e) {
-      if (!(e instanceof ProviderError && e.code === "save_in_progress")) throw e;
+      if (beforeSave || !(e instanceof ProviderError && e.code === "save_in_progress")) throw e;
     }
     return settle(name, signal);
   }
@@ -341,8 +342,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
           b.onLog?.("checking what a start needs is in the template");
           await run(id, `bash -c ${shq(`set -e; ${b.check}`)}`, true, b.signal);
         }
-        if (b.beforeSave) await b.beforeSave(id);
-        return await save(id, b.name, b.signal);
+        return await save(id, b.name, b.signal, b.beforeSave);
       } finally {
         await destroy(id).catch(() => {});
       }
