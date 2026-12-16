@@ -105,6 +105,7 @@ test("four independent landings use one clock, retain each grade, and retire onc
   for (let number = 1; number <= 4; number++) {
     const change = await submit(number);
     expect(trial.status()).toBe("fenced");
+    expect(await trial.canRepair(change)).toBe(number < 4);
     if (number < 4) {
       const next = await trial.supervisor.nextSubmission(change);
       expect(next.base).toBe(change.mergedSha!);

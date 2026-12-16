@@ -38,6 +38,7 @@ export async function startPrivateTrial(options: TrialOptions) {
   let service: PrivateGit;
   let current = new Approval(1, identity.base, identity, ledger, reports, changes);
   let repair: { gradeSha256: string; promptSha256: string } | undefined;
+  let graded: Awaited<ReturnType<typeof submit>> | undefined;
   let busy = false;
   let retiring = false;
   let controllerRows = 0;
@@ -102,6 +103,7 @@ export async function startPrivateTrial(options: TrialOptions) {
   async function begin(baseTree: string, priorGradeSha256: string | null) {
     await record("submissionStart", { base: current.base, baseTree, branch, deadlineMs, priorGradeSha256 });
     live();
+    graded = undefined;
     state = "active";
   }
   await guard(async () => {
@@ -227,6 +229,17 @@ export async function startPrivateTrial(options: TrialOptions) {
     return { result, gradeSha256, snapshotSha256 };
   }
 
+  async function disposition(change: Change) {
+    if (graded) {
+      current.landed(change);
+      await observe();
+      return graded;
+    }
+    graded = await submit(structuredClone(change));
+    if (graded.result.decision !== "repairable") service.fence();
+    return graded;
+  }
+
   const supervisor = {
     scratch, signal: stop.signal,
     verify(assignment: BenchAssignment | PrivateAssignment, seal?: BenchSeal) {
@@ -249,7 +262,7 @@ export async function startPrivateTrial(options: TrialOptions) {
     reviewFile: (head: string, path: string) => guard(() => host.reviewFile(head, path)),
     nextSubmission(change: Change) {
       return exclusive(async () => {
-        const { result, gradeSha256 } = await submit(structuredClone(change));
+        const { result, gradeSha256 } = await disposition(change);
         requireBench(result.decision === "repairable" && result.nextPromptSha256 && current.number < 4);
         repair = { gradeSha256, promptSha256: result.nextPromptSha256 };
         current = new Approval(current.number + 1, result.merged, identity, ledger, reports, changes);
@@ -265,7 +278,7 @@ export async function startPrivateTrial(options: TrialOptions) {
     try {
       requireBench(change && !busy && !retiring);
       service.fence();
-      const { snapshotSha256 } = await exclusive(() => submit(structuredClone(change)));
+      const { snapshotSha256 } = await exclusive(() => disposition(change));
       requireBench(attempts === ledger.events.filter(row => row.event === "intent" && row.data.actor === "publisher").length);
       retiring = true;
       clearTimeout(timer);
@@ -282,5 +295,6 @@ export async function startPrivateTrial(options: TrialOptions) {
     }
   }
 
-  return { publisher, supervisor, cancel: hold, retire, status };
+  const canRepair = (change: Change) => exclusive(async () => (await disposition(change)).result.decision === "repairable");
+  return { publisher, supervisor, canRepair, cancel: hold, retire, status };
 }
