@@ -79,7 +79,7 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
     known.add(path);
   }
   const unknown = paths.filter((path) => !known.has(path));
-  const held = unknown.length > 0 && !(entry && storage?.releaseIgnored(entry.owner));
+  const held = unknown.length > 0 && (retained || !(entry && storage?.releaseIgnored(entry.owner)));
   const disposable = held ? [...known] : paths;
   if ((held || retained) && disposable.length && root === ownerPath && entry?.kind === "worktree" && storage && !storage.held(entry.owner)) {
     invalidate?.();
