@@ -9,6 +9,7 @@ import { orderChips } from "../leads/chips.ts";
 import { modelOf } from "./ports.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
+import { sortedJson } from "../mcp/rpc.ts";
 import { notes as botNotes } from "../steer/dm.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { line as baseLine } from "./base.ts";
@@ -110,8 +111,10 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       else if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
       requireTurnAccount(hub, caller, spawn.workstreamId, undefined, await spawnLaunch(hub, t, r, spawn));
       const asked = !chips.length && spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
-      const spawned = await t.spawnNoted({ ...lead, chips }, spawn);
+      const spawnKey = new Bun.CryptoHasher("sha256").update(sortedJson(call)).digest("hex");
+      const spawned = await t.spawnNoted({ ...lead, chips }, spawn, spawnKey);
       const task = spawned.task;
+      if ("reused" in spawned) return frame(task, "An identical request already created this agent in the last five minutes. No second agent was started.");
       const based = task.base ? `Its worktree is ${baseLine(task.base, t.nowIso())}.` : undefined;
       const also = await t.alsoWriting(task, spawned.observed);
       // With several repos, which one it works in.

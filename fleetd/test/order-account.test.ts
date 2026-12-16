@@ -69,7 +69,7 @@ async function setup(kind: "read" | "write" = "read") {
   const lead: LeadCaller = { agent: { kind: "lead" }, by: "lead:devbox/shop", projectRef: bot, threadId: thread.threadId };
   const open = (requestedBy?: string) =>
     workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: lead.by, ...(requestedBy ? { requestedBy } : {}) }).workstreamId;
-  const spawn = (workstreamId: string) => call({ op: "task_spawn", kind, workstreamId, title: "Report", prompt: "Check the report" });
+  const spawn = (workstreamId: string, title = "Report") => call({ op: "task_spawn", kind, workstreamId, title, prompt: "Check the report" });
   const order = open(turnFor(hub, bot, ada));
   const launched = await spawn(order);
   if ("error" in launched) throw new Error(launched.error.message);
@@ -173,7 +173,7 @@ test("the idle reminder skips an order whose agent the disk guard holds, and its
   TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done" } });
   expect(idle()).toContain("2 approved orders are open");
   expect(idle()).not.toContain("own account");
-  expect(await k.spawn(k.order)).toMatchObject({ result: { task: { workstreamId: k.order } } });
+  expect(await k.spawn(k.order, "Follow-up")).toMatchObject({ result: { task: { workstreamId: k.order, state: "running" } } });
   expect(await k.spawn(shared)).toMatchObject({ result: { task: { workstreamId: shared } } });
 });
 
@@ -289,7 +289,7 @@ test("automatic reviewers and delayed launches cannot move a departed starter's 
   const { hub, accounts, order, ports, spawn, tasks } = await sharedOrder();
   ports.pausedWhy = "disk";
   turnFor(hub, bot, ada);
-  const queued = await spawn(order);
+  const queued = await spawn(order, "Delayed report");
   if ("error" in queued) throw new Error(queued.error.message);
   expect(queued.result.task).toMatchObject({ state: "queued" });
   hub.db.conn.query("UPDATE people SET role = 'owner' WHERE person_id = ?").run(bo.personId);
