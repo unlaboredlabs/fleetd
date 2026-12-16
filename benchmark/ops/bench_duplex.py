@@ -383,17 +383,26 @@ class Bridge:
             status, mime = data['status'], data['contentType']
             require(type(status) is int and (200 <= status < 300 or 400 <= status < 600))
             require(mime in ('application/json', 'text/event-stream'))
+            if client.chat:
+                client.chat.start(status, mime)
             client.respond(status, mime)
         elif kind == 'body':
             require(data.keys() == {'id', 'bytes'} and client.started)
             raw = binary(data['bytes'])
             client.size += len(raw)
             require(0 < len(raw) <= BLOCK and client.size <= 32 * 1024 * 1024)
-            client.write(h11.Data(data=raw))
+            if client.chat:
+                raw = client.chat.feed(raw)
+            if raw:
+                client.write(h11.Data(data=raw))
             if client.writer.transport.get_write_buffer_size() > 2 * 1024 * 1024:
                 client.writer.transport.abort()
         else:
             require(data.keys() == {'id'} and (client.started or client.cancelled))
+            if client.chat and not client.cancelled:
+                raw = client.chat.finish()
+                if raw:
+                    client.write(h11.Data(data=raw))
             client.write(h11.EndOfMessage())
             client.writer.close()
             del self.streams[number]

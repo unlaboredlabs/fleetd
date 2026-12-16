@@ -24,9 +24,12 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
 from bench_duplex import Bridge
+from bench_model_http import ChatResponse, validate
 
 
 MODEL = 'gpt-6.3-astra'
+CHAT = Path(__file__).with_name('fixtures') / 'chat'
+CHAT_PATH = '/v1/chat/completions'
 SCOPE = dict(bootId='boot', parentDev='2', parentIno='3', netnsIno='4')
 REQUEST = dict(model=MODEL, reasoning={'effort': 'medium'}, input='hello', stream=True)
 LOCAL = dict(type='function', name='request_user_input', description='Ask', strict=False,
@@ -64,6 +67,79 @@ def tls(root):
     return context, sha256(pin).hexdigest()
 
 
+class ChatPolicyTest(unittest.TestCase):
+    def test_function_and_stream_boundaries(self):
+        assignment = dict(api='chat', model=MODEL, effort='medium')
+        payload = json.loads((CHAT / 'stream.request.json').read_bytes())
+        tools = [dict(type='function', function=dict(name=f'local_{index}')) for index in range(128)]
+        tools[0]['function'].update(name='a' * 128, description='é' * 8192, parameters={'x': 'a' * 65528})
+        for choice in ('none', 'auto', 'required'):
+            validate(dict(payload, tools=tools, tool_choice=choice), assignment)
+        for change in (dict(tools=tools + [dict(type='function', function=dict(name='overflow'))]),
+                       dict(tools=[dict(type='function', function=dict(name='a' * 129))]),
+                       dict(tools=[dict(type='function', function=dict(type='function', name='echo'))]),
+                       dict(stream_options=dict(include_usage=True, extra=False)),
+                       dict(stream_options=dict(include_usage=False)), dict(stream=1)):
+            self.assertRaises(ValueError, validate, dict(payload, **change), assignment)
+
+    def test_response_headers(self):
+        for stream, mime in ((False, 'text/event-stream'), (True, 'application/json')):
+            self.assertRaises(ValueError, ChatResponse(stream).start, 200, mime)
+            for status in (201, 403, 502):
+                self.assertRaises(ValueError, ChatResponse(not stream).start, status, mime)
+
+    def test_plain_usage_and_choice(self):
+        body = json.loads((CHAT / 'plain.response.json').read_bytes())
+        usage = body['usage']
+        choice = body['choices'][0]
+        for change in (dict(usage=None), dict(usage=dict(usage, total_tokens=43)),
+                       dict(usage=dict(usage, prompt_tokens=True)), dict(usage=dict(usage, completion_tokens=12.0)),
+                       dict(usage=dict(usage, extra=0)), dict(extra=None), dict(model='other'),
+                       dict(choices=[choice] * 2), dict(choices=[dict(choice, finish_reason='stop')]),
+                       dict(choices=[dict(choice, message=dict(choice['message'], refusal='no'))]),
+                       dict(choices=[dict(choice, message=dict(choice['message'], tool_calls=[]))])):
+            response = ChatResponse(False)
+            self.assertEqual(response.feed(json.dumps(dict(body, **change)).encode()), b'')
+            self.assertRaises(ValueError, response.finish)
+        del usage['completion_tokens_details']
+        body['choices'] = [dict(index=0, message=dict(role='assistant', content='ok'), finish_reason='stop')]
+        raw = json.dumps(body).encode()
+        response = ChatResponse(False)
+        response.feed(raw)
+        self.assertEqual(response.finish(), raw)
+
+    def test_stream_split_function_calls(self):
+        raw = (CHAT / 'stream.response.sse').read_bytes()
+        first, text, finish, usage, done, _ = raw.split(b'\n\n')
+        call = dict(index=0, id='call', type='function', function=dict(name='echo', arguments='{'))
+        more = dict(index=0, function=dict(arguments='}'))
+        event = json.loads(text[6:])
+        chunks = [first]
+        for fragment in (call, more):
+            event['choices'][0]['delta'] = dict(tool_calls=[fragment])
+            chunks.append(b'data: ' + json.dumps(event).encode())
+        chunks.extend([finish.replace(b'"stop"', b'"tool_calls"'), usage, done, b''])
+        wire = b'\r\n\r\n'.join(chunks)
+        response = ChatResponse(True)
+        self.assertEqual(b''.join(response.feed(bytes([byte])) for byte in wire), wire)
+        self.assertEqual(response.finish(), b'')
+
+    def test_stream_invalid_sequence_or_usage(self):
+        first, text, finish, usage, done, _ = (CHAT / 'stream.response.sse').read_bytes().split(b'\n\n')
+        for events in ([text, finish, usage, done], [first, first, finish, usage, done],
+                       [first, usage, done], [first, finish, done], [first, finish, usage],
+                       [first, finish, usage, usage, done], [first, finish, usage, done, done],
+                       [first, text.replace(b'"created":2', b'"created":3'), finish, usage, done],
+                       [first, text.replace(b'"content"', b'"thinking"'), finish, usage, done],
+                       [first, finish, usage.replace(b'"reasoning_tokens":3', b'"reasoning_tokens":6'), done],
+                       [first, finish, usage.replace(b'"reasoning_tokens":3', b'"reasoning_tokens":-1'), done],
+                       [first, finish, usage.replace(b'"total_tokens":13', b'"total_tokens":13,"total_tokens":13'), done]):
+            with self.subTest(events=events), self.assertRaises(ValueError):
+                response = ChatResponse(True)
+                response.feed(b'\n\n'.join(events + [b'']))
+                response.finish()
+
+
 class RelayTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -81,7 +157,8 @@ class RelayTest(unittest.TestCase):
         self.fault = None
         self.seq, self.previous = 0, None
         self.mode = 'native'
-        self.lifecycle = {'session': 'chat'}
+        self.lifecycle = {}
+        self.chat_reply = None
         server = serve(self.handle, '127.0.0.1', 0, ssl=context, subprotocols=['bench.duplex.v3'],
                        ping_interval=None, close_timeout=1, logger=logging.Logger('fixture', logging.CRITICAL))
         self.addCleanup(server.shutdown)
@@ -173,12 +250,24 @@ class RelayTest(unittest.TestCase):
                     assignment = active[data['dispatchId']]
                     for field in ('sessionId', 'model', 'effort'):
                         self.assertEqual(data[field], assignment[field])
+                    if assignment['api'] == 'chat':
+                        self.assertEqual(data['path'], CHAT_PATH)
                     self.calls[data['id']] = bytearray()
                 elif kind == 'body':
                     self.calls[data['id']].extend(base64.b64decode(data['bytes']))
                 elif kind == 'requestEnd':
                     pending.append(data['id'])
                     self.uploaded.set()
+                    if self.chat_reply:
+                        mime, raw = self.chat_reply
+                        send('response', dict(**data, status=200, contentType=mime))
+                        split = raw.find(b'\xc3') + 1 or len(raw) // 2
+                        for part in (raw[:split], raw[split:]):
+                            send('body', dict(**data, bytes=encoded(part)))
+                        if self.fault != 'cancel':
+                            pending.remove(data['id'])
+                            send('responseEnd', data)
+                        continue
                     if self.fault in ('hold', 'credit') or (self.fault == 'pair' and len(pending) == 1):
                         continue
                     while pending:
@@ -462,13 +551,87 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(self.http(payload=raw)[0], 403)
         self.assertEqual(self.kinds(), ['hello', 'assign'])
 
-    def test_lifecycle_approved_chat(self):
+    def chat_session(self):
         self.mode = 'lifecycle'
+        self.lifecycle = {'session': 'chat'}
         self.start()
         self.session('chat')
-        payload = dict(model=MODEL, messages=[], reasoning_effort='medium')
-        self.assertEqual(self.http('/v1/chat/completions', payload)[0], 200)
+
+    def test_lifecycle_chat_requires_approval(self):
+        self.mode = 'lifecycle'
+        self.start()
+        self.assertRaises(RuntimeError, self.session, 'chat')
+        self.assertEqual(self.kinds(), ['hello'])
+
+    def test_lifecycle_approved_chat(self):
+        self.chat_session()
+        for mode, suffix, mime in (('plain', 'json', 'application/json'), ('stream', 'sse', 'text/event-stream')):
+            request = (CHAT / f'{mode}.request.json').read_bytes()
+            reply = (CHAT / f'{mode}.response.{suffix}').read_bytes()
+            self.chat_reply = mime, reply
+            self.assertEqual(self.http(CHAT_PATH, request), (200, reply))
+            self.assertEqual(self.calls[len(self.calls)], request)
         self.assertEqual(self.http()[0], 403)
+        self.assertEqual(self.http('/v1/messages')[0], 403)
+        self.bridge.revoke('session', self.dispatch)
+        self.bridge.fence()
+        self.assertEqual(self.bridge.drain(self.empty())['intervalId'], 'interval')
+        self.bridge.close()
+        self.assertFalse(self.stopped.is_set())
+        self.assertEqual(self.kinds(), ['hello', 'assign'] + ['request', 'body', 'requestEnd'] * 2 +
+                         ['retire', 'closure', 'drain'])
+
+    def test_lifecycle_chat_cancel_mid_stream(self):
+        self.chat_session()
+        self.fault = 'cancel'
+        prefix = (CHAT / 'cancel.response.sse').read_bytes()
+        self.assertTrue((CHAT / 'stream.response.sse').read_bytes().startswith(prefix))
+        self.chat_reply = 'text/event-stream', prefix
+        client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(client.close)
+        client.request('POST', CHAT_PATH, (CHAT / 'stream.request.json').read_bytes(),
+                       {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
+        with client.getresponse() as response:
+            self.assertEqual(response.read(len(prefix)), prefix)
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+        self.assertFalse(self.stopped.is_set())
+        self.assertEqual(self.kinds()[-4:], ['cancel', 'retire', 'closure', 'drain'])
+
+    def test_lifecycle_chat_refusals_never_forwarded(self):
+        self.chat_session()
+        for raw in (CHAT / 'refused.requests.jsonl').read_bytes().splitlines():
+            self.assertEqual(self.http(CHAT_PATH, raw)[0], 403, raw)
+        plain = json.loads((CHAT / 'plain.request.json').read_bytes())
+        for field in ('model', 'messages', 'reasoning_effort', 'stream', 'tools'):
+            self.assertEqual(self.http(CHAT_PATH, {key: value for key, value in plain.items() if key != field})[0], 403)
+        for field, values in {
+            'model': ['other'], 'reasoning_effort': ['high', None], 'stream': [0, None],
+            'stream_options': [{}], 'temperature': [0], 'tools': [None, [], plain['tools'] * 2],
+            'tool_choice': [None, 'any', {'type': 'auto'}, dict(plain['tool_choice'], extra=True),
+                            {'type': 'function', 'function': {'name': 'echo', 'extra': None}}],
+        }.items():
+            for value in values:
+                self.assertEqual(self.http(CHAT_PATH, dict(plain, **{field: value}))[0], 403, (field, value))
+        for message in ({}, {'role': 'other', 'content': 'text'}, {'role': 'user', 'content': None},
+                        {'role': 'user', 'content': []}, {'role': 'user', 'content': [{'type': 'image'}]},
+                        {'role': 'user', 'content': 'hello', 'name': 'extra'}, {'role': 'tool', 'content': 'x'},
+                        {'role': 'assistant', 'tool_calls': []}, {'role': 'assistant', 'tool_calls': [{}]}):
+            self.assertEqual(self.http(CHAT_PATH, dict(plain, messages=[message]))[0], 403, message)
+        for change in ({'url': 'other'}, {'name': 'bad name'}, {'strict': 1}, {'description': 'é' * 8193},
+                       {'parameters': []}, {'parameters': {'x': 'a' * 65529}}):
+            tool = dict(type='function', function={**plain['tools'][0]['function'], **change})
+            self.assertEqual(self.http(CHAT_PATH, dict(plain, tools=[tool]))[0], 403)
+        self.assertEqual(self.kinds(), ['hello', 'assign'])
+
+    def test_lifecycle_chat_uncancelled_truncation_breaks_interval(self):
+        self.chat_session()
+        self.chat_reply = 'text/event-stream', (CHAT / 'cancel.response.sse').read_bytes()
+        with self.assertRaises((OSError, http.client.HTTPException)):
+            self.http(CHAT_PATH, (CHAT / 'stream.request.json').read_bytes())
+        self.assertTrue(self.stopped.wait(1))
+        self.assertRaises(RuntimeError, self.bridge.fence)
+        self.assertNotIn('drain', self.kinds())
 
     def test_lifecycle_messages_requires_approval(self):
         self.mode = 'lifecycle'
