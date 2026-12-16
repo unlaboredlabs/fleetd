@@ -5,7 +5,7 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HostLink, launch, marker, shutdown, startOf } from "../../src/node/runner/host.ts";
+import { HostLink, launch, marker, readRegistration, shutdown, startOf } from "../../src/node/runner/host.ts";
 import { spareGroups, statOf } from "../../src/node/runner/procs.ts";
 import { AGENTS_SLICE_ENV, current, killHostScope, machineCores, scopePath, sliceCpuQuota } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
@@ -100,12 +100,12 @@ async function node(mode: "scoped" | "unscoped") {
 
 const cgroup = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8");
 
-for (const ending of ["killed", "stopped", "detached"]) {
+for (const ending of ["killed", "stopped", "detached", "detached-killed"]) {
   test.skipIf(!scopes)(`a ${ending} session host leaves no unmarked child in its scope on exit`, async () => {
     const sessionId = `devbox-${process.pid}-${ending}`;
     const dir = join(home.dir, sessionId);
     const tool = `read pid rest </proc/self/stat; echo "$pid" > ${sessionId}.pid; exec /bin/sleep 60`;
-    let link = await launch({
+    const options = {
       fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
       dir,
       sessionId,
@@ -114,11 +114,17 @@ for (const ending of ["killed", "stopped", "detached"]) {
       env: { PATH: process.env.PATH ?? "", FLEETD_RUNNER_SESSION: marker(sessionId) },
       program: "/bin/sh",
       args: ["-c", `(setsid env -i /bin/sh -c '${tool}' </dev/null >/dev/null 2>&1 &); exec cat >/dev/null`],
-    });
-    const host = link.registration.hostPid;
+    };
+    let link: HostLink | undefined;
+    if (ending.startsWith("detached")) {
+      const launcher = Bun.spawnSync([process.execPath, join(import.meta.dir, "scope-node.ts"), dir, "detach"], { stdin: Buffer.from(JSON.stringify(options)) });
+      expect(launcher.success).toBe(true);
+    } else link = await launch(options);
+    const { hostPid: host, pid, scope } = readRegistration(dir)!;
     const group = cgroup(host);
     const unit = /\/(run-[^/]+\.scope)\n/.exec(group)?.[1];
     expect(group).not.toBe(cgroup(process.pid));
+    expect(scope).toBeDefined();
     expect(unit).toBeDefined();
     hostScopes.push(unit!);
     const file = join(home.dir, `${sessionId}.pid`);
@@ -128,19 +134,20 @@ for (const ending of ["killed", "stopped", "detached"]) {
     const other = Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "--collect", `--description=fleetd agent ${sessionId}`, "sleep", "60"]);
     try {
       await until("another scope for the same session", () => cgroup(other.pid) !== cgroup(process.pid));
-      if (ending === "detached") {
-        await link.detach();
-        expect(startOf(child)).toBeDefined();
-        process.kill(host, "SIGTERM");
-      } else if (ending === "killed") {
-        await link.detach();
-        link = await HostLink.connect(dir);
-        expect(startOf(child)).toBeDefined();
-        process.kill(host, "SIGKILL");
-      } else link.send(shutdown());
-      while (await link.next()) link.applied++;
+      if (!link) process.kill(host, ending === "detached" ? "SIGTERM" : "SIGKILL");
+      else {
+        if (ending === "killed") {
+          await link.detach();
+          link = await HostLink.connect(dir);
+          expect(startOf(child)).toBeDefined();
+          process.kill(host, "SIGKILL");
+        } else link.send(shutdown());
+        while (await link.next()) link.applied++;
+      }
       await until("the host to exit", () => startOf(host) === undefined);
-      await until("the scope to empty", () => startOf(child) === undefined && startOf(link.pid) === undefined, 5_000);
+      await until("the scope to empty", () => !existsSync(`/sys/fs/cgroup${scope}`), 5_000);
+      expect(startOf(child)).toBeUndefined();
+      expect(startOf(pid)).toBeUndefined();
       expect(startOf(other.pid)).toBeDefined();
     } finally {
       other.kill();

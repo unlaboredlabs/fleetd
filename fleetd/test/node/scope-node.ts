@@ -8,6 +8,11 @@ import { HostLink, launch, readRegistration } from "../../src/node/runner/host.t
 import { current } from "../../src/node/runner/scope.ts";
 
 const [dir = "", mode = "", exe = ""] = process.argv.slice(2);
+if (mode === "detach") {
+  const link = await launch(await Bun.stdin.json());
+  await link.detach();
+  process.exit(0);
+}
 const hostDir = join(dir, "host");
 const alive = (pid: number) => {
   try {
