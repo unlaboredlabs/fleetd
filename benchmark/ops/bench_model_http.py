@@ -15,8 +15,6 @@ FIELDS = {
     'codex': {'input', 'instructions', 'max_output_tokens', 'parallel_tool_calls', 'prompt_cache_key',
               'reasoning', 'store', 'text', 'include', 'truncation', 'service_tier', 'client_metadata'},
     'messages': {'messages', 'system', 'max_tokens', 'stop_sequences', 'top_k', 'output_config', 'thinking'},
-    'chat': {'messages', 'max_tokens', 'max_completion_tokens', 'parallel_tool_calls', 'reasoning_effort',
-             'response_format', 'stop', 'stream_options'},
 }
 COMMON = {'model', 'stream', 'tools', 'tool_choice', 'temperature', 'top_p'}
 CODEX_METADATA = {'x-codex-window-id', 'turn_id', 'x-codex-turn-metadata', 'thread_id',
@@ -46,14 +44,22 @@ def parse(text):
     return value
 
 
+def identifier(value):
+    require(isinstance(value, str) and re.fullmatch('[A-Za-z0-9_-]{1,128}', value))
+
+
 def validate_named(tool):
-    require(isinstance(tool['name'], str) and re.fullmatch('[A-Za-z0-9_-]{1,128}', tool['name']))
+    identifier(tool['name'])
     description = tool.get('description', '')
     require(isinstance(description, str) and len(description.encode()) <= 16384)
 
 
-def validate_function(tool):
-    require(isinstance(tool, dict) and tool.get('type') == 'function')
+def validate_function(tool, *, nested=False):
+    require(isinstance(tool, dict))
+    if nested:
+        require('type' not in tool)
+    else:
+        require(tool.get('type') == 'function')
     require(tool.keys() <= {'type', 'name', 'description', 'parameters', 'strict'})
     validate_named(tool)
     require(isinstance(tool.get('strict', False), bool))
@@ -82,14 +88,99 @@ def validate_namespace(namespace):
         validate_function(child)
 
 
+def shape(value, required, optional=''):
+    keys = set(required.split())
+    require(isinstance(value, dict) and keys <= value.keys() <= keys.union(optional.split()))
+
+
+def chat_text(content):
+    if isinstance(content, str):
+        return
+    require(isinstance(content, list) and content)
+    for part in content:
+        shape(part, 'type text')
+        require(part['type'] == 'text' and isinstance(part['text'], str))
+
+
+def chat_call(call, *, indexed=False):
+    shape(call, 'id type function index' if indexed else 'id type function')
+    identifier(call['id'])
+    require(call['type'] == 'function')
+    function = call['function']
+    shape(function, 'name arguments')
+    identifier(function['name'])
+    require(isinstance(function['arguments'], str))
+
+
+def chat_calls(calls):
+    require(isinstance(calls, list) and calls)
+    for call in calls:
+        chat_call(call)
+
+
+def chat_message(message):
+    require(isinstance(message, dict))
+    role = message['role']
+    if role == 'assistant' and 'tool_calls' in message:
+        shape(message, 'role tool_calls', 'content')
+        chat_calls(message['tool_calls'])
+        if message.get('content') is not None:
+            chat_text(message['content'])
+    elif role == 'tool':
+        shape(message, 'role tool_call_id content')
+        identifier(message['tool_call_id'])
+        chat_text(message['content'])
+    else:
+        shape(message, 'role content')
+        require(role in ('system', 'developer', 'user', 'assistant'))
+        chat_text(message['content'])
+
+
+def validate_chat(payload, assignment):
+    shape(payload, 'model reasoning_effort messages stream', 'stream_options tools tool_choice')
+    require(payload['model'] == assignment['model'] == NATIVE[1])
+    require(payload['reasoning_effort'] == assignment['effort'] == NATIVE[2])
+    require(isinstance(payload['stream'], bool))
+    if payload['stream']:
+        options = payload['stream_options']
+        shape(options, 'include_usage')
+        require(options['include_usage'] is True)
+    else:
+        require('stream_options' not in payload)
+    require(isinstance(payload['messages'], list) and payload['messages'])
+    for message in payload['messages']:
+        chat_message(message)
+    names = set()
+    if 'tools' in payload:
+        tools = payload['tools']
+        require(isinstance(tools, list) and 1 <= len(tools) <= 128)
+        for tool in tools:
+            shape(tool, 'type function')
+            require(tool['type'] == 'function')
+            validate_function(tool['function'], nested=True)
+            name = tool['function']['name']
+            require(name not in names)
+            names.add(name)
+    if 'tool_choice' in payload:
+        require(names)
+        choice = payload['tool_choice']
+        if isinstance(choice, dict):
+            shape(choice, 'type function')
+            shape(choice['function'], 'name')
+            require(choice['type'] == 'function' and choice['function']['name'] in names)
+        else:
+            require(choice in ('auto', 'none', 'required'))
+
+
 def validate(payload, assignment):
     api = assignment['api']
+    if api == 'chat':
+        return validate_chat(payload, assignment)
     require(payload.keys() <= COMMON | FIELDS[api] and payload['model'] == assignment['model'])
-    config = {'codex': 'reasoning', 'messages': 'output_config'}.get(api)
-    options = payload.get(config, {}) if config else payload
-    key = 'effort' if config else 'reasoning_effort'
-    require(isinstance(options, dict) and options.get(key) == assignment['effort'])
-    require(assignment['effort'] is not None or key not in options)
+    config = {'codex': 'reasoning', 'messages': 'output_config'}[api]
+    options = payload.get(config, {})
+    require(isinstance(options, dict) and options.get('effort') == assignment['effort'])
+    require(assignment['effort'] is not None or 'effort' not in options)
     require(payload.get('store', False) is False)
     tools = payload.get('tools', [])
     require(isinstance(tools, list))
@@ -109,8 +200,6 @@ def validate(payload, assignment):
                 validate_custom(tool)
             else:
                 validate_function(tool)
-        else:
-            require(tool.get('type') in ('function', 'custom'))
     choice = payload.get('tool_choice')
     if isinstance(choice, dict):
         require(choice.get('type') in ('function', 'custom', 'auto', 'any', 'tool', 'none'))
@@ -140,6 +229,139 @@ def validate(payload, assignment):
                             require(isinstance(part.get('content'), str))
 
 
+def count(value):
+    require(type(value) is int and value >= 0)
+    return value
+
+
+def chat_usage(usage):
+    shape(usage, 'prompt_tokens completion_tokens total_tokens', 'completion_tokens_details')
+    prompt = count(usage['prompt_tokens'])
+    completion = count(usage['completion_tokens'])
+    require(count(usage['total_tokens']) == prompt + completion)
+    if 'completion_tokens_details' in usage:
+        details = usage['completion_tokens_details']
+        shape(details, 'reasoning_tokens')
+        require(count(details['reasoning_tokens']) <= completion)
+
+
+def chat_choice(choices, field):
+    require(isinstance(choices, list) and len(choices) == 1)
+    choice = choices[0]
+    shape(choice, 'index finish_reason ' + field, 'logprobs')
+    require(count(choice['index']) == 0 and choice.get('logprobs') is None)
+    return choice[field], choice['finish_reason']
+
+
+def chat_finish(reason, calls):
+    require(reason == 'tool_calls' if calls else reason in ('stop', 'length'))
+
+
+class ChatResponse:
+    """Release only validated plain bodies or complete validated SSE events."""
+
+    separator = re.compile(rb'\r?\n\r?\n')
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.pending = bytearray()
+        self.output = asyncio.Queue()
+        self.identity = None
+        self.phase = 'first'
+        self.text = False
+        self.calls = 0
+
+    def start(self, status, mime):
+        require(status == 200 and mime == ('text/event-stream' if self.stream else 'application/json'))
+
+    def envelope(self, raw):
+        body = parse(raw.decode())
+        shape(body, 'id created model object choices usage')
+        require(isinstance(body['id'], str) and body['id'] and body['model'] == NATIVE[1])
+        require(body['object'] == ('chat.completion.chunk' if self.stream else 'chat.completion'))
+        identity = body['id'], count(body['created'])
+        require(self.identity is None or self.identity == identity)
+        self.identity = identity
+        return body['choices'], body['usage']
+
+    def delta(self, delta):
+        first = self.phase == 'first'
+        shape(delta, 'role' if first else '', 'content refusal tool_calls')
+        require(not first or delta['role'] == 'assistant')
+        require(delta.get('refusal') is None)
+        content = delta.get('content')
+        require(content is None or isinstance(content, str))
+        require(first or content is not None or 'tool_calls' in delta)
+        self.text |= content is not None
+        if 'tool_calls' in delta:
+            calls = delta['tool_calls']
+            require(isinstance(calls, list) and calls)
+            for call in calls:
+                require(isinstance(call, dict))
+                index = count(call['index'])
+                if index == self.calls:
+                    chat_call(call, indexed=True)
+                    self.calls += 1
+                else:
+                    require(index < self.calls)
+                    shape(call, 'index function')
+                    shape(call['function'], 'arguments')
+                    require(isinstance(call['function']['arguments'], str))
+        self.phase = 'output'
+
+    def event(self, line):
+        require(line.startswith(b'data: ') and b'\r' not in line and b'\n' not in line)
+        if self.phase == 'done':
+            require(line == b'data: [DONE]')
+            self.phase = 'end'
+            return
+        require(self.phase != 'end')
+        choices, usage = self.envelope(line[6:])
+        if self.phase == 'usage':
+            require(choices == [])
+            chat_usage(usage)
+            self.phase = 'done'
+            return
+        require(usage is None)
+        delta, reason = chat_choice(choices, 'delta')
+        if reason is None:
+            self.delta(delta)
+        else:
+            require(delta == {} and (self.text or self.calls))
+            chat_finish(reason, self.calls)
+            self.phase = 'usage'
+
+    def feed(self, raw):
+        start = max(0, len(self.pending) - 3)
+        self.pending.extend(raw)
+        if not self.stream:
+            return b''
+        consumed = 0
+        while match := self.separator.search(self.pending, start):
+            self.event(self.pending[consumed:match.start()])
+            consumed = start = match.end()
+        result = bytes(self.pending[:consumed])
+        del self.pending[:consumed]
+        require(self.phase != 'end' or not self.pending)
+        return result
+
+    def finish(self):
+        if self.stream:
+            require(self.phase == 'end' and not self.pending)
+            return b''
+        choices, usage = self.envelope(self.pending)
+        chat_usage(usage)
+        message, reason = chat_choice(choices, 'message')
+        shape(message, 'role content', 'refusal tool_calls')
+        require(message['role'] == 'assistant' and message.get('refusal') is None)
+        calls = 'tool_calls' in message
+        if calls:
+            chat_calls(message['tool_calls'])
+        require(isinstance(message['content'], str) or (calls and message['content'] is None))
+        chat_finish(reason, calls)
+        return bytes(self.pending)
+
+
 class Exchange:
     def __init__(self, reader, writer, assignment):
         self.reader, self.writer = reader, writer
@@ -147,6 +369,7 @@ class Exchange:
         self.http = h11.Connection(h11.SERVER)
         self.started = self.cancelled = self.uploaded = False
         self.size = 0
+        self.chat = None
 
     async def read(self, token):
         body = bytearray()
@@ -178,7 +401,10 @@ class Exchange:
             return None
         require(request.method == b'POST' and request.target == PATHS[self.assignment['api']].encode())
         require(headers.get(b'content-type', b'').split(b';')[0].lower() == b'application/json')
-        validate(parse(body.decode()), self.assignment)
+        payload = parse(body.decode())
+        validate(payload, self.assignment)
+        if self.assignment['api'] == 'chat':
+            self.chat = ChatResponse(payload['stream'])
         return body
 
     def write(self, event):

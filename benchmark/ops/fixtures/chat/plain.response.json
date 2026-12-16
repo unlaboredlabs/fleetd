@@ -1,0 +1,8 @@
+{
+  "id": "chatcmpl-fixture-plain",
+  "object": "chat.completion",
+  "created": 1,
+  "model": "gpt-6.3-astra",
+  "choices": [{"index":0,"message":{"role":"assistant","content":null,"refusal":null,"tool_calls":[{"id":"call_2","type":"function","function":{"name":"echo","arguments":"{\"text\":\"two\"}"}}]},"finish_reason":"tool_calls","logprobs":null}],
+  "usage": {"prompt_tokens":32,"completion_tokens":12,"total_tokens":44,"completion_tokens_details":{"reasoning_tokens":4}}
+}
