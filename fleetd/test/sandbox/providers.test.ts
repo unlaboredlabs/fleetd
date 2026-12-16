@@ -55,7 +55,7 @@ for (const id of ["boat"] as const) {
       expect(server.boxes.size).toBe(0);
     });
 
-    test("a concurrent build with beforeSave cannot publish another box's save as its own", async () => {
+    function holdFirstSave() {
       const { s: server, p: second } = make(id);
       const saving = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -70,6 +70,11 @@ for (const id of ["boat"] as const) {
           return response;
         }) as typeof fetch,
       });
+      return { server, first, second, saving, release };
+    }
+
+    test("a concurrent build with beforeSave cannot publish another box's save as its own", async () => {
+      const { server, first, second, saving, release } = holdFirstSave();
       const measured: string[] = [];
       const published: string[] = [];
       const build = async (client: Provider) => {
@@ -91,6 +96,27 @@ for (const id of ["boat"] as const) {
       expect(new Set(measured).size).toBe(2);
       expect(published).toEqual([measured[0]!]);
       expect(server.saved?.get("devbox")?.asked).toBe(2);
+      expect(server.boxes.size).toBe(0);
+    });
+
+    test("a build with beforeSave rejects a ready snapshot replaced before settlement", async () => {
+      const { server, first, second, saving, release } = holdFirstSave();
+      const measured: string[] = [];
+      const build = (client: Provider) => client.build("FROM ubuntu:24.04", {
+        name: "devbox",
+        beforeSave: async (box) => { measured.push(box); },
+      });
+      const original = build(first);
+      await saving.promise;
+      try {
+        await second.settled("devbox");
+        expect(await build(second)).toBe("devbox");
+      } finally {
+        release.resolve();
+        await expect(original).rejects.toThrow("inspected box");
+      }
+      expect(new Set(measured).size).toBe(2);
+      expect(server.saved?.get("devbox")?.sourceSandboxId).toBe(measured[1]);
       expect(server.boxes.size).toBe(0);
     });
 

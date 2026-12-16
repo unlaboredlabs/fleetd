@@ -166,16 +166,21 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
     } catch (e) {
       if (beforeSave || !(e instanceof ProviderError && e.code === "save_in_progress")) throw e;
     }
-    return settle(name, signal);
+    return settle(name, signal, beforeSave ? id : undefined);
   }
 
   /** Waits until the save of `name` is ready (at most SAVE_MS), failing as boat says it failed. */
-  async function settle(name: string, signal?: AbortSignal): Promise<string> {
+  async function settle(name: string, signal?: AbortSignal, inspectedBox?: string): Promise<string> {
     const until = now() + SAVE_MS;
     for (;;) {
       const g = await http.call("GET", `/saved-snapshots/${encodeURIComponent(name)}`, { signal });
       const status = g.body?.snapshot?.status;
-      if (status === "ready") return name;
+      if (status === "ready") {
+        if (inspectedBox !== undefined && g.body.snapshot.sourceSandboxId !== inspectedBox) {
+          throw new ProviderError("failed", `${NAME} couldn't confirm that snapshot ${name} came from the inspected box`);
+        }
+        return name;
+      }
       if (status === "failed") throw new ProviderError("failed", `${NAME} couldn't save the snapshot ${name}`, undefined, undefined, g.body?.snapshot?.error);
       if (now() > until) throw new ProviderError("unreachable", `${NAME} didn't finish saving a sandbox within ${SAVE_MS / 60_000} minutes`);
       await pause(pollMs, signal);

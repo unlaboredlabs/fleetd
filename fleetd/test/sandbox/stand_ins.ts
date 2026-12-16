@@ -19,6 +19,7 @@ export const SECRET = "box-secret-abc";
 
 export type Call = { method: string; path: string; query: URLSearchParams; headers: Headers; body: any };
 export type Fail = { path: RegExp; status: number; body: unknown; times?: number };
+type SavedSnapshot = { asked: number; at: string; failed?: boolean; sourceSandboxId?: string };
 export type StandIn = {
   url: string;
   calls: Call[];
@@ -31,7 +32,7 @@ export type StandIn = {
   latencyMs: number;
   /** boat's saved snapshots by name: how many times each was asked after (ready from the second), when it was saved,
    * and one that failed. A test puts one in as another machine (or an older release) saved it. */
-  saved?: Map<string, { asked: number; at: string; failed?: boolean }>;
+  saved?: Map<string, SavedSnapshot>;
   stop(): void;
 };
 
@@ -152,10 +153,10 @@ export function boatStandIn(runner?: Runner, step?: Step): StandIn {
   const idem = new Map<string, string>();
   const commands: any[] = [];
   const ended = new Map<number, ReturnType<Step>>();
-  const saved = new Map<string, { asked: number; at: string; failed?: boolean }>();
+  const saved = new Map<string, SavedSnapshot>();
   const deleted = new Set<string>();
   /** A snapshot as boat answers it: "saving" until it was asked after once, then "ready" (or "failed"). */
-  const info = (name: string, v: { asked: number; at: string; failed?: boolean }) => ({ name, status: v.failed ? "failed" : v.asked < 2 ? "saving" : "ready", sourceSandboxId: "x", createdAt: v.at });
+  const info = (name: string, v: SavedSnapshot) => ({ name, status: v.failed ? "failed" : v.asked < 2 ? "saving" : "ready", sourceSandboxId: v.sourceSandboxId, createdAt: v.at });
   const s = serve(
     (h) => h.get("authorization") === `Bearer ${KEY}`,
     (c, s) => {
@@ -228,7 +229,7 @@ export function boatStandIn(runner?: Runner, step?: Step): StandIn {
       if (c.method === "POST" && p === "/saved-snapshots") {
         const was = saved.get(c.body.name);
         if (was && !was.failed && was.asked < 2) return Response.json({ ok: false, code: "save_in_progress", message: "A save under this name is running" }, { status: 409 });
-        saved.set(c.body.name, { asked: 0, at: new Date().toISOString() });
+        saved.set(c.body.name, { asked: 0, at: new Date().toISOString(), sourceSandboxId: c.body.sandboxId });
         return Response.json({ ok: true, snapshot: { name: c.body.name, status: "saving" } }, { status: 202 });
       }
       if (c.method === "GET" && p === "/saved-snapshots") {
