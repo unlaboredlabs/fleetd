@@ -62,16 +62,23 @@ test("the shared job decoder preserves approved manifest bytes and refuses unsup
     verifierSha256: sha256("verify"), policySha256: sha256("policy"), nodeSha256: sha256("node"),
   };
   const integrity = { imageSha256: sha256("archive"), entrypointSha256: sha256("plan"), networkSha256: sha256("offline"), relayId: null };
-  for (const manifest of [bench, native, { ...bench, runtime: "podman", integrity }]) {
+  const relay = { origin: "https://relay.invalid", tlsSpkiSha256: [sha256("tls")], publicKey: Buffer.alloc(32).toString("base64") };
+  const online = { ...integrity, relayId: "online", relay };
+  for (const manifest of [bench, native, { ...bench, runtime: "podman", integrity }, { ...bench, integrity: online },
+    { ...native, integrity: online }, { ...native, integrity: { entrypointSha256: sha256("tool"), networkSha256: sha256("net"), relayId: null } }]) {
     const request = { ...input, attemptRef: "attempt", bench: manifest };
     const decoded = decodeInput("job_run", request) as JobRunInput;
     expect(JSON.stringify(decoded.bench)).toBe(JSON.stringify(manifest));
     expect(decoded.bench).not.toBe(manifest);
   }
   expect(() => decodeInput("job_run", { ...input, bench })).toThrow("attemptRef");
+  for (const field of ["connected", "grader", "approval", "grant", "binding", "manifest", "authorization", "keyId", "modules", "secretBase64", "setupSecretBase64"]) {
+    expect(() => decodeInput("job_run", { ...input, [field]: {} })).toThrow("unknown field");
+  }
   for (const invalid of [null, { ...bench, integrity: {} }, { ...bench, runtime: null }, { ...bench, setupSha256: "wrong" },
     { ...bench, integrity: { ...integrity, extra: true } }, { ...bench, integrity: { ...integrity, relayId: "online" } },
     { ...bench, integrity: { ...integrity, imageSha256: "wrong" } },
+    { ...bench, integrity: { ...integrity, relay } }, { ...bench, integrity: { ...online, relay: { ...relay, authorization: "private" } } },
     { ...native, projects: [{ ...native.projects[0], unexpected: true }] }]) {
     expect(() => decodeInput("job_run", { ...input, attemptRef: "attempt", bench: invalid })).toThrow();
   }

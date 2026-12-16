@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 runner = types.ModuleType('runner')
 jobs = Path(__file__).resolve().parents[2] / 'src/node/jobs'
-for source in ('bench_journal.py', 'grader.py', 'bench.py', 'run.py'):
+for source in ('bench_journal.py', 'grader.py', 'bench_connected.py', 'bench.py', 'run.py'):
     exec((jobs / source).read_text(), vars(runner))
 Trial = runner.Trial
 check_staging = runner.check_staging
