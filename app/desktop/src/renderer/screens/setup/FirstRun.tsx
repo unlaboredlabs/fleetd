@@ -12,7 +12,7 @@ import { useHubRole, useServes } from "../admin/role";
 import { GetStarted } from "../onboarding";
 import { navigate, useRoute } from "../shell/navigation";
 import { parseHash } from "../shell/routes";
-import { hasStart, skipped, startScreen, startsHere, useKept } from "../start/kept";
+import { hasStart, skipHolds, startScreen, startsHere, useKept } from "../start/kept";
 import { useRunsNothing } from "../start/runs";
 import { ConnectComputer, whereOpen } from "./ConnectComputer";
 import { useFreshSetup, Welcome } from "./SetupScreen";
@@ -40,7 +40,7 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const connecting = shown || (cloud && whereOpen(hub.id));
   // A Skip for now kept from before holds once the team can run something; one pressed since the page loaded, at once.
   const kept = useKept(hub.id).later === true;
-  const later = kept && (idle === false || skipped(hub.id));
+  const later = skipHolds(hub.id, kept, idle);
   // Settings opened by its address (Stripe's way back to Billing, a link) stays open: Get started is behind it.
   const route = useRoute();
   const settings = route.id === "settings";
