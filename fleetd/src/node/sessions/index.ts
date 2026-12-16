@@ -12,7 +12,7 @@
 // retries and model fallback.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
@@ -27,7 +27,7 @@ import { leadSocketPath } from "../lead/index.ts";
 import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
-import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
+import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
@@ -559,7 +559,7 @@ export class SessionService {
   #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
   #files = new Map<string, { at: number; paths: string[] }>();
   readonly #health = new Health();
-  #probing: Promise<unknown> = Promise.resolve();
+  #probing: Promise<RunnerInfo> | undefined;
   #prober: ReturnType<typeof setTimeout> | undefined;
   /** The next try of a login Claude refused (`#checkLogin`). */
   #loginCheck: ReturnType<typeof setTimeout> | undefined;
@@ -600,6 +600,7 @@ export class SessionService {
 
   readonly storage: Storage;
   #storageTimer?: ReturnType<typeof setInterval>;
+  #storageScan: Promise<void> | undefined;
 
   storageOwners(): string[] {
     return this.storage.sessions(32, this.#now()).map((id) => this.#takeovers.get(id)?.at(-1) ?? id);
@@ -703,7 +704,11 @@ export class SessionService {
       }
     });
     await service.#releaseRetired().catch(console.warn);
-    service.#storageTimer = setInterval(() => void storage.reconcile().then(() => service.#releaseRetired()).catch(console.warn), 60_000);
+    service.#storageTimer = setInterval(() => {
+      service.#storageScan ??= storage.reconcile().then(() => service.#releaseRetired()).catch(console.warn).finally(() => {
+        service.#storageScan = undefined;
+      });
+    }, 60_000);
     const partials = removePartials(homeDir());
     if (partials) console.log(`${nowIso()} INFO removed clones a previous node left half done {"removed":${partials}}`);
     service.#reaper = setInterval(() => service.#reap(), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
@@ -1322,7 +1327,7 @@ export class SessionService {
             ? { ...(typeof c.offset === "number" ? { offset: c.offset } : {}), sha256: c.sha256 }
             : undefined;
         try {
-          return { kind: "folder_copy", ...folderCopyOf(c.projectId, root, held) };
+          return { kind: "folder_copy", ...await folderCopyOf(c.projectId, root, held) };
         } catch (error) {
           throw invalid((error as Error).message);
         }
@@ -1356,7 +1361,7 @@ export class SessionService {
       case "read_file": {
         const root = this.#projectRoot(c.projectId);
         try {
-          const contents = readProjectFile(root, c.path);
+          const contents = await readProjectFile(root, c.path);
           return { kind: "file", ...(contents === undefined ? {} : { contents }) };
         } catch (error) {
           throw (error as { code?: string }).code === "invalid" ? invalid((error as Error).message) : new Refusal("internal", (error as Error).message);
@@ -1385,7 +1390,7 @@ export class SessionService {
         };
       }
       case "runner_info":
-        return { kind: "runner_info", ...(await this.runnerInfo()) };
+        return { kind: "runner_info", ...(this.#health.info() ?? await this.runnerInfo()) };
       case "list_files": {
         const all = await this.#projectFiles(c.projectId);
         const [paths, truncated] = rank(all, c.query ?? "", c.limit);
@@ -1443,7 +1448,7 @@ export class SessionService {
         return { kind: "preview_serve", ...out, ...(cwd !== undefined ? { cwd } : {}) };
       }
       case "has_file":
-        return { kind: "has_file", has: hasFile(this.#projectRoot(c.projectId), c.relPath, c.sha256) };
+        return { kind: "has_file", has: await hasFile(this.#projectRoot(c.projectId), c.relPath, c.sha256) };
       case "folder_make":
         return await this.#folderMake(c.path, !!c.gitInit, !!c.dryRun);
       case "repo_inspect":
@@ -1510,7 +1515,10 @@ export class SessionService {
       .filter((r) => r.summary.projectId === projectId && r.local.baseRef && r.summary.worktreePath);
     if (retained.some((row) => clone.onVolume(this.home, row.local.cwd)) && !clone.mounted(this.home))
       throw invalid("worktree volume missing: mount it before checking this bot's worktrees");
-    const held = retained.filter((row) => existsSync(row.local.cwd));
+    const held = [];
+    for (const row of retained) {
+      if (await access(row.local.cwd).then(() => true, () => false)) held.push(row);
+    }
     const [dirty, baseBranch] = await Promise.all([
       worktree.uncommittedAll(held.map((r) => r.local.cwd)),
       worktree.hasCommit(root).then((has) => (has ? worktree.knownDefaultBranch(root) : undefined)),
@@ -3273,7 +3281,7 @@ exec /bin/sh "$@"
   }
 
   /** A lead's transcript, masked, from where the workspace's copy of it ends (./copy.ts). */
-  #sessionCopy(id: string, offset: unknown, sha256: unknown): SessionOutput {
+  async #sessionCopy(id: string, offset: unknown, sha256: unknown): Promise<SessionOutput> {
     const row = this.store.session(id);
     if (!row) throw notFound(`no session ${id} on this machine`);
     if (!COPIED_ROLES.includes(row.local.role ?? "plain")) throw invalid(`session ${id} is no lead's: only a lead's session is copied`);
@@ -3284,7 +3292,7 @@ exec /bin/sh "$@"
         sessionId: id,
         projectId: row.summary.projectId,
         cwd: row.local.cwd,
-        file: claude.sessionFile(row.local.configDir, row.local.cwd, id),
+        raw: await readTranscript(row.local.configDir, row.local.cwd, id),
         secrets: this.#secrets(row),
         filled: this.screens?.filledSince(id, 0) ?? [],
       },
@@ -4299,12 +4307,14 @@ exec /bin/sh "$@"
   /** `runner_info`: the last probe, unless the next one is due (Health.nextProbeIn). */
   async runnerInfo(): Promise<RunnerInfo> {
     const cached = this.#health.nextProbeIn(Date.now()) === 0 ? undefined : this.#health.info();
-    return cached ?? this.reprobe();
+    return cached ?? this.#probing ?? this.reprobe();
   }
 
   /** Probes the runner now, whatever the last probe said (after Claude Code was installed). One probe at a time. */
   reprobe(): Promise<RunnerInfo> {
-    const next = this.#probing.catch(() => undefined).then(() => this.#probe());
+    const next = (this.#probing ?? Promise.resolve()).catch(() => undefined).then(() => this.#probe()).finally(() => {
+      if (this.#probing === next) this.#probing = undefined;
+    });
     this.#probing = next;
     return next;
   }
@@ -4595,6 +4605,7 @@ exec /bin/sh "$@"
     await Promise.all([...this.#live.values()].map((live) => live.link.detach()));
     this.#live.clear();
     clearInterval(this.#storageTimer);
+    await this.#storageScan;
     await this.storage.close();
     this.store.close();
   }
@@ -4612,6 +4623,7 @@ exec /bin/sh "$@"
   async stopAll(): Promise<void> {
     clearInterval(this.#storageTimer);
     this.#stopping = true;
+    await this.#storageScan;
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
     clearInterval(this.#warmPruner);

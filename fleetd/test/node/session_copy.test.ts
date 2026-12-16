@@ -2,8 +2,9 @@
 // last whole line, the session's secrets and any well-known key masked, only what is new once the workspace holds the
 // start, and all of it again when an earlier line changed (a scrub). An agent's session isn't copied, and an unknown one
 // is not_found. Made-up values only.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { sessionFile } from "../../src/node/runner/claude.ts";
@@ -51,6 +52,29 @@ afterAll(async () => {
   await service.stopAll();
   home.done();
 });
+
+for (const op of ["session_copy", "folder_copy"] as const) {
+  test(`a stalled ${op} leaves the node free to answer runner checks`, async () => {
+    writeFileSync(join(repo, "notes.txt"), "notes");
+    const started = Promise.withResolvers<void>();
+    const disk = Promise.withResolvers<Buffer>();
+    const files: { readFile(path: string): Promise<Buffer> } = fs;
+    const read = spyOn(files, "readFile").mockImplementationOnce(() => {
+      started.resolve();
+      return disk.promise;
+    });
+    try {
+      const copy = ok(op, op === "session_copy" ? { sessionId: LEAD } : { projectId: "p1" });
+      expect(await Promise.race([started.promise, copy])).toBeUndefined();
+      expect((await ok("runner_info")).kind).toBe("runner_info");
+      disk.resolve(Buffer.from(line("ready")));
+      expect((await copy).kind).toBe(op);
+    } finally {
+      disk.resolve(Buffer.alloc(0));
+      read.mockRestore();
+    }
+  });
+}
 
 test("a copy holds the whole lines, with the session's secrets and any key masked", async () => {
   mkdirSync(dirname(fileOf(LEAD)), { recursive: true });

@@ -1,6 +1,7 @@
 // The session service over a session host (test/node/fake-host.ts, the Rust `session-host`'s socket protocol):
 // prompt receipts, permissions and re-adoption after a node restart.
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { RETRY_LINE } from "../../src/hub/leads/cut_off.ts";
 import { HostedDown } from "../../src/node/place/hosted.ts";
@@ -33,6 +34,32 @@ beforeAll(async () => {
 afterAll(async () => {
   await service.stopAll();
   home.done();
+});
+
+test("a stalled project read leaves runner checks and steers to a live agent free to finish", async () => {
+  const sessionId = "devbox-slow-read";
+  await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, runId: "initial", prompt: "hello" });
+  await until("the initial run", () => summary(sessionId)?.latestRun?.status === "completed");
+  const started = Promise.withResolvers<void>();
+  const disk = Promise.withResolvers<string>();
+  const files: { readFile(path: string, encoding: "utf8"): Promise<string> } = fs;
+  const read = spyOn(files, "readFile").mockImplementationOnce(() => {
+    started.resolve();
+    return disk.promise;
+  });
+  try {
+    const file = ok("read_file", { projectId: "p1", path: ".git/HEAD" });
+    expect(await Promise.race([started.promise, file])).toBeUndefined();
+    expect((await ok("runner_info")).kind).toBe("runner_info");
+    await ok("send", { sessionId, runId: "steer", text: "hello again", steer: { id: "slow", riders: [] } });
+    await until("steer receipt", () => frames.some(frame => frame.t === "machine_event" && (frame.event as { steerId?: string }).steerId === "slow"));
+    disk.resolve("read after the steer");
+    expect(await file).toEqual({ kind: "file", contents: "read after the steer" });
+  } finally {
+    disk.resolve("");
+    read.mockRestore();
+    await ok("stop", { sessionId });
+  }
 });
 
 test("a fresh worker handoff reports receipts for the first prompt and its riders once", async () => {

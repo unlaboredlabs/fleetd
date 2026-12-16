@@ -1,7 +1,7 @@
 // A writer's git hooks in its own worktree: commits that name its task (crates/fleetd/src/node/landed.rs
 // `trailer_hooks`), and the pre-push gate (pre_push.rs): a writer pushes only a tree its repo's pre-push check passed
 // on. The scripts are the Rust node's, so a worktree either node set up behaves the same.
-import { chmodSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { GitError, git } from "./index.ts";
 import type { Env } from "../util.ts";
@@ -22,18 +22,15 @@ export async function ownHooksDir(cwd: string): Promise<string> {
   return join((await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "hooks");
 }
 
-function writeHook({ path, text }: HookFile): void {
-  writeFileSync(path, text);
-  chmodSync(path, 0o755);
+async function writeHook({ path, text }: HookFile): Promise<void> {
+  await writeFile(path, text);
+  await chmod(path, 0o755);
 }
 
-const isFile = (path: string) => {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-};
+async function hotHooks(dir: string) {
+  const found = await Promise.all(HOT_HOOKS.map(name => stat(join(dir, name)).then(info => info.isFile(), () => false)));
+  return HOT_HOOKS.filter((_, index) => found[index]);
+}
 
 /** In a linked worktree whose repo has `extensions.worktreeConfig` on, points the worktree's own hooks at a dir whose
  * `prepare-commit-msg` adds `Fleetd-Task: <task>`, every hook then running the repo's own. Whether they are set. */
@@ -43,10 +40,10 @@ export async function trailerHooks(cwd: string, task: string): Promise<boolean> 
   if (gitDir === (await path("--git-common-dir"))) throw new GitError(`${cwd} is not a linked worktree`);
   if ((await tryGit(cwd, ["config", "--local", "--type=bool", "extensions.worktreeConfig"]))?.trim() !== "true") return false;
   const theirs = await ownHooksDir(cwd);
-  const { dir, files } = trailerFiles(gitDir, task, HOT_HOOKS.filter((n) => isFile(join(theirs, n))));
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  for (const file of files) writeHook(file);
+  const { dir, files } = trailerFiles(gitDir, task, await hotHooks(theirs));
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  for (const file of files) await writeHook(file);
   await git(cwd, ["config", "--worktree", "core.hooksPath", dir]);
   return true;
 }
@@ -62,17 +59,17 @@ export function addConfig(env: Env, key: string, value: string): void {
 /** Sets up the gate for the worktree `cwd` and adds to `env` what points its git there (`includeIf.gitdir`), never a
  * config file: the person's checkout and pushes keep their hooks as they are. */
 export async function gate(cwd: string, env: Env): Promise<void> {
-  const gitDir = realpathSync((await git(cwd, ["rev-parse", "--absolute-git-dir"])).trim());
+  const gitDir = await realpath((await git(cwd, ["rev-parse", "--absolute-git-dir"])).trim());
   if (gitDir.includes("\n")) throw new GitError(`${gitDir} has a line break`);
   // The hot hooks only where they run already: with fleetd's trailer hooks set, they are what the worktree's own config
   // points at.
   const worktreeDir = await tryGit(cwd, ["config", "--includes", "--type=path", "--worktree", "core.hooksPath"]);
   const theirs = worktreeDir !== undefined ? (isAbsolute(worktreeDir.trim()) ? worktreeDir.trim() : join(cwd, worktreeDir.trim())) : await ownHooksDir(cwd);
-  const { files, config, include } = gateFiles(gitDir, HOT_HOOKS.filter((n) => isFile(join(theirs, n))));
+  const { files, config, include } = gateFiles(gitDir, await hotHooks(theirs));
   const dir = join(gitDir, GATE_DIR);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(join(dir, "hooks"), { recursive: true });
-  for (const file of files) writeHook(file);
-  writeFileSync(config.path, config.text);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(join(dir, "hooks"), { recursive: true });
+  for (const file of files) await writeHook(file);
+  await writeFile(config.path, config.text);
   addConfig(env, ...include);
 }

@@ -82,7 +82,7 @@ export type FrameHandler<T extends NodeToHubTag = NodeToHubTag> = (machineId: st
 /** A welcomed link, as `onLinked` hears of it. */
 export type Linked = { machineId: string; linkId: number; hello: NodeHello };
 
-export type Timings = { heartbeatMs: number; silenceMs: number; helloMs: number; progressMs: number };
+export type Timings = { heartbeatMs: number; silenceMs: number; helloMs: number; progressMs: number; runnerMs: number };
 
 type Announced = "online" | "degraded";
 
@@ -104,6 +104,7 @@ type LinkSocket = {
   /** What its connection had read at the last `progress`. */
   read?: number;
   beats: number;
+  runnerCheck?: symbol;
   /** The link's executor sender, once welcomed: `reattachIfDark` subscribes on it again. */
   sessions?: NodeSessions;
   /** When this link's heartbeats first found its executor not live. */
@@ -202,6 +203,7 @@ export class Link {
     silenceMs: HEARTBEAT_TIMEOUT_SECS * 1000,
     helloMs: HELLO_TIMEOUT_MS,
     progressMs: PROGRESS_EVERY_MS,
+    runnerMs: READ_TIMEOUT_MS,
   };
   /** What each link's connection read so far; tests put a fake in. */
   readCounts = new ReadCounts();
@@ -1005,20 +1007,28 @@ export class Link {
 
   /** Asks the node how its runner is, and announces the machine online or degraded by the answer. */
   private checkRunner(machineId: string): void {
-    // Through the executor, as the Rust hub's `executors.runner_info`: its session call, and its read timeout.
-    executorsOf(this.hub)
-      .call(machineId, "read", { op: "runner_info" }, READ_TIMEOUT_MS)
-      .then((output) =>
-        output.kind === "runner_info" ? verdictOf(output as never, this.usesClaude()) : { problem: `${machineId}'s node answered runner_info with something else` },
-      )
-      .catch((error: Error) => ({ problem: error.message }))
-      .then((problem) => this.applyRunner(machineId, problem));
+    const state = this.links.get(machineId)?.state;
+    if (!state || state.runnerCheck) return;
+    const check = Symbol();
+    state.runnerCheck = check;
+    this.commands.checkRunner(machineId, this.timings.runnerMs / 1000)
+      .then((result) => {
+        if (this.links.get(machineId)?.state !== state || state.runnerCheck !== check) return;
+        this.applyRunner(machineId, "info" in result ? verdictOf(result.info, this.usesClaude()) : result);
+      })
+      .catch((error: Error) => {
+        if (this.links.get(machineId)?.state !== state || state.runnerCheck !== check) return;
+        delete state.runnerCheck;
+        console.warn(`node link: no runner update for ${machineId}: ${error.message}`);
+      });
   }
 
   /** Keeps the runner's verdict (undefined when usable) and announces the machine by it. */
   private applyRunner(machineId: string, problem: RunnerVerdict | undefined): void {
     // A link that went away meanwhile must not announce anything.
-    if (!this.links.has(machineId)) return;
+    const state = this.links.get(machineId)?.state;
+    if (!state) return;
+    delete state.runnerCheck;
     // The agents' Mac runs no claude: it is online whatever its runner says.
     this.runnerBy.set(machineId, this.can(machineId, CAP_AGENTS_MAC) ? undefined : problem);
     this.settle(machineId);

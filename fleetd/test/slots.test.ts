@@ -127,6 +127,14 @@ describe("board", () => {
     }
   });
 
+  test("a machine temporarily unable to start agents reports why, not a zero cap", () => {
+    const bot = project_("bot", "devbox");
+    const board = new Board(undefined, [], [machine(bot.machineId, 5)], []);
+    for (let index = 0; index < 5; index++) expect(board.acquire(`busy-${index}`, bot, "work")).toEqual(GRANTED);
+    board.observeMachine(bot.machineId, "devbox", { cap: 0, why: "not connected" }, undefined);
+    expect(board.acquire("next", bot, "work")).toEqual(queued("devbox can't start new agents: not connected"));
+  });
+
   test("the fleet cap and each bot's max agents both hold", () => {
     const [a, b] = [project_("pa"), project_("pb")];
     const k = Kit.fleet(3);

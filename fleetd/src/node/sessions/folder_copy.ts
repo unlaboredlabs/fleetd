@@ -4,18 +4,17 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
-  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   readSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   FOLDER_COPY_MAX_BYTES,
@@ -41,14 +40,14 @@ function toPosix(rel: string): string {
 }
 
 /** Walks `root` recursively (excluding FOLDER_EXCLUDES and escaping symlinks) and returns deterministic tar bytes. */
-export function packFolder(root: string, maxBytes = FOLDER_COPY_MAX_BYTES): Uint8Array {
+export async function packFolder(root: string, maxBytes = FOLDER_COPY_MAX_BYTES): Promise<Uint8Array> {
   const absRoot = resolve(root);
   const entries: TarEntry[] = [];
 
-  const walk = (dir: string) => {
+  const walk = async (dir: string): Promise<void> => {
     let names: string[];
     try {
-      names = readdirSync(dir);
+      names = await readdir(dir);
     } catch {
       return;
     }
@@ -61,14 +60,14 @@ export function packFolder(root: string, maxBytes = FOLDER_COPY_MAX_BYTES): Uint
       if (safe === undefined) continue;
       let st;
       try {
-        st = lstatSync(full);
+        st = await lstat(full);
       } catch {
         continue;
       }
       if (st.isSymbolicLink()) {
         let target: string;
         try {
-          target = readlinkSync(full);
+          target = await readlink(full);
         } catch {
           continue;
         }
@@ -77,25 +76,25 @@ export function packFolder(root: string, maxBytes = FOLDER_COPY_MAX_BYTES): Uint
         }
       } else if (st.isDirectory()) {
         entries.push({ kind: "dir", path: safe, mode: st.mode & 0o7777 });
-        walk(full);
+        await walk(full);
       } else if (st.isFile()) {
-        const data = new Uint8Array(readFileSync(full));
+        const data = await readFile(full);
         entries.push({ kind: "file", path: safe, data, mode: st.mode & 0o7777 });
       }
     }
   };
 
-  walk(absRoot);
+  await walk(absRoot);
   return packTar(entries, maxBytes);
 }
 
 /** Builds a `folder_copy` reply for `projectId` at `root`, skipping bytes when `held.sha256` already matches. */
-export function folderCopyOf(
+export async function folderCopyOf(
   projectId: string,
   root: string,
   held?: { offset?: number; sha256?: string },
-): FolderCopy {
-  const archive = packFolder(root);
+): Promise<FolderCopy> {
+  const archive = await packFolder(root);
   const piece = folderCopyPiece(archive, held);
   return {
     projectId,

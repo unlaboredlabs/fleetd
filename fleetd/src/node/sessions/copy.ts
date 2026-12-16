@@ -8,25 +8,29 @@
 // it where claude reads the new session's conversation, as the new session's own (rehomeTranscript), and claude
 // resumes it. A staged copy no launch took is swept after STAGED_KEPT_MS.
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import type { SessionCopy } from "../../shared/sessions.ts";
-import { copyPiece, maskKeyShapes, rehomeTranscript, wholeLines } from "../../shared/session_copy.ts";
+import { copyPiece, maskKeyShapes, rehomeTranscript, sessionFileAt, wholeLines } from "../../shared/session_copy.ts";
 import { Masker } from "../mask.ts";
 import { maskTranscript } from "./scrub.ts";
 
 /** The roles whose sessions are copied: a bot's lead, and the assistant that is a no-repo bot's lead. */
 export const COPIED_ROLES: readonly string[] = ["lead", "assistant"];
 
-/** The transcript's masked text, whole lines only; empty when claude hasn't written the file yet. */
-export function maskedTranscript(file: string | undefined, secrets: [string, string][], filled: [string, string][]): Uint8Array {
-  let raw: Uint8Array;
+export async function readTranscript(configDir: string, cwd: string, id: string): Promise<Uint8Array> {
+  const file = sessionFileAt(configDir, await realpath(cwd).catch(() => cwd), id);
   try {
-    raw = file ? readFileSync(file) : new Uint8Array();
+    return file ? await readFile(file) : new Uint8Array();
   } catch (error) {
     if ((error as { code?: string }).code !== "ENOENT") throw error;
-    raw = new Uint8Array();
+    return new Uint8Array();
   }
+}
+
+/** The transcript's masked text, whole lines only; empty when claude hasn't written the file yet. */
+function maskedTranscript(raw: Uint8Array, secrets: [string, string][], filled: [string, string][]): Uint8Array {
   const text = new TextDecoder().decode(wholeLines(raw));
   // Key shapes first, on the text as claude wrote it: a thinking block holding a key or one of the session's values
   // goes whole there (a masked one would fail its signature), before the values are masked everywhere else.
@@ -36,10 +40,10 @@ export function maskedTranscript(file: string | undefined, secrets: [string, str
 
 /** The piece of session `sessionId`'s masked transcript a workspace holding `held` lacks. */
 export function copyOf(
-  s: { sessionId: string; projectId: string; cwd: string; file: string | undefined; secrets: [string, string][]; filled: [string, string][] },
+  s: { sessionId: string; projectId: string; cwd: string; raw: Uint8Array; secrets: [string, string][]; filled: [string, string][] },
   held?: { offset: number; sha256: string },
 ): SessionCopy {
-  const masked = maskedTranscript(s.file, s.secrets, s.filled);
+  const masked = maskedTranscript(s.raw, s.secrets, s.filled);
   const piece = copyPiece(masked, held);
   return {
     sessionId: s.sessionId,

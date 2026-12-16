@@ -150,6 +150,29 @@ test("read-only scratch goes without changing an external hard link or following
   }
 });
 
+test("the cleanup scan yields for disk reads and does not forget a replacement claimed meanwhile", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  try {
+    const dir = join(home.dir, "scratch");
+    mkdirSync(dir);
+    storage.claim(dir, "scratch", "session:ended");
+    renameSync(dir, join(home.dir, "old"));
+    const scan = storage.reconcile();
+    expect(storage.entry(dir)?.owner).toBe("session:ended");
+    storage.forget(dir);
+    mkdirSync(dir);
+    storage.claim(dir, "scratch", "session:live");
+    await scan;
+    expect(storage.entry(dir)?.owner).toBe("session:live");
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("the node retries an interrupted removal, not a new occupant or an unregistered sibling", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
