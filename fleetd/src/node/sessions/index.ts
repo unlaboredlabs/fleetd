@@ -4284,7 +4284,7 @@ exec /bin/sh "$@"
         this.#removing.add(id);
         try {
           await worktree.withoutCheckoutHooks(async () => {
-            const cleanup = { nested: await protectStorage(path, true), invalidate: () => setup.invalidate(path) };
+            const cleanup = { owner: `session:${id}`, nested: await protectStorage(path, true), invalidate: () => setup.invalidate(path) };
             if (branch) await worktree.remove(root, path, branch, baseRef, undefined, branch, undefined, cleanup);
             else await worktree.removeDetached(root, path, baseRef, undefined, cleanup);
             worktree.requireAbsent(path);
