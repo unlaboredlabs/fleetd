@@ -1,7 +1,8 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { processPlace } from "../../src/node/place/process.ts";
 import { exchange, type BenchConfig } from "../../src/node/sessions/bench.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { git } from "../../src/node/worktree/index.ts";
@@ -33,11 +34,11 @@ async function fixture() {
   };
   const service = await SessionService.start(sessionConfig(home.dir, { bench }));
   clean = async () => { await service.stopAll(); home.done(); };
-  const { ok } = hubCalls(() => service);
+  const { ok, call } = hubCalls(() => service);
   await ok("project_upsert", { projectId: "demo", workspaceRoot: root, title: "demo" });
   const done = (session = "writer") => until("run complete", () => service.store.session(session)?.summary.latestRun?.status === "completed");
   const reasons = () => events.flatMap(event => event.request ? [event.request.reason] : []);
-  return { service, bench, qa, root, events, reasons, ok, done, path: join(home.dir, "node/worktrees/demo/writer") };
+  return { service, bench, qa, root, events, reasons, ok, call, done, path: join(home.dir, "node/worktrees/demo/writer") };
 }
 
 test("the pre-commit intent survives a refusal; incomplete and mismatched approvals never run setup", async () => {
@@ -48,11 +49,13 @@ test("the pre-commit intent survives a refusal; incomplete and mismatched approv
     qa.verify = async event => ({ ...approved(event), ...reply });
     await expect(ok("launch", { ...launch, sessionId, setup, workspace: { ...workspace, branch: sessionId } })).rejects.toThrow("verification refused");
     const records = events.filter(event => event.sessionId === sessionId);
-    expect(records.map(event => event.event)).toEqual(["intent", "check", "failed"]);
+    expect(records.map(event => event.event)).toEqual(["intent", "check", "failed", "retained"]);
     expect(records[0]).toMatchObject({ trialId: "trial", repoId: "repo", runId: "first", ...task });
     expect(existsSync(join(records[0]!.path, "setup-ran"))).toBe(false);
     expect(existsSync(join(records[0]!.path, "checkout-ran"))).toBe(false);
     expect(service.store.session(sessionId)).toBeUndefined();
+    await ok("stop", { sessionId, removeWorktree: true });
+    expect(events.at(-1)).toMatchObject({ event: "removed", generation: records[0]!.generation });
   }
   await expect(ok("launch", { ...launch, workspace: { ...workspace, branch: "invalid branch" } })).rejects.toThrow();
   expect(events.slice(-2).map(event => event.event)).toEqual(["intent", "failed"]);
@@ -99,9 +102,95 @@ test("a silent verifier times out and never releases setup", async () => {
   try {
     qa.verify = event => exchange(event, socket, 20);
     await expect(ok("launch", { ...launch, setup })).rejects.toThrow("timed out");
+    await expect(ok("launch", launch)).rejects.toThrow("verification already in progress");
+    await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow("in use");
     expect(events.at(-1)?.event).toBe("failed");
     expect(existsSync(join(path, "setup-ran"))).toBe(false);
   } finally { server.close(); }
+});
+
+test("duplicate sends share the refusal and preview restart cannot bypass pending verification", async () => {
+  const { qa, ok, call, done, reasons, path } = await fixture();
+  await ok("launch", launch);
+  await done();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  qa.verify = async () => { entered.resolve(); await release.promise; return { ok: false }; };
+  const send = { sessionId: "writer", runId: "next", text: "again" };
+  const first = call("send", send);
+  await entered.promise;
+  const retry = call("send", send);
+  await expect(ok("preview_serve", { thread: "writer", port: 59439, command: "touch preview-test", start: true })).rejects.toThrow("Bench previews");
+  release.resolve();
+  for (const reply of await Promise.all([first, retry])) expect(reply.result).toMatchObject({ err: { message: "Bench verification refused" } });
+  expect(reasons()).toEqual(["fresh", "handoff", "reuse"]);
+  expect(existsSync(join(path, "preview-test"))).toBe(false);
+});
+
+test("a failed ready receipt stops the newly started host", async () => {
+  const { service, bench, ok, events } = await fixture();
+  const journal = bench.exchange;
+  bench.exchange = async event => event.event === "ready" ? { ok: false } : journal(event);
+  await expect(ok("launch", launch)).rejects.toThrow("journal refused");
+  expect(service.places()).toEqual({});
+  expect(events.at(-1)?.event).toBe("failed");
+});
+
+test("an interrupt during ready journaling stops the new host without handing off", async () => {
+  const { service, bench, ok, call, events } = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const journal = bench.exchange;
+  bench.exchange = async event => {
+    if (event.event === "ready") {
+      entered.resolve();
+      await release.promise;
+    }
+    return journal(event);
+  };
+  const launching = call("launch", launch);
+  await entered.promise;
+  await ok("interrupt", { sessionId: "writer", runId: "first" });
+  expect(service.places()).toEqual({});
+  release.resolve();
+  expect((await launching).result).toHaveProperty("err");
+  expect(events.at(-1)?.event).toBe("aborted");
+  expect(service.store.runs("writer")[0]?.startedAt).toBeUndefined();
+});
+
+test("interrupt while the gated host starts stops it before registration", async () => {
+  const { service, ok, call, events } = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const start = processPlace.start;
+  const spy = spyOn(processPlace, "start").mockImplementationOnce(async input => {
+    const link = await start(input);
+    entered.resolve();
+    await release.promise;
+    return link;
+  });
+  try {
+    const launching = call("launch", launch);
+    await entered.promise;
+    const interrupt = ok("interrupt", { sessionId: "writer", runId: "first" });
+    release.resolve();
+    await interrupt;
+    expect((await launching).result).toHaveProperty("err");
+    expect(spy.mock.calls[0]![0].env).toMatchObject({ FLEETD_BENCH_GATE: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
+    expect(spy.mock.calls[0]![0].args).toContain("Monitor");
+    expect(service.places()).toEqual({});
+    expect(events.at(-1)?.event).toBe("aborted");
+  } finally { release.resolve(); spy.mockRestore(); }
+});
+
+test("another root session must verify as reuse of the existing generation", async () => {
+  const { ok, events, reasons } = await fixture();
+  const first = { ...launch, ahead: true, workspace: { type: "root" } };
+  await ok("launch", first);
+  await ok("stop", { sessionId: "writer" });
+  await ok("launch", { ...first, sessionId: "next" });
+  expect(reasons()).toEqual(["fresh", "reuse"]);
+  expect(new Set(events.map(event => event.generation)).size).toBe(1);
 });
 
 test("setup follows approval; handoff is a second veto before the host starts", async () => {
@@ -154,13 +243,21 @@ test("confirmed removal and restore have different generations; restore refusal 
   expect(existsSync(join(path, "setup-ran"))).toBe(false);
 });
 
-test("ordinary safe cleanup keeps a gitlink and reports retention, not removal", async () => {
-  const { root, events, ok, done, path } = await fixture();
+test("a refused gitlink checkout remains owned for safe cleanup and verified retry", async () => {
+  const { root, events, ok, done, path, qa, reasons } = await fixture();
   const head = (await git(root, ["rev-parse", "HEAD"])).trim();
   await git(root, ["update-index", "--add", "--cacheinfo", `160000,${head},dependency`]);
   await git(root, ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "dependency"]);
+  qa.verify = async () => ({ ok: false });
+  await expect(ok("launch", launch)).rejects.toThrow("verification refused");
+  expect(events.at(-1)).toMatchObject({ event: "retained", gitlinks: true });
+  await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow();
+  expect(events.at(-1)).toMatchObject({ event: "retained", gitlinks: true });
+  qa.verify = async event => approved(event);
   await ok("launch", launch);
   await done();
+  expect(reasons()).toEqual(["fresh", "reuse", "handoff"]);
+  expect(new Set(events.map(event => event.generation)).size).toBe(1);
   await expect(ok("stop", { sessionId: "writer", removeWorktree: true })).rejects.toThrow();
   expect(existsSync(path)).toBe(true);
   expect(events.at(-1)).toMatchObject({ event: "retained", gitlinks: true });

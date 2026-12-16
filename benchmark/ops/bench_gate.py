@@ -66,6 +66,13 @@ def serve(conn, node, journal=JOURNAL, executable=BASE / 'verify'):
             return
 
 
+def admit(workers, available, conn, node):
+    if not available.acquire(blocking=False):
+        conn.close()
+        return
+    workers.submit(serve, conn, node).add_done_callback(lambda _: available.release())
+
+
 def main():
     node_user = pwd.getpwnam('fleetd-bench')
     verifier = pwd.getpwnam('fleetd-qa')
@@ -102,13 +109,14 @@ def main():
             os.setgroups([])
             os.setgid(verifier.pw_gid)
             os.setuid(verifier.pw_uid)
+            available = threading.BoundedSemaphore(4)
             with ThreadPoolExecutor(max_workers=4) as workers:
                 while node.poll() is None:
                     try:
                         conn, _ = server.accept()
                     except TimeoutError:
                         continue
-                    workers.submit(serve, conn, node)
+                    admit(workers, available, conn, node)
             return node.returncode
 
 

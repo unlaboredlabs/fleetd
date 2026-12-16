@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock
 
@@ -35,6 +36,18 @@ class Gate(unittest.TestCase):
         self.node.poll.return_value = 0
         self.client({'event': 'check', 'request': {}}, None)
         self.assertFalse(self.journal.exists())
+
+    def test_saturated_pool_never_queues_a_verifier(self):
+        workers = Mock()
+        available = threading.BoundedSemaphore(1)
+        bench_gate.admit(workers, available, Mock(), self.node)
+        refused = Mock()
+        bench_gate.admit(workers, available, refused, self.node)
+        refused.close.assert_called_once()
+        workers.submit.assert_called_once()
+        workers.submit.return_value.add_done_callback.call_args.args[0](None)
+        bench_gate.admit(workers, available, Mock(), self.node)
+        self.assertEqual(workers.submit.call_count, 2)
 
     def test_persistent_intent_and_precheck_before_verifier(self):
         self.assertEqual(self.exchange({'event': 'intent'}), {'ok': True})

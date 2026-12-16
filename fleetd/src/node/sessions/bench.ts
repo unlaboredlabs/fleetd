@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
+import type { Database } from "bun:sqlite";
 import { git, refSha } from "../worktree/index.ts";
 import type { SessionLaunch } from "./types.ts";
 import type { SessionRow } from "./store.ts";
@@ -20,6 +21,31 @@ export type BenchState = { generation: string; task?: SessionLaunch["task"]; rea
 type Receipt = { ok?: boolean; head?: string; treeDigest?: string; gitlinksUnchanged?: boolean };
 type Event = Identity & { event: string; request?: Identity & { reason: Reason; head: string } };
 export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt> };
+
+type Checkout = { identity: Identity; root: string; baseRef: string; branch?: string | undefined };
+
+export class PendingCheckouts {
+  constructor(readonly db: Database) {
+    db.exec("CREATE TABLE IF NOT EXISTS bench_checkouts (session TEXT PRIMARY KEY, project TEXT NOT NULL, checkout TEXT NOT NULL)");
+  }
+
+  keep(checkout: Checkout) {
+    this.db.query("INSERT OR REPLACE INTO bench_checkouts VALUES (?, ?, ?)").run(checkout.identity.sessionId, checkout.identity.projectId, JSON.stringify(checkout));
+  }
+
+  get(id: string): Checkout | undefined {
+    const row = this.db.query<{ checkout: string }, [string]>("SELECT checkout FROM bench_checkouts WHERE session = ?").get(id);
+    return row ? JSON.parse(row.checkout) : undefined;
+  }
+
+  sessions(project: string) {
+    return this.db.query<{ session: string }, [string]>("SELECT session FROM bench_checkouts WHERE project = ?").all(project);
+  }
+
+  forget(id: string) {
+    this.db.query("DELETE FROM bench_checkouts WHERE session = ?").run(id);
+  }
+}
 
 export function exchange(event: Event, path = "/run/fleetd-bench/gate.sock", timeout = 31_000): Promise<Receipt> {
   return new Promise((resolve, reject) => {
@@ -61,6 +87,8 @@ export function benchConfig(): BenchConfig | undefined {
 
 export class BenchTurn {
   readonly abort = new AbortController();
+  awaitingVerifier = false;
+  startingHost = false;
   readonly identity: Identity;
   readonly state: BenchState;
   constructor(readonly config: BenchConfig, projectId: string, sessionId: string, runId: string | null, path: string, state: BenchState) {
@@ -82,7 +110,9 @@ export class BenchTurn {
     const head = await refSha(path, "HEAD");
     if (!head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new Error("Unknown Bench HEAD");
     const request = { ...this.identity, reason, head };
+    this.awaitingVerifier = true;
     const reply = await this.config.exchange({ ...this.identity, event: "check", request });
+    this.awaitingVerifier = false;
     if (reply.ok !== true || reply.head !== head || reply.gitlinksUnchanged !== true || typeof reply.treeDigest !== "string" ||
         !/^[a-f0-9]{64}$/.test(reply.treeDigest) || await refSha(path, "HEAD") !== head) throw new Error("Bench verification refused");
     await this.record("verified", { reason, head, treeDigest: reply.treeDigest, gitlinksUnchanged: true });
