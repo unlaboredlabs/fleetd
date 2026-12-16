@@ -145,7 +145,11 @@ async function read(tx: SQL, team: string, attempt: Attempt): Promise<Facts> {
       (extra::jsonb->>'cacheReadTokens')::float8 AS read, (extra::jsonb->>'runOutputTokens')::float8 AS output
     FROM threads LEFT JOIN time_spans s ON s.team_id = ${team} AND machine_id = machine AND thread_id = thread
       AND kind = ${kindCode("run")} AND start_ms BETWEEN ${request} AND ${endMs}
-    LEFT JOIN profiles p ON p.team_id = s.team_id AND p.name = s.profile`;
+    LEFT JOIN profiles p ON p.team_id = s.team_id AND p.name = s.profile
+    WHERE s.start_ms IS NOT NULL OR coalesce((
+      SELECT min(seen.start_ms) FROM time_spans seen
+      WHERE seen.team_id = ${team} AND seen.machine_id = machine AND seen.thread_id = thread
+    ), 0) <= ${endMs}`;
   const runs = spans.filter((span: Run) => span.start !== null);
   return { request, merges, rounds: reviews.rounds, rebases, runs, missingThreads: spans.length - runs.length };
 }
