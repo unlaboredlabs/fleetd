@@ -13312,6 +13312,7 @@ export type JobFile = {
 
 export type JobRunInput = {
   projectRef: ProjectRef;
+  attemptRef?: string;
   size: string;
   setup: string;
   setupSha256: string;
@@ -13329,8 +13330,42 @@ export type JobTarget = {
   jobId: string;
 };
 
+export type JobLookup =
+  | {
+      projectRef: ProjectRef;
+      jobId: string;
+    }
+  | {
+      projectRef: ProjectRef;
+      attemptRef: string;
+    };
+
+export type JobAck = {
+  setupSha256?: string;
+  setupOutcome?: "succeeded" | "failed" | "timed_out";
+  commandStartedAt?: string;
+  commandExitedAt?: string;
+  commandExitCode?: number;
+  processesGone?: boolean;
+  finalAt?: string;
+  lastContactAt?: string;
+  stopCause?: "exit" | "timeout" | "cancel" | "lost";
+};
+
+export type JobReceipts = {
+  allocated: { computerRef: string; size: string; at: string } | null;
+  releaseRequestedAt: string | null;
+  stoppedAt: string | null;
+  stopCause: string | null;
+  billingEndedAt: string | null;
+  physical: { state: "unknown" | "absent" | "delete_acknowledged"; at: string | null };
+};
+
 export type JobRecord = {
   jobId: string;
+  attemptRef?: string;
+  ack?: JobAck;
+  receipts?: JobReceipts;
   state: "starting" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled";
   size: string;
   createdAt: string;
@@ -13356,7 +13391,7 @@ export type JobListOutput = {
 /** Every tool the app can `call`: its input and its output. */
 export interface ToolMap {
   job_run: { input: JobRunInput; output: JobOutput };
-  job_show: { input: JobTarget; output: JobOutput };
+  job_show: { input: JobLookup; output: JobOutput };
   job_cancel: { input: JobTarget; output: JobOutput };
   job_list: { input: JobListInput; output: JobListOutput };
   actions_list: { input: ActionsListInput; output: ActionsListOutput };

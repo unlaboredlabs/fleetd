@@ -2590,6 +2590,10 @@
               "const": "job_run",
               "type": "string"
             },
+            "attemptRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
             "size": {
               "type": "string",
               "description": "CPUs/GB, e.g. 8/16."
@@ -2649,13 +2653,16 @@
               "const": "job_show",
               "type": "string"
             },
+            "attemptRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
             "jobId": {
               "type": "string"
             }
           },
           "required": [
-            "op",
-            "jobId"
+            "op"
           ]
         },
         {

@@ -647,21 +647,21 @@ fleetd chat history <bot> [--page <n>] [--key-file <key>] [--workspace <url>]
 
 ### fleetd job run {#job-run}
 
-Start a command without a model on a fresh fleetd computer (e.g. 8/16).
+Start a command without a model on a fresh fleetd computer or return the original job if this bot already used `--ref`.
 
 ```text
 fleetd job run --size <cpu/gb> --setup <path> --setup-sha256 <hex> --command <bash>
     [--timeout <seconds>] [--input <path>[:sha256]]... [--secret-file <path> | --secret-name <variable>]
-    [--setup-secret-file <path>] [--runtime podman]
+    [--setup-secret-file <path>] [--runtime podman] [--ref <attempt>]
     [--bot <machine>/<bot> --workspace <url> --key-file <key>]
 ```
 
 ### fleetd job show {#job-show}
 
-Show state, exit code, output tail, times, computer size and cost.
+Look up a job by id or `--ref` even after release, including available execution acknowledgments and cleanup receipts.
 
 ```text
-fleetd job show <id> [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
+fleetd job show (<id> | --ref <attempt>) [--bot <machine>/<bot>] [--workspace <url>] [--key-file <key>]
 ```
 
 ### fleetd job list {#job-list}

@@ -2719,10 +2719,11 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Fresh CPU/GB (8/16), no model. Pinned root setup ($FLEETD_SETUP_SECRET_FILE), then unprivileged Bash ($FLEETD_SECRET_FILE, optional rootless Podman). Give 0600 file paths in TMPDIR or a bot variable name for Bash, never values.",
+   "description": "CPU/GB, no model. Root setup ($FLEETD_SETUP_SECRET_FILE), then unprivileged Bash ($FLEETD_SECRET_FILE). Give 0600 paths in TMPDIR or a bot variable name, never values. Reuse attemptRef to retry.",
    "inputSchema": {
     "type": "object",
     "properties": {
+     "attemptRef": { "type": "string" },
      "size": { "type": "string" },
      "setup": { "type": "string" },
      "setupSha256": {
@@ -2779,17 +2780,15 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Job state, exit, tail, times and cost.",
+   "description": "Job status by jobId or attemptRef.",
    "inputSchema": {
     "type": "object",
     "properties": {
+     "attemptRef": { "type": "string" },
      "jobId": {
       "type": "string"
      }
     },
-    "required": [
-     "jobId"
-    ],
     "additionalProperties": false
    }
   },

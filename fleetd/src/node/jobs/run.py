@@ -1,6 +1,8 @@
 import base64
 from codecs import BOM_UTF8
 from contextlib import nullcontext
+import ctypes
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -18,6 +20,31 @@ TAIL = 16384
 SPOOL = sys.argv[1:] == ["--spool"]
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 NOBODY = ["--clear-groups", "--reuid=65534", "--regid=65534"]
+ACK = {}
+ACK_TIMEOUT = .25
+PR_SET_CHILD_SUBREAPER = 36
+PR_SET_NO_NEW_PRIVS = 38
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def expired(signum, frame):
+    raise TimeoutError()
+
+
+def acknowledge(**fields):
+    ACK.update(fields, lastContactAt=timestamp())
+    if PRIVATE_SPOOL:
+        signal.setitimer(signal.ITIMER_REAL, ACK_TIMEOUT)
+        try:
+            Path("ack.tmp").write_text(json.dumps(ACK))
+            os.replace("ack.tmp", "ack")
+        except OSError:
+            pass
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def result(state, code, output):
@@ -49,22 +76,56 @@ def output_tail(output, *secrets):
     return bytes(output[-TAIL:]).decode("utf-8", "replace")
 
 
-def execute(argv, directory, env, deadline, output, keep, umask=-1):
+def close_command(child, parent):
+    until = time.monotonic() + ACK_TIMEOUT
+    if parent:
+        subtree = Path("/sys/fs/cgroup" + parent)
+        supervisor = subtree.parent / "supervisor"
+        supervisor.mkdir()
+        (supervisor / "cgroup.procs").write_text(str(os.getpid()))
+        (subtree / "cgroup.kill").write_text("1")
+    while time.monotonic() < until:
+        if child.poll() is not None:
+            try:
+                if os.waitpid(-1, os.WNOHANG)[0]:
+                    continue
+            except ChildProcessError:
+                try:
+                    os.killpg(child.pid, 0)
+                except ProcessLookupError:
+                    if not parent or "populated 0" in (subtree / "cgroup.events").read_text().splitlines():
+                        return True
+        time.sleep(.005)
+    return False
+
+
+def execute(argv, directory, env, deadline, output, keep, umask=-1, command=False):
     if time.monotonic() >= deadline:
         return None
-    with subprocess.Popen(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          start_new_session=True, umask=umask) as child:
+    identity = {}
+    if command:
+        prctl = ctypes.CDLL(None).prctl
+        for option in (PR_SET_CHILD_SUBREAPER, PR_SET_NO_NEW_PRIVS):
+            if prctl(option, 1, 0, 0, 0) != 0:
+                raise OSError()
+        identity = {"user": 65534, "group": 65534, "extra_groups": []}
+    child = subprocess.Popen(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True, umask=umask, **identity)
+    with child.stdout:
         stream = child.stdout.fileno()
         os.set_blocking(stream, False)
         next_beat = 0
         try:
+            if command:
+                acknowledge(commandStartedAt=timestamp())
             while True:
                 now = time.monotonic()
                 if now >= deadline:
                     return None
                 if SPOOL and now >= next_beat:
                     Path("heartbeat").touch()
+                    acknowledge()
                     next_beat = now + 4
                 finished = child.poll() is not None
                 ready, _, _ = select.select([stream], [], [], 0 if finished else min(.2, deadline - now))
@@ -88,6 +149,22 @@ def execute(argv, directory, env, deadline, output, keep, umask=-1):
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            if command:
+                if child.returncode is not None:
+                    acknowledge(commandExitedAt=timestamp(), commandExitCode=child.returncode)
+                signal.setitimer(signal.ITIMER_REAL, ACK_TIMEOUT)
+                try:
+                    ACK["processesGone"] = close_command(child, env.get("FLEETD_CGROUP_PARENT"))
+                except TimeoutError:
+                    ACK["processesGone"] = False
+                except OSError:
+                    pass
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                if "commandExitedAt" not in ACK and child.poll() is not None:
+                    acknowledge(commandExitedAt=timestamp(), commandExitCode=child.returncode)
+            else:
+                child.wait()
 
 
 def delegate(size):
@@ -153,6 +230,8 @@ def run():
     os.umask(0o077)
     start = time.monotonic()
     if SPOOL:
+        if not PRIVATE_SPOOL:
+            raise ValueError()
         if not os.path.samestat(os.stat("input.json"), os.fstat(0)):
             raise ValueError()
         os.unlink("input.json")
@@ -165,8 +244,10 @@ def run():
         if deadline <= time.monotonic():
             return result("timed_out", None, "")
     setup = job["setup"].encode()
-    if hashlib.sha256(setup).hexdigest() != job["setupSha256"]:
+    digest = hashlib.sha256(setup).hexdigest()
+    if digest != job["setupSha256"]:
         return result("failed", None, "Setup SHA-256 mismatch; nothing ran.")
+    acknowledge(setupSha256=digest)
     secret = base64.b64decode(job.get("secretBase64", ""), validate=True)
     setup_secret = base64.b64decode(job.get("setupSecretBase64", ""), validate=True)
     podman = job.get("runtime") == "podman"
@@ -210,6 +291,7 @@ def run():
         finally:
             if setup_secret:
                 setup_path.unlink(missing_ok=True)
+        acknowledge(setupOutcome="timed_out" if code is None else "succeeded" if code == 0 else "failed")
         if code == 0 and time.monotonic() < deadline:
             root.chmod(0o711)
             os.chown(work, 65534, 65534)
@@ -228,8 +310,7 @@ def run():
                     path.write_bytes(secret)
                     os.chown(path, 65534, 65534)
                     env["FLEETD_SECRET_FILE"] = str(path)
-                code = execute(["/usr/bin/setpriv", "--no-new-privs", *NOBODY, "/bin/bash", "-c", job["command"]],
-                               work, env, deadline, output, keep)
+                code = execute(["/bin/bash", "-c", job["command"]], work, env, deadline, output, keep, command=True)
             finally:
                 path.unlink(missing_ok=True)
         elif code == 0:
@@ -238,8 +319,15 @@ def run():
         return result(state, code, output_tail(output, secret, setup_secret))
 
 
+signal.signal(signal.SIGALRM, expired)
+PRIVATE_SPOOL = False
 try:
+    if SPOOL:
+        directory = os.stat(".")
+        PRIVATE_SPOOL = directory.st_uid == os.geteuid() and not directory.st_mode & 0o077
     answer = run()
 except Exception:
     answer = result("failed", None, "Job runner failed.")
+acknowledge(stopCause="timeout" if answer["state"] == "timed_out" else "exit", finalAt=timestamp())
+answer["ack"] = ACK
 print(json.dumps(answer), flush=True)
