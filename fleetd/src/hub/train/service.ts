@@ -708,7 +708,7 @@ export class Train {
   private async tellAuthorWith(change: Change, problem: string, details: string): Promise<void> {
     change = this.withWriter(change);
     const set = this.promptSet(change);
-    const open = openBlocking(this.records.db, change.prUrl);
+    const open = openBlocking(this.records.db, change.prUrl, this.options.bench);
     const all = [details.trim(), open].filter((d) => d !== "").join("\n\n");
     const text = fixYourPr(set, change, problem, all);
     if (change.taskId !== undefined) {
@@ -1460,6 +1460,7 @@ export class Train {
 
   /** Why PRs into `base` merge one at a time, never in a batch; undefined where they may batch. */
   async oneAtATime(repo: string, base: string): Promise<string | undefined> {
+    if (this.options.bench?.privateGit) return "Private Bench permits only a single reviewed PR";
     const rules = await this.rules(repo, base);
     if (rules.approval) return `PRs into ${base} merge one at a time, as it requires a person's approval of each`;
     if (rules.method !== "squash") return `PRs into ${base} merge one at a time, as the repo allows no squash merge`;
@@ -1742,6 +1743,7 @@ export class Train {
     // A repo with no CI at all goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
     const noCi = await this.withoutCi(inCi, base, true);
+    if (this.options.bench?.privateGit && !noCi) throw new Error("Private Bench requires verified absence of CI");
     const outcome: CiOutcome = noCi
       ? { kind: "green" }
       : ((await this.watchCi(inCi, repo, headSha, base, lone, noted, undefined, stack)) ?? { kind: "timeout", stall: { kind: "running" } });
@@ -2179,7 +2181,7 @@ export class Train {
 
   /** Enqueues each PR GitHub was unavailable for again. */
   private async unreadPass(repo: string): Promise<void> {
-    const mine = [...this.unread].filter(([url]) => parsePrUrl(url)?.repo.toLowerCase() === repo.toLowerCase());
+    const mine = [...this.unread].filter(([url]) => this.parsePr(url)?.repo.toLowerCase() === repo.toLowerCase());
     for (const [prUrl, [projectRef, input, result]] of mine) {
       this.unread.delete(prUrl);
       try {
@@ -2229,7 +2231,7 @@ export class Train {
       const key = `${repo}\u0000${pull.number}\u0000${pull.head.sha.toLowerCase()}`;
       if (this.readyHeads.has(key)) continue;
       this.readyHeads.add(key);
-      const prUrl = `https://github.com/${repo}/pull/${pull.number}`;
+      const prUrl = this.options.bench?.privatePr ?? `https://github.com/${repo}/pull/${pull.number}`;
       try {
         const change = await sliceReady(this, writer[0], writer[1], prUrl);
         console.info(`train: a writer's ready PR is a slice: ${change.changeId} ${prUrl}`);
@@ -2448,7 +2450,7 @@ export class Train {
 
   private async stepInner(repo: string): Promise<boolean> {
     const train = this.records.train(repo);
-    if (!train) return false;
+    if (!train || this.options.bench?.awaitingGrade) return false;
     // A workspace that moved to the cloud runs its trains there: this one never acts on GitHub again (a moved hub
     // kept taking `fleetd:next` off PRs the cloud's train had labelled).
     const moved = this.host.moved?.();
@@ -2617,6 +2619,11 @@ export class Train {
     return err("invalid", `The train refused ${prUrl}: ${refusal.message}`, refusal.fix);
   }
 
+  parsePr(url: string) {
+    const bench = this.options.bench;
+    return bench?.privateGit ? bench.parsePrivatePr(url) : parsePrUrl(url);
+  }
+
   /** Validates the PR and puts it on its repo's train; the same open PR returns its Change. Throws a TrainError. */
   enqueue(projectRef: ProjectRef, input: EnqueueCall): Promise<Change> {
     return this.enqueueFrom(projectRef, input, false);
@@ -2624,11 +2631,17 @@ export class Train {
 
   /** `enqueue`, for a task's result when `result`: a PR that already merged is a quiet `MERGED` error. */
   private async enqueueFrom(projectRef: ProjectRef, input: EnqueueCall, result: boolean): Promise<Change> {
-    const parsed = parsePrUrl(input.prUrl);
+    const parsed = this.parsePr(input.prUrl);
+    const target = this.options.bench?.privateGit;
+    if (target && (!parsed || !sameRef(projectRef, target.project) || input.after?.length ||
+        (input.workstreamId !== undefined && input.workstreamId !== target.order) || !input.taskId ||
+        target.branch !== `fleetd/${input.taskId}-bench` || this.host.task(input.taskId)?.workstreamId !== target.order)) {
+      throw err("invalid", "Unbound private Bench PR.", "Use the verified publication for this trial.");
+    }
     if (!parsed) throw err("invalid", `${input.prUrl} is not a github.com pull request URL.`, "Pass https://github.com/<owner>/<name>/pull/<n>.");
     const repo = parsed.repo.toLowerCase();
     const prNumber = parsed.number;
-    const prUrl = `https://github.com/${repo}/pull/${prNumber}`;
+    const prUrl = target ? input.prUrl : `https://github.com/${repo}/pull/${prNumber}`;
     const repos = this.host.githubRepos(projectRef);
     // Only a project with several repos is held to them.
     if (repos.length >= 2 && !repos.some(([r]) => r === repo)) {
@@ -2831,7 +2844,7 @@ export class Train {
     if (!task || task.kind !== "write") return;
     await this.writerOpenedPr(task.projectRef);
     const prUrl = task.prUrl;
-    if (prUrl === undefined || !parsePrUrl(prUrl)) return;
+    if (prUrl === undefined || !this.parsePr(prUrl)) return;
     try {
       await this.enqueueFrom(task.projectRef, { taskId: task.taskId, prUrl }, true);
     } catch (error) {

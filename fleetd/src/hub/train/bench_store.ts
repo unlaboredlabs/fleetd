@@ -48,7 +48,11 @@ function links(entries: Buffer): string[] {
   return result;
 }
 
-export type BenchPush = (store: string, signal: AbortSignal, slug: string, branch: string, head: string, old: string | null) => Promise<void>;
+export type BenchPush = (store: string, signal: AbortSignal, slug: string, branch: string, head: string, old: string | null,
+  revision: BenchRevision) => Promise<void>;
+
+export const packRevision = (store: string, signal: AbortSignal, head: string) =>
+  git(store, signal, ["pack-objects", "--stdout", "--revs"], Buffer.from(`${head}\n`));
 
 export function benchPush(token: () => Promise<string>): BenchPush {
   return async (store, signal, slug, branch, head, old) => {
@@ -61,14 +65,25 @@ export function benchPush(token: () => Promise<string>): BenchPush {
   };
 }
 
-export async function withBenchStore<T>(scratch: string, signal: AbortSignal, pack: Uint8Array, base: BenchBase,
-  parent: string, revision: BenchRevision, publish: (store: string) => Promise<T>): Promise<T> {
-  requireBench([base.base, base.baseTree, parent, revision.head, revision.tree].every(oid));
+export type ReadGit = (...args: string[]) => Promise<Buffer>;
+
+export async function withBenchPack<T>(scratch: string, signal: AbortSignal, pack: Uint8Array,
+  use: (read: ReadGit, store: string) => Promise<T>): Promise<T> {
   const store = await mkdtemp(join(scratch, "bench-revision-"));
   try {
     const read = (...args: string[]) => git(store, signal, args);
     await read("init", "--bare", "--template=", ".");
     await git(store, signal, ["index-pack", "--strict", "--stdin"], pack);
+    return await use(read, store);
+  } finally {
+    await rm(store, { recursive: true, force: true });
+  }
+}
+
+export async function withBenchStore<T>(scratch: string, signal: AbortSignal, pack: Uint8Array, base: BenchBase,
+  parent: string, revision: BenchRevision, publish: (store: string) => Promise<T>): Promise<T> {
+  requireBench([base.base, base.baseTree, parent, revision.head, revision.tree].every(oid));
+  return withBenchPack(scratch, signal, pack, async (read, store) => {
     requireBench((await read("cat-file", "-t", revision.head)).toString() === "commit\n");
     const root = await read("cat-file", "commit", base.base);
     requireBench(root.toString("latin1").startsWith(`tree ${base.baseTree}\nauthor `));
@@ -80,7 +95,5 @@ export async function withBenchStore<T>(scratch: string, signal: AbortSignal, pa
     const [initial, entries] = await Promise.all([read("ls-tree", "-rz", base.base), read("ls-tree", "-rz", revision.head)]);
     requireBench(digest(entries) === revision.treeDigest && JSON.stringify(links(initial)) === JSON.stringify(links(entries)));
     return await publish(store);
-  } finally {
-    await rm(store, { recursive: true, force: true });
-  }
+  });
 }

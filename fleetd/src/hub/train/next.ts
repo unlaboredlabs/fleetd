@@ -11,7 +11,7 @@ import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts"
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
 import { WAITING_FOR_LIMIT } from "./budget.ts";
-import { HEAD_STATES, parsePrUrl, QUEUED_STATES } from "./records.ts";
+import { HEAD_STATES, QUEUED_STATES } from "./records.ts";
 import { errorText } from "./records.ts";
 import type { Train } from "./service.ts";
 import {
@@ -314,7 +314,7 @@ export async function waitingOn(t: Train, change: Change): Promise<Waiting | und
 
 /** Where the upstream PR stands: undefined once it merged. Its Change on the train says, else GitHub. */
 export async function upstream(t: Train, url: string): Promise<Waiting | undefined> {
-  const p = parsePrUrl(url);
+  const p = t.parsePr(url);
   if (!p) return undefined;
   const repo = p.repo.toLowerCase();
   const n = p.number;
@@ -324,7 +324,7 @@ export async function upstream(t: Train, url: string): Promise<Waiting | undefin
 
 /** The task that wrote the PR, as its newest Change on the train has it. */
 export function writerOf(t: Train, url: string): string | undefined {
-  const p = parsePrUrl(url);
+  const p = t.parsePr(url);
   const stored = p && t.records.latestFor(p.repo.toLowerCase(), p.number);
   if (!stored) return;
   const change = t.withWriter(stored);
@@ -334,7 +334,7 @@ export function writerOf(t: Train, url: string): string | undefined {
 
 /** The state of the PR's newest Change on the train; undefined when the train has none. */
 export function stateOf(t: Train, url: string): ChangeState | undefined {
-  const p = parsePrUrl(url);
+  const p = t.parsePr(url);
   return p ? t.records.latestFor(p.repo.toLowerCase(), p.number)?.state : undefined;
 }
 

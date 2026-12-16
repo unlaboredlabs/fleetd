@@ -19,6 +19,9 @@ def validate_bench(job):
         raise ValueError('incomplete Bench binding')
     if hashlib.sha256(encoded(manifest)).hexdigest() != binding['manifestSha256']:
         raise ValueError('wrong Bench manifest')
+    if 'profile' in manifest and (manifest['profile'] != 'offline-native-private-git-v1' or
+                                  manifest['mode'] != 'native' or 'connected' not in job):
+        raise ValueError('wrong Bench profile')
     if 'connected' in job:
         validate_connected(job, binding, manifest)
     elif 'grader' in job:

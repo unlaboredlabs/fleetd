@@ -15,7 +15,7 @@ import uuid
 if sys.platform != 'linux' or sys.version_info < (3, 12):
     raise unittest.SkipTest('Linux with Python 3.12 required')
 
-from bench_native import IDENTITY, PROFILE, Trial
+from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, encoded, exchange, host, review, sha
 from bench_native_linux import Parent, group
 
@@ -236,12 +236,23 @@ class Closure(unittest.TestCase):
         self.journal.emit.side_effect = append
         manifest = dict(trialId='trial', projects=[dict(projectId='project', repoId='repo')],
                         integrity=dict(networkSha256='f' * 64, relayId='relay' if bridge else None))
-        trial = Trial(self.parent, manifest, dict(sessionUids=[5001]), self.journal,
+        trial = Trial(self.parent, manifest, dict(sessionUids=[5001], profile=PROFILE), self.journal,
                       time.monotonic() + 5, threading.Event(), bridge)
         trial.ready.add('dispatch')
         trial.completed.add('dispatch')
         trial.turns['dispatch'] = dict(identity=assignment())
         return trial
+
+    def test_private_profile_needs_its_own_manifest_policy_and_network(self):
+        private = dict(profile=PRIVATE_PROFILE)
+        public = dict(profile=PROFILE)
+        self.assertEqual(native_profile({}, public), PROFILE)
+        self.assertEqual(native_profile(private, private), PRIVATE_PROFILE)
+        with patch('bench_native.BASE', Path(__file__).parent):
+            self.assertNotEqual(measured_network(None), measured_network(None, PRIVATE_PROFILE))
+        for manifest, policy in (({}, private), (public, private), (private, public), (public, public)):
+            with self.assertRaisesRegex(ValueError, 'wrong native profile'):
+                native_profile(manifest, policy)
 
     def test_gate_requires_exact_identity_handoff_and_ack_before_release(self):
         trial = self.trial()

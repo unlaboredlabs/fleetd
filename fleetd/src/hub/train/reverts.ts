@@ -123,8 +123,7 @@ export async function restores(github: TrainGitHub, repo: string, base: string, 
   return counted(found, deleted, touched);
 }
 
-/** Each file's last `DEPTH` + 1 changes on the commit `at`, newest first. */
-async function histories(github: TrainGitHub, owner: string, name: string, at: string, files: [string, string][]): Promise<Version[][]> {
+export function historyQuery(owner: string, name: string, at: string, paths: string[]) {
   const vars: [string, string][] = [
     ["owner", owner],
     ["name", name],
@@ -132,12 +131,18 @@ async function histories(github: TrainGitHub, owner: string, name: string, at: s
   ];
   let params = "$owner:String!,$name:String!,$at:String!";
   let fields = "";
-  files.forEach(([path], i) => {
+  paths.forEach((path, i) => {
     vars.push([`p${i}`, path]);
     params += `,$p${i}:String!`;
     fields += ` f${i}:history(first:${DEPTH + 1},path:$p${i}){nodes{oid messageHeadline committedDate file(path:$p${i}){oid}}}`;
   });
   const query = `query(${params}){repository(owner:$owner,name:$name){object(expression:$at){...on Commit{${fields}}}}}`;
+  return { query, vars };
+}
+
+/** Each file's last `DEPTH` + 1 changes on the commit `at`, newest first. */
+async function histories(github: TrainGitHub, owner: string, name: string, at: string, files: [string, string][]): Promise<Version[][]> {
+  const { query, vars } = historyQuery(owner, name, at, files.map(([path]) => path));
   const data = (await github.graphql(query, vars)) as any;
   const commit = data?.repository?.object ?? {};
   return files.map((_, i) => {
