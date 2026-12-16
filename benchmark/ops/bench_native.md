@@ -68,8 +68,8 @@ fixtures, not a way to run model work.
   and remote effects are reconciled. No workflows, checks, statuses, added CI,
   extra feedback or weakening of existing policy. Hold if not independently
   verified. No GitHub secret or order token belongs on the node or in `/work`.
-* `verify` accepts the existing gate checkout request. `revision` receives
-  one JSON object on stdin, `op: stage|publish`, the verified gate identity
+* `verify` accepts the existing gate checkout request. For checkout transfer
+  `revision` receives one JSON object on stdin, `op: stage|publish`, the verified gate identity
   (including generation, dispatch, run, alias, task and attempt), role,
   writer/review flags, UID, verified head and tree digest, `path` (trusted
   node checkout) and `workPath` (independent session store). Publish also
@@ -82,6 +82,13 @@ fixtures, not a way to run model work.
   snapshot for the next turn. Never run workload code in these callbacks.
   **Controller transport and preflight are external prerequisites**, not a
   generic push or fetch route.
+* The same trusted `revision` callback must also handle `launchIntent` before
+  exec and `sendIntent` before forwarding any RPC. These receive the gate
+  identity, role, writer/review flags, staged head and tree digest, plus the
+  pin fields in [offline_train.md](offline_train.md). Acknowledge **only**
+  after `BenchTrain.pin` succeeds, returning exactly `{ok:true, op, dispatchId,
+  ...pinFields}`. A missing or different receipt stops dispatch. Neither
+  callback receives the prompt, history, config, verdict text or model key.
 
 ## Evidence and limits
 
@@ -90,6 +97,12 @@ Each dispatch starts a fresh protected host for Codex `gpt-6.3-astra` at
 context from the same session. Only an assigned reviewer can submit a fixed
 `review_verdict` to its own trial. The actual node socket is not served.
 `ready` is acknowledged before send. `harnessExec` records kernel readback;
+`threadConfig` and `turnAccepted` must agree with the separate pre-send pins.
+The host journals `reviewSubmitted` with its own call ID before forwarding;
+only the train can produce `reviewAccepted`. Writer `turnCompleted` must be
+durable after quiescence and before publication. Disposition (`retained` or
+`removed`) must match the latest intent for that session, generation and path,
+not necessarily the run that created the checkout.
 `turnAccepted` requires a matching successful `turn/start` on the private
 protocol, not output, a queued send or `RunStarted`. Acceptance does not
 prove inference, usage or success. The parent stays fenced through recursive

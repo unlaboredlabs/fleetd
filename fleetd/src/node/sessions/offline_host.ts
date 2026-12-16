@@ -4,7 +4,7 @@ import { answerLine, type LeadSocketHooks } from "../lead/channel.ts";
 import * as claude from "../runner/claude_spec.ts";
 import * as codex from "../runner/codex_spec.ts";
 import { HostLink, PROTOCOL, type HostHandlers } from "../runner/host_link.ts";
-import { CodexDriver } from "../runner/host/codex.ts";
+import { CodexDriver, withHistory } from "../runner/host/codex.ts";
 import type { AcpOut } from "../runner/host/acp.ts";
 import type { SessionCommand, RunnerEvent } from "../runner/host/events.ts";
 import { systemNow } from "../runner/host/mapper.ts";
@@ -65,6 +65,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
   function command(cmd: SessionCommand) {
     if (typeof cmd === "object" && "Send" in cmd && !sent && cmd.Send.run_id === (turn.alias ?? identity.runId)) {
       sent = true;
+      write({ plannedInput: withHistory(history, [{ type: "text", text: cmd.Send.text, text_elements: [] }]) });
       output(driver.start());
       output(driver.send(cmd.Send.run_id, cmd.Send.text, cmd.Send.mode, [], cmd.Send.leadGroup));
     } else if (typeof cmd === "object" && "Answer" in cmd) {
@@ -112,7 +113,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
     host?.close();
   });
   write({ ...identity, profile: OFFLINE, event: "launch", dispatchId, alias: turn.alias ?? null, role, review: !!exactReview,
-    writer: !!row.local.branch, model: spec.model, effort, args: codex.args(), config: spec.config });
+    writer: !!row.local.branch, model: spec.model, effort, args: codex.args(), config: driver.threadConfig() });
   const pid = await opened.promise;
   return HostLink.open({
     registration: { protocol: PROTOCOL, pid, hostPid: pid, marker: dispatchId, leadGroup: true },

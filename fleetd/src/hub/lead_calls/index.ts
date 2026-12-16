@@ -218,6 +218,7 @@ export class LeadCalls {
     const { id } = sent;
     try {
       const frame = decodeFrame(sent);
+      if (offlineBench(this.hub)) frame.callId = sent.callId;
       const result = await this.outcome(machineId, frame, missingSpawn);
       return { id, result: { ...result, op: frame.call.op } };
     } catch (error) {
@@ -261,6 +262,7 @@ export class LeadCalls {
     }
     checkCall(agent, frame.call);
     const caller: LeadCaller = { by: leadBy(projectRef), projectRef, agent, via: machineId };
+    if (bench) caller.benchCallId = frame.callId;
     if (frame.threadId !== undefined) caller.threadId = frame.threadId;
     if (missingSpawn) caller.missingSpawn = missingSpawn;
     const result = await handler(caller, frame.call);

@@ -342,6 +342,7 @@ export class Reviews implements ReviewGate {
   }
 
   private async carry(change: Change, run: Run): Promise<boolean> {
+    if (this.train.options.bench) return false;
     if (!run.settled || !this.approved({ ...change, patchId: run.patchId, headSha: run.headSha }, run) || openFindings(run).length) return false;
     if (run.headSha === change.headSha) return false;
     let compared;
@@ -631,6 +632,20 @@ export class Reviews implements ReviewGate {
     return verdict;
   }
 
+  private async reports(change: Change, run: Run, slots = run.slots) {
+    const reports: LaneVerdict[] = [];
+    for (const slot of slots) {
+      const verdict = this.report(run, slot);
+      if (!verdict) continue;
+      if (this.train.options.bench) {
+        const blocked = verdict.findings.some(f => f.severity === "blocking" && !f.outOfScope) || verdict.resolved?.some(a => a.status === "open");
+        await this.train.options.bench.acceptReview(change, verdict.taskId, slot.reportId!, !!blocked);
+      }
+      reports.push(verdict);
+    }
+    return reports;
+  }
+
   /** Dispatch off the review lock. A cold lead may need a machine; other PRs must not wait for it.
    * The request is already durable. A rejected launch retries on the train's next pass, and a
    * dropped wake is replayed on restart or after the usual blocked-review interval. */
@@ -673,9 +688,9 @@ export class Reviews implements ReviewGate {
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Review in progress.");
   }
 
-  private refreshFailure(change: Change, run: Run) {
+  private async refreshFailure(change: Change, run: Run) {
     if (run.pending?.kind !== "failure" || !run.slots.some(slot => slot.waiting)) return;
-    for (const slot of run.slots) if (slot.waiting) this.report(run, slot);
+    await this.reports(change, run, run.slots.filter(slot => slot.waiting));
     const why = failureWhy(run);
     if (why !== run.pending.why) {
       this.notified.delete(change.changeId);
@@ -775,7 +790,7 @@ export class Reviews implements ReviewGate {
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];
-      this.refreshFailure(change, run);
+      await this.refreshFailure(change, run);
       if (pending !== run.pending) {
         this.train.kick(change.repo);
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
@@ -995,7 +1010,7 @@ export class Reviews implements ReviewGate {
       const screens = await this.screens.hold(change);
       if (waiting) run.candidate.waitingSince ??= this.nowMs();
       if (screens === "wait" || (waiting && this.nowMs() - run.candidate.waitingSince! < this.train.options.ciTimeoutMs)) {
-        if (open.length) await this.preview(change, run, run.slots.flatMap(slot => this.report(run, slot) ?? []));
+        if (open.length) await this.preview(change, run, await this.reports(change, run));
         this.save(change, run);
         return;
       }
@@ -1121,11 +1136,11 @@ export class Reviews implements ReviewGate {
     if (!this.current(change)) return { kind: "pending" };
     change = this.withWriter(change, run);
     this.retryLegacyRefusals(change, run);
-    this.refreshFailure(change, run);
+    await this.refreshFailure(change, run);
     if (run.pending?.kind === "failure") await this.substitute(change, run);
     if (!this.current(change)) return { kind: "pending" };
     if (run.candidate && run.pending?.kind === "failure") {
-      await this.preview(change, run, run.slots.flatMap(slot => this.report(run!, slot) ?? []));
+      await this.preview(change, run, await this.reports(change, run));
       if (!this.current(change)) return { kind: "pending" };
       this.save(change, run);
     }
@@ -1135,12 +1150,12 @@ export class Reviews implements ReviewGate {
       else {
         await this.startSlots(change, run);
         if (!this.current(change)) return { kind: "pending" };
-        let reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
+        let reports = await this.reports(change, run);
         while (await this.substitute(change, run)) {
           if (!this.current(change)) return { kind: "pending" };
           await this.startSlots(change, run);
           if (!this.current(change)) return { kind: "pending" };
-          reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
+          reports = await this.reports(change, run);
         }
         if (run.candidate && reports.length && reports.length < run.slots.length) {
           await this.preview(change, run, reports);

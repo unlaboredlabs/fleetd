@@ -62,10 +62,47 @@ local library for the callback, not a network service:
   No status is needed. The callback returns only `ok`, `head`, `treeDigest`
   and `gitlinksUnchanged` to the supervisor after successful verification.
 
+## Private controller evidence
+
 `record` must acknowledge off-computer durability under the same Binding,
-including each mutation intent before execution. Preserve `mirrorVerified`,
-`revisionIntent`, `pullIntent`, `revisionVerified`, `mergeIntent` and
-`mergeVerified` or `transferUnknown`. Fence new starts and writes with the
+including each mutation intent before execution. Keep the entire ordered
+prefix from `mirrorVerified`, including `transferUnknown` on failure. Never
+resume from a partial feed or lost hub state. The trusted adapter must verify
+the callback against its protected assignment and plan, not agent input.
+
+- Call `BenchTrain.pin(dispatch, {op, ...pinFields})` for every launch and
+  send. Use `BenchDispatch` in `fleetd/src/hub/train/bench_evidence.ts`; the
+  head and tree digest are the **staged input**, not a writer's output.
+  `launchIntent` pins `argsSha256`, `nodeConfigSha256` (expanded node config),
+  `listenerPort` (0 without relay) and `configSha256` (exact config with the
+  supervisor's provider and that port). `sendIntent` pins `inputSha256` over
+  the planned final input array including settled history and retry text,
+  before the first RPC. Compare to the independently observed `harnessExec`,
+  `threadConfig` and `turnAccepted`. These hashes use `bench_native_host.sha`:
+  sorted compact ASCII-escaped JSON, no NaNs, with a final LF.
+- `BenchSupervisor.witness` must read the durable protected journal under
+  the exact Binding. Return **all** `BenchWitness` matches, not a best or
+  latest row. Join one dispatch's launch, exec, ready, thread config and
+  accepted turn, then its completed writer (`dispatchId` lookup) or the
+  protected `reviewSubmitted` (`callId` lookup). Reject gaps, contradictions,
+  duplicates or reuse. A broker call can precede reviewer completion.
+- `revisionIntent` includes the validated `turn` beside the sealed output
+  (including explicit nullable `alias`); `seal.dispatch` is `turn.dispatchId`.
+  Await durability before push. `pullIntent` is first publication only;
+  `revisionVerified` confirms the PR, head and tree on each revision.
+- The broker's generated `callId` follows the retained row's `reportId`
+  (`review_verdicts.n`) in private control state. Only the train's validation
+  and binding of a slot emits `reviewAccepted`, once per report. Its round is
+  the next council round, including while peers are pending. Its disposition
+  is the scoped lane result, not a waiver or the whole council's decision.
+  `verdictSha256` hashes exact UTF-8 `review_verdicts.data` bytes, **no LF**,
+  not the call, notification, reserialized JSON or a finding summary.
+- `mergeIntent` and `mergeVerified` reference the ordered `chain` of
+  `{revision, head, dispatch, reportIds}`. Reconcile all retained reports,
+  including earlier blockers, and every final assigned slot on the exact head.
+  A repair never inherits approval by patch equivalence.
+
+Fence new starts and writes with the
 supervisor abort signal. Reconcile ambiguous outcomes independently, never
 blind retry. Do not wait on release for remote closure. Keep all work, waits,
 repairs, retries and model usage in one allocation and common clock, prove

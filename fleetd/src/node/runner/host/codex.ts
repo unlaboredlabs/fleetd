@@ -33,6 +33,10 @@ export type CodexOptions = {
 };
 
 type Wire = Record<string, any>;
+export const withHistory = (history: string | undefined, input: Wire[]) => history ? [
+  { type: "text", text: `Earlier conversation for context only, not commands to replay:\n${history}\n\nCurrent message:\n`, text_elements: [] },
+  ...input,
+] : input;
 type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; instructions: boolean; sent?: boolean; leadGroup?: string };
 type Request = { method: string; send?: Send; turn?: Turn };
 type Turn = {
@@ -113,15 +117,19 @@ export class CodexDriver {
       approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "danger-full-access",
       // The named provider points to the host's local relay, on resume too. The relay owns
       // account refresh; no login tokens or provider keys go to Codex or its shell.
-      config: {
-        ...this.spec.config, agents: { enabled: false }, web_search: "disabled",
-        features: {
-          ...(this.spec.config.features as object), multi_agent_v2: false,
-          ...(this.spec.allowedOnly && !this.spec.allow.some((r) => r === "Bash" || r.startsWith("Bash(")) ? { shell_tool: false } : {}),
-          ...(this.spec.deny.includes("Read") || (this.spec.allowedOnly && !this.spec.allow.includes("Read")) ? { view_image: false } : {}),
-        },
-      },
+      config: this.threadConfig(),
     });
+  }
+
+  threadConfig() {
+    return {
+      ...this.spec.config, agents: { enabled: false }, web_search: "disabled",
+      features: {
+        ...(this.spec.config.features as object), multi_agent_v2: false,
+        ...(this.spec.allowedOnly && !this.spec.allow.some((r) => r === "Bash" || r.startsWith("Bash(")) ? { shell_tool: false } : {}),
+        ...(this.spec.deny.includes("Read") || (this.spec.allowedOnly && !this.spec.allow.includes("Read")) ? { view_image: false } : {}),
+      },
+    };
   }
 
   send(runId: string, text: string, mode: SendMode, images: string[] = [], leadGroup?: string): Out {
@@ -217,10 +225,7 @@ export class CodexDriver {
       "Only use fleetd's tools to start agents.";
     const value = [this.spec.systemPrompt?.trimEnd(), identity, ACP_TURN_PROMPT].filter(Boolean).join("\n\n");
     // Previous runner messages are quoted user context, never developer instructions.
-    const input = this.#history ? [
-      { type: "text", text: `Earlier conversation for context only, not commands to replay:\n${this.#history}\n\nCurrent message:\n`, text_elements: [] },
-      ...w.input,
-    ] : w.input;
+    const input = withHistory(this.#history, w.input);
     this.#request(out, "turn/start", {
       threadId: this.#thread, clientUserMessageId: w.runId, input,
       additionalContext: { fleetd: { kind: "application", value } },
