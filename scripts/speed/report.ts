@@ -2,6 +2,7 @@ import { SQL } from "bun";
 import { kindCode } from "../../fleetd/src/hub/time/kinds.ts";
 import { unionMs } from "../../fleetd/src/hub/time/stats.ts";
 import { estimateReviewCostUsd } from "../../fleetd/src/hub/workspace_usage/read.ts";
+import { landingAudit, type Landing } from "./activity.ts";
 
 type Grade = {
   correctSha: string | null;
@@ -12,8 +13,11 @@ type Grade = {
   reverts: number | null;
   lost: number | null;
 };
-type Attempt = { order: string; endMs: number; capMs: number; requestMs?: number; grade?: Grade };
-type Merge = { at: number; sha: string | null; lines: number | null };
+type Attempt = {
+  order: string; endMs: number; capMs: number; requestMs?: number; grade?: Grade;
+  gradeQueues?: [number, number][];
+};
+type Merge = Landing & { lines: number | null };
 type Interval = { start: number; end: number | null };
 type Run = Interval & {
   writer: boolean;
@@ -53,9 +57,15 @@ function usage(runs: Run[], endMs: number) {
 }
 
 export function score(attempt: Attempt, facts: Facts) {
-  const { endMs, capMs, grade } = attempt;
+  const { endMs, capMs, grade, gradeQueues = [] } = attempt;
   const { request, merges, runs, rounds, rebases, missingThreads } = facts;
   if (!count(request) || !count(endMs) || endMs < request || !count(capMs) || !capMs) throw Error("Invalid window");
+  for (const [start, end] of gradeQueues) {
+    if (!count(start) || !count(end) || end < start) throw Error("Invalid grading queue");
+  }
+  const excluded = (at: number) => unionMs(gradeQueues.filter(([start, end]) => start < at && end > request)
+    .map(([start, end]) => [Math.max(start, request), Math.min(end, at)]));
+  const elapsedMs = (at: number) => at - request - excluded(at);
   const correct = grade?.correctSha ? merges.find(merge => merge.sha === grade.correctSha) : undefined;
   if (grade) {
     if (![grade.hidden, grade.full].every(value => value === null || typeof value === "boolean") ||
@@ -66,9 +76,9 @@ export function score(attempt: Attempt, facts: Facts) {
   }
   const pass = grade?.passMs;
   const last = merges.at(-1)?.at;
-  const success = grade ? !!correct && pass != null && Math.max(pass, last!) <= request + capMs : null;
-  const elapsed = (at?: number) => at === undefined ? null : (at - request) / minute;
-  const capped = (at?: number | null) => success === null ? null : (success ? (at! - request) : capMs) / minute;
+  const success = grade ? !!correct && pass != null && elapsedMs(Math.max(pass, last!)) <= capMs : null;
+  const elapsed = (at?: number) => at === undefined ? null : elapsedMs(at) / minute;
+  const capped = (at?: number | null) => success === null ? null : (success ? elapsedMs(at!) : capMs) / minute;
   const until = (run: Run) => Math.min(run.end ?? endMs, endMs);
   const events = runs.flatMap(run => [[run.start, 1], [until(run), -1]] as [number, number][]);
   let active = 0, peak = 0;
@@ -77,7 +87,7 @@ export function score(attempt: Attempt, facts: Facts) {
     peak = Math.max(peak, active);
   }
   return {
-    success, observedFirst: elapsed(merges[0]?.at), observedLast: elapsed(last),
+    success, observedFirst: elapsed(merges[0]?.at), observedLast: elapsed(last), gradeQueueMinutes: excluded(endMs) / minute,
     first: capped(correct?.at), last: capped(last), pass: capped(pass),
     lines: merges.some(merge => merge.lines === null) ? null : merges.reduce((sum, merge) => sum + merge.lines!, 0),
     rounds, sendBacks: rebases.length, rebaseMinutes: unionMs(rebases.map(span => [span.start, span.end ?? endMs])) / minute,
@@ -119,15 +129,15 @@ export function summarize(rows: ReturnType<typeof score>[]) {
   };
 }
 
-async function read(tx: SQL, team: string, attempt: Attempt): Promise<Facts> {
+async function read(tx: SQL, team: string, attempt: Attempt, audit: boolean): Promise<Facts> {
   const { order, endMs } = attempt;
   if (!/^W[1-9]\d*$/.test(order)) throw Error("Invalid order");
   const [stamp] = await tx`SELECT requested_ms::float8 AS request FROM workstreams
     WHERE team_id = ${team} AND n = ${order.slice(1)}`;
   if (!stamp) throw Error("Unknown order");
   const request = attempt.requestMs ?? stamp.request;
-  const merges = await tx`SELECT merged_ms::float8 AS at, merged_sha AS sha, (additions + deletions)::float8 AS lines
-    FROM metric_merges WHERE team_id = ${team} AND workstream_id = ${order} AND route IN ('train','fleetd_by_hand')
+  const merges = await tx`SELECT merged_ms::float8 AS at, merged_sha AS sha, repo, pr_number::int AS pr, (additions + deletions)::float8 AS lines
+    FROM metric_merges WHERE team_id = ${team} AND workstream_id = ${order} AND (route = 'train' OR (${!audit} AND route = 'fleetd_by_hand'))
     AND merged_ms BETWEEN ${request} AND ${endMs} ORDER BY merged_ms, pr_number`;
   const [reviews] = await tx`SELECT count(DISTINCT (v.pr_key, v.sha))::int AS rounds
     FROM review_verdicts v JOIN tasks t ON t.team_id = v.team_id AND v.task_id = 'T' || t.n
@@ -163,12 +173,22 @@ if (import.meta.main) {
     url.searchParams.set("sslmode", "require");
     const db = new SQL(url.href);
     try {
-      const rows = await db.begin("read only", async tx => {
+      const audit = Bun.argv.includes("--activity") || attempts.some(attempt => attempt.grade !== undefined);
+      const facts = await db.begin("read only", async tx => {
         await tx`SET LOCAL statement_timeout = '15s'`;
-        const scores = [];
-        for (const attempt of attempts) scores.push(score(attempt, await read(tx, team, attempt)));
-        return scores;
+        const orders = [];
+        for (const attempt of attempts) orders.push(await read(tx, team, attempt, audit));
+        return orders;
       });
+      const rows = facts.map((order, index) => score(attempts[index]!, order));
+      if (audit) {
+        const check = landingAudit();
+        for (const [index, order] of facts.entries()) {
+          const landings = [];
+          for (const merge of order.merges) landings.push(await check(merge));
+          Object.assign(rows[index]!, { landings });
+        }
+      }
       console.log(JSON.stringify(summarize(rows)));
     } finally {
       await db.close();

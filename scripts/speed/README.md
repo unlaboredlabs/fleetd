@@ -13,6 +13,7 @@ order for each arm. The JSON output identifies rows by position only.
     "order": "W1",
     "capMs": 10800000,
     "endMs": 1796094000000,
+    "gradeQueues": [],
     "grade": {
       "correctSha": "<first independently verified merged commit>",
       "passMs": 1796093000000,
@@ -29,7 +30,21 @@ order for each arm. The JSON output identifies rows by position only.
 `endMs` is the attempt cutoff including repairs, `passMs` the whole-task pass
 time, both Unix milliseconds. The request starts at the order's recorded request
 unless the harness supplies `requestMs`. `capMs` is the fixed deadline duration.
+Supply excluded grading queues as `[startMs, endMs]` pairs in Unix milliseconds
+(`[]` or omitted for none). Each clock stops only for the union of waits up to
+its own endpoint. Raw landing timestamps and worker usage do not change.
 Only score after the metrics and runner spans have arrived.
+
+Graded sets use only the workspace train's merge records for that team and
+order. After the database transaction, the script uses `gh api` with read access
+to the trial repos to cross-check each full merged SHA against `after` on
+`refs/heads/main` (first `push`, then `pr_merge`). Each row's `landings` lists
+PR number, `trainMs`, activity type, `githubMs` from the event timestamp, and
+`deltaMs` (train minus GitHub). Missing, ambiguous or unavailable matches are
+`unknown`; investigate before accepting the result. The audit never substitutes
+Git commit time or changes the train clock. Use `--activity` to opt ungraded
+history into the same train-only audit; otherwise history includes manual
+fleetd landings and makes no GitHub calls.
 
 - The independent grader supplies the first accepted **merge** SHA (not a PR head),
   hidden/full outcomes and audited counts of missed blockers, reverts and lost
