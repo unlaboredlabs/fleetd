@@ -139,6 +139,35 @@ test("Claude's native Monitor wake gets a fresh checkpoint before the mapper see
   expect(await record.request(wake, "messages")).toEqual(first);
 });
 
+test("an explicit send after a background notice on Claude resume gets its own checkpoint", async () => {
+  const dir = scratch();
+  let head = "before";
+  const open = () => new WriterRecord(join(dir, "state"), dir, async () => ({ ...stamp, head }));
+  open().start(goal);
+  const record = open();
+  record.resume();
+  const mapper = new StreamMapper("local", () => undefined, undefined, undefined, undefined, true);
+  const now = { at: new Date(0).toISOString(), ms: 0 };
+  const feed = (line: Line) => {
+    for (const event of mapper.feed(line, now).events) record.observe(event);
+  };
+  mapper.send("waiting", "review", "plain", now);
+  const messages = [{ role: "user", content: goal }, { role: "assistant", content: "Armed" }, { role: "user", content: "Job done" }];
+  expect(JSON.stringify(await record.request({ system: rules, messages }, "messages"))).toContain("HEAD before");
+  feed({ type: "assistant", message: { id: "notice", content: [{ type: "text", text: "Committed" }] } });
+  feed({ type: "result", origin: "task-notification", subtype: "success", result: "Committed", is_error: false });
+  head = "after";
+  feed({ type: "command_lifecycle", command_uuid: "waiting", state: "started" });
+  const sent = await record.request({ system: rules, messages: [
+    ...messages,
+    { role: "assistant", content: [{ type: "tool_use", id: "commit" }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "commit", content: "notice log" }] },
+    { role: "assistant", content: "Committed" }, { role: "user", content: "review" },
+  ] }, "messages");
+  expect(JSON.stringify(sent)).toContain("HEAD after");
+  expect(JSON.stringify(sent)).not.toContain("notice log");
+});
+
 test("a warm monitor wake keeps the exact brief and a steer joined to an older tool result", async () => {
   const dir = scratch();
   const record = new WriterRecord(join(dir, "state"), dir, async () => stamp);

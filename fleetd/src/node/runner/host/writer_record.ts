@@ -128,7 +128,8 @@ export class WriterRecord {
     if (this.#disabled) return;
     try {
       if ("RunStarted" in event) {
-        if (this.#run !== undefined) this.#resetRequest();
+        const lateNativeWake = this.#run === undefined && /-woke-\d+-\d+$/.test(event.RunStarted.run_id);
+        if (!lateNativeWake) this.#resetRequest();
         this.#run = event.RunStarted.run_id;
       } else if ("Item" in event && event.Item.kind.type === "compaction") {
         this.#resetRequest(true);
