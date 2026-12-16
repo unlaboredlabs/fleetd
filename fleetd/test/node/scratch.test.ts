@@ -246,6 +246,56 @@ test.each(["ignored", "unpushed"])("a retained %s change loses only proven outpu
   }
 });
 
+test.each(["writer", "reader"])("after seven days a clean local-only %s tip is recoverable without the worktree", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch(kind, "run", kind === "reader" ? { type: "detached", baseRef: "main" } : undefined);
+    await until("the run", kit.done(kind, "run"));
+    const path = kit.service.store.session(kind)!.summary.worktreePath!;
+    writeFileSync(join(path, "Cargo.lock"), "only here");
+    expect(git(path, "commit", "-qam", "local").status).toBe(0);
+    const tip = git(path, "rev-parse", "HEAD").stdout.trim();
+    const remove = () => kit.call("stop", { sessionId: kind, removeWorktree: true });
+    const archive = join(kit.home.dir, "archive", kind);
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(existsSync(archive)).toBe(false);
+    kit.service.storage.db.run("UPDATE storage_ignored SET ended = 0");
+    await kit.reopen();
+    const draft = join(path, "draft");
+    writeFileSync(draft, "keep");
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(readFileSync(draft, "utf8")).toBe("keep");
+    unlinkSync(draft);
+    expect(git(path, "update-index", "--skip-worktree", "Cargo.lock").status).toBe(0);
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(git(path, "update-index", "--no-skip-worktree", "Cargo.lock").status).toBe(0);
+    expect(existsSync(archive)).toBe(false);
+    mkdirSync(join(path, "target"));
+    const ignored = join(path, "target", "unknown");
+    writeFileSync(ignored, "unverified");
+    expect((await remove()).result).toMatchObject({ err: { code: "git" } });
+    expect(readFileSync(ignored, "utf8")).toBe("unverified");
+    unlinkSync(ignored);
+    rmdirSync(join(path, "target"));
+    writeFileSync(join(kit.home.dir, "archive"), "blocked");
+    expect((await remove()).result).toHaveProperty("err");
+    expect(git(path, "rev-parse", "HEAD").stdout.trim()).toBe(tip);
+    unlinkSync(join(kit.home.dir, "archive"));
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    const saved = join(archive, fs.readdirSync(archive)[0]!);
+    expect(JSON.parse(readFileSync(join(saved, "manifest.json"), "utf8"))).toMatchObject({ head: tip, path });
+    const restored = join(kit.home.dir, "restored");
+    expect(git(kit.home.dir, "clone", "-q", "origin.git", restored).status).toBe(0);
+    expect(git(restored, "fetch", join(saved, "local.bundle"), "HEAD").status).toBe(0);
+    expect(git(restored, "rev-parse", "FETCH_HEAD").stdout.trim()).toBe(tip);
+    expect(git(restored, "show", "FETCH_HEAD:Cargo.lock").stdout).toBe("only here");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test("remembers the exact pushed tip after pruning but never accepts a later commit", async () => {
   const branch = "fleetd/T1-feature-2";
   const kit = await nodeKit();

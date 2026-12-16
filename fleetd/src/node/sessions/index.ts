@@ -4202,6 +4202,7 @@ exec /bin/sh "$@"
     if (removeWorktree && row.local.baseRef) {
       const { workspaceRoot, cwd, branch, baseRef } = row.local;
       const cleanup = {
+        owner: storageOwner(row),
         nested: await protectStorage(cwd, true),
         invalidate: () => {
           setup.invalidate(cwd);
