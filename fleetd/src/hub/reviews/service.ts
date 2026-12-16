@@ -12,7 +12,7 @@ import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
 import { sameRef } from "../train/seams.ts";
-import { reviewed } from "../train/batch.ts";
+import { ownCiRed, reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
 import { Screens } from "./screens.ts";
@@ -21,6 +21,7 @@ import { compare, type Rebase } from "./rebase.ts";
 import { carries, carryOutcome, type Rebased } from "./carry.ts";
 import { findingsMessage, oneLine, reviewPrompt, reviewTitle } from "./rules.ts";
 import { findingText, where } from "./finding_text.ts";
+import { candidatePrompt, packetHeader, previewBlockers } from "./candidate.ts";
 import { BLOCKED_WAKE_MS, heldFor, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { WAIT_BLOCKED } from "../train/records.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
@@ -219,7 +220,14 @@ export class Reviews implements ReviewGate {
       console.warn(`reviews: check on screens of ${change.changeId} not read: ${(error as Error).message}`);
       return { kind: "pending" };
     }
-    if (hold === "blocked") return { kind: "blocked" };
+    if (hold === "blocked") {
+      const run = runOf(this.db, change.changeId);
+      if (run?.candidate && !run.sent && run.settled && !openFindings(run).length) {
+        await this.send(change, run);
+        if (!run.sent) return { kind: "pending" };
+      }
+      return { kind: "blocked" };
+    }
     if (hold === "wait" && (this.train.records.get(change.changeId)?.state ?? change.state) === "reviewing") return { kind: "pending" };
     return v;
   }
@@ -288,6 +296,11 @@ export class Reviews implements ReviewGate {
     return !!this.approved(change) && !this.screens.failed(change) && !this.people.open(change.prUrl).length;
   }
 
+  collecting(change: Change): boolean {
+    const run = runOf(this.db, change.changeId);
+    return !!run?.candidate && run.headSha === change.headSha && run.patchId === change.patchId && !run.sent;
+  }
+
   blocked(change: Change): boolean {
     const run = runOf(this.db, change.changeId);
     return !!run?.settled && run.patchId === change.patchId && run.headSha === change.headSha && !run.pending &&
@@ -341,6 +354,8 @@ export class Reviews implements ReviewGate {
       }
       run.headSha = change.headSha;
       run.patchId = change.patchId!;
+      if (run.candidate) delete run.sent;
+      delete run.candidate;
       run.generation = crypto.randomUUID();
       this.save(change, run);
     })();
@@ -464,7 +479,7 @@ export class Reviews implements ReviewGate {
     this.save(change, run);
   }
 
-  private async startSlots(change: Change, run: Run) {
+  private async startSlots(change: Change, run: Run, pull?: Pull) {
     let fresh = run.slots.filter(slot => !slot.taskId && !slot.failure);
     if (!fresh.length) return;
     const offered = this.offered(change);
@@ -482,15 +497,18 @@ export class Reviews implements ReviewGate {
       this.save(change, run);
       return;
     }
-    let pull: Pull | undefined;
-    try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { /* title and Unsure are optional */ }
+    if (!pull) {
+      try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { /* title and Unsure are optional */ }
+    }
+    if (run.candidate && (!pull || pull.head.sha !== run.headSha || pull.draft || pull.base.ref !== run.candidate.baseRef)) return;
     if (!this.current(change)) return;
     const set = this.train.prompts.current(change.projectRef);
-    const prompt = reviewPrompt(set, change, run.previous, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), {
+    const instructions = reviewPrompt(set, change, run.previous, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), {
       goal: this.host.workstreamGoal?.(change.workstreamId), steps: this.host.workstreamSteps?.(change.workstreamId),
       decisions: listDecisions(this.db, { scope: { kind: "workstream", workstreamId: change.workstreamId }, chain: { projectRef: change.projectRef }, limit: -1 }),
       earlierMustFixes: run.earlier.map(f => `${f.id}: ${findingText(asFinding(f), undefined)}`).join("\n"),
     }) + (run.reason ? `\nReassess the open findings independently. The lead asks: ${run.reason}` : "");
+    const prompt = run.candidate ? candidatePrompt(instructions, run.headSha, run.candidate) : instructions;
     await Promise.all(fresh.map(async slot => {
       const company = companyOf(slot.model);
       const bind = (id: string) => {
@@ -860,10 +878,11 @@ export class Reviews implements ReviewGate {
 
   private message(change: Change, run: Run, author: string, fixes: StoredFinding[]) {
     const grouped = run.groups?.map(g => `One fix for ${g.ids.join(", ")}.`).join("\n") ?? "";
+    const header = run.candidate ? `${packetHeader(run.headSha, run.candidate)}\n` : "";
     const summary = fixes.map(f => `${f.id ? `${f.id}: ` : ""}${findingText(asFinding(f), undefined, f.by)}`).join("\n\n");
     return findingsMessage(this.train.prompts.forTask(change.projectRef, author), change, {
       taskId: run.slots[0]!.taskId!, prHeadSha: run.headSha, blocking: fixes.length, nonBlocking: 0,
-      summary: `${grouped}\n${summary}\n\n\`review_read\` reads these findings again, whole.`,
+      summary: `${header}${grouped}\n${summary}\n\n\`review_read\` reads these findings again, whole.`,
     });
   }
 
@@ -884,12 +903,29 @@ export class Reviews implements ReviewGate {
     return live;
   }
 
-  private async partialPull(change: Change, run: Run) {
+  private async partialPull(change: Change, run: Pick<Run, "headSha"> = change) {
     let pull: Pull;
     try { pull = await this.train.github.pull(change.repo, change.prNumber); } catch { return; }
     if (pull.number !== change.prNumber || pull.state !== "open" || pull.merged || pull.draft || pull.head.sha !== run.headSha ||
         pull.head.ref !== change.branch) return;
     return pull;
+  }
+
+  private async preview(change: Change, run: Run, reports: LaneVerdict[]) {
+    const candidate = run.candidate;
+    const preview = previewBlockers(run, reports);
+    if (!candidate || !preview) return;
+    const author = change.taskId;
+    const text = `${change.prUrl}: ${preview.text}`;
+    const council = getCouncil(this.db, change.changeId);
+    const atLimit = (council?.round ?? 0) + 1 >= MAX_ROUNDS + (council?.extraRounds ?? 0);
+    if (author && !atLimit && this.eligibleWriter(change, author, false)) {
+      try { await this.host.messageTask(change.projectRef, REVIEWS_BY, author, text); }
+      catch (error) { console.warn(`reviews: early blocker not delivered: ${error}`); return; }
+    } else {
+      this.notify(change, `preview:${preview.ids.join(",")}`, text);
+    }
+    candidate.announced = [...(candidate.announced ?? []), ...preview.ids];
   }
 
   private async partialLimit(change: Change, run: Run, fixes: StoredFinding[]) {
@@ -946,16 +982,37 @@ export class Reviews implements ReviewGate {
   }
 
   private async send(change: Change, run: Run) {
-    change = this.withWriter(change, run);
     const open = openFindings(run);
+    let diagnostics = "";
+    if (run.candidate) {
+      const { red, why, pending, empty } = await ownCiRed(this.train, change.repo, change, run.candidate.baseRef);
+      const waiting = pending || (why && !red.length && !(empty && await this.train.withoutCi(change, run.candidate.baseRef)));
+      const pull = await this.partialPull(change, run);
+      if (pull?.base.ref !== run.candidate.baseRef || !this.current(change)) return;
+      const screens = await this.screens.hold(change);
+      if (waiting) run.candidate.waitingSince ??= this.nowMs();
+      if (screens === "wait" || (waiting && this.nowMs() - run.candidate.waitingSince! < this.train.options.ciTimeoutMs)) {
+        if (open.length) await this.preview(change, run, run.slots.flatMap(slot => this.report(run, slot) ?? []));
+        this.save(change, run);
+        return;
+      }
+      if (red.length) diagnostics = `\nCI also reports failures at this head: ${red.map(check => `${check.name} ${check.url ?? ""}`.trim()).join(", ")}.`;
+      if (waiting) diagnostics += "\nTimed out waiting for all head checks. Check the unfinished jobs before pushing.";
+      if (screens === "blocked") diagnostics += `\n${this.screens.failureText(change)}`;
+    }
+    change = this.withWriter(change, run);
     const author = change.taskId;
     if (!author) return this.handoff(change, run, NO_WRITER);
     if (this.host.task(author)?.state === "cancelled") return this.handoff(change, run, `Could not send blockers to writer: ${author} was cancelled.`);
-    const delivered = run.writer === author && run.delivered ? new Set(run.delivered) : undefined;
+    const delivered = !run.candidate && run.writer === author && run.delivered ? new Set(run.delivered) : undefined;
     const fixes = delivered ? open.filter(f => !delivered.has(deliveryKey(f))) : open;
-    this.note(change.changeId, `${BLOCKED}review found ${open.length} must-fix at ${short(run.headSha)}; sent to ${author}`);
-    if (fixes.length) {
-      const failed = await tellWriter(this.train, change, author, this.message(change, run, author, fixes), REVIEWS_BY);
+    if (open.length) this.note(change.changeId, `${BLOCKED}review found ${open.length} must-fix at ${short(run.headSha)}; sent to ${author}`);
+    const screenOnly = !open.length && run.candidate;
+    if (fixes.length || screenOnly) {
+      const text = screenOnly
+        ? fixYourPr(this.train.promptSet(change), change, "a screen check failed twice", packetHeader(run.headSha, screenOnly) + diagnostics)
+        : this.message(change, run, author, fixes) + diagnostics;
+      const failed = await tellWriter(this.train, change, author, text, REVIEWS_BY, run.candidate ? change.prUrl : undefined);
       if (failed !== undefined) return this.handoff(change, run, `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`);
       if (run.deliveryError && run.writer === author && this.train.records.get(change.changeId)?.taskId === author) {
         run.delivered = [...(run.delivered ?? []), ...fixes.map(deliveryKey)];
@@ -988,6 +1045,25 @@ export class Reviews implements ReviewGate {
     if (deliveryHold) this.snapshot(change, run);
   }
 
+  private async dispatchCandidate(change: Change, run: Run, pull: Pull) {
+    const first = !run.candidate;
+    if (!run.candidate) {
+      const github = this.train.github;
+      const snapshot = await Promise.all([github.commit(change.repo, run.headSha), github.branchSha(change.repo, pull.base.ref)])
+        .catch(error => console.warn(`reviews: candidate for ${change.changeId} not read: ${error}`));
+      if (!snapshot || !this.current(change)) return;
+      const [commit, base] = snapshot;
+      run.candidate = { tree: commit.tree, base, baseRef: pull.base.ref };
+      this.save(change, run);
+    }
+    await Promise.all([
+      first && this.train.startCandidateChecks(change, pull),
+      this.screens.start(change, run.patchId),
+      !run.pending && !run.settled && this.startSlots(change, run, pull),
+    ]);
+    return this.current(change);
+  }
+
   private async round(change: Change, retryWriter = false): Promise<Verdict> {
     const patchId = change.patchId!;
     const id = change.changeId;
@@ -1010,18 +1086,34 @@ export class Reviews implements ReviewGate {
       this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }
-    try { await this.screens.start(change, patchId); }
-    catch (error) { console.warn(`reviews: screen check not started: ${error}`); return { kind: "pending" }; }
+    const same = run?.headSha === change.headSha && run.patchId === patchId ? run : undefined;
+    const frozen = same?.slots.some(slot => slot.taskId) ? !!same.candidate : this.host.frozenCandidate?.(change);
+    let pull: Pull | undefined;
+    if (frozen) {
+      pull = await this.partialPull(change);
+      if (!pull || !this.current(change)) return { kind: "pending" };
+      if (same?.candidate && same.candidate.baseRef !== pull.base.ref) {
+        run = await this.begin(change, run);
+        delete run.previous;
+      }
+    } else {
+      try { await this.screens.start(change, patchId); }
+      catch (error) { console.warn(`reviews: screen check not started: ${error}`); return { kind: "pending" }; }
+    }
     if (run && run.headSha !== change.headSha && !this.override(change)) await this.carry(change, run);
     if (!this.current(change)) return { kind: "pending" };
     const approved = this.approved(change, run);
-    if (approved) return this.unlessHeld(change, { kind: "ready", reviews: approved });
+    if (approved) {
+      if (pull && run && !await this.dispatchCandidate(change, run, pull)) return { kind: "pending" };
+      return this.unlessHeld(change, { kind: "ready", reviews: approved });
+    }
     if (run?.settled && !run.pending && !openFindings(run).length && run.headSha === change.headSha && run.patchId === patchId) {
       // A late legacy update invalidated an approval. Preserve its claims; never trust a cached clean snapshot.
       delete run.settled;
       run = await this.begin(change, run);
     } else if (!run || run.patchId !== patchId || run.headSha !== change.headSha) run = await this.begin(change, run);
     if (!this.current(change)) return { kind: "pending" };
+    if (pull && !await this.dispatchCandidate(change, run, pull)) return { kind: "pending" };
     if (!run.settled && await this.scopeReports(change, run)) this.save(change, run);
     if (!this.current(change)) return { kind: "pending" };
     change = this.withWriter(change, run);
@@ -1029,6 +1121,11 @@ export class Reviews implements ReviewGate {
     this.refreshFailure(change, run);
     if (run.pending?.kind === "failure") await this.substitute(change, run);
     if (!this.current(change)) return { kind: "pending" };
+    if (run.candidate && run.pending?.kind === "failure") {
+      await this.preview(change, run, run.slots.flatMap(slot => this.report(run!, slot) ?? []));
+      if (!this.current(change)) return { kind: "pending" };
+      this.save(change, run);
+    }
     const pendingDelivery = run.deliveryError && run.pending?.kind === "dispute";
     if ((!run.pending || pendingDelivery) && !run.settled) {
       if (!run.slots.length) this.request(run, "plan", "The lead needs to choose reviewers and effort.");
@@ -1042,12 +1139,17 @@ export class Reviews implements ReviewGate {
           if (!this.current(change)) return { kind: "pending" };
           reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
         }
+        if (run.candidate && reports.length && reports.length < run.slots.length) {
+          await this.preview(change, run, reports);
+          if (!this.current(change)) return { kind: "pending" };
+        }
         const failures = failureWhy(run);
         if (failures) {
           this.request(run, "failure", failures);
         } else if (reports.length === run.slots.length) {
+          if (run.candidate && ((await this.partialPull(change, run))?.base.ref !== run.candidate.baseRef || !this.current(change))) return { kind: "pending" };
           const { merged, disputed } = evaluateRound(reports, run.earlier, run);
-          const disagreement = disputed || dissent(reports) ? "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck." : undefined;
+          const disagreement = !run.candidate && (disputed || dissent(reports)) ? "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck." : undefined;
           const stored = merged.map(toStoredFinding);
           const summary = stored.map(f => findingText(asFinding(f), undefined, f.bucket === "note" ? `${f.by}, non-blocking` : f.by)).join("\n");
           this.db.transaction(() => {
@@ -1077,7 +1179,7 @@ export class Reviews implements ReviewGate {
             this.limit(change, hold.why);
             return { kind: "blocked" };
           }
-        } else if (run.deliveryError || run.slots.some(slot => slot.waiting)) {
+        } else if (!run.candidate && (run.deliveryError || run.slots.some(slot => slot.waiting))) {
           const atLimit = (listRounds(this.db, id).at(-1)?.round ?? 0) + 1 >= MAX_ROUNDS + (record?.extraRounds ?? 0);
           const fixes = partialFixes(run, reports);
           if (atLimit) {
@@ -1104,7 +1206,7 @@ export class Reviews implements ReviewGate {
     if (!run.settled) return { kind: "pending" };
     if (openFindings(run).length) {
       if (!run.sent) await this.send(change, run);
-      return run.pending ? { kind: "pending" } : { kind: "blocked" };
+      return run.pending || !run.sent ? { kind: "pending" } : { kind: "blocked" };
     }
     const reviews = this.approved(change, run);
     return reviews ? this.unlessHeld(change, { kind: "ready", reviews }) : { kind: "pending" };

@@ -7,7 +7,7 @@ import type { ProjectRef } from "../../shared/contracts.ts";
 import type { Clock } from "../../shared/clock.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
-import { ExecutorError, executors } from "../executor/index.ts";
+import { ExecutorError, executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import type { SessionRules } from "../executor/sessions.ts";
 import { parsePolicy, POLICY_FILE_PATH, POLICY_TTL_MS, type PolicyFile } from "./file.ts";
 
@@ -30,10 +30,10 @@ export type PolicySource = (r: ProjectRef) => Promise<string | undefined>;
 export const nodeHasNoProject = (message: unknown, projectId: string): boolean => message === `no project ${projectId} on this machine`;
 
 /** Reads the file from the project's workspace through the machine's node (executor `read_project_file`). */
-export function nodePolicySource(hub: Hub): PolicySource {
+export function nodePolicySource(hub: Hub, waitMs = READ_TIMEOUT_MS): PolicySource {
   return async (r) => {
     try {
-      const out = (await executors(hub).call(r.machineId, "read", { op: "read_file", projectId: r.projectId, path: POLICY_FILE_PATH } as never, 15_000)) as {
+      const out = (await executors(hub).callPatient(r.machineId, "read", { op: "read_file", projectId: r.projectId, path: POLICY_FILE_PATH }, waitMs)) as {
         kind?: string;
         contents?: string | null;
       };

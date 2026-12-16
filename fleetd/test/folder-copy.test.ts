@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe("folder_copy and folder_restore", () => {
-  test("packs root-relative files deterministically, skips excluded paths, and skips upload when sha256 matches", () => {
+  test("packs root-relative files deterministically, skips excluded paths, and skips upload when sha256 matches", async () => {
     const src = temp();
     mkdirSync(join(src, "notes"), { recursive: true });
     mkdirSync(join(src, "node_modules/pkg"), { recursive: true });
@@ -32,13 +32,13 @@ describe("folder_copy and folder_restore", () => {
     // Escaping symlink is dropped on pack.
     symlinkSync("/etc/passwd", join(src, "bad-link"));
 
-    const first = folderCopyOf("bot-1", src);
+    const first = await folderCopyOf("bot-1", src);
     expect(first.offset).toBe(0);
     expect(first.more).toBe(false);
     expect(first.size).toBeGreaterThan(0);
 
     // Same folder again with matching sha256 transfers zero bytes.
-    const unchanged = folderCopyOf("bot-1", src, { sha256: first.sha256 });
+    const unchanged = await folderCopyOf("bot-1", src, { sha256: first.sha256 });
     expect(unchanged.offset).toBe(first.size);
     expect(unchanged.dataB64).toBe("");
     expect(unchanged.more).toBe(false);
@@ -69,9 +69,9 @@ describe("folder_copy and folder_restore", () => {
     expect(readFileSync(join(dest, "README.md"), "utf8")).toBe("hello bot\n");
   });
 
-  test("handles empty folders, long UTF-8 paths (PAX), and stripPrefix for wrapped archives", () => {
+  test("handles empty folders, long UTF-8 paths (PAX), and stripPrefix for wrapped archives", async () => {
     const empty = temp();
-    const emptyCopy = folderCopyOf("empty-bot", empty);
+    const emptyCopy = await folderCopyOf("empty-bot", empty);
     expect(emptyCopy.more).toBe(false);
     const home = temp();
     const dest = join(temp(), "empty-dest");
@@ -83,7 +83,7 @@ describe("folder_copy and folder_restore", () => {
       data: new Uint8Array(Buffer.from(emptyCopy.dataB64, "base64")),
       more: false,
     });
-    expect(unpackTar(packFolder(dest))).toEqual([]);
+    expect(unpackTar(await packFolder(dest))).toEqual([]);
 
     // 0-byte empty restore also succeeds cleanly.
     const zeroSha = new Bun.CryptoHasher("sha256").update(new Uint8Array(0)).digest("hex");

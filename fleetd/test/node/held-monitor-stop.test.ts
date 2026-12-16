@@ -2,11 +2,62 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PortError } from "../../src/hub/tasks/ports.ts";
+import { TaskRecords } from "../../src/hub/tasks/records.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
+import { tasksKit } from "../tasks-kit.ts";
 import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 
 describe("held-Monitor stale thread stop on reconnect", () => {
+  test("a done task stopped past its Monitor deadline needs its node back before stop can prevent a wake on subscribe", async () => {
+    const kit = tasksKit();
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-lost-stop-"));
+    try {
+      const { taskId } = await kit.spawn("Wait for a build");
+      const at = new Date(kit.clock.ms - 120_000).toISOString();
+      kit.threadRow("s1", "completed", "done", { watchingUntil: new Date(kit.clock.ms - 1000).toISOString() });
+      TaskRecords.put(kit.hub.db.conn, { task: { ...kit.t.get(taskId)!, state: "done", endedAt: at, result: { at, status: "done", tail: "done" } } });
+      kit.ports.stop = async () => { throw PortError.offline("lab-a"); };
+      await expect(kit.t.stop(kit.lead, taskId)).rejects.toThrow("could not be stopped");
+      expect(kit.t.get(taskId)?.state).toBe("done");
+
+      const config = sessionConfig(dir);
+      mkdirSync(config.home, { recursive: true });
+      const store = new NodeStore(join(config.home, "sessions.sqlite"));
+      const now = new Date().toISOString();
+      const untilMs = Date.now() - 1000;
+      store.upsertProject({ projectId: "p1", title: "Shop", workspaceRoot: dir, updatedAt: now });
+      store.commit({
+        summary: {
+          sessionId: "s1", projectId: "p1", title: "Build", status: "idle", model: "claude-sonnet-4-6", effort: "high",
+          runtimeMode: "full-access", createdAt: now, updatedAt: now, watchingUntil: new Date(untilMs).toISOString(),
+        },
+        local: {
+          cwd: dir, addDirs: [], workspaceRoot: dir, configDir: join(dir, "claude"), role: "worker", started: true,
+          monitors: [{ id: "m1", description: "build", untilMs }],
+        },
+      }, [], false);
+      store.close();
+      const service = await SessionService.start(config);
+      try {
+        const hub = hubCalls(() => service);
+        service.attach(() => {});
+        kit.ports.stop = async (thread) => void await hub.ok("stop", { sessionId: thread.threadId, removeWorktree: false });
+        expect((await kit.t.stop(kit.lead, taskId)).said).toContain("stopped for good");
+        expect(service.store.session("s1")?.local.monitors).toBeUndefined();
+        await hub.ok("subscribe", { caughtUp: true });
+        expect(service.store.runs("s1")).toEqual([]);
+        expect(kit.t.get(taskId)?.state).toBe("cancelled");
+      } finally {
+        await service.shutdown();
+      }
+    } finally {
+      kit.hub.shutdown.abort();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("stopping a held-Monitor stale thread before subscribe prevents Monitor-lost wake and clears its monitors", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fleetd-held-stop-"));
     try {

@@ -691,7 +691,8 @@ export class Board {
     const machine = this.machine(m);
     const name = machine?.name ?? m;
     const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
-    const own = `machine cap: ${this.localHeld(m)} of ${this.ownCap(m)} running on ${name} (${why})`;
+    const cap = this.ownCap(m);
+    const own = cap === 0 ? `${name} can't start new agents: ${why}` : `machine cap: ${this.localHeld(m)} of ${cap} running on ${name} (${why})`;
     if (this.ownMachinesOnly(r)) {
       const home = this.machine(r.machineId)?.name ?? r.machineId;
       const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];

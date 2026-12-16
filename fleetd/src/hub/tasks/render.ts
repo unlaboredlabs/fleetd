@@ -3,11 +3,14 @@
 // wake. Pure. Lengths count UTF-16 units.
 import type { Brief, Decision, MachineId, Task, TaskKind, TaskRecovery, TaskResult } from "../../shared/contracts.ts";
 import type { WorktreeSource } from "../../shared/sessions.ts";
+import { writerRule } from "../../shared/lean_writer.ts";
 import { jsPrefix, jsSuffix } from "../../shared/text.ts";
 import { type Ended, renderEvent } from "../leads/events.ts";
 import { stepsLines } from "../leads/steps_text.ts";
 import type { PromptSet } from "../prompts/set.ts";
 import { line as baseLine } from "./base.ts";
+
+export { writerBase } from "../../shared/lean_writer.ts";
 
 export const TAIL_MAX = 2000;
 const REFS = "Refs: ";
@@ -118,6 +121,7 @@ export type PromptInput = {
   memory: string;
   /** A writer whose bot's cheap helpers are on: its rules end with when to start one (tasks/helpers.ts). */
   helpers?: boolean;
+  leanWriters?: string;
 };
 
 /** A writer's rule while its bot's cheap helpers are on. */
@@ -207,6 +211,7 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   const [first, rules] = at >= 0 ? [text.slice(0, at).trimEnd(), text.slice(at + 1)] : [text.trimEnd(), ""];
   let system = set.withInstructions(input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd());
   if (input.memory !== "") system = `${system}\n\n${input.memory}`;
+  if (task.kind === "write" && input.baseBranch) system += writerRule(input.baseBranch, input.leanWriters);
   return { system: system.trimStart(), first };
 }
 

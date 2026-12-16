@@ -259,6 +259,7 @@
     "./hub/prs/shapes": "./fleetd/src/hub/prs/shapes.ts",
     "./hub/push/payload": "./fleetd/src/hub/push/payload.ts",
     "./hub/redact": "./fleetd/src/hub/redact.ts",
+    "./hub/reviews/candidate": "./fleetd/src/hub/reviews/candidate.ts",
     "./hub/reviews/carry": "./fleetd/src/hub/reviews/carry.ts",
     "./hub/reviews/comment": "./fleetd/src/hub/reviews/comment.ts",
     "./hub/reviews/council_view": "./fleetd/src/hub/reviews/council_view.ts",

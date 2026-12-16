@@ -177,7 +177,6 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       return frame(task);
     }
     case "task_cancel": {
-      // A done task whose Monitor still ran says that its stop ended the Monitor.
       const { task, said } = await t.stop(lead, String(c.taskId), typeof c.reason === "string" ? c.reason : undefined);
       return frame(task, said);
     }
