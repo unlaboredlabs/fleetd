@@ -18,6 +18,7 @@ import type { Database } from "bun:sqlite";
 import { reportBlockWarnings } from "../../../../app/desktop/src/shared/reportBlocks/index.ts";
 import type { ArtifactFormat, ArtifactSummary, ArtifactVersion, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { artifactPage, type ArtifactReadOptions } from "../../shared/artifact_page.ts";
 import type { Hub } from "../api/hub.ts";
 import type { LeadCall, LeadCaller } from "../leads/seams.ts";
 import type { HubDb } from "../store/db.ts";
@@ -28,8 +29,7 @@ import { isoMs, nowMs } from "../store/time.ts";
 
 export const ARTIFACT_VERSIONS_KEPT = 50;
 export const ARTIFACTS_LISTED = 500;
-/** What `artifact_read` returns of one artifact's content, in UTF-16 units; a longer one is cut with a note saying so. */
-export const ARTIFACT_READ_CAP = 64 * 1024;
+export { ARTIFACT_READ_CAP, cut } from "../../shared/artifact_page.ts";
 
 export const formatOfPath = (path: string): ArtifactFormat => (/\.html?$/i.test(path) ? "html" : "md");
 
@@ -215,20 +215,6 @@ export function publish(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<str
   return { name: call.name, version, warnings, next: `${next} ${fix}` };
 }
 
-/** `content`, whole when it fits in `cap` UTF-16 units, else its first `cap` and a last line saying where it was cut. */
-export function cut(content: string, cap: number): { content: string; truncated: boolean } {
-  const units = content.length;
-  if (units <= cap) return { content, truncated: false };
-  let kept = 0;
-  let head = "";
-  for (const c of content) {
-    kept += c.length;
-    if (kept > cap) break;
-    head += c;
-  }
-  return { content: `${head}\n\n[cut at ${cap / 1024} KB of ${Math.ceil(units / 1024)} KB]`, truncated: true };
-}
-
 /**
  * `artifact_read`: one of the caller's own project's artifacts, `version` or the newest, as published; or, named
  * `<bot>/<name>`, another bot's on this workspace that the caller's people may see, logged as a read of that bot.
@@ -256,15 +242,14 @@ export function read(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<string
       fix,
     );
   }
+  const page = artifactPage(found.content, raw as ArtifactReadOptions);
   if (other) logRead(hub, caller, r, name, { artifact: name, version: found.artifact.version });
   const agent = caller.agent;
   if (!other && agent.kind === "task") hub.db.transaction((c) => saw(c, r, name, agent.taskId, found.artifact.version));
-  const { content, truncated } = cut(found.content, ARTIFACT_READ_CAP);
   return {
     name,
     artifact: found.artifact,
-    content,
-    ...(truncated ? { truncated: true } : {}),
+    ...page,
     versions: versions(hub.db, r, name).map((v) => v.version),
     ...(other ? { bot: other.title } : {}),
   };
