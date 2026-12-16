@@ -9,7 +9,6 @@ import { attachBytes, MAX_KBPS, rawBytesOf } from "../screen/live.ts";
 const AIM = 0.8;
 const MIN_FPS = 3;
 const MOTION_FPS = 22;
-const MOTION_BYTES = MAX_KBPS * 1000 / 8 / MOTION_FPS;
 const MAX_WAIT = 2_000;
 const QUALITIES = [0, 40, 25] as const;
 const SIZES = [1, 0.64, 0.5] as const;
@@ -52,9 +51,10 @@ export class Pacer {
   async fit(kbps: number | undefined, frame: BrowserFrame, motion = false): Promise<BrowserFrame> {
     const link = linkRate(kbps);
     const full = motion || this.last?.motion ? bytesOf(frame) : this.last ? this.last.bytes / SIZES[this.last.tier]! : 0;
-    const shrink = motion && full > 2 * MOTION_BYTES;
+    const motionRate = Math.min(link, MAX_KBPS / 8);
+    const shrink = motion && full > 2 * motionRate * 1000 / MOTION_FPS;
     const t = motion
-      ? tier(Math.min(link, MAX_KBPS / 8), full, MOTION_FPS)
+      ? tier(motionRate, full, MOTION_FPS)
       : kbps !== undefined && this.last ? tier(link, full, MIN_FPS) : 0;
     let out = frame;
     let used = 0;

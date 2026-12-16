@@ -85,6 +85,39 @@ test.each([15, 60])("a %i fps screen limited to 70% of the minimum budget can re
   expect(flow.target).toBeGreaterThan(MIN_KBPS * 1.2);
 });
 
+test("large JPEGs paced by a low budget can recover on timely ACKs", () => {
+  const flow = new AckFlow();
+  flow.target = MIN_KBPS;
+  for (let seq = 1; seq <= 12; seq++) {
+    const at = seq * 367.5;
+    flow.admit(seq, 18_375, at);
+    flow.sent(seq, at);
+    flow.ack(seq, at + 152);
+  }
+  expect(flow.target).toBeGreaterThan(MIN_KBPS * 1.2);
+});
+
+test("a 40 ms node hop carries 30 small JPEGs per second without replacing any", () => {
+  const pongs: { due: number; crossed: () => void }[] = [];
+  let now = 0;
+  let sent = 0;
+  const lane = new ScreenLane((_, crossed) => {
+    sent++;
+    pongs.push({ due: now + 40, crossed });
+  }, () => {}, () => {});
+  for (let seq = 0; seq < 120; seq++) {
+    const at = seq * 1000 / 30;
+    while (pongs[0] && pongs[0].due <= at) {
+      now = pongs[0].due;
+      pongs.shift()!.crossed();
+    }
+    now = at;
+    lane.offer({ text: "a".repeat(10_000), h264: false, key: false });
+  }
+  while (pongs.length) pongs.shift()!.crossed();
+  expect(sent).toBe(120);
+});
+
 test("the opening JPEG and a burst of large video frames keep the chain through the first round trip", () => {
   const sent: string[] = [];
   const pongs: (() => void)[] = [];
