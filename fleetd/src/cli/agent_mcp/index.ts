@@ -288,6 +288,25 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   } catch (unreachable) {
     return unreachableResult(unreachable);
   }
+  if (call.op === "artifact_read" && isObject(answer.result)) {
+    const { content, ...metadata } = answer.result;
+    if (call.save === true) {
+      const artifact = metadata.artifact;
+      if (!isObject(artifact) || typeof content !== "string" || metadata.truncated || Buffer.byteLength(content) !== artifact.bytes) {
+        return errorResult("Report not saved: the workspace did not send the complete report. Retry after the workspace updates.");
+      }
+      const path = join(deps.tmp ?? tmpdir(), `report-${randomUUID()}.${artifact.format === "html" ? "html" : "md"}`);
+      try {
+        writeFileSync(path, content, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        return errorResult(`Report not saved: ${osError(error)}.`);
+      }
+      return toolResult({ result: { ...metadata, path } });
+    }
+    if ((call.offset !== undefined || call.length !== undefined) && !("next" in metadata)) {
+      return errorResult("This workspace does not support report pages yet. Retry after the workspace updates.");
+    }
+  }
   if (call.op === "review_read" && (call.index || call.item || call.cursor) && isObject(answer.result) && "prs" in answer.result) {
     return errorResult("This workspace does not support review pages yet. Retry after the workspace updates.");
   }
