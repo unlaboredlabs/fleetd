@@ -266,6 +266,42 @@ class Transfer(unittest.TestCase):
                         transfer.store(stage, pin(b"output"), 0, journal.digest)
                     transport.sendall.assert_not_called()
 
+    def test_progressing_put_stops_between_chunks(self):
+        for failure in ("deadline", "stop"):
+            with self.subTest(failure=failure):
+                root = self.work / failure
+                root.mkdir()
+                transfer = grader.GraderTransfer(self.job, time.monotonic() + 60)
+                transfer.root = root
+                journal = self.closure(root)
+                confirm_gate(transfer, journal)
+                data = bytes(65536)
+                (root / "hidden").write_bytes(data)
+                transport = Mock()
+                sent = []
+
+                def check():
+                    if (root / "bench.stop").exists():
+                        raise InterruptedError()
+
+                def send(chunk):
+                    sent.append(len(chunk))
+                    if failure == "stop" and len(sent) == 3:
+                        (root / "bench.stop").touch()
+
+                transport.sendall.side_effect = send
+                transfer.check = check
+                transfer.deadline = 103 if failure == "deadline" else 160
+                with patch.object(time, "monotonic", lambda: 100 + len(sent)), \
+                     patch.object(grader.http.client.HTTPSConnection, "connect", lambda conn: setattr(conn, "sock", transport)), \
+                     patch.object(grader.http.client.HTTPSConnection, "getresponse", side_effect=EOFError), \
+                     self.assertRaises(InterruptedError if failure == "stop" else ValueError):
+                    transfer.store("hidden", pin(data), 0, journal.digest)
+                self.assertEqual(len(sent), 3)
+                self.assertLess(sum(sent[1:]), len(data))
+                if failure == "deadline":
+                    self.assertEqual([call.args[0] for call in transport.settimeout.call_args_list], [3, 2, 1])
+
     def test_partial_or_mismatched_download_never_retries(self):
         for index, wrong in enumerate((b"partial transfer", b"changed")):
             with self.subTest(index=index), self.assertRaises(ValueError):

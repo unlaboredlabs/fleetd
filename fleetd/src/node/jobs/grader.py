@@ -166,6 +166,19 @@ class GraderTransfer:
         actual = grade_control(self.spool / "grader.confirm")
         require_grade(actual == expected and all(type(actual[key]) is int for key in ("seq", "populated", "runnerVersion")))
 
+    def check_send(self, connection):
+        self.verify_confirmation(self.confirmation)
+        self.live()
+        remaining = self.deadline - time.monotonic()
+        require_grade(remaining > 0)
+        connection.sock.settimeout(min(20, remaining))
+
+    def upload(self, connection, source):
+        while chunk := source.read(connection.blocksize):
+            self.check_send(connection)
+            yield chunk
+        self.check_send(connection)
+
     def request(self, slot, body=None, headers=None):
         if body is not None:
             require_grade(self.confirmation is not None and headers["X-Closure-SHA256"] == self.confirmation["digest"])
@@ -177,8 +190,8 @@ class GraderTransfer:
         try:
             if body is not None:
                 connection.connect()
-                self.verify_confirmation(self.confirmation)
-                self.live()
+                self.check_send(connection)
+                body = self.upload(connection, body)
             connection.request("GET" if body is None else "PUT", f'/v1/grades/{self.grant["id"]}/{slot}', body,
                                {"Authorization": "Bearer " + self.grant["token"], **(headers or {})})
             with connection.getresponse() as response:
