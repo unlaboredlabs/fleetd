@@ -13316,6 +13316,7 @@ export type BenchManifest = {
   size: string;
   timeoutSec: number;
   runtime?: "podman";
+  integrity?: { imageSha256: string; entrypointSha256: string; networkSha256: string; relayId: null };
   setupSha256: string;
   commandSha256: string;
   inputs: { name: string; sha256: string }[];
@@ -13324,6 +13325,20 @@ export type BenchManifest = {
   gateSha256?: string;
   verifierSha256?: string;
   policySha256?: string;
+};
+
+export type GraderBinding = {
+  workspaceId: string;
+  botId: string;
+  attemptRef: string;
+  jobId: string;
+  allocationId: string;
+  manifestSha256: string;
+};
+
+export type GraderInterval = {
+  startNs: number;
+  durationNs: number;
 };
 
 export type BenchReceipt = {
@@ -13344,9 +13359,30 @@ export type BenchReceipt = {
   status: "complete" | "unknown";
   cause: string | null;
   lines?: string[];
+  graderGate?: {
+    phase: "confirmed";
+    runnerVersion: 8;
+    binding: GraderBinding;
+    descriptorSha256: string;
+    grantId: string;
+    seq: 14;
+    digest: string;
+    populated: 0;
+    nonce: string;
+  };
+  graderLive?: { nonce: string; checkedAtMs: number };
+  graderTiming?: {
+    binding: GraderBinding;
+    closureSha256: string;
+    stages: [
+      { stage: "hidden"; prep: GraderInterval; execution: GraderInterval },
+      { stage: "full"; prep: GraderInterval; execution: GraderInterval },
+    ];
+    chargeableNs: number;
+  };
 };
 
-export type BenchCheckpoint = Pick<BenchReceipt, "seq" | "digest" | "count" | "sealed" | "coverage" | "mode">;
+export type BenchCheckpoint = Pick<BenchReceipt, "seq" | "digest" | "count" | "sealed" | "coverage" | "mode" | "graderTiming">;
 
 export type JobRunInput = {
   projectRef: ProjectRef;
