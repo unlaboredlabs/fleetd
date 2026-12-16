@@ -36,6 +36,7 @@ import * as antigravity from "../runner/antigravity.ts";
 import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
 import { ensureGh, ghMissing, githubCheckout } from "../runner/gh_first.ts";
 import * as codex from "../runner/codex_spec.ts";
+import { offlineHost } from "./offline_host.ts";
 import * as installation from "../runner/codex_install.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
@@ -227,6 +228,7 @@ export function parseEnvFile(text: string): [string, string][] {
 
 export type SessionConfig = {
   bench?: BenchConfig;
+  benchHooks?: import("../lead/channel.ts").LeadSocketHooks;
   /** The node home: `worktrees/`, `sessions/<id>/` and `hosts/<id>/` live here. */
   home: string;
   /** A dedicated `CLAUDE_CONFIG_DIR` for every session; undefined: the user's own claude setup. */
@@ -540,6 +542,7 @@ function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: st
 
 export class SessionService {
   readonly #bench: BenchConfig | undefined;
+  readonly #offlinePending = new Map<string, BenchTurn>();
   readonly #pendingCheckouts?: PendingCheckouts;
   readonly #verifying = new Map<string, BenchTurn>();
   readonly #benchSends = new Map<string, { runId: string; dispatched: Promise<void> }>();
@@ -647,6 +650,8 @@ export class SessionService {
     this.storage = new Storage(config.home, store.db);
   }
 
+  get offlineBench() { return !!this.#bench?.offlineSocket; }
+
   /** Opens the service over `<home>/sessions.sqlite`, settling what a previous node left: sessions whose host still
    * runs are re-adopted; the active runs of the rest close as interrupted. */
   static async start(config: SessionConfig): Promise<SessionService> {
@@ -662,6 +667,10 @@ export class SessionService {
     // Sessions whose claude went with the last node while a Monitor of theirs was kept: woken once the sweep below is
     // done, or it would stop the host each wake starts.
     const lost: string[] = [];
+    if (service.offlineBench) {
+      if (service.store.sessions().length) throw invalid("Offline Bench requires a fresh node");
+      return service;
+    }
     for (const row of service.store.sessions()) {
       const id = row.summary.sessionId;
       known.add(id);
@@ -1230,6 +1239,18 @@ export class SessionService {
 
   async #call(call: SessionCallFrame["call"]): Promise<SessionOutput> {
     const c = call as Record<string, any>;
+    if (this.#bench?.offlineSocket) {
+      const assigned = this.#bench.projects.has(c.projectId);
+      if (assigned && call.op === "default_branch") {
+        if (!await worktree.refSha(this.#projectRoot(c.projectId), "refs/heads/main")) throw invalid("Offline Bench main is not staged");
+        return { kind: "default_branch", branch: "main" };
+      }
+      const policy = assigned && call.op === "read_file" && c.path === ".fleetd/policy.yaml";
+      if ((c.projectId && !assigned) || (!policy &&
+        !["project_upsert", "launch", "send", "withdraw", "interrupt", "stop", "answer", "subscribe", "follow", "release", "window", "read_item"].includes(call.op))) {
+        throw invalid("Not available in offline Bench");
+      }
+    }
     const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
     while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
     switch (call.op) {
@@ -1714,6 +1735,7 @@ export class SessionService {
     const previous = this.#live.get(sessionId);
     try {
       await turn.record("intent");
+      if (this.offlineBench) this.#offlinePending.set(sessionId, turn);
       turn.abort.signal.throwIfAborted();
       for (const row of this.store.sessions()) {
         if (row.local.cwd !== path) continue;
@@ -1728,7 +1750,7 @@ export class SessionService {
       const live = this.#live.get(sessionId);
       if (live && live !== previous) await this.#stopSession(sessionId, false, "Bench handoff failed", false);
       await turn.record(turn.abort.signal.aborted ? "aborted" : "failed");
-      if (!turn.awaitingVerifier && this.#pendingCheckouts?.get(sessionId)?.identity.generation === turn.identity.generation) await turn.teardown();
+      if (!turn.awaitingVerifier && this.#pendingCheckouts?.get(sessionId)?.identity.generation === turn.identity.generation) await this.#teardown(turn);
       throw error;
     } finally {
       if (!turn.awaitingVerifier) this.#verifying.delete(sessionId);
@@ -1738,6 +1760,9 @@ export class SessionService {
   #startLaunch(launch: SessionLaunch): Promise<SessionOutput> {
     const { projectId, sessionId, workspace } = launch;
     const config = this.#bench;
+    if (config?.offlineSocket && (!config.projects.has(projectId) || launch.setup?.commands?.length || launch.restore || launch.desktopStart)) {
+      throw invalid("Offline Bench requires a staged project without session setup or restore");
+    }
     const pending = this.#pendingCheckouts?.get(sessionId);
     if (pending && (pending.identity.projectId !== projectId || workspace.type === "root" ||
       (workspace.type === "worktree" ? workspace.fromSession || workspace.branch !== pending.branch : pending.branch !== undefined))) {
@@ -1830,12 +1855,13 @@ export class SessionService {
     stages.done("checks");
     // The order's GitHub token, which the workspace hands this machine at the task's launch: its fetches go with it, so
     // a private repo's base is fresh on a machine with no GitHub login of its own.
-    const githubToken = launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId) : undefined;
+    const offline = !!this.#bench?.offlineSocket;
+    const githubToken = !offline && launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId) : undefined;
     // A review reads its PR's head when the remote publishes it, else the base; its prompt has it check. The head the
     // hub named needs no remote when this machine has its commit (its writer pushed from here); else the remote is
     // asked while the base fetches.
     const head =
-      ws.type === "detached" && ws.pr
+      !offline && ws.type === "detached" && ws.pr
         ? Promise.resolve(ws.head ? worktree.knownCommit(root, ws.head) : undefined)
             .then((known) => known ?? worktree.prHead(root, ws.pr!, githubToken))
             .catch((error: Error) => {
@@ -1844,7 +1870,13 @@ export class SessionService {
             })
         : undefined;
     let base: worktree.Base | undefined;
-    if (ws.type !== "root" && !taken) base = await worktree.freshBase(root, ws.baseRef, undefined, githubToken);
+    if (ws.type !== "root" && !taken) {
+      if (offline) {
+        const sha = await worktree.refSha(root, ws.baseRef);
+        if (!sha) throw invalid("Offline Bench base is not staged");
+        base = { baseRef: ws.baseRef, sha };
+      } else base = await worktree.freshBase(root, ws.baseRef, undefined, githubToken);
+    }
     const prHead = await head;
     stages.done("fetch");
     // A retry that arrived while this one fetched.
@@ -1872,7 +1904,8 @@ export class SessionService {
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
-      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
+      if (offline) await worktree.ensure(root, path, ws.branch, base.sha);
+      else await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
       const fetched = prHead ?? (ws.head && (await worktree.knownCommit(root, ws.head)));
@@ -1882,8 +1915,10 @@ export class SessionService {
       if (launch.exactReview && await worktree.refSha(path, "HEAD") !== assignedHead) throw invalid("The checkout is not at the assigned head.");
       [cwd, addDirs, baseRef] = [path, [root], sha];
       // A reader's setup: its project's, time-boxed and never stopping it, else installs for the apps it touches.
-      readerPlan = await warm.readerSetup(launch.setup, path, base.sha);
-      if (!reused && await warm.take(this.home, root, path)) prompt = `${prompt.trimEnd()}\n\n${warm.WARM_NOTE}`;
+      if (!offline) {
+        readerPlan = await warm.readerSetup(launch.setup, path, base.sha);
+        if (!reused && await warm.take(this.home, root, path)) prompt = `${prompt.trimEnd()}\n\n${warm.WARM_NOTE}`;
+      }
     } else if (launch.isolated) {
       cwd = join(this.home, "isolated");
       mkdirPrivate(cwd);
@@ -2347,6 +2382,7 @@ export class SessionService {
     const runId = alias?.[1] ?? command.Send.run_id;
     if (!turn) {
       const reuse = sessionTurn(this.#bench, row, runId, attempt);
+      if (alias) reuse.alias = alias[0];
       const lost = !existsSync(row.local.cwd);
       if (lost) {
         reuse.state.generation = reuse.identity.generation = crypto.randomUUID();
@@ -2365,6 +2401,7 @@ export class SessionService {
     }
     const due = this.#setupDue(id);
     if (due) {
+      if (this.#bench.offlineSocket) throw invalid("Offline Bench requires staged dependencies");
       if (alias) throw invalid("Bench retry needs a new setup");
       const started = await this.#setUp(id, runId, command.Send.text, command.Send.mode ?? "plain", due, turn.abort.signal, turn);
       if (!started) throw invalid("Bench setup did not start the session");
@@ -2397,6 +2434,10 @@ export class SessionService {
       turn.abort.signal.throwIfAborted();
     }
     this.#handoff(id, live, runId, command, note, turn);
+    if (turn?.config.offlineSocket) {
+      if (!turn.accepted) throw invalid("Missing protected Bench host");
+      await turn.accepted;
+    }
     if (turn) this.update(id, change => { change.row.local.bench!.ready = true; });
   }
 
@@ -2487,7 +2528,7 @@ export class SessionService {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench start requires verification");
     const current = this.#live.get(id);
-    if (current && !current.closing) {
+    if (current && !current.closing && !this.#bench?.offlineSocket) {
       if (turn) await turn.check("handoff");
       return [current, undefined];
     }
@@ -2496,6 +2537,18 @@ export class SessionService {
       stages.done("exit wait");
     }
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
+    if (this.#bench?.offlineSocket) {
+      if (!turn || this.#live.has(id) || ahead) throw invalid("Offline Bench needs a fresh verified dispatch");
+      const row = this.#session(id);
+      await turn.check("handoff");
+      turn.startingHost = true;
+      const link = await offlineHost(this.#bench.offlineSocket, turn, row, this.#conversation(id), this.config.benchHooks);
+      if (turn.abort.signal.aborted || this.#stopping) {
+        link.send(shutdown(0));
+        throw invalid("Offline Bench dispatch interrupted");
+      }
+      return this.#attach(id, link, planOf(row), stages);
+    }
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
     // The account this start is for: a fallback to the workspace's key below still runs that account's turns.
@@ -2614,6 +2667,11 @@ export class SessionService {
       await place.stop(launch.dir);
       turn.abort.signal.throwIfAborted();
     }
+    return this.#attach(id, link, startedFor, stages, note, ahead, tools, fresh, row);
+  }
+
+  #attach(id: string, link: HostLink, startedFor: ReturnType<typeof planOf>, stages: Stages, note?: string, ahead = false,
+    tools?: ReturnType<typeof toolsRole>, fresh = false, row = this.#session(id)): [Live, string | undefined] {
     // A send may have queued during startup. Commit only this spawn's fields onto the current row.
     const latest = this.#session(id);
     // A replacement may have retired this thread while its program installed or its box started.
@@ -3297,6 +3355,7 @@ exec /bin/sh "$@"
   }
 
   #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = [], toolCalls?: number): void {
+    if (this.offlineBench) live.closing = live.between = true;
     const ended = this.store.run(id, runId);
     if (ended?.joinedTo || this.#retryWaits.get(runId)?.sessionId === id) return;
     // A hosted session's turn ended: its box's work comes back to the machine, then any new commits on its task
@@ -3628,6 +3687,7 @@ exec /bin/sh "$@"
    * through tools/list_changed, a changed one at its box's next start. Nor one whose conversation doesn't hold claude's
    * saved request as expected: the resume takes that out (`#freshTools`), or claude would send its old tools again. */
   #takeNewTools(id: string, runId: string): void {
+    if (this.offlineBench) return;
     const live = this.#live.get(id);
     const row = this.store.session(id);
     if (!live || live.closing || !row || hostedOf(row.local.hosted) !== undefined) return;
@@ -3747,6 +3807,7 @@ exec /bin/sh "$@"
    * is there, or for a session in the root. */
   async #lostWorktree(row: SessionRow): Promise<worktree.Source | undefined> {
     const { baseRef, branch, cwd, workspaceRoot, orderId } = row.local;
+    if (this.#bench?.offlineSocket && !existsSync(cwd)) throw invalid("Offline Bench checkout is missing");
     if (baseRef && clone.onVolume(this.home, cwd) && !clone.mounted(this.home)) throw invalid(`worktree volume missing for ${cwd}`);
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
     return worktree.source(workspaceRoot, row.local.restoreBranch ?? branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
@@ -4288,6 +4349,15 @@ exec /bin/sh "$@"
     return stop;
   }
 
+  async #teardown(turn: BenchTurn) {
+    const id = turn.identity.sessionId;
+    if (!this.offlineBench) return turn.teardown();
+    const pending = this.#offlinePending.get(id);
+    if (!pending || pending.identity.generation !== turn.identity.generation) return;
+    this.#offlinePending.delete(id);
+    await pending.teardown();
+  }
+
   async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
     const row = this.store.session(id);
     const turn = this.#verifying.get(id);
@@ -4316,11 +4386,11 @@ exec /bin/sh "$@"
             worktree.requireAbsent(path);
           });
           this.storage.forget(path);
-          await owner.teardown();
+          await this.#teardown(owner);
           this.#pendingCheckouts.forget(id);
           return { kind: "done" };
         } catch (error) {
-          if (error instanceof worktree.KeptWork) await owner.teardown();
+          if (error instanceof worktree.KeptWork) await this.#teardown(owner);
           throw error;
         } finally {
           this.#removing.delete(id);
@@ -4335,10 +4405,12 @@ exec /bin/sh "$@"
     if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
     try {
       const result = await this.#stopSession(id, removeWorktree, why, superseded);
-      if (removeWorktree === true && row.local.bench && this.#bench) await sessionTurn(this.#bench, row).teardown();
+      if (removeWorktree === true && row.local.bench && this.#bench) {
+        await this.#teardown(sessionTurn(this.#bench, row));
+      }
       return result;
     } catch (error) {
-      if (error instanceof worktree.KeptWork && row.local.bench && this.#bench) await sessionTurn(this.#bench, row).teardown();
+      if (error instanceof worktree.KeptWork && row.local.bench && this.#bench) await this.#teardown(sessionTurn(this.#bench, row));
       throw error;
     } finally {
       this.#removing.delete(owner);
@@ -4418,7 +4490,7 @@ exec /bin/sh "$@"
       live.closing = true;
       live.link.send(shutdown(STOP_GRACE_MS));
       const exited = await Promise.race([live.exited.then(() => true), Bun.sleep(EXIT_WAIT_MS).then(() => false)]);
-      if (!exited) {
+      if (!exited && !this.offlineBench) {
         try {
           process.kill(-live.pid, "SIGKILL");
         } catch {}
@@ -4436,7 +4508,7 @@ exec /bin/sh "$@"
       });
     }
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
-    if (row.local.role === "worker") {
+    if (row.local.role === "worker" && !this.offlineBench) {
       const dir = hostDir(this.home, id);
       const ended = await placeAt(dir).end(dir);
       if (ended) console.log(`${nowIso()} INFO ended processes its session left running {"sessionId":"${id}","ended":${ended}}`);
@@ -4451,7 +4523,7 @@ exec /bin/sh "$@"
     checkRemoval();
     if (removeWorktree === "release") {
       const { workspaceRoot, cwd, branch } = row.local;
-      if (branch && !this.#live.has(id)) {
+      if (branch && !this.offlineBench && !this.#live.has(id)) {
         await this.#rememberPush(id, workspaceRoot, cwd, branch);
       }
       return { kind: "done" };
@@ -4725,6 +4797,7 @@ exec /bin/sh "$@"
 
   /** Probes whenever Health.nextProbeIn says so: at start, then every 15 s while the runner is unusable. */
   #scheduleProbe(): void {
+    if (this.offlineBench) return;
     clearTimeout(this.#prober);
     this.#prober = undefined;
     if (this.#stopping) return;
@@ -4814,6 +4887,7 @@ exec /bin/sh "$@"
    * - For turn end (`fromTurnEnd: true`), still checkpoints the box's work back even when not ready to push.
    */
   #pushSession(id: string, opts?: { fromTurnEnd?: boolean }): void {
+    if (this.#bench?.offlineSocket) return;
     const row = this.store.session(id);
     const canPush = !this.#stopping && this.#subscribed && !!row?.local.branch && !row.local.superseded;
     if (!canPush) {
@@ -4871,6 +4945,7 @@ exec /bin/sh "$@"
     for (const wait of this.#retryWaits.values()) clearTimeout(wait.timer);
     await Promise.all([...this.#live.values()].map((live) => live.link.detach()));
     this.#live.clear();
+    for (const turn of this.#offlinePending.values()) await this.#teardown(turn);
     clearInterval(this.#storageTimer);
     await this.#storageScan;
     await this.storage.close();

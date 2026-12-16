@@ -21,6 +21,7 @@ SPOOL = sys.argv[1:] == ["--spool"]
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 NOBODY = ["--clear-groups", "--reuid=65534", "--regid=65534"]
 ACK = {}
+PRIVATE_SPOOL = False
 ACK_TIMEOUT = .25
 PR_SET_CHILD_SUBREAPER = 36
 PR_SET_NO_NEW_PRIVS = 38
@@ -243,6 +244,14 @@ def run():
         deadline = min(deadline, time.monotonic() + (job["deadlineMs"] / 1000 - time.time()))
         if deadline <= time.monotonic():
             return result("timed_out", None, "")
+    if "supervise" in globals():
+        return supervise(job, deadline)
+    if "bench" in job:
+        raise ValueError()
+    return steps(job, deadline, execute)
+
+
+def steps(job, deadline, execute):
     setup = job["setup"].encode()
     digest = hashlib.sha256(setup).hexdigest()
     if digest != job["setupSha256"]:
@@ -319,15 +328,15 @@ def run():
         return result(state, code, output_tail(output, secret, setup_secret))
 
 
-signal.signal(signal.SIGALRM, expired)
-PRIVATE_SPOOL = False
-try:
-    if SPOOL:
-        directory = os.stat(".")
-        PRIVATE_SPOOL = directory.st_uid == os.geteuid() and not directory.st_mode & 0o077
-    answer = run()
-except Exception:
-    answer = result("failed", None, "Job runner failed.")
-acknowledge(stopCause="timeout" if answer["state"] == "timed_out" else "exit", finalAt=timestamp())
-answer["ack"] = ACK
-print(json.dumps(answer), flush=True)
+if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, expired)
+    try:
+        if SPOOL:
+            directory = os.stat(".")
+            PRIVATE_SPOOL = directory.st_uid == os.geteuid() and not directory.st_mode & 0o077
+        answer = run()
+    except Exception:
+        answer = result("failed", None, "Job runner failed.")
+    acknowledge(stopCause="timeout" if answer["state"] == "timed_out" else "exit", finalAt=timestamp())
+    answer["ack"] = ACK
+    print(json.dumps(answer), flush=True)

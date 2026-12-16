@@ -37,6 +37,7 @@ import { keepIn } from "./runner/kept.ts";
 import { pinSelf } from "./self_exe.ts";
 import { checkSecretSink, deliverSecret, type SecretsContext } from "./secrets/index.ts";
 import { configFor, runnerEnv, SessionService } from "./sessions/index.ts";
+import { benchConfig } from "./sessions/bench.ts";
 import { RealClaude, turnAutoupdaterOff } from "./runner/install.ts";
 import { AGY_LOGINS, LOGINS } from "./runner/login.ts";
 import * as antigravity from "./runner/antigravity.ts";
@@ -467,17 +468,24 @@ export async function startNode(
   const fleetd = pinSelf(home);
   // The hub's runner reads no claude.env of the machine it runs on: its agents run on the team's Claude account.
   const sessionConfig = configFor(home, config.runner ? home : fleetdDir(), fleetd, boxKey);
+  const bench = benchConfig();
+  if (bench) sessionConfig.bench = bench;
+  if (bench?.offlineSocket && (config.runner || process.platform !== "linux" || enrollToken)) {
+    throw new Error("Offline Bench needs a fresh, pre-enrolled Linux node");
+  }
   // Its sessions' claude is the one their boxes' template installs.
   if (config.runner) sessionConfig.claudeBin = BOX_CLAUDE.path;
   // Hosted boxes too: the sessions re-adopt theirs as they start (node/place/hosted.ts).
-  if (process.platform === "linux" && !isAgentsMac(config)) {
+  if (!bench?.offlineSocket && process.platform === "linux" && !isAgentsMac(config)) {
     setBoxes(o.boxes?.(home, config.machineId, boxKey) ?? new Boxes(home, config.machineId, boxKey));
   }
   // The team's tailnet, through the hub's Tailscale route, for those boxes and for a tailnet MCP server when this
   // machine isn't on the tailnet itself (actions/mcp_tailnet.ts): off until the hub says it is on.
-  setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
-  if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
-  await startMcpTailnet();
+  if (!bench?.offlineSocket) {
+    setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
+    if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
+    await startMcpTailnet();
+  }
   // Before the sessions' sweeps of what a node before this one left: a dev server a share link keeps stays (share/keep.ts).
   keepIn(join(home, "hosts"));
   const sessions = await SessionService.start(sessionConfig);
@@ -524,7 +532,7 @@ export async function startNode(
   // Playwright's Chrome and agent-browser, installed in the background where they are missing (Rust Broker::start).
   // The hub's runner wants agent-browser for its agents and ffmpeg for their recordings too; it launches no Chrome.
   // No switch turns browsers off (an older node.json's `browser.enabled` is ignored).
-  if (!isAgentsMac(config)) broker(node).prepare();
+  if (!sessions.offlineBench && !isAgentsMac(config)) broker(node).prepare();
   // A hosted agent's browser runs in its box (place/box_screens.ts), on the box's network and files.
   broker(node).boxed = (thread) => {
     const b = boxOf(thread);
@@ -551,7 +559,8 @@ export async function startNode(
         }
       : {}),
   };
-  const stopSocket = await serveLeadSocket(leadSocketPath(home), leadHooks);
+  const stopSocket = sessions.offlineBench ? () => {} : await serveLeadSocket(leadSocketPath(home), leadHooks);
+  if (sessions.offlineBench) sessions.config.benchHooks = leadHooks;
   // A hosted box's node.sock calls are answered as this machine's own are, as the box's session.
   boxes()?.wire({ lead: leadHooks });
   // Where each live session runs: the hub's slot board counts hosted boxes, held or idle, by it.
@@ -588,6 +597,7 @@ export async function startNode(
   const logFailed = (what: string) => (error: unknown) => console.warn(`${new Date().toISOString()} WARN ${what} failed: ${String((error as Error)?.message ?? error)}`);
 
   const handle = (frame: HubFrame, ctx: LinkContext) => {
+    if (sessions.offlineBench && !["session_call", "lead_result", "spans_ack"].includes(frame.t)) return;
     const refused = relay.toolOnly ? refusedOnMac(frame) : undefined;
     if (refused) return ctx.send(refused);
     const own = link.handler(frame.t);

@@ -16,6 +16,7 @@ import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from
 import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
+import type { BenchTrain } from "./bench.ts";
 import type { TrainHost } from "./host.ts";
 import { decide, type MergeDecision, type MergeFile } from "./merge_rules.ts";
 import { ciState, GithubSync, type MainCi, mergesOwn, prRunEvents } from "./main_ci.ts";
@@ -152,6 +153,7 @@ export const NO_GATE: ReviewGate = {
 };
 
 export type TrainOptions = {
+  bench?: BenchTrain;
   /** Between idle passes, and the longest wait between reads while the train holds a Change. */
   pollIntervalMs: number;
   /** How long a head's CI may run, from when its first check started. */
@@ -332,7 +334,8 @@ export class Train {
     this.records = new ChangeRecords(db);
     // A regeneration running when the hub stopped stopped with it: it is tried again.
     this.records.endWaitsIn(WAIT_REGEN, REGEN_RUNNING);
-    this.github = new TrainGitHub(gh, this.options.fresh, () => this.clock.now(), this.options.sleep);
+    this.github = new TrainGitHub(options.bench?.reader ?? gh, this.options.fresh, () => this.clock.now(), this.options.sleep);
+    options.bench?.attach(this);
   }
 
   /** Stops the follower and every repo loop. */
@@ -1682,7 +1685,8 @@ export class Train {
     // Where a push drops a person's approval, GitHub merges the base into the branch instead: none of its commits change.
     // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
-    const update = tested ? "current" : await this.github.updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false);
+    const update = this.options.bench ? await this.options.bench.currentBase(change) :
+      tested ? "current" : await this.github.updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false);
     let rebased: Pull;
     if (update === "conflict") {
       const why = `conflicts with ${base}`;
@@ -1786,7 +1790,7 @@ export class Train {
       if (merging.patchId !== undefined) this.pullBackToReview(merging.changeId, merging.patchId);
       return;
     }
-    await this.github.postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; the repo has no CI" : "CI green"}`);
+    if (!this.options.bench) await this.github.postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; the repo has no CI" : "CI green"}`);
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
     // carries the PR's title and the trailer; a rebase lands the PR's own commits as they are.
@@ -2211,6 +2215,7 @@ export class Train {
       return this.warnHourly([`train: open PRs of ${repo} not read`], ghMessage(error), `train: open PRs of ${repo} not read: ${ghMessage(error)}`);
     }
     for (const pull of pulls.filter((p) => !p.draft)) {
+      this.options.bench?.match(repo, pull.number, pull.head.sha);
       const writer = writers.find(([, taskId, branch]) => writersBranch(taskId, branch, pull.head.ref));
       if (!writer) {
         if (byLabel && trainLabelled(pull.labels)) await this.labelReady(repo, projectRef, pull);

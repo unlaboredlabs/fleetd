@@ -5,6 +5,7 @@
 // roles (`machine_roles`).
 import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { offlineBench } from "./bench.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
@@ -457,6 +458,7 @@ export class HubHost implements TrainHost {
   }
 
   async nodeRun(checkout: ProjectRef, cwd: string, argv: string[], timeoutSec: number): Promise<NodeRun> {
+    if (offlineBench(this.hub)) throw new Error("Offline Bench: the train cannot run node commands");
     const m = checkout.machineId;
     const name = seams.machine(this.hub.db.conn, m)?.name ?? m;
     const link = seams.link(this.hub);
