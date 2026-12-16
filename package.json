@@ -93,6 +93,7 @@
     "./shared/egress_mux": "./fleetd/src/shared/egress_mux.ts",
     "./shared/egress_wire": "./fleetd/src/shared/egress_wire.ts",
     "./shared/errors": "./fleetd/src/shared/errors.ts",
+    "./shared/jobs": "./fleetd/src/shared/jobs.ts",
     "./shared/key_fallback": "./fleetd/src/shared/key_fallback.ts",
     "./shared/lead_once": "./fleetd/src/shared/lead_once.ts",
     "./shared/model_endpoint": "./fleetd/src/shared/model_endpoint.ts",

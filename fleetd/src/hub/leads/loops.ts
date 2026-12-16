@@ -9,6 +9,7 @@ import type { HubEventType, ProjectRef } from "../../shared/contracts.ts";
 import { leadWakes } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
+import { registerLeadCalls as jobCalls } from "../jobs/tools.ts";
 import { registerLeadCalls as checklistCalls } from "../checklist/calls.ts";
 import { chat } from "../chat/index.ts";
 import { failedHeld, state as chatStateUpdate } from "../chat/flow.ts";
@@ -154,6 +155,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   intake(hub);
   checklistCalls(hub);
   artifactCalls(hub);
+  jobCalls(hub);
   skillCalls(hub);
   setupCalls(hub);
   leadCallsOfLeads(hub);

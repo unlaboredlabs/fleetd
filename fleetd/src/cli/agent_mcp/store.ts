@@ -31,7 +31,7 @@ function real(path: string): string | undefined {
 
 /** The file's bytes, once it passes every check; thrown, why not. The fd is opened without following a symlink and
  * checked as opened, so the file read is the file checked. `where` names the roots in the refusal. */
-export function readSecretFile(path: string, roots: string[], where = "your worktree and TMPDIR"): Buffer {
+export function readSecretFile(path: string, roots: string[], where = "your worktree and TMPDIR", limit = STORE_MAX_BYTES): Buffer {
   if (!path.startsWith("/")) throw `${path} isn't an absolute path.`;
   const dir = real(dirname(path));
   const allowed = roots.map(real).filter((r): r is string => r !== undefined);
@@ -52,7 +52,7 @@ export function readSecretFile(path: string, roots: string[], where = "your work
     // Another name for the same bytes (a hard link to a key elsewhere) would be wiped with it.
     if (st.nlink !== 1) throw `${path} has ${st.nlink} hard links: write the value to a file of its own.`;
     if (st.size === 0) throw `${path} is empty.`;
-    if (st.size > STORE_MAX_BYTES) throw `${path} is over ${STORE_MAX_BYTES / 1024} KB.`;
+    if (st.size > limit) throw `${path} is over ${limit / 1024} KB.`;
     const bytes = Buffer.alloc(st.size);
     let got = 0;
     while (got < bytes.length) {

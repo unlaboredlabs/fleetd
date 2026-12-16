@@ -13304,8 +13304,59 @@ export type WorktreesKept = {
   items: KeptWorktree[];
 };
 
+export type JobFile = {
+  name: string;
+  data: string;
+  sha256: string;
+};
+
+export type JobRunInput = {
+  projectRef: ProjectRef;
+  size: string;
+  setup: string;
+  setupSha256: string;
+  command: string;
+  timeoutSec?: number;
+  files?: JobFile[];
+  secretName?: string;
+  sealedSecret?: string;
+};
+
+export type JobTarget = {
+  projectRef: ProjectRef;
+  jobId: string;
+};
+
+export type JobRecord = {
+  jobId: string;
+  state: "starting" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled";
+  size: string;
+  createdAt: string;
+  startedAt: string | null;
+  stoppedAt: string | null;
+  exitCode: number | null;
+  outputTail: string;
+  costUsd: number | null;
+};
+
+export type JobOutput = {
+  job: JobRecord;
+};
+
+export type JobListInput = {
+  projectRef: ProjectRef;
+};
+
+export type JobListOutput = {
+  jobs: JobRecord[];
+};
+
 /** Every tool the app can `call`: its input and its output. */
 export interface ToolMap {
+  job_run: { input: JobRunInput; output: JobOutput };
+  job_show: { input: JobTarget; output: JobOutput };
+  job_cancel: { input: JobTarget; output: JobOutput };
+  job_list: { input: JobListInput; output: JobListOutput };
   actions_list: { input: ActionsListInput; output: ActionsListOutput };
   agent_messages: { input: AgentMessagesInput; output: AgentMessagesOutput };
   agent_work: { input: AgentWorkInput; output: AgentWorkOutput };

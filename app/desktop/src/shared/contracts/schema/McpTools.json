@@ -1,5 +1,171 @@
 {
   "$defs": {
+    "JobRunInput": {
+      "type": "object",
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "size": {
+          "type": "string",
+          "description": "CPUs/GB, e.g. 8/16."
+        },
+        "setup": {
+          "type": "string",
+          "description": "Bash script content, run as root only after every hash matches."
+        },
+        "setupSha256": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "description": "Bash, unprivileged, in a fresh HOME."
+        },
+        "timeoutSec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 7200
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "defs.json#/$defs/JobFile"
+          }
+        },
+        "secretName": {
+          "type": "string",
+          "description": "Name of one variable of this bot. Never its value."
+        },
+        "sealedSecret": {
+          "type": "string",
+          "description": "Instead of secretName: crypto_box_seal of up to 1 MiB raw bytes to hub_info.boxPubKey, standard base64."
+        }
+      },
+      "required": [
+        "projectRef",
+        "size",
+        "setup",
+        "setupSha256",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "JobTarget": {
+      "type": "object",
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectRef",
+        "jobId"
+      ]
+    },
+    "JobRecord": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "succeeded",
+            "failed",
+            "timed_out",
+            "cancelled"
+          ]
+        },
+        "size": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stoppedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outputTail": {
+          "type": "string"
+        },
+        "costUsd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "jobId",
+        "state",
+        "size",
+        "createdAt",
+        "startedAt",
+        "stoppedAt",
+        "exitCode",
+        "outputTail",
+        "costUsd"
+      ]
+    },
+    "JobOutput": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobRecord"
+        }
+      },
+      "required": [
+        "job"
+      ]
+    },
+    "JobListInput": {
+      "type": "object",
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef"
+      ]
+    },
+    "JobListOutput": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobRecord"
+          }
+        }
+      },
+      "required": [
+        "jobs"
+      ]
+    },
     "ActionItem": {
       "properties": {
         "at": {
@@ -11931,6 +12097,30 @@
         "wake_set.output": {
           "$ref": "#/$defs/WakeSetOutput"
         },
+        "job_run.input": {
+          "$ref": "#/$defs/JobRunInput"
+        },
+        "job_run.output": {
+          "$ref": "#/$defs/JobOutput"
+        },
+        "job_show.input": {
+          "$ref": "#/$defs/JobTarget"
+        },
+        "job_show.output": {
+          "$ref": "#/$defs/JobOutput"
+        },
+        "job_cancel.input": {
+          "$ref": "#/$defs/JobTarget"
+        },
+        "job_cancel.output": {
+          "$ref": "#/$defs/JobOutput"
+        },
+        "job_list.input": {
+          "$ref": "#/$defs/JobListInput"
+        },
+        "job_list.output": {
+          "$ref": "#/$defs/JobListOutput"
+        },
         "work_claim.input": {
           "$ref": "#/$defs/WorkClaimInput"
         },
@@ -12489,6 +12679,14 @@
         "wake_list.output",
         "wake_set.input",
         "wake_set.output",
+        "job_run.input",
+        "job_run.output",
+        "job_show.input",
+        "job_show.output",
+        "job_cancel.input",
+        "job_cancel.output",
+        "job_list.input",
+        "job_list.output",
         "work_claim.input",
         "work_claim.output",
         "work_done.input",

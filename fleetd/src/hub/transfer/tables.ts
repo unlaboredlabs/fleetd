@@ -40,6 +40,7 @@ export const CARRIED = [
   "github_order_tokens",
   "issue_orders",
   "issue_watch",
+  "jobs",
   "landing_watch",
   "landings",
   "lead_follow_up",

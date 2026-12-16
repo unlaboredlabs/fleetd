@@ -36,6 +36,7 @@ const MAC_WAIT_MS = 180_000;
 const SHARE_WAIT_MS = 60_000;
 const MAX_FRAME_BYTES = 256 * 1024;
 export const MAX_BROWSER_FRAME_BYTES = 8 << 20;
+export const MAX_JOB_FRAME_BYTES = 32 << 20;
 
 /** Lead calls only the node makes, for a session's browser, the agents' Mac and its MCP relay (hub/tasks/policy.rs
  * NODE_OPS). */
@@ -218,8 +219,8 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   const op = call.call.op;
   const boxMac = typeof caller === "object" && BOX_MAC_OPS.includes(op);
   // A push's piece is up to 2 MB, sealed.
-  if (line.length > MAX_FRAME_BYTES && !((op === "artifact_publish" || boxMac) && line.length <= MAX_BROWSER_FRAME_BYTES))
-    return bad(`frame is larger than ${MAX_FRAME_BYTES} bytes (${line.length} for lead_call ${call.id})`);
+  const limit = op === "job_run" ? MAX_JOB_FRAME_BYTES : op === "artifact_publish" || boxMac ? MAX_BROWSER_FRAME_BYTES : MAX_FRAME_BYTES;
+  if (line.length > limit) return bad(`frame is larger than ${limit} bytes (${line.length} for lead_call ${call.id})`);
   const reply = (r: LeadResultFrame) => ({ t: "lead_result", ...r });
   if (hooks.relay.toolOnly)
     return reply(
@@ -301,9 +302,9 @@ export function leadChannel(box: string, hooks: LeadSocketHooks): Duplex {
         buf += decoder.decode(chunk, { stream: true });
         const nl = buf.indexOf("\n");
         if (nl >= 0) respond(buf.slice(0, nl));
-        else if (buf.length > MAX_BROWSER_FRAME_BYTES) {
+        else if (buf.length > MAX_JOB_FRAME_BYTES) {
           done = true;
-          answer({ t: "lead_result", id: "invalid", error: { code: "invalid", message: `frame is larger than ${MAX_BROWSER_FRAME_BYTES} bytes` } });
+          answer({ t: "lead_result", id: "invalid", error: { code: "invalid", message: `frame is larger than ${MAX_JOB_FRAME_BYTES} bytes` } });
         }
       }
       callback();
