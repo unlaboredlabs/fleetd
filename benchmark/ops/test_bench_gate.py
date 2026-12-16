@@ -74,3 +74,21 @@ class Gate(unittest.TestCase):
     def test_exit_failure_and_timeout_refuse(self):
         self.assertEqual(bench_gate.verify({}, '/bin/false'), {'ok': False})
         self.assertEqual(bench_gate.verify({}, '/bin/cat', timeout=0), {'ok': False})
+
+    def test_owner_must_confirm_the_fsynced_entry_before_node_gets_ready(self):
+        for reply in (b'ok', b'no'):
+            owner, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            client, server = socket.socketpair()
+            with owner, gate, client, patch.object(bench_gate, 'OWNER', gate):
+                owner.settimeout(1)
+                client.sendall(b'{"event":"ready"}\n')
+                worker = threading.Thread(target=bench_gate.serve, args=(server, self.node, self.journal))
+                worker.start()
+                message = json.loads(owner.recv(4096))
+                self.assertEqual(message['record'], json.loads(self.journal.read_text().splitlines()[-1]))
+                with self.assertRaises(BlockingIOError):
+                    client.recv(1, socket.MSG_DONTWAIT)
+                owner.sendall(reply)
+                worker.join(timeout=1)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(client.recv(4096), b'{"ok": true}\n' if reply == b'ok' else b'')
