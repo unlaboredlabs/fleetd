@@ -8,14 +8,15 @@
 // the same way: a restart takes seconds. `fleetd session-host stop-all <hosts dir>` stops them all at once.
 import { closeSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { nowIso } from "../../util.ts";
-import { COMMAND, leftFile, marker as newMarker, PROTOCOL, startOf, sweep, type Registration } from "../host.ts";
+import { nowIso, selfArgv } from "../../util.ts";
+import { COMMAND, hostAlive, leftFile, marker as newMarker, PROTOCOL, readRegistration, startOf, sweep, type Registration } from "../host.ts";
 import { reapLeaked } from "../../place/left_vm.ts";
 import type { RunnerEvent, SessionCommand } from "./events.ts";
 import { fence } from "./fence.ts";
 import { noteFile, watchMemory } from "./memory.ts";
-import { adoptOrphans, recordLeftIn, SESSION_MARKER } from "./reaper.ts";
+import { adoptOrphans, recordLeftIn, SESSION_MARKER, track } from "./reaper.ts";
 import { keepFor } from "../kept.ts";
+import { drainOwnHostScope, scopePath } from "../scope.ts";
 import { startSession, type Session } from "./session.ts";
 
 /** How long a host waits for a node. */
@@ -75,6 +76,10 @@ export class Server {
   constructor(readonly bounds: Bounds) {
     // Since when no node is connected; the node that launched the host connects at once.
     this.#startAlone();
+  }
+
+  get connected(): boolean {
+    return this.#conn !== undefined;
   }
 
   /** Binds the socket in `dir` (through an open fd of the dir when its own path is too long for an address). */
@@ -196,7 +201,7 @@ export class Server {
 /** Writes `r` to `dir`'s host.json, atomically. */
 export function register(dir: string, r: Registration): void {
   const tmp = join(dir, ".host.json.tmp");
-  writeFileSync(tmp, JSON.stringify(r));
+  writeFileSync(tmp, JSON.stringify({ ...r, scope: scopePath(process.pid) }));
   renameSync(tmp, join(dir, "host.json"));
 }
 
@@ -213,10 +218,30 @@ export async function host(dir: string, sessionId: string, program: string, args
 
 const USAGE = `usage: fleetd ${COMMAND} <dir> <session id> -- <program> <args…>`;
 
+function watchHostExit(dir: string, session: string) {
+  if (!scopePath(process.pid)) return;
+  const { PATH, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
+  const watcher = Bun.spawn(["/bin/sh", "-c", 'read -r done || exec "$@"', "sh", ...selfArgv(), COMMAND, "drain-scope", dir, session], {
+    env: { PATH, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS },
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  track(watcher.pid);
+  return watcher;
+}
+
 /** `fleetd session-host <dir> <session id> -- <program> <args…>`: starts the session's claude with this process's
  * environment and working directory, registers in `<dir>`, and serves it until it's done. `stop-all <hosts dir>` stops
  * every host there with its session, for a machine whose node goes for good (`fleetd machine remove`). */
 export async function main(argv: string[]): Promise<number> {
+  if (argv.length === 3 && argv[0] === "drain-scope") {
+    const registration = readRegistration(argv[1]!);
+    if (!registration?.scope || registration.scope !== scopePath(process.pid) || hostAlive(registration)) return 0;
+    keepFor(argv[1]!, argv[2]!);
+    drainOwnHostScope(argv[2]!);
+    return 0;
+  }
   if (argv.length === 2 && argv[0] === "stop-all") {
     const stopped = await sweep(argv[1]!, new Set());
     const reaped = await reapLeaked(argv[1]!);
@@ -260,6 +285,7 @@ export async function main(argv: string[]): Promise<number> {
   // A dev server its session shared stays through its sweeps while the link is open (../kept.ts).
   keepFor(dir, session);
   adoptOrphans();
+  const watcher = watchHostExit(dir, session);
   let server: Server;
   try {
     server = await host(dir, session, program, args, marker);
@@ -268,6 +294,8 @@ export async function main(argv: string[]): Promise<number> {
   }
   process.on("SIGTERM", () => server.stop());
   await server.done;
+  if (!server.connected) drainOwnHostScope(session);
+  watcher?.kill();
   return 0;
 }
 

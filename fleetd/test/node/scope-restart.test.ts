@@ -3,9 +3,11 @@
 // restart` of the node leaves the host running, and the node that comes up re-adopts it. Without the scope the
 // restart kills the host, as it did before scopes. Skipped where no user systemd manager answers (most CI runners).
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENTS_SLICE_ENV, current, machineCores, sliceCpuQuota } from "../../src/node/runner/scope.ts";
+import { HostLink, launch, marker, readRegistration, shutdown, startOf } from "../../src/node/runner/host.ts";
+import { spareGroups, statOf } from "../../src/node/runner/procs.ts";
+import { AGENTS_SLICE_ENV, current, killHostScope, machineCores, scopePath, sliceCpuQuota } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
 
 setDefaultTimeout(120_000);
@@ -97,6 +99,99 @@ async function node(mode: "scoped" | "unscoped") {
 }
 
 const cgroup = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8");
+
+for (const ending of ["killed", "stopped", "detached", "detached-killed"]) {
+  test.skipIf(!scopes)(`a ${ending} session host leaves no unmarked child in its scope on exit`, async () => {
+    const sessionId = `devbox-${process.pid}-${ending}`;
+    const dir = join(home.dir, sessionId);
+    const tool = `read pid rest </proc/self/stat; echo "$pid" > ${sessionId}.pid; exec /bin/sleep 60`;
+    const options = {
+      fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
+      dir,
+      sessionId,
+      cwd: home.dir,
+      scope: await current(),
+      env: { PATH: process.env.PATH ?? "", FLEETD_RUNNER_SESSION: marker(sessionId) },
+      program: "/bin/sh",
+      args: ["-c", `(setsid env -i /bin/sh -c '${tool}' </dev/null >/dev/null 2>&1 &); exec cat >/dev/null`],
+    };
+    let link: HostLink | undefined;
+    if (ending.startsWith("detached")) {
+      const launcher = Bun.spawnSync([process.execPath, join(import.meta.dir, "scope-node.ts"), dir, "detach"], { stdin: Buffer.from(JSON.stringify(options)) });
+      expect(launcher.success).toBe(true);
+    } else link = await launch(options);
+    const { hostPid: host, pid, scope } = readRegistration(dir)!;
+    const group = cgroup(host);
+    const unit = /\/(run-[^/]+\.scope)\n/.exec(group)?.[1];
+    expect(group).not.toBe(cgroup(process.pid));
+    expect(scope).toBeDefined();
+    expect(unit).toBeDefined();
+    hostScopes.push(unit!);
+    const file = join(home.dir, `${sessionId}.pid`);
+    await until("the detached child", () => existsSync(file) && Number(readFileSync(file, "utf8")) > 1, 5_000);
+    const child = Number(readFileSync(file, "utf8"));
+    expect(cgroup(child)).toBe(group);
+    const other = Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "--collect", `--description=fleetd agent ${sessionId}`, "sleep", "60"]);
+    try {
+      await until("another scope for the same session", () => cgroup(other.pid) !== cgroup(process.pid));
+      if (!link) process.kill(host, ending === "detached" ? "SIGTERM" : "SIGKILL");
+      else {
+        if (ending === "killed") {
+          await link.detach();
+          link = await HostLink.connect(dir);
+          expect(startOf(child)).toBeDefined();
+          process.kill(host, "SIGKILL");
+        } else link.send(shutdown());
+        while (await link.next()) link.applied++;
+      }
+      await until("the host to exit", () => startOf(host) === undefined);
+      await until("the scope to empty", () => !existsSync(`/sys/fs/cgroup${scope}`), 5_000);
+      expect(startOf(child)).toBeUndefined();
+      expect(startOf(pid)).toBeUndefined();
+      expect(startOf(other.pid)).toBeDefined();
+    } finally {
+      other.kill();
+      await other.exited;
+    }
+  });
+}
+
+test.skipIf(!scopes)("scope cleanup catches a fork while resolving spared groups and leaves the shared group alive", async () => {
+  const session = `devbox-fork-${process.pid}`;
+  const fork = join(home.dir, "fork");
+  const pidFile = join(home.dir, "pid");
+  expect(run(["mkfifo", fork, pidFile]).success).toBe(true);
+  const worker = Bun.spawn([
+    "systemd-run", "--user", "--scope", "--quiet", "--collect", `--description=fleetd agent ${session}`, "sh", "-c",
+    `setsid sh -c 'read pid rest </proc/self/stat; echo "$pid" > kept; exec sleep 60' &
+     read go < fork
+     setsid env -i /bin/sh -c 'read pid rest </proc/self/stat; echo "$pid" > pid; exec /bin/sleep 60' & wait`,
+  ], { cwd: home.dir });
+  const ready = join(home.dir, "kept");
+  await until("the shared group", () => existsSync(ready) && Number(readFileSync(ready, "utf8")) > 1);
+  const group = scopePath(worker.pid);
+  expect(group).toBeDefined();
+  expect(group).not.toBe(scopePath(process.pid));
+  hostScopes.push(group!.split("/").at(-1)!);
+  const kept = Number(readFileSync(ready, "utf8"));
+  expect(statOf(kept)?.pgid).toBe(kept);
+  let late = 0;
+  spareGroups(() => {
+    if (!late) {
+      writeFileSync(fork, "go\n");
+      late = Number(readFileSync(pidFile, "utf8"));
+    }
+    return new Set([kept]);
+  });
+  try {
+    killHostScope(group, session);
+    expect(late).toBeGreaterThan(1);
+    await until("the worker and its late child to exit", () => startOf(worker.pid) === undefined && startOf(late) === undefined, 5_000);
+    expect(startOf(kept)).toBeDefined();
+  } finally {
+    spareGroups(() => new Set());
+  }
+});
 
 test.skipIf(!scopes)("an agent's host in its own scope survives its node's restart, and the next node re-adopts it", async () => {
   const n = await node("scoped");

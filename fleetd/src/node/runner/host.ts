@@ -11,7 +11,7 @@ import type { Env } from "../util.ts";
 import { agentSpawn } from "../oom.ts";
 import { noteFile } from "./host/memory.ts";
 import { marked } from "./host/reaper.ts";
-import { failed as scopeFailed, hostScope, sessionCgroups, type Scope, spawnScoped } from "./scope.ts";
+import { failed as scopeFailed, hostScope, killHostScope, scopePath, sessionCgroups, type Scope, spawnScoped } from "./scope.ts";
 import { dedupe, descendants, gone, markerSession, signal, statOf, table, unkept, type Proc } from "./procs.ts";
 import { destroyBox } from "../place/left_vm.ts";
 import { HostLink as Link, type HostDial, type Registration } from "./host_link.ts";
@@ -68,7 +68,8 @@ export const HostLink = {
   async connect(dir: string, o: { dial?: HostDial; registration?: Registration } = {}): Promise<HostLink> {
     const registration = o.registration ?? readRegistration(dir);
     if (!registration) throw new Error("no registration");
-    return Link.open({ registration, dial: o.dial ?? ((h) => dialSocket(dir, h)), lost: killTree });
+    if (!o.dial && !registration.scope && hostAlive(registration)) registration.scope = scopePath(registration.hostPid);
+    return Link.open({ registration, dial: o.dial ?? ((h) => dialSocket(dir, h)), lost: killTree, exited: o.dial ? undefined : endScope });
   },
 };
 
@@ -126,7 +127,12 @@ export async function launch(l: Launch): Promise<HostLink> {
   }
   closeSync(log);
   let exited: string | undefined;
-  child.on("exit", (code, signal) => (exited = `it exited at once (${signal ?? `exit status: ${code}`})`));
+  const scope = l.scope && child.pid !== undefined ? scopePath(child.pid) : undefined;
+  let connected = false;
+  child.on("exit", (code, signal) => {
+    exited = `it exited at once (${signal ?? `exit status: ${code}`})`;
+    if (!connected || signal) killHostScope(scope, l.sessionId);
+  });
   child.on("error", (e) => (exited = `it didn't start: ${e.message}`));
   child.unref();
   const deadline = Date.now() + START_TIMEOUT_MS;
@@ -141,7 +147,9 @@ export async function launch(l: Launch): Promise<HostLink> {
   }
   if (registration.refused) throw new LaunchError(registration.refused.message, registration.refused);
   try {
-    return await HostLink.connect(l.dir);
+    const link = await HostLink.connect(l.dir);
+    connected = true;
+    return link;
   } catch (error) {
     throw new LaunchError(`no host came up: it doesn't answer: ${(error as Error).message}`);
   }
@@ -176,6 +184,7 @@ export async function startHost(l: Launch, log: number): Promise<ChildProcess> {
 export async function prepare(dir: string): Promise<void> {
   const left = readRegistration(dir);
   if (left && hostAlive(left)) killTree(left);
+  else if (left) endScope(left);
   await destroyBox(dir);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -231,6 +240,10 @@ export async function endLeft(dir: string): Promise<number> {
   return found.length;
 }
 
+function endScope(registration: Registration): void {
+  if (registration.scope && registration.marker) killHostScope(registration.scope, markerSession(registration.marker) ?? registration.marker);
+}
+
 /** SIGKILLs what's left of a host: claude's group, every process carrying the spawn's marker but a dev server a share
  * link keeps (./kept.ts), and the host. */
 export function killTree(r: Registration): void {
@@ -243,6 +256,7 @@ export function killTree(r: Registration): void {
     const host = procs.find((p) => p.pid === r.hostPid && p.start === r.hostStart);
     if (host) found.push(host);
     signal(found, "SIGKILL", allowed);
+    endScope(r);
     return;
   }
   const kill = (pid: number, group = false) => {

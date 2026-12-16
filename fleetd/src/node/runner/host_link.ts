@@ -20,6 +20,7 @@ export type Registration = {
   liveOrderMask?: true;
   hostPid: number;
   hostStart?: number | null;
+  scope?: string;
   pid: number;
   start?: number | null;
   marker: string;
@@ -65,6 +66,7 @@ export class HostLink {
   private constructor(
     readonly registration: Registration,
     readonly lost: ((r: Registration) => void) | undefined,
+    readonly exited: ((r: Registration) => void) | undefined,
   ) {
     this.#closed = new Promise((r) => (this.#closedResolve = r));
   }
@@ -72,11 +74,11 @@ export class HostLink {
   /** Opens the link to a host over `dial`: its events start with every one it kept. Refused for another PROTOCOL, or a
    * host that didn't start claude. `lost`: what's left of a host whose link dropped before it said its session exited,
    * and that the node didn't let go of (the node's own kills its tree: ./host.ts). */
-  static async open(o: { registration: Registration; dial: HostDial; lost?: (r: Registration) => void }): Promise<HostLink> {
+  static async open(o: { registration: Registration; dial: HostDial; lost?: (r: Registration) => void; exited?: (r: Registration) => void }): Promise<HostLink> {
     const { registration } = o;
     if (registration.protocol !== PROTOCOL) throw new Error(`it speaks protocol ${registration.protocol}, this node ${PROTOCOL}`);
     if (registration.refused) throw new Error(registration.refused.message);
-    const link = new HostLink(registration, o.lost);
+    const link = new HostLink(registration, o.lost, o.exited);
     // One decoder for the connection, streaming: a character split across two reads comes out whole.
     const decoder = new TextDecoder();
     link.#socket = await o.dial({
@@ -131,7 +133,7 @@ export class HostLink {
     this.#ended = true;
     clearInterval(this.#ticker);
     this.#closedResolve();
-    if (!this.detached && !this.#exitSeen) this.lost?.(this.registration);
+    if (!this.detached) (this.#exitSeen ? this.exited : this.lost)?.(this.registration);
     this.#push(undefined);
   }
 
