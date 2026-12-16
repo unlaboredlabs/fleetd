@@ -24,4 +24,33 @@ describe("CI's runs against perf/baseline-linux.json", () => {
     expect(regressions({ ...rest, ...startTimes(slower(40)) }, baseline).map((r) => r.metric)).toEqual([]);
     expect(regressions({ ...rest, ...startTimes(slower(120)) }, baseline).map((r) => r.metric)).toEqual(["firstPaintOverMs", "chatOverMs"]);
   });
+
+  it("passes both runs of main at 3d2ec3c and the restore, but catches another 120 ms before paint", () => {
+    const launches = [
+      {
+        app: [566, 601, 615, 563, 578, 587, 589, 566, 574, 561],
+        chat: [674, 705, 724, 665, 692, 691, 707, 670, 685, 667],
+        bare: [261, 258, 274, 274, 277, 274, 407, 285, 284, 269],
+      },
+      {
+        app: [602, 613, 599, 844, 618, 654, 635, 607, 635, 613],
+        chat: [719, 732, 714, 974, 735, 777, 748, 722, 755, 732],
+        bare: [294, 285, 277, 302, 294, 298, 291, 282, 272, 298],
+      },
+      {
+        app: [618, 615, 608, 616, 608, 605, 606, 605, 607, 619],
+        chat: [744, 730, 732, 734, 729, 725, 725, 725, 730, 739],
+        bare: [300, 284, 277, 292, 294, 301, 299, 285, 287, 299],
+      },
+    ] as const;
+    for (const { app, chat, bare } of launches) {
+      const failures = (delay: number) => regressions({
+        ...rest,
+        ...startTimes({ app: app.map((ms) => ms + delay), chat: chat.map((ms) => ms + delay), bare }),
+      }, baseline).map((failure) => failure.metric);
+      expect(failures(0)).toEqual([]);
+      expect(failures(120)).toContain("firstPaintOverMs");
+    }
+    expect(startTimes(launches[1])).toMatchObject({ firstPaintMs: 602, firstPaintRefMs: 277, chatShownMs: 719 });
+  });
 });
