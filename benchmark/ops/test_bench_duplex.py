@@ -387,9 +387,9 @@ class RelayTest(unittest.TestCase):
         self.start()
         self.session()
         accepted = [
-            {'tools': [{'type': 'function'}, {'type': 'custom', 'format': None, 'extra': 1}]},
-            {'tools': [{'type': 'custom', 'format': {'type': 'grammar', 'syntax': 'lark', 'definition': 'x'}}]},
-            {'tool_choice': {'type': 'function', 'name': 'local', 'extra': None}},
+            {'tools': [{'type': 'function', 'name': 'local'}, {'type': 'custom', 'name': 'raw', 'format': None}]},
+            {'tools': [{'type': 'custom', 'name': 'local', 'format': {'type': 'grammar', 'syntax': 'lark', 'definition': 'x'}}]},
+            {'tool_choice': {'type': 'function', 'name': 'local'}},
             {'tool_choice': None, 'input': []},
             {'input': [{}, {'content': None, 'output': 'ok'}, {'type': 'reasoning', 'extra': True}]},
             {'input': [{'type': 'function_call_output', 'output': [{'type': 'tool_result', 'content': 'ok'}]},
@@ -402,6 +402,9 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(self.http(payload=payload)[0], 200)
             self.assertEqual(json.loads(self.calls[len(self.calls)]), payload)
         refused = [
+            {'tools': [{'type': 'function'}, {'type': 'custom', 'format': None, 'extra': 1}]},
+            {'tools': [{'type': 'custom', 'format': {'type': 'grammar', 'syntax': 'lark', 'definition': 'x'}}]},
+            {'tool_choice': {'type': 'function', 'name': 'local', 'extra': None}},
             {'tools': None}, {'tools': [{'type': 'hosted'}]}, {'tools': [{'format': {}}]},
             {'tool_choice': {'type': 'required'}}, {'tool_choice': 'any'}, {'input': None}, {'input': [None]},
             {'input': [{'type': None}]}, {'input': [{'content': {}}]}, {'input': [{'output': ['text']}]},
@@ -413,6 +416,30 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.http(payload={key: value for key, value in REQUEST.items() if key != 'input'})[0], 403)
         self.assertEqual(self.http(payload=json.dumps(REQUEST).replace('true', '1e999').encode())[0], 403)
         self.assertEqual(len(self.calls), len(accepted))
+
+    def test_strict_responses_tools_and_choices(self):
+        self.start()
+        self.session()
+        custom = dict(type='custom', name='local')
+        grammar = dict(type='grammar', syntax='regex', definition='é' * 32768)
+        for tool in (custom, dict(custom, format={'type': 'text'}), dict(custom, format=grammar), LOCAL):
+            self.assertEqual(self.http(payload=dict(REQUEST, tools=[tool]))[0], 200)
+        for kind in ('auto', 'any', 'none'):
+            self.assertEqual(self.http(payload=dict(REQUEST, tool_choice=dict(type=kind)))[0], 200)
+        for kind in ('function', 'custom', 'tool'):
+            self.assertEqual(self.http(payload=dict(REQUEST, tool_choice=dict(type=kind, name='local')))[0], 200)
+        for tool in (dict(type='function'), dict(type='custom'), dict(LOCAL, extra=True), dict(LOCAL, strict=1),
+                     dict(LOCAL, parameters=[]), dict(LOCAL, parameters={'x': 'a' * 65529}), dict(custom, extra=True),
+                     dict(custom, name='invalid name'), dict(custom, description='x' * 16385)):
+            self.assertEqual(self.http(payload=dict(REQUEST, tools=[tool]))[0], 403)
+        for spec in ('text', {}, {'type': 'text', 'extra': True}, dict(grammar, extra=True),
+                     dict(grammar, syntax='other'), dict(grammar, definition=''), dict(grammar, definition=1),
+                     dict(grammar, definition=grammar['definition'] + 'a')):
+            self.assertEqual(self.http(payload=dict(REQUEST, tools=[dict(custom, format=spec)]))[0], 403)
+        for choice in (dict(type='auto', name='local'), dict(type='any', extra=True), dict(type='function'),
+                       dict(type='custom'), dict(type='tool', name='x' * 129), dict(type='none', extra=None)):
+            self.assertEqual(self.http(payload=dict(REQUEST, tool_choice=choice))[0], 403)
+        self.assertEqual(len(self.calls), 10)
 
     def test_pinned_codex_refusals_never_forwarded(self):
         self.start()
