@@ -166,6 +166,94 @@ test("packs require exactly the current ref table", async () => {
   expect((await observer.snapshot()).refusals[0]?.actor).toBe("observer");
 });
 
+test.each(["publisher", "observer"] as const)("losing the %s pack body fences publication", async role => {
+  const { start, options, push } = fixture();
+  let held = false;
+  options.onRefusal = () => { held = true; };
+  const service = await start();
+  const { refs } = await service.observer.snapshot();
+  const bytes = Response.prototype.bytes;
+  const receive = spyOn(Response.prototype, "bytes").mockImplementation(async function (this: Response) {
+    if (this.url.startsWith("https:")) throw new Error("lost pack body");
+    return bytes.call(this);
+  });
+  try {
+    await expect(service[role].fetch(refs)).rejects.toThrow("lost pack body");
+  } finally { receive.mockRestore(); }
+  expect(held).toBe(true);
+  await expect(service.publisher.write(push())).rejects.toThrow();
+  expect((await service.observer.snapshot()).refs).toEqual(refs);
+});
+
+test.each(["push intent", "merge result"])("retirement during a pending %s retains the ledger", async phase => {
+  const { start, options, events, push, open, merge, directory } = fixture();
+  const pending = Promise.withResolvers<void>();
+  const ack = Promise.withResolvers<boolean>();
+  let held = false;
+  options.onRefusal = () => { held = true; };
+  options.witness = async event => {
+    events.push(event);
+    if (phase === "push intent" ? event.event === "intent" && event.data.op === "push" : event.event === "result" && event.data.pr?.merged) {
+      pending.resolve();
+      return ack.promise;
+    }
+    return true;
+  };
+  const service = await start();
+  const change = push();
+  if (phase === "merge result") {
+    await service.publisher.write(change);
+    await service.publisher.write(open(change.revision.head));
+  }
+  const writing = service.publisher.write(phase === "push intent" ? change : merge(change.revision)).then(() => true, () => false);
+  await pending.promise;
+  if (phase === "push intent") service.fence();
+  const closing = service.destroy().then(() => true, () => false);
+  ack.resolve(phase === "push intent");
+  expect(await writing).toBe(false);
+  expect(await closing).toBe(false);
+  expect(held).toBe(true);
+  expect(events.some(row => row.event === "intent" && row.data.op === "destroy")).toBe(false);
+  expect(readFileSync(join(directory, "ledger.jsonl"), "utf8")).toContain("refusedAtMs");
+});
+
+test.each(["intent", "result"])("fencing releases the lock despite a stalled %s acknowledgement", async phase => {
+  const { start, options, push } = fixture();
+  const pending = Promise.withResolvers<void>();
+  const ack = Promise.withResolvers<boolean>();
+  options.witness = async event => {
+    if (event.seq > 2 && event.event === phase) {
+      pending.resolve();
+      return ack.promise;
+    }
+    return true;
+  };
+  const service = await start();
+  const change = push();
+  const writing = service.publisher.write(change).then(() => true, () => false);
+  await pending.promise;
+  service.fence();
+  expect(await writing).toBe(false);
+  const snapshot = await service.observer.snapshot();
+  expect(snapshot.refusals.length).toBe(1);
+  expect(snapshot.refs[`refs/heads/${branch}`]).toBe(phase === "intent" ? undefined : change.revision.head);
+  ack.resolve(true);
+  expect(await service.observer.snapshot()).toEqual(snapshot);
+  await service.stop();
+});
+
+test("the original deadline interrupts a missing witness response without an explicit fence", async () => {
+  const { start, options, push } = fixture();
+  options.witness = async event => event.seq > 2 ? new Promise<boolean>(() => {}) : true;
+  const { publisher, observer } = await start();
+  const { refs } = await observer.snapshot();
+  const now = spyOn(Date, "now").mockReturnValue(options.identity.deadlineMs - 20);
+  try {
+    await expect(publisher.write(push())).rejects.toThrow();
+    expect((await observer.snapshot()).refs).toEqual(refs);
+  } finally { now.mockRestore(); }
+});
+
 test("deadline is checked again after the witness ack; only observation survives", async () => {
   const { start, options, push } = fixture();
   const now = spyOn(Date, "now");

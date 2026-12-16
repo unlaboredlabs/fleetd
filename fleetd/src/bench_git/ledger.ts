@@ -18,7 +18,8 @@ export class Ledger {
   private last?: PrivateServiceEvent;
   readonly policy;
 
-  constructor(private readonly options: Pick<PrivateGitOptions, "directory" | "identity" | "controlsSha256" | "witness">) {
+  constructor(private readonly options: Pick<PrivateGitOptions, "directory" | "identity" | "controlsSha256" | "witness">,
+    private readonly cancellation: AbortSignal) {
     this.path = join(options.directory, "ledger.jsonl");
     this.identitySha256 = privateHash(options.identity);
     this.policy = privatePolicy(options.controlsSha256);
@@ -67,11 +68,27 @@ export class Ledger {
       seq: (this.last?.seq ?? 0) + 1, previous: this.last ? privateHash(this.last) : null };
   }
 
+  private async acknowledge(event: PrivateServiceEvent, retirement: boolean) {
+    const signal = retirement ? undefined : this.cancellation;
+    const timeout = retirement ? 30_000 : Math.min(30_000, this.options.identity.deadlineMs - Date.now());
+    check(timeout > 0 && !signal?.aborted);
+    const interrupted = Promise.withResolvers<boolean>();
+    const refuse = () => interrupted.resolve(false);
+    const timer = setTimeout(refuse, timeout);
+    signal?.addEventListener("abort", refuse, { once: true });
+    try {
+      check(await Promise.race([this.options.witness(structuredClone(event)), interrupted.promise]) === true);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", refuse);
+    }
+  }
+
   async intent(submission: number, data: Intent["data"], live: () => void) {
     check(!this.last || this.last.event === "result");
     const intent: Intent = { ...this.envelope(submission), event: "intent", data };
     live();
-    check(await this.options.witness(structuredClone(intent)) === true);
+    await this.acknowledge(intent, data.op === "destroy");
     live();
     if (data.op === "provision") {
       const { directory, identity } = this.options;
@@ -99,7 +116,7 @@ export class Ledger {
     const result: Result = { ...this.envelope(intent.submission), event: "result", data: { intentSha256, ok: true, refs, pr, ...times } };
     if (intent.data.op !== "destroy") this.append(result);
     this.last = result;
-    check(await this.options.witness(structuredClone(result)) === true);
+    await this.acknowledge(result, intent.data.op === "destroy");
   }
 
   refusal(actor: string, operation: string) {

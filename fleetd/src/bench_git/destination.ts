@@ -9,14 +9,15 @@ import { main, pull, Repository } from "./repository.ts";
 export class Destination {
   private readonly repo: Repository;
   readonly ledger: Ledger;
-  private fenced = false;
+  private readonly cancellation = new AbortController();
 
   constructor(private readonly options: Pick<PrivateGitOptions, "directory" | "identity" | "controlsSha256" | "witness">) {
     this.repo = new Repository(options.directory, options.identity);
-    this.ledger = new Ledger(options);
+    this.ledger = new Ledger(options, this.cancellation.signal);
   }
 
-  fence = () => { this.fenced = true; };
+  private get fenced() { return this.cancellation.signal.aborted; }
+  fence = () => this.cancellation.abort();
   live = () => check(!this.fenced && Date.now() < this.options.identity.deadlineMs);
 
   async provision(rootPack: Uint8Array) {

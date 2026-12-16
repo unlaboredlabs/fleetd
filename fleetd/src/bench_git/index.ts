@@ -34,7 +34,7 @@ export async function provisionPrivateGit(input: PrivateGitOptions): Promise<Pri
   let held = false;
   const hold = () => {
     target.fence();
-    if (held || stopped) return;
+    if (held) return;
     held = true;
     onRefusal?.();
   };
@@ -72,7 +72,7 @@ export async function provisionPrivateGit(input: PrivateGitOptions): Promise<Pri
           const snapshot = await target.write(args);
           return Response.json(snapshot, { headers: { "x-receipt": expected } });
         } catch {
-          try { if (!stopped) target.ledger.refusal(actor, operation); } finally { hold(); }
+          try { target.ledger.refusal(actor, operation); } finally { hold(); }
           return new Response(null, { status: 403 });
         }
       });
@@ -81,8 +81,8 @@ export async function provisionPrivateGit(input: PrivateGitOptions): Promise<Pri
   });
 
   async function send(capability: string, operation: object, write = false, pack?: Uint8Array) {
+    check(!stopped);
     try {
-      check(!stopped);
       const headers = new Headers({ authorization: `Bearer ${capability}`, "x-assignment": binding, "x-operation": canonical(operation) });
       if (write) headers.set("x-receipt", receipt);
       const response = await fetch(server.url.origin + route, {
@@ -113,11 +113,20 @@ export async function provisionPrivateGit(input: PrivateGitOptions): Promise<Pri
     return {
       identity,
       snapshot: async () => snapshot(await send(capability, { op: "snapshot" })),
-      fetch: async refs => (await send(capability, { op: "fetch", refs })).bytes(),
+      fetch: async refs => {
+        const response = await send(capability, { op: "fetch", refs });
+        try {
+          return await response.bytes();
+        } catch (error) {
+          hold();
+          throw error;
+        }
+      },
     };
   }
 
   async function write(operation: PrivateWrite) {
+    check(!stopped);
     try {
       const { pack, ...args } = operation as PrivateWrite & { pack?: Uint8Array };
       check(operation.op === "push" ? pack instanceof Uint8Array : !("pack" in operation));
