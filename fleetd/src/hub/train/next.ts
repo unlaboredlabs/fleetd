@@ -89,6 +89,7 @@ const labelWorked = (t: Train, repo: string) => t.nextLabels.warned.delete(repo)
 
 /** Creates the repo's label and reads the PRs that carry it, once per repo. */
 async function labelsKnown(t: Train, repo: string): Promise<boolean> {
+  if (t.options.bench) return false;
   if (t.nextLabels.known.has(repo)) return true;
   try {
     await t.github.createLabel(repo, NEXT_LABEL, LABEL_COLOR, LABEL_ABOUT);

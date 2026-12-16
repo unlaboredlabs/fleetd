@@ -376,7 +376,7 @@ export type Sleep = (ms: number) => Promise<void>;
 /** `gh api`'s flag (gh 2.97.0 on) to print an answer holding terminal escape sequences. */
 export const ALLOW_ESCAPES = "--allow-escape-sequences";
 
-const CLASSIC_RULE =
+export const CLASSIC_RULE =
   "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { " +
   "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresCodeOwnerReviews dismissesStaleReviews requireLastPushApproval requiresStrictStatusChecks } } } }";
 

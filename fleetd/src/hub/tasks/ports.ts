@@ -42,6 +42,7 @@ import {
 import { pendingQuestionText } from "../executor/thread_view.ts";
 import { stepOf } from "../agents/paging.ts";
 import { deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
+import { offlineBench } from "../train/bench.ts";
 import { doneWhenText } from "../leads/digest.ts";
 import { noteResult } from "../leads/owed.ts";
 import { decisions } from "../ledger/decisions.ts";
@@ -306,6 +307,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         const setup = build !== undefined ? { ...repoSetup, commands: [...(repoSetup?.commands ?? []), build] } : repoSetup;
         // The checkout it runs in, where its order's GitHub token goes.
         const on: ProjectRef = { machineId: m, projectId: request.projectId };
+        const bench = offlineBench(hub);
+        if (bench) {
+          if (!request.orderId || request.screens) throw new PortError(false, "Offline Bench requires a trial-local task");
+          bench.dispatch(request.projectRef, request.orderId, on);
+        }
         let prompt = request.prompt;
         let workspace: SessionWorkspace | undefined;
         const w = request.worktree;
@@ -338,7 +344,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             console.warn(`github: no token for the order's agents (${request.orderId}): ${why}`);
           }
         }
-        const onepassword = onepasswordForTask(hub.db, request.orderId, m);
+        const onepassword = bench ? undefined : onepasswordForTask(hub.db, request.orderId, m);
         return executorLaunch(
           hub,
           m,
