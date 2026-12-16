@@ -21,6 +21,7 @@ const cleaned = (watch: string): string =>
 
 const MERGE = "waiting for its PR to merge";
 const PR_CHECKS = "waiting for its PR's checks";
+const LEAD = "waiting for its lead to answer its question";
 
 /** The waits an agent's own job may be, most telling first: each a test on its description and its words. */
 const KINDS: readonly (readonly [RegExp, (watch: string) => string])[] = [
@@ -62,7 +63,7 @@ const quoted = (s: string): string[] => [...s.matchAll(/"([^"]*)"/gu)].map((m) =
 
 /**
  * An idle agent's reason (an ended agent its hub still shows: `waiting on its Monitor "…"[ in its box]`, `waiting on
- * wait_ci for <PR>[ (until it merges)]`, fleetd/src/hub/tasks/still_waits.ts, or `its box is still up`,
+ * wait_ci for <PR>[ (until it merges)]`, `waiting on its lead's answer`, fleetd/src/hub/tasks/still_waits.ts, or `its box is still up`,
  * src/tasks/still_up.ts in the cloud) in the list's words. Any other reason is shown as it is.
  */
 export function idleWords(reason: string): IdleWait {
@@ -71,7 +72,12 @@ export function idleWords(reason: string): IdleWait {
     const words = ownJobWords(quoted(monitor[1] ?? ""));
     return { words, ownJob: !onItsPr(words) };
   }
-  if (/^waiting on wait_ci\b/iu.test(reason)) return { words: /until it merges/iu.test(reason) ? MERGE : PR_CHECKS, ownJob: false };
+  if (/^waiting on wait_ci\b/iu.test(reason)) {
+    if (/until it merges/iu.test(reason)) return { words: MERGE, ownJob: false };
+    const got = checksProgress(reason);
+    return { words: got === undefined ? PR_CHECKS : `${PR_CHECKS}, ${got.done} of ${got.total} done`, ownJob: false };
+  }
+  if (/^waiting on its lead's answer\b/iu.test(reason)) return { words: LEAD, ownJob: false };
   if (/^its box is still up\b/iu.test(reason)) return { words: "still running on fleetd's computers", ownJob: true };
   return { words: reason, ownJob: false };
 }
@@ -149,4 +155,86 @@ export function waitedWords(ms: number): string {
   if (h < 24) return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
   const d = Math.floor(h / 24);
   return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
+}
+
+/** How far a CI wait's checks have got, as its hub last read them: "…; 7 of 12 checks done" (still_waits.ts). */
+export function checksProgress(reason: string | undefined): { readonly done: number; readonly total: number } | undefined {
+  const m = /;\s*(\d+) of (\d+) checks done\b/u.exec(reason ?? "");
+  if (m === null) return undefined;
+  const total = Number(m[2]);
+  return total > 0 ? { done: Math.min(Number(m[1]), total), total } : undefined;
+}
+
+/** "1st", "2nd", "3rd", "4th", "11th", "22nd". */
+const ordinal = (n: number): string => {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${suffix}`;
+};
+
+/** Where a PR waiting to merge stands on the merge train, in a few words: "#3031 in review", "#3031 3rd in line",
+ * "#3031 next to merge", "#3031 merging"; with its reviews' progress while it is in review. */
+export function mergeWords(n: number, pr: { readonly state: string; readonly position?: number | undefined; readonly reviewsDone: number; readonly reviewsNeeded: number } | undefined): { readonly words: string; readonly progress?: { readonly done: number; readonly total: number } } {
+  if (pr === undefined) return { words: `#${n} to merge` };
+  if (pr.state === "reviewing") {
+    const total = pr.reviewsNeeded;
+    return total > 0 ? { words: `#${n} in review ${Math.min(pr.reviewsDone, total)}/${total}`, progress: { done: Math.min(pr.reviewsDone, total), total } } : { words: `#${n} in review` };
+  }
+  if (pr.state === "rebasing") return { words: `#${n} rebasing` };
+  if (pr.state === "ci") return { words: `#${n} train checks` };
+  if (pr.state === "merging") return { words: `#${n} merging` };
+  if ((pr.state === "queued" || pr.state === "ready") && pr.position !== undefined) {
+    return { words: pr.position === 0 ? `#${n} next to merge` : `#${n} ${ordinal(pr.position + 1)} in line` };
+  }
+  return { words: `#${n} to merge` };
+}
+
+/** The PR a wait_ci reason names: "waiting on wait_ci for https://github.com/o/r/pull/12 (until it merges)" is 12. */
+const prIn = (reason: string): number | undefined => {
+  const m = /\/pull\/(\d+)/u.exec(reason);
+  return m ? Number(m[1]) : undefined;
+};
+
+/** The few words the card's row says for a wait, what it waits on as a noun ("#3031 to merge", "pre-push checks"):
+ * the row's tooltip has the whole line. From the full words (idleWords, queuedWords) where they say it. */
+const TERSE: readonly (readonly [RegExp, string])[] = [
+  [/^running its checks before pushing$/u, "pre-push checks"],
+  [/^waiting for the cloud's next deploy$/u, "cloud deploy"],
+  [/^waiting for a deploy$/u, "deploy"],
+  [/^running a benchmark$/u, "benchmark"],
+  [/^running its tests$/u, "its tests"],
+  [/^waiting for its lead to answer its question$/u, "lead's answer"],
+  [/^still running on fleetd's computers$/u, "its box"],
+  [/^waiting for (\S+) to come back online$/u, "$1 offline"],
+  [/^can't start until an admin/u, "an admin"],
+  [/^waiting for disk space on (.+)$/u, "disk space"],
+  [/^waiting for a free slot\b.*$/u, "free slot"],
+  [/^waiting to start\b.*$/u, "start"],
+];
+
+/**
+ * What a lane that isn't at work waits on, in a few words: its PR's checks or merge by number, its own job's kind or
+ * its Monitor's own words, its lead's answer, a free slot, a usage limit. Undefined when it says nothing particular.
+ */
+export function waitWords(lane: { readonly status: string; readonly statusReason?: string | undefined; readonly pr?: { readonly number: number } | undefined }, line: { readonly words: string }): string | undefined {
+  const reason = lane.statusReason?.trim() ?? "";
+  if (lane.status === "parked") return "usage limit";
+  if (lane.status === "waiting") return "you";
+  if (lane.status === "stalled") return "stalled";
+  if (lane.status === "idle" && /^waiting on wait_ci\b/iu.test(reason)) {
+    const n = prIn(reason) ?? lane.pr?.number;
+    const merge = /until it merges/iu.test(reason);
+    if (merge) return n === undefined ? "its PR to merge" : `#${n} to merge`;
+    const got = checksProgress(reason);
+    const checks = n === undefined ? "its PR's checks" : `#${n} checks`;
+    return got === undefined ? checks : `${checks} ${got.done}/${got.total}`;
+  }
+  const words = line.words;
+  if (words === MERGE) return lane.pr ? `#${lane.pr.number} to merge` : "its PR to merge";
+  if (words === PR_CHECKS) return lane.pr ? `#${lane.pr.number} checks` : "its PR's checks";
+  for (const [test, to] of TERSE) if (test.test(words)) return words.replace(test, to);
+  const own = /^waiting for “(.+)”( and \d+ more)?$/u.exec(words);
+  if (own) return own[1];
+  if (words === "idle") return undefined;
+  return words;
 }

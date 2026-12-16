@@ -108,12 +108,12 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
 }
 
 /** A wait with `merged` keeps the failure it last woke its task for ('' none); NULL for a CI wait. */
-type WaitRow = { rowid: number; task_id: string; url: string; created_ms: number; errors: number; merged: string | null };
+type WaitRow = { rowid: number; task_id: string; url: string; created_ms: number; errors: number; merged: string | null; progress: string | null };
 
 /** Every open wait: task, URL, when asked, GitHub reads failed in a row, and a merge wait's last told failure. */
 function ciWaits(db: Database): WaitRow[] {
   try {
-    return db.query<WaitRow, []>("SELECT rowid, task_id, url, created_ms, errors, merged FROM ci_waits ORDER BY created_ms").all();
+    return db.query<WaitRow, []>("SELECT rowid, task_id, url, created_ms, errors, merged, progress FROM ci_waits ORDER BY created_ms").all();
   } catch (error) {
     console.warn("ci waits not read:", error);
     return [];
@@ -132,6 +132,32 @@ export function openCiWaits(db: Database, except?: string): Map<string, string[]
   return open;
 }
 
+
+/** How far each task's CI waits' checks have got, by task id, as last read: "7 of 12 checks done", the waits' summed.
+ * A task with no running checks read yet has none. */
+export function ciProgress(db: Database): Map<string, string> {
+  const sums = new Map<string, [number, number]>();
+  for (const w of ciWaits(db)) {
+    const m = /^(\d+)\/(\d+)$/u.exec(w.progress ?? "");
+    if (m === null || w.merged !== null) continue;
+    const [d, t] = sums.get(w.task_id) ?? [0, 0];
+    sums.set(w.task_id, [d + Number(m[1]), t + Number(m[2])]);
+  }
+  return new Map([...sums].map(([taskId, [d, t]]) => [taskId, `${d} of ${t} checks done`]));
+}
+
+/** Keeps how far a CI wait's checks have got, when it moved: the apps say it while the task waits. */
+function setProgress(db: Database, wait: WaitRow, read: Read): void {
+  if (read.kind !== "running" || read.done === undefined || read.total === undefined) return;
+  const progress = `${read.done}/${read.total}`;
+  if (progress === wait.progress) return;
+  try {
+    db.query("UPDATE ci_waits SET progress = ? WHERE rowid = ? AND url = ? AND created_ms = ? AND merged IS NULL")
+      .run(progress, wait.rowid, wait.url, wait.created_ms);
+  } catch (error) {
+    console.warn(`ci wait: progress not kept (${wait.task_id}):`, error);
+  }
+}
 
 function done(db: Database, wait: WaitRow): void {
   try {
@@ -213,6 +239,7 @@ export async function pollCiWaits(
       try {
         const read = await reads.read(target);
         if (errors > 0) setErrors(db, wait, 0);
+        setProgress(db, wait, read);
         // Its own PR passed review and is on the train, green or merged: no news, so its writer stays ended.
         if (target.kind === "pr" && ownPrWait(task, target, reads) && quietOwnWake(read, reads.state?.(target))) {
           console.info(`ci wait: ${taskId}'s own PR passed review and is on the train; its wait ends without a wake (${url})`);

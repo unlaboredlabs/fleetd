@@ -80,8 +80,11 @@ describe("ci waits", () => {
 
   test("a PR head is finished only once every check completed a while ago", () => {
     const checks = [{ name: "a", status: "completed", conclusion: "success", completedMs: 1000 }];
-    expect(headRead("abcdef12", [], checks, 1000 + SETTLE_MS - 1)).toEqual({ kind: "running" });
-    expect(headRead("abcdef12", ["in_progress"], checks, 1000 + SETTLE_MS)).toEqual({ kind: "running" });
+    expect(headRead("abcdef12", [], checks, 1000 + SETTLE_MS - 1)).toEqual({ kind: "running", done: 1, total: 1 });
+    expect(headRead("abcdef12", ["in_progress"], checks, 1000 + SETTLE_MS)).toEqual({ kind: "running", done: 1, total: 1 });
+    // While they run: how many of its checks are done, for the apps; none yet, nothing to count.
+    expect(headRead("abcdef12", ["in_progress"], [...checks, { name: "b", status: "in_progress" }], 1000)).toEqual({ kind: "running", done: 1, total: 2 });
+    expect(headRead("abcdef12", ["queued"], [], 1000)).toEqual({ kind: "running" });
     expect(headRead("abcdef12", ["completed"], [...checks, { name: "b", status: "completed", conclusion: "failure", completedMs: 900 }], 1000 + SETTLE_MS)).toEqual({
       kind: "finished",
       label: "abcdef1",

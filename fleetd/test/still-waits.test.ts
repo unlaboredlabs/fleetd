@@ -1,0 +1,75 @@
+// A done task still waits while its ask_lead question is open, in an open order: its lane is idle, saying so.
+import { expect, test } from "bun:test";
+import { stillWaitingReason } from "../src/hub/orders/cards.ts";
+import { isoMs } from "../src/hub/store/time.ts";
+import { stillWaiting } from "../src/hub/tasks/still_waits.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { testHub } from "./screens_helpers.ts";
+
+test("a done task with an unanswered ask_lead question still waits, on its lead's answer, while its order is open", () => {
+  const { hub, clock, done } = testHub();
+  try {
+    const db = hub.db.conn;
+    const order = (state: string) =>
+      `W${db.query<{ n: number }, [string]>("INSERT INTO workstreams (machine_id, project_id, state, data) VALUES ('devbox', 'p1', ?, '{}') RETURNING n").get(state)!.n}`;
+    const open = order("open");
+    const closed = order("done");
+    const at = isoMs(clock.ms);
+    const task = (workstreamId: string, state: "done" | "running" = "done") =>
+      TaskRecords.create(db, {
+        taskId: "", projectRef: { machineId: "devbox", projectId: "p1" }, workstreamId, kind: "write", state,
+        title: "t", prompt: "", attempt: 1, createdAt: at, ...(state === "done" ? { endedAt: at } : {}),
+      }).taskId;
+    const asking = task(open);
+    const both = task(open);
+    const stale = task(closed);
+    const running = task(open, "running");
+    const answered = task(open);
+    const ask = (taskId: string, id: string) =>
+      db.query("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, ?, ?, 'Which build?')").run(taskId, id, clock.ms);
+    for (const t of [asking, both, stale, running, answered]) ask(t, `q-${t}`);
+    db.query("INSERT INTO ci_waits (task_id, url, created_ms) VALUES (?, ?, ?)").run(both, "https://github.com/acme/app/pull/7", clock.ms);
+    db.query("DELETE FROM task_questions WHERE task_id = ?").run(answered);
+
+    const still = stillWaiting(db, at);
+    expect([...still.keys()].sort()).toEqual([asking, both].sort());
+    expect(still.get(asking)?.waits).toEqual({ ci: [], asked: true });
+    expect(stillWaitingReason(still.get(asking)!.waits)).toBe("waiting on its lead's answer");
+    // Its lead's answer comes first: nothing else of its goes on without it.
+    expect(stillWaitingReason(still.get(both)!.waits)).toBe("waiting on its lead's answer");
+    expect(still.get(both)?.waits.ci).toHaveLength(1);
+  } finally {
+    done();
+  }
+});
+
+test("a done task waiting on its PR's checks says how far they have got, as the hub last read them", () => {
+  const { hub, clock, done } = testHub();
+  try {
+    const db = hub.db.conn;
+    const open = `W${db.query<{ n: number }, []>("INSERT INTO workstreams (machine_id, project_id, state, data) VALUES ('devbox', 'p1', 'open', '{}') RETURNING n").get()!.n}`;
+    const at = isoMs(clock.ms);
+    const task = () =>
+      TaskRecords.create(db, {
+        taskId: "", projectRef: { machineId: "devbox", projectId: "p1" }, workstreamId: open, kind: "write", state: "done",
+        title: "t", prompt: "", attempt: 1, createdAt: at, endedAt: at,
+      }).taskId;
+    const read = task();
+    const unread = task();
+    const wait = (taskId: string, url: string, progress: string | null, merged: string | null = null) =>
+      db.query("INSERT INTO ci_waits (task_id, url, created_ms, merged, progress) VALUES (?, ?, ?, ?, ?)").run(taskId, url, clock.ms, merged, progress);
+    wait(read, "https://github.com/acme/app/pull/7", "7/12");
+    wait(read, "https://github.com/acme/app/pull/8", "1/3");
+    wait(unread, "https://github.com/acme/app/pull/9", null);
+
+    const still = stillWaiting(db, at);
+    expect(still.get(read)?.waits.progress).toBe("8 of 15 checks done");
+    expect(stillWaitingReason(still.get(read)!.waits)).toBe(
+      "waiting on wait_ci for https://github.com/acme/app/pull/7, https://github.com/acme/app/pull/8; 8 of 15 checks done",
+    );
+    expect(still.get(unread)?.waits.progress).toBeUndefined();
+    expect(stillWaitingReason(still.get(unread)!.waits)).toBe("waiting on wait_ci for https://github.com/acme/app/pull/9");
+  } finally {
+    done();
+  }
+});

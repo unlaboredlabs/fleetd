@@ -118,8 +118,11 @@ breaks a rule changes this page in the same PR and says why.
   tile on its name's line, an end control on a one-line row's line. Desktop QA's `align` check measures it on every
   screen. A picture (a person's or bot's Avatar) is no icon: its middle is on the middle of the whole block of words
   beside it, one line or several, within 1 px (the `avatar` check); a row's notices sit apart, under the block. A count is bare figures in `--faint` with tabular numerals, on the word's baseline at the same size. No pill.
-  A count of agents is the agents at work, the same number on the sidebar's row, the chat's band and the panel's tab;
-  the list under the tab has every agent.
+  A count of agents is the agents at work, the same number on the sidebar's row and the panel's tab; the list under the
+  tab has every agent. The chat's band says its agents in words, at work and waiting apart ("5 working 6 waiting"), and
+  its card lists every agent still in play, waiting ones too, each with what it does or waits on in a few grey words
+  and its live mark (`live/PixelStrip.tsx`): at work, its own last seconds of work; waiting, a bar where its progress
+  is known, else a still dot.
 - **One clock:** a time of day is said as the person's own locale says it (`shared/clock.ts`), "9:02 AM" on a US Mac
   and "09:02" on a British one, the same in the sidebar, the chat and every panel.
 - **Keys:** a list as long as a conversation is one Tab stop: ↑/↓ move through it, → reaches a row's own actions (a

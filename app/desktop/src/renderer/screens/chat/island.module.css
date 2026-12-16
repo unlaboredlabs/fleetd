@@ -105,17 +105,27 @@ button.press:hover::before {
   justify-self: start;
 }
 
-/* The agents: a glyph each, then the count. */
+/* The agents: what wants you, at work, then waiting, each its mark, its figure and its word, apart by space alone. */
 .fleet {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
-.glyphs {
+.part {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
+}
+.strip {
+  color: var(--text);
+}
+.dot {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  background: var(--quiet);
+  opacity: 0.6;
 }
 .glyph {
   display: inline-grid;
@@ -124,16 +134,26 @@ button.press:hover::before {
 .glyph > [data-state] {
   color: var(--text);
 }
+.waitingPart .count {
+  color: var(--quiet);
+}
 .needs > [data-state] {
   color: var(--warning);
 }
 .count {
+  min-width: 1ch;
   font-variant-numeric: tabular-nums;
 }
-/* A band squeezed past any use (the chat beside a wide panel in a small window): the glyphs go first, then the lead's
+.word {
+  margin-left: -2px;
+  color: var(--quiet);
+}
+/* A band squeezed past any use (the chat beside a wide panel in a small window): the strips and words go first, then the lead's
    step, so what is left, how many agents and the red dot, stays inside the glass. */
 @container (width < 160px) {
-  .glyphs {
+  .strip,
+  .dot,
+  .word {
     display: none;
   }
 }
@@ -151,26 +171,30 @@ button.press:hover::before {
   background: var(--danger-fill);
 }
 
-/* The card a click opens, over the conversation and as wide as the composer (placed against the band): the same
-   glass, a little denser to read on. */
+/* The card a click opens, over the conversation, centred over the island and no wider than its rows need (placed
+   against the band, never wider than the composer): the same glass, denser to read on, and a soft shadow so it floats
+   over the chat rather than cutting into it. */
 .card {
   position: absolute;
   z-index: 5;
   bottom: calc(100% + var(--space-1));
   left: 0;
   right: 0;
+  width: min(600px, 100%);
+  margin: 0 auto;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   max-height: min(420px, 50vh);
   padding: var(--space-1) 0;
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--glass) 70%, var(--raised));
+  background: color-mix(in srgb, var(--glass) 35%, var(--raised));
   backdrop-filter: var(--glass-blur);
   box-shadow:
     inset 0 0 0 1px var(--glass-edge),
     inset 0 1px 0 var(--glass-rim),
-    var(--glass-lift);
+    var(--glass-lift),
+    0 24px 56px -20px rgb(0 0 0 / 0.3);
   overflow: hidden;
   font-size: var(--text-xs);
   animation: cardIn var(--dur-base) var(--ease-out);

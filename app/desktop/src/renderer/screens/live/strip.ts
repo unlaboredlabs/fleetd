@@ -6,6 +6,8 @@ import { selectProjectWork, type ProjectWork } from "../../src/data/selectors";
 import type { DataState } from "../../src/data/store";
 import type { AgentLane, AgentRole, PrRef } from "./contracts";
 import { projectKey } from "./lanes";
+import { parseMs } from "./format";
+import { checksProgress, mergeWords, waitWords } from "./waits";
 import { describe, isChecker, isFinal, isWorking, onOfflineMachine, type Line } from "./words";
 
 export interface ProjectRef {
@@ -14,24 +16,32 @@ export interface ProjectRef {
 }
 
 /**
- * The agents the strip counts: every agent of the project's orders, not the lead, not finished, and not idle. An idle
- * lane's session has stopped (its task books the result a moment later), so it neither holds a slot nor has anything
- * to show.
+ * The agents the strip counts: every agent of the project's orders still in play, not the lead and not finished. An
+ * idle one waits (on its checks, its PR, a Monitor, its lead's answer: words.ts describe), and counts with the queued
+ * as waiting.
  */
-const shownLanes = (w: ProjectWork): AgentLane[] => w.lanes.filter((l) => l.role !== "lead" && !isFinal(l.status) && l.status !== "idle");
+const shownLanes = (w: ProjectWork): AgentLane[] => w.lanes.filter((l) => l.role !== "lead" && !isFinal(l.status));
 
 /** On a PR: checking it, or the writer whose task opened it. */
 const isOn = (l: AgentLane, pr: PrRef): boolean =>
   l.pr?.number === pr.number || (!isChecker(l.role) && pr.taskId !== undefined && l.taskId === pr.taskId);
 
-/** An agent's state on the strip, as its glyph shows it: at work, waiting on you, on hold, or queued. */
-export type AgentState = "working" | "needsYou" | "onHold" | "queued";
+/** An agent's state on the strip, as its glyph shows it: at work, waiting on you, on hold (stalled, or at a usage
+ * limit), waiting on something of its own (its checks, its PR, a Monitor, its lead's answer), or queued. */
+export type AgentState = "working" | "needsYou" | "onHold" | "waiting" | "queued";
 
 const stateOf = (l: AgentLane): AgentState =>
-  isWorking(l.status) ? "working" : l.status === "waiting" ? "needsYou" : l.status === "queued" ? "queued" : "onHold";
+  isWorking(l.status) ? "working" : l.status === "waiting" ? "needsYou" : l.status === "queued" ? "queued" : l.status === "idle" ? "waiting" : "onHold";
 
-/** The order the dots and the lanes go in: what wants you first, then what runs, then what doesn't yet. */
-const ORDER: Readonly<Record<AgentState, number>> = { needsYou: 0, working: 1, onHold: 2, queued: 3 };
+/** Which group of the card an agent is in: what wants attention (it waits on you, stalled, or is stuck: its line's
+ * warning or danger tone), at work, or waiting (on something of its own, a usage limit, or a free slot). */
+export type AgentGroup = "attention" | "working" | "waiting";
+
+const groupOf = (l: AgentLane, line: Line): AgentGroup =>
+  l.status === "waiting" || l.status === "stalled" || line.tone === "warning" || line.tone === "danger" ? "attention" : isWorking(l.status) ? "working" : "waiting";
+
+/** The order the lanes go in: what wants attention first, then what runs, then what waits. */
+const ORDER: Readonly<Record<AgentGroup, number>> = { attention: 0, working: 1, waiting: 2 };
 
 /** One agent as the strip draws it: a dot, and in the opened strip a row that opens it in the panel. */
 export interface StripAgent {
@@ -45,8 +55,23 @@ export interface StripAgent {
   readonly effort?: string | undefined;
   readonly title: string;
   readonly state: AgentState;
+  readonly group: AgentGroup;
   /** What it is doing now, as the agents view says it. */
   readonly line: Line;
+  /** What it is doing or waits on, in a few plain words ("running tests", "#3031 2nd in line", "lead's answer"); its
+   * line has it in full, with the command or file. */
+  readonly doing: string;
+  /** What it waits on, in a few words ("#3031 to merge", "lead's answer"); absent while it works. */
+  readonly waitsOn?: string | undefined;
+  /** How far what it waits on has got, where that is known: its PR's checks, its PR's reviews on the train. */
+  readonly progress?: { readonly done: number; readonly total: number } | undefined;
+  /** Its work over the last minute while it works: the hub's sparkline, 2 s buckets oldest first, the last ending at
+   * `endAt` (epoch ms, the hub's clock). */
+  readonly spark?: { readonly endAt: number; readonly samples: readonly number[] } | undefined;
+  /** The PR it is on. */
+  readonly pr?: number | undefined;
+  /** Since when (epoch ms, the hub's clock): at work, since it started; waiting, since its wait began. */
+  readonly since?: number | undefined;
 }
 
 export interface Strip {
@@ -54,6 +79,8 @@ export interface Strip {
   readonly agents: number;
   /** Agents whose session runs, as the max-agents count has them: a slot is held from its grant until the session stops. */
   readonly working: number;
+  /** Agents in play whose session doesn't run: waiting on something of their own, at a usage limit, or queued. */
+  readonly waiting: number;
   readonly needsYou: number;
   /** Stopped mid-task: stalled, or paused at a usage limit. */
   readonly onHold: number;
@@ -64,24 +91,91 @@ export interface Strip {
   readonly lanes: readonly StripAgent[];
 }
 
-const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefined): StripAgent => ({
-  laneId: l.laneId,
-  role: l.role,
-  profile: l.profile,
-  modelName: l.modelName,
-  model: l.model,
-  effort: l.effort,
-  title: l.title,
-  state: stateOf(l),
-  line: describe(l, onOfflineMachine(l, machine)),
-});
+/** How many of the hub's sparkline buckets a row draws: the last 16 seconds. */
+export const SPARK_COLS = 8;
+const SPARK_MS = 2000;
+
+/** The last `cols` buckets as of `now`: the hub's sparkline slid on by the buckets gone since it ended, so an agent
+ * gone quiet runs down to a flat line between frames rather than freezing. */
+export const sparkAt = (spark: { readonly endAt: number; readonly samples: readonly number[] }, now: number, cols: number = SPARK_COLS): number[] => {
+  const gone = Math.max(0, Math.floor((now - spark.endAt) / SPARK_MS));
+  const kept = gone >= spark.samples.length ? [] : spark.samples.slice(0, spark.samples.length - gone);
+  const all = [...kept, ...Array.from({ length: Math.min(gone, cols) }, () => 0)];
+  return all.slice(-cols);
+};
+
+/** A step's words, shortened for a row: the kind of work, never its command or file (the hint has those). */
+const SHORT: readonly (readonly [RegExp, string])[] = [
+  [/^running the tests$/u, "running tests"],
+  [/^running the checks$/u, "running checks"],
+  [/^running the linter$/u, "linting"],
+  [/^building the app$/u, "building"],
+  [/^checking the PR$/u, "reading the PR"],
+];
+
+/** What a working agent does, in a few plain words: "reviewing #3035", "running tests", "editing code", "thinking". */
+export const doingWords = (l: Pick<AgentLane, "role" | "pr" | "live">, line: Line): string => {
+  if (line.tone === "warning" || line.tone === "danger") return line.words;
+  if (l.pr !== undefined) {
+    if (l.role === "reviewer") return `reviewing #${l.pr.number}`;
+    if (l.role === "qa" || l.role === "verifier") return `testing #${l.pr.number}`;
+  }
+  switch (l.live?.activity?.activity.kind) {
+    case "read":
+      return line.words.startsWith("searching") ? "searching the code" : "reading code";
+    case "edit":
+      return "editing code";
+    case "web":
+      return "reading the web";
+    default:
+      break;
+  }
+  for (const [test, to] of SHORT) if (test.test(line.words)) return to;
+  if (line.machine === undefined) return line.words;
+  // A file, a search or a program the line names: the row says only the kind of work.
+  if (/^reading\b/u.test(line.words)) return "reading code";
+  if (/^searching\b/u.test(line.words)) return "searching the code";
+  if (/^(editing|writing)\b/u.test(line.words)) return "editing code";
+  return line.words === "running" ? "running a script" : line.words;
+};
+
+const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefined, prs: readonly PrRef[]): StripAgent => {
+  const line = describe(l, onOfflineMachine(l, machine));
+  const working = isWorking(l.status);
+  const wait = working ? undefined : waitWords(l, line);
+  const merging = wait === undefined ? null : /^#(\d+) to merge$/u.exec(wait);
+  const merge = merging === null ? undefined : mergeWords(Number(merging[1]), prs.find((p) => p.number === Number(merging[1])));
+  const waitsOn = merge?.words ?? wait;
+  const progress = merge !== undefined ? merge.progress : wait !== undefined && / checks\b/u.test(wait) ? checksProgress(l.statusReason) : undefined;
+  const sparkEnd = working ? parseMs(l.live?.spark?.endAt) : undefined;
+  const samples = sparkEnd === undefined ? undefined : l.live?.spark?.samples;
+  const since = isWorking(l.status) ? parseMs(l.startedAt) : (line.since ?? parseMs(l.waitingSince));
+  return {
+    laneId: l.laneId,
+    role: l.role,
+    profile: l.profile,
+    modelName: l.modelName,
+    model: l.model,
+    effort: l.effort,
+    title: l.title,
+    state: stateOf(l),
+    group: groupOf(l, line),
+    line,
+    doing: working ? doingWords(l, line) : (waitsOn ?? line.words),
+    ...(waitsOn === undefined ? {} : { waitsOn }),
+    ...(progress === undefined ? {} : { progress }),
+    ...(samples === undefined || sparkEnd === undefined ? {} : { spark: { endAt: sparkEnd, samples: samples.slice(-SPARK_COLS * 2) } }),
+    ...(l.pr === undefined ? {} : { pr: l.pr.number }),
+    ...(since === undefined ? {} : { since }),
+  };
+};
 
 /** `machine`: a machine's status by its id, so an agent on one offline says so (words.ts onOfflineMachine). */
 export const stripOf = (lanes: readonly AgentLane[], prs: readonly PrRef[] = [], machine: (machineId: string) => string | undefined = () => undefined): Strip => {
   const agents = lanes
-    .map((l) => agentOf(l, machine))
+    .map((l) => agentOf(l, machine, prs))
     .map((a, i) => ({ a, i }))
-    .sort((x, y) => ORDER[x.a.state] - ORDER[y.a.state] || x.i - y.i)
+    .sort((x, y) => ORDER[x.a.group] - ORDER[y.a.group] || x.i - y.i)
     .map(({ a }) => a);
   return { ...counts(lanes, prs), lanes: agents };
 };
@@ -89,6 +183,7 @@ export const stripOf = (lanes: readonly AgentLane[], prs: readonly PrRef[] = [],
 const counts = (lanes: readonly AgentLane[], prs: readonly PrRef[]): Omit<Strip, "lanes"> => ({
   agents: lanes.length,
   working: lanes.filter((l) => isWorking(l.status)).length,
+  waiting: lanes.filter((l) => l.status === "idle" || l.status === "queued" || l.status === "parked").length,
   needsYou: lanes.filter((l) => l.status === "waiting").length,
   onHold: lanes.filter((l) => l.status === "stalled" || l.status === "parked").length,
   queued: lanes.filter((l) => l.status === "queued").length,
@@ -100,14 +195,15 @@ const counts = (lanes: readonly AgentLane[], prs: readonly PrRef[]): Omit<Strip,
 
 const count = (n: number, one: string, many: string): string[] => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
 
-/** "3 agents working · 1 needs you · 1 queued"; empty when nothing is shown (the strip then isn't drawn). */
-export const stripHeadline = (s: Strip): string =>
-  [
-    ...count(s.working, "agent working", "agents working"),
-    ...count(s.needsYou, "needs you", "need you"),
-    ...count(s.onHold, "on hold", "on hold"),
-    ...count(s.queued, "queued", "queued"),
-  ].join(" · ");
+/** "1 needs you, 3 working, 2 waiting"; empty when nothing is shown (the strip then isn't drawn). */
+export const stripHeadline = (s: Strip): string => {
+  const attention = s.lanes.filter((a) => a.group === "attention").length;
+  return [
+    ...(attention > 0 ? [`${attention} ${attention === 1 ? "needs" : "need"} you`] : []),
+    ...count(s.lanes.filter((a) => a.group === "working").length, "working", "working"),
+    ...count(s.lanes.filter((a) => a.group === "waiting").length, "waiting", "waiting"),
+  ].join(", ");
+};
 
 /** The PRs after the headline, as words and PR numbers: "on #221", "on #9, #10 and #11", "on #9, #10, #11 and 2 more". */
 export const stripPrs = (prs: readonly number[]): Array<string | number> => {

@@ -1,48 +1,24 @@
 /*
- * The agents at work, a row each (AgentRows.tsx), in the island's card over the composer (chat/island.module.css): a dot
- * per agent (at work in its role's tint, waiting on you in the attention color, on hold faint, queued hollow), its
- * role, task and what it is doing now. Over the rows, the PRs they are on and a way to the panel's list.
+ * The agents still in play, a row each (AgentRows.tsx), in the island's card over the composer (chat/island.module.css):
+ * a live strip, the title in full voice, what it does or waits on in grey, its model whole and how long, faint. Colour
+ * only on the mark of what wants attention. Over the rows, the PRs they are on and a way to the panel's list.
  */
 
-/* The lanes: a row per agent, in the island's card. */
 .lanes {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--space-1);
 }
 .lanesHead {
   flex: none;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-2) var(--space-3) var(--space-1);
-}
-.list {
-  margin: 0;
-  padding: 0 0 var(--space-1);
-  list-style: none;
-  overflow-y: auto;
-}
-.lane {
-  all: unset;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-width: 0;
-  min-height: var(--row);
-  padding: 0 var(--space-3);
-  cursor: pointer;
-}
-.lane:hover {
-  background: var(--hover);
-}
-.title {
-  flex: 0 1 40%;
-  min-width: 0;
-  color: var(--text);
+  min-height: 28px;
+  padding: var(--space-1) var(--space-3) 0;
 }
 
 .all,
@@ -53,19 +29,20 @@
 }
 .all {
   flex: none;
-  color: var(--accent);
+  font-size: var(--text-xs);
+  color: var(--faint);
+}
+.all:hover {
+  color: var(--text);
 }
 .pr {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   color: var(--text);
 }
-.all:hover,
 .pr:hover {
   text-decoration: underline;
 }
-
-/* `all: unset` drops the app's focus outline too, so the links put it back (base.css :focus-visible). */
 .lane:focus-visible,
 .all:focus-visible,
 .pr:focus-visible {
@@ -73,21 +50,119 @@
   outline-offset: -2px;
 }
 
+/* Rows on one grid, so every group's columns line up: mark, title, what it does, model, how long. The model column is
+   as wide as the longest name, never cut; the title gives way first. How long has a fixed width, so a ticking second
+   never moves a thing. */
+.sections {
+  display: grid;
+  grid-template-columns: 31px minmax(0, 1fr) fit-content(36%) max-content 4.6em;
+  column-gap: var(--space-3);
+  margin: 0;
+  padding: 0 var(--space-1);
+}
+.group,
+.list,
+.list > li {
+  display: contents;
+}
+.groupHead {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  padding: var(--space-2) var(--space-2) 2px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--quiet);
+}
+.groupCount {
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.lane {
+  all: unset;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  box-sizing: border-box;
+  align-items: center;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  cursor: pointer;
+}
+/* A faint box under the pointer, no border, no lift. */
+.lane:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+.mark {
+  justify-self: start;
+}
+.waiting .mark {
+  color: var(--quiet);
+}
+/* Waiting on what says nothing of its progress: one still cell where the strip would start. */
 .dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
+  width: 3px;
+  height: 3px;
   background: currentColor;
+  opacity: 0.5;
 }
-.needsYou {
+.markAttention {
+  display: inline-grid;
+  place-items: center;
   color: var(--warning);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 22%, transparent);
 }
-.onHold {
+.markAttention > [data-state] {
+  color: inherit;
+}
+.title,
+.doing,
+.model {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.title {
+  color: var(--text);
+}
+.waiting .title {
+  color: color-mix(in srgb, var(--text) 78%, transparent);
+}
+.doing {
+  color: var(--quiet);
+}
+.model,
+.took {
   color: var(--faint);
 }
-.queued {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--faint);
+.model {
+  opacity: 0.75;
+}
+.took {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A row's hint: its title, then what it does and how long, and its model and level, quieter. */
+.tip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 320px;
+}
+.tipQuiet {
+  opacity: 0.72;
 }
