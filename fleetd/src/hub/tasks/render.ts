@@ -216,7 +216,10 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
     ? `\n- Before expensive checks, fetch origin ${vars.baseBranch} then call agents({taskId:"${task.taskId}"}) for pending and landed overlaps. Coordinate real conflicts; don't restart checks just for overlap.`
     : "";
   if (input.memory !== "") system = `${system}\n\n${input.memory}`;
-  return { system: system.trimStart() + check, first };
+  const handoff = task.integrationOwner
+    ? `\n- Handoff lane: never commit, push or open PRs; only ${task.integrationOwner} submits. Call agents({taskId:"${task.taskId}"}) before handoff. On stop or after acceptance tests stage only your edits, zip a git diff --cached --binary HEAD patch, send its chat_file id, base SHA, tests and gaps to ${task.integrationOwner} via agent_message and end.`
+    : "";
+  return { system: system.trimStart() + check + handoff, first };
 }
 
 /** The lead's event line for a finished task. `escalated`: its run died and fleetd did not resume it. `waits`: what a

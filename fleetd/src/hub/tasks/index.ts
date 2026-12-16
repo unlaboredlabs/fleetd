@@ -43,7 +43,7 @@ import { capacityLost } from "../usage/classify.ts";
 import { usage } from "../usage/wire.ts";
 import { launchIds } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
-import { checkFanOut } from "../lead_calls/policy.ts";
+import { checkFanOut, maxOpenTasks } from "../lead_calls/policy.ts";
 import { Memory, youForTask } from "../memory/index.ts";
 import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
@@ -56,6 +56,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { OUTPUT_TAIL_MAX } from "../work/landing_rules.ts";
 import { awareness, splitWork } from "../work/awareness.ts";
+import { planSplit, splitFallback } from "../work/split.ts";
 import * as baseOf from "./base.ts";
 import { Breakers, type Opened, type Paused, QUIET_MS, WINDOW_MS } from "./breaker.ts";
 import * as duplicates from "./duplicates.ts";
@@ -116,6 +117,7 @@ export type TaskCaller = { projectRef: ProjectRef; by: string; chips?: ModelChip
 
 /** `TaskSpawnCall` without its `op`. */
 export type SpawnInput = {
+  split?: string;
   workstreamId: WorkstreamId;
   title: string;
   kind: Task["kind"];
@@ -759,10 +761,11 @@ export class Tasks {
   }
 
   /** `tryStart` for a lead's call, which waits for the start: `release` lets the lock go while the node works. */
-  private async startNow(release: () => void, stored: StoredTask, fromQueue: boolean): Promise<Task> {
+  private async startNow(release: () => void, stored: StoredTask, fromQueue: boolean, partner?: Task): Promise<Task> {
     let reserved: Reserved;
     try {
       reserved = this.reserve(stored, fromQueue);
+      if (partner) this.tryStart({ task: partner }, false);
     } catch (error) {
       release();
       console.warn(`task start failed (${stored.task.taskId}):`, error);
@@ -2194,6 +2197,7 @@ export class Tasks {
     await this.ports.refreshModels?.();
     const release = await this.lock.acquire();
     let stored: StoredTask;
+    let partner: Task | undefined;
     let note: string | undefined;
     try {
       const concurrent = recent();
@@ -2246,9 +2250,19 @@ export class Tasks {
       } catch (error) {
         throw storeError(error);
       }
-      checkFanOut(counts.queued + counts.running + counts.idle, slots(this.hub).agents(r).maxAgents);
+      const open = counts.queued + counts.running + counts.idle;
+      const cap = slots(this.hub).agents(r).maxAgents;
+      checkFanOut(open, cap);
+      const plan = planSplit(input, input.split !== undefined && splitWork(this.db, r) && open + 2 <= maxOpenTasks(cap) && cap >= 2);
       let overridden: string[] = [];
-      if (checked) [note, overridden] = this.checkDuplicates(r, checked[0], checked[1], input);
+      if (checked) {
+        [note, overridden] = this.checkDuplicates(r, checked[0], checked[1], { ...input, prompt: plan.prompt, ...(plan.paths && { paths: plan.paths }) });
+        if (plan.partner) {
+          const [otherNote, otherOverrides] = this.checkDuplicates(r, checked[0], checked[1], { ...input, ...plan.partner });
+          note = [note, otherNote].filter(Boolean).join(" ");
+          overridden.push(...otherOverrides);
+        }
+      }
       // A broken policy file refuses the spawn now, not at its launch. An offline machine's file can't be read.
       const checkout = other?.checkout ?? r;
       try {
@@ -2263,14 +2277,14 @@ export class Tasks {
         workstreamId: input.workstreamId,
         title: input.title,
         kind: input.kind,
-        prompt: input.prompt,
+        prompt: plan.prompt,
         profile,
         ...(input.routine === true && !chip ? { routine: true } : {}),
         ...(input.helperOf !== undefined ? { helperOf: input.helperOf } : {}),
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),
-        ...(input.paths !== undefined ? { paths: input.paths } : {}),
+        ...(plan.paths !== undefined ? { paths: plan.paths } : {}),
         ...(input.notDuplicateOf?.length ? { notDuplicateOf: input.notDuplicateOf } : {}),
         state: "queued",
         attempt: 1,
@@ -2278,13 +2292,18 @@ export class Tasks {
       };
       let task: Task;
       try {
-        task = this.db.transaction(() => {
-          const created = TaskRecords.create(this.db, draft, spawnKey);
+        const create = (lane: Task) => {
+          const created = TaskRecords.create(this.db, lane, lane.integrationOwner ? undefined : spawnKey);
           if (chip) this.db.query("UPDATE tasks SET model_chip = ?, model_chips = ? WHERE n = ?")
             .run(JSON.stringify(chip), JSON.stringify(chips), Number(created.taskId.slice(1)));
           if (reviewers) {
             this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(roster(reviewers)), Number(created.taskId.slice(1)));
           }
+          return created;
+        };
+        task = this.db.transaction(() => {
+          const created = create(draft);
+          if (plan.partner) partner = create({ ...draft, ...plan.partner, integrationOwner: created.taskId });
           input.onReviewCreated?.(created.taskId);
           return created;
         })();
@@ -2297,12 +2316,13 @@ export class Tasks {
         );
       }
       stored = { task };
+      if (plan.note) note = [plan.note, partner && `${partner.taskId} hands off to ${task.taskId}.`, note].filter(Boolean).join(" ");
     } catch (error) {
       release();
       throw error;
     }
     // The launch goes on off the lock: other calls and starts don't wait for this one's node.
-    const task = await this.startNow(release, stored, false);
+    const task = await this.startNow(release, stored, false, partner);
     return { task, ...(note !== undefined ? { note } : {}), observed: checked?.[1] ?? { paths: new Map(), unknown: new Set() } };
   }
 
@@ -2686,6 +2706,12 @@ export class Tasks {
     if (task.kind !== "write" || !task.threadRef) return undefined;
     const detail = self && splitWork(this.db, task.projectRef);
     const changes = await within(OBSERVE_TIMEOUT_MS, this.ports.changes(task.threadRef, detail));
+    if (self && task.integrationOwner) {
+      const owner = this.get(task.integrationOwner);
+      const theirs = changes && owner?.threadRef && await within(OBSERVE_TIMEOUT_MS, this.ports.changes(owner.threadRef));
+      const stop = splitFallback(task, changes?.paths ?? [], owner, theirs?.paths);
+      if (stop) return stop;
+    }
     if (!changes) return detail ? "Overlap check unavailable; carry on." : undefined;
     const paths = changes.paths;
     const id = task.taskId;

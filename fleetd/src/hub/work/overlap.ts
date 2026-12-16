@@ -2,7 +2,7 @@ import type { FileDelta, SessionChanges } from "../../shared/sessions.ts";
 import { oneLine } from "../leads/text.ts";
 import { shortSha } from "./elsewhere.ts";
 
-export const splitEnabled = (botValue?: string) => (botValue ?? process.env.FLEETD_SPLIT_WORK) === "1";
+export const splitEnabled = (botValue?: string, hubDefault?: string) => (botValue ?? hubDefault) === "1";
 
 type Pending = { owner: string; changes: SessionChanges };
 type Landed = { owner: string; sha: string; paths: string[] };
