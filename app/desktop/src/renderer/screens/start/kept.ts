@@ -92,7 +92,7 @@ const skippedHere = new Set<string>();
 
 export const skipHere = (hub: string): void => void skippedHere.add(hub);
 
-export const skipped = (hub: string): boolean => skippedHere.has(hub);
+export const skipHolds = (hub: string, kept: boolean, idle: boolean | undefined): boolean => skippedHere.has(hub) || (kept && idle === false);
 
 /** For tests: a page loaded again. */
 export const forgetSkips = (): void => skippedHere.clear();
