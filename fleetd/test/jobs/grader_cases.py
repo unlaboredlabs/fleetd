@@ -1,4 +1,5 @@
 import base64
+from contextlib import chdir
 import gzip
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
@@ -14,11 +15,12 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "../../src/node/jobs"))
 import grader
 from bench_journal import Journal
+from run import result
 
 
 def pin(data):
@@ -229,6 +231,41 @@ class Transfer(unittest.TestCase):
                         transfer.store(stage, pin(b"ok"), 0, journal.digest)
                     self.assertEqual(self.server.requests, [])
 
+    def test_loss_during_tls_connect_sends_no_http_bytes(self):
+        for stage in grader.GRADER_STAGES:
+            for failure in ("stop", "expired", "withdrawn", "deadline"):
+                with self.subTest(stage=stage, failure=failure):
+                    root = self.work / (stage + failure)
+                    root.mkdir()
+                    transfer = grader.GraderTransfer(self.job, time.monotonic() + 10)
+                    transfer.root = root
+                    journal = self.closure(root)
+                    confirm_gate(transfer, journal)
+                    (root / stage).write_bytes(b"output")
+                    transport = Mock()
+
+                    def check():
+                        if (root / "bench.stop").exists():
+                            raise InterruptedError()
+
+                    def revoke(connection):
+                        connection.sock = transport
+                        if failure == "stop":
+                            (root / "bench.stop").touch()
+                        elif failure == "expired":
+                            transfer.grant = {**transfer.grant, "expiresMs": 0}
+                        elif failure == "deadline":
+                            transfer.deadline = 0
+                        else:
+                            (root / "grader.confirm").unlink()
+
+                    transfer.check = check
+                    with patch.object(grader.http.client.HTTPSConnection, "connect", revoke), \
+                         patch.object(grader.http.client.HTTPSConnection, "getresponse", side_effect=EOFError), \
+                         self.assertRaises((InterruptedError, FileNotFoundError, ValueError)):
+                        transfer.store(stage, pin(b"output"), 0, journal.digest)
+                    transport.sendall.assert_not_called()
+
     def test_partial_or_mismatched_download_never_retries(self):
         for index, wrong in enumerate((b"partial transfer", b"changed")):
             with self.subTest(index=index), self.assertRaises(ValueError):
@@ -294,14 +331,18 @@ class Prep(unittest.TestCase):
                      "stages": [{"stage": name, "expectedGitTree": "a" * 40, "script": pin(b"diagnostic")}
                                 for name in ("hidden", "full")]}
 
-    def extract(self):
+    def write_bundle(self):
         plan = json.dumps(self.plan).encode()
         entries = [("./", tarfile.DIRTYPE, b""), ("./plan.json", tarfile.REGTYPE, plan)]
         entries.extend((grader.GRADE_SOURCE + "/" + name, tarfile.DIRTYPE, b"") for name in ("refs", "objects"))
         entries.extend(("./" + name, tarfile.REGTYPE, data) for name, data in self.files.items())
         bundle(self.prep, entries)
+        return pin(plan)
+
+    def extract(self):
+        plan = self.write_bundle()
         with patch.object(grader, "ASTROPY_CONTROLLER", grader.grade_hash(b"controller")):
-            return grader.extract_grade_plan(self.prep, self.root / "files", pin(plan))
+            return grader.extract_grade_plan(self.prep, self.root / "files", plan)
 
     def test_exact_layout(self):
         self.assertEqual(self.extract(), self.plan["stages"])
@@ -390,7 +431,7 @@ class Image(unittest.TestCase):
         self.data["blobs/sha256/" + digest] = raw
         return {"digest": "sha256:" + digest, "size": len(raw), "mediaType": "application/vnd.oci.image." + media}
 
-    def verify(self, wrong=None):
+    def write_image(self, wrong=None):
         config = {"config": self.settings, "os": "linux", "architecture": "amd64",
                   "rootfs": {"type": "layers", "diff_ids": self.diffs}}
         cfg = self.blob(json.dumps(config).encode(), "config.v1+json")
@@ -411,8 +452,115 @@ class Image(unittest.TestCase):
         pins = dict(ASTROPY_MANIFEST=manifest["digest"], ASTROPY_CONFIG=cfg["digest"][7:], ASTROPY_INDEX=grader.grade_hash(index))
         if wrong in pins:
             pins[wrong] = "0" * 64
+        return pins
+
+    def verify(self, wrong=None):
+        pins = self.write_image(wrong)
         with patch.multiple(grader, **pins):
             return grader.verify_grade_image(self.path)
+
+    def test_matching_archive_through_protected_gate_and_post_ack_loss(self):
+        root = self.path.parent
+        self.settings["Env"] = []
+        pins = self.write_image()
+        archive = subprocess.check_output(["/usr/bin/zstd", "-qc", self.path])
+        (root / "archive").write_bytes(archive)
+        self.enterContext(patch.multiple(grader, **pins, ASTROPY_ARCHIVE=grader.grade_hash(archive),
+                                        ASTROPY_BYTES=len(archive), ASTROPY_TAR=pin(self.path.read_bytes()),
+                                        ASTROPY_CONTROLLER=grader.grade_hash(b"controller")))
+        prep = Prep()
+        prep.setUp()
+        self.addCleanup(prep.doCleanups)
+        script = b"tar xOf -; exit 0"
+        for stage in prep.plan["stages"]:
+            stage["script"] = pin(script)
+        plan = prep.write_bundle()
+        payload = prep.prep.read_bytes()
+        (root / "prep").write_bytes(payload)
+        server, job = endpoint(root, {"profile": "astropy-v1", "archive": pin(archive), "prep": pin(payload), "plan": plan})
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.enterContext(patch.dict(os.environ, SSL_CERT_FILE=str(root / "cert")))
+        popen, link, temporary = subprocess.Popen, os.link, tempfile.TemporaryDirectory
+
+        class LocalStage(grader.GradeStage):
+            def __init__(self, *args):
+                super().__init__(*args)
+                (self.group / "cgroup.events").write_text("populated 0\n")
+
+            def command(self, args, uid, env, cwd, target=subprocess.PIPE, prime=False):
+                if args[0] == "/usr/bin/python3":
+                    tree = cwd / self.name
+                    tree.mkdir()
+                    (tree / "output").write_text(self.name)
+                    return script
+                return subprocess.run(args, cwd=cwd, stdout=target, check=True).stdout
+
+            def create(self, approved, diff_ids):
+                assert approved == script.decode() and diff_ids == expected_diffs
+                return "synthetic", "upper"
+
+        def launch(args, **options):
+            if args[0] == "/usr/bin/podman":
+                wrapper = ["/bin/sh", "-c", '"$@"; exit $?', "wrapper"]
+                args = [*wrapper, *wrapper, "/bin/bash", "-c", script.decode()]
+                options["preexec_fn"] = lambda: grader.grade_ptrace(0)
+            return popen(args, **options)
+
+        def observe(witness, pid):
+            role = "grader" if witness.seen else "init"
+            witness.seen[pid] = role
+            witness.record(role, pid, len(witness.seen), "1", "synthetic/" + witness.stage, {},
+                           grader.grade_hash(role.encode()), grader.grade_argv(witness.argv))
+
+        class CloudJournal(Journal):
+            def wait(self, deadline, check):
+                raw = Path(f"bench.{self.seq}").read_bytes()
+                Path("bench.ack").write_text(json.dumps({"seq": self.seq, "digest": grader.grade_hash(raw)}))
+                super().wait(deadline, check)
+                if self.seq == 14 and lose_empty:
+                    (parent / "cgroup.events").write_text("populated 1\n")
+
+        def publish(source, target):
+            link(source, target)
+            if target.name == "grader.readback":
+                readback = json.loads(target.read_bytes())
+                assert readback["digest"] == grader.grade_hash(Path("bench.14").read_bytes())
+                assert readback["phase"] == "readback" and server.requests == ["archive", "prep"]
+                Path("grader.confirm").write_text(json.dumps({**readback, "phase": "confirmed"}))
+
+        expected_diffs = self.diffs
+        self.enterContext(patch.multiple(grader, create=True, Journal=CloudJournal, result=result, GradeStage=LocalStage,
+                                        grade_lock=Mock(), grade_preflight=Mock(), reserve_ids=lambda: 100000))
+        self.enterContext(patch.object(grader.GradeWitness, "observe", observe))
+        self.enterContext(patch.object(subprocess, "Popen", launch))
+        self.enterContext(patch.object(tempfile, "TemporaryDirectory", lambda **kwargs: temporary(dir=root)))
+        self.enterContext(patch.multiple(os, create=True, link=publish, chown=Mock(), setns=Mock()))
+        for lose_empty in (False, True):
+            spool = root / str(lose_empty)
+            spool.mkdir()
+            parent = spool / "parent"
+            parent.mkdir()
+            (parent / "cgroup.events").write_text("populated 0\n")
+            server.requests.clear()
+            with self.subTest(lose_empty=lose_empty), chdir(spool), patch.object(grader, "grade_scope", return_value=parent):
+                answer = grader.supervise_grader(job, time.monotonic() + 60)
+                checkpoint = answer["bench"]
+                self.assertTrue(checkpoint["sealed"])
+                if lose_empty:
+                    self.assertEqual(checkpoint["coverage"], "unknown")
+                    self.assertEqual(json.loads(Path("bench.14").read_bytes())["record"]["event"], "networkDrained")
+                    self.assertFalse(Path("grader.readback").exists())
+                    self.assertEqual(server.requests, ["archive", "prep"])
+                else:
+                    self.assertEqual(answer["state"], "succeeded")
+                    self.assertEqual(checkpoint["seq"], 17)
+                    self.assertEqual(checkpoint["coverage"], "complete")
+                    self.assertGreater(checkpoint["graderTiming"]["chargeableNs"], 0)
+                    self.assertEqual(server.requests, ["archive", "prep", "hidden", "full"])
+                    for name in grader.GRADER_STAGES:
+                        self.assertEqual((root / (name + ".received")).read_bytes(), name.encode())
 
     def test_exact_repeated_layer_and_all_pins(self):
         self.assertEqual(self.verify(), (self.settings, self.diffs))

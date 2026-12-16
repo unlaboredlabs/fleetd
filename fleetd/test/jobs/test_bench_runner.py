@@ -275,6 +275,43 @@ class Runner(unittest.TestCase):
                 self.assertIsNone(lost['exitCode'])
                 self.assertNotIn('graderTiming', lost['bench'])
 
+    def test_grader_heartbeat_cannot_interrupt_publication_or_cancel_cleanup(self):
+        completed = []
+        link = os.link
+
+        def publish(source, target):
+            Path('bench.stop').touch()
+            signal.raise_signal(signal.SIGALRM)
+            link(source, target)
+
+        def run(request, journal, deadline, check, start):
+            with patch.object(os, 'link', publish):
+                journal.emit(dict(event='setup', outcome='succeeded'))
+            try:
+                check()
+            finally:
+                signal.raise_signal(signal.SIGALRM)
+                completed.append('drained')
+
+        with patch.object(runner, 'run_offline_grader', run):
+            answer = runner.supervise_grader(job(), time.monotonic() + 60)
+        self.assertEqual(completed, ['drained'])
+        self.assertEqual(json.loads(Path('bench.2').read_bytes())['record']['cause'], 'cancel')
+        self.assertEqual(answer['bench']['coverage'], 'unknown')
+
+    def test_grader_work_cutoff_is_timeout_but_transport_timeout_is_abort(self):
+        with patch.object(runner, 'GraderTransfer') as transfer:
+            answer = runner.supervise_grader(job(), time.monotonic() + 10)
+            self.assertEqual(answer['state'], 'timed_out')
+            self.assertTrue(answer['bench']['sealed'])
+            self.assertEqual(json.loads(Path('bench.1').read_bytes())['record']['cause'], 'timeout')
+            transfer.return_value.download.assert_not_called()
+            Path('bench.1').unlink()
+            transfer.side_effect = TimeoutError
+            answer = runner.supervise_grader(job(), time.monotonic() + 60)
+            self.assertEqual(answer['state'], 'failed')
+            self.assertEqual(json.loads(Path('bench.1').read_bytes())['record']['cause'], 'abort')
+
     def test_changed_inputs_and_unsupported_starts_are_refused_before_setup(self):
         for field in ('command', 'size', 'timeoutSec', 'setupSha256', 'runtime'):
             with self.assertRaises(ValueError):

@@ -65,10 +65,12 @@ def grade_pin(value, maximum):
     require_grade(type(value["bytes"]) is int and 0 < value["bytes"] <= maximum)
 
 
-def grade_copy(source, target, maximum):
+def grade_copy(source, target, maximum, check=None):
     size = 0
     digest = hashlib.sha256()
     while chunk := source.read(min(1 << 20, maximum + 1 - size)):
+        if check:
+            check()
         size += len(chunk)
         require_grade(size <= maximum)
         digest.update(chunk)
@@ -173,6 +175,10 @@ class GraderTransfer:
         require_grade(remaining > 0 and time.time() * 1000 < self.grant["expiresMs"])
         connection = http.client.HTTPSConnection(self.approval["origin"][8:], timeout=min(20, remaining))
         try:
+            if body is not None:
+                connection.connect()
+                self.verify_confirmation(self.confirmation)
+                self.live()
             connection.request("GET" if body is None else "PUT", f'/v1/grades/{self.grant["id"]}/{slot}', body,
                                {"Authorization": "Bearer " + self.grant["token"], **(headers or {})})
             with connection.getresponse() as response:
@@ -182,7 +188,7 @@ class GraderTransfer:
                     expected = self.descriptor[slot]
                     require_grade(response.getheader("Content-Length") == str(expected["bytes"]))
                     with (self.root / slot).open("xb") as target:
-                        require_grade(grade_copy(response, target, expected["bytes"]) == expected)
+                        require_grade(grade_copy(response, target, expected["bytes"], self.check) == expected)
                 else:
                     data = response.read(16385)
                     require_grade(len(data) <= 16384 and response.getheader("Content-Length") == str(len(data)))
@@ -190,9 +196,12 @@ class GraderTransfer:
         finally:
             connection.close()
 
-    def download(self, root):
+    def download(self, root, check=None):
         self.root = root
+        self.check = check
         for slot in ("archive", "prep"):
+            if check:
+                check()
             self.request(slot)
 
     def store(self, stage, log, code, closure):
@@ -826,18 +835,22 @@ def grade_timing(journal, results, start, budget):
     return {"binding": journal.binding, "closureSha256": journal.digest, "stages": stages, "chargeableNs": total}
 
 
+class GradeWorkTimeout(TimeoutError):
+    pass
+
+
 def run_offline_grader(job, journal, deadline, check, start):
     transfer = GraderTransfer(job, deadline)
 
     def workload_check():
         check()
         if time.monotonic() >= deadline - 30:
-            raise TimeoutError()
+            raise GradeWorkTimeout()
 
     with tempfile.TemporaryDirectory(prefix="offline-", dir="/var/lib") as directory:
         root = Path(directory)
         workload_check()
-        transfer.download(root)
+        transfer.download(root, workload_check)
         workload_check()
         journal.emit({"event": "setup", "outcome": "succeeded"})
         with open("/proc/self/ns/net", "rb") as net, open("/proc/self/ns/mnt", "rb") as mounts:
@@ -862,20 +875,21 @@ def grade_export(transfer, results, journal, check):
 def supervise_grader(job, deadline):
     start = time.monotonic_ns()
     journal = Journal(job["bench"]["binding"], "lifecycle")
+    heartbeat_failed = False
 
     def check():
         if time.monotonic() >= deadline:
             raise TimeoutError()
         if Path("bench.stop").exists():
             raise InterruptedError()
+        require_grade(not heartbeat_failed)
 
     def heartbeat(signum, frame):
+        nonlocal heartbeat_failed
         try:
             Path("heartbeat").touch()
-            check()
-        except Exception:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            raise
+        except OSError:
+            heartbeat_failed = True
 
     answer = result("failed", None, "Offline grader refused.")
     cause = "abort"
@@ -888,8 +902,8 @@ def supervise_grader(job, deadline):
         cause = "exit"
     except InterruptedError:
         cause = "cancel"
-    except TimeoutError:
-        if time.monotonic() >= deadline:
+    except TimeoutError as error:
+        if isinstance(error, GradeWorkTimeout) or time.monotonic() >= deadline:
             cause = "timeout"
             answer = result("timed_out", None, "")
     except Exception:
