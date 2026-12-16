@@ -142,7 +142,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
           if (!task || !sameProject(task.projectRef, r)) {
             throw new ToolError("not_found", `There is no task ${c.taskId} in your bot.`, "Call `agents` without taskId.");
           }
-          const changing = await t.changing(task);
+          const changing = await t.changing(task, agent.kind === "task" && agent.taskId === task.taskId);
           const parts = [listNext(hub, t, r, [task]), changing].filter((p): p is string => p !== undefined);
           const next = parts.length > 0 ? parts.join(" ") : undefined;
           // Its whole result, when the tail cuts it: only this per-task read carries it.

@@ -25,7 +25,7 @@ import type {
 } from "../../shared/contracts.ts";
 import type { HubEvent } from "../../shared/contracts.ts";
 import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_EXACT_REVIEW, CAP_WORKTREE_SETUP } from "../../shared/node_link.ts";
-import type { SessionWorkspace, WorktreeBase, WorktreeSource } from "../../shared/sessions.ts";
+import type { SessionChanges, SessionWorkspace, WorktreeBase, WorktreeSource } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { type LineKind, leadWakes } from "../api/leads.ts";
 import { forTask as claudeForTask, orderRefusal, taskAccountKey } from "../claude_accounts/index.ts";
@@ -79,7 +79,7 @@ import { PortError, portError, type LaunchRequest, workspaceOf } from "./launch.
 export { PortError, portError, type LaunchRequest, type Worktree, workspaceOf } from "./launch.ts";
 
 /** What a finished task thread changed. */
-export type ThreadChanges = { branch?: string; worktreePath?: string; paths: string[] };
+export type ThreadChanges = SessionChanges;
 
 /** A rebuild of a thread's worktree: its source, and when the node did it. */
 export type Rebuilt = [WorktreeSource, string | undefined];
@@ -177,7 +177,7 @@ export interface TaskPorts {
   /** The default branch at `cwd`; undefined when it has no branch with a commit. Throws a PortError. */
   defaultBranch(machineId: MachineId, cwd: string): Promise<string | undefined>;
   /** What the thread changed; undefined when the node could not say. */
-  changes(thread: ThreadRef): Promise<ThreadChanges | undefined>;
+  changes(thread: ThreadRef, detail?: boolean): Promise<ThreadChanges | undefined>;
   /**
    * The PR whose head is `branch` in the repo at `remote`: its open one; else task `taskId`'s newest open one from another
    * of its branches (`writersOpenPr`); else its merged one. Throws a BranchPrError. `confirmed` is told the branch's own
@@ -426,14 +426,16 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         if (out.kind !== "default_branch") throw new PortError(false, "the node sent no default branch");
         return out.branch;
       }),
-    changes: async (thread) => {
+    changes: async (thread, detail) => {
       try {
-        const out = await ex().call(thread.machineId, "read", { op: "changes", sessionId: thread.threadId }, READ_TIMEOUT_MS);
+        const out = await ex().call(thread.machineId, "read", { op: "changes", sessionId: thread.threadId, ...(detail ? { detail } : {}) }, READ_TIMEOUT_MS);
         if (out.kind !== "changes") return undefined;
         return {
           ...(out.branch !== undefined ? { branch: out.branch } : {}),
           ...(out.worktreePath !== undefined ? { worktreePath: out.worktreePath } : {}),
           paths: out.paths,
+          ...(out.diff && { diff: out.diff }),
+          ...(out.upstream && { upstream: out.upstream }),
         };
       } catch {
         return undefined;

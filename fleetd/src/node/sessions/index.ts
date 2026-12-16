@@ -61,6 +61,7 @@ import { shellQuote, writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
+import { changeDetail } from "../worktree/detail.ts";
 import * as clone from "../worktree/clone.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
@@ -1428,18 +1429,23 @@ export class SessionService {
       }
       case "changes": {
         const row = this.#session(c.sessionId);
+        const live = existsSync(row.local.cwd);
+        const dir = live ? row.local.cwd : row.local.workspaceRoot;
+        const head = live ? "HEAD" : row.local.pushedHead;
+        const base = row.local.baseRef ? await worktree.changesBase(row.local.workspaceRoot, row.local.baseRef) : undefined;
+        const detail = call.detail && base && head ? await changeDetail((args) => worktree.git(dir, args), base, head).catch(() => undefined) : undefined;
         let paths: string[] = [];
-        if (existsSync(row.local.cwd)) {
-          const base = row.local.baseRef ? await worktree.changesBase(row.local.workspaceRoot, row.local.baseRef) : undefined;
+        if (detail) paths = detail.paths;
+        else if (live) {
           paths = await worktree.changes(row.local.cwd, base);
-        } else if (row.summary.worktreePath && row.local.baseRef && row.local.pushedHead) {
-          const base = await worktree.changesBase(row.local.workspaceRoot, row.local.baseRef);
+        } else if (row.summary.worktreePath && base && row.local.pushedHead) {
           paths = await worktree.committedChanges(row.local.workspaceRoot, base, row.local.pushedHead);
         }
         return {
           kind: "changes",
           ...(row.summary.branch ? { branch: row.summary.branch } : {}),
           ...(row.summary.worktreePath ? { worktreePath: row.summary.worktreePath } : {}),
+          ...detail,
           paths,
         };
       }
