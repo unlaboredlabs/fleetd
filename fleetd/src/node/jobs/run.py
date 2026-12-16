@@ -1,4 +1,5 @@
 import base64
+from codecs import BOM_UTF8
 from contextlib import nullcontext
 import hashlib
 import json
@@ -27,9 +28,12 @@ def output_tail(output, secret):
         encoded = base64.b64encode(secret)
         wrapped = base64.encodebytes(secret).rstrip(b"\n")
         forms = {secret, encoded, wrapped, wrapped.replace(b"\n", b"\r\n")}
-        text = secret.decode("utf-8", "surrogateescape")
+        text = secret.decode("utf-8-sig", "surrogateescape")
         if all(char.isprintable() or char in "\r\n\t" for char in text):
-            for line in secret.splitlines():
+            lines = secret.splitlines()
+            if secret.startswith(BOM_UTF8):
+                lines.append(lines[0].removeprefix(BOM_UTF8))
+            for line in lines:
                 if line:
                     forms.update((line, base64.b64encode(line)))
         for form in sorted(forms, key=len, reverse=True):
@@ -41,12 +45,12 @@ def output_tail(output, secret):
     return bytes(output[-TAIL:]).decode("utf-8", "replace")
 
 
-def execute(argv, directory, env, deadline, output, keep):
+def execute(argv, directory, env, deadline, output, keep, umask=-1):
     if time.monotonic() >= deadline:
         return None
     with subprocess.Popen(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          start_new_session=True) as child:
+                          start_new_session=True, umask=umask) as child:
         stream = child.stdout.fileno()
         os.set_blocking(stream, False)
         next_beat = 0
@@ -102,7 +106,9 @@ def run():
     temporary = nullcontext(tempfile.mkdtemp(prefix="fleetd-job-", dir="/tmp")) if SPOOL else tempfile.TemporaryDirectory(prefix="fleetd-job-", dir="/tmp")
     with temporary as directory:
         root = Path(directory)
-        inputs = root / "inputs"
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        inputs = private / "inputs"
         inputs.mkdir(mode=0o700)
         for item in job.get("files", []):
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}", item["name"]):
@@ -112,14 +118,14 @@ def run():
                 return result("failed", None, "Input SHA-256 mismatch; nothing ran.")
             with (inputs / item["name"]).open("xb") as target:
                 target.write(data)
-        script = root / "setup"
+        script = private / "setup"
         script.touch(mode=0o600)
         script.write_bytes(setup)
         work = root / "work"
         work.mkdir(mode=0o700)
         env = {"PATH": PATH, "LANG": "C.UTF-8", "HOME": "/root", "FLEETD_INPUT_DIR": str(inputs),
                "FLEETD_WORK_DIR": str(work)}
-        code = execute(["/bin/bash", "-e", str(script)], root, env, deadline, output, keep)
+        code = execute(["/bin/bash", "-e", str(script)], private, env, deadline, output, keep, umask=0o022)
         if code == 0 and time.monotonic() < deadline:
             root.chmod(0o711)
             os.chown(work, 65534, 65534)

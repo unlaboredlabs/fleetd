@@ -49,13 +49,15 @@ test("binary secrets are masked whole without treating incidental bytes as text 
 });
 
 const image = process.env.FLEETD_JOB_TEST_IMAGE;
-const guest = (command: string, timeoutSec: number) => {
+const guest = (command: string, timeoutSec: number, payload = secret) => {
   const setup = `
     test "$(id -u)" = 0
     test -z "$FLEETD_SECRET_FILE$GH_TOKEN$GITHUB_TOKEN$FLEETD_AGENT_KEY$BOT_VALUE"
     test "$(cat "$FLEETD_INPUT_DIR/bundle")" = verified
     echo private > root_output
     mkdir cache; echo private > cache/blob
+    printf '#!/bin/sh\\necho installed\\n' > /usr/local/bin/job-tool
+    chmod +x /usr/local/bin/job-tool
     install -m 644 "$FLEETD_INPUT_DIR/bundle" "$FLEETD_WORK_DIR/shared"
     install -m 600 "$FLEETD_INPUT_DIR/bundle" "$FLEETD_WORK_DIR/private"
   `;
@@ -66,7 +68,7 @@ const guest = (command: string, timeoutSec: number) => {
       python3 -I /runner.py --spool <input.json
       test ! -e input.json && test -f heartbeat && test -z "$(find /tmp -name secret -print)"
     `];
-  return run(args, { setup, setupSha256: sha256(setup), command, timeoutSec, files: [file], secretBase64: secret.toString("base64") });
+  return run(args, { setup, setupSha256: sha256(setup), command, timeoutSec, files: [file], secretBase64: payload.toString("base64") });
 };
 
 test.if(!!image)("root hands only selected outputs to a user that cannot sudo, with no ambient credentials or secret in argv/logs", () => {
@@ -77,6 +79,8 @@ test.if(!!image)("root hands only selected outputs to a user that cannot sudo, w
     test "$(cat shared)" = verified
     test ! -r private && test ! -r ../inputs/bundle || exit 78
     test ! -r ../root_output && test ! -r ../cache/blob || exit 81
+    test ! -r ../private/root_output && test ! -r ../private/cache/blob || exit 82
+    test "$(job-tool)" = installed
     command -v sudo >/dev/null
     if sudo -n true 2>/dev/null; then exit 79; fi
     test "$(stat -c '%a:%u' "$FLEETD_SECRET_FILE")" = "600:$(id -u)"
@@ -88,6 +92,13 @@ test.if(!!image)("root hands only selected outputs to a user that cannot sudo, w
   expect(result).toMatchObject({ state: "failed", exitCode: 23 });
   expect(result.outputTail).toContain("[redacted]");
   expect(result.outputTail).toEndWith("isolated\n");
+}, 20000);
+
+test.if(!!image)("UTF-8 BOM secrets stay masked after text-mode newline normalization", () => {
+  const payload = Buffer.from("\uFEFFone-job-test-canary\r\nsecond-private-line\r\n");
+  const result = guest(`python3 -c 'import os, pathlib; print(pathlib.Path(os.environ["FLEETD_SECRET_FILE"]).read_text())'`, 10, payload);
+  expect(result.state).toBe("succeeded");
+  expect(result.outputTail).toContain("[redacted]");
 }, 20000);
 
 test.if(!!image)("the guest kills a busy command group at the hard deadline and removes the private file", () => {
