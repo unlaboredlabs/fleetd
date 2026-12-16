@@ -1,35 +1,33 @@
 import { expect, test } from "bun:test";
 import { AckFlow, FrameSender, MIN_KBPS } from "../src/hub/browser/flow.ts";
-import { Pacer } from "../src/node/browser/fit.ts";
+import { jpegSize, Pacer } from "../src/node/browser/fit.ts";
 import { jpeg } from "../src/node/desktop/screen.ts";
 import { ScreenLane } from "../src/node/link/screens.ts";
 import { rawBytesOf } from "../src/node/screen/live.ts";
 import { encoderArgs, MAX_KBPS, writeJpeg } from "../src/node/screen/x264.ts";
 
-test("browser JPEG motion trades quality then frame rate for the video ceiling or a slower link", async () => {
+test("browser JPEG motion fits the link without moving clicks and returns to a sharp still", async () => {
   const width = 480;
   const pixels = new Uint8Array(width * width * 4);
   for (let index = 0; index < pixels.length; index++) pixels[index] = (index * 127) ^ (index >> 4);
   const source = await jpeg(pixels, width, width);
   const frame = { sessionId: "devbox", seq: 1, control: "human" as const, width, height: width, jpegB64: Buffer.from(source).toString("base64") };
   let now = 0;
-  const pacer = new Pacer("browser", () => now);
+  const pacer = new Pacer(() => now);
   expect(pacer.wait(undefined)).toBe(0);
-  const fitted = await pacer.fit(undefined, frame);
+  const fitted = await pacer.fit(undefined, frame, true);
   const bytes = Buffer.from(fitted.jpegB64!, "base64").length;
   expect(bytes).toBeLessThan(source.length);
   expect(rawBytesOf(fitted)?.length).toBe(bytes);
+  expect(jpegSize(rawBytesOf(fitted)!)).toEqual([width / 2, width / 2]);
+  expect([fitted.width, fitted.height]).toEqual([width, width]);
   expect(pacer.linkLimited(undefined)).toBe(false);
   expect(pacer.linkLimited(500)).toBe(true);
   expect(pacer.wait(undefined)).toBeCloseTo((bytes * 8) / MAX_KBPS);
   expect(pacer.wait(500)).toBeGreaterThanOrEqual((bytes * 8) / 500);
   now += pacer.wait(undefined);
   expect(pacer.wait(undefined)).toBe(0);
-  now += 1_000;
-  await pacer.fit(undefined, frame);
-  expect(pacer.wait(undefined)).toBeCloseTo(0);
-  await pacer.fit(undefined, frame);
-  expect(pacer.wait(undefined)).toBeCloseTo((bytes * 8) / MAX_KBPS);
+  expect(await pacer.fit(undefined, frame)).toBe(frame);
 });
 
 test("the browser encoder can delimit one JPEG without the next and clocks its rate limit at 60 fps", () => {

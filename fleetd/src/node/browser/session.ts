@@ -22,6 +22,7 @@ const SCREENCAST_START = 10_000;
 /** The live view's frame rate: 60 fps when streaming H.264, 30 fps for JPEG fallback. */
 const LIVE_GAP = 33.333;
 const LIVE_GAP_H264 = 1000 / LIVE_VIDEO_FPS;
+const SETTLE_MS = 200;
 /** A page's HTML past this is cut in the DOM trace. */
 const DOM_MAX_BYTES = 2 << 20;
 /** The longest the session's end waits for the DOM captures queued before it. */
@@ -84,7 +85,10 @@ export class Session implements GuardSession {
   private sent: { at: number; seq: number; encoded: boolean } | undefined;
   private flushTimer: Timer | undefined;
   private fitting: BrowserFrame | undefined;
-  private readonly pacer = new Pacer("browser");
+  private readonly pacer = new Pacer();
+  private sharpenTimer: Timer | undefined;
+  private paintedAt = -Infinity;
+  private motion = false;
   private stopEvents: (() => void) | undefined;
   private ua: UserAgentHandle | undefined;
   private uaSession: string | undefined;
@@ -526,6 +530,7 @@ export class Session implements GuardSession {
 
   /** Sends this session's frames to the hub from now on (a watcher), the newest at once, or no more. */
   setWatcher(watcher: Watcher | undefined): void {
+    clearTimeout(this.sharpenTimer);
     this.watcher = watcher;
     this.encoder?.key();
     if (!watcher) this.encoder?.stop();
@@ -589,14 +594,17 @@ export class Session implements GuardSession {
     return { url: [...shown].slice(0, 2000).join("") };
   }
 
-  private offer(frame: BrowserFrame): void {
+  private offer(frame: BrowserFrame, motion = false): void {
     const w = this.watcher;
     if (!w) return;
     this.fitting = frame;
-    void this.pacer.fit(w.kbps, frame).then((fitted) => {
+    void this.pacer.fit(w.kbps, frame, motion).then((fitted) => {
       if (this.fitting !== frame) return;
       this.fitting = undefined;
       if (this.watcher === w && (!this.sent || this.sent.seq <= frame.seq)) w.send(fitted);
+      if (motion && fitted !== frame && this.watcher === w && this.last === frame) {
+        this.sharpenTimer = setTimeout(() => this.key(), Math.max(SETTLE_MS, this.pacer.wait(w.kbps)));
+      }
       if (this.last && this.last.seq > frame.seq && this.last.seq !== this.sent?.seq) this.schedule();
     });
   }
@@ -616,6 +624,10 @@ export class Session implements GuardSession {
     const css = (key: string, or: number) => (typeof metadata[key] === "number" && (metadata[key] as number) > 0 ? (metadata[key] as number) : or);
     this.pageSize = [css("deviceWidth", width), css("deviceHeight", height)];
     this.last = attachBytes({ sessionId: this.id, seq: this.seq, jpegB64: data, width, height, control: this.controlNow, ...this.frameUrl() }, raw);
+    clearTimeout(this.sharpenTimer);
+    const at = performance.now();
+    this.motion = at - this.paintedAt < SETTLE_MS;
+    this.paintedAt = at;
     if (!this.fitting) this.schedule();
   }
 
@@ -633,18 +645,19 @@ export class Session implements GuardSession {
       // A frame that waits for its turn goes then, unless a newer one went first.
       this.flushTimer ??= setTimeout(() => {
         this.flushTimer = undefined;
-        if (this.last && (!this.sent || this.sent.seq < this.last.seq)) this.sendNewest();
+        if (this.last && (!this.sent || this.sent.seq < this.last.seq)) this.sendNewest(this.motion);
       }, due - now);
       return;
     }
-    this.sendNewest();
+    this.sendNewest(this.motion);
   }
 
-  private sendNewest(): void {
+  private sendNewest(motion = false): void {
     const w = this.watcher;
     const last = this.last;
     if (!w || !last) return;
     clearTimeout(this.flushTimer);
+    clearTimeout(this.sharpenTimer);
     this.flushTimer = undefined;
     // Stream H.264 whenever every watcher decodes it (~10x less bandwidth than MJPEG at 60 fps); falls back to JPEG
     // automatically if the encoder isn't ready yet or fails.
@@ -654,7 +667,7 @@ export class Session implements GuardSession {
     if (!encoded) this.encoder?.stop();
     // Chrome makes its screencast at the rate the page paints, which nothing here holds.
     perf.note(this.id, { encoder: encoded ? "x264" : "jpeg" });
-    if (!encoded) this.offer(last);
+    if (!encoded) this.offer(last, motion);
     this.sent = { at: performance.now(), seq: last.seq, encoded };
   }
 
@@ -777,6 +790,7 @@ export class Session implements GuardSession {
     this.ua = undefined;
     clearTimeout(this.flushTimer);
     clearInterval(this.ticker);
+    clearTimeout(this.sharpenTimer);
     this.watcher = undefined;
     const drop = this.dropDriver;
     this.dropDriver = undefined;
