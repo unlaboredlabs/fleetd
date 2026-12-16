@@ -109,7 +109,7 @@ test("a bot variable reaches only the requesting job; not another bot or a later
   await service.run(PROJECT, request);
   await service.run(PROJECT, spec);
   expect(received).toEqual([sha256(value), undefined]);
-  expect(JSON.stringify(kit.hub.db.all("SELECT * FROM jobs"))).not.toContain(value);
+  expect(JSON.stringify(kit.hub.db.all("SELECT * FROM model_free_jobs"))).not.toContain(value);
 });
 
 test("CLI verifies setup inputs and seals binary producer bytes before any hub call carrying them", async () => {
@@ -134,7 +134,7 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
     const { job } = await cli(...args, "--input", `${file}:${sha256("archive")}`) as JobOutput;
     expect(frames[1]).toMatchObject({ timeoutSec: 7200, files: [{ name: "payload", sha256: sha256("archive"), data: "YXJjaGl2ZQ==" }] });
     expect(received).toEqual([sha256(privateBytes)]);
-    const trace = JSON.stringify([args, frames, job, hub.db.all("SELECT * FROM jobs")]);
+    const trace = JSON.stringify([args, frames, job, hub.db.all("SELECT * FROM model_free_jobs")]);
     expect(trace).not.toContain("one-job-test-canary");
     expect(trace).not.toContain(privateBytes.toString("base64"));
     expect(hub.db.all("SELECT * FROM vault_items")).toBeEmpty();

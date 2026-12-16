@@ -52,7 +52,7 @@ export class Jobs {
 
   show(project: ProjectRef, jobId: string): JobRecord {
     const row = this.hub.db.conn.query<JobRecord, string[]>(
-      `SELECT ${fields} FROM jobs WHERE machine_id = ? AND project_id = ? AND job_id = ?`,
+      `SELECT ${fields} FROM model_free_jobs WHERE machine_id = ? AND project_id = ? AND job_id = ?`,
     ).get(project.machineId, project.projectId, jobId);
     if (!row) throw new ToolError("not_found", "No such job in this bot.");
     return row;
@@ -60,7 +60,7 @@ export class Jobs {
 
   list(project: ProjectRef): JobRecord[] {
     return this.hub.db.all<JobRecord>(
-      `SELECT ${fields} FROM jobs WHERE machine_id = ? AND project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 50`,
+      `SELECT ${fields} FROM model_free_jobs WHERE machine_id = ? AND project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 50`,
       [project.machineId, project.projectId],
     );
   }
@@ -74,7 +74,7 @@ export class Jobs {
     const secret = sealedSecret ? openRawToHub(this.hub, sealedSecret) : secretName ? variable(this.hub, project, secretName, jobId) : undefined;
     try {
       const now = this.hub.clock.now();
-      this.hub.db.conn.query(`INSERT INTO jobs(job_id, machine_id, project_id, state, size, created_at, deadline_ms)
+      this.hub.db.conn.query(`INSERT INTO model_free_jobs(job_id, machine_id, project_id, state, size, created_at, deadline_ms)
         VALUES (?, ?, ?, 'starting', ?, ?, ?)`).run(jobId, project.machineId, project.projectId, input.size, isoMs(now), now + input.timeoutSec * 1000);
       try {
         await this.port.launch(project, jobId, input, secret);
@@ -89,7 +89,7 @@ export class Jobs {
   }
 
   started(jobId: string): void {
-    this.hub.db.conn.query("UPDATE jobs SET state = 'running', started_at = ? WHERE job_id = ? AND state = 'starting'")
+    this.hub.db.conn.query("UPDATE model_free_jobs SET state = 'running', started_at = ? WHERE job_id = ? AND state = 'starting'")
       .run(isoMs(this.hub.clock.now()), jobId);
   }
 
@@ -100,7 +100,7 @@ export class Jobs {
   }
 
   async finish(jobId: string, result: JobResult | { state: "cancelled"; exitCode: null; outputTail: "" }): Promise<void> {
-    const row = this.hub.db.conn.query<Target, (string | number | null)[]>(`UPDATE jobs
+    const row = this.hub.db.conn.query<Target, (string | number | null)[]>(`UPDATE model_free_jobs
       SET state = ?, stopped_at = ?, exit_code = ?, output_tail = ? WHERE job_id = ? AND stopped_at IS NULL RETURNING ${target}`)
       .get(result.state, isoMs(this.hub.clock.now()), result.exitCode, result.outputTail.slice(-16384), jobId);
     if (row) await this.release(row);
@@ -111,7 +111,7 @@ export class Jobs {
     this.releasing.add(jobId);
     try {
       const cost = await this.port.release(project, jobId);
-      this.hub.db.conn.query("UPDATE jobs SET released = 1, cost_usd = ? WHERE job_id = ?").run(cost, jobId);
+      this.hub.db.conn.query("UPDATE model_free_jobs SET released = 1, cost_usd = ? WHERE job_id = ?").run(cost, jobId);
     } catch {
       console.warn(`Could not release job ${jobId}; will retry.`);
     } finally {
@@ -120,7 +120,7 @@ export class Jobs {
   }
 
   async sweep(): Promise<void> {
-    const due = this.hub.db.all<Target & { stopped: number }>(`SELECT ${target}, stopped_at IS NOT NULL AS stopped FROM jobs
+    const due = this.hub.db.all<Target & { stopped: number }>(`SELECT ${target}, stopped_at IS NOT NULL AS stopped FROM model_free_jobs
       WHERE released = 0 AND (stopped_at IS NOT NULL OR deadline_ms <= ?)`, [this.hub.clock.now()]);
     await Promise.all(due.map(({ stopped, ...row }) => stopped ? this.release(row) : this.finish(row.jobId, timeout)));
   }
