@@ -51,7 +51,8 @@ export async function codeQuestion(cwd: string, symbol: unknown): Promise<ToolRe
   if (typeof symbol !== "string" || !symbol.trim() || symbol.length > 128 || /[\0\n\r]/.test(symbol)) return errorResult("Use one literal symbol or phrase (1–128 characters).");
   const head = await read(cwd, "git", ["rev-parse", "--verify", "HEAD"]);
   const search = ["--exclude-standard", "--no-textconv", "--no-color", "--threads=2", "-nIzF", "-e", symbol, "--"];
-  const output = await read(cwd, "git", ["grep", "--untracked", ...search]);
+  const exact = /^\w+$/.test(symbol) ? ["-w"] : [];
+  const output = await read(cwd, "git", ["grep", "--untracked", ...exact, ...search]);
   const groups: Record<ReturnType<typeof group>, Hit[]> = { definitions: [], callers: [], tests: [], references: [] };
   for (const hit of hits(output ?? "")) {
     const bucket = groups[group(hit, symbol)];

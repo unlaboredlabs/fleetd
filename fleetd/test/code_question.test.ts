@@ -38,7 +38,7 @@ test("worker MCP searches the pinned checkout, including dirty callers and new t
     writeFileSync(join(checkout, "a.ts"), "export function lookup() {}\n");
     git("add", "a.ts");
     git("commit", "-qm", "Introduce lookup");
-    writeFileSync(join(checkout, "a.ts"), "export function lookup() {}\nlookup();\n");
+    writeFileSync(join(checkout, "a.ts"), "export function lookup() {}\nlookup();\nlookupOptions();\n");
     writeFileSync(join(checkout, "a.test.ts"), "lookup();\n".repeat(500));
     const deps: LeadDeps = { cwd: process.cwd(), checkout, thread: undefined, pwd: undefined, sock: undefined, send: async () => { throw new Error("unexpected call"); } };
     const list = { id: 1, method: "tools/list" };
@@ -49,6 +49,7 @@ test("worker MCP searches the pinned checkout, including dirty callers and new t
     const reply = JSON.stringify(await handle("worker", { id: 2, method: "tools/call", params }, deps));
     for (const part of ["definitions:", "a.ts:1", "Introduce lookup", "callers:", "a.ts:2", "uncommitted", "tests:", "a.test.ts:1"]) expect(reply).toContain(part);
     expect(reply).not.toContain("a.test.ts:7");
+    expect(reply).not.toContain("lookupOptions");
     writeFileSync(join(checkout, "a.ts"), "lookup = 42\n");
     expect(JSON.stringify(await codeQuestion(checkout, "lookup"))).not.toContain("Introduce lookup");
   } finally {
