@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, Mock, patch
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 import bench_lifecycle as lifecycle
+import bench_lifecycle_linux as linux
 from bench_lifecycle_linux import prompt_input
 from bench_lifecycle_revision import collect
 import bench_lifecycle_rounds as rounds
@@ -23,6 +24,46 @@ ROOT = Path(__file__).resolve().parent
 FIXTURE = ROOT / 'fixtures/rounds'
 sys.path.insert(0, str(ROOT.parents[1] / 'fleetd/src/node/jobs'))
 from bench_journal import Journal, encoded
+
+
+class RunnerTest(unittest.TestCase):
+    def test_isolated_runner_loads_both_pinned_round_modules(self):
+        subprocess.run([sys.executable, '-IB', '-c', '''
+import json, runpy, sys
+from pathlib import Path
+root = Path.cwd()
+runner = runpy.run_path(str(root.parents[1] / 'fleetd/test/jobs/test_bench_runner.py'))['runner']
+runner.BENCH_BASE = root
+runner.protected = lambda path: None
+approval = json.loads((root / 'lifecycle_approval_v8.json').read_bytes())
+command = runner.encoded(approval['command']).decode()
+names = ('bench_native_linux', 'bench_duplex', 'bench_model_http', 'bench_lifecycle_linux',
+         'bench_lifecycle', 'bench_lifecycle_rounds', 'bench_lifecycle_revision')
+pins = {name + '.py': runner.sha256_file(root / (name + '.py')) for name in names}
+assert sys.flags.isolated and str(root) not in sys.path
+launch = runner.connected_launcher(approval['manifest'], pins, command)
+from bench_lifecycle_rounds import RoundBridge, run_rounds
+from bench_lifecycle_revision import collect
+assert launch.__name__ == 'run_lifecycle' and all(map(callable, (RoundBridge, run_rounds, collect)))
+'''], cwd=ROOT, check=True)
+
+    def test_only_round_tool_creates_collector_readable_files_and_spool_stays_private(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for dynamic, mode in ((True, 0o644), (False, 0o600)):
+            output = root / ('round' if dynamic else 'fixed')
+            child = os.fork()
+            if not child:
+                try:
+                    linux.ENTRY = sys.executable
+                    args = ['-IB', '-c', 'import sys; open(sys.argv[1], "wb").close()', str(output)]
+                    linux.exec_tool(dict(rounds=dynamic, args=args, env={}))
+                finally:
+                    os._exit(127)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
+            self.assertEqual(output.stat().st_mode & 0o777, mode)
+        Journal({}, 'lifecycle', root).emit(dict(event='setup'))
+        self.assertEqual((root / 'bench.1').stat().st_mode & 0o777, 0o600)
 
 
 class RevisionTest(unittest.TestCase):

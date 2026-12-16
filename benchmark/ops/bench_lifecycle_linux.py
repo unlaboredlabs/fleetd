@@ -45,6 +45,12 @@ def workload(plan):
     os.chroot(root)
     os.chdir('/work')
     drop(plan['uid'], plan['gid'])
+    exec_tool(plan)
+
+
+def exec_tool(plan):
+    if plan['rounds']:
+        os.umask(0o022)
     os.execve(ENTRY, [ENTRY, *plan['args']], dict(ENV, HOME='/home', TMPDIR='/tmp', **plan['env']))
 
 
@@ -113,7 +119,7 @@ def launch(leaf, net, plan, check, started, attempt=None):
             if attempt:
                 streams[stack.enter_context(process.stdout)] = attempt.stdout
                 streams[stack.enter_context(process.stderr)] = attempt.stderr
-            local.sendall(json.dumps(plan).encode())
+            local.sendall(json.dumps(dict(plan, rounds=attempt is not None)).encode())
             pid = int(receive())
             pidfd = os.pidfd_open(pid)
             try:

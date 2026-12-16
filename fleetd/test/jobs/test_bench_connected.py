@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from test_bench_runner import job, runner, sha
 
 
-def approved(native, online=True):
+def approved(native, online=True, rounds=False):
     request = job(native)
     manifest = request['bench']['manifest']
     binding = request['bench']['binding']
@@ -25,8 +25,13 @@ def approved(native, online=True):
     if native:
         modules.extend(('bench_native_host.py', 'bench_native.py'))
     else:
+        profile = 'connected-lifecycle-rounds-v1' if rounds else 'connected-lifecycle-v1'
+        request['command'] = runner.encoded(dict(profile=profile)).decode()
+        manifest['commandSha256'] = sha(request['command'])
         integrity['imageSha256'] = sha('image')
         modules.extend(('bench_lifecycle.py', 'bench_lifecycle_linux.py'))
+        if rounds:
+            modules.extend(('bench_lifecycle_rounds.py', 'bench_lifecycle_revision.py'))
     if online:
         integrity.update(relayId='qa', relay=dict(origin='https://relay.invalid', tlsSpkiSha256=[sha('tls')],
                                                   publicKey=base64.b64encode(bytes(32)).decode()))
@@ -59,8 +64,8 @@ class Connected(unittest.TestCase):
         self.enterContext(patch.object(os, 'geteuid', return_value=0))
         self.enterContext(patch.object(threading, 'Thread'))
 
-    def dispatch(self, native, online):
-        request = approved(native, online)
+    def dispatch(self, native, online, rounds=False):
+        request = approved(native, online, rounds)
         manifest = request['bench']['manifest']
 
         def launch(group, actual, journal, deadline, cancelled, authorization):
@@ -82,7 +87,7 @@ class Connected(unittest.TestCase):
         emit = runner.Journal.emit
         with patch.object(runner, 'connected_launcher', return_value=launch) as loader, patch.object(runner.Journal, 'emit', persist):
             answer = runner.supervise(request, 120)
-        loader.assert_called_once_with(manifest, request['connected']['approval']['modules'])
+        loader.assert_called_once_with(manifest, request['connected']['approval']['modules'], request['command'])
         self.assertEqual(answer['state'], 'succeeded')
         self.assertIsNone(answer['exitCode'])
         self.assertEqual(answer['bench']['digest'], hashlib.sha256(Path('bench.2').read_bytes()).hexdigest())
@@ -96,6 +101,27 @@ class Connected(unittest.TestCase):
 
     def test_allowed_lifecycle(self):
         self.dispatch(False, True)
+
+    def test_allowed_rounds(self):
+        self.dispatch(False, True, rounds=True)
+
+    def test_round_modules_required_only_for_approved_rounds(self):
+        for name in ('bench_lifecycle_rounds.py', 'bench_lifecycle_revision.py'):
+            request = approved(False, rounds=True)
+            del request['connected']['approval']['modules'][name]
+            with self.assertRaises(ValueError):
+                runner.validate_bench(request)
+        for native in (True, False):
+            request = approved(native)
+            request['connected']['approval']['modules'].update({
+                'bench_lifecycle_rounds.py': sha('rounds'), 'bench_lifecycle_revision.py': sha('revision')})
+            with self.assertRaises(ValueError):
+                runner.validate_bench(request)
+        request = approved(False)
+        request['command'] = approved(False, rounds=True)['command']
+        request['connected']['approval']['modules'] = approved(False, rounds=True)['connected']['approval']['modules']
+        with self.assertRaisesRegex(ValueError, 'does not match approval'):
+            runner.validate_bench(request)
 
     def test_no_private_approval_or_wrong_key_binding_or_inputs_never_launch(self):
         with patch.object(runner, 'connected_launcher') as loader:
@@ -184,6 +210,6 @@ class Connected(unittest.TestCase):
             with patch.dict(sys.modules), patch.object(runner, 'BENCH_BASE', Path.cwd()), \
                  patch.object(runner, 'sys', Mock(version_info=(3, 12), modules=sys.modules)):
                 with self.assertRaises(ValueError):
-                    runner.connected_launcher(manifest, {**pins, 'bench_duplex.py': sha('different')})
+                    runner.connected_launcher(manifest, {**pins, 'bench_duplex.py': sha('different')}, request['command'])
                 self.assertNotIn('bench_native_linux', sys.modules)
-                self.assertEqual(runner.connected_launcher(manifest, pins), 'bench_' + manifest['mode'])
+                self.assertEqual(runner.connected_launcher(manifest, pins, request['command']), 'bench_' + manifest['mode'])

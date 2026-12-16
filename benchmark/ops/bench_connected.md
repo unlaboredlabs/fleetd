@@ -48,6 +48,10 @@ basenames under `/opt/fleetd-bench`, each pinned by lowercase SHA-256:
 - Always `bench_native_linux.py`.
 - Native adds `bench_native.py` (also `gateSha256`) and `bench_native_host.py`.
 - Lifecycle adds `bench_lifecycle.py` and `bench_lifecycle_linux.py`.
+- Only the approved [v8 rounds](bench_job_contract_v8.md) command adds
+  `bench_lifecycle_rounds.py` and `bench_lifecycle_revision.py`. The v8 tool
+  child uses umask 022 so the separate QA collector can read its work.
+  The supervisor and private journal retain umask 077.
 - Online adds `bench_duplex.py` and `bench_model_http.py`.
 
 Use the existing isolated root `--spool` invocation in the size-limited

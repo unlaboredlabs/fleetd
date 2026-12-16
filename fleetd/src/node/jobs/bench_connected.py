@@ -11,14 +11,19 @@ def require_connected(condition):
         raise ValueError('Protected Bench job refused.')
 
 
-def connected_modules(manifest):
+def connected_modules(manifest, command):
     names = ['bench_native_linux']
     if manifest['integrity']['relayId'] is not None:
         names.extend(('bench_model_http', 'bench_duplex'))
     if manifest['mode'] == 'native':
         names.extend(('bench_native_host', 'bench_native'))
     else:
+        plan = json.loads(command)
+        require_connected(encoded(plan) == command.encode() and
+                          plan['profile'] in ('connected-lifecycle-v1', 'connected-lifecycle-rounds-v1'))
         names.extend(('bench_lifecycle_linux', 'bench_lifecycle'))
+        if plan['profile'] == 'connected-lifecycle-rounds-v1':
+            names.extend(('bench_lifecycle_rounds', 'bench_lifecycle_revision'))
     return names
 
 
@@ -61,12 +66,13 @@ def validate_connected(job, binding, manifest):
                           all(re.fullmatch('[a-f0-9]{64}', pin) for pin in pins) and
                           len(key) == 32 and base64.b64encode(key).decode() == relay['publicKey'])
     modules = approval['modules']
-    require_connected(set(integrity) == fields and set(modules) == {name + '.py' for name in connected_modules(manifest)})
+    expected = connected_modules(manifest, job['command'])
+    require_connected(set(integrity) == fields and set(modules) == {name + '.py' for name in expected})
     if native:
         require_connected(len(manifest['projects']) == 1 and modules['bench_native.py'] == manifest['gateSha256'])
 
 
-def connected_launcher(manifest, pins):
+def connected_launcher(manifest, pins, command):
     require_connected(sys.flags.isolated and sys.version_info >= (3, 12))
     for path in (BENCH_BASE.parent, BENCH_BASE):
         protected(path)
@@ -75,7 +81,7 @@ def connected_launcher(manifest, pins):
         protected(policy)
         require_connected(json.loads(policy.read_bytes())['toolImageSha256'] == manifest['integrity']['imageSha256'])
     sources = {}
-    for name in connected_modules(manifest):
+    for name in connected_modules(manifest, command):
         path = BENCH_BASE / (name + '.py')
         protected(path)
         require_connected(name not in sys.modules and path.is_file())
@@ -127,7 +133,7 @@ def supervise_connected(job, deadline):
     watcher.start()
     try:
         group = connected_group(job['size'])
-        launch = connected_launcher(manifest, control['approval']['modules'])
+        launch = connected_launcher(manifest, control['approval']['modules'], job['command'])
         require_connected(time.monotonic() < deadline and not cancelled.is_set() and not (directory / 'bench.stop').exists())
         checkpoint = launch(group, manifest, journal, deadline, cancelled, control.get('authorization'))
         require_connected(not cancelled.is_set() and not (directory / 'bench.stop').exists() and time.monotonic() < deadline and
