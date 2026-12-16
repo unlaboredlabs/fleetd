@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { handle, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
 import { codeQuestion } from "../src/cli/agent_mcp/code_question.ts";
 import { projectSettings } from "../src/hub/projects/settings.ts";
-import { writerBase, writerRule } from "../src/shared/lean_writer.ts";
+import { mcpServers } from "../src/node/runner/antigravity_spec.ts";
+import { fleetdServer } from "../src/node/sessions/index.ts";
+import { CODE_CHECKOUT, writerBase, writerRule } from "../src/shared/lean_writer.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
 test("the bot override takes precedence; only writers get the checkout rule", async () => {
@@ -24,6 +26,22 @@ test("the bot override takes precedence; only writers get the checkout rule", as
     expect(writerBase(reader?.request.systemPrompt)).toBeUndefined();
   } finally {
     kit.hub.shutdown.abort();
+  }
+});
+
+test("the worker MCP keeps lookup through Claude's prompt-file fallback and ACP conversion", async () => {
+  const local = { cwd: "/checkout", branch: "writer", systemPrompt: writerRule("main", "1") };
+  const entry = fleetdServer(["fleetd"], "worker", "sock", "thread", local)!;
+  const config = JSON.stringify({ mcpServers: { fleetd: entry } });
+  const [acp] = mcpServers(config) as { env: { name: string; value: string }[] }[];
+  const checkouts = [entry.env[CODE_CHECKOUT], acp!.env.find(pair => pair.name === CODE_CHECKOUT)?.value];
+  for (const checkout of checkouts) {
+    expect(checkout).toBe(local.cwd);
+    const list = await handle("worker", { id: 1, method: "tools/list" }, { checkout, cwd: "/", thread: undefined, pwd: undefined, sock: undefined, send: async () => ({}) });
+    expect(JSON.stringify(list)).toContain("code_question");
+  }
+  for (const disabled of [{ ...local, branch: undefined }, { ...local, systemPrompt: "" }]) {
+    expect(fleetdServer(["fleetd"], "worker", "sock", "thread", disabled)!.env).not.toHaveProperty(CODE_CHECKOUT);
   }
 });
 
