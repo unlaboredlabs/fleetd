@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
 import { checkOutputs, recordOutputs } from "../../src/node/worktree/outputs.ts";
@@ -236,6 +236,47 @@ test("a retained shared clone keeps its sibling object store and unpublished par
     storage.claim(scratch, "scratch", "session:ended");
     await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
     expect(git("-C", saved, "log", "--format=%s")).toBe("wip\nlocal\nupstream");
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test.each(["git-new-workdir", "nested objects", "chained links"])("a retained checkout keeps Git data symlinked into a sibling (%s)", async (layout) => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const scratch = join(home.dir, "scratch");
+  const repo = join(scratch, "checkout");
+  const shared = join(scratch, "shared");
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@devbox.test", ...args]);
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  try {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(shared);
+    git("init", "-qb", "main");
+    git("commit", "--allow-empty", "-qm", "unpublished");
+    const linked = layout === "chained links" ? join(scratch, "alias") : shared;
+    if (linked !== shared) symlinkSync("shared", linked);
+    const entries = layout === "nested objects" ? [`objects/${git("rev-parse", "HEAD").slice(0, 2)}`] : ["objects", "refs", "config"];
+    for (const name of entries) {
+      const source = join(repo, ".git", name);
+      renameSync(source, join(shared, basename(name)));
+      symlinkSync(relative(dirname(source), join(linked, basename(name))), source);
+    }
+    writeFileSync(join(scratch, "build.log"), "old");
+    writeFileSync(join(repo, "draft"), "only copy");
+    git("add", "draft");
+    expect(git("log", "-1", "--format=%s")).toBe("unpublished");
+    storage.claim(scratch, "scratch", "session:ended");
+    await expect(storage.dropScratch("session:ended")).rejects.toThrow("verified backup");
+    expect(git("log", "-1", "--format=%s")).toBe("unpublished");
+    expect(git("show", ":draft")).toBe("only copy");
+    expect(existsSync(join(scratch, "build.log"))).toBe(layout === "chained links");
   } finally {
     await storage.close();
     db.close();
