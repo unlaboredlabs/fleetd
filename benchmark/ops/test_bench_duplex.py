@@ -65,6 +65,7 @@ class RelayTest(unittest.TestCase):
         self.interval = 'interval'
         self.upgraded, self.stopped, self.beat = threading.Event(), threading.Event(), threading.Event()
         self.uploaded = threading.Event()
+        self.second_beat, self.blocked = threading.Event(), threading.Event()
         self.errors = []
         self.addCleanup(self.assertEqual, self.errors, [])
         self.fault = None
@@ -98,8 +99,9 @@ class RelayTest(unittest.TestCase):
                 envelope['seq'] += 1
             if self.fault == 'early':
                 envelope['ack'] = 0
-            if self.fault == 'silent' and kind == 'heartbeat':
-                return
+            if kind == 'heartbeat':
+                if self.fault == 'silent' or (self.fault == 'credit' and not self.blocked.is_set()):
+                    return
             self.responses.append(envelope)
             ws.send(json.dumps(envelope))
 
@@ -119,7 +121,7 @@ class RelayTest(unittest.TestCase):
             return chunk['record']
 
         active, retired, pending = {}, set(), []
-        verified = None
+        verified = delayed = None
         try:
             while True:
                 try:
@@ -136,14 +138,27 @@ class RelayTest(unittest.TestCase):
                     self.assertEqual(data, dict(self.job, scope=SCOPE))
                     attest('ready')
                 elif kind == 'heartbeat':
+                    if self.beat.is_set():
+                        self.second_beat.set()
                     self.beat.set()
+                    if self.fault == 'credit' and pending:
+                        self.assertEqual(self.kinds()[-1], 'requestEnd')
+                        self.blocked.set()
+                    if delayed and message['ack'] >= delayed[2]:
+                        self.assertEqual(self.kinds()[-1], delayed[0])
+                        send(delayed[1], delayed[3])
+                        delayed = None
                     send('heartbeat', {})
                 elif kind == 'assign':
                     assignment = readback(data, 'modelAssigned')
                     self.assertEqual(dict(assignment, digest=data['digest'], seq=data['seq']), dict(data, event='modelAssigned'))
                     self.assertNotIn(data['dispatchId'], retired)
                     active[data['dispatchId']] = data
-                    send('assigned', data)
+                    if self.fault == 'async':
+                        send('heartbeat', {})
+                        delayed = (kind, 'assigned', len(self.responses), data)
+                    else:
+                        send('assigned', data)
                 elif kind == 'request':
                     assignment = active[data['dispatchId']]
                     for field in ('sessionId', 'model', 'effort'):
@@ -154,7 +169,7 @@ class RelayTest(unittest.TestCase):
                 elif kind == 'requestEnd':
                     pending.append(data['id'])
                     self.uploaded.set()
-                    if self.fault == 'hold' or (self.fault == 'pair' and len(pending) == 1):
+                    if self.fault in ('hold', 'credit') or (self.fault == 'pair' and len(pending) == 1):
                         continue
                     while pending:
                         number = pending.pop()
@@ -165,6 +180,8 @@ class RelayTest(unittest.TestCase):
                             send('body', dict(id=number, bytes=encoded(part)))
                         send('responseEnd', dict(id=number))
                 elif kind == 'cancel':
+                    if self.fault == 'credit':
+                        self.assertTrue(self.blocked.is_set())
                     pending.remove(data['id'])
                     send('responseEnd', data)
                 elif kind == 'retire':
@@ -176,7 +193,11 @@ class RelayTest(unittest.TestCase):
                     self.assertFalse(active)
                     self.assertEqual(readback(data, 'empty')['populated'], 0)
                     verified = dict(seq=data['seq'], digest=data['digest'])
-                    send('verified', dict(verified, digest='0' * 64) if self.fault == 'readback' else verified)
+                    if self.fault == 'async':
+                        send('heartbeat', {})
+                        delayed = (kind, 'verified', len(self.responses), verified)
+                    else:
+                        send('verified', dict(verified, digest='0' * 64) if self.fault == 'readback' else verified)
                 elif kind == 'drain':
                     self.assertEqual(data, verified)
                     attest('drained')
@@ -275,9 +296,32 @@ class RelayTest(unittest.TestCase):
     def test_idle_heartbeat_required(self):
         self.fault = 'silent'
         self.start()
-        self.assertTrue(self.stopped.wait(7))
-        self.assertTrue(self.beat.is_set())
+        self.assertTrue(self.second_beat.wait(4))
+        self.bridge.check()
+        self.assertTrue(self.stopped.wait(5))
         self.assertRaises(RuntimeError, self.bridge.check)
+
+    def test_transport_ack_does_not_authorize_assignment_or_drain(self):
+        self.fault = 'async'
+        self.start()
+        self.session()
+        self.assertIn('assigned', [reply['type'] for reply in self.responses])
+        self.bridge.fence()
+        self.bridge.drain(self.empty())
+        self.assertEqual(self.kinds(), ['hello', 'assign', 'retire', 'closure', 'drain'])
+
+    def test_cancel_needs_stream_credit_but_heartbeat_does_not(self):
+        self.start()
+        self.session()
+        self.fault = 'credit'
+        payload = dict(REQUEST, input='x' * (61 * 32768))
+        with ThreadPoolExecutor(1) as pool:
+            request = pool.submit(self.http, payload=payload)
+            self.assertTrue(self.uploaded.wait(3))
+            self.bridge.fence()
+            self.assertRaises(OSError, request.result)
+        self.assertEqual(self.kinds().count('body'), 62)
+        self.assertEqual(self.kinds()[-3:], ['requestEnd', 'cancel', 'retire'])
 
     def test_sequence_gap(self):
         self.fault = 'gap'

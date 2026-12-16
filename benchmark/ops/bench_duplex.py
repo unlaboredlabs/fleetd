@@ -168,13 +168,11 @@ class Bridge:
         self.inbound = 0
         await self.ws.send(text)
 
-    async def _control(self, kind, data, reply):
+    async def _control(self, kind, data, reply, echo=None):
         require(self.pending is None)
-        self.pending = (reply, self.seq + 1)
+        self.pending = (reply, self.seq + 1, echo)
         await self._send(kind, data)
         await self._wait(lambda: self.pending is None)
-        if reply in ('assigned', 'verified'):
-            require(type(self.reply['seq']) is int)
         return self.reply
 
     def _attestation(self, phase, data):
@@ -200,7 +198,6 @@ class Bridge:
                 self.sent.popleft()
             while self.window and self.window[0] <= ack:
                 self.window.popleft()
-            self.ack, self.received = ack, seq
             if kind == 'heartbeat':
                 require(not data)
                 self.peer = time.monotonic()
@@ -210,8 +207,14 @@ class Bridge:
                 self._response(kind, data)
             else:
                 require(self.pending and self.pending[0] == kind and ack >= self.pending[1])
-                self.reply = self._attestation(kind, data) if kind in ('ready', 'drained') else data
+                echo = self.pending[2]
+                if echo is None:
+                    self.reply = self._attestation(kind, data)
+                else:
+                    require(data == echo and ('seq' not in data or type(data['seq']) is int))
+                    self.reply = data
                 self.pending = None
+            self.ack, self.received = ack, seq
             self.changed.set()
             if kind == 'drained':
                 self.state = 'drained'
@@ -305,7 +308,7 @@ class Bridge:
         assignment = dict(sessionId=session, dispatchId=dispatch, api=api, model=model, effort=NATIVE[2])
         ref = await self._committed(seq, dict(assignment, event='modelAssigned'))
         data = dict(assignment, **ref)
-        require(await self._control('assign', data, 'assigned') == data)
+        await self._control('assign', data, 'assigned', data)
         require(self.state == 'active')
         self.used.add(dispatch)
         token, clients = secrets.token_urlsafe(32), set()
@@ -406,7 +409,7 @@ class Bridge:
         await self._wait(lambda: not any(client.assignment['dispatchId'] == key[1]
                                          for client in self.streams.values()))
         data = dict(sessionId=key[0], dispatchId=key[1])
-        require(await self._control('retire', data, 'retired') == data)
+        await self._control('retire', data, 'retired', data)
 
     def fence(self):
         self._call(self._fence)
@@ -424,7 +427,7 @@ class Bridge:
         require(self.state == 'fenced' and not self.sessions and not self.streams)
         ref = await self._committed(seq, dict(self._record('empty'), populated=0))
         closure = dict(self.hello, intervalId=self.interval, **ref)
-        require(await self._control('closure', closure, 'verified') == ref)
+        await self._control('closure', closure, 'verified', ref)
         result = await self._control('drain', ref, 'drained')
         await self.ws.close()
         return result
