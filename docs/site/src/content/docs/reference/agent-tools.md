@@ -77,7 +77,7 @@ Each tool below says when only one of them gets it.
 ### Jobs
 
 - <span id="job_run"></span>`job_run`: Run a command without a model on a fresh computer. Hash-checked root setup can read `setupSecretFile` at `$FLEETD_SETUP_SECRET_FILE`, deleted before the command. The unprivileged command can read a separate `secretFile` or `secretName` at `$FLEETD_SECRET_FILE`. Give 0600 file paths, never values. Opt into rootless containers with `runtime: "podman"`; use `podman run --cgroup-parent "$FLEETD_CGROUP_PARENT"` for container limits.
-- <span id="job_show"></span>`job_show`: Read one job's state, output tail, exit code, times and cost.
+- <span id="job_show"></span>`job_show`: Read state, output tail, exit code, times, cost and available acknowledgments and receipts. Give `jobId` or `attemptRef`. Set `attemptRef` on `job_run` to recover a lost response; reusing it in this bot returns the original job.
 - <span id="job_list"></span>`job_list`: List recent jobs of the bot.
 - <span id="job_cancel"></span>`job_cancel`: Stop a job and release its computer.
 

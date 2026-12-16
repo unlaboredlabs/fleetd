@@ -75,9 +75,10 @@ test.if(!!image)("rootless Podman loads and runs OCI with --init in a disposable
     expect(log).not.toContain(canary);
     expect(log).not.toContain(input.setupSecretBase64);
     const result = (quota: number) => JSON.parse(log.match(new RegExp(`result-${quota}: (.*)`))?.[1] ?? "null");
-    expect(result(100)).toEqual({ state: "failed", exitCode: null, outputTail: "Podman needs delegated job limits and subordinate IDs." });
+    expect(result(100)).toMatchObject({ state: "failed", exitCode: null, outputTail: "Podman needs delegated job limits and subordinate IDs." });
     const job = result(200);
     expect(job).toMatchObject({ state: "succeeded", exitCode: 0 });
+    expect(job.ack).toMatchObject({ commandExitCode: 0, processesGone: true, stopCause: "exit" });
     expect(job.outputTail).toContain("[redacted]");
     expect(job.outputTail).toContain("crun cgroupfs vfs");
     for (const limit of ["cpu.max=200000 100000", "memory.max=12884901888", "pids.max=2048"]) {

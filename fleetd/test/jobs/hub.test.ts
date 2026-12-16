@@ -9,7 +9,7 @@ import { registerLeadCalls } from "../../src/hub/jobs/tools.ts";
 import { leadCalls, type LeadCall } from "../../src/hub/lead_calls/index.ts";
 import { check } from "../../src/hub/lead_calls/policy.ts";
 import type { JobOutput } from "../../src/shared/contracts.ts";
-import { sha256, validateJob } from "../../src/shared/jobs.ts";
+import { decodeJobAck, sha256, validateJob } from "../../src/shared/jobs.ts";
 import { OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
 
 const setup = "echo preparing\n";
@@ -64,9 +64,53 @@ test("no computer provider, wrong grants, script or input hashes, or invalid lim
   await expect(call(memberDevice, "job_run", { ...input, sealedSetupSecret: Buffer.alloc(64).toString("base64") })).rejects.toThrow("sealed");
   expect(() => validateJob({ ...input, timeoutSec: 86401 })).toThrow("86400");
   expect(() => validateJob({ ...input, deadlineMs: Date.now() })).toThrow("deadlineMs");
+  for (const attemptRef of ["", "a/b", "a".repeat(129), 5, null]) expect(() => validateJob({ ...input, attemptRef })).toThrow("attemptRef");
   expect(validateJob({ ...input, timeoutSec: 86400 }).timeoutSec).toBe(86400);
   expect(received).toEqual([]);
   expect(jobs(hub).list(PROJECT)).toEqual([]);
+});
+
+test("a lost admission response is recoverable by reference only in its bot, without a second launch", async () => {
+  const { call, hub, memberDevice } = kit;
+  const service = jobs(hub);
+  service.install(port);
+  const attemptRef = "lost_response-1";
+  const request = { ...input, attemptRef };
+  const target = { projectRef: PROJECT, attemptRef };
+  await call(memberDevice, "job_run", request);
+  const { job } = await call<JobOutput>(memberDevice, "job_show", target);
+  expect(job.attemptRef).toBe(attemptRef);
+  expect(await call(memberDevice, "job_run", request)).toEqual({ job });
+  expect(received).toHaveLength(1);
+  await expect(call(memberDevice, "job_show", { ...target, projectRef: OTHER })).rejects.toThrow("No such job");
+  await expect(call(memberDevice, "job_show", { ...target, jobId: job.jobId })).rejects.toThrow("exactly one");
+  await expect(call(memberDevice, "job_show", { projectRef: PROJECT })).rejects.toThrow("exactly one");
+  expect((await service.run(OTHER, request)).jobId).not.toBe(job.jobId);
+  await service.cancel(PROJECT, job.jobId);
+  expect(await call(memberDevice, "job_show", target)).toMatchObject({ job: { state: "cancelled", ack: { stopCause: "cancel" } } });
+  expect((await service.run(PROJECT, request)).state).toBe("cancelled");
+  expect(received).toHaveLength(2);
+});
+
+test("silent loss preserves only trusted progress; neither admission nor a late result can supply an exit", async () => {
+  const service = jobs(kit.hub);
+  service.install(port);
+  const now = new Date(kit.clock.now()).toISOString();
+  const forged = { commandStartedAt: now, commandExitedAt: now, commandExitCode: 0, processesGone: true, finalAt: now };
+  const job = await service.run(PROJECT, { ...spec, ack: forged });
+  expect(job.attemptRef).toBeString();
+  expect(job.ack).toBeUndefined();
+  const progress = { setupSha256: spec.setupSha256, setupOutcome: "succeeded", commandStartedAt: now, lastContactAt: now } as const;
+  service.acknowledge(job.jobId, progress);
+  expect(service.show(PROJECT, job.jobId).ack).toEqual(progress);
+  await service.finish(job.jobId, { state: "failed", exitCode: null, outputTail: "" });
+  service.acknowledge(job.jobId, forged);
+  await service.finish(job.jobId, { state: "succeeded", exitCode: 0, outputTail: "", ack: forged });
+  expect(service.show(PROJECT, job.jobId).ack).toEqual({ ...progress, stopCause: "lost" });
+  expect(released).toEqual([job.jobId]);
+  expect(decodeJobAck({ ...forged, commandExitedAt: "yesterday" })).toBeUndefined();
+  expect(decodeJobAck({ ...forged, processesGone: "true" })).toBeUndefined();
+  expect(decodeJobAck({ ...forged, private: "dropped" })).toEqual(forged);
 });
 
 test("API records exit, bounded tail, times and final cost; immutable terminal state scoped to this bot", async () => {
@@ -78,11 +122,13 @@ test("API records exit, bounded tail, times and final cost; immutable terminal s
   const target = { jobId: job.jobId, projectRef: PROJECT };
   for (const op of ["job_show", "job_cancel"]) await expect(call(memberDevice, op, { ...target, projectRef: OTHER })).rejects.toThrow("No such job");
   clock.advance(1400);
-  await service.finish(job.jobId, { state: "failed", exitCode: 23, outputTail: "a".repeat(20000) + "end" });
+  const ack = { commandStartedAt: job.startedAt!, commandExitedAt: new Date(clock.now()).toISOString(), commandExitCode: 23, processesGone: true };
+  await service.finish(job.jobId, { state: "failed", exitCode: 23, outputTail: "a".repeat(20000) + "end", ack });
   expect(released).toEqual([job.jobId]);
   const done = await call<JobOutput>(memberDevice, "job_show", target);
   expect(done.job).toMatchObject({ state: "failed", exitCode: 23, stoppedAt: new Date(clock.now()).toISOString(), costUsd: 0.125 });
   expect(done.job.outputTail).toHaveLength(16384);
+  expect(done.job.ack).toEqual({ ...ack, stopCause: "exit" });
   expect(done.job.outputTail).toEndWith("end");
   expect(await call(memberDevice, "job_cancel", target)).toEqual(done);
   expect(await call(memberDevice, "job_list", { projectRef: PROJECT })).toEqual({ jobs: [done.job] });
@@ -103,11 +149,13 @@ test("timeout includes startup, release retries and a late success cannot replac
   await service.sweep();
   expect(attempts).toBe(1);
   expect(service.show(PROJECT, first.jobId).state).toBe("timed_out");
+  expect(service.show(PROJECT, first.jobId).ack).toEqual({ stopCause: "timeout" });
   await service.sweep();
   const next = await service.run(PROJECT, spec);
   await service.cancel(PROJECT, next.jobId);
   await service.finish(next.jobId, { state: "succeeded", exitCode: 0, outputTail: "late" });
   expect(service.show(PROJECT, next.jobId).state).toBe("cancelled");
+  expect(service.show(PROJECT, next.jobId).ack).toEqual({ stopCause: "cancel" });
   expect(released).toEqual([first.jobId, next.jobId]);
 });
 
@@ -159,7 +207,7 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
   writeFileSync(secret, privateBytes, { mode: 0o600 });
   writeFileSync(setupSecret, setupBytes, { mode: 0o600 });
   const args = ["run", "--size", spec.size, "--setup", script, "--setup-sha256", spec.setupSha256, "--command", spec.command,
-    "--secret-file", secret, "--setup-secret-file", setupSecret, "--runtime", "podman"];
+    "--secret-file", secret, "--setup-secret-file", setupSecret, "--runtime", "podman", "--ref", "cli-1"];
   const frames: unknown[] = [];
   tools.observe((_hub, _caller, _tool, fields) => { frames.push(fields); return undefined; });
   const keyFile = join(home, "client");
@@ -181,6 +229,8 @@ test("CLI verifies setup inputs and seals binary producer bytes before any hub c
     expect(trace).not.toContain(setupBytes.toString("base64"));
     expect(hub.db.all("SELECT * FROM vault_items")).toBeEmpty();
     expect(await cli("show", job.jobId)).toEqual({ job });
+    expect(await cli("show", "--ref", "cli-1")).toEqual({ job });
+    await expect(cli("show", job.jobId, "--ref", "cli-1")).rejects.toThrow("not both");
     expect(await cli("list")).toEqual({ jobs: [job] });
     expect(await cli("cancel", job.jobId)).toMatchObject({ job: { state: "cancelled" } });
   } finally {
