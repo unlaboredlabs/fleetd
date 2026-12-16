@@ -8,12 +8,12 @@ from pathlib import Path
 
 PINS = json.loads(Path(__file__).with_name('synthetic.json').read_bytes())
 TIPS = {
-    '86d6ac4bb1933c7c355f45fa57d1206fc7e02cd6f48b9e070e03186d00e6bf47',
-    '59aa9fca1215314574a427e82b25b2fac59055aed541f1e29ebdd8c2395d51c9',
-    'c2406d800408bb0a20a07b2b087b04065285e2439ce756c80599e113e0153800',
-    'eac9ccc44450cfb83c483b82f914d87ec4bd4e1832ea28913193e0f45918ff41',
-    '924c14416098cec2d33b0527a0481110b61cdc75d25934de76a593ec2205fa55',
-    '270e9868e5aff180f5572425dadee220e63b69a13f4421bfb15caa59ccdd2857',
+    '9fa0fc01df3848638de60f6bb01fcf00048e3d651d4823267a66937766cc78e7',
+    '2ebbd5538d134eeb1bceb5b198324ad727f5ec06168f0659962d52b4da93e3c5',
+    '9513e2e904478a48cbabd6d075e7dd29b3a588fb2ba1b1a1be420689523a9f8e',
+    '08ef3a46deebebdad407b454eb5412073ebba4f295325f52652b8f5706809865',
+    '73de8884eab34281c4573ad320918b1e6a2756d3e0050b54c0d786f837f9f3d9',
+    '54ba935c5a7118759f53c06016a54111dcbaedc8378f763d8069a8e21f5bee9c',
 }
 
 
@@ -112,8 +112,8 @@ def replay(events, qa):
         record = take('revisionIntent' if writing else 'reviewAccepted')
         turn = record['turn']
         require(turn['dispatchId'] == plan['dispatchId'] and turn['inputSha256'] == send['inputSha256'] and
-                turn['turnId'] not in used, 'turn')
-        used.add(turn['turnId'])
+                turn['threadId'] not in used and turn['turnId'] not in used, 'turn')
+        used.update((turn['threadId'], turn['turnId']))
         return record
 
     require(digest(PINS['inventory']) == assignment['policySha256'], 'inventory pin')

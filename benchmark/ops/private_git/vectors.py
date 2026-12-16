@@ -88,7 +88,7 @@ def history(count, case):
         if delivery:
             emit('repairDelivered', gradeSha256=prior, dispatchId=identity['dispatchId'],
                  promptSha256=hashlib.sha256(text.encode()).hexdigest())
-        return dict(**identity, inputSha256=payload, threadId=uid(200 + session), requestId=3, turnId=uid(300 + index))
+        return dict(**identity, inputSha256=payload, threadId=uid(200 + index), requestId=3, turnId=uid(300 + index))
 
     emit('policy', inventory=FIXTURE['inventory'])
     effect('provision')
