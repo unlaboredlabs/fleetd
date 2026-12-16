@@ -3,7 +3,7 @@ import type { LaneVerdict } from "./panel_rules.ts";
 import { asFinding, type Run } from "./plan.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
-export type Candidate = { tree: string; base: string; baseRef: string; announced?: string[] };
+export type Candidate = { tree: string; base: string; baseRef: string; announced?: string[]; waitingSince?: number };
 
 export function frozenCandidate(setting: string | undefined, repo: string, number: number): boolean {
   const target = `${repo.toLowerCase()}#${number}`;

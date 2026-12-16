@@ -264,6 +264,8 @@ export async function relabel(t: Train, repo: string, wanted: [number, boolean][
   for (const [n, has] of wanted) await label(t, repo, n, has);
   const stale = [...(t.nextLabels.labelled.get(repo)?.keys() ?? [])].filter((n) => !kept.includes(n) && !wanted.some(([w]) => w === n));
   for (const n of stale) {
+    const change = t.records.openFor(repo, n);
+    if (change?.state === "reviewing" && t.gate.collecting?.(change)) continue;
     try {
       await t.github.removeLabel(repo, n, NEXT_LABEL);
       labelWorked(t, repo);

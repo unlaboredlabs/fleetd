@@ -131,6 +131,7 @@ export interface ReviewGate {
   again(change: Change): Promise<Verdict>;
   /** Whether a reviewer is at work on the Change's current patch and nothing blocks it. */
   rereview(change: Change): boolean;
+  collecting?(change: Change): boolean;
   /** Final pre-merge check: the Change's current patch still passes all review council lanes. */
   gateReady?(change: Change): boolean;
   /** Whether blocking findings (not a round-limit hold) currently hold the Change's patch waiting for a new head. */
@@ -1712,7 +1713,7 @@ export class Train {
     if (moved || !batch.reviewed(inCi)) {
       const v = await this.gate.review(inCi);
       if (v.kind === "ready") inCi = this.addReviews(inCi, v.reviews) ?? inCi;
-      else if (v.kind === "blocked") {
+      else if (v.kind === "blocked" || this.gate.collecting?.(inCi)) {
         this.toReview(inCi);
         return;
       }

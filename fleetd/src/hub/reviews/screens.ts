@@ -38,6 +38,7 @@ import {
   withLine,
 } from "./screens_rules.ts";
 import { readFindings } from "./verdict_input.ts";
+import { openFindings } from "./plan.ts";
 import { runOf } from "./run.ts";
 
 export const SCREENS_BY = "hub:screens";
@@ -404,8 +405,14 @@ export class Screens {
 
   /** Whether the check of the Change's patch failed: the last look before it merges. */
   failed(change: Change): boolean {
+    return this.failureText(change) !== undefined;
+  }
+
+  failureText(change: Change): string | undefined {
     const own = this.state(change.changeId);
-    return own !== undefined && own[0] === this.key(change) && own[1].final?.kind === "failed" && own[1].stepsKey === stepsKey(this.steps(change));
+    if (!own || own[0] !== this.key(change) || own[1].final?.kind !== "failed") return;
+    const steps = this.steps(change);
+    if (own[1].stepsKey === stepsKey(steps)) return forWriter(steps, own[1].final);
   }
 
   /** The failed check's hold on the Change, and its writer told once, as red CI is. */
@@ -417,9 +424,17 @@ export class Screens {
     if (now.state === "reviewing" && now.lastError !== why) this.train.update(now.changeId, ["reviewing"], (c) => ({ ...c, lastError: why }));
     else if (["ready", "rebasing", "ci", "merging"].includes(now.state)) this.train.toReview(now, why);
     if (s.told) return;
+    const review = runOf(this.db, change.changeId);
+    const author = this.train.withWriter(now).taskId;
+    if (review?.candidate && !review.sent && (!review.settled || openFindings(review).length)) {
+      if (!review.settled && author) {
+        const text = `${change.prUrl}: Early screen blocker at ${change.headSha}. Review is still running; do not push until the repair packet arrives.\n${forWriter(steps, final)}`;
+        await this.host.messageTask(change.projectRef, SCREENS_BY, author, text).catch(error => console.warn(`screens: preview not delivered: ${error}`));
+      }
+      return;
+    }
     s.told = true;
     this.save(change.changeId, patch, s);
-    const author = this.train.withWriter(now).taskId;
     if (author === undefined) return;
     const problem = `a user agent tried it on screens: ${stepName(steps, final.n)} failed twice`;
     const next =

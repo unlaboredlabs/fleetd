@@ -289,6 +289,11 @@ export class Reviews implements ReviewGate {
     return !!this.approved(change) && !this.screens.failed(change) && !this.people.open(change.prUrl).length;
   }
 
+  collecting(change: Change): boolean {
+    const run = runOf(this.db, change.changeId);
+    return !!run?.candidate && run.headSha === change.headSha && run.patchId === change.patchId && !run.sent;
+  }
+
   blocked(change: Change): boolean {
     const run = runOf(this.db, change.changeId);
     return !!run?.settled && run.patchId === change.patchId && run.headSha === change.headSha && !run.pending &&
@@ -971,10 +976,20 @@ export class Reviews implements ReviewGate {
   private async send(change: Change, run: Run) {
     let diagnostics = "";
     if (run.candidate) {
-      const { red } = await ownCiRed(this.train, change.repo, change, run.candidate.baseRef);
-      if (red.length) diagnostics = `\nCI also reports failures at this head: ${red.map(check => `${check.name} ${check.url ?? ""}`.trim()).join(", ")}.`;
+      const { red, why, pending, empty } = await ownCiRed(this.train, change.repo, change, run.candidate.baseRef);
+      const waiting = pending || (why && !red.length && !(empty && await this.train.withoutCi(change, run.candidate.baseRef)));
       const pull = await this.partialPull(change, run);
       if (pull?.base.ref !== run.candidate.baseRef || !this.current(change)) return;
+      const screens = await this.screens.hold(change);
+      if (waiting) run.candidate.waitingSince ??= this.nowMs();
+      if (screens === "wait" || (waiting && this.nowMs() - run.candidate.waitingSince! < this.train.options.ciTimeoutMs)) {
+        await this.preview(change, run, run.slots.flatMap(slot => this.report(run, slot) ?? []));
+        this.save(change, run);
+        return;
+      }
+      if (red.length) diagnostics = `\nCI also reports failures at this head: ${red.map(check => `${check.name} ${check.url ?? ""}`.trim()).join(", ")}.`;
+      if (waiting) diagnostics += "\nTimed out waiting for all head checks. Check the unfinished jobs before pushing.";
+      if (screens === "blocked") diagnostics += `\n${this.screens.failureText(change)}`;
     }
     change = this.withWriter(change, run);
     const open = openFindings(run);
@@ -1179,7 +1194,7 @@ export class Reviews implements ReviewGate {
     if (!run.settled) return { kind: "pending" };
     if (openFindings(run).length) {
       if (!run.sent) await this.send(change, run);
-      return run.pending ? { kind: "pending" } : { kind: "blocked" };
+      return run.pending || !run.sent ? { kind: "pending" } : { kind: "blocked" };
     }
     const reviews = this.approved(change, run);
     return reviews ? this.unlessHeld(change, { kind: "ready", reviews }) : { kind: "pending" };

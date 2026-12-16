@@ -76,6 +76,31 @@ test("a frozen candidate carries a proven clean rebase but not its screen check"
   expect(k.change(7).state).toBe("ready");
 });
 
+for (const screensFirst of [true, false]) test(`a frozen candidate combines failed screens and review in one repair (screens first: ${screensFirst})`, async () => {
+  const { k, checks, reviewers, reviews, verdict } = lab();
+  Object.assign(k.host, { frozenCandidate: () => true });
+  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
+  const change = await k.enqueue(7);
+  const failReview = () => verdict(reviewers()[0]!, change.headSha, [{ severity: "blocking", claim: "did not persist" }]);
+  const failScreens = async () => {
+    const failure: Finding[] = [{ severity: "blocking", claim: "Step 2: the name field takes no text" }];
+    await verdict(checks()[0]!, change.headSha, failure);
+    await verdict(checks()[1]!, change.headSha, failure);
+  };
+  await (screensFirst ? failScreens() : failReview());
+  expect(k.host.sends).toEqual([[change.taskId!, expect.stringContaining("do not push")]]);
+  await (screensFirst ? failReview() : failScreens());
+  await reviews.again(k.change(7));
+  expect(reviews.gateReady(k.change(7))).toBe(false);
+  expect(k.host.sends).toHaveLength(2);
+  const packet = k.host.sends[1]![1];
+  expect(packet).toContain("Repair packet");
+  expect(packet).toContain("did not persist");
+  expect(packet).toContain("a hidden step failed both times");
+  expect(packet).toContain("The name field takes no text.");
+  expect(k.host.sends.some(([, text]) => text.includes(HIDDEN))).toBe(false);
+});
+
 test("a hidden step that fails twice holds the merge and goes to the writer once; its words stay in the hub", async () => {
   const { k, reviews, checks, reviewers, verdict, body } = lab();
   k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
