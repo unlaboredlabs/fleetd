@@ -5,7 +5,7 @@
 // Each ack's time from the frame's send to its ack is its depth. The smallest over 10 s is the link's base; the
 // smallest above that over one base round trip (at least two frame intervals) is the standing queue, so one late
 // burst doesn't count, and a queue that lasts does. From those:
-// - the window, the frames on their way at once: the base, in frames, plus two (one before any ack). The engine sizes it
+// - the window, the frames on their way at once: the base, in frames, plus two (three before any ack). The engine sizes it
 //   from the largest depth, as a frame it can't send it doesn't capture; here a frame past the window waits for it;
 // - the pause, while the standing queue reaches the base plus two frame intervals (250 ms before any ack), or a frame
 //   has waited that long to be sent, or 8 MiB wait: frames that come meanwhile aren't taken, so nothing piles up. The
@@ -18,6 +18,7 @@
 // then waits for a keyframe or a JPEG and asks the screen for one, at most each KEY_EVERY.
 
 import type { LinkPerf } from "../../shared/contracts.ts";
+import { LIVE_VIDEO_FPS } from "../../shared/screens_wire.ts";
 
 /** Times are ms. */
 const BASE_WINDOW = 10_000;
@@ -89,7 +90,7 @@ export class AckFlow {
   private goodput = 0;
   readonly interval: number;
 
-  constructor(fps = 30) {
+  constructor(fps = LIVE_VIDEO_FPS) {
     this.interval = 1000 / Math.max(fps, 1);
   }
 
@@ -114,7 +115,7 @@ export class AckFlow {
     return f === undefined ? 0 : now - f.sentAt!;
   }
   /** How long the oldest frame not yet sent has waited for the window: from the first ack on, as before it the window
-   * is one frame whatever the link. */
+   * is three frames whatever the link. */
   private unsentAge(now: number): number {
     const f = this.frames.find((x) => x.sentAt === undefined);
     return f === undefined || this.firstAckAt === undefined ? 0 : now - Math.max(f.at, this.firstAckAt);
@@ -189,7 +190,7 @@ export class AckFlow {
       this.network.push(now, total - w);
       this.depth.forget(now, this.standingWindow());
       const sentAt = f.sentAt!;
-      if (this.previousSent && sentAt - this.previousSent > 3 * this.interval) this.sampleStart = this.sampleBytes = this.sampleAcks = 0;
+      if (this.previousSent && sentAt - this.previousSent > Math.max(100, 3 * this.interval)) this.sampleStart = this.sampleBytes = this.sampleAcks = 0;
       if (!this.sampleStart) this.sampleStart = sentAt;
       this.previousSent = sentAt;
       this.sampleBytes += f.bytes;
@@ -210,7 +211,8 @@ export class AckFlow {
       this.depth.forget(now, this.standingWindow());
       this.network.forget(now, this.standingWindow());
     }
-    const busy = this.sampleStart > 0 && this.sampleAcks >= 8 && this.sampleBytes >= 65_536;
+    const active = this.sampleStart > 0 && this.sampleAcks >= 8;
+    const busy = active && this.sampleBytes >= Math.min(65_536, (this.target * 250) / 8);
     const span = this.sampleStart ? now - this.sampleStart : 0;
     if (busy && span >= 500) this.goodput = (this.sampleBytes * 8) / span;
     const state = this.level(this.standingAbove(now, this.network, this.networkBase()) + this.unsentAge(now));
@@ -219,7 +221,7 @@ export class AckFlow {
       if (busy && span >= 500) next = Math.min(next, this.goodput * 0.9);
       this.target = Math.max(MIN_KBPS, Math.round(next));
       this.cutAt = this.raisedAt = now;
-    } else if (busy && span >= 1_000 && state === 0 && now - this.raisedAt >= RAISE_EVERY && now - this.cutAt >= 2_000) {
+    } else if (active && span >= 1_000 && state === 0 && now - this.raisedAt >= RAISE_EVERY && now - this.cutAt >= 2_000) {
       this.target = Math.min(START_KBPS, Math.round(this.target * 1.1));
       this.raisedAt = now;
     }

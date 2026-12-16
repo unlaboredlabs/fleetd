@@ -3,6 +3,7 @@
 // the hub watches, at most one frame per LIVE_GAP and as the watcher's link has room. A person's input lands on the
 // followed page while they have control; the agent's commands are refused meanwhile.
 import type { BrowserAction, BrowserControl, BrowserFrame, BrowserInput, ScreenDownload } from "../../shared/contracts.ts";
+import { LIVE_VIDEO_FPS } from "../../shared/screens_wire.ts";
 import type { Cdp, Event } from "./cdp.ts";
 import { jpegSize, Pacer } from "./fit.ts";
 import { refusal as guardRefusal, type GuardSession } from "./guard.ts";
@@ -20,7 +21,7 @@ const NO_ACTIVE_PAGE = "Not attached to an active page";
 const SCREENCAST_START = 10_000;
 /** The live view's frame rate: 60 fps when streaming H.264, 30 fps for JPEG fallback. */
 const LIVE_GAP = 33.333;
-const LIVE_GAP_H264 = 16.667;
+const LIVE_GAP_H264 = 1000 / LIVE_VIDEO_FPS;
 /** A page's HTML past this is cut in the DOM trace. */
 const DOM_MAX_BYTES = 2 << 20;
 /** The longest the session's end waits for the DOM captures queued before it. */
@@ -614,7 +615,7 @@ export class Session implements GuardSession {
     const budgetWait = this.watcher.video === true && this.encoder !== undefined ? 0 : this.pacer.wait(this.watcher.kbps);
     const due = this.sent ? Math.max(this.sent.at + gap, now + budgetWait) : now;
     // What gets through holds it where the budget waits longer than its own frame gap (../screen/perf.ts).
-    perf.note(this.id, { capBy: this.sent !== undefined && now + budgetWait > this.sent.at + gap ? "link" : undefined });
+    perf.note(this.id, { capBy: budgetWait > 0 && this.sent !== undefined && now + budgetWait > this.sent.at + gap ? "link" : undefined });
     if (due > now) {
       // A frame that waits for its turn goes then, unless a newer one went first.
       this.flushTimer ??= setTimeout(() => {

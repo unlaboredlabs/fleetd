@@ -9,8 +9,8 @@
 // until the ping behind it is answered; one the hub said is coming, until it arrives), the bound is BULK_DEAD (30 s),
 // heartbeats from the other side keeping it alive. A hub that doesn't list `link_bulk` (an older hub or cloud) never
 // says a frame is coming, so its link always has BULK_DEAD. A large frame that takes longer than that to arrive still counts
-// as silence, where the Rust node waits for it. A watched screen's frames go one at a time, each once the one before
-// it has crossed, so a screen faster than the machine's uplink never queues up ahead of its agents' output.
+// as silence, where the Rust node waits for it. A watched screen sends one JPEG and one keyframe at a time, with a bounded
+// window of H.264 deltas, so a screen faster than the machine's uplink never queues unbounded ahead of agents' output.
 import { HUB_TO_NODE } from "../../shared/wire_tags.ts";
 import { PROTOCOL_VERSION } from "../../shared/contracts.ts";
 import { systemClock, type Clock } from "../../shared/clock.ts";
@@ -32,6 +32,7 @@ import {
 import { type JoinUses, joinUsesOf, LINK_BULK_BYTES } from "../../shared/node_link.ts";
 import { Deflater, Inflater, MIN_DEFLATE_BYTES } from "./deflate.ts";
 import { BadFrames, knownBy, readHubFrame, refusal } from "./frames.ts";
+import { ScreenLane } from "./screens.ts";
 
 const HEARTBEAT_EVERY_MS = HEARTBEAT_INTERVAL_SECS * 1000;
 const SILENCE_TIMEOUT_MS = HEARTBEAT_TIMEOUT_SECS * 1000;
@@ -47,15 +48,6 @@ export const QUIET_DEAD_MS = 12_000;
 export const BULK_DEAD_MS = (HEARTBEAT_INTERVAL_SECS + 15) * 1000;
 /** A frame this big (as it goes on the wire) may take seconds on a slow link. */
 export const BULK_BYTES = LINK_BULK_BYTES;
-/** A watched screen's frames on the link at once: the next, the newest made meanwhile, goes once this one has crossed.
- * Two would show a 3G or satellite screen at 1.4-1.7 fps instead of 0.9, and keep the rest waiting twice as long. */
-export const SCREEN_IN_FLIGHT = 1;
-/** A screen's H.264 frames that wait for the link, in order, before its stream drops until a keyframe: a third of a
- * second at 10 fps, so a short stall is ridden out and a slow link isn't queued ahead of the rest. */
-export const H264_WAITING = 3;
-
-/** A screen's frame as the link has it: its text, whether it is H.264, and a keyframe. */
-type Waiting = { text: string; h264: boolean; key: boolean };
 /** The largest frame the node takes from its hub: an attachment's put_file with room to spare. */
 export const LINK_MAX_FRAME_BYTES = 64 << 20;
 /** The largest frame of any other kind. */
@@ -309,9 +301,7 @@ function runLinkOnce(
     // What runs once the hub answered the ping written behind a frame: that frame has crossed the link.
     const crossed = new Map<string, () => void>();
     let pings = 0;
-    // Each watched screen's frames on the link (SCREEN_IN_FLIGHT at most), and those waiting for room (the newest, or
-    // with H.264 a few in order); `lost`: an H.264 frame was dropped, so the stream waits for a keyframe.
-    const screens = new Map<string, { flying: number; waiting: Waiting[]; lost?: boolean }>();
+    const screens = new Map<string, ScreenLane>();
     const timers = new Set<ReturnType<typeof setTimeout>>();
     let writes: Promise<void> = Promise.resolve();
     // Frames in arrival order, each decoded (inflated) before the next is handled.
@@ -356,39 +346,20 @@ function runLinkOnce(
     const send = (frame: NodeFrame) => {
       if (ended) return;
       const text = JSON.stringify(frame);
-      if (frame.t === "browser_frame") return screen(String(frame.sessionId), { text, h264: frame.h264B64 !== undefined, key: frame.key === true });
-      write(text);
-    };
-    // A screen's frames go only as fast as the link carries them, the newest of those made meanwhile next: a watched
-    // screen faster than the machine's uplink would otherwise queue up ahead of everything else on it. An H.264 frame
-    // can't be skipped alone (the ones after it are made from it): a few wait in order instead (H264_WAITING), a
-    // keyframe or a JPEG replaces whatever waits, and past that the stream drops until a keyframe, which the screen
-    // is asked for as the hub asks when its own watcher loses one.
-    const screen = (id: string, frame: Waiting) => {
-      const lane = screens.get(id) ?? { flying: 0, waiting: [] };
-      screens.set(id, lane);
-      if (frame.h264 && !frame.key && lane.lost) return;
-      if (lane.flying >= SCREEN_IN_FLIGHT) {
-        if (!frame.h264 || frame.key) {
-          // A whole picture: what waits isn't needed. Deltas after a JPEG that replaced some are made from those.
-          lane.lost = !frame.key && lane.waiting.some((w) => w.h264);
-          lane.waiting = [frame];
-        } else if (lane.waiting.length < H264_WAITING && !lane.waiting.some((w) => !w.h264)) {
-          lane.waiting.push(frame);
-        } else {
-          lane.lost = true;
-          if (live) options.handle({ t: "browser_watch", sessionId: id, on: true, video: true, key: true }, live);
+      if (frame.t === "browser_frame") {
+        const id = String(frame.sessionId);
+        let lane = screens.get(id);
+        if (!lane) {
+          lane = new ScreenLane(write, () => {
+            if (live) options.handle({ t: "browser_watch", sessionId: id, on: true, video: true, key: true }, live);
+          }, () => {
+            if (screens.get(id) === lane) screens.delete(id);
+          });
+          screens.set(id, lane);
         }
-        return;
+        return lane.offer({ text, h264: frame.h264B64 !== undefined, key: frame.key === true });
       }
-      if (!frame.h264 || frame.key) lane.lost = false;
-      lane.flying++;
-      write(frame.text, () => {
-        lane.flying--;
-        const next = lane.waiting.shift();
-        if (next !== undefined) screen(id, next);
-        else if (lane.flying === 0) screens.delete(id);
-      });
+      write(text);
     };
     const write = (text: string, onCrossed?: () => void) => {
       writes = writes.then(async () => {
@@ -496,6 +467,10 @@ function runLinkOnce(
         }
         case "live":
           inbound = frame.t === "hb" && typeof frame.bulk === "number";
+          if (frame.t === "browser_watch" && !frame.on) {
+            screens.get(String(frame.sessionId))?.stop();
+            screens.delete(String(frame.sessionId));
+          }
           if (frame.t === "challenge" || frame.t === "welcome" || frame.t === "hb") return;
           try {
             options.handle(frame, live!);
@@ -534,10 +509,11 @@ function runLinkOnce(
       heard = Date.now();
       const data = (event as MessageEvent).data;
       const id = data instanceof ArrayBuffer && data.byteLength ? new TextDecoder().decode(data) : undefined;
-      const fn = id === undefined ? undefined : crossed.get(id);
-      if (fn) {
-        crossed.delete(id!);
+      if (id === undefined || !crossed.has(id)) return;
+      for (const [sent, fn] of crossed) {
+        crossed.delete(sent);
         fn();
+        if (sent === id) break;
       }
     });
     ws.addEventListener("message", (event) => {
