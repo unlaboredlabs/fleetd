@@ -8,6 +8,7 @@ import { HostedDown } from "../../src/node/place/hosted.ts";
 import * as places from "../../src/node/place/index.ts";
 import { processPlace } from "../../src/node/place/process.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import * as util from "../../src/node/util.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -58,6 +59,62 @@ test("a stalled project read leaves runner checks and steers to a live agent fre
   } finally {
     disk.resolve("");
     read.mockRestore();
+    await ok("stop", { sessionId });
+  }
+});
+
+test("runner checks and a steer finish while a chat file piece and a checkout config are stalled", async () => {
+  const sessionId = "devbox-bulk-read";
+  await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, runId: "initial", prompt: "hello" });
+  await until("the initial run", () => summary(sessionId)?.latestRun?.status === "completed");
+  const checkout = join(home.dir, "code", "team", "demo");
+  await fs.mkdir(join(checkout, ".git"), { recursive: true });
+  const path = join(repo, "proof.csv");
+  await fs.writeFile(path, "a,b\n1,2\n");
+  const pieceStarted = Promise.withResolvers<void>();
+  const configStarted = Promise.withResolvers<void>();
+  const disk = Promise.withResolvers<void>();
+  const realPath = await fs.realpath(path);
+  const { open, readFile } = fs;
+  const openFile = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] !== realPath) return handle;
+    const file: { read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> } = handle;
+    const read = file.read.bind(file);
+    spyOn(file, "read").mockImplementation(async (buffer, offset, length, position) => {
+      if (position === 4) {
+        pieceStarted.resolve();
+        await disk.promise;
+      }
+      return read(buffer, offset, length, position);
+    });
+    return handle;
+  });
+  const base = spyOn(util, "homeDir").mockReturnValueOnce(home.dir);
+  const files: { readFile(path: string, encoding: "utf8"): Promise<string> } = fs;
+  const configRead = spyOn(files, "readFile").mockImplementation(async (name, encoding) => {
+    if (name !== join(checkout, ".git", "config")) return readFile(name, encoding);
+    configStarted.resolve();
+    await disk.promise;
+    return '[remote "origin"]\nurl = demo';
+  });
+  try {
+    const scan = ok("repo_scan");
+    const image = ok("read_image", { sessionId, path, file: true, offset: 4 });
+    expect(await Promise.race([pieceStarted.promise, image])).toBeUndefined();
+    expect(await Promise.race([configStarted.promise, scan])).toBeUndefined();
+    expect((await ok("runner_info")).kind).toBe("runner_info");
+    await ok("send", { sessionId, runId: "steer", text: "hello again", steer: { id: "bulk", riders: [] } });
+    await until("steer receipt", () => frames.some(frame => frame.t === "machine_event" && (frame.event as { steerId?: string }).steerId === "bulk"));
+    disk.resolve();
+    expect((await image).dataB64).toBe(Buffer.from("1,2\n").toString("base64"));
+    expect(await scan).toMatchObject({ cloneRoot: join(home.dir, "code"), repos: [{ path: checkout, remote: "demo" }] });
+  } finally {
+    disk.resolve();
+    configRead.mockRestore();
+    base.mockRestore();
+    openFile.mockRestore();
+    await fs.unlink(path);
     await ok("stop", { sessionId });
   }
 });
