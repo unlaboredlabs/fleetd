@@ -12,7 +12,7 @@ import type { ApiCall } from "../src/hub/train/gh_api.ts";
 import { Train } from "../src/hub/train/service.ts";
 import { git, GIT_ENV, Kit, PROJECT, REPO, WS } from "./train_kit.ts";
 
-const slug = "unlabored-bench/bench-fixture-example-abcdef";
+const slug = "unlabored-bench/bench-fixture-p-abcdef";
 const branch = benchBranch("T1");
 const kits: Kit[] = [];
 afterEach(() => { for (const kit of kits.splice(0)) kit.done(); });
@@ -37,7 +37,7 @@ function fixture(ownerSlug = slug) {
   const writes: string[] = [];
   const rules: string[] = [];
   const tags = [...assignment.snapshotTags];
-  const faults = { rulesStatus: 0, rejectIntent: false };
+  const faults = { rulesStatus: 0, planless: false, truncated: false, checkRun: "", statusSha: "", rejectIntent: false };
   const abort = new AbortController();
   const request: Request = async call => {
     calls.push(call);
@@ -64,6 +64,8 @@ function fixture(ownerSlug = slug) {
       if (!path) return answer({ ...repo, private: true, archived: false, default_branch: "main" });
       if (path === "/branches/main") return answer({ protected: false, commit: { sha: main } });
       if (path.startsWith("/rulesets")) return faults.rulesStatus ? { exitCode: 1, stderr: `HTTP ${faults.rulesStatus}`, stdout: "[]" } : answer(rules);
+      if (path === "/rules/branches/main" && faults.planless) return { exitCode: 1, stderr: "HTTP 403",
+        stdout: JSON.stringify({ message: "Upgrade to GitHub Pro or make this repository public to enable this feature." }) };
       if (path === "/git/matching-refs/") return answer([
         ...["main", ...(head ? [branch] : [])].map(ref => ({ ref: `refs/heads/${ref}`, object: { sha: gh.headOf(ref), type: "commit" } })),
         ...tags.map(ref => ({ ref, object: { sha: assignment.base, type: "commit" } })),
@@ -73,8 +75,12 @@ function fixture(ownerSlug = slug) {
         return answer({ sha, tree: { sha: git(origin, ["rev-parse", `${sha}^{tree}`]) },
           parents: git(origin, ["log", "-1", "--format=%P", sha]).split(" ").filter(Boolean).map(parent => ({ sha: parent })) });
       }
-      if (path.startsWith("/git/trees/")) return answer({ truncated: false, tree: [{ path: "README.md" }] });
-      if (path.includes("check-runs")) return answer({ total_count: 0, check_runs: [] });
+      if (path.startsWith("/git/trees/")) return answer({ truncated: faults.truncated, tree: [{ path: "README.md" }] });
+      if (path.includes("check-runs")) {
+        const runs = faults.checkRun ? [{ name: faults.checkRun, conclusion: "success" }] : [];
+        return answer({ total_count: runs.length, check_runs: runs });
+      }
+      if (path === `/commits/${faults.statusSha}/statuses?per_page=1`) return answer([{ context: "fleetd/train", state: "success" }]);
       if (path.includes("/actions/workflows")) return answer({ total_count: 0, workflows: [] });
       if (path.startsWith("/pulls?")) return answer(pull ? [{ number: 1 }] : []);
       if (path === "/pulls/1" && pull) return answer({ ...gh.pullJson(1, pull), comments: 0, review_comments: 0,
@@ -146,6 +152,11 @@ test("verified transfer runs real review, sends blockers back internally, leases
   await train.step(slug);
   expect(train.records.latestFor(slug, 1)?.state).toBe("merged");
   expect(writes).toEqual(["push", "open", "push", "merge"]);
+  expect(calls.filter(call => call.method === "POST" && call.path.includes("/statuses/"))).toEqual([]);
+  for (const sha of [bench.assignment.base, first.seal.head, repair.seal.head, kit.gh.headOf("main")]) {
+    expect(calls.some(call => call.path.endsWith(`/commits/${sha}/statuses?per_page=1`))).toBe(true);
+    expect(calls.some(call => call.path.endsWith(`/commits/${sha}/check-runs?filter=all&per_page=1`))).toBe(true);
+  }
   expect(JSON.stringify(calls)).not.toContain("private ");
   expect(records.at(-1)).toMatchObject({ event: "mergeVerified", head: repair.seal.head, tree: repair.seal.tree, merged: kit.gh.headOf("main") });
   train.stop();
@@ -162,6 +173,7 @@ test.each(["head", "treeDigest", "metadataSha256", "previous", "workflow"])("ref
 
 test("only the approved organization and exact pinned refs can be admitted", async () => {
   expect(() => fixture("other/bench-fixture-example-abcdef")).toThrow();
+  expect(() => fixture("unlabored-bench/bench-dev-not-a-slot-abcdef")).toThrow();
   const trial = fixture();
   trial.tags.push("refs/tags/unpinned");
   await expect(trial.start()).rejects.toThrow();
@@ -173,6 +185,35 @@ test.each([403, 404])("an HTTP %i does not prove empty rules", async status => {
   trial.faults.rulesStatus = status;
   await expect(trial.start()).rejects.toThrow();
   expect(trial.writes).toEqual([]);
+});
+
+test.each(["planless", "truncated"] as const)("incomplete policy evidence (%s) holds admission", async fault => {
+  const trial = fixture();
+  trial.faults[fault] = true;
+  await expect(trial.start()).rejects.toThrow();
+  expect(trial.writes).toEqual([]);
+});
+
+test.each(["Dependabot", "fleetd/train"])("a successful %s check run is external, never a controller status", async name => {
+  const trial = fixture();
+  trial.faults.checkRun = name;
+  await expect(trial.start()).rejects.toThrow();
+  expect(trial.calls.at(-1)?.path).toContain("/check-runs?filter=all");
+  expect(trial.writes).toEqual([]);
+});
+
+test("even a successful fleetd/train commit status holds admission or continued publication", async () => {
+  const initial = fixture();
+  initial.faults.statusSha = initial.bench.assignment.base;
+  await expect(initial.start()).rejects.toThrow();
+  expect(initial.writes).toEqual([]);
+  const trial = fixture();
+  await trial.start();
+  const { seal, pack } = trial.revision();
+  trial.faults.statusSha = seal.head;
+  await expect(trial.bench.publish(seal, pack)).rejects.toThrow();
+  expect(trial.writes).toEqual(["push"]);
+  expect(trial.records.at(-1)?.event).toBe("transferUnknown");
 });
 
 test("a missing durable intent fences publication and subsequent retries", async () => {

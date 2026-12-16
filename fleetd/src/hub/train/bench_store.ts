@@ -16,7 +16,7 @@ export function requireBench(ok: unknown): asserts ok {
 }
 
 export const oid = (value: string) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
-export const trialSlug = (slug: string) => /^unlabored-bench\/bench-(?:fixture|dev)-[a-z0-9][a-z0-9-]{0,69}-[0-9a-f]{6}$/.test(slug);
+export const trialSlug = (slug: string) => /^unlabored-bench\/bench-(?:fixture|dev)-[0-9a-z]+-[0-9a-f]{6}$/.test(slug);
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 async function git(cwd: string, signal: AbortSignal, args: string[], input?: Uint8Array, token?: string): Promise<Buffer> {

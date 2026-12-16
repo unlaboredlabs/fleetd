@@ -23,9 +23,12 @@ Each writer seal also needs a live matching dispatch, attempt, generation,
 approved metadata digest and the independently witnessed existing pre-push
 result for that tree (or positive proof none is configured). Refuse missing
 evidence. The mirror must be private under `unlabored-bench`, identified by
-exact ID and slug, with only the approved root `main` and listed full snapshot
-tag refs at that commit. Every trial needs fresh authenticated checks. A 403
-or 404 never proves absence of rules. No workflow, required status, extra CI,
+exact ID and `bench-{fixture|dev}-{slot}-{six lowercase hex}` name (slot
+`[0-9a-z]+`), with only the approved root `main` and listed full snapshot
+tag refs at that commit. Every trial needs fresh authenticated checks. Failed
+or incomplete reads (including plan-limit 403s) hold admission. Any check run,
+including Dependabot or one named `fleetd/train`, is external. This profile
+omits even the optional train commit status. No workflow, required status, extra CI,
 outside review, stack, rebase or node-side regeneration is supported.
 
 ## Protected revision callback

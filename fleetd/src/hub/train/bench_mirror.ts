@@ -23,6 +23,7 @@ export function benchRequest(token: () => Promise<string>, live: () => AbortSign
     requireBench(credential);
     const { url, init } = requestOf(call, credential);
     const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.any([live(), AbortSignal.timeout(30_000)]) });
+    if (!call.include && call.method === "GET") requireBench(response.status === 200 && !response.headers.has("link"));
     const head = call.include ? `HTTP/1.1 ${response.status} ${response.statusText}\r\n\r\n` : "";
     return { exitCode: response.ok ? 0 : 1, stdout: head + await response.text(), stderr: response.ok ? "" : `HTTP ${response.status}` };
   };
@@ -33,6 +34,8 @@ function empty(value: unknown): void {
 }
 
 export class BenchMirror {
+  private readonly revisions = new Set<string>();
+
   constructor(readonly target: Mirror, private readonly request: Request) {
     requireBench(trialSlug(target.slug) && Number.isSafeInteger(target.repositoryId) &&
       target.repositoryId > 0 && oid(target.base) && oid(target.baseTree));
@@ -75,9 +78,13 @@ export class BenchMirror {
     requireBench(root.sha === base && root.tree.sha === baseTree);
     empty(root.parents);
     const tree = await this.api<{ truncated: boolean; tree: { path: string }[] }>(`/git/trees/${baseTree}?recursive=1`);
-    requireBench(tree.truncated === false && Array.isArray(tree.tree) && !tree.tree.some(entry => /^\.github\/workflows(?:\/|$)/i.test(entry.path)));
-    for (const sha of expected ? [base, expected.head] : [base]) {
-      const checks = await this.api<{ total_count: number; check_runs: unknown[] }>(`/commits/${sha}/check-runs?per_page=1`);
+    requireBench(tree.truncated === false && Array.isArray(tree.tree) && tree.tree.every(entry =>
+      typeof entry.path === "string" && entry.path.length && !/^\.github\/workflows(?:\/|$)/i.test(entry.path)));
+    this.revisions.add(base);
+    if (expected) this.revisions.add(expected.head);
+    if (landed) this.revisions.add(landed.sha);
+    for (const sha of this.revisions) {
+      const checks = await this.api<{ total_count: number; check_runs: unknown[] }>(`/commits/${sha}/check-runs?filter=all&per_page=1`);
       requireBench(checks.total_count === 0);
       empty(checks.check_runs);
       empty(await this.api(`/commits/${sha}/statuses?per_page=1`));
@@ -127,7 +134,9 @@ export class BenchMirror {
           !/(?:\\|#|%2e|%5c|\/\.\.?\/|\/comments|\/reviews|\/issues|\/logs)/i.test(call.path) &&
           new URL(call.path, "https://api.github.com/").pathname === `/${call.path.split("?")[0]}`);
       }
-      return this.request(call);
+      const result = await this.request(call);
+      if (call.path === `${repo}/rules/branches/main`) requireBench(result.exitCode === 0);
+      return result;
     } };
   }
 }
