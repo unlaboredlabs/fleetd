@@ -55,6 +55,7 @@ import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts"
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { OUTPUT_TAIL_MAX } from "../work/landing_rules.ts";
+import { awareness, splitWork } from "../work/awareness.ts";
 import * as baseOf from "./base.ts";
 import { Breakers, type Opened, type Paused, QUIET_MS, WINDOW_MS } from "./breaker.ts";
 import * as duplicates from "./duplicates.ts";
@@ -548,6 +549,7 @@ export class Tasks {
           ...(branch !== undefined ? { branch } : {}),
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           elsewhere,
+          splitWork: write && splitWork(this.db, r),
           memory: memory.text,
           leanWriters: write ? projectSettings(this.hub).env(r).find(v => v.name === "SPEED_LEAN_WRITERS" && v.kind === "plain")?.value ?? process.env.FLEETD_LEAN_WRITERS : undefined,
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
@@ -2679,15 +2681,20 @@ export class Tasks {
   }
 
   /** A writer's files changed so far, as its node reads its worktree, for `agents` on one task. */
-  async changing(task: Task): Promise<string | undefined> {
+  async changing(task: Task, self = false): Promise<string | undefined> {
     const SHOWN = 30;
     if (task.kind !== "write" || !task.threadRef) return undefined;
-    const paths = (await within(OBSERVE_TIMEOUT_MS, this.ports.changes(task.threadRef)))?.paths;
-    if (paths === undefined) return undefined;
+    const detail = self && splitWork(this.db, task.projectRef);
+    const changes = await within(OBSERVE_TIMEOUT_MS, this.ports.changes(task.threadRef, detail));
+    if (!changes) return detail ? "Overlap check unavailable; carry on." : undefined;
+    const paths = changes.paths;
     const id = task.taskId;
     if (paths.length === 0) return `${id} has changed no files yet.`;
-    if (paths.length > SHOWN) return `${id} changes: ${paths.slice(0, SHOWN).join(", ")}, +${paths.length - SHOWN} more.`;
-    return `${id} changes: ${paths.join(", ")}.`;
+    const note = detail && await awareness(this.hub, task, changes, (order) => this.workstream(order), async (peer) =>
+      peer.threadRef && within(OBSERVE_TIMEOUT_MS, this.ports.changes(peer.threadRef, true)),
+    ).catch(() => "Overlap check unavailable; carry on.");
+    const more = paths.length > SHOWN ? `, +${paths.length - SHOWN} more` : "";
+    return `${note ? `${note}\n` : ""}${id} changes: ${paths.slice(0, SHOWN).join(", ")}${more}.`;
   }
 
   /** Removes `text` from a task's pending message (a withdrawn steer); false once that run went out. */

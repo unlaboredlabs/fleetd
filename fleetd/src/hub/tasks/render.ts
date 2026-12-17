@@ -122,6 +122,7 @@ export type PromptInput = {
   /** A writer whose bot's cheap helpers are on: its rules end with when to start one (tasks/helpers.ts). */
   helpers?: boolean;
   leanWriters?: string;
+  splitWork?: boolean;
 };
 
 /** A writer's rule while its bot's cheap helpers are on. */
@@ -211,8 +212,11 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   const [first, rules] = at >= 0 ? [text.slice(0, at).trimEnd(), text.slice(at + 1)] : [text.trimEnd(), ""];
   let system = input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd();
   if (task.kind === "write" && input.baseBranch) system += writerRule(input.baseBranch, input.leanWriters);
+  const check = input.splitWork && task.kind === "write"
+    ? `\n- Before expensive checks, fetch origin ${vars.baseBranch} then call agents({taskId:"${task.taskId}"}) for pending and landed overlaps. Coordinate real conflicts; don't restart checks just for overlap.`
+    : "";
   if (input.memory !== "") system = `${system}\n\n${input.memory}`;
-  return { system: system.trimStart(), first };
+  return { system: system.trimStart() + check, first };
 }
 
 /** The lead's event line for a finished task. `escalated`: its run died and fleetd did not resume it. `waits`: what a
