@@ -128,14 +128,17 @@ async function fixture() {
     host.offeredModels = () => [{ id: reviewer.model, name: reviewer.model, company: "openai", efforts: [reviewer.effort], defaultEffort: reviewer.effort }];
     start(hub);
     let revision = 0;
+    const generations = new Map<string, string>();
     async function dispatch(task: Task, callId?: string) {
       const dispatchId = crypto.randomUUID();
       const { taskId, attempt } = task;
       const sessionId = task.threadRef!.threadId;
+      const generation = generations.get(sessionId) ?? crypto.randomUUID();
+      generations.set(sessionId, generation);
       const head = git(writer, ["rev-parse", "HEAD"]);
       const treeDigest = hash(bytes(["ls-tree", "-rz", head]));
       const turn = { trialId: identity.trialId, projectId, repoId: "repo", taskId, attempt, sessionId,
-        generation: `generation-${sessionId}`, dispatchId, runId: crypto.randomUUID(), alias: null, role: "worker",
+        generation, dispatchId, runId: crypto.randomUUID(), alias: null, role: "worker",
         writer: !callId, review: !!callId, head, treeDigest } satisfies BenchDispatch;
       const launch = { argsSha256: hash("args"), configSha256: hash("config"), nodeConfigSha256: hash("node"), listenerPort: 1234 };
       const inputSha256 = privateHash([{ type: "text", text: task.prompt, text_elements: [] }]);
