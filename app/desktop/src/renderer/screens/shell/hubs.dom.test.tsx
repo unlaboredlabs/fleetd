@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatHistoryInput } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import type { HubEntry } from "../../../shared/hubs";
 import { createHubSet } from "../../src/data/hubs";
@@ -25,9 +26,8 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add`, `sections` and `status`: what project_discover, project_add, chat_sections_get and status_get answer, when a test sets them;
-  // `answers`: any other tool's answer, by its name.
-  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; status?: unknown; answers?: Record<string, unknown> }>();
+  // `discover`, `add`, `sections` and `status`: what project_discover, project_add, chat_sections_get and status_get answer, when a test sets them.
+  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; status?: unknown; history?: (input: ChatHistoryInput) => unknown }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
   const chats: Array<[string, unknown]> = [];
@@ -74,10 +74,8 @@ const fake = vi.hoisted(() => {
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
-        const answers = of(id).answers;
-        const around = tool === "chat_history" && (input as { around?: string }).around !== undefined;
-        const answer = around && answers?.around !== undefined ? answers.around : answers?.[tool];
-        if (answer !== undefined) return Promise.resolve({ ok: true, output: answer });
+        const history = of(id).history;
+        if (tool === "chat_history" && history !== undefined) return Promise.resolve({ ok: true, output: history(input as ChatHistoryInput) });
         return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
       },
       chat: (id: string, project: unknown) => (chats.push([id, project]), done()),
@@ -367,6 +365,8 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
 });
 
+const emptyHistory = ({ projectRef }: ChatHistoryInput) => ({ messages: [], moreBefore: false, moreAfter: false, state: { projectRef, lastSeq: 0, needsYou: false, leadWorking: false } });
+
 it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismissed question’s sidebar dot until a new question arrives (%s)", async (page) => {
   const projectRef = { machineId: "devbox", projectId: "storefront" };
   const linked = page === "linked";
@@ -379,9 +379,10 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
     if (seq === 130) return { ...line(seq, "Yes, please."), author: "human", replyTo: { messageId: "m129", part: 0 } };
     return line(seq, seq === 30 ? "Ship today?" : "Still working.");
   });
-  fake.of("hub").answers = {
-    chat_history: { messages: linked ? history(111) : [line(30, "Ship today?")], moreBefore: linked, moreAfter: false, state },
-    around: { messages: history(6), moreBefore: true, moreAfter: true, state },
+  fake.of("hub").history = (input) => {
+    if (input.projectRef.projectId === "billing") return emptyHistory(input);
+    if (input.around !== undefined) return { messages: history(6), moreBefore: true, moreAfter: true, state };
+    return { messages: linked ? history(111) : [line(30, "Ship today?")], moreBefore: linked, moreAfter: false, state };
   };
   window.location.hash = linked ? "#/project/devbox/storefront?message=m30" : "#/project/devbox/storefront";
   await mount([{ id: "hub", label: "Personal" }, ...(page === "other hub" ? [{ id: "a1b2", label: "Acme" }] : [])]);
@@ -400,7 +401,7 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
   if (!linked) expect(host.querySelector('[data-screen="chat"]')?.textContent).toContain("Ship today?");
   if (page === "other hub") {
     const messages = history(2).map((message) => ({ ...message, messageId: `other-${message.seq}`, text: "Acme progress." }));
-    fake.of("a1b2").answers = { chat_history: { messages, moreBefore: true, moreAfter: false, state: { ...state, lastSeq: 51 } } };
+    fake.of("a1b2").history = () => ({ messages, moreBefore: true, moreAfter: false, state: { ...state, lastSeq: 51 } });
     act(() => {
       hub("a1b2").send(live());
       hub("a1b2").send(project("devbox", "storefront"));
@@ -423,8 +424,6 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
   if (linked) {
     await until(() => rowNamed("storefront")?.textContent.includes("Progress 211.") === true);
     expect(rowNamed("storefront")?.textContent).toContain("Progress 211.");
-    const billing = { projectRef: { ...projectRef, projectId: "billing" }, lastSeq: 0, needsYou: false, leadWorking: false };
-    fake.of("hub").answers = { chat_history: { messages: [], moreBefore: false, moreAfter: false, state: billing } };
     await open("#/project/devbox/billing?at=hub");
     await until(() => streaming() === "hub:billing");
     expect(streaming()).toBe("hub:billing");
@@ -449,10 +448,7 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
 
 it("closes Settings with Escape while Find suggestions are inert behind the sheet", async () => {
   const { runCommand, commandFor } = await import("../palette");
-  const projectRef = { machineId: "devbox", projectId: "storefront" };
-  fake.of("hub").answers = {
-    chat_history: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, lastSeq: 0, needsYou: false, leadWorking: false } },
-  };
+  fake.of("hub").history = emptyHistory;
   window.location.hash = "#/project/devbox/storefront";
   await mount([{ id: "hub", label: "Personal" }]);
   act(() => {
