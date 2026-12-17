@@ -209,7 +209,13 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   const text = set.render(`task.brief.${task.kind}`, vars);
   // The template's own heading is the last: the lead's text and the workstream come before it, and may hold one too.
   const at = text.lastIndexOf(RULES);
-  const [first, rules] = at >= 0 ? [text.slice(0, at).trimEnd(), text.slice(at + 1)] : [text.trimEnd(), ""];
+  const first = at >= 0 ? text.slice(0, at).trimEnd() : text.trimEnd();
+  const rules = task.integrationOwner
+    ? `## Rules
+- Work only in your worktree on ${vars.branch}, based on origin/${vars.baseBranch}. Never merge or post a fleetd/train status.
+- Handoff lane: never commit, push or open PRs; only ${task.integrationOwner} submits. Call agents({taskId:"${task.taskId}"}) before handoff. On stop or after acceptance tests stage only your edits, zip a git diff --cached --binary HEAD patch, send its chat_file id, base SHA, tests and gaps to ${task.integrationOwner} via agent_message and end.
+- Use ask_lead for missing prerequisites. Never request, print or send secrets. Use fill_credential or request_sign_in for logins.`
+    : at >= 0 ? text.slice(at + 1) : "";
   let system = input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd();
   if (task.kind === "write" && input.baseBranch) system += writerRule(input.baseBranch, input.leanWriters);
   const check = input.splitWork && task.kind === "write"

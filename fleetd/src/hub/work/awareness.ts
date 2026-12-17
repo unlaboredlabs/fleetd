@@ -12,7 +12,7 @@ export function splitWork(db: Database, project: ProjectRef): boolean {
   const setting = db.query<{ value: string }, [string, string]>(
     "SELECT value FROM project_env WHERE machine_id = ? AND project_id = ? AND name = 'SPEED_SPLIT_WORK' AND kind = 'plain'",
   ).get(project.machineId, project.projectId);
-  return splitEnabled(setting?.value);
+  return splitEnabled(setting?.value, process.env.FLEETD_SPLIT_WORK);
 }
 
 export async function awareness(

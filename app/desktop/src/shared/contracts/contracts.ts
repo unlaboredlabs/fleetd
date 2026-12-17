@@ -11353,6 +11353,7 @@ export type Task = {
    * writer as a message, not to the lead.
    */
   helperOf?: TaskId;
+  integrationOwner?: TaskId;
   kind: TaskKind;
   /** M4: its thread hit a usage limit; the task is idle until fleetd sends "continue" at `resumeAt`. */
   parked?: UsageParked;

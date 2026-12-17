@@ -322,7 +322,7 @@ function trimChars(s: string, chars: string): string {
 }
 
 /** The paths of `a` that meet one of `b`'s, and the larger of the two sides' shares that meet. */
-function sharedPaths(a: string[], b: string[]): [string[], number] {
+export function sharedPaths(a: string[], b: string[]): [string[], number] {
   const [pa, pb] = [paths(a), paths(b)];
   const hitsA = pa.all.filter((p) => meets(pb, p));
   if (hitsA.length === 0) return [hitsA, 0];

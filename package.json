@@ -65,6 +65,7 @@
     "./box/session_state": "./fleetd/src/node/sessions/state.ts",
     "./box/mask": "./fleetd/src/node/mask.ts",
     "./box/hook_scripts": "./fleetd/src/node/worktree/hook_scripts.ts",
+    "./node/worktree/detail": "./fleetd/src/node/worktree/detail.ts",
     "./box/setup_words": "./fleetd/src/node/worktree/setup_words.ts",
     "./box/file_rules": "./fleetd/src/node/sessions/file_rules.ts",
     "./box/chat_file": "./fleetd/src/node/actions/chat_file.ts",
@@ -338,6 +339,8 @@
     "./hub/work/intent": "./fleetd/src/hub/work/intent.ts",
     "./hub/work/landing_rules": "./fleetd/src/hub/work/landing_rules.ts",
     "./hub/work/matcher": "./fleetd/src/hub/work/matcher.ts",
+    "./hub/work/overlap": "./fleetd/src/hub/work/overlap.ts",
+    "./hub/work/split": "./fleetd/src/hub/work/split.ts",
     "./hub/work/repo_key": "./fleetd/src/hub/work/repo_key.ts",
     "./hub/work/view": "./fleetd/src/hub/work/view.ts",
     "./hub/workspace_usage/read": "./fleetd/src/hub/workspace_usage/read.ts"

@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start independent writers together. title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd's computers only.",
+   "description": "Start parallel work. title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd only.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -42,7 +42,7 @@
       "type": "string"
      },
      "paths": {
-      "description": "Files a writer will change (app/theme.ts, app/settings/**).",
+      "description": "Planned edits (app/theme.ts, app/settings/**).",
       "items": {
        "maxLength": 500,
        "minLength": 1,
@@ -56,6 +56,7 @@
      "placement": { "type": "string", "enum": ["hosted"] },
      "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "Hosted CPU/GB. Default 2/4." },
      "fresh": { "type": "boolean", "description": "Clean, single-use hosted computer." },
+     "split": { "type": "string", "maxLength": 8000 },
      "pr": {
       "type": "string"
      },
