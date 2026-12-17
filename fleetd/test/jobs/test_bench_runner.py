@@ -221,6 +221,7 @@ class Runner(unittest.TestCase):
         self.assertTrue(trial.drain('', 0))
 
     def test_staged_pins_and_entire_mapping_must_match(self):
+        self.assertEqual(runner.BENCH_BASE, Path('/usr/lib/fleetd-bench'))
         request = job(True)
         projects = runner.validate_bench(request)
         manifest = request['bench']['manifest']
@@ -231,11 +232,12 @@ class Runner(unittest.TestCase):
         config = Path('fleetd-bench.json')
         config.write_text(json.dumps(dict(projects=projects)))
         with patch.object(runner.pwd, 'getpwnam', side_effect=lambda name: Mock(pw_uid=42 if name == 'fleetd-qa' else 43)), \
-             patch.object(runner, 'protected'), patch.object(runner, 'Path', side_effect=lambda path: Path(Path(path).name)):
+             patch.object(runner, 'protected'), patch.object(runner, 'Path', side_effect=lambda path: Path(Path(path).name)) as staging_path:
             Path('fleetd-bench').mkdir()
             for name in ('fleetd', 'bench_gate.py', 'verify', 'policy.json'):
                 Path(name).rename(Path('fleetd-bench') / name)
             self.assertEqual(check_staging(manifest, projects).name, 'bench_gate.py')
+            staging_path.assert_any_call(str(runner.BENCH_BASE))
             config.write_text(json.dumps(dict(projects={})))
             with self.assertRaises(ValueError):
                 check_staging(manifest, projects)

@@ -8,14 +8,14 @@ trial on the strength of the project setup log or a session row.
 ## Before admission
 
 - Pin the node and supervisor as root-owned, non-writable by either service
-  account: `/opt/fleetd-bench/fleetd` and `/opt/fleetd-bench/bench_gate.py`.
+  account: `/usr/lib/fleetd-bench/fleetd` and `/usr/lib/fleetd-bench/bench_gate.py`.
   Configure `/etc/fleetd-bench.json` as root, readable by the node, with
   `{"projects":{"<node projectId>":{"trialId":"…","repoId":"…"}}}`.
   List **every** checkout of the bot. A missing file or unlisted project is
   ordinary, not verified. QA must independently check opt-in and coverage.
 - Provision separate unprivileged `fleetd-bench` (node and agents) and
   `fleetd-qa` (supervisor after startup, verifier) accounts. The verifier
-  `/opt/fleetd-bench/verify` and durable directory `/var/lib/fleetd-bench`
+  `/usr/lib/fleetd-bench/verify` and durable directory `/var/lib/fleetd-bench`
   belong to `fleetd-qa`, mode 0700. Keep its policy and dependencies private.
   Grant it access to measure the checkout and install files-only overlays.
 - Stage the initial mirror with the node stopped. Pin its real path, allowed
@@ -26,7 +26,7 @@ trial on the strength of the project setup log or a session row.
   competing fleetd dispatch, setup and removal, **not** arbitrary processes
   sharing the node UID. Without these VM controls do not admit the trial.
 - After private enrollment into `~fleetd-bench/.bench-vm-node`, **instead of**
-  starting the node directly, run `python3 -I /opt/fleetd-bench/bench_gate.py`
+  starting the node directly, run `python3 -I /usr/lib/fleetd-bench/bench_gate.py`
   as root under a service manager that stops the whole group. The supervisor
   starts the pinned child unprivileged, drops privileges to `fleetd-qa`, and
   checks the kernel peer PID against its still-live child on every connection

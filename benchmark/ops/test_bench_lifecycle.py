@@ -17,7 +17,9 @@ from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+import bench_gate
 import bench_lifecycle as lifecycle
+import bench_native
 from bench_lifecycle_linux import PTRACE_TRACEME, trace, verify_exec, witness
 from bench_native_linux import Parent, digest
 import test_bench_duplex as duplex
@@ -65,6 +67,11 @@ class ExecTest(unittest.TestCase):
 
 
 class LifecycleTest(unittest.TestCase):
+    def test_runners_share_the_trusted_staging_root(self):
+        for module in (bench_gate, lifecycle, bench_native):
+            with self.subTest(module=module.__name__):
+                self.assertEqual(module.BASE, Path('/usr/lib/fleetd-bench'))
+
     def setUp(self):
         self.approval = json.loads((VECTOR / 'lifecycle_approval_v7.json').read_bytes())
         self.manifest, self.plan = self.approval['manifest'], self.approval['command']

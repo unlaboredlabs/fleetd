@@ -3,7 +3,7 @@ import types
 from urllib.parse import urlsplit
 
 
-BENCH_BASE = Path('/opt/fleetd-bench')
+BENCH_BASE = Path('/usr/lib/fleetd-bench')
 
 
 def require_connected(condition):

@@ -18,7 +18,7 @@ from bench_native_linux import Parent, digest, image_digest, require, service, s
 PROFILE = 'connected-lifecycle-v1'
 ROUNDS = 'connected-lifecycle-rounds-v1'
 ROUND_MODULES = ('bench_lifecycle_rounds.py', 'bench_lifecycle_revision.py')
-BASE = Path('/opt/fleetd-bench')
+BASE = Path('/usr/lib/fleetd-bench')
 IMAGE = BASE / 'image'
 WORK = BASE / 'work'
 MODULES = ('bench_lifecycle.py', 'bench_lifecycle_linux.py', 'bench_native_linux.py',

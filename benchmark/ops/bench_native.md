@@ -31,7 +31,7 @@ fixtures, not a way to run model work.
 ## Provisioning contract
 
 * Preinstall `/etc/fleetd-bench.json` with exactly `profile` and `projects`,
-  mapping one project ID to `{trialId,repoId}`. Under `/opt/fleetd-bench`
+  mapping one project ID to `{trialId,repoId}`. Under `/usr/lib/fleetd-bench`
   install `bench_native.py`, `bench_native_host.py`, `bench_native_linux.py`,
   `fleetd`, `stage`, `driver`, `verify`, `revision`, `policy.json` and `image/`.
   Connected trials also need `bench_duplex.py`, `bench_model_http.py` and their

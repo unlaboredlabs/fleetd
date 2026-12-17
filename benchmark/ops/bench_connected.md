@@ -42,8 +42,10 @@ Never include it in the manifest, setup, command, files, logs or evidence.
 Before delivery, provision a fresh Linux guest as specified for
 [native](bench_native.md) or [lifecycle](bench_lifecycle.md). The runner
 does not install the OS, isolated Python 3.12+ dependencies, node, callbacks,
-tool tree or credentials. `modules` must contain exactly the following
-basenames under `/opt/fleetd-bench`, each pinned by lowercase SHA-256:
+tool tree or credentials. Provision wheels separately in the isolated
+`/usr/lib/fleetd-bench-python` site. Keep `/usr/lib` root-owned (0755).
+`modules` must contain exactly the following
+basenames under `/usr/lib/fleetd-bench`, each pinned by lowercase SHA-256:
 
 - Always `bench_native_linux.py`.
 - Native adds `bench_native.py` (also `gateSha256`) and `bench_native_host.py`.
