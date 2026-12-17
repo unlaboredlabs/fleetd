@@ -23,7 +23,7 @@ import { useSidebarProjects } from "./data";
 import { dropRows, publishRows, useHubRows } from "./hubRows";
 import { hashFor, navigate, setRouteHubs, useNamesHub, useRoute, type Routed } from "./navigation";
 import { PANEL_TABS, served } from "../panel/tabs";
-import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
+import { HOME, listView, panelRoute, parseHash, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
 import { Boundary } from "../../src/Boundary";
@@ -600,17 +600,6 @@ function useSettingsBack(inSettings: boolean): (to: Screen) => void {
   // The last element outside the sheet that had focus: by the time Settings shows, its opener has left the DOM, and
   // the sheet, preloaded, may have focused its search in the same commit.
   const last = useRef<Element | null>(null);
-  // The address Settings was opened from, when it was opened by a step of history (a push): closing it then steps
-  // back, rather than pushing that address again, so Back after closing doesn't open Settings once more.
-  const prior = useRef<string | null>(null);
-  const from = useRef<string | null>(null);
-  useEffect(() => {
-    const on = (e: HashChangeEvent) => {
-      prior.current = new URL(e.oldURL).hash;
-    };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
   useEffect(() => {
     const on = (e: FocusEvent) => {
       if (e.target instanceof Element && e.target.closest('[data-sheet="settings"]') !== null) return;
@@ -628,7 +617,6 @@ function useSettingsBack(inSettings: boolean): (to: Screen) => void {
     if (inSettings) {
       fromSidebar.current = last.current?.closest('[data-opens="settings"]')?.getAttribute("data-opens") ?? null;
       before.current = last.current;
-      from.current = prior.current;
       return;
     }
     if (!returning.current) return;
@@ -650,7 +638,18 @@ function useSettingsBack(inSettings: boolean): (to: Screen) => void {
   }, [inSettings]);
   return (to: Screen) => {
     returning.current = true;
-    if (from.current !== null && from.current === hashFor(to)) window.history.back();
-    else navigate(to);
+    const current = "navigation" in window ? window.navigation.currentEntry : null;
+    if (current) {
+      const entries = window.navigation.entries();
+      for (let index = current.index - 1; index >= 0; index--) {
+        const entry = entries[index];
+        if (!entry?.sameDocument || !entry.url) break;
+        const hash = new URL(entry.url).hash;
+        if (parseHash(hash).id === "settings") continue;
+        if (hash === hashFor(to)) return window.history.go(index - current.index);
+        break;
+      }
+    }
+    navigate(to, { replace: true });
   };
 }
