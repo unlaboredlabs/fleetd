@@ -37,7 +37,7 @@ export async function startPrivateTrial(options: TrialOptions) {
   let state: Status = "active";
   let service: PrivateGit;
   let current = new Approval(1, identity.base, identity, ledger, reports, changes);
-  let repair: { gradeSha256: string; promptSha256: string; inputSha256: string; dispatchId?: string } | undefined;
+  let repair: { gradeSha256: string; promptSha256: string; inputSha256: string; dispatchId?: string; measured: Set<string> } | undefined;
   let verifiedRevision = 0;
   let graded: Awaited<ReturnType<typeof submit>> | undefined;
   let busy = false;
@@ -197,11 +197,16 @@ export async function startPrivateTrial(options: TrialOptions) {
       if (repair?.dispatchId) {
         const { gradeSha256, promptSha256, dispatchId } = repair;
         requireBench(sha256(Buffer.from(await delivered(dispatchId))) === promptSha256);
-        await record("repairDelivered", { gradeSha256, promptSha256, dispatchId });
+        if (!repair.measured.size) await record("repairDelivered", { gradeSha256, promptSha256, dispatchId });
+        repair.measured.add(dispatchId);
+        repair.dispatchId = undefined;
+      }
+      current.accept(event, data);
+      if (repair && event === "revisionIntent") {
+        const { dispatchId, inputSha256 } = data.turn as Payload;
+        requireBench(typeof dispatchId === "string" && repair.measured.has(dispatchId) && inputSha256 === repair.inputSha256);
         repair = undefined;
       }
-      if (event === "revisionIntent") requireBench(!repair);
-      current.accept(event, data);
       if (repair && event === "sendIntent" && (data.dispatch as Payload).writer === true) {
         const { dispatchId } = data.dispatch as Payload;
         requireBench(typeof dispatchId === "string" && dispatchId && data.inputSha256 === repair.inputSha256);
@@ -281,7 +286,8 @@ export async function startPrivateTrial(options: TrialOptions) {
         const { result, gradeSha256 } = await disposition(change);
         requireBench(result.decision === "repairable" && result.nextPromptSha256 && current.number < 4);
         const text = repairPrompt(originalPrompt, result.feedback);
-        repair = { gradeSha256, promptSha256: result.nextPromptSha256, inputSha256: privateHash([{ type: "text", text, text_elements: [] }]) };
+        repair = { gradeSha256, promptSha256: result.nextPromptSha256, measured: new Set(),
+          inputSha256: privateHash([{ type: "text", text, text_elements: [] }]) };
         current = new Approval(current.number + 1, result.merged, identity, ledger, reports, changes);
         await begin(result.tree, gradeSha256);
         return { submission: current.number, base: result.merged, baseTree: result.tree, priorGradeSha256: gradeSha256,

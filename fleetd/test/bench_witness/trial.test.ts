@@ -54,7 +54,7 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
   cleanup.push(async () => { if (trial.status() !== "closed") await trial.retire(); });
   const { supervisor, publisher } = trial;
   const record = (submission: number, event: string, data: Payload = {}) => supervisor.record({ ...identity, submission, event, ...data });
-  async function submit(number = 1, fault?: "retry" | "input"): Promise<Change> {
+  async function submit(number = 1, fault?: "retry" | "input" | "retry-input"): Promise<Change> {
     await supervisor.verify(identity);
     await record(number, "mirrorVerified");
     const { refs } = await publisher.snapshot();
@@ -64,13 +64,14 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     async function pin(dispatchId: string, writer: boolean, head: string) {
       const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, head, writer, review: !writer };
       const inputSha256 = number > 1 && writer ? privateHash([{ type: "text",
-        text: fault === "input" ? prompt + " diagnostics" : prompt, text_elements: [] }]) : privateHash(dispatch);
+        text: fault === "input" || fault === "retry-input" && dispatchId !== "first-send" ? prompt + " diagnostics" : prompt,
+        text_elements: [] }]) : privateHash(dispatch);
       await record(number, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
         nodeConfigSha256: privateHash("node"), listenerPort: 0 });
       await record(number, "sendIntent", { dispatch, inputSha256 });
       return { dispatchId, inputSha256 };
     }
-    if (fault === "retry") await pin("first-send", true, main);
+    if (fault === "retry" || fault === "retry-input") await pin("first-send", true, main);
     const turn = await pin(dispatch, true, main);
     const blob = text(["hash-object", "-w", "--stdin"], `change ${number}`);
     const tree = text(["mktree"], `100644 blob ${blob}\tfile\n`);
@@ -179,6 +180,30 @@ test.each(["retry", "input"] as const)("no new publication after mismatched repa
   const rows = await options.sink.read();
   expect(rows.some(row => row.submission === 2 && row.event === "intent")).toBeFalse();
   if (fault === "input") expect(rows.some(row => row.submission === 2 && row.event === "sendIntent")).toBeFalse();
+});
+
+test.each(["input", "delivery", "valid"])("check the publishing repair retry: %s", async fault => {
+  const measured: string[] = [];
+  const { trial, options, submit } = await setup(config => {
+    const deliver = config.delivered;
+    config.delivered = async id => {
+      measured.push(id);
+      return await deliver(id) + (fault === "delivery" && id === "dispatch-2" ? " diagnostics" : "");
+    };
+  }, 2);
+  await trial.supervisor.nextSubmission(await submit());
+  const retry = submit(2, fault === "input" ? "retry-input" : "retry");
+  if (fault === "valid") {
+    expect(await trial.retire(await retry)).toBe("closed");
+  } else {
+    await expect(retry).rejects.toThrow();
+    expect(await trial.retire()).toBe("held");
+  }
+  const rows = (await options.sink.read()).filter(row => row.submission === 2);
+  expect(rows.filter(row => row.event === "repairDelivered").map(row => row.data.dispatchId)).toEqual(["first-send"]);
+  expect(measured).toEqual(fault === "input" ? ["first-send"] : ["first-send", "dispatch-2"]);
+  if (fault === "input") expect(rows.filter(row => row.event === "sendIntent")).toHaveLength(1);
+  if (fault !== "valid") expect(rows.some(row => row.event === "intent")).toBeFalse();
 });
 
 test("cancellation hands off isolation and reconciliation without destructive retirement", async () => {
