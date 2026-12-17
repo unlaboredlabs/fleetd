@@ -460,7 +460,10 @@ export class Memory {
   }
 
   migrateRules(target: Target, rules: string): void {
-    const entries = linesOf(rules).filter(line => line.trim()).map(line => line.startsWith("- ") ? line : entryLine(line));
+    const entries = linesOf(rules).filter(line => line.trim()).map(line => {
+      const entry = line.startsWith("- ") ? line : entryLine(line);
+      return isIndexLine(entry) ? entryLine(`Rule: ${entry.slice(2)}`) : entry;
+    });
     if (!entries.length) return;
     const path = this.path(target);
     if (!path) throw new Error("This hub has no memory directory");

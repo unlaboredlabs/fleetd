@@ -1,10 +1,14 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Memory, projectTarget, userTarget } from "../src/hub/memory/index.ts";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
+import { isIndexLine, Memory, projectTarget, userTarget, youForLead } from "../src/hub/memory/index.ts";
 import { migrateRules } from "../src/hub/memory/migrate_rules.ts";
 import { SHIPPED_GUIDE } from "../src/hub/projects/picks.ts";
 import { projectKey, prompts } from "../src/hub/prompts/store.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { migrate } from "../src/hub/store/migrations.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { P, tasksKit } from "./tasks-kit.ts";
@@ -23,6 +27,75 @@ test("a hub without people keeps workspace rules in the shared user core", () =>
     migrateRules(hub);
     expect(Memory.of(hub).read(userTarget())).toBe("- Keep pull requests small.\n");
   } finally { done(); }
+});
+
+test("a team's first bot gets pending rules before its first lead turn", () => {
+  const { hub, home, done } = testHub();
+  try {
+    const bot = store(hub).projectGet(PROJECT)!;
+    hub.db.conn.exec(`DELETE FROM project_checkouts; DELETE FROM projects; DELETE FROM project_settings;
+      INSERT INTO people (person_id, name, role, created_ms) VALUES ('owner', 'Owner', 'owner', 0), ('member', 'Member', 'member', 1)`);
+    const shared = legacy(home, "Use high effort.");
+    hub.db.conn.run("INSERT OR REPLACE INTO profile_guide VALUES (1, 'Use medium effort for docs.')");
+    migrateRules(hub);
+    expect(existsSync(shared)).toBe(true);
+    store(hub).projectsUpsertMany(PROJECT.machineId, [bot]);
+    expect(existsSync(shared)).toBe(false);
+    const memory = Memory.of(hub);
+    expect(memory.injected(PROJECT, true, youForLead(hub.db)).text).toContain("- Use high effort.\n- Use medium effort for docs.");
+    expect(memory.read(userTarget("owner"))).toBe("");
+  } finally { done(); }
+});
+
+test("a linked rule stays visible as an entry and can be replaced in chat", () => {
+  const { hub, home, done } = testHub();
+  try {
+    const link = "[Always follow this policy](docs/review.md)";
+    legacy(home, `- ${link}`);
+    migrateRules(hub);
+    const memory = Memory.of(hub);
+    const entry = memory.read(userTarget());
+    expect(entry).toContain(link);
+    expect(isIndexLine(entry)).toBe(false);
+    memory.remember(PROJECT, undefined, { scope: "user", text: "Use the new policy.", replaces: "Always follow this policy" });
+    expect(memory.read(userTarget())).toBe("- Use the new policy.\n");
+  } finally { done(); }
+});
+
+test("a refused source stays retriable without blocking another bot's migration", () => {
+  const { hub, home, done } = testHub();
+  try {
+    const shared = legacy(home, "Set max_tokens: 12345678");
+    const bot = legacy(home, "Run tests.", PROJECT);
+    migrateRules(hub);
+    expect([existsSync(shared), existsSync(bot)]).toEqual([true, false]);
+    const memory = Memory.of(hub);
+    expect(memory.read(userTarget())).toBe("");
+    expect(memory.read(projectTarget(PROJECT))).toBe("- Run tests.\n");
+    legacy(home, "Use the default token limit.");
+    migrateRules(hub);
+    expect(memory.read(userTarget())).toBe("- Use the default token limit.\n");
+    expect(existsSync(shared)).toBe(false);
+  } finally { done(); }
+});
+
+test("retired setup actions leave history without Undo and other changes stay actionable", () => {
+  const conn = new Database(":memory:", { strict: true });
+  try {
+    migrate(conn, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.name.endsWith("_rules_in_memory"))));
+    for (const kind of ["instructions", "look"]) {
+      const message = { text: "Changed setup", setupChanged: { kind } };
+      conn.run("INSERT INTO chat_messages(machine_id, project_id, seq, created_ms, data) VALUES ('devbox', 'shop', ?, 0, ?)", [kind === "look" ? 2 : 1, JSON.stringify(message)]);
+      conn.run("INSERT INTO events(created_ms, type, data) VALUES (0, 'chat.activity', ?), (0, 'chat.message', ?)", [
+        JSON.stringify({ data: { setupKind: kind, setupId: kind, label: message.text } }), JSON.stringify({ data: { message } }),
+      ]);
+    }
+    migrate(conn, MIGRATIONS);
+    expect(conn.query("SELECT json_extract(data, '$.data.setupId'), json_extract(data, '$.data.message.setupChanged.kind') FROM events ORDER BY seq").values())
+      .toEqual([[null, null], [null, null], ["look", null], [null, "look"]]);
+    expect(conn.query("SELECT json_extract(data, '$.text'), json_extract(data, '$.setupChanged.kind') FROM chat_messages ORDER BY seq").values())
+      .toEqual([["Changed setup", null], ["Changed setup", "look"]]);
+  } finally { conn.close(); }
 });
 
 test("a solo hub moves both overrides once, keeps existing entries, and can replace a rule in chat", () => {
