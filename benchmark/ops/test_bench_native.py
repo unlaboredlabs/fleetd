@@ -17,7 +17,12 @@ if sys.platform != 'linux' or sys.version_info < (3, 12):
 
 from bench_native import IDENTITY, PRIVATE_PROFILE, PROFILE, Trial, measured_network, native_profile
 from bench_native_host import Witness, broker_call, encoded, exchange, host, review, sha
-from bench_native_linux import Parent, group
+from bench_native_image import build
+from bench_native_linux import Parent, group, harness_env, private_runtime
+
+
+INITIALIZE = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
+                  clientInfo=dict(name='fleetd', version='1'), capabilities={}))
 
 
 def assignment(**fields):
@@ -32,6 +37,83 @@ def start(run='first'):
 
 
 class Protected(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('unshare') and Path('/usr/bin/dpkg-query').exists() and
+                         Path('/usr/bin/rg').exists() and os.uname().machine == 'x86_64', 'needs the image builder')
+    def test_private_git_chroot_runs_practice(self):
+        program = '''import json, os, subprocess, sys
+from pathlib import Path
+import bench_native_linux as linux
+root = Path(sys.argv[1])
+linux.mount_image(root, dict(checkout=root.parent / 'checkout', broker=root.parent / 'broker', uid=0, gid=0))
+linux.restrict()
+os.chroot(root)
+os.chdir('/work')
+env = linux.harness_env()
+subprocess.run(['/bin/bash', '-lec', sys.argv[2]], env=env, check=True)
+for command in json.loads(sys.argv[3]):
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
+        print(sys.argv[4], file=server.stdin, flush=True)
+        for line in server.stdout:
+            reply = json.loads(line)
+            if reply.get('id') == 1:
+                assert 'result' in reply, reply
+                break
+        else:
+            raise AssertionError(command)
+        server.communicate()
+        assert server.returncode == 0, command
+'''
+        practice = '''
+test ! -w /bin/bash
+/bin/sh -c 'git init -q'
+export GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+git add answer.py test_answer.py
+echo 'answer = 42' > answer.py
+/usr/bin/env python3 -m unittest
+rg -q '42' answer.py
+test "$(git diff --name-only)" = answer.py
+test -z "$(git ls-files --others)"
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root, work = base / 'image', base / 'checkout'
+            work.mkdir()
+            (base / 'broker').touch()
+            (work / 'answer.py').write_text('answer = 0\n')
+            (work / 'test_answer.py').write_text('import unittest, ssl, json, sqlite3\nfrom answer import answer\n'
+                                                  'class Practice(unittest.TestCase):\n'
+                                                  '    def test_answer(self): self.assertEqual(answer, 42)\n')
+            binaries, probes = [], []
+            for name, args in [('codex', ['app-server', '--stdio']), ('fleetd', ['agent-mcp', '--role', 'worker'])]:
+                binary = os.environ.get('BENCH_TEST_' + name.upper())
+                binaries.append(Path(binary or '/usr/bin/dash'))
+                if binary:
+                    probes.append(['/bin/' + name, *args])
+            records = build(root, *binaries)
+            self.assertEqual([item['path'] for item in records], sorted('image/' + str(path.relative_to(root))
+                                                                       for path in root.rglob('*') if path.is_file()))
+            cmd = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc',
+                   sys.executable, '-B', '-c', program, root, practice, json.dumps(probes), json.dumps(INITIALIZE)]
+            result = subprocess.run(cmd, capture_output=True, timeout=15, cwd=Path(__file__).parent)
+            if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
+                self.skipTest('user namespaces disabled')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'Ran 1 test', result.stderr)
+            (root / 'usr/bin/python3').unlink()
+            with self.assertRaisesRegex(ValueError, 'missing private Git runtime'):
+                private_runtime(root)
+
+    def test_practice_tests_leave_no_untracked_bytecode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('home', 'tmp', 'work'):
+                (root / name).mkdir()
+            work = root / 'work'
+            (work / 'answer.py').write_text('answer = 42\n')
+            subprocess.run([sys.executable, '-c', 'from answer import answer; assert answer == 42'],
+                           env=harness_env(root), cwd=work, check=True)
+            self.assertEqual(list(work.iterdir()), [work / 'answer.py'])
+
     def test_only_the_response_to_this_actual_send_witnesses_acceptance(self):
         request = assignment(alias='retry')
         witness = Witness(request)
@@ -169,8 +251,6 @@ os.chdir(root)
 linux.restrict()
 os.execve(sys.argv[2], sys.argv[2:], env)
 '''
-        request = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-03-26',
-                       clientInfo=dict(name='fleetd', version='1'), capabilities={}))
         probe = '''import json, os, sys
 assert os.path.samefile('/proc/self/exe', sys.executable)
 assert os.access(os.environ['CODEX_HOME'], os.W_OK)
@@ -184,7 +264,7 @@ print(json.dumps(dict(id=json.loads(input())['id'], result={})))
             with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
                 cmd = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc',
                        sys.executable, '-B', '-c', program, root, binary, *args]
-                result = subprocess.run(cmd, input=encoded(request), capture_output=True, timeout=15,
+                result = subprocess.run(cmd, input=encoded(INITIALIZE), capture_output=True, timeout=15,
                                         cwd=Path(__file__).parent)
                 if result.stderr.startswith(b'unshare:') and b'Operation not permitted' in result.stderr:
                     self.skipTest('user namespaces disabled')

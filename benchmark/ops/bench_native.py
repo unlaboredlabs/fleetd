@@ -15,7 +15,7 @@ import time
 import uuid
 
 from bench_native_host import encoded, host, sha
-from bench_native_linux import Parent, digest, group, image_digest, require, service, stop, trusted
+from bench_native_linux import Parent, digest, group, image_digest, private_runtime, require, service, stop, trusted
 
 
 PROFILE = 'offline-native-train-v1'
@@ -382,6 +382,8 @@ def run_native(cgroup, manifest, journal, deadline, cancelled, authorization=Non
             digest(BASE / 'image/bin/codex') == integrity['entrypointSha256'] and
             measured_network(integrity['relayId'], profile) == integrity['networkSha256'] and
             (integrity['relayId'] is None) == (authorization is None), 'unapproved native configuration')
+    if profile == PRIVATE_PROFILE:
+        private_runtime(BASE / 'image')
     parent = Parent(cgroup)
     bridge = None
     try:

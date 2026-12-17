@@ -1,7 +1,7 @@
 # Offline native Bench (staging only)
 
-`offline-native-train-v1` is a separate profile, not ordinary fleetd or the v4
-Bench gate. **No production admission, relay credentials, mirror access or
+`offline-native-train-v1` and `offline-native-private-git-v1` are separate
+profiles, not ordinary fleetd or the v4 Bench gate. **No production admission, relay credentials, mirror access or
 qualification are provided here.** The v4 runner must continue refusing
 integrity requests. There is no new user or agent launch API.
 
@@ -89,6 +89,61 @@ fixtures, not a way to run model work.
   after `BenchTrain.pin` succeeds, returning exactly `{ok:true, op, dispatchId,
   ...pinFields}`. A missing or different receipt stops dispatch. Neither
   callback receives the prompt, history, config, verdict text or model key.
+
+## Private Git tool image
+
+For `offline-native-private-git-v1` only, build **offline**, not in the guest.
+Use a reviewed, immutable Debian-family Linux x86-64 builder snapshot with
+Python 3.12+, Bash, Dash, Git, ripgrep, GNU coreutils, grep, sed, findutils,
+diffutils and their libraries. Pin the snapshot by digest, the ops archive
+and the two approved Linux ELF files by SHA-256. The builder asks the
+snapshot's glibc loader to list dependencies, so never pass untrusted code.
+From `benchmark/ops` with an absent destination and a clean environment:
+
+```sh
+/usr/bin/python3 -BS bench_native_image.py "$trial/image" "$codex" "$trial/fleetd" > "$outside/image-files.json"
+BENCH_TEST_CODEX="$codex" BENCH_TEST_FLEETD="$trial/fleetd" /usr/bin/python3 -B -m unittest -v \
+  test_bench_native.Protected.test_private_git_chroot_runs_practice
+```
+
+Require a pass, **not a skip**, on the same inputs with user namespaces and
+libseccomp. This checks the read-only chroot, Git in a shared checkout, a
+Python edit/test/diff, and initialization of both binaries. It is not a
+model run. The builder is not an installed supervisor module.
+
+* The output inventory is a path-sorted array of `{path,size,executable,sha256}`
+  for **every** regular file, including `image/bin/fleetd`. Compact sorted-key
+  ASCII JSON, one trailing LF. Review and pin its exact SHA-256 outside the
+  bundle; a repeat build on the pinned snapshot must match byte for byte.
+  Reject extra, changed or absent entries. The only directories are their
+  parents and empty `home`, `proc`, `tmp`, `work`. No links or special files.
+  Install root:root, 0755 directories and executables, 0644 other files.
+* Executables: `bin/{codex,fleetd,bash,sh}` (Dash as `sh`),
+  `lib64/ld-linux-x86-64.so.2` and `usr/bin/` with exactly `TOOLS` and
+  `COREUTILS` from [the builder](bench_native_image.py). Copy the distro
+  CPython minor's `libpython3.X-minimal` and `libpython3.X-stdlib` package
+  files under `usr/lib/python3.X/` ending in `.py`, `.json` or `.so`, except
+  `sitecustomize.py`. Include the transitive `ld.so --list` libraries of all
+  programs and Python extensions by SONAME in `usr/lib/x86_64-linux-gnu/`.
+  Only other files: the five empty mount targets above and fixed
+  `etc/gitconfig` (`GIT_CONFIG` in `bench_native_linux.py`, safe only for
+  `/work`). No host tool mounts, site packages, host config or network tools
+  are required. The session disables Python bytecode writes and uses UTC.
+* For QA's projected image hash, use the installed tree **including both
+  binaries**, GID 0, and the unchanged `image_digest` traversal. Pin it as
+  `toolImageSha256`, `integrity.imageSha256` and the expectation's `imageSha256`.
+  The installer and runner remeasure it. The inventory hash, raw bundle
+  hash and image hash are different. Re-pin changed runner module hashes,
+  `gateSha256` and `networkSha256` as well.
+* **Wire only:** emit the inventory files except `image/bin/fleetd`; send
+  top-level `fleetd` once. Require the cloud private Git preflight and
+  installer that accept this omission and copy verified `fleetd` back to
+  `image/bin/fleetd` before measurement. Both copies must match `nodeSha256`.
+  Never omit it from the image hash or substitute a host binary. Keep the
+  complete image file sum ≤480 MiB (includes one fleetd). Allow at least
+  32 MiB for everything else. Check the actual raw stream ≤512 MiB, including
+  header with LF ≤1 MiB, wheels, callbacks, modules and inputs. Refuse on
+  overflow. Do not apply this packing rule to train or lifecycle.
 
 ## Evidence and limits
 
