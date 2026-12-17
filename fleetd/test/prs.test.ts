@@ -86,6 +86,7 @@ afterAll(home.done);
 class FakeGh implements GhRunner {
   runs: string[][] = [];
   state = "OPEN";
+  reviews = [{ author: { login: "dana" }, state: "COMMENTED", body: "nice", submittedAt: "2026-10-22T11:00:00Z", commit: { oid: SHA } }];
   listed: object[] = [];
   async run(args: string[]): Promise<GhOut> {
     this.runs.push(args);
@@ -108,7 +109,7 @@ class FakeGh implements GhRunner {
         deletions: 3,
         changedFiles: 2,
         statusCheckRollup: [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://ci/1" }],
-        reviews: [{ author: { login: "dana" }, state: "COMMENTED", body: "nice", submittedAt: "2026-10-22T11:00:00Z", commit: { oid: SHA } }],
+        reviews: this.reviews,
       });
     }
     if (args[0] === "api" && args[1]?.includes("/pulls/7/files")) {
@@ -206,6 +207,24 @@ test("a new head loses the council's approval but keeps GitHub's decision separa
   expect(detail(rebased, "APPROVED").council).toBeUndefined();
   expect(detail(rebased, "APPROVED").review).toMatchObject({ state: "pending", github: "approved" });
   expect(detail(rebased, "REVIEW_REQUIRED").review).toMatchObject({ state: "pending", github: "pending" });
+  queued.headSha = rebased;
+  ctx.councils.set(queued.changeId, { verdict: "reviewing", short: "Reviewing", line: "Reviewing.", round: 2, rounds: 3,
+    lanes: [{ company: "OpenAI", model: "Astra", verdict: "reviewing" }], findings: [] });
+  expect(detail(rebased, "APPROVED").review).toEqual({ state: "pending", done: 0, needed: 1, github: "approved" });
+  expect(detail(rebased, "REVIEW_REQUIRED").review).toEqual({ state: "pending", done: 0, needed: 1, github: "pending" });
+});
+
+test("pr_get keeps a standing GitHub approval beyond the 30 displayed reviews", async () => {
+  const lab = toolLab();
+  const comment = lab.gh.reviews[0]!;
+  lab.gh.reviews = [
+    { ...comment, commit: { oid: "a".repeat(40) }, state: "APPROVED", submittedAt: AT },
+    ...Array.from({ length: 30 }, () => comment),
+  ];
+  const detail = await call(lab, "pr_get", { repo: lab.made.repo, number: 7 });
+  expect(detail.reviews).toHaveLength(30);
+  expect(detail.reviews[29].verdict).toBe("commented");
+  expect(detail.pr.review).toMatchObject({ state: "pending", github: "approved" });
 });
 
 test("a later refusal cannot hide a landing, but a new head has not landed", async () => {

@@ -20258,7 +20258,8 @@
           "type": "integer"
         },
         "github": {
-          "$ref": "#/$defs/ReviewState"
+          "enum": ["approved", "changes_requested", "pending", "dismissed"],
+          "type": "string"
         },
         "needed": {
           "description": "Assigned reviewers in this round. Zero when no roster is known.",

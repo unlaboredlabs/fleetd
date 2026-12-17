@@ -181,7 +181,7 @@ export function reviewSummary(
   decision: string | null | undefined,
   hold: ReviewHold | undefined = undefined,
 ): ReviewSummary {
-  const fromGithub = (): ReviewState => {
+  const fromGithub = () => {
     switch (decision ?? "") {
       case "APPROVED":
         return "approved";
@@ -204,7 +204,7 @@ export function reviewSummary(
   if (blocking || people || decision === "CHANGES_REQUESTED" || council?.verdict === "fixing") state = "changes_requested";
   else if (council?.current && council.verdict === "approved" && decision !== "REVIEW_REQUIRED") state = "approved";
   const github = fromGithub();
-  return { state, done, needed: lanes.length, ...(!council && github !== "none" ? { github } : {}), ...(blocking > 0 ? { blocking } : {}), ...(people > 0 ? { people } : {}) };
+  return { state, done, needed: lanes.length, ...(github !== "none" ? { github } : {}), ...(blocking > 0 ? { blocking } : {}), ...(people > 0 ? { people } : {}) };
 }
 
 /** The agent behind a task, as the PR views name it. */
@@ -290,6 +290,7 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
     updatedAt: stamp(pull?.updatedAt, change?.updatedAt),
   };
   if (pull) out.checks = checksSummary(pull.statusCheckRollup);
+  if (pull?.reviewFallback) out.review.github = pull.reviewFallback;
   if (council !== undefined) out.council = council;
   if (change) out.queue = queue(change, length);
   const recovery = change && sameHead && out.state === "open" ? ctx.recovery.get(change.changeId) : undefined;

@@ -55,7 +55,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
 
   const shownState = pr === undefined ? undefined : stateLine(pr);
   const checks = pr?.checks === undefined ? undefined : checksWord(pr.checks);
-  const review = pr === undefined ? undefined : reviewsWord(pr);
+  const review = pr === undefined ? undefined : reviewsWord(pr, got?.reviews);
 
   return (
     <ScrollView

@@ -3,6 +3,7 @@
 // and never as the hub's raw states.
 import type { AgentRole, ChangeState } from "../../../shared/contracts";
 import type { ChecksSummary, PrAuthor, PrCheck, PrReviewEntry, PrRow } from "../../../shared/contracts";
+import { githubReview } from "../../../shared/contracts/githubReview";
 import { profileWord } from "../../ui/primitives/profiles";
 import { ROLE_WORD } from "../../ui/primitives/roles";
 import { clockFormat } from "../../../shared/clock";
@@ -205,17 +206,13 @@ const heldHint = ({ review, council }: ReviewOf): { readonly text: string; reado
   return text ? { text, tone: "failed" } : undefined;
 };
 
-const githubReview = (entries: readonly PrReviewEntry[]) => {
-  const latest = new Map<string, PrReviewEntry["verdict"]>();
-  for (const entry of entries) {
-    if (entry.agent || entry.blocking !== undefined || entry.verdict === "commented") continue;
-    const login = entry.login ?? "";
-    if (!latest.has(login)) latest.set(login, entry.verdict);
-  }
-  const votes = new Set(latest.values());
-  if (votes.has("changes_requested")) return "changes_requested";
-  if (votes.has("approved")) return "approved";
-  if (votes.has("dismissed")) return "dismissed";
+const githubWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { text: string; tone: Tone } | undefined => {
+  const decision = pr.review.github ?? (!pr.queue && pr.review.state === "pending" ? "pending" : undefined);
+  const github = decision ?? (entries && githubReview(entries.filter((entry) => !entry.agent && entry.blocking === undefined)));
+  if (github === "pending") return { text: "Review required on GitHub", tone: "working" };
+  if (github === "approved") return { text: "Approved on GitHub", tone: "done" };
+  if (github === "changes_requested") return { text: "Changes requested", tone: "failed" };
+  if (github === "dismissed") return { text: "Review dismissed", tone: "quiet" };
   return undefined;
 };
 
@@ -225,24 +222,21 @@ export const reviewsWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): {
   const r = pr.review;
   const held = heldHint(pr);
   if (c?.verdict === "needs-you") return { text: c.short, tone: "needs-you" };
-  if (c?.verdict === "reviewing" && c.lanes.length > 0) {
+  if (c?.verdict === "reviewing") {
     const done = c.lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked" || l.verdict === "reported").length;
     const progress = `${done} of ${c.lanes.length}`;
     // Keep a more specific waiting reason from the hub (a lead decision, a failed reviewer).
-    return { text: c.short === "Reviewing" ? `${progress} reported` : `${c.short} · ${progress}`, tone: held?.tone ?? "working" };
+    const text = !c.lanes.length ? c.short : c.short === "Reviewing" ? `${progress} reported` : `${c.short} · ${progress}`;
+    const github = githubWord(pr, entries);
+    return { text: github ? `${text} · ${github.text}` : text, tone: held || github?.tone === "failed" ? "failed" : "working" };
   }
   if (held) return held;
   if (r.state === "changes_requested") return { text: "Changes requested", tone: "failed" };
   if (c?.verdict === "approved" && r.state === "pending") return { text: "Review required on GitHub", tone: "working" };
   if (c) return { text: c.short, tone: councilTone(c) };
   if (r.state === "approved" && !pr.queue && !r.needed && !r.done) return { text: "Approved on GitHub", tone: "done" };
-  if (entries) {
-    const github = r.github ?? (!pr.queue && r.state === "pending" ? "pending" : githubReview(entries));
-    if (github === "pending") return { text: "Review required on GitHub", tone: "working" };
-    if (github === "approved") return { text: "Approved on GitHub", tone: "done" };
-    if (github === "changes_requested") return { text: "Changes requested", tone: "failed" };
-    if (github === "dismissed") return { text: "Review dismissed", tone: "quiet" };
-  }
+  const github = githubWord(pr, entries);
+  if (github) return github;
   if (pr.queue && (isMerged(pr) || pr.state === "closed")) return { text: entries?.length ? "Review not confirmed" : "Not recorded", tone: "quiet" };
   if (r.state === "approved") return { text: "Review not confirmed", tone: "quiet" };
   if (r.state === "pending") return { text: "Review pending", tone: "working" };
