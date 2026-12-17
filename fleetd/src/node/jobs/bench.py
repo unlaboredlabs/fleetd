@@ -53,7 +53,7 @@ def protected(path, uid=0, mask=0o022):
 
 
 def check_staging(manifest, projects):
-    base = Path('/opt/fleetd-bench')
+    base = Path('/usr/lib/fleetd-bench')
     state = Path('/var/lib/fleetd-bench')
     config = Path('/etc/fleetd-bench.json')
     verifier = pwd.getpwnam('fleetd-qa').pw_uid

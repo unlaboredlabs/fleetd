@@ -19,7 +19,7 @@ plan, never in the journal. Nothing in this profile grants admission.
 
 In addition to the prerequisites below, provision `/usr/bin/git`, a
 root-owned immutable self-contained bare SHA-1 snapshot `base.git/` under
-`/opt/fleetd-bench`, readable by `fleetd-qa`, and a fresh `scratch/` there
+`/usr/lib/fleetd-bench`, readable by `fleetd-qa`, and a fresh `scratch/` there
 private to `fleetd-qa` (0700). The stage program must materialize the approved
 base as `work/`. Give the dedicated QA account read access to the resulting
 tree throughout; use umask 022 in this isolated allocation. The collector
@@ -49,7 +49,7 @@ and off-computer acknowledgment path outside the trial. Enforce the original
 size, absolute monotonic deadline and cancellation (`threading.Event`)
 independently. Never delay release for evidence.
 
-Under `/opt/fleetd-bench`, preinstall root-owned files and directories:
+Under `/usr/lib/fleetd-bench`, preinstall root-owned files and directories:
 
 - The modules named in `bench_lifecycle.MODULES`, the exact approved plan in
   `command.json`, and the trusted `stage` executable. Use `measured_network`

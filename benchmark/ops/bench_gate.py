@@ -1,4 +1,4 @@
-"""Linux only: python3 -I /opt/fleetd-bench/bench_gate.py as root after private enrollment."""
+"""Linux only: python3 -I /usr/lib/fleetd-bench/bench_gate.py as root after private enrollment."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -13,7 +13,7 @@ import threading
 import time
 
 
-BASE = Path('/opt/fleetd-bench')
+BASE = Path('/usr/lib/fleetd-bench')
 SOCKET = Path('/run/fleetd-bench/gate.sock')
 JOURNAL = Path('/var/lib/fleetd-bench/launch.jsonl')
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}

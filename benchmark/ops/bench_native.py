@@ -20,7 +20,7 @@ from bench_native_linux import Parent, digest, group, image_digest, private_runt
 
 PROFILE = 'offline-native-train-v1'
 PRIVATE_PROFILE = 'offline-native-private-git-v1'
-BASE = Path('/opt/fleetd-bench')
+BASE = Path('/usr/lib/fleetd-bench')
 CONFIG = Path('/etc/fleetd-bench.json')
 RUNTIME = Path('/run/fleetd-bench')
 IDENTITY = ('trialId', 'projectId', 'repoId', 'generation', 'sessionId', 'taskId', 'attempt',
