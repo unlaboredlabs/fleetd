@@ -22,7 +22,9 @@ const admin = key("admin");
 async function newWorkspace(withLoops = false) {
   const workspace = kit();
   const machineId = "devbox";
-  const machine = await node(workspace, ["repos", "folder_make", "launch_ahead"]);
+  const machine = await node(workspace, ["repos", "folder_make", "launch_ahead", "project_env_copy"], (call) =>
+    call.op === "repo_clone" ? { ok: { kind: "repo_facts", exists: true, isGit: true, remote: "git@github.com:acme/shop.git", defaultBranch: "main", workflowFiles: [] } } : undefined,
+  );
   if (withLoops) startLeads(workspace.hub);
   const launches: LaunchInput[] = [];
   leadWiring(workspace.hub).ports.launch = async (_machine, input) => {
@@ -78,6 +80,18 @@ test("a bot kept after its repo was refused gets the no-repo hello once", async 
   expect(launches[0]?.prompt).toContain("Shop was just made. This is the first bot in this workspace");
   await resumeIntros(hub, first.machineId);
   expect(launches).toHaveLength(1);
+});
+
+test("a refused repo doesn't start the hello while a sibling repo is still cloning", async () => {
+  const { hub, launches, add, call } = await newWorkspace();
+  gh({ hub }, { "repos/acme/shop": { default_branch: "main", allow_squash_merge: true } });
+  const first = await add({ create: true, title: "Shop", gitInit: false, intro: true });
+  const results = await Promise.all(["acme/typo", "acme/shop"].map((url) => call(admin, "project_repo_add", { ...first, url })));
+  expect(results[0]).toHaveProperty("error");
+  expect(results[1]).toHaveProperty("output.addId");
+  await settle();
+  expect(launches).toHaveLength(1);
+  expect(launches[0]?.prompt).toContain("github.com/acme/shop");
 });
 
 test("a usage reset retries the hello without a machine reconnect", async () => {

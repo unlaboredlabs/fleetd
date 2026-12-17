@@ -5,7 +5,7 @@
 // folder that is another bot's is never taken (W845): its repo is cloned as a separate copy beside it. A project held
 // as another's repo before then stays archived read-only (`holder`): its lead refused every start, wake and spawn. Its
 // tasks end when the repo is removed (the leads area's removals); nothing on disk is deleted.
-import { resumeIntro } from "./intro.ts";
+import { resumeIntro, trackRepoAdd } from "./intro.ts";
 import type {
   CloneTarget,
   GitHubRepo,
@@ -132,11 +132,11 @@ async function add(hub: Hub, caller: Caller, input: ProjectRepoAddInput): Promis
   requireRole(caller, "operate", input.machineId);
   const r = { machineId: input.machineId, projectId: input.projectId };
   const asked = input.url ?? input.path ?? "the repo";
-  const out = await addTo(hub, input, {
+  const out = await trackRepoAdd(hub, r, addTo(hub, input, {
     cloned: (repo) => settleKept(hub, r, repo.repoKey),
     cloneFailed: (p, repo) => keepFailed(hub, r, asked, repo, p, "its clone failed"),
     unreached: (e, repo) => keepFailed(hub, r, asked, repo, { message: e.message, fix: e.personFix ?? e.fix }, "it was refused before its clone began"),
-  });
+  }));
   if (out.repo) settleKept(hub, r, out.repo.repoKey);
   return out;
 }
@@ -186,7 +186,6 @@ function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p:
     if (prev !== undefined && hub.clock.now() - prev < KEPT_FOR_MS) return;
     failedAdds(hub).set(key, hub.clock.now());
     chat(hub).activity(r, { kind: "repo", tone: "warning", label: `Couldn't add ${asked}`, detail: text });
-    void resumeIntro(hub, r);
     leadWakes(hub).trigger(r, {
       kind: "line",
       line: "event",
@@ -317,7 +316,7 @@ function startClone(
     fix: `Add the folder ${p} as a repo again: the copy there is added as it is`,
     ...(hooks.cloneFailed ? { failed: (p: ProjectProblem) => hooks.cloneFailed?.(p, repo) } : {}),
   });
-  void cloneAndRegister(hub, m, repo, path, into, run);
+  void trackRepoAdd(hub, r, cloneAndRegister(hub, m, repo, path, into, run));
   const owner = beside?.projectId !== undefined ? whose(hub, { machineId: m, projectId: beside.projectId }) : undefined;
   const why = beside === undefined ? "" : owner !== undefined ? `${beside.path} is the bot ${owner}'s, so this is a separate copy. ` : `${beside.path} is taken, so this is a separate copy. `;
   return {

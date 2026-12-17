@@ -8,7 +8,27 @@ import { store } from "../store/hub_store.ts";
 
 type Hello = NonNullable<ProjectAddedData["hello"]>;
 
+const pendingRepos = (hub: Hub) => hub.area("intro_pending_repos", () => new Map<string, number>());
+const botKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
+
+export async function trackRepoAdd<Result>(hub: Hub, r: ProjectRef, work: Promise<Result>): Promise<Result> {
+  const pending = pendingRepos(hub);
+  const key = botKey(r);
+  pending.set(key, (pending.get(key) ?? 0) + 1);
+  try {
+    return await work;
+  } finally {
+    const remaining = pending.get(key)! - 1;
+    if (remaining) pending.set(key, remaining);
+    else {
+      pending.delete(key);
+      if (!store(hub).projectGet(r)?.repos?.length) void resumeIntro(hub, r);
+    }
+  }
+}
+
 function repoFailed(hub: Hub, r: ProjectRef): boolean {
+  if (pendingRepos(hub).has(botKey(r))) return false;
   return !!hub.db.conn.query(
     `SELECT 1 FROM events WHERE machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
      AND type = 'chat.activity' AND json_extract(data, '$.data.kind') = 'repo'
