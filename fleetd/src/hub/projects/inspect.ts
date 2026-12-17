@@ -253,6 +253,7 @@ export const addedData = (d: ProjectAddedData): ProjectAddedData => ({
   path: d.path,
   created: d.created,
   inspect: d.inspect,
+  ...(d.hello !== undefined ? { hello: d.hello } : {}),
   ...(d.intro === true ? { intro: true } : {}),
 });
 

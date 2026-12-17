@@ -90,7 +90,7 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
           </Text>
           {view.who === "owner" && open === "repo" ? (
             <Text as="p" tone="quiet" className={s.lead}>
-              Pick a repo, and fleetd tells you what it would do first.
+              Pick a repo for your first bot to work on.
             </Text>
           ) : null}
         </div>
@@ -342,7 +342,7 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
     <>
       {repo === null ? null : (
         <>
-          <Text as="p">{`Your bot reads ${repo} and tells you what it would do first.`}</Text>
+          <Text as="p">{`Your bot reads ${repo} and says hello in chat.`}</Text>
           <Merges merges={view.merges} actions={actions} />
         </>
       )}

@@ -123,7 +123,6 @@ async function registerAt(
   addId: string | undefined,
   start: NewBot = {},
 ): Promise<{ projectId: ProjectId; created: boolean; inspect: ProjectInspect }> {
-  const intro = start.intro === true;
   const path = stripSlash(given);
   const name = lastPart(path);
   // The folder of a bot being deleted becomes a new bot once that delete has finished, never the one going.
@@ -155,11 +154,16 @@ async function registerAt(
     }
   }
   // The event log keeps at most 2 KB of data; a dry-run project_add has the whole inspect.
-  const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect, ...(created && intro ? { intro: true } : {}) });
+  const hello = created && start.intro !== false ? (store(hub).projectsShown().length <= 1 ? "first" : "later") : undefined;
+  const data = fitAdded({
+    ...(addId !== undefined ? { addId } : {}),
+    title: named, path, created, inspect,
+    ...(hello && { hello }),
+    ...(created && start.intro && { intro: true }),
+  });
   appendAdded(hub, m, projectId, `${named} added: ${inspect.leadNeeds}`, data);
-  // A new bot's lead starts now: on its intro turn when onboarding made it, else with no turn, so its first message
-  // finds it ready.
-  if (created) void (intro ? startIntro(hub, project) : leads(hub).startAhead(project));
+  if (hello) void startIntro(hub, project, hello, data.intro);
+  else if (created) void leads(hub).startAhead(project);
   return { projectId, created, inspect };
 }
 
@@ -168,7 +172,7 @@ type NewBot = { intro?: boolean; leadProfile?: string };
 
 /** `project_add`'s new bot: the input's intro and lead profile. */
 const newBot = (input: ProjectAddInput): NewBot => ({
-  ...(input.intro === true ? { intro: true } : {}),
+  ...(input.intro !== undefined ? { intro: input.intro } : {}),
   ...(input.leadProfile !== undefined ? { leadProfile: input.leadProfile } : {}),
 });
 

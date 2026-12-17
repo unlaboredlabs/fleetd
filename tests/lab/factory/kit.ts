@@ -254,7 +254,7 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
     if (opts.fresh) return await opts.fresh({ dir, hubUrl, nodePid });
     const project = createProject(dir);
     const added = await until("project_add", 60_000, async () => {
-      const out = await callTool("project_add", { machineId: machine, path: project.root, title: "inventory" });
+      const out = await callTool("project_add", { machineId: machine, path: project.root, title: "inventory", intro: false });
       return out.isError ? (await sleep(500), undefined) : out.body;
     });
     projectId = added.projectId as string;
