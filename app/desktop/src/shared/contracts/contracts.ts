@@ -13312,6 +13312,7 @@ export type JobFile = {
 
 export type BenchManifest = {
   mode: "native" | "lifecycle";
+  profile?: "offline-native-private-git-v1";
   trialId: string;
   size: string;
   timeoutSec: number;

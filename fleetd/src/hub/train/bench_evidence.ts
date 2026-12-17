@@ -33,11 +33,17 @@ const sha = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.te
 
 export class BenchEvidence {
   private readonly turns = new Set<string>();
+  private readonly threads = new Set<string>();
   private readonly plans = new Map<string, { dispatch: BenchDispatch; launch: Launch; inputSha256?: string; joined?: boolean }>();
   private readonly submissions = new Map<number, Submission>();
   private readonly links: Link[] = [];
 
   constructor(private readonly assignment: BenchAssignment, private readonly supervisor: BenchSupervisor) {}
+
+  nextSubmission() {
+    this.links.length = 0;
+    for (const plan of this.plans.values()) plan.joined = true;
+  }
 
   pin(identity: BenchDispatch, pin: BenchPin) {
     const { trialId, projectId, repoId, role, writer, review, head, treeDigest, taskId, attempt, generation, dispatchId, sessionId, runId, alias } = identity;
@@ -55,7 +61,7 @@ export class BenchEvidence {
       this.plans.set(dispatchId, { dispatch, launch });
       return { dispatch, ...launch };
     }
-    requireBench(pin.op === "sendIntent" && plan && !plan.inputSha256 && isDeepStrictEqual(plan.dispatch, dispatch) && sha(pin.inputSha256));
+    requireBench(pin.op === "sendIntent" && plan && !plan.joined && !plan.inputSha256 && isDeepStrictEqual(plan.dispatch, dispatch) && sha(pin.inputSha256));
     plan.inputSha256 = pin.inputSha256;
     return { dispatch, inputSha256: pin.inputSha256 };
   }
@@ -72,12 +78,16 @@ export class BenchEvidence {
       expected.taskId === taskId && expected.attempt === attempt && expected.sessionId === sessionId &&
       text(threadId) && text(turnId) && Number.isSafeInteger(requestId) && !this.turns.has(turnId));
     plan.joined = true;
+    if (this.assignment.profile === "offline-native-private-git-v1") {
+      requireBench(!this.threads.has(threadId));
+      this.threads.add(threadId);
+    }
     this.turns.add(turnId);
     const turn: Turn = { taskId, attempt, sessionId, generation, dispatchId, runId, alias, threadId, requestId, turnId, inputSha256 };
     return { observed, turn };
   }
 
-  async writer(train: Train, seal: BenchSeal, current?: Published) {
+  async writer(train: Train, seal: BenchSeal, current: Published | undefined, base: string) {
     const { revision, head, dispatch } = seal;
     const { observed, turn } = await this.witness({ dispatchId: dispatch }, seal);
     const writer = task(train.records.db.conn, seal.taskId);
@@ -85,7 +95,7 @@ export class BenchEvidence {
       writer.threadRef.machineId === this.assignment.project.machineId && this.links.length === revision - 1);
     if (current) this.checkChain(train, current);
     requireBench(observed.event === "turnCompleted" && observed.status === "completed" && observed.writer === true && observed.review === false &&
-      observed.head === (current?.head ?? this.assignment.base) && (!current || observed.treeDigest === current.treeDigest) &&
+      observed.head === (current?.head ?? base) && (!current || observed.treeDigest === current.treeDigest) &&
       turn.dispatchId === dispatch && turn.runId === seal.runId && turn.alias === seal.alias && turn.generation === seal.generation);
     this.links.push({ revision, head, dispatch, reportIds: [] });
     return turn;
