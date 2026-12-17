@@ -8,6 +8,7 @@ import type { Payload } from "./store.ts";
 
 type Link = { revision: number; head: string; dispatch: string; reportIds: number[] };
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
 export class Approval {
   private phase: "initial" | "ready" | "push" | "open" | "merge" | "landed" = "initial";
@@ -33,7 +34,8 @@ export class Approval {
   private join(turn: Payload, role: "review" | "writer", head: string) {
     const pin = this.pins.get(String(turn.dispatchId));
     requireBench(pin && !pin.joined && pin.input && pin.input === turn.inputSha256 &&
-      pin.dispatch[role] === true && pin.dispatch.head === head && pin.dispatch.dispatchId === turn.dispatchId);
+      pin.dispatch[role] === true && pin.dispatch.head === head && pin.dispatch.dispatchId === turn.dispatchId &&
+      pin.dispatch.generation === turn.generation);
     pin.joined = true;
   }
 
@@ -51,7 +53,7 @@ export class Approval {
       const dispatch = data.dispatch as Payload;
       const id = dispatch.dispatchId;
       requireBench(this.phase === "ready" && typeof id === "string" && id && dispatch.trialId === this.identity.trialId &&
-        dispatch.projectId === this.identity.project.projectId);
+        dispatch.projectId === this.identity.project.projectId && uuid(dispatch.generation));
       const pin = this.pins.get(id);
       if (event === "launchIntent") {
         requireBench(!pin && [data.argsSha256, data.configSha256, data.nodeConfigSha256].every(digest) && Number.isSafeInteger(data.listenerPort));
@@ -64,9 +66,10 @@ export class Approval {
     }
     if (event === "revisionIntent") {
       const current = this.verified;
+      const turn = data.turn as Payload;
       requireBench(this.phase === "ready" && current && current.dispatch && same(data.seal, current) &&
-        data.branch === branch && data.number === (seal ? number : 0) && (data.turn as Payload).dispatchId === current.dispatch);
-      this.join(data.turn as Payload, "writer", seal?.head ?? this.base);
+        data.branch === branch && data.number === (seal ? number : 0) && turn.dispatchId === current.dispatch && turn.generation === current.generation);
+      this.join(turn, "writer", seal?.head ?? this.base);
       this.verified = undefined;
       this.patchId = undefined;
       this.seals.push(current);

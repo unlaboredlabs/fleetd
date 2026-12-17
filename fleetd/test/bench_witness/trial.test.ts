@@ -61,15 +61,17 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     const main = refs["refs/heads/main"]!;
     git(["index-pack", "--strict", "--stdin"], await publisher.fetch(refs));
     const dispatch = `dispatch-${number}`;
+    const writerGeneration = crypto.randomUUID();
     async function pin(dispatchId: string, writer: boolean, head: string) {
-      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, head, writer, review: !writer };
+      const generation = writer ? writerGeneration : crypto.randomUUID();
+      const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, generation, head, writer, review: !writer };
       const inputSha256 = number > 1 && writer ? privateHash([{ type: "text",
         text: fault === "input" || fault === "retry-input" && dispatchId !== "first-send" ? prompt + " diagnostics" : prompt,
         text_elements: [] }]) : privateHash(dispatch);
       await record(number, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
         nodeConfigSha256: privateHash("node"), listenerPort: 0 });
       await record(number, "sendIntent", { dispatch, inputSha256 });
-      return { dispatchId, inputSha256 };
+      return { dispatchId, generation, inputSha256 };
     }
     if (fault === "retry" || fault === "retry-input") await pin("first-send", true, main);
     const turn = await pin(dispatch, true, main);
@@ -79,7 +81,7 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     const revision = { head, tree, treeDigest: sha256(git(["ls-tree", "-rz", head])),
       metadataSha256: sha256(git(["cat-file", "commit", head]).subarray(`tree ${tree}\nparent ${main}\n`.length)) };
     const seal = { ...revision, revision: 1, previous: null, taskId: "T1", sessionId: "session", runId: "run", attempt: 1,
-      alias: null, generation: "generation", dispatch, checks: "passed" as const };
+      alias: null, generation: turn.generation, dispatch, checks: "passed" as const };
     await supervisor.verify(identity, seal);
     await record(number, "revisionIntent", { branch, seal, number: 0, turn });
     await publisher.write({ op: "push", branch, revision, pack: pack(head), old: refs[`refs/heads/${branch}`] ?? null, submission: number });
@@ -130,6 +132,19 @@ test("four independent landings use one clock, retain each grade, and retire onc
   expect(existsSync(options.host.scratch) || existsSync(options.directory)).toBeFalse();
   expect(existsSync(join(root, "evidence", "snapshot-4"))).toBeTrue();
 }, 20_000);
+
+test.each(["generation-writer", "ABCDEF12-3456-4789-ABCD-EF1234567890"])("witness refuses non-canonical generation %s", async generation => {
+  const { trial, options, record } = await setup();
+  const { identity } = options;
+  await trial.supervisor.verify(identity);
+  await record(1, "mirrorVerified");
+  const dispatch = { trialId: identity.trialId, projectId: identity.project.projectId, dispatchId: crypto.randomUUID(),
+    generation, head: identity.base, writer: true, review: false };
+  await expect(record(1, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
+    nodeConfigSha256: privateHash("node"), listenerPort: 1234 })).rejects.toThrow();
+  expect(await trial.retire()).toBe("held");
+  expect((await options.sink.read()).some(row => row.event === "launchIntent")).toBeFalse();
+});
 
 test.each(["ack", "gap", "drift", "feedback", "cancel"])("%s fences the publisher and preserves the prefix", async fault => {
   const { options, trial, root, submit, cancel, record } = await setup();
