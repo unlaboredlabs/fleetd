@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
+import { PortError } from "../src/hub/tasks/ports.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
 import { planSplit, splitFallback } from "../src/hub/work/split.ts";
 import { P, tasksKit } from "./tasks-kit.ts";
 import { AT } from "./work-kit.ts";
@@ -44,7 +46,18 @@ test("one lead call gives the owner and patch writer private branches; scope dri
   expect(partner.branch).not.toEqual(owner.branch);
   expect(owner.prompt).toContain(proposal.seam);
   expect(partner.prompt).toContain(proposal.seam);
-  expect(ports.launches.find(({ request }) => request.worktree?.branch === partner.branch)?.request.systemPrompt).toContain("git diff --cached --binary HEAD");
+  const rules = (branch: string) => ports.launches.find(({ request }) => request.worktree?.branch === branch)!.request.systemPrompt!;
+  expect(rules(owner.branch!)).toContain("push and open a ready PR");
+  expect(rules(partner.branch!)).toContain("git diff --cached --binary HEAD");
+  expect(rules(partner.branch!)).toContain("never commit, push or open PRs");
+  expect(rules(partner.branch!)).not.toContain("push and open a ready PR");
+  expect(rules(partner.branch!)).not.toContain("gh pr create");
+  const host = new HubHost(hub);
+  expect(host.writers(P)).toEqual([[owner.taskId, owner.branch!]]);
+  expect(host.task(partner.taskId)).toBeUndefined();
+  expect(host.handoffBranch(P, "shop/app", partner.branch!)).toBe(true);
+  expect(host.handoffBranch(P, "shop/app", `${partner.branch}-2`)).toBe(true);
+  expect(host.handoffBranch(P, "shop/app", owner.branch!)).toBe(false);
   const retry = await leadCall(hub, tasks, { ...lead, agent: { kind: "lead" } }, call);
   expect(retry.task).toMatchObject({ taskId: owner.taskId });
   expect(ports.launches).toHaveLength(2);
@@ -53,4 +66,20 @@ test("one lead call gives the owner and patch writer private branches; scope dri
   expect(splitFallback(partner, [], owner, ["service/api.ts"])).toContain("Stop:");
   ports.changesOf = { paths: ["service/api.ts"] };
   expect(await tasks.changing(partner, true)).toContain("Hand off all partial work now");
+});
+
+test("a partner that cannot start wakes the lead while the integration owner runs", async () => {
+  const { hub, t: tasks, ports, spawn } = tasksKit();
+  hub.db.conn.query("INSERT INTO project_env VALUES (?,?, 'SPEED_SPLIT_WORK','plain','1',NULL,1,?)").run(P.machineId, P.projectId, AT);
+  const launch = ports.launch;
+  ports.launch = async (machine, request) => {
+    if (request.task?.taskId === "T2") throw new PortError(false, "worktree failed");
+    return launch(machine, request);
+  };
+  const owner = await spawn("Client", "write", { paths: input.paths, split: input.split });
+  await tasks.startsRecorded();
+  expect(owner.state).toBe("running");
+  expect(tasks.get("T2")?.state).toBe("failed");
+  expect(ports.wakes).toMatchObject([{ kind: "task_result", fold: "task:T2" }]);
+  expect(ports.wakes[0]!.text).toContain("worktree failed");
 });

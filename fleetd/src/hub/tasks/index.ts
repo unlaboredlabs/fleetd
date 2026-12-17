@@ -765,7 +765,7 @@ export class Tasks {
     let reserved: Reserved;
     try {
       reserved = this.reserve(stored, fromQueue);
-      if (partner) this.tryStart({ task: partner }, false);
+      if (partner) this.tryStart({ task: partner }, true);
     } catch (error) {
       release();
       console.warn(`task start failed (${stored.task.taskId}):`, error);

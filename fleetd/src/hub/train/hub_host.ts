@@ -141,7 +141,7 @@ export class HubHost implements TrainHost {
   task(taskId: string): TaskView | undefined {
     try {
       const t = seams.task<Task>(this.hub.db.conn, taskId);
-      if (!t) return undefined;
+      if (!t || t.integrationOwner) return undefined;
       const waiting = t.kind === "review" && this.hub.peek<TasksPort>("tasks")?.queuedForUsage?.(t);
       const parked = waiting ? { parked: true } : {};
       if (t.kind === "review" && t.threadRef) {
@@ -177,7 +177,7 @@ export class HubHost implements TrainHost {
     for (const workstreamId of orders) {
       try {
         for (const t of seams.tasks<Task>(this.hub.db.conn, { projectRef: r, workstreamId, limit: WRITERS_MAX })) {
-          if (t.kind === "write" && ["running", "idle", "done", "failed"].includes(t.state) && t.branch !== undefined) writers.push([t.taskId, t.branch]);
+          if (t.kind === "write" && !t.integrationOwner && ["running", "idle", "done", "failed"].includes(t.state) && t.branch !== undefined) writers.push([t.taskId, t.branch]);
         }
       } catch (error) {
         console.warn(`train: writers not read: ${error}`);
@@ -186,12 +186,22 @@ export class HubHost implements TrainHost {
     return writers;
   }
 
+  handoffBranch(projectRef: ProjectRef, repo: string, branch: string): boolean {
+    for (const [taskId] of branch.matchAll(/T[1-9]\d*(?=-)/g)) {
+      const task = seams.task<Task>(this.hub.db.conn, taskId);
+      if (task?.integrationOwner && task.branch && writersBranch(taskId, task.branch, branch) &&
+          (seams.sameRef(task.projectRef, projectRef) || this.repoProjects(repo).some(project => seams.sameRef(task.projectRef, project)))) return true;
+    }
+    return false;
+  }
+
   prWriters(change: Change, after: number) {
     const { machineId, projectId } = change.projectRef;
     return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null }>(
       `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl
        FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND n > ?4
        AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write'
+       AND json_extract(data, '$.integrationOwner') IS NULL
        AND (workstream_id = ?3 OR (
          EXISTS (SELECT 1 FROM json_each(tasks.data, '$.notDuplicateOf') WHERE value = ?5)
          AND EXISTS (SELECT 1 FROM workstreams w WHERE w.n = CAST(substr(tasks.workstream_id, 2) AS INTEGER)

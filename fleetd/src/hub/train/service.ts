@@ -2221,7 +2221,7 @@ export class Train {
       this.options.bench?.match(repo, pull.number, pull.head.sha);
       const writer = writers.find(([, taskId, branch]) => writersBranch(taskId, branch, pull.head.ref));
       if (!writer) {
-        if (byLabel && trainLabelled(pull.labels)) await this.labelReady(repo, projectRef, pull);
+        if (byLabel && trainLabelled(pull.labels) && !this.host.handoffBranch?.(projectRef, repo, pull.head.ref)) await this.labelReady(repo, projectRef, pull);
         continue;
       }
       // A fork's PR is a person's, whatever its branch is called.
@@ -2750,6 +2750,9 @@ export class Train {
           throw err("invalid", `Could not read ${prUrl} from GitHub: ${ghMessage(error)}`, "Check the URL; the workspace reads PRs with its own `gh` login.");
         }
         this.guardBase(repo, pull.base.ref);
+        if (this.host.handoffBranch?.(projectRef, repo, pull.head.ref)) {
+          throw err("invalid", `${prUrl} is from a handoff lane.`, "Submit the combined change from the integration owner's branch.");
+        }
         const now = this.nowIso();
         const row: Change = {
           changeId: "X0",
