@@ -402,7 +402,7 @@ it.each(["latest", "linked", "other hub"])("hides only the dismissed question’
       showHub("a1b2");
     });
     await open("#/project/devbox/storefront?at=a1b2");
-    const loaded = () => host.querySelector('[data-screen="chat"]')?.textContent?.includes("Acme progress.") === true;
+    const loaded = () => host.querySelector('[data-screen="chat"]')?.textContent.includes("Acme progress.") === true;
     await until(loaded);
     expect(loaded()).toBe(true);
     expect(dot()).not.toBeNull();
