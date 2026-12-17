@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { start as startLeads } from "../src/hub/leads/loops.ts";
 import { leadWiring, type LaunchInput } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/index.ts";
 import { asked } from "../src/hub/project_lead/erase.ts";
@@ -18,10 +19,11 @@ import { AT, key, kit } from "./work-kit.ts";
 const operate = key("operate");
 const admin = key("admin");
 
-async function newWorkspace() {
+async function newWorkspace(withLoops = false) {
   const workspace = kit();
   const machineId = "devbox";
   const machine = await node(workspace, ["repos", "folder_make", "launch_ahead"]);
+  if (withLoops) startLeads(workspace.hub);
   const launches: LaunchInput[] = [];
   leadWiring(workspace.hub).ports.launch = async (_machine, input) => {
     launches.push(input);
@@ -64,6 +66,34 @@ test("a first bot waiting for its repo keeps the full hello; an explicit opt-out
   await settle();
   expect(launches).toHaveLength(2);
   expect(launches[1]?.prompt).toContain("Shop was just made. This is the first bot in this workspace");
+});
+
+test("a bot kept after its repo was refused gets the no-repo hello once", async () => {
+  const { hub, launches, add, call } = await newWorkspace();
+  gh({ hub }, {});
+  const first = await add({ create: true, title: "Shop", gitInit: false, intro: true });
+  const result = await call(admin, "project_repo_add", { ...first, url: "acme/shop" });
+  expect(result).toHaveProperty("error");
+  await settle();
+  expect(launches[0]?.prompt).toContain("Shop was just made. This is the first bot in this workspace");
+  await resumeIntros(hub, first.machineId);
+  expect(launches).toHaveLength(1);
+});
+
+test("a usage reset retries the hello without a machine reconnect", async () => {
+  const { hub, launches, add } = await newWorkspace(true);
+  try {
+    const { hooks } = leadWiring(hub);
+    hooks.usageGate = () => "usage limit";
+    const first = await add({ create: true, title: "Notes" });
+    expect(launches).toHaveLength(0);
+    delete hooks.usageGate;
+    events(hub).append({ type: "usage.resumed", machineId: first.machineId, at: AT, summary: "reset", data: { breakerCleared: true, by: "reset", threads: [] } });
+    await settle();
+    expect(launches[0]?.prompt).toContain("Notes was just made. This is the first bot in this workspace");
+  } finally {
+    hub.shutdown.abort();
+  }
 });
 
 test("a node too old to make a folder or read repos is told to update; a read key can't add", async () => {

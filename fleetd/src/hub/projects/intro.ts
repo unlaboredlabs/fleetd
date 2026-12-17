@@ -8,10 +8,18 @@ import { store } from "../store/hub_store.ts";
 
 type Hello = NonNullable<ProjectAddedData["hello"]>;
 
+function repoFailed(hub: Hub, r: ProjectRef): boolean {
+  return !!hub.db.conn.query(
+    `SELECT 1 FROM events WHERE machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
+     AND type = 'chat.activity' AND json_extract(data, '$.data.kind') = 'repo'
+     AND json_extract(data, '$.data.tone') = 'warning' LIMIT 1`,
+  ).get(r.machineId, r.projectId);
+}
+
 export async function startIntro(hub: Hub, r: ProjectRef, hello: Hello, waitForRepo = false, again = false): Promise<void> {
   try {
     const project = store(hub).projectGet(r);
-    if (!project || (waitForRepo && !project.repos?.length)) return;
+    if (!project || (waitForRepo && !project.repos?.length && !repoFailed(hub, r))) return;
     await ensure(hub, r);
     if (chat(hub).held(r).length) return;
     const text = prompts(hub.db).current(r).render("lead.intro", {
@@ -40,7 +48,7 @@ function introsWaiting(hub: Hub, machineId: string, projectId?: string) {
   return rows.map(({ projectId, hello, intro }) => ({ ref: { machineId, projectId }, hello: hello ?? "first", waitForRepo: intro === 1 }));
 }
 
-/** Starts `r`'s intro if it waits: its first repo just came in. */
+/** Starts `r`'s intro if it waits: its first repo was added or failed. */
 export async function resumeIntro(hub: Hub, r: ProjectRef): Promise<void> {
   const [waiting] = introsWaiting(hub, r.machineId, r.projectId);
   if (waiting) await startIntro(hub, r, waiting.hello, waiting.waitForRepo, true);

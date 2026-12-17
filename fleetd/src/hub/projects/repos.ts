@@ -186,6 +186,7 @@ function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p:
     if (prev !== undefined && hub.clock.now() - prev < KEPT_FOR_MS) return;
     failedAdds(hub).set(key, hub.clock.now());
     chat(hub).activity(r, { kind: "repo", tone: "warning", label: `Couldn't add ${asked}`, detail: text });
+    void resumeIntro(hub, r);
     leadWakes(hub).trigger(r, {
       kind: "line",
       line: "event",
