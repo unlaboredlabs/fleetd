@@ -128,7 +128,7 @@ async function main() {
       });
     };
     const addProject = async (machineId: string, dir: string, title: string) => {
-      const added = await callTool("project_add", { machineId, path: dir, title });
+      const added = await callTool("project_add", { machineId, path: dir, title, intro: false });
       check(!added.isError && typeof added.body.projectId === "string", `project_add ${machineId} ${dir}: ${JSON.stringify(added.body)}`);
       const projectId = added.body.projectId as string;
       await until(`${machineId} lists project ${projectId}`, 60_000, async () => {
@@ -221,7 +221,7 @@ async function main() {
       setCmdRoots(m.id, [LAB]);
       base.startNode(m.id);
       const projectId = await until(`project_add on ${m.id}`, 60_000, async () => {
-        const added = await callTool("project_add", { machineId: m.id, path: m.repo, title: path.basename(m.repo) });
+        const added = await callTool("project_add", { machineId: m.id, path: m.repo, title: path.basename(m.repo), intro: false });
         if (!added.isError) return added.body.projectId as string;
         await callTool("events_wait", { cursor: await cursor(), timeoutSec: 2 });
         return undefined;

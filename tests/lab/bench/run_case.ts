@@ -509,7 +509,7 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
     if (sandboxNs !== undefined && sandboxNs !== mountNamespace("self")) trackSandbox(sandboxNs);
     else sandboxNs = undefined;
     const added = await waitUntil("project_add", 120_000, async () => {
-      const out = await callTool("project_add", { machineId: "bench", path: m.rootInside, title: c.repo });
+      const out = await callTool("project_add", { machineId: "bench", path: m.rootInside, title: c.repo, intro: false });
       return out.isError ? undefined : out.body;
     });
     const ref = { machineId: "bench", projectId: added.projectId as string };

@@ -2,9 +2,13 @@
 // repos_tests.rs, order_env_tests.rs): project_discover, project_add (path, create, clone), project_repo_add/list/
 // remove, project_remove's gates, and an order's variables.
 import { expect, test } from "bun:test";
+import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { start as startLeads } from "../src/hub/leads/loops.ts";
+import { leadWiring, type LaunchInput } from "../src/hub/leads/ports.ts";
 import { link } from "../src/hub/link/index.ts";
 import { asked } from "../src/hub/project_lead/erase.ts";
+import { resumeIntros } from "../src/hub/projects/intro.ts";
 import { deletesSettled, follow, resume } from "../src/hub/projects/remove.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -14,6 +18,97 @@ import { AT, key, kit } from "./work-kit.ts";
 
 const operate = key("operate");
 const admin = key("admin");
+
+async function newWorkspace(withLoops = false) {
+  const workspace = kit();
+  const machineId = "devbox";
+  const machine = await node(workspace, ["repos", "folder_make", "launch_ahead", "project_env_copy"], (call) =>
+    call.op === "repo_clone" ? { ok: { kind: "repo_facts", exists: true, isGit: true, remote: "git@github.com:acme/shop.git", defaultBranch: "main", workflowFiles: [] } } : undefined,
+  );
+  if (withLoops) startLeads(workspace.hub);
+  const launches: LaunchInput[] = [];
+  leadWiring(workspace.hub).ports.launch = async (_machine, input) => {
+    launches.push(input);
+    return `lead-${input.projectId}`;
+  };
+  const add = async (input: Record<string, unknown>) => {
+    const result = await workspace.ok(admin, "project_add", { machineId, ...input });
+    await settle();
+    return { machineId, projectId: result.projectId as string };
+  };
+  return { ...workspace, machine, launches, add };
+}
+
+test("the first bot says hello without a repo, a later repo bot gets one line and re-adding never repeats it", async () => {
+  const { hub, machine, launches, add } = await newWorkspace();
+  const first = await add({ create: true, title: "Notes", gitInit: false });
+  expect(chat(hub).historyRead(first)).toBe(true);
+  expect(launches[0]?.prompt).toContain("Notes was just made. This is the first bot in this workspace");
+  expect(launches[0]?.prompt).toContain("two or three lines");
+  expect(launches[0]?.prompt).toContain("Never ask about models, reviews or merges");
+  machine.made.set("/work/shop", true);
+  await add({ path: "/work/shop" });
+  await add({ path: "/work/shop" });
+  await resumeIntros(hub, first.machineId);
+  expect(launches).toHaveLength(2);
+  expect(launches[1]?.prompt).toContain("shop was just made. This is a later bot in this workspace");
+  expect(launches[1]?.prompt).toContain("Later bot: just one line");
+  expect(launches.some((launch) => launch.ahead)).toBe(false);
+});
+
+test("a first bot waiting for its repo keeps the full hello; an explicit opt-out starts with no turn", async () => {
+  const { hub, machine, launches, add, ok } = await newWorkspace();
+  const first = await add({ create: true, title: "Shop", gitInit: false, intro: true });
+  await resumeIntros(hub, first.machineId);
+  expect(launches).toHaveLength(0);
+  await add({ create: true, title: "Notes", intro: false });
+  expect(launches[0]?.ahead).toBe(true);
+  machine.made.set("/work/api", true);
+  await ok(admin, "project_repo_add", { ...first, path: "/work/api" });
+  await settle();
+  expect(launches).toHaveLength(2);
+  expect(launches[1]?.prompt).toContain("Shop was just made. This is the first bot in this workspace");
+});
+
+test("a bot kept after its repo was refused gets the no-repo hello once", async () => {
+  const { hub, launches, add, call } = await newWorkspace();
+  gh({ hub }, {});
+  const first = await add({ create: true, title: "Shop", gitInit: false, intro: true });
+  const result = await call(admin, "project_repo_add", { ...first, url: "acme/shop" });
+  expect(result).toHaveProperty("error");
+  await settle();
+  expect(launches[0]?.prompt).toContain("Shop was just made. This is the first bot in this workspace");
+  await resumeIntros(hub, first.machineId);
+  expect(launches).toHaveLength(1);
+});
+
+test("a refused repo doesn't start the hello while a sibling repo is still cloning", async () => {
+  const { hub, launches, add, call } = await newWorkspace();
+  gh({ hub }, { "repos/acme/shop": { default_branch: "main", allow_squash_merge: true } });
+  const first = await add({ create: true, title: "Shop", gitInit: false, intro: true });
+  const results = await Promise.all(["acme/typo", "acme/shop"].map((url) => call(admin, "project_repo_add", { ...first, url })));
+  expect(results[0]).toHaveProperty("error");
+  expect(results[1]).toHaveProperty("output.addId");
+  await settle();
+  expect(launches).toHaveLength(1);
+  expect(launches[0]?.prompt).toContain("github.com/acme/shop");
+});
+
+test("a usage reset retries the hello without a machine reconnect", async () => {
+  const { hub, launches, add } = await newWorkspace(true);
+  try {
+    const { hooks } = leadWiring(hub);
+    hooks.usageGate = () => "usage limit";
+    const first = await add({ create: true, title: "Notes" });
+    expect(launches).toHaveLength(0);
+    delete hooks.usageGate;
+    events(hub).append({ type: "usage.resumed", machineId: first.machineId, at: AT, summary: "reset", data: { breakerCleared: true, by: "reset", threads: [] } });
+    await settle();
+    expect(launches[0]?.prompt).toContain("Notes was just made. This is the first bot in this workspace");
+  } finally {
+    hub.shutdown.abort();
+  }
+});
 
 test("a node too old to make a folder or read repos is told to update; a read key can't add", async () => {
   const k = kit();

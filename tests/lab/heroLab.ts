@@ -112,7 +112,7 @@ await withFactory(
           git("init", "-q", "-b", "main");
           git("add", ".");
           git("commit", "-q", "-m", "start");
-          projectId = (await must("project_add", { machineId: MACHINE, path: root, title: p.title })).projectId as string;
+          projectId = (await must("project_add", { machineId: MACHINE, path: root, title: p.title, intro: false })).projectId as string;
         }
         const ref = { machineId: MACHINE, projectId };
         await must("project_settings_set", { ...ref, avatarColor: p.color, avatarShape: p.shape });

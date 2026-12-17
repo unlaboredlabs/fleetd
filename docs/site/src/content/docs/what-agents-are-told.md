@@ -138,7 +138,7 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 | `lead.models` | after the lead prompt, at every start of a lead in a bot with repos |
 | `lead.memory` | once a night, to a refresh session of its own, followed by the memory, the decisions and the chat since the last refresh |
 | `lead.wake` | each time fleetd brings the lead up to date: the bot's state, then one line per event since the last time |
-| `lead.intro` | once, as the first message of a bot made by onboarding (project\_add with intro): the lead reads the repo and says what it would do first, before the person writes |
+| `lead.intro` | once, when a bot is made: the lead says hello before the person writes, with a little more help for the workspace's first bot |
 | `chat.human` | with each chat message the human sends the lead |
 | `chat.agent` | with each chat message an agent or integration with its own key sends the lead |
 
