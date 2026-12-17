@@ -174,7 +174,7 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
       await expect(page.locator('[data-receipt="queued"]')).toHaveCount(1);
-      const box = page.getByRole("textbox", { name: "Message the lead" });
+      const box = page.getByRole("textbox", { name: /^Message / });
       await box.fill(OFFLINE_SENDS.typed);
       await box.press("Enter");
       await expect(box).toHaveValue("");
@@ -313,7 +313,7 @@ export const siteScreens: readonly Screen[] = [
     fixtures: ["chat-long"],
     variant: "history",
     open: async (page) => {
-      const log = page.getByLabel("Conversation with the lead");
+      const log = page.getByLabel("Conversation with the bot");
       const start = page.getByText("This is the start of the conversation.");
       for (let i = 0; i < 30 && !(await start.isVisible()); i++) {
         // A wheel releases the chat's pin to the newest message; then each top reached loads the page before it.

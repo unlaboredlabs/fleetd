@@ -9,7 +9,7 @@ import type { HubFrame } from "../../../shared/hub";
 import type { HubEntry } from "../../../shared/hubs";
 import { createHubSet } from "../../src/data/hubs";
 import { HubsProvider } from "../../src/data/react";
-import { AT, live, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, event, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { closeAddProject } from "../projects/store";
 import { currentRoute, navigate } from "./navigation";
@@ -74,7 +74,9 @@ const fake = vi.hoisted(() => {
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
-        const answer = of(id).answers?.[tool];
+        const answers = of(id).answers;
+        const around = tool === "chat_history" && (input as { around?: string }).around !== undefined;
+        const answer = around && answers?.around !== undefined ? answers.around : answers?.[tool];
         if (answer !== undefined) return Promise.resolve({ ok: true, output: answer });
         return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
       },
@@ -363,6 +365,86 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   act(() => hub("a1b2").send(project("laptop", "notes")));
   await settle();
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
+});
+
+it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismissed question’s sidebar dot until a new question arrives (%s)", async (page) => {
+  const projectRef = { machineId: "devbox", projectId: "storefront" };
+  const linked = page === "linked";
+  const lastSeq = linked ? 160 : 30;
+  const state = { projectRef, lastSeq, needsYou: true, leadWorking: false };
+  const line = (seq: number, text: string) => ({ projectRef, messageId: `m${seq}`, seq, author: "lead", state: "final", text, createdAt: AT });
+  const history = (start: number) => Array.from({ length: 50 }, (_, index) => {
+    const seq = start + index;
+    if (seq === 129) return line(seq, "Send an email?");
+    if (seq === 130) return { ...line(seq, "Yes, please."), author: "human", replyTo: { messageId: "m129", part: 0 } };
+    return line(seq, seq === 30 ? "Ship today?" : "Still working.");
+  });
+  fake.of("hub").answers = {
+    chat_history: { messages: linked ? history(111) : [line(30, "Ship today?")], moreBefore: linked, moreAfter: false, state },
+    around: { messages: history(6), moreBefore: true, moreAfter: true, state },
+  };
+  window.location.hash = linked ? "#/project/devbox/storefront?message=m30" : "#/project/devbox/storefront";
+  await mount([{ id: "hub", label: "Personal" }, ...(page === "other hub" ? [{ id: "a1b2", label: "Acme" }] : [])]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(linked ? withTwo("devbox", "storefront", "billing") : project("devbox", "storefront"));
+  });
+  const hide = () => host.querySelector<HTMLButtonElement>('[aria-label="Hide until there’s a new question"]');
+  const dot = () => host.querySelector('[data-want="you"]');
+  await until(() => !!hide());
+  expect(hide()).not.toBeNull();
+  expect(dot()).not.toBeNull();
+  act(() => hide()?.click());
+  expect(hide()).toBeNull();
+  expect(dot()).toBeNull();
+  if (!linked) expect(host.querySelector('[data-screen="chat"]')?.textContent).toContain("Ship today?");
+  if (page === "other hub") {
+    const messages = history(2).map((message) => ({ ...message, messageId: `other-${message.seq}`, text: "Acme progress." }));
+    fake.of("a1b2").answers = { chat_history: { messages, moreBefore: true, moreAfter: false, state: { ...state, lastSeq: 51 } } };
+    act(() => {
+      hub("a1b2").send(live());
+      hub("a1b2").send(project("devbox", "storefront"));
+      showHub("a1b2");
+    });
+    await open("#/project/devbox/storefront?at=a1b2");
+    const loaded = () => host.querySelector('[data-screen="chat"]')?.textContent.includes("Acme progress.") === true;
+    await until(loaded);
+    expect(loaded()).toBe(true);
+    expect(dot()).not.toBeNull();
+    return;
+  }
+  const updates = linked ? 51 : 1;
+  act(() => {
+    for (let index = 1; index <= updates; index++) {
+      const update = line(lastSeq + index, `Progress ${lastSeq + index}.`);
+      hub("hub").send(event(index + 1, "chat.message", { ...update, message: update }));
+    }
+  });
+  if (linked) {
+    await until(() => rowNamed("storefront")?.textContent.includes("Progress 211.") === true);
+    expect(rowNamed("storefront")?.textContent).toContain("Progress 211.");
+    const billing = { projectRef: { ...projectRef, projectId: "billing" }, lastSeq: 0, needsYou: false, leadWorking: false };
+    fake.of("hub").answers = { chat_history: { messages: [], moreBefore: false, moreAfter: false, state: billing } };
+    await open("#/project/devbox/billing?at=hub");
+    await until(() => streaming() === "hub:billing");
+    expect(streaming()).toBe("hub:billing");
+  }
+  expect(dot()).toBeNull();
+  const message = line(lastSeq + updates + 1, "What about tomorrow?");
+  act(() => hub("hub").send(event(updates + 2, "chat.message", { ...message, message })));
+  await until(() => !!dot());
+  expect(dot()).not.toBeNull();
+  if (linked) return;
+  expect(hide()).not.toBeNull();
+  const answerNewer = page === "answer newer";
+  const reply = { ...line(33, "Yes."), author: "human", replyTo: { messageId: answerNewer ? "m32" : "m30", part: 0 } };
+  act(() => {
+    hub("hub").send(event(4, "chat.message", { ...reply, message: reply }));
+    hub("hub").send(event(5, "chat.waiting", { ...state, lastSeq: 33 }));
+  });
+  await settle();
+  expect(!!dot()).toBe(!answerNewer);
+  expect(!!hide()).toBe(!answerNewer);
 });
 
 it("closes Settings with Escape while Find suggestions are inert behind the sheet", async () => {

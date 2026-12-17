@@ -233,9 +233,9 @@ const record = async (step: string, windows: ReadonlyArray<Window>, expected: st
 };
 /** The chat's draft, as typed and on screen, beside messages the person can read in its conversation. */
 const expectDraft = async (step: string, page: Page): Promise<boolean> => {
-  const composer = page.getByLabel("Message the lead");
+  const composer = page.locator("[data-composer] textarea");
   const value = await composer.evaluate((e) => (e instanceof HTMLTextAreaElement ? e.value : e.textContent));
-  const conversation = (await page.getByLabel("Conversation with the lead").innerText()).trim();
+  const conversation = (await page.getByLabel("Conversation with the bot").innerText()).trim();
   const found = [...judgeDraft(step, DRAFT, value, await composer.isVisible()), ...(conversation === "" ? [`${step}: the conversation shows no messages`] : [])];
   failures.push(...found);
   return found.length === 0;

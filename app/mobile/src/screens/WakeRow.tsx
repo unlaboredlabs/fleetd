@@ -198,7 +198,7 @@ function WokenRow({
           {said === undefined ? null : atStep ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${activityLabelNow ?? plainStep(said.words)}. The lead’s steps this turn`}
+              accessibilityLabel={`${activityLabelNow ?? plainStep(said.words)}. ${title}’s steps this turn`}
               hitSlop={space.sm}
               onPress={() => {
                 haptics.tap();
@@ -430,7 +430,7 @@ function RestartLead({ chatKey }: { chatKey: Key }) {
           });
         }}
       >
-        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>Restart Lead</Text>
+        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>Restart Bot</Text>
       </Pressable>
       {note === undefined ? null : (
         <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">

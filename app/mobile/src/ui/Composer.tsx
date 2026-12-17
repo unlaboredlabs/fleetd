@@ -502,7 +502,7 @@ export const Composer = memo(function Composer({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={stop ? "Stop" : "Send"}
-                    {...(stop ? { accessibilityHint: "Stops what the lead is doing now" } : {})}
+                    {...(stop ? { accessibilityHint: "Stops what the bot is doing now" } : {})}
                     accessibilityElementsHidden={!ready && !stop}
                     importantForAccessibility={ready || stop ? "yes" : "no-hide-descendants"}
                     onPress={stop ? onStop : send}

@@ -231,7 +231,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     [needsYou, items, older, openItems, me],
   );
   // Questions you hid stay off the bar until the lead asks in a newer message; the chat still waits on them.
-  const hidden = useHiddenWait(key);
+  const hidden = useHiddenWait(hubKey(hub, key));
   const question = waiting?.question;
   const barWaiting = question !== undefined && question === hidden ? undefined : waiting;
   // Show to what isn't loaded yet (an approval pages back): older pages load until it is, or there are none.
@@ -291,7 +291,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const stoppable = leadAtWork === "live" && canStop;
   const stopLead = () => {
     void layerOf.chat.stop(key).then((o) => {
-      if (o.t === "failed") toast({ title: "The lead wasn’t stopped", description: stopFailed(o.error.code), tone: "warning", key: `stop:${key}` });
+      if (o.t === "failed") toast({ title: `${title || "The bot"} wasn’t stopped`, description: stopFailed(o.error.code), tone: "warning", key: `stop:${key}` });
     });
   };
   const [replyTo, setReplyTo] = useState<ReplyTarget>();
@@ -558,7 +558,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             disabled: !stoppable,
             items: () => (
               <ContextMenuItem icon={<Square />} onSelect={stopLead}>
-                {simple ? `Stop ${title}` : "Stop the lead and its agents"}
+                {`Stop ${title || "the bot"}${simple ? "" : " and its agents"}`}
               </ContextMenuItem>
             ),
           }}
@@ -569,7 +569,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                   onPress: panel.toggle,
                   pressed: panel.shown,
                   label: `${title}: ${panel.shown ? "hide" : "show"} ${simple ? "tasks and reminders" : "its agents, PRs and checklist"}`,
-                  tip: `${panel.shown ? "Hide" : "Show"} ${simple ? "tasks and reminders" : "agents, PRs and checklist"} · ${display("panel.toggle", window.fleetd.platform)}${stoppable && !simple ? " · Right-click to stop the lead" : ""}`,
+                  tip: `${panel.shown ? "Hide" : "Show"} ${simple ? "tasks and reminders" : "agents, PRs and checklist"} · ${display("panel.toggle", window.fleetd.platform)}${stoppable && !simple ? ` · Right-click to stop ${title || "the bot"}` : ""}`,
                   opens: "panel",
                   controls: "project-panel",
                 }
@@ -683,7 +683,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                     looks={looks}
                     onLook={showLook}
                     onDismiss={dismissLook}
-                    onHide={question === undefined ? undefined : () => hideWait(key, question)}
+                    onHide={question === undefined ? undefined : () => hideWait(hubKey(hub, key), question, lastSeq)}
                   />
                 ) : null}
               </span>

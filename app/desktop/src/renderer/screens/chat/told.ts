@@ -101,12 +101,12 @@ const TOOL_WHY: ReadonlyArray<{ readonly label: string; readonly why: string; re
   },
   {
     label: "Asking at the terminal",
-    why: "Nobody sits at an agent's terminal; it asks the lead, and the lead asks you in the chat.",
+    why: "Nobody sits at an agent's terminal; it asks the bot, and the bot asks you in the chat.",
     names: ["AskUserQuestion"],
   },
   {
     label: "Plan mode",
-    why: "Nobody approves a plan at the terminal, so a run would stall there; plans go through the lead.",
+    why: "Nobody approves a plan at the terminal, so a run would stall there; plans go through the bot.",
     names: ["EnterPlanMode", "ExitPlanMode"],
   },
   {

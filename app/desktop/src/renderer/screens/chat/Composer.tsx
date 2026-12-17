@@ -31,7 +31,8 @@ import { useCommands } from "../palette";
 import { nowKeys } from "../live/Steer";
 import { composerSendOn } from "../live/steerModel";
 import { fmtBytes, PASTE_AS_FILE, pastedName } from "./attachments";
-import { ACT_LABEL, checkMessage, placeholder, receiptFor, receiptMark, recallsOn, stopFailed, type Act } from "./composerModel";
+import { messagePlaceholder } from "../../../shared/wake";
+import { ACT_LABEL, checkMessage, receiptFor, receiptMark, recallsOn, stopFailed, type Act } from "./composerModel";
 import { useComposerDraft, useDrafts } from "./drafts";
 import { useSkillPicker } from "./SkillPicker";
 import { useOwnTurnIn } from "./wake";
@@ -90,11 +91,13 @@ export interface ChatComposerProps {
 
 /** Registers composer palette commands only while the chat is active so cached hidden chats never collide. */
 function ComposerCommands({
+  name,
   onFocus,
   onAttach,
   canStop,
   onStop,
 }: {
+  name: string;
   onFocus: () => void;
   onAttach: () => void;
   canStop: boolean;
@@ -104,9 +107,9 @@ function ComposerCommands({
     [
       { id: "composer.focus", title: "Focus the composer", group: "actions", run: onFocus },
       { id: "composer.attach", title: "Attach a file", group: "actions", run: onAttach },
-      { id: "lead.stop", title: "Stop the lead and its agents", group: "actions", detail: "Ends the lead’s turn and stops the bot’s agents", enabled: () => canStop, run: onStop },
+      { id: "lead.stop", title: `Stop ${name} and its agents`, group: "actions", detail: "Ends the bot’s turn and stops its agents", enabled: () => canStop, run: onStop },
     ],
-    [],
+    [name],
   );
   return null;
 }
@@ -126,6 +129,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const draftMentions = draft.mentions ?? NO_MENTIONS;
   const working = useData(selectLeadWorking(projectKey));
   const bot = useData((store) => store.projects[projectKey]);
+  const name = bot?.title || "the bot";
   // Its start held or its turn parked at a usage limit: a message waits for that, not for its next step.
   const held = useData(selectLeadHeld(projectKey));
   // The hub restarting: what is sent waits for it, and the box says so.
@@ -198,11 +202,11 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   useLayoutEffect(() => {
     const el = box.current;
     if (el === null || !active) return;
-    el.setAttribute("aria-label", bot?.simpleMode ? `Message ${bot.title}` : "Message the lead");
+    el.setAttribute("aria-label", messagePlaceholder(name));
     return () => {
       el.removeAttribute("aria-label");
     };
-  }, [active, bot?.simpleMode, bot?.title]);
+  }, [active, name]);
   useEffect(() => {
     if (active && autoFocus === true) box.current?.focus({ preventScroll: true });
   }, [active, autoFocus, projectKey]);
@@ -474,13 +478,13 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const stopTool = useMemo(
     () =>
       showStop ? (
-        <Tooltip content={stopping ? "Stopping the lead and its agents…" : "Stop the lead and its agents"}>
-          <Button variant="secondary" size="md" iconOnly round aria-label={stopping ? "Stopping the lead and its agents" : "Stop the lead and its agents"} disabled={stopping || stopOffline} onClick={() => latest.current.stop()}>
+        <Tooltip content={stopping ? `Stopping ${name} and its agents…` : `Stop ${name} and its agents`}>
+          <Button variant="secondary" size="md" iconOnly round aria-label={`${stopping ? "Stopping" : "Stop"} ${name} and its agents`} disabled={stopping || stopOffline} onClick={() => latest.current.stop()}>
             <Square />
           </Button>
         </Tooltip>
       ) : null,
-    [showStop, stopping, stopOffline],
+    [showStop, stopping, stopOffline, name],
   );
   const sendTool = useMemo(
     () => (
@@ -500,6 +504,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     <div className={c.composer} data-composer={active ? "" : undefined} data-screen={active ? "chat.composer" : undefined}>
       {active ? (
         <ComposerCommands
+          name={name}
           onFocus={() => box.current?.focus()}
           onAttach={() => fileInput.current?.click()}
           canStop={atWork === "live" && canStop && !stopping}
@@ -533,11 +538,11 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             </Text>
           ) : stopping ? (
             <Text size="xs" tone="quiet">
-              Stopping the lead and its agents…
+              Stopping {name} and its agents…
             </Text>
           ) : stopOffline ? (
             <Text size="xs" tone="quiet">
-              Offline: stop the lead and its agents once the workspace is back.
+              Offline: stop {name} and its agents once the workspace is back.
             </Text>
           ) : null}
         </div>
@@ -546,7 +551,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             <Reply className={c.replyIcon} aria-hidden />
             <span className={c.replyQuote}>
               <Truncate size="xs" tone="quiet" expand="none">
-                {replyTo.quote !== "" ? replyTo.quote : replyTo.mine === true ? "Replying to your message" : "Replying to the lead"}
+                {replyTo.quote !== "" ? replyTo.quote : replyTo.mine === true ? "Replying to your message" : `Replying to ${name}`}
               </Truncate>
             </span>
             <button type="button" className={c.remove} aria-label="Don’t reply to it" onClick={onCancelReply}>
@@ -616,7 +621,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
             dir="auto"
             // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
-            placeholder={bot?.simpleMode && !away ? `Message ${bot.title}` : placeholder(working === true && own && !held, away)}
+            placeholder={messagePlaceholder(name, working === true && own && !held, away)}
             rows={1}
             onScroll={(e) => {
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;

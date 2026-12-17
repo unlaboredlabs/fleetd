@@ -31,7 +31,7 @@ try {
   await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1, maxWidth: 3000, maxHeight: 1520 });
   const end = Date.now() + Number(ms);
   if (mode === "type") {
-    await page.getByLabel("Message the lead").click();
+    await page.locator("[data-composer] textarea").click();
     while (Date.now() < end) {
       await page.keyboard.type("the quick brown fox ", { delay: 30 });
       for (let i = 0; i < 20; i++) await page.keyboard.press("Backspace");

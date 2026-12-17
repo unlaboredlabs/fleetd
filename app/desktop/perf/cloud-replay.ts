@@ -80,7 +80,7 @@ async function open(): Promise<{ page: Page; context: BrowserContext }> {
     };
   });
   await page.goto(`${origin}/`);
-  await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the lead"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 60_000 });
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the bot"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 60_000 });
   return { page, context };
 }
 

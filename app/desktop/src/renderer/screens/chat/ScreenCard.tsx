@@ -25,7 +25,7 @@ import v from "./view.module.css";
 export const sessionRoute = (x: BrowserSession) => panelRoute(x.projectRef, { tab: "sessions", session: x.id });
 
 /** The bot's name, for whose screen it is: "grokdemo’s browser". */
-export const useBotTitle = (project: ProjectKey): string => useData((d) => d.projects[projectKey(project)]?.title ?? "The lead");
+export const useBotTitle = (project: ProjectKey): string => useData((d) => d.projects[projectKey(project)]?.title ?? "The bot");
 
 /** Takes the screen, then opens it in the panel, yours. */
 export function useTakeOver(x: BrowserSession | undefined): { readonly busy: boolean; readonly run: () => void } {

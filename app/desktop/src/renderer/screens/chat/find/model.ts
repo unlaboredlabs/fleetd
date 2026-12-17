@@ -31,7 +31,7 @@ export const HAS_LABEL: Readonly<Record<string, string>> = { link: "Links", imag
 export function chipLabel(c: Chip): string {
   switch (c.kind) {
     case "from":
-      return c.who === "lead" ? "From the lead" : c.who === "me" ? "From me" : `From ${c.who.name}`;
+      return c.who === "lead" ? "From the bot" : c.who === "me" ? "From me" : `From ${c.who.name}`;
     case "has":
       return HAS_LABEL[c.has] ?? c.has;
     case "on":
