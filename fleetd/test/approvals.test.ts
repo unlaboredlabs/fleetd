@@ -161,6 +161,28 @@ test("an approval given while its node restarts runs once the node links again",
   expect(fake.woken).toEqual(["Q1 ran"]);
 });
 
+test("another restart during a long linked lookup retries only the result", async () => {
+  const fake = new Fake();
+  const approvals = fake.approvals();
+  approvals.deps.sleep = async (ms) => { fake.now += ms; };
+  fake.gatedReply = async () => { throw new NodeCommandError("lost", "first restart"); };
+  let lookups = 0;
+  fake.resumeReply = async () => {
+    if (++lookups === 1) {
+      fake.now += 16 * 60_000;
+      throw new NodeCommandError("lost", "second restart");
+    }
+    return { exitCode: 17, outputTail: "finished", timedOut: false };
+  };
+  await approvals.gatedRun(p1, { ...migration(), timeoutSec: 3600 });
+  await approvals.answer(person, "Q1", true);
+  await fake.wokenTimes(1);
+  expect(lookups).toBe(2);
+  expect(fake.runs).toHaveLength(1);
+  expect(fake.woken).toEqual(["Q1 ran"]);
+  expect(fake.request("Q1")).toMatchObject({ exitCode: 17, outputTail: "finished" });
+});
+
 test("an approved command survives a node restart and wakes the lead once with its result", async () => {
   const home = tempHome();
   const started = Promise.withResolvers<Socket>();
@@ -196,8 +218,8 @@ test("an approved command survives a node restart and wakes the lead once with i
       throw new NodeCommandError("lost", "node restarted");
     };
     fake.resumeReply = async (requestId) => {
-      const restarted = new GatedRuns(home.dir, "lab-a");
-      const reply = restarted.resume({ id: "resume", requestId, timeoutSec: 30 }, "hub", fake.clock);
+      const restarted = new GatedRuns(home.dir, "lab-a", undefined, fake.clock);
+      const reply = restarted.resume({ id: "resume", requestId, timeoutSec: 30 }, "hub");
       (await started.promise).end();
       const result = await reply;
       return { ...result, exitCode: result.exitCode ?? undefined };

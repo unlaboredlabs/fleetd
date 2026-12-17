@@ -2,7 +2,7 @@
 // commands that read them back (scrubbed from their output) and keep their result for a gated_resume, node actions,
 // and lead calls relayed over the link with the calling process's session named by the kernel.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GatedRuns } from "../../src/node/gated/index.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -81,6 +81,32 @@ test("a sealed secret lands in its env sink (0600) and an approved command reads
     expect((await gated.resume({ id: "g3", requestId: "Q1", timeoutSec: 10 }, "hub-2")).unknown).toContain("no record");
     const never = await gated.run({ ...run, id: "g4", requestId: "Q2", secretEnv: [{ name: "K", secretKey: "nope" }] }, "hub-1", ctx);
     expect(never.error).toContain("was never delivered to devbox");
+  } finally {
+    home.done();
+  }
+});
+
+test("the node prunes day-old command results on startup and before a new command", async () => {
+  const home = tempHome();
+  try {
+    const dir = join(home.dir, "gated");
+    mkdirSync(dir);
+    const fresh = join(dir, "Q1.json");
+    const stale = join(dir, "Q2.json");
+    const hour = 3600_000;
+    let now = Date.parse("2026-12-17T12:00:00Z");
+    for (const [file, age] of [[fresh, 23], [stale, 25]] as const) {
+      writeFileSync(file, JSON.stringify({ hubId: "hub", result: { id: "old", outputTail: "finished" } }), { mode: 0o600 });
+      const written = new Date(now - age * hour);
+      utimesSync(file, written, written);
+    }
+    const gated = new GatedRuns(home.dir, "devbox", undefined, { now: () => now });
+    expect(existsSync(stale)).toBe(false);
+    expect((await gated.resume({ id: "lookup", requestId: "Q1", timeoutSec: 10 }, "hub")).outputTail).toBe("finished");
+    now += 2 * hour;
+    await gated.run({ id: "new", requestId: "Q3", argv: ["true"], cwd: home.dir, timeoutSec: 10 }, "hub",
+      { machineId: "devbox", home: home.dir, roots: [home.dir] });
+    expect(existsSync(fresh)).toBe(false);
   } finally {
     home.done();
   }
