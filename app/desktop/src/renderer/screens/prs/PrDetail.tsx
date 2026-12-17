@@ -230,7 +230,7 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
   const pr = data.pr;
   const state = stateLine(pr);
   const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
-  const reviews = reviewsWord(pr);
+  const reviews = reviewsWord(pr, data.reviews);
   const author = authorWords(pr.author);
   // The workspace's one verdict; an older workspace sends only its reviews' texts, shown as they were.
   const council = councilOf(pr);

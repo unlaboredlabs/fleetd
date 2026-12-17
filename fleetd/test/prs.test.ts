@@ -8,6 +8,7 @@ import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { type GhReview, PrsGitHub } from "../src/hub/prs/github.ts";
 import { personReview } from "../src/hub/prs/index.ts";
 import * as join from "../src/hub/prs/join.ts";
+import { readDetail } from "../src/hub/prs/shapes.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
@@ -85,6 +86,7 @@ afterAll(home.done);
 class FakeGh implements GhRunner {
   runs: string[][] = [];
   state = "OPEN";
+  reviews = [{ author: { login: "dana" }, state: "COMMENTED", body: "nice", submittedAt: "2026-10-22T11:00:00Z", commit: { oid: SHA } }];
   listed: object[] = [];
   async run(args: string[]): Promise<GhOut> {
     this.runs.push(args);
@@ -107,7 +109,7 @@ class FakeGh implements GhRunner {
         deletions: 3,
         changedFiles: 2,
         statusCheckRollup: [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://ci/1" }],
-        reviews: [{ author: { login: "dana" }, state: "COMMENTED", body: "nice", submittedAt: "2026-10-22T11:00:00Z", commit: { oid: SHA } }],
+        reviews: this.reviews,
       });
     }
     if (args[0] === "api" && args[1]?.includes("/pulls/7/files")) {
@@ -190,6 +192,39 @@ test("an old or pending snapshot cannot approve; the current roster identifies d
   expect(join.councilFor(c, snapshot, { ...run, pending: { kind: "dispute", request: "ask", why: "Review disagreement" } })?.verdict).not.toBe("approved");
   const failed = join.councilFor(c, snapshot, { ...run, slots: [slots[0]!, { ...slots[1]!, failure: "stopped" }] });
   expect(join.reviewSummary(c, failed, undefined)).toEqual({ state: "pending", done: 1, needed: 2 });
+});
+
+test("a new head loses the council's approval but keeps GitHub's decision separate from the queue", () => {
+  const queued = change(1, 7, "ready", []);
+  const ctx = join.rowCtx([]);
+  ctx.councils.set(queued.changeId, { verdict: "approved", current: true, short: "Approved", line: "Approved.", round: 1, rounds: 3, lanes: [], findings: [] });
+  const detail = (headRefOid: string, reviewDecision: string) => {
+    const { pull } = readDetail({ number: 7, state: "OPEN", headRefOid, reviewDecision })!;
+    return join.row(queued.repo, pull, queued, ctx)!;
+  };
+  expect(detail(SHA, "APPROVED").review.state).toBe("approved");
+  const rebased = "a".repeat(40);
+  expect(detail(rebased, "APPROVED").council).toBeUndefined();
+  expect(detail(rebased, "APPROVED").review).toMatchObject({ state: "pending", github: "approved" });
+  expect(detail(rebased, "REVIEW_REQUIRED").review).toMatchObject({ state: "pending", github: "pending" });
+  queued.headSha = rebased;
+  ctx.councils.set(queued.changeId, { verdict: "reviewing", short: "Reviewing", line: "Reviewing.", round: 2, rounds: 3,
+    lanes: [{ company: "OpenAI", model: "Astra", verdict: "reviewing" }], findings: [] });
+  expect(detail(rebased, "APPROVED").review).toEqual({ state: "pending", done: 0, needed: 1, github: "approved" });
+  expect(detail(rebased, "REVIEW_REQUIRED").review).toEqual({ state: "pending", done: 0, needed: 1, github: "pending" });
+});
+
+test("pr_get keeps a standing GitHub approval beyond the 30 displayed reviews", async () => {
+  const lab = toolLab();
+  const comment = lab.gh.reviews[0]!;
+  lab.gh.reviews = [
+    { ...comment, commit: { oid: "a".repeat(40) }, state: "APPROVED", submittedAt: AT },
+    ...Array.from({ length: 30 }, () => comment),
+  ];
+  const detail = await call(lab, "pr_get", { repo: lab.made.repo, number: 7 });
+  expect(detail.reviews).toHaveLength(30);
+  expect(detail.reviews[29].verdict).toBe("commented");
+  expect(detail.pr.review).toMatchObject({ state: "pending", github: "approved" });
 });
 
 test("a later refusal cannot hide a landing, but a new head has not landed", async () => {

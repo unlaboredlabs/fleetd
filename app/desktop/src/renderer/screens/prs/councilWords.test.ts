@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PrCouncil, PrRow } from "../../../shared/contracts";
 import { listItems, rowMeta } from "./listModel";
-import { reviewsShort, stateLine } from "./words";
+import { reviewsShort, reviewsWord, stateLine } from "./words";
 
 const council = (over: Partial<PrCouncil> = {}): PrCouncil => ({
   verdict: "approved",
@@ -41,6 +41,15 @@ const STOPPED = council({
 });
 
 describe("a PR's review as one verdict", () => {
+  it("keeps GitHub's decision beside the new round's progress and after landing without history", () => {
+    const pr = row(council({ verdict: "reviewing", short: "Reviewing", lanes: [{ company: "OpenAI", model: "Astra", verdict: "reviewing" }] }), { changeId: "X1", state: "reviewing", length: 1 });
+    pr.review = { state: "pending", done: 0, needed: 1, github: "approved" };
+    expect(reviewsWord(pr, [])).toEqual({ text: "0 of 1 reported · Approved on GitHub", tone: "working" });
+    pr.review.github = "pending";
+    expect(reviewsWord(pr, [])?.text).toBe("0 of 1 reported · Review required on GitHub");
+    expect(reviewsWord({ state: "merged", queue: { changeId: "X1", state: "merged", length: 0 }, review: { state: "pending", done: 0, needed: 0, github: "approved" } })?.text).toBe("Approved on GitHub");
+  });
+
   it("groups a stranded screen check under Needs a look even with green CI and an approved review", () => {
     const reason = "Recovery needed: checked on screens: step 2 failed twice";
     const pr = row(council(), { changeId: "X1", state: "reviewing", length: 1, reason });

@@ -1,5 +1,6 @@
 // What the PR views read from GitHub and how its answers are read (github.ts runs `gh` and caches): the queries, the
 // TTLs, the shapes of a pull, its detail and files, and why a read failed.
+import { githubReview } from "../../../../app/desktop/src/shared/contracts/githubReview.ts";
 import { clip } from "../train/text.ts";
 
 /** How long a repo's PR list is reused. */
@@ -64,6 +65,7 @@ export type GhPull = {
   closedAt?: string | null;
   /** APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or empty. */
   reviewDecision?: string | null;
+  reviewFallback?: ReturnType<typeof githubReview>;
   statusCheckRollup: GhCheck[];
 };
 
@@ -124,7 +126,7 @@ export function readPull(v: any): GhPull | undefined {
 export function readDetail(v: any): GhDetail | undefined {
   const pull = readPull(v);
   if (!pull) return undefined;
-  return {
+  const detail: GhDetail = {
     pull,
     body: str(v.body),
     baseRefName: str(v.baseRefName),
@@ -142,6 +144,12 @@ export function readDetail(v: any): GhDetail | undefined {
         }))
       : [],
   };
+  if (!pull.reviewDecision) {
+    pull.reviewFallback = githubReview(detail.reviews.map((review) => ({
+      login: review.author?.login ?? "", verdict: review.state.toLowerCase(), at: review.submittedAt ?? "",
+    })));
+  }
+  return detail;
 }
 
 export function readPage(v: any): GhPage {
