@@ -66,7 +66,7 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
       const messages = histories[key];
       const state = chats[key];
       if (!mark || !state?.needsYou || messages === undefined || state.lastSeq > (messages.at(-1)?.seq ?? 0)) continue;
-      const items = chatItems({ ...emptyChat, messages }, []).filter((item) => item.author !== "human" || !item.message?.replyTo);
+      const items = chatItems({ ...emptyChat, messages }, []);
       const waiting = waitingOn(items, { older: false, open: state.openItems }, 0, undefined, me);
       const coversSinceDismissal = mark.through > 0 && (messages[0]?.seq ?? Infinity) <= mark.through + 1;
       if (waiting?.question === mark.message || (waiting === undefined && coversSinceDismissal)) keys.add(key);

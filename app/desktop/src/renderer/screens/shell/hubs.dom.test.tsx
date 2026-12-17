@@ -367,13 +367,18 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
 });
 
-it.each(["latest", "linked", "other hub"])("hides only the dismissed question’s sidebar dot until a new question arrives (%s)", async (page) => {
+it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismissed question’s sidebar dot until a new question arrives (%s)", async (page) => {
   const projectRef = { machineId: "devbox", projectId: "storefront" };
   const linked = page === "linked";
   const lastSeq = linked ? 160 : 30;
   const state = { projectRef, lastSeq, needsYou: true, leadWorking: false };
   const line = (seq: number, text: string) => ({ projectRef, messageId: `m${seq}`, seq, author: "lead", state: "final", text, createdAt: AT });
-  const history = (start: number) => Array.from({ length: 50 }, (_, index) => line(start + index, start + index === 30 ? "Ship today?" : "Still working."));
+  const history = (start: number) => Array.from({ length: 50 }, (_, index) => {
+    const seq = start + index;
+    if (seq === 129) return line(seq, "Send an email?");
+    if (seq === 130) return { ...line(seq, "Yes, please."), author: "human", replyTo: { messageId: "m129", part: 0 } };
+    return line(seq, seq === 30 ? "Ship today?" : "Still working.");
+  });
   fake.of("hub").answers = {
     chat_history: { messages: linked ? history(111) : [line(30, "Ship today?")], moreBefore: linked, moreAfter: false, state },
     around: { messages: history(6), moreBefore: true, moreAfter: true, state },
@@ -431,13 +436,15 @@ it.each(["latest", "linked", "other hub"])("hides only the dismissed question’
   expect(dot()).not.toBeNull();
   if (linked) return;
   expect(hide()).not.toBeNull();
-  const reply = { ...line(33, "Yes, ship today."), author: "human", replyTo: { messageId: "m30", part: 0 } };
+  const answerNewer = page === "answer newer";
+  const reply = { ...line(33, "Yes."), author: "human", replyTo: { messageId: answerNewer ? "m32" : "m30", part: 0 } };
   act(() => {
     hub("hub").send(event(4, "chat.message", { ...reply, message: reply }));
     hub("hub").send(event(5, "chat.waiting", { ...state, lastSeq: 33 }));
   });
   await settle();
-  expect(dot()).not.toBeNull();
+  expect(!!dot()).toBe(!answerNewer);
+  expect(!!hide()).toBe(!answerNewer);
 });
 
 it("closes Settings with Escape while Find suggestions are inert behind the sheet", async () => {

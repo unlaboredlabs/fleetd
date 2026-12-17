@@ -77,19 +77,26 @@ export function waitingOn(items: readonly ChatItem[], { older, open: away = [] }
     ];
     return { what: parts.filter((p) => p !== "").join(", "), targets: open.map((i) => ({ id: i.id })) };
   }
-  // The newest lead message since you last wrote that asks something: a later status line doesn't answer it, nor
-  // does a teammate's message (`me`: the person this app acts as).
-  const since = items.findLastIndex((i) => isMine(i, me) && i.kind === "message") + 1;
-  for (const ask of items.slice(since).reverse()) {
-    if (ask.author !== "lead" || ask.kind !== "message" || !mine(ask.message?.for?.personId)) continue;
+  const answered = new Map<string, Set<number>>();
+  for (const ask of items.toReversed()) {
+    if (ask.kind !== "message") continue;
+    if (ask.author === "human") {
+      const reply = ask.message?.replyTo ?? ask.replyTo;
+      if (reply !== undefined) {
+        const parts = answered.get(reply.messageId) ?? new Set<number>();
+        answered.set(reply.messageId, parts.add(reply.part));
+      } else if (isMine(ask, me)) return undefined;
+      continue;
+    }
+    if (ask.author !== "lead" || !mine(ask.message?.for?.personId)) continue;
     if (ask.state === "streaming") continue;
-    const asking = questionParts(ask.text, ask.message?.parts);
+    const asking = questionParts(ask.text, ask.message?.parts).filter(({ part }) => !answered.get(ask.id)?.has(part));
     if (asking.length === 0) continue;
     const n = asking.reduce((sum, b) => sum + b.count, 0);
     return { what: `${plural(n, "question")}, asked ${when(ask.at, nowMs, timeZone)}`, targets: asking.map((b) => ({ id: ask.id, part: String(b.part) })), question: ask.id };
   }
   // A plain status line asks nothing; only a page not loaded can hold the wait, and only if you haven't written since.
-  return older && since === 0 ? { what: "a reply", targets: [] } : undefined;
+  return older ? { what: "a reply", targets: [] } : undefined;
 }
 
 /** A message worth a look, still waiting: where Show goes, and what to look at there. */

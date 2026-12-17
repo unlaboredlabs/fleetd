@@ -25,6 +25,12 @@ const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
 
 describe("what the lead waits on", () => {
+  it("keeps unanswered parts of a question after a targeted reply", () => {
+    const parts = [{ start: 0, end: 4 }, { start: 5, end: 10 }];
+    const question = item("q", "lead", "Red? Blue?", undefined, { message: { parts } as ChatMessage });
+    const reply = item("r", "human", "Yes", undefined, { message: { replyTo: { messageId: "q", part: 1 } } as ChatMessage });
+    expect(waitingOn([question, reply], LOADED, NOW, "UTC")?.targets).toEqual([{ id: "q", part: "0" }]);
+  });
 
   it("doesn't target an update's examples, even when an earlier question is still open", () => {
     const intro = "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**";
