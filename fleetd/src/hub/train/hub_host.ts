@@ -424,6 +424,8 @@ export class HubHost implements TrainHost {
   }
 
   githubRepos(r: ProjectRef): [string, ProjectRef][] {
+    const target = offlineBench(this.hub)?.privateGit;
+    if (target) return seams.sameRef(r, target.project) ? [[target.slug, target.project]] : [];
     try {
       return seams
         .reposOf(this.hub.db.conn, r)
@@ -436,6 +438,8 @@ export class HubHost implements TrainHost {
   }
 
   repoProjects(repo: string): ProjectRef[] {
+    const target = offlineBench(this.hub)?.privateGit;
+    if (target) return repo === target.slug ? [target.project] : [];
     try {
       const seen = new Set<string>();
       return seams
@@ -454,6 +458,7 @@ export class HubHost implements TrainHost {
   }
 
   landingsWatched(repo: string, base: string): boolean {
+    if (offlineBench(this.hub)?.privateGit) return false;
     return this.hub.peek<WorkPort>("work")?.watches({ repoKey: `github.com/${repo}`, base }) ?? false;
   }
 

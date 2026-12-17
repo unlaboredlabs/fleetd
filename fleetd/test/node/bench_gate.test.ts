@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { processPlace } from "../../src/node/place/process.ts";
-import { exchange, type BenchConfig } from "../../src/node/sessions/bench.ts";
+import { exchange, OFFLINE, PRIVATE_GIT, type BenchConfig } from "../../src/node/sessions/bench.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { git } from "../../src/node/worktree/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -27,7 +27,7 @@ async function fixture(offline = false) {
   const events: Event[] = [];
   const qa: { verify: BenchConfig["exchange"] } = { verify: async event => approved(event) };
   const bench: BenchConfig = {
-    ...(offline ? { offlineSocket: join(root, "host.sock") } : {}),
+    ...(offline ? { profile: OFFLINE, offlineSocket: join(root, "host.sock") } : {}),
     projects: new Map([["demo", { trialId: "trial", repoId: "repo" }]]),
     exchange: async event => {
       events.push(event);
@@ -145,6 +145,14 @@ test("offline Bench refuses even an apparent Codex completion without the protec
   await expect(ok("launch", protectedLaunch)).rejects.toThrow("turn acceptance");
   expect(requests).toHaveLength(1);
   expect(service.store.session("writer")?.local.bench?.ready).not.toBe(true);
+});
+
+test("private Git hands off the distinct protected profile", async () => {
+  const { bench, ok, done, hosts } = await protectedFixture(true);
+  bench.profile = PRIVATE_GIT;
+  await ok("launch", protectedLaunch);
+  await done();
+  expect(hosts[0].profile).toBe(PRIVATE_GIT);
 });
 
 test("offline Bench never falls back to ordinary projects, setup, or non-Codex hosts", async () => {

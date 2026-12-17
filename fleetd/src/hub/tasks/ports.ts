@@ -311,6 +311,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         if (bench) {
           if (!request.orderId || request.screens) throw new PortError(false, "Offline Bench requires a trial-local task");
           bench.dispatch(request.projectRef, request.orderId, on);
+          if (bench.privateGit && request.kind === "review" && !assigned) throw new PortError(false, "Missing private review assignment.");
+          if (bench.privateGit && request.kind === "write" && request.worktree?.branch !== bench.privateGit.branch) {
+            throw new PortError(false, "Unbound private writer branch.");
+          }
         }
         let prompt = request.prompt;
         let workspace: SessionWorkspace | undefined;
@@ -318,6 +322,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         if (w) {
           // The head the merge train has for the PR: a node with that commit asks no remote.
           workspace = workspaceOf(w, (pr) => {
+            if (bench?.privateGit) return bench.privateReviewHead(request.reviewTask ?? "", pr);
             const parsed = parsePrUrl(pr);
             return parsed ? changeRecords(hub).openFor(parsed.repo, parsed.number)?.headSha : undefined;
           });
@@ -435,6 +440,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       }
     },
     branchPr: async (remote, branch, taskId, confirmed) => {
+      if (offlineBench(hub)?.privateGit) throw { kind: "no_reader" } satisfies BranchPrError;
       const repo = githubRepo(remote);
       if (repo === undefined) throw { kind: "no_reader" } satisfies BranchPrError;
       const train = hooks().train;
@@ -506,6 +512,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     checkReviewResume: (task, thread) => {
       if (!ex().isConnected(thread.machineId)) throw PortError.offline(thread.machineId);
       const slot = assignedReviewer(hub, { reviewTask: task.taskId, profile: task.profile ?? "" });
+      const bench = offlineBench(hub);
+      if (bench?.privateGit && (!slot || bench.privateReviewHead(task.taskId, task.pr ?? "") !== slot.headSha)) {
+        throw new PortError(false, "Missing private review assignment.");
+      }
       if (slot && !link(hub).can(thread.machineId, CAP_EXACT_REVIEW)) {
         throw new PortError(false, "Update the node before resuming the assigned review.");
       }
@@ -548,6 +558,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       return refused ? [refused.message, refused.fix] : undefined;
     },
     githubRefusal: (r, order, kind, repo) => {
+      if (offlineBench(hub)?.privateGit) return undefined;
       const refused = githubRefusal(hub, r, order, kind, repo);
       return refused ? [refused.message, refused.fix] : undefined;
     },

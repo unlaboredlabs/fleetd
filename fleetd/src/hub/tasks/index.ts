@@ -59,7 +59,7 @@ import * as baseOf from "./base.ts";
 import { Breakers, type Opened, type Paused, QUIET_MS, WINDOW_MS } from "./breaker.ts";
 import * as duplicates from "./duplicates.ts";
 import { Lock, Notify } from "./lock.ts";
-import { type BranchPrError, holdsPr, ORIGIN_TIMEOUT_SEC, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT_MS, shortRemote, taskPrUrl } from "./pr.ts";
+import { type BranchPrError, holdsPr, ORIGIN_TIMEOUT_SEC, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT_MS, privateTaskPr, shortRemote, taskPrUrl } from "./pr.ts";
 import { decideAnnounceOnly, isAnnounceOnly, MAX_ANNOUNCE_CONTINUES } from "./announce.ts";
 import { decideUnarmedWait, isUnarmedWait, MAX_UNARMED_WAIT_CONTINUES } from "./waiting.ts";
 import { openCiWaits } from "./ci_wait.ts";
@@ -1772,6 +1772,11 @@ export class Tasks {
 
   /** A writer's PR, or undefined when the node or the host couldn't say yet. */
   private async lookUpPr(task: Task): Promise<Lookup | undefined> {
+    const bench = offlineBench(this.hub);
+    if (bench?.privateGit) {
+      const pr = privateTaskPr(bench, task);
+      return pr ? { pr } : {};
+    }
     const texts: string[] = [];
     if (task.threadRef) {
       const actions = (await within(PR_LOOKUP_TIMEOUT_MS, this.ports.actionTexts(task.threadRef, PR_ACTIONS))) ?? [];

@@ -19,6 +19,7 @@ from bench_native_linux import Parent, digest, group, image_digest, require, ser
 
 
 PROFILE = 'offline-native-train-v1'
+PRIVATE_PROFILE = 'offline-native-private-git-v1'
 BASE = Path('/opt/fleetd-bench')
 CONFIG = Path('/etc/fleetd-bench.json')
 RUNTIME = Path('/run/fleetd-bench')
@@ -26,8 +27,15 @@ IDENTITY = ('trialId', 'projectId', 'repoId', 'generation', 'sessionId', 'taskId
             'parentTaskId', 'runId', 'alias', 'dispatchId', 'path')
 
 
-def measured_network(relay_id):
-    return sha(dict(profile=PROFILE, relayId=relay_id, interfaces=['lo'],
+def native_profile(manifest, policy):
+    profile = policy['profile']
+    require((profile == PROFILE and 'profile' not in manifest) or
+            (profile == PRIVATE_PROFILE and manifest.get('profile') == profile), 'wrong native profile')
+    return profile
+
+
+def measured_network(relay_id, profile=PROFILE):
+    return sha(dict(profile=profile, relayId=relay_id, interfaces=['lo'],
                     code={name: digest(BASE / name) for name in ('bench_native_linux.py', 'bench_native_host.py',
                                                                 'bench_native.py', *(['bench_duplex.py', 'bench_model_http.py'] if relay_id else []))}))
 
@@ -126,7 +134,7 @@ class Trial:
         generation = identity['generation']
         with self.admission:
             self.check()
-            require(event['profile'] == PROFILE and turn['state'] == 'handoff' and identity['runId'] and
+            require(event['profile'] == native_profile(self.manifest, self.policy) and turn['state'] == 'handoff' and identity['runId'] and
                     generation not in self.active and identity['sessionId'] not in self.active.values() and
                     len(self.active) < 12, 'no verified handoff or host slot')
             self.active[generation] = identity['sessionId']
@@ -362,8 +370,9 @@ def run_native(cgroup, manifest, journal, deadline, cancelled, authorization=Non
     project, = manifest['projects']
     require((integrity['relayId'] is None and 'relay' not in integrity) or
             (type(integrity['relayId']) is str and integrity['relayId'] and integrity['relay']), 'wrong relay choice')
-    require(policy['profile'] == PROFILE and policy['trialId'] == manifest['trialId'] and
-            config == dict(profile=PROFILE, projects={project['projectId']: dict(repoId=project['repoId'],
+    profile = native_profile(manifest, policy)
+    require(policy['trialId'] == manifest['trialId'] and
+            config == dict(profile=profile, projects={project['projectId']: dict(repoId=project['repoId'],
                                                                                trialId=manifest['trialId'])}) and
             digest(BASE / 'fleetd') == manifest['nodeSha256'] == digest(BASE / 'image/bin/fleetd') and
             digest(BASE / 'bench_native.py') == manifest['gateSha256'] and
@@ -371,7 +380,7 @@ def run_native(cgroup, manifest, journal, deadline, cancelled, authorization=Non
             digest(BASE / 'stage') == manifest['setupSha256'] and digest(BASE / 'driver') == manifest['commandSha256'] and
             image_digest(BASE / 'image') == policy['toolImageSha256'] and
             digest(BASE / 'image/bin/codex') == integrity['entrypointSha256'] and
-            measured_network(integrity['relayId']) == integrity['networkSha256'] and
+            measured_network(integrity['relayId'], profile) == integrity['networkSha256'] and
             (integrity['relayId'] is None) == (authorization is None), 'unapproved native configuration')
     parent = Parent(cgroup)
     bridge = None

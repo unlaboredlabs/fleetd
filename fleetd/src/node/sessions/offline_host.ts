@@ -8,7 +8,7 @@ import { CodexDriver, withHistory } from "../runner/host/codex.ts";
 import type { AcpOut } from "../runner/host/acp.ts";
 import type { SessionCommand, RunnerEvent } from "../runner/host/events.ts";
 import { systemNow } from "../runner/host/mapper.ts";
-import { OFFLINE, type BenchTurn } from "./bench.ts";
+import type { BenchTurn } from "./bench.ts";
 import type { SessionRow } from "./store.ts";
 
 export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow, history?: string, hooks?: LeadSocketHooks) {
@@ -112,7 +112,7 @@ export async function offlineHost(path: string, turn: BenchTurn, row: SessionRow
     for (const event of driver.exited(exit, systemNow())) emit(event);
     host?.close();
   });
-  write({ ...identity, profile: OFFLINE, event: "launch", dispatchId, alias: turn.alias ?? null, role, review: !!exactReview,
+  write({ ...identity, profile: turn.config.profile, event: "launch", dispatchId, alias: turn.alias ?? null, role, review: !!exactReview,
     writer: !!row.local.branch, model: spec.model, effort, args: codex.args(), config: driver.threadConfig() });
   const pid = await opened.promise;
   return HostLink.open({
