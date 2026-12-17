@@ -91,10 +91,10 @@ test("retired setup actions leave history without Undo and other changes stay ac
       ]);
     }
     migrate(conn, MIGRATIONS);
-    expect(conn.query("SELECT json_extract(data, '$.data.setupId'), json_extract(data, '$.data.message.setupChanged.kind') FROM events ORDER BY seq").values())
-      .toEqual([[null, null], [null, null], ["look", null], [null, "look"]]);
-    expect(conn.query("SELECT json_extract(data, '$.text'), json_extract(data, '$.setupChanged.kind') FROM chat_messages ORDER BY seq").values())
-      .toEqual([["Changed setup", null], ["Changed setup", "look"]]);
+    expect(conn.query("SELECT json_extract(data, '$.data.setupId') AS id, json_extract(data, '$.data.message.setupChanged.kind') AS kind FROM events ORDER BY seq").all())
+      .toEqual([{ id: null, kind: null }, { id: null, kind: null }, { id: "look", kind: null }, { id: null, kind: "look" }]);
+    expect(conn.query("SELECT json_extract(data, '$.text') AS text, json_extract(data, '$.setupChanged.kind') AS kind FROM chat_messages ORDER BY seq").all())
+      .toEqual([{ text: "Changed setup", kind: null }, { text: "Changed setup", kind: "look" }]);
   } finally { conn.close(); }
 });
 
