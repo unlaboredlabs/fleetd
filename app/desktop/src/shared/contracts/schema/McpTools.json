@@ -20257,6 +20257,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "github": {
+          "$ref": "#/$defs/ReviewState"
+        },
         "needed": {
           "description": "Assigned reviewers in this round. Zero when no roster is known.",
           "maximum": 9007199254740991,

@@ -114,6 +114,31 @@ const assignment: ReviewAssignment = {
   reviewers: [{ model: "private/archived", effort: "max" }, { model: "gpt-6.3-astra", effort: "high", mandate: "required" }],
   models: [{ id: "gpt-6.3-astra", name: "Astra", company: "openai", defaultEffort: "medium", efforts: ["medium", "high"], speeds: ["fast"] }],
 };
+
+it.each([
+  ["merged", "approved", {}, "Approved on GitHub"],
+  ["merged", "dismissed", {}, "Review dismissed"],
+  ["open", "approved", { github: "pending" }, "Review required on GitHub"],
+  ["open", "dismissed", { github: "approved" }, "Approved on GitHub"],
+] as const)("shows the GitHub review after a rebase: %s, %s with %j", async (state, verdict, decision, expected) => {
+  const approval = { login: "dana", verdict: "approved", at: ROW.updatedAt, text: "", current: true };
+  const summary = () => host.querySelector('[aria-label="Summary"]')?.textContent;
+  await render(() => ({
+    ...got(), headSha: "a".repeat(40), reviews: [approval],
+    pr: { ...ROW, review: { state: "approved", done: 1, needed: 1 }, council: {
+      verdict: "approved", current: true, short: "Approved", line: "Approved.", round: 1, rounds: 3,
+      lanes: [{ company: "OpenAI", model: "Astra", verdict: "approved" }], findings: [],
+    } },
+  }));
+  expect(summary()).toContain("Approved");
+  act(() => root.render(null));
+  await render(() => ({
+    ...got(), headSha: "b".repeat(40), reviews: [{ ...approval, verdict, current: false }],
+    pr: { ...ROW, state, queue: state === "merged" ? { ...QUEUE, state } : QUEUE, review: { state: "pending", done: 0, needed: 0, ...decision } },
+  }));
+  expect(summary()).toContain(expected);
+});
+
 const reviewed = (reviewAssignment = assignment): PrGetOutput => ({
   ...got(), reviewAssignment,
   pr: { ...ROW, council: {

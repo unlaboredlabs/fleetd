@@ -203,7 +203,8 @@ export function reviewSummary(
   let state: ReviewState = "pending";
   if (blocking || people || decision === "CHANGES_REQUESTED" || council?.verdict === "fixing") state = "changes_requested";
   else if (council?.current && council.verdict === "approved" && decision !== "REVIEW_REQUIRED") state = "approved";
-  return { state, done, needed: lanes.length, ...(blocking > 0 ? { blocking } : {}), ...(people > 0 ? { people } : {}) };
+  const github = fromGithub();
+  return { state, done, needed: lanes.length, ...(!council && github !== "none" ? { github } : {}), ...(blocking > 0 ? { blocking } : {}), ...(people > 0 ? { people } : {}) };
 }
 
 /** The agent behind a task, as the PR views name it. */

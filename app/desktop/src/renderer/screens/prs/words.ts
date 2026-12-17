@@ -205,8 +205,22 @@ const heldHint = ({ review, council }: ReviewOf): { readonly text: string; reado
   return text ? { text, tone: "failed" } : undefined;
 };
 
+const githubReview = (entries: readonly PrReviewEntry[]) => {
+  const latest = new Map<string, PrReviewEntry["verdict"]>();
+  for (const entry of entries) {
+    if (entry.agent || entry.blocking !== undefined || entry.verdict === "commented") continue;
+    const login = entry.login ?? "";
+    if (!latest.has(login)) latest.set(login, entry.verdict);
+  }
+  const votes = new Set(latest.values());
+  if (votes.has("changes_requested")) return "changes_requested";
+  if (votes.has("approved")) return "approved";
+  if (votes.has("dismissed")) return "dismissed";
+  return undefined;
+};
+
 /** Reports, including those asking for changes, are progress. Only the aggregate can approve. */
-export const reviewsWord = (pr: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined => {
+export const reviewsWord = (pr: ReviewOf, entries?: readonly PrReviewEntry[]): { readonly text: string; readonly tone: Tone } | undefined => {
   const c = councilOf(pr);
   const r = pr.review;
   const held = heldHint(pr);
@@ -221,8 +235,15 @@ export const reviewsWord = (pr: ReviewOf): { readonly text: string; readonly ton
   if (r.state === "changes_requested") return { text: "Changes requested", tone: "failed" };
   if (c?.verdict === "approved" && r.state === "pending") return { text: "Review required on GitHub", tone: "working" };
   if (c) return { text: c.short, tone: councilTone(c) };
-  if (pr.queue && (isMerged(pr) || pr.state === "closed")) return { text: "Not recorded", tone: "quiet" };
   if (r.state === "approved" && !pr.queue && !r.needed && !r.done) return { text: "Approved on GitHub", tone: "done" };
+  if (entries) {
+    const github = r.github ?? (!pr.queue && r.state === "pending" ? "pending" : githubReview(entries));
+    if (github === "pending") return { text: "Review required on GitHub", tone: "working" };
+    if (github === "approved") return { text: "Approved on GitHub", tone: "done" };
+    if (github === "changes_requested") return { text: "Changes requested", tone: "failed" };
+    if (github === "dismissed") return { text: "Review dismissed", tone: "quiet" };
+  }
+  if (pr.queue && (isMerged(pr) || pr.state === "closed")) return { text: entries?.length ? "Review not confirmed" : "Not recorded", tone: "quiet" };
   if (r.state === "approved") return { text: "Review not confirmed", tone: "quiet" };
   if (r.state === "pending") return { text: "Review pending", tone: "working" };
   return undefined;

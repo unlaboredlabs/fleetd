@@ -9664,6 +9664,8 @@ export type ReviewSummary = {
   blocking?: number;
   /** Reviewers who reported in this round, including requests for changes. */
   done: number;
+  /** GitHub's decision when the queue has no current council verdict. */
+  github?: ReviewState;
   /** Assigned reviewers in this round. Zero when no roster is known. */
   needed: number;
   /** People's reviews on GitHub holding it (each review requesting changes, each unresolved thread they started); absent when none. */

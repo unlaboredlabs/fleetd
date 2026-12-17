@@ -8,6 +8,7 @@ import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { type GhReview, PrsGitHub } from "../src/hub/prs/github.ts";
 import { personReview } from "../src/hub/prs/index.ts";
 import * as join from "../src/hub/prs/join.ts";
+import { readDetail } from "../src/hub/prs/shapes.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
@@ -190,6 +191,21 @@ test("an old or pending snapshot cannot approve; the current roster identifies d
   expect(join.councilFor(c, snapshot, { ...run, pending: { kind: "dispute", request: "ask", why: "Review disagreement" } })?.verdict).not.toBe("approved");
   const failed = join.councilFor(c, snapshot, { ...run, slots: [slots[0]!, { ...slots[1]!, failure: "stopped" }] });
   expect(join.reviewSummary(c, failed, undefined)).toEqual({ state: "pending", done: 1, needed: 2 });
+});
+
+test("a new head loses the council's approval but keeps GitHub's decision separate from the queue", () => {
+  const queued = change(1, 7, "ready", []);
+  const ctx = join.rowCtx([]);
+  ctx.councils.set(queued.changeId, { verdict: "approved", current: true, short: "Approved", line: "Approved.", round: 1, rounds: 3, lanes: [], findings: [] });
+  const detail = (headRefOid: string, reviewDecision: string) => {
+    const { pull } = readDetail({ number: 7, state: "OPEN", headRefOid, reviewDecision })!;
+    return join.row(queued.repo, pull, queued, ctx)!;
+  };
+  expect(detail(SHA, "APPROVED").review.state).toBe("approved");
+  const rebased = "a".repeat(40);
+  expect(detail(rebased, "APPROVED").council).toBeUndefined();
+  expect(detail(rebased, "APPROVED").review).toMatchObject({ state: "pending", github: "approved" });
+  expect(detail(rebased, "REVIEW_REQUIRED").review).toMatchObject({ state: "pending", github: "pending" });
 });
 
 test("a later refusal cannot hide a landing, but a new head has not landed", async () => {
