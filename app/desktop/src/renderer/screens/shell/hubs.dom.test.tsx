@@ -367,7 +367,7 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
 });
 
-it.each(["latest", "linked"])("hides the sidebar dot with the waiting bar until a new question arrives (%s page)", async (page) => {
+it.each(["latest", "linked", "other hub"])("hides only the dismissed question’s sidebar dot until a new question arrives (%s)", async (page) => {
   const projectRef = { machineId: "devbox", projectId: "storefront" };
   const linked = page === "linked";
   const lastSeq = linked ? 160 : 30;
@@ -379,10 +379,10 @@ it.each(["latest", "linked"])("hides the sidebar dot with the waiting bar until 
     around: { messages: history(6), moreBefore: true, moreAfter: true, state },
   };
   window.location.hash = linked ? "#/project/devbox/storefront?message=m30" : "#/project/devbox/storefront";
-  await mount([{ id: "hub", label: "Personal" }]);
+  await mount([{ id: "hub", label: "Personal" }, ...(page === "other hub" ? [{ id: "a1b2", label: "Acme" }] : [])]);
   act(() => {
     hub("hub").send(live());
-    hub("hub").send(project("devbox", "storefront"));
+    hub("hub").send(linked ? withTwo("devbox", "storefront", "billing") : project("devbox", "storefront"));
   });
   const hide = () => host.querySelector<HTMLButtonElement>('[aria-label="Hide until there’s a new question"]');
   const dot = () => host.querySelector('[data-want="you"]');
@@ -393,13 +393,50 @@ it.each(["latest", "linked"])("hides the sidebar dot with the waiting bar until 
   expect(hide()).toBeNull();
   expect(dot()).toBeNull();
   if (!linked) expect(host.querySelector('[data-screen="chat"]')?.textContent).toContain("Ship today?");
-  const update = line(lastSeq + 1, "The build passed.");
-  act(() => hub("hub").send(event(2, "chat.message", { ...update, message: update })));
+  if (page === "other hub") {
+    const messages = history(2).map((message) => ({ ...message, messageId: `other-${message.seq}`, text: "Acme progress." }));
+    fake.of("a1b2").answers = { chat_history: { messages, moreBefore: true, moreAfter: false, state: { ...state, lastSeq: 51 } } };
+    act(() => {
+      hub("a1b2").send(live());
+      hub("a1b2").send(project("devbox", "storefront"));
+      showHub("a1b2");
+    });
+    await open("#/project/devbox/storefront?at=a1b2");
+    const loaded = () => host.querySelector('[data-screen="chat"]')?.textContent?.includes("Acme progress.") === true;
+    await until(loaded);
+    expect(loaded()).toBe(true);
+    expect(dot()).not.toBeNull();
+    return;
+  }
+  const updates = linked ? 51 : 1;
+  act(() => {
+    for (let index = 1; index <= updates; index++) {
+      const update = line(lastSeq + index, `Progress ${lastSeq + index}.`);
+      hub("hub").send(event(index + 1, "chat.message", { ...update, message: update }));
+    }
+  });
+  if (linked) {
+    await until(() => rowNamed("storefront")?.textContent.includes("Progress 211.") === true);
+    expect(rowNamed("storefront")?.textContent).toContain("Progress 211.");
+    const billing = { projectRef: { ...projectRef, projectId: "billing" }, lastSeq: 0, needsYou: false, leadWorking: false };
+    fake.of("hub").answers = { chat_history: { messages: [], moreBefore: false, moreAfter: false, state: billing } };
+    await open("#/project/devbox/billing?at=hub");
+    await until(() => streaming() === "hub:billing");
+    expect(streaming()).toBe("hub:billing");
+  }
   expect(dot()).toBeNull();
-  const message = line(lastSeq + 2, "What about tomorrow?");
-  act(() => hub("hub").send(event(3, "chat.message", { ...message, message })));
+  const message = line(lastSeq + updates + 1, "What about tomorrow?");
+  act(() => hub("hub").send(event(updates + 2, "chat.message", { ...message, message })));
   await until(() => !!dot());
-  if (!linked) expect(hide()).not.toBeNull();
+  expect(dot()).not.toBeNull();
+  if (linked) return;
+  expect(hide()).not.toBeNull();
+  const reply = { ...line(33, "Yes, ship today."), author: "human", replyTo: { messageId: "m30", part: 0 } };
+  act(() => {
+    hub("hub").send(event(4, "chat.message", { ...reply, message: reply }));
+    hub("hub").send(event(5, "chat.waiting", { ...state, lastSeq: 33 }));
+  });
+  await settle();
   expect(dot()).not.toBeNull();
 });
 

@@ -10,7 +10,7 @@ import { hubKey, useData, useDataLayer, useToolQuery } from "../../src/data/reac
 import { markSeen, useSeen } from "../../src/data/seen";
 import { selectShownProjects } from "../../src/data/selectors";
 import { waitingOn } from "../chat/attentionModel";
-import { useHiddenWaits } from "../chat/hiddenWait";
+import { hideWait, useHiddenWaits } from "../chat/hiddenWait";
 import { sidebarOrder } from "../projects/model";
 import { projectId, toSidebar, type SidebarProject } from "./model";
 import type { ProjectKey } from "./routes";
@@ -57,19 +57,30 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   const sections = useSections();
   const me = useHubRole().me?.personId;
   const hidden = useHiddenWaits();
-  const histories = useData(useShallow((s) => Object.fromEntries(Object.keys(hidden).map((key) => [key, s.chats[key]?.messages]))));
+  const dismissed = useMemo(() => Object.keys(chats).filter((key) => hidden[hubKey(hub, key)] !== undefined), [chats, hidden, hub]);
+  const histories = useData(useShallow((s) => Object.fromEntries(dismissed.map((key) => [key, s.chats[key]?.messages]))));
   const hiddenReplies = useMemo(() => {
     const keys = new Set<string>();
-    for (const [key, { message, through }] of Object.entries(hidden)) {
+    for (const key of dismissed) {
+      const mark = hidden[hubKey(hub, key)];
       const messages = histories[key];
       const state = chats[key];
-      if (!state?.needsYou || messages === undefined || state.lastSeq > (messages.at(-1)?.seq ?? 0)) continue;
-      const waiting = waitingOn(chatItems({ ...emptyChat, messages }, []), { older: false, open: state.openItems }, 0, undefined, me);
-      const coversSinceDismissal = through > 0 && (messages[0]?.seq ?? Infinity) <= through + 1;
-      if (waiting?.question === message || (waiting === undefined && coversSinceDismissal)) keys.add(key);
+      if (!mark || !state?.needsYou || messages === undefined || state.lastSeq > (messages.at(-1)?.seq ?? 0)) continue;
+      const items = chatItems({ ...emptyChat, messages }, []).filter((item) => item.author !== "human" || !item.message?.replyTo);
+      const waiting = waitingOn(items, { older: false, open: state.openItems }, 0, undefined, me);
+      const coversSinceDismissal = mark.through > 0 && (messages[0]?.seq ?? Infinity) <= mark.through + 1;
+      if (waiting?.question === mark.message || (waiting === undefined && coversSinceDismissal)) keys.add(key);
     }
     return keys;
-  }, [hidden, histories, chats, me]);
+  }, [dismissed, hidden, histories, chats, hub, me]);
+  useEffect(() => {
+    for (const key of hiddenReplies) {
+      const chat = hubKey(hub, key);
+      const mark = hidden[chat];
+      const lastSeq = chats[key]?.lastSeq;
+      if (mark && lastSeq !== undefined && lastSeq > mark.through) hideWait(chat, mark.message, lastSeq);
+    }
+  }, [hiddenReplies, chats, hidden, hub]);
   const names = usePersonNames();
   const openKey = open === null ? null : projectId(open);
   // The open chat is seen as it grows; a project seen for the first time starts read, not as a backlog of unread.
