@@ -60,12 +60,13 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   const histories = useData(useShallow((s) => Object.fromEntries(Object.keys(hidden).map((key) => [key, s.chats[key]?.messages]))));
   const hiddenReplies = useMemo(() => {
     const keys = new Set<string>();
-    for (const [key, message] of Object.entries(hidden)) {
+    for (const [key, { message, through }] of Object.entries(hidden)) {
       const messages = histories[key];
       const state = chats[key];
       if (!state?.needsYou || messages === undefined || state.lastSeq > (messages.at(-1)?.seq ?? 0)) continue;
       const waiting = waitingOn(chatItems({ ...emptyChat, messages }, []), { older: false, open: state.openItems }, 0, undefined, me);
-      if (waiting?.question === message) keys.add(key);
+      const coversSinceDismissal = through > 0 && (messages[0]?.seq ?? Infinity) <= through + 1;
+      if (waiting?.question === message || (waiting === undefined && coversSinceDismissal)) keys.add(key);
     }
     return keys;
   }, [hidden, histories, chats, me]);

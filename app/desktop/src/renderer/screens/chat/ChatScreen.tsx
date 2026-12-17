@@ -683,7 +683,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                     looks={looks}
                     onLook={showLook}
                     onDismiss={dismissLook}
-                    onHide={question === undefined ? undefined : () => hideWait(key, question)}
+                    onHide={question === undefined ? undefined : () => hideWait(key, question, lastSeq)}
                   />
                 ) : null}
               </span>
