@@ -17,6 +17,7 @@ export interface EvidenceSink {
   append(row: Row): Promise<string>;
   read(): Promise<Row[]>;
   retain(name: string, value: Payload | Uint8Array): Promise<string>;
+  readRetained(name: string): Promise<Uint8Array>;
 }
 
 export function fileSink(directory: string): EvidenceSink {
@@ -47,10 +48,12 @@ export function fileSink(directory: string): EvidenceSink {
     async retain(name, value) {
       requireBench(/^[a-z0-9-]+$/.test(name));
       const file = join(directory, name);
-      const binary = value instanceof Uint8Array;
-      await durable(file, binary ? value : Buffer.from(JSON.stringify(value)));
-      const bytes = await readFile(file);
-      return binary ? sha256(bytes) : privateHash(JSON.parse(bytes.toString()));
+      await durable(file, value instanceof Uint8Array ? value : Buffer.from(canonical(value) + "\n"));
+      return sha256(await readFile(file));
+    },
+    async readRetained(name) {
+      requireBench(/^[a-z0-9-]+$/.test(name));
+      return readFile(join(directory, name));
     },
   };
 }
@@ -58,6 +61,7 @@ export function fileSink(directory: string): EvidenceSink {
 export class Journal {
   private readonly lock = new Mutex();
   private readonly rows: Row[] = [];
+  private readonly retained = new Map<string, string>();
   private broken = false;
   private controls = 0;
   controlTip: string | null = null;
@@ -70,7 +74,13 @@ export class Journal {
   async retain(name: string, value: Payload | Uint8Array) {
     const digest = value instanceof Uint8Array ? sha256(value) : privateHash(value);
     requireBench(await this.sink.retain(name, structuredClone(value)) === digest);
+    this.retained.set(name, digest);
     return digest;
+  }
+
+  async inventory() {
+    for (const [name, digest] of this.retained) requireBench(sha256(await this.sink.readRetained(name)) === digest);
+    return Object.fromEntries(this.retained);
   }
 
   async verify() {

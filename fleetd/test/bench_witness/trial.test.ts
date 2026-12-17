@@ -41,10 +41,11 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     repositoryId: 7, policySha256: privateHash(privatePolicy(fixtureControlsSha256)), base, baseTree, snapshotTags: ["refs/tags/input"], branch,
   };
   const cancel = new AbortController();
+  const prompt = "Fix it.\nRepair this submission. Failed gates: judge\nCheck Ω.\nAgain.";
   const options = await witnessOptions(root, { ...certificate, identity, rootPack: pack(base) }, {
     scratch, signal: cancel.signal, verify: async () => true, record: async () => true, witness: async () => [], reviewFile: async () => null,
   }, {
-    originalPrompt: "Fix it.", delivered: () => "Fix it.\nRepair this submission. Failed gates: judge\nCheck Ω.\nAgain.",
+    originalPrompt: "Fix it.", delivered: () => prompt,
     grade: submission => submission < rounds ? { passed: false, failedGates: ["judge"], blockers: ["Check Ω.\nAgain."] } :
       { passed: true, failedGates: [], blockers: [] },
   });
@@ -53,7 +54,7 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
   cleanup.push(async () => { if (trial.status() !== "closed") await trial.retire(); });
   const { supervisor, publisher } = trial;
   const record = (submission: number, event: string, data: Payload = {}) => supervisor.record({ ...identity, submission, event, ...data });
-  async function submit(number = 1): Promise<Change> {
+  async function submit(number = 1, fault?: "retry" | "input"): Promise<Change> {
     await supervisor.verify(identity);
     await record(number, "mirrorVerified");
     const { refs } = await publisher.snapshot();
@@ -62,12 +63,14 @@ async function setup(configure?: (options: TrialOptions) => void, rounds = 1) {
     const dispatch = `dispatch-${number}`;
     async function pin(dispatchId: string, writer: boolean, head: string) {
       const dispatch = { trialId: identity.trialId, projectId: project.projectId, dispatchId, head, writer, review: !writer };
-      const inputSha256 = privateHash(dispatch);
+      const inputSha256 = number > 1 && writer ? privateHash([{ type: "text",
+        text: fault === "input" ? prompt + " diagnostics" : prompt, text_elements: [] }]) : privateHash(dispatch);
       await record(number, "launchIntent", { dispatch, argsSha256: privateHash("args"), configSha256: privateHash("config"),
         nodeConfigSha256: privateHash("node"), listenerPort: 0 });
       await record(number, "sendIntent", { dispatch, inputSha256 });
       return { dispatchId, inputSha256 };
     }
+    if (fault === "retry") await pin("first-send", true, main);
     const turn = await pin(dispatch, true, main);
     const blob = text(["hash-object", "-w", "--stdin"], `change ${number}`);
     const tree = text(["mktree"], `100644 blob ${blob}\tfile\n`);
@@ -165,13 +168,56 @@ test("no bootstrap or principal without an independent control ack", async () =>
   expect(existsSync(destination)).toBeFalse();
 });
 
-test("no new publication after a mismatched repair delivery", async () => {
-  const { trial, options, submit } = await setup(config => { config.delivered = async () => "extra feedback"; }, 2);
+test.each(["retry", "input"] as const)("no new publication after mismatched repair %s", async fault => {
+  const { trial, options, submit } = await setup(config => {
+    const deliver = config.delivered;
+    config.delivered = async id => id === "first-send" ? "extra feedback" : deliver(id);
+  }, 2);
   await trial.supervisor.nextSubmission(await submit());
-  await expect(submit(2)).rejects.toThrow();
+  await expect(submit(2, fault)).rejects.toThrow();
   expect(await trial.retire()).toBe("held");
   const rows = await options.sink.read();
   expect(rows.some(row => row.submission === 2 && row.event === "intent")).toBeFalse();
+  if (fault === "input") expect(rows.some(row => row.submission === 2 && row.event === "sendIntent")).toBeFalse();
+});
+
+test("cancellation hands off isolation and reconciliation without destructive retirement", async () => {
+  const calls: string[] = [];
+  const { trial, cancel, options } = await setup(({ custody }) => {
+    const reconcile = custody.reconcile;
+    custody.quarantine = async identitySha256 => {
+      calls.push("isolate");
+      return { identitySha256, revoked: true, routesStopped: true, hubStopped: true, copiesIsolated: true };
+    };
+    custody.reconcile = async history => { calls.push("reconcile"); return reconcile(history); };
+  });
+  cancel.abort();
+  expect(await trial.retire()).toBe("held");
+  expect(calls).toEqual(["isolate", "reconcile"]);
+  expect(existsSync(options.directory)).toBeTrue();
+});
+
+test("an unacknowledged first revision intent leaves zero verified revisions", async () => {
+  const { trial, submit, options } = await setup(({ host }) => { host.record = async row => row.event !== "revisionIntent"; });
+  await expect(submit()).rejects.toThrow();
+  expect(await trial.retire()).toBe("held");
+  expect((await options.sink.read()).at(-1)).toMatchObject({ event: "transferUnknown", data: { revision: 0 } });
+});
+
+test.each(["repairable", "archive", "export"])("no destruction or clean closeout on %s", async fault => {
+  const { trial, submit, options, root } = await setup(({ custody }) => {
+    if (fault === "export") custody.export = async history => ({ history, sourcesSha256: privateHash("partial") });
+  }, fault === "export" ? 1 : 2);
+  let change = await submit();
+  if (fault === "archive") {
+    await trial.supervisor.nextSubmission(change);
+    change = await submit(2);
+  }
+  expect(await trial.canRepair(change)).toBe(fault === "repairable");
+  if (fault === "archive") truncateSync(join(root, "evidence", "snapshot-1"), 0);
+  expect(await trial.retire(change)).toBe("held");
+  expect(existsSync(options.directory)).toBeTrue();
+  expect((await options.sink.read()).some(row => row.event === "closeout")).toBeFalse();
 });
 
 test.each(["missing closeout", "late effect", "split merge", "extra feedback", "fifth"])("hold: %s", async fault => {

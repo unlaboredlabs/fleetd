@@ -34,6 +34,9 @@ export async function witnessOptions(root: string, service: Service, host: Trial
       signal: new AbortController().signal,
       async measure() { return { ...controls }; },
       async export(history) { return { history, sourcesSha256: privateHash(history) }; },
+      async quarantine(identitySha256) {
+        return { identitySha256, revoked: true, routesStopped: true, hubStopped: true, copiesIsolated: true };
+      },
       async revokeAndRemove(identitySha256) {
         return { identitySha256, copies: controls.copies, credentials: controls.credentials, routes: controls.routes,
           revoked: true, routesStopped: true, destroyed: true, hubStopped: true, remaining: [] };

@@ -6,7 +6,7 @@ import { requireBench } from "../hub/train/bench_store.ts";
 import type { Change } from "../shared/contracts.ts";
 import { Approval } from "./approval.ts";
 import { pin, retireTrial, type Custody } from "./custody.ts";
-import { checkGrade, type Grade, type GradeRequest } from "./grade.ts";
+import { checkGrade, repairPrompt, type Grade, type GradeRequest } from "./grade.ts";
 import { inspectLanding, type Submission } from "./landing.ts";
 import { Ledger, projection } from "./ledger.ts";
 import { Journal, sha256, type EvidenceSink, type Payload } from "./store.ts";
@@ -37,7 +37,8 @@ export async function startPrivateTrial(options: TrialOptions) {
   let state: Status = "active";
   let service: PrivateGit;
   let current = new Approval(1, identity.base, identity, ledger, reports, changes);
-  let repair: { gradeSha256: string; promptSha256: string } | undefined;
+  let repair: { gradeSha256: string; promptSha256: string; inputSha256: string; dispatchId?: string } | undefined;
+  let verifiedRevision = 0;
   let graded: Awaited<ReturnType<typeof submit>> | undefined;
   let busy = false;
   let retiring = false;
@@ -54,12 +55,19 @@ export async function startPrivateTrial(options: TrialOptions) {
     stop.abort();
     clearTimeout(timer);
     held = (async () => {
-      const unknown = { revision: current.seals.length };
+      const { identitySha256 } = journal;
+      const quarantine = Promise.resolve().then(() => custody.quarantine(identitySha256)).catch(() => null);
+      const unknown = { revision: verifiedRevision };
       await record("transferUnknown", unknown).catch(() => journal.retain("unknown", { identity, ...unknown }).catch(() => {}));
       if (service) {
         try { await journal.retain("held-snapshot", await service.observer.snapshot()); } catch {}
         await service.stop().catch(() => {});
       }
+      const isolation = await quarantine;
+      if (isolation) await journal.retain("held-isolation", isolation).catch(() => {});
+      const history = { held: true as const, identitySha256, journalSha256: await journal.verify().catch(() => null),
+        serviceSha256: privateHash(ledger.events), controlTip: journal.controlTip };
+      try { await journal.retain("held-reconciliation", await custody.reconcile(history)); } catch {}
     })();
   }
 
@@ -101,6 +109,7 @@ export async function startPrivateTrial(options: TrialOptions) {
     return snapshot;
   }
   async function begin(baseTree: string, priorGradeSha256: string | null) {
+    verifiedRevision = 0;
     await record("submissionStart", { base: current.base, baseTree, branch, deadlineMs, priorGradeSha256 });
     live();
     graded = undefined;
@@ -185,15 +194,22 @@ export async function startPrivateTrial(options: TrialOptions) {
       }
       if (["revisionIntent", "pullIntent", "revisionVerified", "mergeIntent", "mergeVerified"].includes(event)) data.branch = branch;
       await journal.retain(`controller-${++controllerRows}`, row);
-      if (event === "revisionIntent" && repair) {
-        const { dispatchId } = data.turn as Payload;
-        requireBench(typeof dispatchId === "string" && dispatchId && sha256(Buffer.from(await delivered(dispatchId))) === repair.promptSha256);
-        await record("repairDelivered", { ...repair, dispatchId });
+      if (repair?.dispatchId) {
+        const { gradeSha256, promptSha256, dispatchId } = repair;
+        requireBench(sha256(Buffer.from(await delivered(dispatchId))) === promptSha256);
+        await record("repairDelivered", { gradeSha256, promptSha256, dispatchId });
         repair = undefined;
       }
+      if (event === "revisionIntent") requireBench(!repair);
       current.accept(event, data);
+      if (repair && event === "sendIntent" && (data.dispatch as Payload).writer === true) {
+        const { dispatchId } = data.dispatch as Payload;
+        requireBench(typeof dispatchId === "string" && dispatchId && data.inputSha256 === repair.inputSha256);
+        repair.dispatchId = dispatchId;
+      }
       requireBench(await host.record(structuredClone(row)) === true);
       await record(event, data);
+      if (event === "revisionVerified") verifiedRevision = current.seals.length;
       if (event === "mergeVerified") await record("fence", { writesStopped: true });
       return true;
     });
@@ -264,7 +280,8 @@ export async function startPrivateTrial(options: TrialOptions) {
       return exclusive(async () => {
         const { result, gradeSha256 } = await disposition(change);
         requireBench(result.decision === "repairable" && result.nextPromptSha256 && current.number < 4);
-        repair = { gradeSha256, promptSha256: result.nextPromptSha256 };
+        const text = repairPrompt(originalPrompt, result.feedback);
+        repair = { gradeSha256, promptSha256: result.nextPromptSha256, inputSha256: privateHash([{ type: "text", text, text_elements: [] }]) };
         current = new Approval(current.number + 1, result.merged, identity, ledger, reports, changes);
         await begin(result.tree, gradeSha256);
         return { submission: current.number, base: result.merged, baseTree: result.tree, priorGradeSha256: gradeSha256,
@@ -278,7 +295,8 @@ export async function startPrivateTrial(options: TrialOptions) {
     try {
       requireBench(change && !busy && !retiring);
       service.fence();
-      const { snapshotSha256 } = await exclusive(() => disposition(change));
+      const { result, snapshotSha256 } = await exclusive(() => disposition(change));
+      requireBench(result.decision === "pass" || result.decision === "terminal");
       requireBench(attempts === ledger.events.filter(row => row.event === "intent" && row.data.actor === "publisher").length);
       retiring = true;
       clearTimeout(timer);
