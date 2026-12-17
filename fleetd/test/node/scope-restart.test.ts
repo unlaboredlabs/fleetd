@@ -22,6 +22,23 @@ const testSlice = `fleetdtest${process.pid}.slice`;
 const run = (argv: string[]) => Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
 const scopes = process.platform === "linux" && Bun.which("systemctl") !== null && (await current()) !== undefined;
 
+test.skipIf(!scopes)("a service without a working scope refuses an approved command before starting it", () => {
+  const service = run([
+    "systemd-run", "--user", "--pipe", "--wait", "--collect", "--quiet", "--property=KillMode=mixed",
+    `--working-directory=${join(import.meta.dir, "../..")}`, `--setenv=HOME=${home.dir}`, `--setenv=PATH=${home.dir}`,
+    `--setenv=TMPDIR=${home.dir}`, `--setenv=FLEETD_HOME=${home.dir}`, process.execPath, "-e", `
+      import { GatedRuns } from "./src/node/gated/index.ts";
+      const home = process.env.HOME;
+      const frame = { id: "run", requestId: "Q1", argv: ["/usr/bin/touch", "started"], cwd: home, timeoutSec: 10 };
+      const result = await new GatedRuns(home, "lab").run(frame, "hub", { home, machineId: "lab", roots: [home] });
+      console.log(result.error);
+    `,
+  ]);
+  expect(service.exitCode).toBe(0);
+  expect(service.stdout.toString()).toContain("systemd scope");
+  expect(existsSync(join(home.dir, "started"))).toBe(false);
+});
+
 afterAll(() => {
   // Only what this test started: its hosts by pid, its node units by name.
   for (const pid of hosts) {

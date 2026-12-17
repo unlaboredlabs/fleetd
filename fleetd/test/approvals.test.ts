@@ -1,5 +1,9 @@
 // Ports the core of crates/fleetd/src/hub/approvals/tests.rs against fakes: no node, no live hub.
 import { expect, test } from "bun:test";
+import { once } from "node:events";
+import { readFileSync, statSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { join } from "node:path";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
 import { chatItem, requestOutcome } from "../src/hub/approvals/outcome.ts";
 import { CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
@@ -21,7 +25,9 @@ import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { start as startProjectLead } from "../src/hub/project_lead/start.ts";
 import { EventLog } from "../src/hub/store/events.ts";
 import { HubDb } from "../src/hub/store/db.ts";
+import { GatedRuns } from "../src/node/gated/index.ts";
 import type { HubEvent, HumanRequest, ProjectRef } from "../src/shared/contracts.ts";
+import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 class Fake {
@@ -153,6 +159,83 @@ test("an approval given while its node restarts runs once the node links again",
   // Sent once while unlinked, and once when back: never again while unlinked.
   expect(fake.runs).toHaveLength(2);
   expect(fake.woken).toEqual(["Q1 ran"]);
+});
+
+test("another restart during a long linked lookup retries only the result", async () => {
+  const fake = new Fake();
+  const approvals = fake.approvals();
+  approvals.deps.sleep = async (ms) => { fake.now += ms; };
+  fake.gatedReply = async () => { throw new NodeCommandError("lost", "first restart"); };
+  let lookups = 0;
+  fake.resumeReply = async () => {
+    if (++lookups === 1) {
+      fake.now += 16 * 60_000;
+      throw new NodeCommandError("lost", "second restart");
+    }
+    return { exitCode: 17, outputTail: "finished", timedOut: false };
+  };
+  await approvals.gatedRun(p1, { ...migration(), timeoutSec: 3600 });
+  await approvals.answer(person, "Q1", true);
+  await fake.wokenTimes(1);
+  expect(lookups).toBe(2);
+  expect(fake.runs).toHaveLength(1);
+  expect(fake.woken).toEqual(["Q1 ran"]);
+  expect(fake.request("Q1")).toMatchObject({ exitCode: 17, outputTail: "finished" });
+});
+
+test("an approved command survives a node restart and wakes the lead once with its result", async () => {
+  const home = tempHome();
+  const started = Promise.withResolvers<Socket>();
+  const barrier = createServer(started.resolve);
+  barrier.listen(0, "127.0.0.1");
+  await once(barrier, "listening");
+  const address = barrier.address();
+  if (!address || typeof address === "string") throw new Error("no test port");
+  const fake = new Fake();
+  const approvals = fake.approvals();
+  const argv = [process.execPath, "-e", `
+    import { connect } from "node:net";
+    import { appendFileSync } from "node:fs";
+    appendFileSync("starts", "once\\n");
+    console.log("before");
+    connect(${address.port}, "127.0.0.1").on("end", () => { console.log("after"); process.exitCode = 17; }).resume();
+  `];
+  try {
+    fake.gatedReply = async () => {
+      const node = Bun.spawn([process.execPath, "-e", `
+        import { GatedRuns } from "./src/node/gated/index.ts";
+        const { home, frame } = await Bun.stdin.json();
+        await new GatedRuns(home, "lab-a").run(frame, "hub", { home, machineId: "lab-a", roots: [home] });
+      `], {
+        cwd: join(import.meta.dir, ".."),
+        env: { ...process.env, FLEETD_HOME: home.dir, FLEETD_AGENTS_SLICE: "" },
+        stdin: Buffer.from(JSON.stringify({ home: home.dir, frame: { id: "run", ...fake.runs[0]![1] } })),
+      });
+      void node.exited.then(() => started.reject(new Error("node exited before the command started")));
+      await started.promise;
+      node.kill("SIGKILL");
+      await node.exited;
+      throw new NodeCommandError("lost", "node restarted");
+    };
+    fake.resumeReply = async (requestId) => {
+      const restarted = new GatedRuns(home.dir, "lab-a", undefined, fake.clock);
+      const reply = restarted.resume({ id: "resume", requestId, timeoutSec: 30 }, "hub");
+      (await started.promise).end();
+      const result = await reply;
+      return { ...result, exitCode: result.exitCode ?? undefined };
+    };
+    await approvals.gatedRun(p1, { ...migration(), cwd: home.dir, argv, timeoutSec: 30 });
+    await approvals.answer(person, "Q1", true);
+    await fake.wokenTimes(1);
+    expect(fake.request("Q1")).toMatchObject({ state: "ran", exitCode: 17, outputTail: "before\nafter" });
+    expect(fake.woken).toEqual(["Q1 ran"]);
+    expect(fake.runs).toHaveLength(1);
+    expect(readFileSync(join(home.dir, "starts"), "utf8")).toBe("once\n");
+    expect(statSync(join(home.dir, "gated", "Q1.json")).mode & 0o777).toBe(0o600);
+  } finally {
+    barrier.close();
+    home.done();
+  }
 });
 
 // A node that doesn't link again within 30 s: nothing ran, so the approval goes back to the person.

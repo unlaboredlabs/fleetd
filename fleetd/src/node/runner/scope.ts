@@ -478,7 +478,7 @@ export function handedOver(exe: string, comm: string, target: string, spawner: s
  * `0::/user.slice/user-1000.slice/user@1000.service/app.slice/fleetd-node.service`. Undefined outside a user manager's
  * service: a system unit can't be named from a `--user` scope.
  */
-export function ownUnit(cgroup: string): string | undefined {
+export function ownUnit(cgroup = readCgroup("self")): string | undefined {
   const path = cgroup
     .split("\n")
     .find((l) => l.startsWith("0::"))
@@ -556,10 +556,7 @@ async function probe(): Promise<Scope | undefined> {
   if (!program) return undefined;
   const env: Record<string, string> = {};
   for (const k of BUS_VARS) if (process.env[k] !== undefined) env[k] = process.env[k] as string;
-  let nodeUnit: string | undefined;
-  try {
-    nodeUnit = ownUnit(readFileSync("/proc/self/cgroup", "utf8"));
-  } catch {}
+  const nodeUnit = ownUnit();
   // An older systemd may refuse a property on a scope or slice: the most it takes wins, and a bare scope still keeps
   // the node alive.
   const cap = memoryCap(totalmem(), swapTotal());

@@ -977,7 +977,7 @@ export class Approvals {
       this.deps.hub.runTarget?.(projectOf(r))?.machineId ??
       r.projectRef.machineId;
     const timeoutSec = r.taskGated?.timeoutSec ?? r.gated?.timeoutSec ?? 0;
-    const deadline = this.deps.clock.now() + RELINK_WAIT_MS;
+    let deadline = this.deps.clock.now() + RELINK_WAIT_MS;
     let why: string;
     for (;;) {
       if (this.deps.signal?.aborted) return;
@@ -986,6 +986,7 @@ export class Approvals {
         why = `${lost}, and ${machine}'s node has not linked again since`;
         break;
       }
+      const linkedAt = this.deps.clock.now();
       try {
         const o = await this.deps.nodes.resumeGated(machine, id, timeoutSec);
         if (o.unknown !== undefined) {
@@ -998,6 +999,7 @@ export class Approvals {
       } catch (e) {
         const err = e instanceof NodeCommandError ? e : new NodeCommandError("failed", String(e));
         // Dropped again while the node answered: it still keeps the result.
+        deadline += this.deps.clock.now() - linkedAt;
         if ((err.reason === "lost" || err.reason === "offline") && this.deps.clock.now() < deadline) {
           await this.sleep(RELINK_POLL_MS);
           continue;
