@@ -231,7 +231,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     [needsYou, items, older, openItems, me],
   );
   // Questions you hid stay off the bar until the lead asks in a newer message; the chat still waits on them.
-  const hidden = useHiddenWait(key);
+  const hidden = useHiddenWait(hubKey(hub, key));
   const question = waiting?.question;
   const barWaiting = question !== undefined && question === hidden ? undefined : waiting;
   // Show to what isn't loaded yet (an approval pages back): older pages load until it is, or there are none.
@@ -683,7 +683,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                     looks={looks}
                     onLook={showLook}
                     onDismiss={dismissLook}
-                    onHide={question === undefined ? undefined : () => hideWait(key, question)}
+                    onHide={question === undefined ? undefined : () => hideWait(hubKey(hub, key), question, lastSeq)}
                   />
                 ) : null}
               </span>

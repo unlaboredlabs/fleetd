@@ -55,6 +55,7 @@ export interface RequestIn {
 
 /** What the rows' marks read besides the project rows. */
 export interface MarksIn {
+  readonly hiddenReplies?: ReadonlySet<string>;
   /** The hub's requests; undefined until read. Only open ones count. */
   readonly requests?: ReadonlyArray<RequestIn> | undefined;
   /** Status's blocked projects (status_get rows), by "machineId/projectId", with why. */
@@ -95,7 +96,7 @@ const wantOf = ({ key, needsYou }: ProjectRow, marks: MarksIn): Want | undefined
   if (approvals.length > 0) {
     return { word: "approve", count: approvals.length, waiting: { kind: "approve", count: approvals.length, what: what(approvals) } };
   }
-  if (needsYou) {
+  if (needsYou && !marks.hiddenReplies?.has(key)) {
     return marks.requests === undefined
       ? { word: undefined, count: 1, waiting: { kind: "unknown", count: 1 } }
       : { word: "reply", count: 1, waiting: { kind: "reply", count: 1 } };
