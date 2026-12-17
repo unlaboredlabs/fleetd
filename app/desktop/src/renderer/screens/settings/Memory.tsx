@@ -1,5 +1,5 @@
 // Memory, as the plain text files the hub keeps (D212): a project's MEMORY.md and the topic files it lists, on its
-// Instructions & memory, which only its sessions get; your own memory, on You › Your memory, which only the agents of
+// Memory, which only its sessions get; your own memory, on You › Your memory, which only the agents of
 // work you start read, and only you edit. The lead writes with `remember`; here a person reads
 // each file as a list of entries (one card per line, with where and when the lead
 // remembered it when the hub knows, and on a bot's, who taught it), edits or deletes one (its buttons, or its right-click
@@ -44,7 +44,7 @@ interface ProjectFiles {
 /** Which file a write goes to: memory_set's input without the text. */
 type Target = Omit<MemorySetInput, "text">;
 
-/** Memory, on a project's Instructions & memory: the project's own files. Yours is on You › Your memory. */
+/** Memory, on a project's Memory: the project's own files. Yours is on You › Your memory. */
 export function Memory({ project }: { project: Scope | null }) {
   const live = useLive();
   const [query, setQuery] = useState("");
@@ -147,7 +147,7 @@ export function Memory({ project }: { project: Scope | null }) {
         return ref && projectChanges.length > 0 ? <RecentChanges changes={projectChanges} onUndone={() => refetch(["memory_get"])} /> : null;
       })()}
       <ListDetail
-        back="Instructions & memory"
+        back="Memory"
         onBack={() => setOpened(null)}
         detail={ref && openedFile ? { title: opened ?? "", screen: "settings.memory.topic", children: group(openedFile, projectTarget(ref, openedFile), cap, true) } : null}
       />
@@ -158,7 +158,7 @@ export function Memory({ project }: { project: Scope | null }) {
 const plural = (n: number, one: string, many = `${one}s`) => `${String(n)} ${n === 1 ? one : many}`;
 
 /**
- * On top of a bot's Instructions & memory, while any wait: its memory changes held for an admin's OK, where the chat's
+ * On top of a bot's Memory, while any wait: its memory changes held for an admin's OK, where the chat's
  * "Waiting for an admin's OK" line leads (Review). Reads memory_get as the Memory part below does: one call.
  */
 export function HeldMemory({ project }: { project: Scope | null }) {

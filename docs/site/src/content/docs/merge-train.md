@@ -130,7 +130,7 @@ A new push gets a new review. If it only changed by catching up with the base br
 ### The review council {#review-level}
 
 When assigning work, the lead chooses each reviewer's model and reasoning level from the available choices,
-following your [instructions](/docs/what-agents-are-told#instructions). You can specify exactly who should review
+following the [rules you set in chat](/docs/what-agents-are-told#set-rules). You can specify exactly who should review
 and at what effort. The train starts independent reviewers together. Each gets the diff, the goal and the PR's
 `Unsure:` line, not the rest of the description or another reviewer's verdict.
 
@@ -140,7 +140,7 @@ bot's agent and lead picks, then the strongest available model from another prov
 you required or changes an exact roster. A missing plan or failed review goes back to the lead, never through as an approval.
 
 If you require a particular reviewer and effort, the lead must keep them. If you specify **only** those reviewers,
-the lead cannot add others. Editing your instructions changes future assignments only. For its own choices, the lead
+the lead cannot add others. Changing your review policy changes future assignments only. For its own choices, the lead
 can explain a change and reassign the review without discarding open findings.
 
 A reviewer waiting for a machine update resumes automatically when the updated node reconnects. You can run

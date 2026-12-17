@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// A bot's Instructions & memory: each line says quietly who taught it, and a change held for an admin's OK waits on top,
+// A bot's Memory: each line says quietly who taught it, and a change held for an admin's OK waits on top,
 // with Keep and Don't keep for an owner or admin, and no buttons for a member (Memory.tsx HeldLines). However big the
 // memory, the page stays short: the core shows its first lines, each one line until opened, and topics fold to a row.
 import { act } from "react";

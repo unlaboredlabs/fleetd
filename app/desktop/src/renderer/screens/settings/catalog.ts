@@ -28,7 +28,7 @@ interface Entry {
 
 const e = (group: GroupKey, name: string, description: string): Entry => ({ group, name, description });
 
-/** Keyed by registry id: the editable prompts (the instructions have their own page). Order within a group follows this table. */
+/** Keyed by registry id: the editable prompts. Order within a group follows this table. */
 const ENTRIES: Readonly<Record<string, Entry>> = {
   "lead.start": e("lead", "Lead's role, rules and playbooks", "What the lead does, what it must never do, and how it runs a bug fix, a feature or research."),
   "lead.voice": e("lead", "Voice", "How the lead talks in chat: short bubbles, exact details, and the blocks it can show."),
@@ -82,11 +82,10 @@ export interface CatalogSection {
   readonly rows: ReadonlyArray<CatalogRow>;
 }
 
-/** The list as shown: grouped, in table order; empty groups left out. Instructions have their own page. */
+/** The list as shown: grouped, in table order; empty groups left out. */
 export function sections(prompts: ReadonlyArray<PromptSummary>): CatalogSection[] {
   const byGroup = new Map<GroupKey, CatalogRow[]>();
   for (const summary of prompts) {
-    if (summary.kind === "instructions") continue;
     const row: CatalogRow = { summary, ...describe(summary) };
     const key = groupOf(summary);
     const rows = byGroup.get(key) ?? [];
@@ -115,5 +114,5 @@ export function listed(prompts: ReadonlyArray<PromptSummary>, level: "project" |
 
 /** How many edits `level` holds, for the row that opens the page: its prompts' and those of prompts fleetd no longer sends. */
 export function editCount(prompts: ReadonlyArray<PromptSummary>, orphans: ReadonlyArray<RetiredPromptOverride>, level: "project" | "global"): number {
-  return prompts.filter((p) => p.kind !== "instructions" && p.scope === level).length + orphans.filter((o) => o.scope === level).length;
+  return prompts.filter((p) => p.scope === level).length + orphans.filter((o) => o.scope === level).length;
 }

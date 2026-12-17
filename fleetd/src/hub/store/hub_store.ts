@@ -525,6 +525,8 @@ export class HubStore {
     return undefined;
   }
 
+  onFirstProjects?: () => void;
+
   projectsUpsertMany(machineId: MachineId, projects: ProjectSummary[]): void {
     const now = Date.now();
     this.db.transaction((conn) => {
@@ -573,6 +575,11 @@ export class HubStore {
         repos.ensureOwn(conn, { machineId, projectId: row.projectId });
       }
     });
+    if (projects.length && this.onFirstProjects) {
+      const ready = this.onFirstProjects;
+      delete this.onFirstProjects;
+      ready();
+    }
   }
 
   /**

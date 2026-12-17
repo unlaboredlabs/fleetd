@@ -19324,8 +19324,7 @@
         "tasks",
         "reviews_and_checks",
         "messages",
-        "one_shots",
-        "instructions"
+        "one_shots"
       ],
       "type": "string"
     },
@@ -19350,11 +19349,6 @@
         {
           "const": "oneshot",
           "description": "The input of a tool-less one-shot session (the memory import), or a text a person takes to another assistant\n(the memory export).",
-          "type": "string"
-        },
-        {
-          "const": "instructions",
-          "description": "The human's custom instructions, appended to every lead and task first message.",
           "type": "string"
         }
       ]
@@ -19408,7 +19402,7 @@
           "$ref": "defs.json#/$defs/PromptScope"
         },
         "text": {
-          "description": "The text to save. May be empty only for `instructions`. Required unless `reset` is true.",
+          "description": "The text to save. Required unless `reset` is true.",
           "type": "string"
         }
       },

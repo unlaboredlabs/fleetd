@@ -276,7 +276,7 @@ test("project_setup archives the bot, and only a person brings it back", async (
   k.done();
 });
 
-test("project_setup checks the whole call before it changes anything, and a failure part-way names what changed", async () => {
+test("project_setup checks the whole call before it changes anything", async () => {
   const k = await setupRig();
   const bad: [Record<string, unknown>, string][] = [
     [{}, "project_setup changes nothing as sent."],
@@ -289,9 +289,5 @@ test("project_setup checks the whole call before it changes anything, and a fail
   expect((await refusalOf(k.setup({ title: "Mine", icon: { face: "dragon", color: "teal" } }))).code).toBe("invalid");
   expect((await refusalOf(k.setup({ title: "Mine", color: "neon" }))).code).toBe("invalid");
   expect([k.shop()?.title, k.lines()]).toEqual(["Shop", []]);
-  // This hub keeps no prompt files, so the instructions fail after the title took: the refusal says so.
-  const part = await refusalOf(k.setup({ title: "Mine", instructions: "Ship small." }));
-  expect(part.message).toEndWith(" Changed before that, each recorded in Activity: Renamed the bot to Mine.");
-  expect(k.lines().map((m) => m.label)).toEqual(["Renamed the bot to Mine"]);
   k.done();
 });

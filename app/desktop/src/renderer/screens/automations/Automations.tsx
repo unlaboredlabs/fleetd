@@ -2,7 +2,7 @@
 // webhook or on Run now. Each run opens an order the lead starts on its own; reviews, the merge train and approvals
 // still apply. A person makes, edits, pauses, runs and deletes them here and reads their runs, each linked to its
 // order. A webhook URL holds its secret, so the hub returns it only when it is made or rotated: shown once, here.
-// The nightly memory refresh isn't one of them: it is on the project's Instructions & memory, beside the memory it tidies.
+// The nightly memory refresh isn't one of them: it is on the project's Memory, beside the memory it tidies.
 // New automation (+) offers the Daily check-in as a preset beside one of your own (CheckIn.tsx): added, it is the first
 // row of Automations.
 import { memo, useEffect, useState } from "react";

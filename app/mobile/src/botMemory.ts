@@ -1,4 +1,4 @@
-// A bot's memory as the phone's bot Memory screen reads it, the same model as the desktop's Instructions & memory:
+// A bot's memory as the phone's bot Memory screen reads it, the same model as the desktop's Memory:
 // each line of its files with who taught it (a person's name, or the lead for its own), and the changes held for an
 // admin's OK on top, which an owner or admin keeps or not (memory_get with projectRef, memory_hold_answer).
 import type { HubError, MemoryChange } from "./desktop";

@@ -2,7 +2,7 @@
 import type { Enforcement, Placeholder, PromptGroup, PromptKind, SafetyRule } from "../../shared/contracts.ts";
 import { ENTRIES } from "./registry.ts";
 
-/** Which sessions pin an entry at their start; `none`: the custom instructions, appended to the others. */
+/** Which sessions pin an entry at their start; `none`: one-shot prompts. */
 export type Audience = "lead" | "task" | "any" | "none";
 
 export type RegistryEntry = {
@@ -17,8 +17,6 @@ export type RegistryEntry = {
   placeholders: string;
   rules: { id: string; label: string; needle: string; enforced: Enforcement }[];
 };
-
-export const INSTRUCTIONS = "instructions";
 
 export const perProject = (e: RegistryEntry) => e.kind !== "oneshot";
 

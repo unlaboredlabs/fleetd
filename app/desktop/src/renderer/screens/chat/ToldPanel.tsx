@@ -68,7 +68,7 @@ function Body({ prompt, registry, who }: { prompt: SessionPrompt; registry: read
         </div>
       ) : null}
       <Text size="xs" tone="quiet">
-        Changes to your instructions apply from the next turn. Changes to built-in prompts apply when a lead restarts or a task starts a new attempt.
+        Changes to built-in prompts apply when a lead restarts or a task starts a new attempt.
       </Text>
 
       <div className={s.section}>

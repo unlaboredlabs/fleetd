@@ -26,6 +26,15 @@ if (runDir === undefined || host === undefined) throw new Error("usage: node pho
 
 type Rgb = readonly [number, number, number];
 
+function screenRules(dir: string, ref: Factory["ref"]) {
+  const prompts = path.join(dir, "hub/prompts");
+  const key = createHash("sha256").update(`${ref.machineId}\0${ref.projectId}`).digest("hex").slice(0, 16);
+  const inventory = path.join(prompts, "projects", key);
+  fs.mkdirSync(inventory, { recursive: true });
+  fs.writeFileSync(path.join(prompts, "instructions.md"), "Use the strongest available model for complex changes.\nAsk two reviewers to check high-risk changes.\n");
+  fs.writeFileSync(path.join(inventory, "instructions.md"), "Check low-stock alerts against the warehouse count before shipping.\n");
+}
+
 function screenAccounts(dir: string, machineHome: string, personId: string) {
   const folder = path.join(machineHome, ".fleetd/node/claude-accounts");
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -447,6 +456,8 @@ await withFactory(
       }
 
       if (process.argv.includes("--screen-check")) {
+        const { user, files } = await must("memory_get", { projectRef: f.ref });
+        check(user.text.includes("strongest available model") && files[0].text.includes("low-stock alerts"), "workspace and inventory rules reached Settings memory");
         const { checks } = await must("doctor_list", { machineId: "mac", rerun: true });
         check(checks.some(({ id }: { id: string }) => id === "mac/mac_screen_lock"), "sample Mac joined and reported its checks");
       }
@@ -457,5 +468,5 @@ await withFactory(
       await client.close().catch(() => undefined);
     }
   },
-  process.argv.includes("--fresh") ? { host, fresh } : { host, sampleMac: process.argv.includes("--screen-check") },
+  process.argv.includes("--fresh") ? { host, fresh } : process.argv.includes("--screen-check") ? { host, sampleMac: true, beforeHubRestart: screenRules } : { host },
 );

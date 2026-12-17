@@ -41,7 +41,7 @@ import * as installation from "../runner/codex_install.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
-import { instructionChange, MAX_PASSES } from "../runner/host/lead_inputs.ts";
+import { isCompact, MAX_PASSES } from "../runner/host/lead_inputs.ts";
 import { CHECK_PID_FILE, readPrePush, recordedCheck, WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
@@ -2355,7 +2355,7 @@ export class SessionService {
       return;
     }
     const groups = new Map(row.local.leadGroups);
-    const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || instructionChange(this.store.message(id, run)?.text ?? ""))) : 0;
+    const first = waiting.passes < MAX_PASSES ? Math.max(0, waiting.ids.findIndex(run => groups.has(run) || isCompact(this.store.message(id, run)?.text ?? ""))) : 0;
     const runId = waiting.ids[first]!;
     // Held for another account: its process ends first, and the next one, on that account, takes it.
     if (!this.#onItsAccount(id, live, runId)) return;

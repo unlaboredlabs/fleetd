@@ -29,7 +29,7 @@ const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   agents: {
     workspace:
       "What the agents a lead starts think with. Auto lets the lead pick per task from the models switched on below: the strongest for design and subtle work, a faster one for small, clear changes. Running agents keep theirs.",
-    bot: "What the agents this bot's lead starts think with. Workspace's follows Agents in Settings › AI. Tell the lead in chat which kind of work wants which; it keeps that in the bot's instructions.",
+    bot: "What the agents this bot's lead starts think with. Workspace's follows Agents in Settings › AI. Tell the lead in chat which kind of work wants which; it keeps that in memory.",
   },
 };
 

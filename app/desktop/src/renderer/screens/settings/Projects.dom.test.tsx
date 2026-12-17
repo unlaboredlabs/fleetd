@@ -154,11 +154,6 @@ const render = async () => {
         approvals = { mode: set.mode, model: set.model ?? "claude-sonnet-5-5", effort: set.effort ?? "medium", defaults: set.model === undefined };
         return Promise.resolve({ ok: true, output: { approvals } });
       }
-      if (tool === "prompt_get" && (input as { id?: string }).id === "instructions") {
-        const v = { ref: "r1", text: "" };
-        const prompt = { id: "instructions", title: "Instructions", group: "instructions", kind: "instructions", scope: "project", perProject: true, sentWhen: "", default: v, effective: v, project: { ref: "r2", text: "Use pnpm." }, placeholders: [], safetyRules: [], warnings: [] };
-        return Promise.resolve({ ok: true, output: { prompt } });
-      }
       if (tool === "profiles_list") {
         return Promise.resolve({
           ok: true,

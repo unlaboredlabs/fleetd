@@ -3340,11 +3340,6 @@
           ],
           "type": "object"
         },
-        "instructions": {
-          "description": "The project's Instructions, whole: what every agent of the project is told. Empty clears them.",
-          "maxLength": 64000,
-          "type": "string"
-        },
         "mergeMode": {
           "description": "How its PRs merge, only stricter than now: `verify_after`, then `test_first`.",
           "enum": [

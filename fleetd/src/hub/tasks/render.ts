@@ -117,7 +117,7 @@ export type PromptInput = {
   baseBranch?: string;
   /** Write tasks: the work in flight elsewhere they may overlap (`duplicates.forWriter`). */
   elsewhere: string[];
-  /** Write tasks: the memory of whoever started the order and the project's `MEMORY.md`, or empty. */
+  /** The memory of whoever started the order and the project's `MEMORY.md`, or empty. */
   memory: string;
   /** A writer whose bot's cheap helpers are on: its rules end with when to start one (tasks/helpers.ts). */
   helpers?: boolean;
@@ -209,9 +209,9 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   // The template's own heading is the last: the lead's text and the workstream come before it, and may hold one too.
   const at = text.lastIndexOf(RULES);
   const [first, rules] = at >= 0 ? [text.slice(0, at).trimEnd(), text.slice(at + 1)] : [text.trimEnd(), ""];
-  let system = set.withInstructions(input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd());
-  if (input.memory !== "") system = `${system}\n\n${input.memory}`;
+  let system = input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd();
   if (task.kind === "write" && input.baseBranch) system += writerRule(input.baseBranch, input.leanWriters);
+  if (input.memory !== "") system = `${system}\n\n${input.memory}`;
   return { system: system.trimStart(), first };
 }
 

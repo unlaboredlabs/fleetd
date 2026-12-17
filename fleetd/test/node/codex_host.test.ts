@@ -292,11 +292,11 @@ test("a nested Codex CLI is refused even for a writer, and safety errors keep th
   expect(s.ends()[0]?.outcome.Failed).toMatchObject({ class: "content_safety", keptTurn: true, message: expect.stringContaining("content_policy_violation: Please change the request.") });
 });
 
-test("an instruction-bearing steer releases later messages on actual delivery, not RPC receipt or rejection", () => {
+test("a compact steer releases later messages on actual delivery, not RPC receipt or rejection", () => {
   for (const accepted of [true, false]) {
     const s = session();
     s.start();
-    s.take(s.driver.send("edit", "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nUpdated.\n\n## Current message\nHello", "boundary"));
+    s.take(s.driver.send("edit", "/compact", "boundary"));
     s.line({ id: 4, ...(accepted ? { result: { turnId: "turn" } } : { error: { message: "no active turn" } }) });
     expect(s.send("later", "boundary")?.replies).toEqual([]);
     if (accepted) {

@@ -5,12 +5,12 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { leadModels, moveGuides, picks, runsOn, SHIPPED_GUIDE, withModels } from "../src/hub/projects/picks.ts";
+import { renderLeadStart } from "../src/hub/leads/prompt.ts";
+import { PromptSet } from "../src/hub/prompts/set.ts";
+import { leadModels, picks, runsOn } from "../src/hub/projects/picks.ts";
 import { ModelAccountStore } from "../src/hub/model_accounts/index.ts";
 import { providerFor } from "../src/hub/model_accounts/providers.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
-import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
-import { entryOr, prompts } from "../src/hub/prompts/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
@@ -104,33 +104,14 @@ test("ai_picks_set: the workspace's by an owner or admin, a bot's own over it, n
   await expect(t.call("ai_picks_get", { machineId: "lab-a", projectId: "nope" })).rejects.toThrow();
 });
 
-test("Which profile for what moves to Instructions under Models, once, after what was there; the shipped one doesn't", () => {
-  expect(withModels(undefined, "a\n")).toBe("## Models\na\n");
-  expect(withModels("Be terse.\n\n", "a")).toBe("Be terse.\n\n## Models\na\n");
-
-  const t = hub();
-  const conn = t.hub.db.conn;
-  const e = entryOr(INSTRUCTIONS);
-  prompts(t.hub.db).save(e, "global", undefined, "Be terse.\n");
-  conn.run("DELETE FROM profile_guide");
-  conn.run("INSERT INTO profile_guide (id, guide) VALUES (1, 'sonnet: renames and doc fixes.')");
-  conn.run("INSERT INTO project_settings (machine_id, project_id, profile_guide) VALUES (?, ?, 'opus for anything in billing/.')", [
-    PROJECT.machineId,
-    PROJECT.projectId,
-  ]);
-  expect(moveGuides(t.hub)).toBe(2);
-  expect(moveGuides(t.hub)).toBe(0);
-  const p = prompts(t.hub.db);
-  expect(p.overrideOf(e)?.text).toBe("Be terse.\n\n## Models\nsonnet: renames and doc fixes.\n");
-  expect(p.overrideOf(e, PROJECT)?.text).toBe("## Models\nopus for anything in billing/.\n");
-  expect(p.current(PROJECT).instructions.map((i) => i.scope)).toEqual(["global", "project"]);
-  expect(conn.query("SELECT 1 FROM profile_guide").get()).toBeNull();
-
-  const shipped = hub();
-  shipped.hub.db.conn.run("UPDATE profile_guide SET guide = ? WHERE id = 1", [SHIPPED_GUIDE]);
-  expect(moveGuides(shipped.hub)).toBe(0);
-  expect(prompts(shipped.hub.db).overrideOf(e)).toBeUndefined();
-  expect(shipped.hub.db.conn.query("SELECT 1 FROM profile_guide").get()).toBeNull();
+test("an empty memory leaves a new lead the available models and guidance for picking one", () => {
+  const { hub: workspace } = hub();
+  const { system } = renderLeadStart(PromptSet.defaults(), PROJECT, "Shop", leadModels(workspace, PROJECT), "", "", "", undefined);
+  expect(system).toContain("The models this workspace has connected, strongest first:");
+  expect(system).toContain("`claude-sonnet-5-5`");
+  expect(system).toContain("Use the strongest for design");
+  expect(system).toContain("model and review rules in memory take precedence");
+  expect(system).toContain("Use `replaces`");
 });
 
 const AT = MIGRATIONS.findIndex((m) => m.name.endsWith("_ai_picks"));

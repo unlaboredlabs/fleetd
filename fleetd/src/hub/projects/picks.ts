@@ -4,9 +4,6 @@
 // the strongest model of a connected company (shared/ai_models.ts). Each pick runs on a profile row of its model,
 // level and speed, made the first time one is needed, so launches, refusals and time spans go on keying by a
 // profile name that no screen shows.
-//
-// Which profile for what moved to Instructions under "Models" (`moveGuides`, once at the hub's start after the
-// 202612091900_ai_picks migration).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
 import {
@@ -18,7 +15,6 @@ import {
   known,
   listModels,
   modelKey,
-  modelsGuide,
   modelsText,
   pickWords,
   pinned,
@@ -51,8 +47,6 @@ import { ModelAccountStore } from "../model_accounts/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
 import { ROUTINE_LINE } from "../tasks/cheap_rules.ts";
-import { INSTRUCTIONS } from "../prompts/entry.ts";
-import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
@@ -388,15 +382,9 @@ export function leadProfileOf(hub: Hub, r: ProjectRef, served: ServedModels = ca
 
 export { modelsText } from "../../shared/ai_models.ts";
 
-/** The bot's Models guide from Instructions when its Agents pick is Auto; undefined when pinned or none is set. */
-export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
-  if ("model" in picks(hub).resolved(r, "agents")) return undefined;
-  return modelsGuide(new Prompts(hub.db).current(r).instructions.map((i) => i.text));
-}
-
 /** `modelsText` for the bot `r` now. */
 export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string => {
-  const text = modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served), agentsGuide(hub, r) !== undefined);
+  const text = modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served));
   return cheapHelpersOn(hub.db.conn, r) ? `${text.trimEnd()}\n${ROUTINE_LINE}\n` : text;
 };
 
@@ -406,51 +394,3 @@ export const SHIPPED_GUIDE =
   "medium: Only for mechanical work: dead-code deletions, renames, test removals, doc fixes, moving files, plain wiring, " +
   "screenshot recaptures, cleanup. Never for design, architecture or anything subtle (concurrency, the runner, auth and " +
   "secrets, approvals, the merge train, status math).";
-
-/** Instructions with a guide appended under "Models": `existing` kept as it was, the guide after it. */
-export function withModels(existing: string | undefined, guide: string): string {
-  const kept = existing?.trimEnd() ?? "";
-  return kept === "" ? `## Models\n${guide.trim()}\n` : `${kept}\n\n## Models\n${guide.trim()}\n`;
-}
-
-/**
- * Moves each "Which profile for what" left by the migration into Instructions under "Models" (the workspace's into the
- * workspace's, a bot's into its own, which a bot's lead reads after the workspace's), clearing each once moved, so it
- * moves once. The shipped text isn't moved: its profiles are gone, and Auto's guide says the same. A hub without prompt
- * files (in memory) only clears them; any other failure leaves that one for the next start. Returns how many moved.
- */
-export function moveGuides(hub: Hub): number {
-  const conn = hub.db.conn;
-  const ws = conn.query<{ guide: string }, []>("SELECT guide FROM profile_guide WHERE id = 1").get()?.guide ?? "";
-  const bots = conn
-    .query<{ machine_id: string; project_id: string; profile_guide: string }, []>(
-      "SELECT machine_id, project_id, profile_guide FROM project_settings WHERE profile_guide IS NOT NULL AND trim(profile_guide) != ''",
-    )
-    .all();
-  const moves: [ProjectRef | undefined, string][] = [
-    ...(ws.trim() !== "" && ws.trim() !== SHIPPED_GUIDE ? [[undefined, ws] as [undefined, string]] : []),
-    ...bots.map((b): [ProjectRef, string] => [{ machineId: b.machine_id, projectId: b.project_id }, b.profile_guide]),
-  ];
-  const clear = (r: ProjectRef | undefined) =>
-    r === undefined
-      ? conn.run("DELETE FROM profile_guide")
-      : conn.query("UPDATE project_settings SET profile_guide = NULL WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
-  const prompts = new Prompts(hub.db);
-  const e = entryOr(INSTRUCTIONS);
-  let moved = 0;
-  for (const [r, guide] of moves) {
-    try {
-      prompts.save(e, r === undefined ? "global" : "project", r, withModels(prompts.overrideOf(e, r)?.text, guide));
-      moved += 1;
-    } catch (error) {
-      if (hub.db.path) {
-        console.warn("models: a Which profile for what was not moved to Instructions; tried again at the next start:", error);
-        continue;
-      }
-    }
-    clear(r);
-  }
-  // The shipped text, or none: nothing to move.
-  if (!moves.some(([r]) => r === undefined)) clear(undefined);
-  return moved;
-}

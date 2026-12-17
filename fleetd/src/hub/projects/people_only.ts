@@ -28,7 +28,7 @@ export const PEOPLE_ONLY: Record<PeopleOnly, string> = {
   get mcp_servers() {
     return `Only a person adds or removes MCP servers: ${settingsPath("Connections")}, or the bot's own settings, in the app.`;
   },
-  prompts: `Only a person edits prompts: ${botSettingsPath(undefined, "Instructions & memory", "Built-in prompts")} in the app. The bot's Instructions are yours to write: project_setup with instructions.`,
+  prompts: `Only a person edits prompts: ${botSettingsPath(undefined, "Memory", "Built-in prompts")} in the app. Save rules with remember.`,
   delete: "Only a person deletes a bot: its settings in the app, or `fleetd project remove` from their own terminal. Archiving it is yours: project_setup with archive: true.",
   create:
     "Only a person creates a bot. When they ask you for one, propose it with project_propose: their Approve on its card makes it, as theirs. Or they make it themselves: New bot in the app, or `fleetd project add` from their own terminal.",

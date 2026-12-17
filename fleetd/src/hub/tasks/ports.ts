@@ -52,7 +52,7 @@ import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { defaultEffortOf, pinned, servedWithCustom, speedHere, speedOf, unservedReason } from "../../shared/ai_models.ts";
 import { switches } from "../projects/models.ts";
-import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
+import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
@@ -643,7 +643,7 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
     if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return legacyProfile.name;
   }
-  const on = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, agentsGuide(hub, r), served);
+  const on = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, served);
   return profileFor(hub.db.conn, on, isoMs(hub.clock.now()));
 }
 

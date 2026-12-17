@@ -1,6 +1,6 @@
 // Built-in prompts: every text fleetd itself sends a model. No tab of their own: a project's open from the foot of its
-// Instructions, and the hub-wide ones every project gets, which only owners and admins change (D209, D211), from the
-// foot of Hub › Every project › Instructions. One list, the edited prompts first and the rest behind their groups; a
+// Memory, and the hub-wide ones every project gets, which only owners and admins change (D209, D211), from the
+// foot of Bots › All bots. One list, the edited prompts first and the rest behind their groups; a
 // prompt opens in a plain editor: its text, Save, Reset to the built-in. An edit whose built-in text changed since it
 // was made shows both changes there, to save together. Warnings come from the hub's dry run as you type and never
 // block a save. A running session keeps the text it started with.
@@ -148,7 +148,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     else go(to);
   };
 
-  // A link from elsewhere (the row on Instructions, the palette, an old link to one prompt): open that prompt and
+  // A link from elsewhere (the row on Memory, the palette, an old link to one prompt): open that prompt and
   // scope, asking first if it would drop a draft. Only a change of the route is a request; the page's own state
   // changes are not.
   const routeKey = `${route.prompt ?? ""}|${route.for ?? "hub"}`;
@@ -207,10 +207,10 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   };
 
   const screen = where === "hub" ? "settings.hub.prompts" : "settings.prompts";
-  const back = where === "hub" ? BOT_DEFAULTS : "Instructions";
-  const toInstructions = () => {
+  const back = where === "hub" ? BOT_DEFAULTS : "Memory";
+  const toParent = () => {
     if (where === "hub") navigate({ id: "settings", tab: "hub.agents" });
-    else window.location.hash = formatRoute({ tab: "instructions", for: forKey });
+    else window.location.hash = formatRoute({ tab: "bot-memory", for: forKey });
   };
   const toList = { to: "Built-in prompts", onClick: () => request({ scope, id: null }) };
   const here = scopeName(scope, projects);
@@ -219,7 +219,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     return (
       <div className={s.scroll} data-screen={screen}>
         <div className={s.column}>
-          <PageHead title="Built-in prompts" back={{ to: back, onClick: toInstructions }} />
+          <PageHead title="Built-in prompts" back={{ to: back, onClick: toParent }} />
           {live ? (
             <SettingsSection bare>
               <NoProject />
@@ -251,7 +251,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     <div className={s.scroll} data-screen={screen}>
       {selected === null ? (
         <div className={s.column}>
-          <PageHead title="Built-in prompts" back={{ to: back, onClick: toInstructions }} />
+          <PageHead title="Built-in prompts" back={{ to: back, onClick: toParent }} />
           {list.data === undefined ? (
             <SettingsSection>
               {list.isError ? (

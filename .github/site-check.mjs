@@ -32,7 +32,7 @@ const terms = fs
   .map((l) => new RegExp(l, "iu"));
 
 // "  machine add <ssh-host> ..." -> ["machine", "add"]; "  init [--home <dir>] ..." -> ["init", undefined];
-// "  instructions show|edit ..." -> ["instructions", "show"] and ["instructions", "edit"].
+// "  prompts show|edit ..." -> ["prompts", "show"] and ["prompts", "edit"].
 const commands = help.split("\n").flatMap((l) => {
   const m = /^ {2}([a-z][a-z-]*)(?: ([a-z][a-z|-]*))?/u.exec(l);
   if (!m) return [];

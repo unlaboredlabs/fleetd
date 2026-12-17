@@ -5,7 +5,7 @@ type Send = Extract<SessionCommand, { Send: unknown }>["Send"];
 type Output = ReturnType<Driver["send"]>;
 
 export const MAX_PASSES = 3;
-export const instructionChange = (text: string) => text === "/compact" || /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(text);
+export const isCompact = (text: string) => text === "/compact";
 
 function withdrawn(runId: string, byStop: boolean): RunnerEvent[] {
   return [
@@ -32,7 +32,7 @@ export function separateLeadInputs(driver: Driver, interruptCold?: (runId: strin
       if ("RunStarted" in event && !submitted.has(event.RunStarted.run_id)) submitted.set(event.RunStarted.run_id, undefined);
     }
     while (!stopping && (out.close || !driver.hasOpenRun()) && waiting.length) {
-      const first = passes < MAX_PASSES ? waiting.findIndex(send => send.mode === "now" || send.leadGroup || instructionChange(send.text)) : -1;
+      const first = passes < MAX_PASSES ? waiting.findIndex(send => send.mode === "now" || send.leadGroup || isCompact(send.text)) : -1;
       const index = Math.max(0, first);
       passes = index ? passes + 1 : 0;
       const next = submit(waiting.splice(index, 1)[0]!);
@@ -54,7 +54,7 @@ export function separateLeadInputs(driver: Driver, interruptCold?: (runId: strin
         return { events: [{ Queued: { run_id: runId } }], replies: [interrupt] };
       }
       const compatible = submitted.size ? [...submitted.values()].every(active => active === leadGroup) : !leadGroup;
-      const bypass = leadGroup && passes < MAX_PASSES && waiting.every(send => !send.leadGroup && !instructionChange(send.text));
+      const bypass = leadGroup && passes < MAX_PASSES && waiting.every(send => !send.leadGroup && !isCompact(send.text));
       if (mode !== "now" && driver.hasOpenRun() && (!compatible || (waiting.length && !bypass))) {
         waiting.push(send);
         return { events: [{ Queued: { run_id: runId } }], replies: [] };

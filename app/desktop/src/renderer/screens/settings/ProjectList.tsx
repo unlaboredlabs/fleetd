@@ -22,12 +22,11 @@ import {
 import { Part } from "./Frames";
 import s from "./settings.module.css";
 
-const HubInstructions = preloadable(() => import("./Instructions").then((m) => m.HubInstructions));
-const BuiltInPrompts = preloadable(() => import("./Instructions").then((m) => m.BuiltInPrompts));
+const BuiltInPrompts = preloadable(() => import("./BotMemory").then((m) => m.BuiltInPrompts));
 const HubSkills = preloadable(() => import("./Skills").then((m) => m.HubSkills));
 
 /** What every bot gets' chunks, so a sidebar hover has them before the page asks. */
-export const preloadEveryBot = (): Promise<unknown> => Promise.all([HubInstructions.preload(), BuiltInPrompts.preload(), HubSkills.preload()]);
+export const preloadEveryBot = (): Promise<unknown> => Promise.all([BuiltInPrompts.preload(), HubSkills.preload()]);
 
 const keyOf = (project: ProjectSummary) => `${project.machineId}/${project.projectId}`;
 const repoNames = (project: ProjectSummary) => project.repos?.map((repo) => repo.name).join(" · ");
@@ -77,11 +76,6 @@ export function ProjectList({ defaults, state, remember }: {
           <PageHead title={BOT_DEFAULTS} back={{ to: "Bots", onClick: () => navigate({ id: "settings", tab: "projects" }) }} />
           <Suspense fallback={<GroupNote>Loading…</GroupNote>}>
             <Part reveal="hub.agents" screen="settings.hub.agents">
-              <Part reveal="hub.instructions" screen="settings.hub.instructions">
-                <SettingsSection title="Instructions" hint="What every agent of every bot is told, the lead too, before a bot's own." bare>
-                  <HubInstructions />
-                </SettingsSection>
-              </Part>
               <Part reveal="hub.tools" screen="settings.hub.tools">
                 <HubSkills />
               </Part>

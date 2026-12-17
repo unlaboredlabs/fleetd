@@ -222,8 +222,6 @@ export const PROMPTS_USAGE = `  prompts list [--project <machine>/<bot>]
   prompts reset <id> [--project <machine>/<bot>]
   prompts diff <id> [--project <machine>/<bot>]
              fleetd's text against yours; after a release changed it, what changed in each
-  instructions show|edit [--project <machine>/<bot>]
-             your own instructions, added to the end of every lead's and agent's prompt
 `;
 
 export const PUSH_RELAY_USAGE = `  push-relay [--listen 127.0.0.1:4795]

@@ -15,8 +15,6 @@ import { askedBy } from "./requested_by.ts";
 const requestId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
 
 export function registerLeadCalls(hub: Hub): void {
-  // A Monitor uses the same serialized send and acceptance record as chat. A lost lead_result
-  // cannot advance the instructions by itself: only the node's acceptance of the wake can.
   leadCalls(hub).register("monitor_wake", async ({ threadId, via }, call) => {
     if (!threadId || !via) throw new ToolError("forbidden", "Only a session can wake itself.");
     const runId = `${threadId}-monitor-${call.wake}`;

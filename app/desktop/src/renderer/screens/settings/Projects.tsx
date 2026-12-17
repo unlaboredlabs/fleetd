@@ -5,8 +5,8 @@
 // Agents tab once); its rules, who merges its PRs (WhoMerges.tsx) and, while fleetd does, how (MergeMode.tsx), Ask me
 // before it acts (Approvals.tsx), its card and purchases (Payments.tsx) and on fleetd's computers its spend limit (an
 // admin's, admin/Limits.tsx); what it can use of Connections (connections/BotConnections.tsx) and its browser's sign-ins
-// (Signins.tsx); and at its foot, Archive and Delete. Its skills and memory refresh are on its Instructions & memory;
-// how thoroughly its PRs are reviewed is a line of its instructions. Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
+// (Signins.tsx); and at its foot, Archive and Delete. Its skills and memory refresh are on its Memory tab.
+// Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
 // seals each secret to the project machine's key), project_archive and project_remove. A secret's value is write-only: typed here once,
 // sealed in main, and only its fingerprint ever comes back.
 import { useEffect, useState, type ReactNode } from "react";
@@ -539,7 +539,7 @@ function ArchiveSetting({ projectRef, title, archivedAt }: { projectRef: Ref; ti
 }
 
 /**
- * The nightly memory refresh, always on: on the project's Instructions & memory, beside the memory it tidies, with its
+ * The nightly memory refresh, always on: on the project's Memory, beside the memory it tidies, with its
  * hour and runs (automation_list's job, when the hub lists it) and Run now.
  */
 export function MemoryRefreshSetting({ settings, job }: { settings: Settings; job: MemoryRefreshJob | undefined }) {

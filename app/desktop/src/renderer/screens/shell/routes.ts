@@ -30,7 +30,7 @@ export type PanelView =
   /** The real iPhone's tab, or one of its lends' screens (live, or its replay). */
   | { readonly tab: "phone"; readonly session: string | null }
   /**
-   * One of a project's skills by name, with its history (no tab: Settings › a bot's Instructions & memory lists them). `null`, the
+   * One of a project's skills by name, with its history (no tab: Settings › a bot's Memory lists them). `null`, the
    * list, is the panel's Agents; a link to it opens the settings (`projectSkills`).
    */
   | { readonly tab: "skills"; readonly skill: string | null }
@@ -98,11 +98,11 @@ export function panelPresentation(view: PanelView, simple?: boolean) {
  * A workspace page's tab is `hub.<page>`, its path `#/settings/hub/<page>`. Some tabs are parts of another's page now, and still open there
  * (settings/route.ts's PART_OF): `devices` and `hubs` on Account, `hub.updates`, `hub.share` and `hub.browser` on Machines,
  * `hub.signin` on People, `hub.providers` (Providers once) and `hub.profiles` (the task profiles) on AI, `hub.agents`
- * (Every bot, a Workspace page once), `hub.tools` and `hub.instructions` on Bot defaults,
+ * (Every bot, a Workspace page once), `hub.tools` on Bot defaults,
  * for owners and admins only, `hub.vault` on Vault, `hub.accounts` (Hub accounts once) on Connections
  * (`hub.github`). `hub.billing` is Usage & billing's second tab. `hub.setup` is no page: a link to it opens the setup
  * guide (#/setup), or Connections when GitHub's trip came back to it.
- * The built-in prompts (`prompts`, `hub.prompts`) are no tab: each opens from the foot of its Instructions page.
+ * The built-in prompts (`prompts`, `hub.prompts`) are no tab: each opens from the foot of Memory or All bots.
  */
 export const SETTINGS_TABS = [
   "general",
@@ -114,7 +114,7 @@ export const SETTINGS_TABS = [
   "hubs",
   "projects",
   "agents",
-  "instructions",
+  "bot-memory",
   "automations",
   "rules",
   "prompts",
@@ -133,7 +133,6 @@ export const SETTINGS_TABS = [
   "hub.agents",
   "hub.profiles",
   "hub.tools",
-  "hub.instructions",
   "hub.prompts",
   "hub.accounts",
   "hub.vault",
@@ -397,8 +396,8 @@ export const toHash = (screen: Screen): string => {
 /** A project's chat with the panel on `panel`. */
 export const panelRoute = (project: ProjectKey, panel: PanelView): Screen => ({ id: "project", project, message: null, panel });
 
-/** A bot's skills: its Instructions & memory in Settings, whose Skills list has every one (settings/Skills.tsx). */
-export const projectSkills = (project: ProjectKey): Screen & { readonly id: "settings" } => ({ id: "settings", tab: "instructions", for: `${project.machineId}/${project.projectId}` });
+/** A bot's skills: its Memory in Settings, whose Skills list has every one (settings/Skills.tsx). */
+export const projectSkills = (project: ProjectKey): Screen & { readonly id: "settings" } => ({ id: "settings", tab: "bot-memory", for: `${project.machineId}/${project.projectId}` });
 
 /** The same screen on hub `at`; none says the hub of the screen before. */
 export const onHub = (screen: Screen, at: HubId | undefined): Screen => {

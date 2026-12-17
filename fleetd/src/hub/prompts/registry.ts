@@ -1,7 +1,6 @@
 // Every text fleetd gives a model, converted from the Rust table.
 // The shipped texts are crates/fleetd/assets/prompts/<id>.md, embedded at build.
 import type { RegistryEntry } from "./entry.ts";
-import instructions from "./defaults/instructions.md" with { type: "text" };
 import d0 from "./defaults/lead.start.md" with { type: "text" };
 import d1 from "./defaults/assistant.start.md" with { type: "text" };
 import d2 from "./defaults/lead.voice.md" with { type: "text" };
@@ -121,7 +120,7 @@ export const ENTRIES: RegistryEntry[] = [
     placeholders: "models!=what its agents run on: under Auto, each model the workspace has connected with what it is for and its levels; under a pin, that model",
     rules: [
       { id: "assigned-reviewers", label: "the lead chooses reviewers and effort when assigning a writer", needle: "pass `reviewers` to `spawn_agent`", enforced: "prompt" },
-      { id: "instructions-win", label: "the person's instructions on which model for what win", needle: "they win over this", enforced: "prompt" },
+      { id: "memory-wins", label: "model and review rules in memory take precedence", needle: "rules in memory take precedence", enforced: "prompt" },
     ],
   },
   {
@@ -426,17 +425,6 @@ export const ENTRIES: RegistryEntry[] = [
       { id: "floors", label: "never lets money, trading, orders or credentials through; fleetd also refuses them in code", needle: "Never allowed, whatever the person said", enforced: "code" },
       { id: "unsure-asks", label: "asks when unsure; fleetd also asks when the checker refuses, fails or answers nothing readable, and for a destination only untrusted content named", needle: "When unsure between go and ask, ask", enforced: "code" },
     ],
-  },
-  {
-    id: "instructions",
-    kind: "instructions",
-    group: "instructions",
-    audience: "none",
-    title: "Custom instructions",
-    sentWhen: "at the start and on the next turn after a change, workspace then bot",
-    default: instructions,
-    placeholders: "",
-    rules: [],
   },
 ];
 

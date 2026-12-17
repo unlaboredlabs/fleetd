@@ -22,7 +22,6 @@ const SETUP_WORDS: Readonly<Record<string, string>> = {
   repo_removed: "Repo removed",
   title: "Bot renamed",
   look: "Look changed",
-  instructions: "Instructions changed",
   setup: "Setup changed",
   env: "Variables changed",
   archived: "Bot archived",

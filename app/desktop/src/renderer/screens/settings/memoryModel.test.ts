@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LineGone, restoreLine, withLine } from "./memoryModel";
 
-describe("Settings → Bots → Instructions & memory", () => {
+describe("Settings → Bots → Memory", () => {
 
   it("finds the entry where it moved, and refuses one that is gone rather than change another", () => {
     const line = { at: 0, raw: "- Concise." };

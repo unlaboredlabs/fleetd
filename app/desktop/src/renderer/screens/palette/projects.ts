@@ -16,7 +16,7 @@ import type { Command, Source } from "./registry";
 const itemId = (p: { readonly machineId: string; readonly projectId: string }, hub: string = FIRST_HUB): string => `project:${hubKey(hub, projectKey(p))}`;
 
 /** A settings page scoped to one project, in the form Settings' own links use (`for=<machine>/<project>`). */
-const settingsFor = (tab: "projects" | "agents" | "instructions", p: { readonly machineId: string; readonly projectId: string }): string =>
+const settingsFor = (tab: "projects" | "agents" | "bot-memory", p: { readonly machineId: string; readonly projectId: string }): string =>
   `#/settings/${tab}?${new URLSearchParams({ for: projectKey(p) }).toString().replaceAll("%2F", "/")}`;
 
 /** `hash` on hub `on`, when there are several. */
@@ -39,7 +39,7 @@ export const projectItems = (state: DataState, go: (hash: string) => void, on?: 
       actions: [
         { title: "Pull requests in this bot", run: () => there(toHash(panelRoute(p, { tab: "prs", pr: null }))) },
         { title: "Settings for this bot", run: () => there(settingsFor("projects", p)) },
-        { title: "Instructions for this bot", run: () => there(settingsFor("instructions", p)) },
+        { title: "Memory for this bot", run: () => there(settingsFor("bot-memory", p)) },
         {
           title: "Max agents for this bot",
           run: () => {

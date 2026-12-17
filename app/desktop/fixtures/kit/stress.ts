@@ -84,7 +84,7 @@ export const manyPrompts = (f: Fixture, total = 72): Fixture => {
   const prompts = arr(obj(f.output("prompt_get", {}))["prompts"]).filter(isObject);
   const template = obj(obj(f.answers("prompt_get").find((a) => a.input?.["id"] !== undefined)?.output)["prompt"]);
   if (prompts.length === 0 || Object.keys(template).length === 0) throw new Error("manyPrompts needs a recorded prompt_get {} and a prompt_get {id}");
-  const groups = ["lead", "tasks", "reviews_and_checks", "messages", "one_shots", "instructions"];
+  const groups = ["lead", "tasks", "reviews_and_checks", "messages", "one_shots"];
   for (let n = 0; prompts.length < total; n++) {
     const group = groups[n % groups.length] ?? "lead";
     const id = `${group}.${LONG_PROMPT_KEY.split(".").slice(1, 2 + (n % 5)).join(".")}.v${n}`;

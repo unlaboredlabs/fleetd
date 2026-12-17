@@ -462,7 +462,7 @@ export type SendAccepted = {
   runId: string;
   queued: boolean;
   sendNow?: SendNow;
-  /** A retry of a known run with different text: the node kept the original, not this send's instructions. */
+  /** A retry of a known run with different text: the node kept the original. */
   differentText?: true;
 };
 

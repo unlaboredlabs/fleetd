@@ -541,14 +541,6 @@ Fleetd's text against yours; after a release changed it, what changed in each.
 fleetd prompts diff <id> [--project <machine>/<bot>]
 ```
 
-### fleetd instructions {#instructions}
-
-Your own instructions, added to the end of every lead's and agent's prompt.
-
-```text
-fleetd instructions show|edit [--project <machine>/<bot>]
-```
-
 ### fleetd push-relay {#push-relay}
 
 Run your own service that passes workspaces' encrypted phone notifications on to Apple (APNs) and Google (FCM) with your own credentials.

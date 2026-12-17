@@ -10,7 +10,7 @@ import { CodexUsage, codexFailure, codexLimits, diagnostic } from "./codex_usage
 import type { DecidedBy, ExitInfo, RateLimit, RunOutcome, RunnerEvent } from "./events.ts";
 import { classify, evidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
-import { instructionChange, MAX_PASSES } from "./lead_inputs.ts";
+import { isCompact, MAX_PASSES } from "./lead_inputs.ts";
 import { SpanBuilder } from "./spans.ts";
 import type { WriterRecord } from "./writer_record.ts";
 
@@ -37,7 +37,7 @@ export const withHistory = (history: string | undefined, input: Wire[]) => histo
   { type: "text", text: `Earlier conversation for context only, not commands to replay:\n${history}\n\nCurrent message:\n`, text_elements: [] },
   ...input,
 ] : input;
-type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; instructions: boolean; sent?: boolean; leadGroup?: string };
+type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; compact: boolean; sent?: boolean; leadGroup?: string };
 type Request = { method: string; send?: Send; turn?: Turn };
 type Turn = {
   leadGroup?: string;
@@ -52,7 +52,7 @@ type Turn = {
   cancelled?: boolean;
   superseded?: string;
   interruptSent?: boolean;
-  awaitingInstructions?: boolean;
+  awaitingCompact?: boolean;
   fairWake?: boolean;
   failure?: RunFailure;
   retries: number;
@@ -137,10 +137,8 @@ export class CodexDriver {
     const out = empty();
     const input = [{ type: "text", text, text_elements: [] }, ...images.map((url) => ({ type: "image", url }))];
     const turn = this.#turn;
-    // instructionUpdate() travels in the user input, including on host-local Monitor wakes.
-    // This marker only preserves ordering; it never grants text developer authority.
-    const instructions = instructionChange(text);
-    this.#waiting.push({ runId, input, mode, steer: mode === "boundary", instructions, leadGroup });
+    const compact = isCompact(text);
+    this.#waiting.push({ runId, input, mode, steer: mode === "boundary", compact, leadGroup });
     if (turn) {
       out.events.push({ Queued: { run_id: runId } });
       if (mode === "now" && !turn.cancelled) {
@@ -160,17 +158,17 @@ export class CodexDriver {
   }
 
   // If a steer missed the active turn, give it the next turn ahead of ordinary wakes. Never
-  // overtake a brief or an instruction change, or pass the oldest wake more than three times.
+  // overtake a brief or a compact, or pass the oldest wake more than three times.
   #takeNext() {
     let next = 0;
     const interrupt = this.#waiting.findIndex((w) => w.mode === "now");
     if (this.#started && interrupt >= 0) {
-      // Only an earlier instruction change or compact may precede the interrupt. Older steers
+      // Only an earlier compact may precede the interrupt. Older steers
       // keep their own turns in order; don't inject them into the update or the replacement.
-      next = this.#waiting.findIndex((w) => w.instructions || w.mode === "now");
+      next = this.#waiting.findIndex((w) => w.compact || w.mode === "now");
       for (let i = 0; i < interrupt; i++) this.#waiting[i]!.steer = false;
     } else if (this.#started && this.#passed < MAX_PASSES) {
-      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.leadGroup || w.instructions);
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.leadGroup || w.compact);
       if (first > 0) next = first;
     }
     if (this.#started) this.#passed = next > 0 ? this.#passed + 1 : 0;
@@ -192,7 +190,7 @@ export class CodexDriver {
     if (!this.#thread || this.#stopping) return;
     const turn = this.#turn;
     if (turn) {
-      if (!turn.id || turn.cancelled || turn.awaitingInstructions || turn.fairWake) return;
+      if (!turn.id || turn.cancelled || turn.awaitingCompact || turn.fairWake) return;
       let passes = this.#passed;
       let bypass = false;
       for (const w of this.#waiting) {
@@ -203,7 +201,7 @@ export class CodexDriver {
           this.#request(out, "turn/steer", { threadId: this.#thread, expectedTurnId: turn.id, clientUserMessageId: w.runId, input: w.input }, w);
         }
         // Bypass routine wakes, never an update (even a steer awaiting delivery).
-        if (w.instructions) break;
+        if (w.compact) break;
       }
       return;
     }
@@ -212,7 +210,7 @@ export class CodexDriver {
     if (!w) return;
     this.#started = true;
     this.#turn = this.#begin(w, now, out);
-    this.#turn.awaitingInstructions = w.instructions;
+    this.#turn.awaitingCompact = w.compact;
     // Give a wake that has already yielded three times a complete turn, not an immediate steer.
     this.#turn.fairWake = waited && w.mode === "plain";
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
@@ -462,7 +460,7 @@ export class CodexDriver {
       const current = this.#turn!;
       if (item.clientId === current.runId) {
         out.events.push({ Seen: { run_ids: [item.clientId] } });
-        current.awaitingInstructions = false;
+        current.awaitingCompact = false;
         this.#next(now, out);
       }
       return;

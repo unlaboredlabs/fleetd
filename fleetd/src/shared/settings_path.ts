@@ -15,14 +15,10 @@ export const adminGroup = (): string => "Workspace";
 export const settingsPath = (...parts: string[]): string => ["Settings", adminGroup(), ...parts].join(" › ");
 
 /**
- * A bot's own page: "Settings › Bots › <bot>", then one of its tabs (Agents, Instructions & memory, Automations, Vault)
+ * A bot's own page: "Settings › Bots › <bot>", then one of its tabs (Agents, Memory, Automations, Vault)
  * or a row of the Bot tab it opens on (Repos, Environment variables, Payments). The desktop app and the web app show
  * it alike. `bot` is its name; without one, "this bot", as its lead reads it.
  */
 export const botSettingsPath = (bot: string | undefined, ...parts: string[]): string => ["Settings", "Bots", bot ?? "this bot", ...parts].join(" › ");
 
-/**
- * Bots › All bots: the list of bots, and at its foot, for owners and admins, what every bot gets (the instructions,
- * skills and built-in prompts every bot's agents get before a bot's own).
- */
 export const allBotsPath = (): string => ["Settings", "Bots", "All bots"].join(" › ");

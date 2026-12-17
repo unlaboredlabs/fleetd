@@ -44,7 +44,7 @@ import { usage } from "../usage/wire.ts";
 import { launchIds } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { checkFanOut } from "../lead_calls/policy.ts";
-import { type Injection, Memory, youForTask } from "../memory/index.ts";
+import { Memory, youForTask } from "../memory/index.ts";
 import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
@@ -536,18 +536,10 @@ export class Tasks {
     const branch = write ? offlineBench(this.hub) ? benchBranch(task.taskId) : branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
-    // A writer gets the memory of whoever started its order (a project's owner); a reader none.
-    let memory: Injection = { text: "" };
-    if (write && !task.screens) {
-      try {
-        memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId));
-      } catch (error) {
-        console.warn("tasks: memory not read for the brief:", error);
-      }
-    }
-    // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief, no rules.
+    const memory = Memory.of(this.hub).injected(r, false, youForTask(this.hub.db, task.workstreamId));
+    // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief.
     const rendered = task.screens
-      ? { first: `${task.prompt}\n\n${stepsPart(proofSteps(this.hub, task.workstreamId))}`, system: "" }
+      ? { first: `${task.prompt}\n\n${stepsPart(proofSteps(this.hub, task.workstreamId))}`, system: memory.text }
       : renderTaskPrompt(set, {
           task,
           projectTitle: project.title,
@@ -561,7 +553,9 @@ export class Tasks {
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
         });
     if (offlineBench(this.hub)) {
-      rendered.system += "\n## Offline Bench\nUse the pinned local checkout. No GitHub, remote Git, web or external tools. These transport rules replace all instructions to fetch, push, open PRs, use CI or post externally. Keep all required local checks. A writer ends each ready turn with one clean local commit on the assigned tip; protected control publishes it and repairs to the same PR. No stacking or rewriting history.";
+      const bench = "\n## Offline Bench\nUse the pinned local checkout. No GitHub, remote Git, web or external tools. These transport rules replace all instructions to fetch, push, open PRs, use CI or post externally. Keep all required local checks. A writer ends each ready turn with one clean local commit on the assigned tip; protected control publishes it and repairs to the same PR. No stacking or rewriting history.";
+      rendered.system += bench;
+      if (memory.personal) memory.personal.trailing += bench.length;
     }
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;

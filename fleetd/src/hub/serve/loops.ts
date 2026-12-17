@@ -39,9 +39,15 @@ import { start as s32 } from "../work/loops.ts";
 import { start as s33 } from "../transfer/loops.ts";
 import { start as s34 } from "../workspace_usage/loops.ts";
 import { start as sShare } from "../share_links/loops.ts";
+import { migrateRules } from "../memory/migrate_rules.ts";
 
 /** Every module's background loops ; each stops on `hub.shutdown`. */
 export function startAll(hub: Hub): void {
+  try {
+    migrateRules(hub);
+  } catch (error) {
+    console.warn("memory: rules not moved; retrying at next start:", error);
+  }
   followOthers(hub); // hub/store: what another process (the CLI) appended to the log
   sAudit(hub); // hub/audit
   sBackup(hub); // hub/backup: the daily copy of the database

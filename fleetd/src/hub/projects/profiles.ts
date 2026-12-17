@@ -3,7 +3,7 @@
 // refusals and time spans key by their names. `profiles_list`, `profile_create`, `profile_update`, `profile_delete` and
 // `profiles_guide_set` stay one release for apps from before Settings › AI: marking one the lead's or the default
 // pins the workspace's Leads or Agents to its model, and Which profile for what is gone (its text moved to
-// Instructions under "Models").
+// memory).
 import type { Database } from "bun:sqlite";
 import type { AiPickPart, Effort, Profile, ProfileModel, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -551,13 +551,13 @@ export function register(tools: Registry): void {
     });
   });
 
-  // Which profile for what went (its text moved to Instructions under "Models"): an app from before Settings › AI
+  // Which profile for what went (its text moved to memory): an app from before Settings › AI
   // still sends it, and nothing is kept.
   tools.add("profiles_guide_set", (hub, caller) => {
     requireAdministrator(hub, caller);
     return {
       guide: "",
-      next: `Which profile for what is gone: say which model fits what in the workspace's Instructions, under "Models", or pick models on ${AI_PAGE}.`,
+      next: `Which profile for what is gone: tell the lead which model fits what, or pick models on ${AI_PAGE}.`,
     };
   });
 

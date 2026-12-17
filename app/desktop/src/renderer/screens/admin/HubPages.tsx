@@ -254,7 +254,6 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
     case "hub.vault":
     case "hub.agents":
     case "hub.tools":
-    case "hub.instructions":
       return null;
   }
 }
