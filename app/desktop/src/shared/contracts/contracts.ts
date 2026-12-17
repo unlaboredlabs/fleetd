@@ -8177,9 +8177,7 @@ export type ProjectAddInput = {
   /** With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there. */
   gitInit?: boolean;
   /**
-   * A new bot's lead starts with a turn of its own: it reads the repo and says in the chat what it found and what it
-   * would do first, so the person sees it work before typing anything (onboarding's first bot). Ignored for a bot that
-   * was there already, and in a dry run.
+   * A new bot's lead says hello by default. True waits for a repo if one isn't attached yet; false skips the hello.
    */
   intro?: boolean;
   /**
@@ -8222,9 +8220,11 @@ export type ProjectAddedData = {
   addId?: string;
   /** False when the directory was already a project. */
   created: boolean;
+  /** Which hello the lead owes if it couldn't start at creation. */
+  hello?: "first" | "later";
   /** Long lists are cut so the event fits the log's 2 KB of data; `project_add` with `dryRun` returns them whole. */
   inspect: ProjectInspect;
-  /** Made with `intro`: its lead's first turn reads the repo, once it can start (a held one starts when its machine can run Claude). */
+  /** Made with `intro`: wait for the bot's first repo before saying hello. */
   intro?: boolean;
   path: string;
   title: string;

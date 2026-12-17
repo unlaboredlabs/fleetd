@@ -25,7 +25,7 @@ Sign in with Google, GitHub or a code sent by email. A new workspace opens on **
    on a plan (see [Billing](/docs/billing)), or **Use my own computer, free**. Buying for a business? Add your VAT
    number there, and Stripe asks for it with your address.
 
-The bot's lead then reads the repo and writes first: what it is, how it stands, and two or three first tasks.
+Your first bot's lead says hello in chat. Ask for work in plain words and tell it rules to remember, like “use Opus for reviews”. If the repo doesn't make the bot's purpose clear, the lead can ask what you want it for. Later bots keep it to one line.
 
 On a self-hosted workspace, `fleetd init` asks only for the repo, and the app opens on Get started when there's no bot
 yet: its repos are the machine's checkouts, and the model step ticks by itself when Claude or Antigravity is already

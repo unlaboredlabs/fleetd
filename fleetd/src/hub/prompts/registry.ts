@@ -153,10 +153,10 @@ export const ENTRIES: RegistryEntry[] = [
     kind: "msg",
     group: "lead",
     audience: "lead",
-    title: "A new bot's first look",
-    sentWhen: "once, as the first message of a bot made by onboarding (project_add with intro): the lead reads the repo and says what it would do first, before the person writes",
+    title: "A new bot's hello",
+    sentWhen: "once, when a bot is made: the lead says hello before the person writes, with a little more help for the workspace's first bot",
     default: dLeadIntro,
-    placeholders: "project!=the bot's title",
+    placeholders: "project!=the bot's title; which!=the workspace's first bot or a later bot",
     rules: [
       { id: "read-only-first-look", label: "reads the repo and starts no agent or order before the person answers", needle: "Start no agent and open no order yet", enforced: "prompt" },
     ],

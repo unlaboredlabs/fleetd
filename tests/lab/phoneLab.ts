@@ -356,7 +356,7 @@ await withFactory(
           git("init", "-q", "-b", "main");
           git("add", ".");
           git("commit", "-q", "-m", "start");
-          projectId = (await must("project_add", { machineId: MACHINE, path: root, title: p.title })).projectId as string;
+          projectId = (await must("project_add", { machineId: MACHINE, path: root, title: p.title, intro: false })).projectId as string;
         }
         const ref = { machineId: MACHINE, projectId };
         if (p.picture !== undefined) {
@@ -448,7 +448,7 @@ await withFactory(
           fs.mkdirSync(root, { recursive: true });
           fs.writeFileSync(path.join(root, "README.md"), `# busy ${String(i)}\n`);
           for (const args of [["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "start"]]) execFileSync("git", ["-c", "user.name=lab human", "-c", "user.email=human@lab.invalid", ...args], { cwd: root, stdio: "ignore" });
-          const projectId = (await must("project_add", { machineId: MACHINE, path: root, title: `busy ${String(i)}` })).projectId as string;
+          const projectId = (await must("project_add", { machineId: MACHINE, path: root, title: `busy ${String(i)}`, intro: false })).projectId as string;
           await must("lead_start", { machineId: MACHINE, projectId });
           refs.push({ machineId: MACHINE, projectId });
         }
