@@ -27,7 +27,7 @@ const HubsSettings = preloadable(() => import("./Hubs").then((m) => m.HubsSettin
 const DevicesSettings = preloadable(() => import("./Devices").then((m) => m.DevicesSettings));
 const ProjectList = preloadable(() => import("./ProjectList").then((m) => m.ProjectList));
 const ProjectSettings = preloadable(() => import("./Projects").then((m) => m.ProjectSettings));
-const Instructions = preloadable(() => import("./Instructions").then((m) => m.Instructions));
+const BotMemory = preloadable(() => import("./BotMemory").then((m) => m.BotMemory));
 const Automations = preloadable(() => import("../automations").then((m) => m.Automations));
 const Prompts = preloadable(() => import("./Prompts").then((m) => m.Prompts));
 
@@ -41,7 +41,7 @@ export const preloadBotPage = (): Promise<unknown> => ProjectSettings.preload();
 /** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
 export const preloadSettingsTab = (key: string): Promise<void> => {
   const ignore = () => undefined;
-  if (key === "hub.agents" || key === "hub.tools" || key === "hub.instructions") return preloadSettingsTab("projects");
+  if (key === "hub.agents" || key === "hub.tools") return preloadSettingsTab("projects");
   if (key.startsWith("hub.")) {
     return HubPage.preload()
       .then(() => import("../admin/HubPages"))
@@ -73,8 +73,8 @@ export const preloadSettingsTab = (key: string): Promise<void> => {
         .then(ignore, ignore);
     case "rules":
       return ProjectSettings.preload().then(ignore, ignore);
-    case "instructions":
-      return Instructions.preload().then(ignore, ignore);
+    case "bot-memory":
+      return BotMemory.preload().then(ignore, ignore);
     case "automations":
       return Automations.preload().then(ignore, ignore);
     case "project-vault":
@@ -95,7 +95,7 @@ export const preloadAllSettings = (): Promise<void> =>
     preloadSettingsTab("your-memory"),
     preloadSettingsTab("hubs"),
     preloadSettingsTab("projects"),
-    preloadSettingsTab("instructions"),
+    preloadSettingsTab("bot-memory"),
     preloadSettingsTab("automations"),
     preloadSettingsTab("project-vault"),
     preloadSettingsTab("prompts"),
@@ -138,8 +138,8 @@ export function SettingsScreen() {
         <YourMemoryPage />
       ) : tab === "projects" || tab === "rules" ? (
         <ProjectSettings key={project} route={r} />
-      ) : tab === "instructions" ? (
-        <Instructions key={project} route={r} />
+      ) : tab === "bot-memory" ? (
+        <BotMemory key={project} route={r} />
       ) : tab === "automations" ? (
         <Automations key={project} route={r} />
       ) : tab === "project-vault" ? (

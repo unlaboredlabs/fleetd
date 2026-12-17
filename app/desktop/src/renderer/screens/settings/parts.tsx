@@ -57,7 +57,7 @@ export const HeadSlot = createContext<HTMLElement | null>(null);
  * title names it, and what there is to explain is the hint of the section or row it is about. What opens the page
  * instead is state the person needs now (`children`: the hub is too old for this page), with a control for the whole
  * page beside it (a full-size field, too tall for the top row). A page opened from another (an item from its list, a
- * machine from Machines, a bot's built-in prompts from its Instructions) has a back arrow before its title (`back`), as
+ * machine from Machines, a bot's built-in prompts from its Memory) has a back arrow before its title (`back`), as
  * the Connections sheet's Custom MCP has.
  */
 export function PageHead(props: { title: string; back?: Back | undefined; children?: ReactNode; aside?: ReactNode }) {

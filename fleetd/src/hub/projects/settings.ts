@@ -612,14 +612,14 @@ export function register(tools: Registry): void {
     if (input.mergeMode !== undefined) setHowItMerges(hub, caller, project, input.mergeMode);
     if (input.upToDateOff !== undefined) await upToDateOff(hub, caller, r, input.upToDateOff);
     // Per-bot review settings went: the lead chooses reviewers, and steering lives in the bot's
-    // instructions. Older apps sending review / reviewSecondOpinion* are ignored without erroring.
+    // memory. Older apps sending review / reviewSecondOpinion* are ignored without erroring.
     const legacyReview =
       input.review !== undefined ||
       input.reviewSecondOpinion !== undefined ||
       input.reviewSecondOpinionModel !== undefined ||
       input.reviewSecondOpinionAuto !== undefined;
     if (input.setup !== undefined) projectSettings(hub).setSetupIn(r, repo?.repoId, input.setup);
-    // Which profile for what went (its text moved to Instructions under "Models"): an older app's profileGuide is ignored.
+    // Which profile for what went (its text moved to memory): an older app's profileGuide is ignored.
     const settings = await settingsOf(hub, r, repo);
     let next = "New tasks of the bot use these settings.";
     if ((input.avatarColor !== undefined || input.avatarShape !== undefined) && input.setup === undefined && input.title === undefined) {
@@ -630,9 +630,9 @@ export function register(tools: Registry): void {
     } else if (input.mergeMode !== undefined && input.setup === undefined && input.title === undefined) {
       next = mergeModeNext(input.mergeMode);
     } else if (legacyReview && input.setup === undefined && input.title === undefined && input.mergeRules === undefined) {
-      next = "The bot's review settings are gone: the lead chooses reviewers following the bot's instructions.";
+      next = "The bot's review settings are gone: the lead chooses reviewers following the rules in memory.";
     } else if (input.profileGuide !== undefined && input.setup === undefined && input.title === undefined) {
-      next = "Which profile for what is gone: say which model fits what in the bot's Instructions, under \"Models\", or pick its models on its Models.";
+      next = "Which profile for what is gone: tell the lead which model fits what, or choose one in Models.";
     } else if (input.mergeRules !== undefined && input.setup === undefined && input.title === undefined) {
       next = "The merge train reads these rules before its next merge of the bot's PRs.";
     } else if (input.setup !== undefined && !isEmptySetup(input.setup) && !link(hub).can(m, CAP_WORKTREE_SETUP)) {

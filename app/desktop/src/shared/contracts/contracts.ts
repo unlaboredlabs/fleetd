@@ -9247,13 +9247,13 @@ export type PromptGetOutput = {
 };
 
 /** Where the app lists it. */
-export type PromptGroup = "lead" | "tasks" | "reviews_and_checks" | "messages" | "one_shots" | "instructions";
+export type PromptGroup = "lead" | "tasks" | "reviews_and_checks" | "messages" | "one_shots";
 
 /** Prompt registry id, dotted lowercase words */
 export type PromptId = string;
 
 /** How the text reaches the model. */
-export type PromptKind = "start" | "msg" | "oneshot" | "instructions";
+export type PromptKind = "start" | "msg" | "oneshot";
 
 /** A human's override: its text and the default it was edited from (absent for a hand-made file). */
 export type PromptOverride = {
@@ -9282,7 +9282,7 @@ export type PromptSetInput = {
    */
   reset?: boolean;
   scope: PromptScope;
-  /** The text to save. May be empty only for `instructions`. Required unless `reset` is true. */
+  /** The text to save. Required unless `reset` is true. */
   text?: string;
 };
 
@@ -10410,7 +10410,7 @@ export type SetupField = {
  * What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables;
  * `vault_shared` who uses one of its vault variables (`vault_share`).
  */
-export type KnownSetupChangeKind = "repo_added" | "repo_removed" | "title" | "look" | "instructions" | "setup" | "env" | "archived" | "vault_shared";
+export type KnownSetupChangeKind = "repo_added" | "repo_removed" | "title" | "look" | "setup" | "env" | "archived" | "vault_shared";
 /** KnownSetupChangeKind, or a value from a newer hub. */
 export type SetupChangeKind = KnownSetupChangeKind | (string & {});
 

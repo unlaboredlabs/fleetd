@@ -91,7 +91,7 @@ the secrets out.
 
 ## What moves {#carried}
 
-- Bots with their settings, repos and instructions
+- Bots with their settings and repos
 - Chats, with attachments
 - Orders, decisions, memory, skills and reports
 - Automations, with their schedules and webhooks

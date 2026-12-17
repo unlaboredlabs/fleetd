@@ -1,97 +1,16 @@
-// The write queue's sends reach the node through the executor's sendWith (queue/ports.rs `impl ThreadWriter for
-// Executors`, executor/mod.rs `send_with`): a lead wake or steer, with its mode and steer tag.
 import { expect, test } from "bun:test";
 import { Hub } from "../src/hub/api/hub.ts";
 import { interruptNow } from "../src/hub/executor/projects.ts";
 import { send, sendMonitor } from "../src/hub/executor/sessions.ts";
-import { LeadRecords } from "../src/hub/leads/records.ts";
-import { entry } from "../src/hub/prompts/entry.ts";
-import { prompts } from "../src/hub/prompts/store.ts";
-import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import { store } from "../src/hub/store/hub_store.ts";
 import { AcpDriver } from "../src/node/runner/host/acp.ts";
 import { SessionService } from "../src/node/sessions/index.ts";
 import { hubCalls, sessionConfig, until } from "./node/session-kit.ts";
-import type { SessionOutput } from "../src/shared/sessions.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
-import { AT, kit } from "./work-kit.ts";
+import { AT } from "./work-kit.ts";
 
-const settle = () => Bun.sleep(5);
-
-async function readyNode(hub = kit().hub) {
-  store(hub).machineUpsert({ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT });
-  const ex = executors(hub);
-  const calls: HubToNodeSession[] = [];
-  ex.attach("devbox", { linkId: 1, send: (f) => void calls.push(f) });
-  const reply = (frame: HubToNodeSession, ok: SessionOutput) => ex.handleFrame("devbox", { t: "session_reply", id: frame.id, result: { ok } });
-  await settle();
-  reply(calls.shift()!, { kind: "done" });
-  await ex.awaitLive("devbox");
-  // The link announced it online: queued writes go out.
-  ex.setRunnerReady("devbox", true);
-  const next = async () => {
-    for (let i = 0; i < 100; i++) {
-      const at = calls.findIndex((c) => c.call.op === "send");
-      if (at >= 0) return calls.splice(at, 1)[0]!;
-      await settle();
-    }
-    throw new Error("no send came");
-  };
-  return { hub, ex, reply, next };
-}
-
-test("a steer not accepted or withdrawn leaves the new instructions for the next turn on another machine", () => {
-  const home = tempHome();
-  const db = openHubDb(home.dir);
-  try {
-    const bot = { machineId: "devbox", projectId: "inventory" };
-    const thread = { machineId: "other", threadId: "lead" };
-    const p = prompts(db);
-    p.pin(p.current(bot), "lead", { ...bot, machineId: thread.machineId }, thread.threadId, AT, "Start", "", { text: "" });
-    new LeadRecords(db).leadPut({ projectRef: bot, threadId: thread.threadId, threadMachine: thread.machineId, startedAt: AT, sessionGeneration: 1 });
-    p.save(entry("instructions"), "project", bot, "Count crates");
-    expect(p.forTurn(thread, "failed")?.prefix).toContain("Count crates");
-    const steer = p.forTurn(thread, "steer")!;
-    steer.accepted();
-    expect(p.forTurn(thread, "next")).toBeUndefined();
-    p.withdrawn(thread.threadId, "steer");
-    expect(p.forTurn(thread, "next")?.prefix).toContain("Count crates");
-  } finally {
-    db.close();
-    home.done();
-  }
-});
-
-test("racing messages carry the same edit once, but a save during dispatch still reaches the next message", async () => {
-  const home = tempHome();
-  const db = openHubDb(home.dir);
-  try {
-    const hub = new Hub({ home: home.dir, listen: { host: "127.0.0.1", port: 0 } }, db, { now: Date.now });
-    const { next, reply } = await readyNode(hub);
-    const p = prompts(db);
-    const bot = { machineId: "devbox", projectId: "inventory" };
-    const thread = { machineId: bot.machineId, threadId: "lead" };
-    p.pin(p.current(bot), "lead", bot, thread.threadId, AT, "Start", "", { text: "" });
-    const edit = (text: string) => p.save(entry("instructions"), "project", bot, text);
-    edit("Count crates");
-    const done = Promise.all(["one", "two", "three"].map((id) => send(hub, thread, "Report", id)));
-    for (const expected of ["Count crates", "Count boxes", undefined]) {
-      const frame = await next();
-      if (frame.call.op !== "send") throw new Error("expected send");
-      if (expected) expect(frame.call.text).toContain(expected);
-      else expect(frame.call.text).toBe("Report");
-      if (expected === "Count crates") edit("Count boxes");
-      reply(frame, { kind: "sent", runId: frame.call.runId, queued: true });
-    }
-    await done;
-  } finally {
-    db.close();
-    home.done();
-  }
-});
-
-test("a Monitor retried after node and hub restart keeps one run and cannot consume the next edit", async () => {
+test("a Monitor retried after node and hub restart keeps one run", async () => {
   const home = tempHome();
   const config = sessionConfig(home.dir);
   let service = await SessionService.start(config);
@@ -114,23 +33,18 @@ test("a Monitor retried after node and hub restart keeps one run and cannot cons
     const wake = "s-monitor-12345678-1";
     await ok("project_upsert", { projectId: "p", title: "demo", workspaceRoot: home.dir });
     await ok("launch", { sessionId: "s", projectId: "p", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "start", runId: "first", role: "lead" });
-    const p = prompts(db);
-    p.pin(p.current(bot), "lead", bot, "s", AT, "start", "", { text: "" });
-    p.save(entry("instructions"), "project", bot, "Count crates");
     await sendMonitor(connect(), thread, "ready", wake);
     await until("Monitor turn completed", () => service.store.runs("s").find((r) => r.id === wake)?.status === "completed");
-    expect(service.store.message("s", wake)?.text).toContain("Count crates");
+    expect(service.store.message("s", wake)?.text).toBe("ready");
     await service.shutdown();
     db.close();
     db = HubDb.open(home.dir);
     service = await SessionService.start(config);
     const resumed = connect();
-    expect(prompts(db).forTurn(thread, "unchanged")).toBeUndefined();
-    prompts(db).reset(entry("instructions"), "project", bot);
     await sendMonitor(resumed, thread, "ready", wake);
     expect(service.store.runs("s").filter((r) => r.id === wake)).toHaveLength(1);
     const next = await send(resumed, thread, "hello", "next");
-    expect(service.store.message("s", next.runId!)?.text).toContain("No custom instructions remain.");
+    expect(service.store.message("s", next.runId!)?.text).toBe("hello");
   } finally {
     await service.stopAll();
     db.close();
@@ -138,7 +52,7 @@ test("a Monitor retried after node and hub restart keeps one run and cannot cons
   }
 }, 30_000);
 
-test("a lost session_reply after Monitor delivery cannot hide a clear back to the launch settings", async () => {
+test("a lost session_reply after Monitor delivery does not block the next chat message", async () => {
   const home = tempHome();
   const db = openHubDb(home.dir);
   const service = await SessionService.start(sessionConfig(home.dir));
@@ -165,18 +79,14 @@ test("a lost session_reply after Monitor delivery cannot hide a clear back to th
     const { ok } = hubCalls(() => service);
     await ok("project_upsert", { projectId: "p", title: "demo", workspaceRoot: home.dir });
     await ok("launch", { sessionId: "s", projectId: "p", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "start", runId: "first", role: "lead" });
-    const p = prompts(db);
-    p.pin(p.current(bot), "lead", bot, thread.threadId, AT, "start", "", { text: "" });
-    p.save(entry("instructions"), "project", bot, "Count crates");
     await attach(1);
     const dropped = await sendMonitor(hub, thread, "ready", wake).catch((error: Error) => error.message);
     expect(dropped).toContain("link dropped");
     await until("Monitor completed", () => service.store.runs("s").find((r) => r.id === wake)?.status === "completed");
-    expect(service.store.message("s", wake)?.text).toContain("Count crates");
-    p.reset(entry("instructions"), "project", bot);
+    expect(service.store.message("s", wake)?.text).toBe("ready");
     await attach(2);
     const chat = await send(hub, thread, "Hello", "new");
-    expect(service.store.message("s", chat.runId!)?.text).toContain("No custom instructions remain.");
+    expect(service.store.message("s", chat.runId!)?.text).toBe("Hello");
     const again = await send(hub, thread, "Again", "again");
     expect(service.store.message("s", again.runId!)?.text).toBe("Again");
   } finally {
@@ -187,7 +97,7 @@ test("a lost session_reply after Monitor delivery cannot hide a clear back to th
   }
 }, 30_000);
 
-test("ACP Stop drops a queued message, not its instructions; /compact stays a command and consumes no edit", async () => {
+test("ACP Stop drops a queued message and /compact stays a command", async () => {
   const home = tempHome();
   const db = openHubDb(home.dir);
   try {
@@ -195,8 +105,6 @@ test("ACP Stop drops a queued message, not its instructions; /compact stays a co
     const ex = executors(hub);
     const bot = { machineId: "devbox", projectId: "p" };
     const thread = { machineId: bot.machineId, threadId: "s" };
-    const p = prompts(db);
-    p.pin(p.current(bot), "lead", bot, "s", AT, "start", "", { text: "" });
     const driver = new AcpDriver({
       agent: "antigravity", cwd: home.dir, addDirs: [], mcpServers: [], model: "gemini-4-neon", effort: "high",
       approval: false, deny: [], allow: [], ask: [], stateFile: "unused",
@@ -220,26 +128,23 @@ test("ACP Stop drops a queued message, not its instructions; /compact stays a co
       return { kind: "done" };
     };
     await send(hub, thread, "working", "one");
-    p.save(entry("instructions"), "global", undefined, "Count crates");
     await send(hub, thread, "queued", "two");
     expect(received).toHaveLength(1);
     await interruptNow(hub, thread);
     ret(3, { stopReason: "cancelled" });
     await send(hub, thread, "next", "three");
-    expect(received.at(-1)).toContain("Count crates");
+    expect(received.at(-1)).toContain("next");
     ret(4, { stopReason: "end_turn" });
-    p.save(entry("instructions"), "global", undefined, "Count boxes");
     await send(hub, thread, "/compact", "four");
     expect(received.at(-1)).toBe("/compact");
     ret(5, { stopReason: "end_turn" });
     await send(hub, thread, "resume", "five");
-    expect(received.at(-1)).toContain("Count boxes");
+    expect(received.at(-1)).toContain("resume");
     ex.handleFrame(bot.machineId, { t: "thread_event", sessionId: thread.threadId, at: AT,
       event: { type: "item", id: "compact", title: "Compacted", startedAt: AT, updatedAt: AT, status: "completed", kind: { type: "compaction", trigger: "auto" } } });
     ret(6, { stopReason: "end_turn" });
     await send(hub, thread, "after summary", "six");
     expect(received).toHaveLength(5);
-    expect(received.at(-1)).toContain("Count boxes");
     expect(received.at(-1)).toContain("after summary");
   } finally {
     db.close();

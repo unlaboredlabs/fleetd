@@ -35,12 +35,10 @@ export interface ToldView {
   /** Every pinned prompt at fleetd's default, grouped; shown folded as one line. */
   readonly defaults: readonly ToldGroup[];
   readonly defaultCount: number;
-  /** The ones a person changed (or the instructions), grouped and shown open. */
+  /** The ones a person changed, grouped and shown open. */
   readonly overrides: readonly ToldGroup[];
   readonly tools: readonly ToldTool[];
 }
-
-const INSTRUCTIONS = "instructions";
 
 const GROUP_LABELS: Readonly<Record<PromptGroup, string>> = {
   lead: "Lead",
@@ -48,7 +46,6 @@ const GROUP_LABELS: Readonly<Record<PromptGroup, string>> = {
   reviews_and_checks: "Reviews and checks",
   messages: "Messages",
   one_shots: "One-shots",
-  instructions: "Your instructions",
 };
 const GROUP_ORDER = Object.keys(GROUP_LABELS);
 
@@ -59,7 +56,6 @@ const groupLabel = (g: string): string =>
 /** For a prompt the list didn't return (an older hub): its group from the id's first word. */
 function groupFromId(id: string): PromptGroup {
   const head = id.split(".")[0] ?? "";
-  if (id === INSTRUCTIONS) return "instructions";
   if (head === "lead") return "lead";
   if (head === "task") return "tasks";
   if (head === "review" || head === "judge") return "reviews_and_checks";
@@ -75,8 +71,7 @@ function titleFromId(id: string): string {
   return rest.length === 0 ? first : `${first}: ${rest.map(words).join(" ")}`;
 }
 
-export function level(id: string, scope: PromptScope): string {
-  if (id === INSTRUCTIONS) return scope === "project" ? "your instructions for this bot" : "your instructions for every bot";
+export function level(scope: PromptScope): string {
   if (scope === "default") return "fleetd's default";
   return scope === "global" ? "your workspace-wide edit" : "your edit for this bot";
 }
@@ -156,11 +151,11 @@ export function toldView(sp: SessionPrompt, registry: readonly PromptSummary[], 
       title: p?.title ?? titleFromId(r.id),
       group: p?.group ?? groupFromId(r.id),
       scope: r.scope,
-      level: level(r.id, r.scope),
+      level: level(r.scope),
       ref: r.ref,
     };
   });
-  const overridden = (r: (typeof rows)[number]) => r.scope !== "default" || r.id === INSTRUCTIONS;
+  const overridden = (r: (typeof rows)[number]) => r.scope !== "default";
   const order = [who.orderId, who.orderTitle].filter(Boolean).join(" ");
   return {
     context: [who.project, order, who.role].filter((s) => s !== "").join(" · "),

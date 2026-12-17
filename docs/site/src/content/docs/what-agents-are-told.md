@@ -1,28 +1,13 @@
 ---
 title: What agents are told
-description: See what fleetd tells its agents, add your own instructions, and edit the built-in prompts.
+description: See what fleetd tells its agents, set rules in chat, and edit the built-in prompts.
 ---
 
-Every text fleetd sends to an agent is a prompt you can read and change. Most of the time, your own instructions are
-all you need.
+## Set a rule in chat {#set-rules}
 
-## Add your own instructions {#instructions}
+Tell the lead how you want to work. For example, “Use high effort for architecture changes” or “In this bot, use pnpm, never npm.” The lead saves the rule in [memory](/docs/memory). To change it, tell the lead what to do instead.
 
-1. Open the bot's settings, then **Instructions & memory**.
-2. Write your instructions, such as "Use pnpm, never npm" or "Every UI change needs a screenshot".
-
-For every bot at once, an owner or admin uses **Settings › Bots › All bots**, below the list of bots.
-
-Instructions go to the lead and to every agent the bot starts: workspace-wide ones first, then the bot's. Keep them short,
-around 500 characters. Every agent reads them.
-
-From the workspace machine:
-
-```sh
-fleetd instructions edit                        # every bot
-fleetd instructions edit --project devbox/shop  # one bot
-fleetd instructions show
-```
+Check rules that apply across bots in **Settings › Memory**. For a rule specific to one bot, open **Settings › Bots** › *your bot* › **Memory**. The lead and its agents read the core entries when they start a session.
 
 ## See what an agent was told {#told}
 
@@ -31,7 +16,7 @@ first message and which prompts it got.
 
 ## Edit a built-in prompt {#edit}
 
-1. Open the bot's **Instructions & memory**, then **Built-in prompts** at the foot of the page.
+1. Open the bot's **Memory**, then **Built-in prompts** at the foot of the page.
 2. Open a prompt, edit it and press **Save**.
 3. To undo your edit, press **Reset to the built-in**.
 
@@ -81,7 +66,7 @@ A fresh lead keeps its chat, memory and open work. It reads the recent chat befo
 
 ## How agents work {#rules}
 
-fleetd's built-in prompts tell agents to work like this. Your instructions can change most of it.
+fleetd's built-in prompts tell agents to work like this. You can change most of it with rules in memory.
 
 **The lead, in chat:**
 
@@ -121,7 +106,7 @@ background-task tools are off, and an agent can't start another `claude` from it
 
 ### Claude's auto memory {#auto-memory}
 
-Claude Code's per-folder notes are off. What agents know comes from your instructions and fleetd's
+Claude Code's per-folder notes are off. What agents know comes from fleetd's
 [memory](/docs/memory), which you can read and edit.
 
 ### Heavy language servers {#language-servers}

@@ -47,7 +47,7 @@ Open **Settings › Bots** and pick the bot, or right-click it in the sidebar an
 | Page | Has |
 |---|---|
 | Bot | Name, picture and look, repos and computers, variables, its AI (models and agents at once), its rules, what it can use, and Archive and Delete at the foot |
-| Instructions & memory | What every agent is told, its skills, what the lead remembers |
+| Memory | What the lead and its agents remember, and skills |
 | Automations | Daily check-in, scheduled and triggered work, watchers |
 
 On a workspace with a vault, the bot's environment variables and secrets open in its vault, from **Environment variables**.
@@ -62,11 +62,11 @@ The main settings on **Bot**:
 - **How it merges:** while fleetd merges, **Test, then merge** or **Merge, then verify**. See [Merge train](/docs/merge-train#verify).
 - **Ask me before it acts:** **When unsure**, **Always** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
 - **Payments:** the card it pays with. See [Payments and sign-ins](/docs/payments-and-sign-ins).
-- **It can use:** its connections and browser sign-ins. See [MCP servers](/docs/mcp-servers) and [Payments and sign-ins](/docs/payments-and-sign-ins). Its [skills](/docs/skills) are under **Instructions & memory**.
+- **It can use:** its connections and browser sign-ins. See [MCP servers](/docs/mcp-servers) and [Payments and sign-ins](/docs/payments-and-sign-ins). Its [skills](/docs/skills) are under **Memory**.
 
 ## Ask the lead to change it {#lead-changes}
 
-Ask in the chat and the lead changes its own bot: add or remove a repo, rename it, change its picture, set its instructions, setup commands or plain variables, or archive it.
+Ask in the chat and the lead changes its own bot: add or remove a repo, rename it, change its picture, set its setup commands or plain variables, or archive it.
 
 Each change passes briefly as a status under the lead's bubble and stays in **Activity** with **Undo**.
 

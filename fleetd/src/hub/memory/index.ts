@@ -459,6 +459,23 @@ export class Memory {
     }
   }
 
+  migrateRules(target: Target, rules: string): void {
+    const entries = linesOf(rules).filter(line => line.trim()).map(line => line.startsWith("- ") ? line : entryLine(line));
+    if (!entries.length) return;
+    const path = this.path(target);
+    if (!path) throw new Error("This hub has no memory directory");
+    let text = "";
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const block = joinLines(entries);
+    const existing = text && !text.endsWith("\n") ? `${text}\n` : text;
+    if (`\n${existing}`.includes(`\n${block}`)) return;
+    this.put(target, existing + block, true);
+  }
+
   /** Copies the shared `user.md` to `owner`'s own memory, once per hub. */
   migrateShared(owner: PersonId): boolean {
     this.root();

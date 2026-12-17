@@ -6,8 +6,6 @@
 //
 // Shapes follow fleetd_contracts::prompts; `pnpm fixtures` validates every recorded answer against the schema.
 
-export const INSTRUCTIONS = "instructions";
-
 type Scope = "default" | "global" | "project";
 type Enforced = "code" | "prompt";
 
@@ -113,20 +111,6 @@ export class PromptHub {
 
   constructor(registry: ReadonlyArray<RegistryEntry>, { edits = true } = {}) {
     this.prompts = registry.map((e) => ({ ...e, global: null, projects: new Map() }));
-    this.prompts.push({
-      id: INSTRUCTIONS,
-      kind: "instructions",
-      group: "instructions",
-      title: "Custom instructions",
-      sentWhen: "appended to every lead and task first message, global then bot",
-      perProject: true,
-      placeholders: [],
-      rules: [],
-      text: "",
-      global: { text: "Keep pull requests under 400 changed lines; split bigger work.\n\nWrite commit messages in plain language.\n", base: "" },
-      projects: new Map([["devbox/storefront", { text: "Use pnpm, not npm. The staging site is https://staging.storefront.test.\n", base: "" }]]),
-    });
-
     if (edits) {
       this.orphans = [
         {
@@ -147,12 +131,7 @@ export class PromptHub {
         },
       ];
     }
-    if (!edits) {
-      const own = this.get(INSTRUCTIONS);
-      own.global = null;
-      own.projects.clear();
-      return;
-    }
+    if (!edits) return;
     // The release before this one shipped the lead prompt without its last paragraph; the human edited that text,
     // adding a line after its first paragraph.
     const lead = this.get("lead.start");
@@ -201,7 +180,7 @@ export class PromptHub {
         }
         const p = find();
         if (!p) return notFound(input["id"]);
-        if (text === "" && p.id !== INSTRUCTIONS) return { ok: false, error: { code: "invalid", message: "A prompt can't be empty." } };
+        if (text === "") return { ok: false, error: { code: "invalid", message: "A prompt can't be empty." } };
         const warnings = this.warnings(p, text);
         if (input["dryRun"] !== true) {
           // As the hub: the default the text was written against, which keeps the edit stale until it is today's.
@@ -264,13 +243,13 @@ export class PromptHub {
       scope,
       defaultRef: refOf(p.id, p.text),
       ...(scope !== "default" ? { overrideRef: refOf(p.id, text) } : {}),
-      stale: edit !== null && edit.base !== p.text && p.kind !== "playbook" && p.id !== INSTRUCTIONS,
+      stale: edit !== null && edit.base !== p.text && p.kind !== "playbook",
     };
   }
 
   private detail(p: Prompt, key: string | null) {
     const [text, scope, edit] = this.effective(p, key);
-    const stale = edit !== null && edit.base !== p.text && p.kind !== "playbook" && p.id !== INSTRUCTIONS;
+    const stale = edit !== null && edit.base !== p.text && p.kind !== "playbook";
     const global = this.override(p, p.global);
     const project = this.override(p, key ? p.projects.get(key) : undefined);
     return {

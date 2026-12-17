@@ -162,7 +162,7 @@ function BotIndex({ project }: { project: string }) {
   const projects = useProjects();
   const summary = projects?.find((item) => `${item.machineId}/${item.projectId}` === project);
   const { tab } = useSettingsRoute();
-  const current = tab === "prompts" ? "instructions" : tab === "project-vault" ? "projects" : pageOf(tab);
+  const current = tab === "prompts" ? "bot-memory" : tab === "project-vault" ? "projects" : pageOf(tab);
   const title = summary?.title ?? "Bot";
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>

@@ -80,8 +80,8 @@ connected says that instead.
 A bot can override either pick: **Settings › Bots** › *your bot* › Bot, under **AI**. Its pickers start on
 **Workspace's**, which follows the workspace's pick; picked again, the bot follows the workspace's once more.
 
-To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its
-[Instructions](/docs/what-agents-are-told#instructions) under a **Models** heading. Your words win over fleetd's guide.
+Tell the lead in chat which model suits which work, for example “Use Sonnet for doc fixes.” The lead saves this in
+[memory](/docs/memory). Your rules take precedence over fleetd's default guide.
 
 From a terminal, after `fleetd login`:
 
@@ -137,7 +137,7 @@ Workspaces from before Settings › AI had profiles. Nothing you set is lost:
 
 - The lead's profile, the workspace's and each bot's own, became its **Leads** pick.
 - A default profile you changed became the **Agents** pick; the shipped one became Auto.
-- **Which profile for what** moved to Instructions, under a **Models** heading, the workspace's and each bot's own.
+- **Which profile for what** moved to memory.
 - **Allowed profiles** are gone. A bot that allowed exactly one profile besides the default has that one as its own
   **Agents** pick.
 - Each person's **Runs on** choice is gone: fleetd runs your work on your plan, then on the workspace's key.

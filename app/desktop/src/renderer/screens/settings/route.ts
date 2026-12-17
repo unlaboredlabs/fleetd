@@ -29,9 +29,9 @@ type RouteParts = { tab: Tab; prompt?: string | null; for?: string | null };
 
 export const formatRoute = (r: RouteParts): string => toHash({ id: "settings", tab: r.tab, ...(r.prompt ? { prompt: r.prompt } : {}), ...(r.for ? { for: r.for } : {}) });
 
-export const PROJECT_TABS = ["projects", "instructions", "automations", "rules"] as const;
+export const PROJECT_TABS = ["projects", "bot-memory", "automations", "rules"] as const;
 /**
- * A bot's page: one of its tabs (or a part of one), its built-in prompts, which open from the foot of Instructions, or
+ * A bot's page: one of its tabs (or a part of one), its built-in prompts, which open from the foot of Memory, or
  * its vault, which opens from its Environment variables (a tab of its own once).
  */
 export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || tab === "project-vault" || (!isHubTab(tab) && PROJECT_TABS.some((key) => key === pageOf(tab)));
@@ -48,7 +48,6 @@ const PART_OF: Partial<Record<Tab, Tab>> = {
   "hub.profiles": "ai",
   "hub.agents": "projects",
   "hub.tools": "projects",
-  "hub.instructions": "projects",
   "hub.vault": "vault",
   "hub.accounts": "hub.github",
 };

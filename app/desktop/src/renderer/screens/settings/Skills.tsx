@@ -155,7 +155,7 @@ function SkillList(props: { scope: Scope; where: string; dialog: Dialogs; onDial
       )}
       {list.data && hubWide ? hubWide(global) : null}
       <ListDetail
-        back={ref ? "Instructions & memory" : BOT_DEFAULTS}
+        back={ref ? "Memory" : BOT_DEFAULTS}
         onBack={close}
         detail={current ? {
           title: current.name,

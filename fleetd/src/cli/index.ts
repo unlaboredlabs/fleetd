@@ -67,7 +67,6 @@ export function helpFor(argv: string[]): string | undefined {
       case "node":
         return U.NODE_USAGE;
       case "prompts":
-      case "instructions":
         return U.PROMPTS_USAGE;
       case "push-relay":
         return U.PUSH_RELAY_USAGE;
@@ -211,8 +210,6 @@ export async function main(argv: string[]): Promise<number> {
         return emit((await import("./audit.ts")).auditCommand(rest));
       case "prompts":
         return emit(await (await import("./prompts.ts")).promptsCommand(rest));
-      case "instructions":
-        return emit(await (await import("./prompts.ts")).instructionsCommand(rest));
       case "vault":
         return emit(await (await import("./vault.ts")).vaultCommand(rest));
       case "export":

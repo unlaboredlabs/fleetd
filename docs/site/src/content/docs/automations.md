@@ -93,4 +93,4 @@ Only a person adds it: an admin of the workspace, as with the bot's other automa
 
 ## Nightly memory refresh {#the-nightly-memory-refresh}
 
-Every night the lead tidies the bot's memory. It's built in, not an automation: find it under the bot's **Instructions & memory**, with **Run now**. See [What agents are told](/docs/memory#memory-refresh).
+Every night the lead tidies the bot's memory. It's built in, not an automation: find it under the bot's **Memory**, with **Run now**. See [What agents are told](/docs/memory#memory-refresh).

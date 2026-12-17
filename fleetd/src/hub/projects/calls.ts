@@ -1,7 +1,7 @@
 // A lead's setup calls for its own project (W614): `repo_add`, `repo_create` (W762), `repo_remove` and `project_setup`, and a person's
 // `project_setup_undo`. They are a lead's alone, pinned to its own project by its session (lead_calls), and do what a
 // person does in the project's settings: add and remove repos, and set the title, icon, picture and color, the
-// project's Instructions, its setup commands, plain variables and archive, and make its approvals and merges stricter,
+// project's setup commands, plain variables and archive, and make its approvals and merges stricter,
 // never looser (tighten.ts). What guards people has no field here and is refused in one place (people_only.ts).
 //
 // Every change posts one system line in the project's chat, in every approval mode, and keeps what was there before
@@ -37,9 +37,6 @@ import { dir as attachmentsDir } from "../intake/attachments.ts";
 import { readInto, sessionOf } from "../intake/chat_file.ts";
 import { type LeadCall, type LeadCaller, leadCalls, leadWakes, requireHuman, unknownProject } from "../leads/seams.ts";
 import { setArchived } from "../project_lead/store.ts";
-import { INSTRUCTIONS } from "../prompts/entry.ts";
-import { entryOr, PromptError, prompts } from "../prompts/store.ts";
-import { changed as promptChanged } from "../prompts/tools.ts";
 import { redact } from "../../shared/redact.ts";
 import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
@@ -64,7 +61,6 @@ type Before =
   | { kind: "repo_removed"; repo: RepoName; path?: string; setup?: WorktreeSetup }
   | { kind: "title"; title: string }
   | { kind: "look"; icon?: ProjectIcon; color: BotColor; shape?: BotShape }
-  | { kind: "instructions"; text?: string; base?: string }
   | { kind: "setup"; repo?: RepoName; setup?: WorktreeSetup }
   | { kind: "env"; set: { name: string; value: string }[]; remove: string[] }
   | { kind: "archived" }
@@ -77,7 +73,6 @@ type SetupCall = {
   shape?: BotShape;
   env?: { set?: { name: string; value: string }[]; remove?: string[] };
   icon?: ProjectIcon;
-  instructions?: string;
   picture?: string;
   setup?: { commands: string[]; repo?: RepoName };
   title?: string;
@@ -409,11 +404,6 @@ async function pictureAt(hub: Hub, caller: LeadCaller, path: string): Promise<Ui
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && Buffer.compare(a, b) === 0;
 
-function fromPrompts(error: unknown): unknown {
-  if (!(error instanceof PromptError)) return error;
-  return new ToolError(error.kind === "invalid" ? "invalid" : "failed", error.message);
-}
-
 async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
   onlyLead(caller, "project_setup", call.setup === undefined ? undefined : "Ask the bot's lead in chat to change its setup commands.");
   const r = caller.projectRef;
@@ -424,7 +414,7 @@ async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Reco
 
   // Everything is checked before anything changes.
   if (Object.keys(c).every((k) => k === "op" || (c as Record<string, unknown>)[k] === undefined)) {
-    throw invalid("project_setup changes nothing as sent.", "Give any of title, icon, picture, color, instructions, setup, env, archive, approvals, merges or mergeMode");
+    throw invalid("project_setup changes nothing as sent.", "Give any of title, icon, picture, color, setup, env, archive, approvals, merges or mergeMode");
   }
   const stricter = tightening(c) ? checkTighten(hub, r, c) : undefined;
   if (c.icon !== undefined && c.picture !== undefined) throw invalid("Give icon or picture, not both: an icon replaces a picture.");
@@ -456,8 +446,7 @@ async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Reco
     try {
       const line = await change();
       if (line !== undefined) said.push(line);
-    } catch (error) {
-      const e = fromPrompts(error);
+    } catch (e) {
       if (!(e instanceof ToolError) || said.length === 0) throw e;
       throw new ToolError(e.code, `${e.message} Changed before that, each recorded in Activity: ${said.join("; ")}.`, e.fix, e.reason);
     }
@@ -499,27 +488,6 @@ async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Reco
       if (parts.length === 0) return undefined;
       const line = `Changed the bot's ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1) ?? ""}` : parts.join("")}`;
       post(hub, r, line, before, undefined, jpeg);
-      return line;
-    });
-  }
-
-  if (c.instructions !== undefined) {
-    const text = c.instructions;
-    await step(() => {
-      const entry = entryOr(INSTRUCTIONS);
-      const p = prompts(hub.db);
-      const had = p.overrideOf(entry, r);
-      const clear = text.trim() === "";
-      if (clear ? had === undefined : had?.text === text) return undefined;
-      if (clear) {
-        p.reset(entry, "project", r);
-        promptChanged(hub, entry.id, "project", r, {});
-      } else {
-        const saved = p.set(entry, "project", r, text);
-        promptChanged(hub, entry.id, "project", r, { ref: saved.ref, warnings: saved.warnings.map((w) => w.code) });
-      }
-      const line = clear ? "Cleared the bot's instructions" : "Wrote the bot's instructions";
-      post(hub, r, line, { kind: "instructions", ...(had ? { text: had.text, ...(had.base !== undefined ? { base: had.base } : {}) } : {}) });
       return line;
     });
   }
@@ -633,21 +601,6 @@ async function restore(hub: Hub, caller: Caller, r: ProjectRef, before: Before, 
       announce(hub, r, `${project.title}'s look is back`, { icon: icon.of(db, r), avatar: avatarId ?? null });
       setColor(hub, projectOf(hub, r), before.color);
       if (before.shape !== undefined) setShape(hub, projectOf(hub, r), before.shape);
-      return undefined;
-    }
-    case "instructions": {
-      const entry = entryOr(INSTRUCTIONS);
-      try {
-        if (before.text === undefined) {
-          prompts(hub.db).reset(entry, "project", r);
-          promptChanged(hub, entry.id, "project", r, {});
-        } else {
-          const saved = prompts(hub.db).set(entry, "project", r, before.text, before.base);
-          promptChanged(hub, entry.id, "project", r, { ref: saved.ref, warnings: saved.warnings.map((w) => w.code) });
-        }
-      } catch (error) {
-        throw fromPrompts(error);
-      }
       return undefined;
     }
     case "setup": {

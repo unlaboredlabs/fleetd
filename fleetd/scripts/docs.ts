@@ -13,7 +13,6 @@ import { check as policyCheck, MAX_DEPTH, MAX_OPEN_TASKS, SPAWN_OPS, WORKER_OPS 
 import type { CallerAgent } from "../src/hub/lead_calls/types.ts";
 import { HARD_TOP } from "../src/hub/slots/sizing.ts";
 import { ENTRIES } from "../src/hub/prompts/registry.ts";
-import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
 import { settingsOverlay } from "../src/node/sessions/index.ts";
 import {
   AUTO_MEMORY_OFF_ENV, HELPER_MODEL_ENV, MODEL, LEAD_ENV, PROMPT_CACHE_TTL_VARS, RECORDED, TESTED, WORKER_ENV,
@@ -290,7 +289,7 @@ export function promptTable(): string {
   let md = "";
   for (const [group, title] of PROMPT_GROUPS) {
     md += `### ${title}\n\n| Id | Sent |\n|---|---|\n`;
-    for (const e of ENTRIES.filter((e) => e.group === group && e.id !== INSTRUCTIONS)) {
+    for (const e of ENTRIES.filter((e) => e.group === group)) {
       md += `| \`${e.id}\` | ${mdText(e.sentWhen)} |\n`;
     }
     md += "\n";

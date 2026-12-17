@@ -9,7 +9,7 @@ fleetd uses the same format as [skills.sh](https://skills.sh) and Claude Code, s
 
 ## Install a skill {#install}
 
-1. Open **Settings › Bots** › *your bot* › **Instructions & memory**, then find **Skills**.
+1. Open **Settings › Bots** › *your bot* › **Memory**, then find **Skills**.
 2. Click **Install from a source…**.
 3. Enter a source:
    - `owner/repo` for every skill in a GitHub repo;
@@ -55,7 +55,7 @@ them.
 
 When the lead works out a task it will do again, or you correct how it does something, it saves a skill. Each save passes briefly as a status and is logged in **Activity**, such as "Saved a new skill, weekly-invoices".
 
-Open the bot's **Instructions & memory** to manage its skills:
+Open the bot's **Memory** to manage its skills:
 
 - **Edit** it; the lead's next session uses your version.
 - **History** lists every version. **Restore** puts an older one back.

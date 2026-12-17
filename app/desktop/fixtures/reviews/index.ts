@@ -308,7 +308,7 @@ export default defineGroup({
       },
       {
         author: "lead",
-        text: "Done: PRs that touch tax get every model’s review from now on. Saved in storefront’s instructions.",
+        text: "Done: PRs that touch tax get every model’s review from now on. Saved in storefront’s memory.",
         minutesAgo: 1,
       },
     ]);

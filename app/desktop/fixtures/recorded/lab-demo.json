@@ -8835,37 +8835,6 @@
   {
    "tool": "prompt_get",
    "input": {
-    "id": "instructions"
-   },
-   "outcome": {
-    "ok": true,
-    "output": {
-     "prompt": {
-      "default": {
-       "ref": "instructions@896200786c",
-       "text": ""
-      },
-      "effective": {
-       "ref": "instructions@896200786c",
-       "text": ""
-      },
-      "group": "instructions",
-      "id": "instructions",
-      "kind": "instructions",
-      "perProject": true,
-      "placeholders": [],
-      "safetyRules": [],
-      "scope": "default",
-      "sentWhen": "appended to every lead and task first message, global then project",
-      "title": "Custom instructions",
-      "warnings": []
-     }
-    }
-   }
-  },
-  {
-   "tool": "prompt_get",
-   "input": {
     "id": "retro"
    },
    "outcome": {
@@ -9022,16 +8991,6 @@
        "sentWhen": "each retro run (at most 2 a day)",
        "stale": false,
        "title": "Retro"
-      },
-      {
-       "defaultRef": "instructions@896200786c",
-       "group": "instructions",
-       "id": "instructions",
-       "kind": "instructions",
-       "scope": "default",
-       "sentWhen": "appended to every lead and task first message, global then project",
-       "stale": false,
-       "title": "Custom instructions"
       }
      ],
      "orphans": []
@@ -9130,16 +9089,6 @@
        "sentWhen": "each retro run (at most 2 a day)",
        "stale": false,
        "title": "Retro"
-      },
-      {
-       "defaultRef": "instructions@896200786c",
-       "group": "instructions",
-       "id": "instructions",
-       "kind": "instructions",
-       "scope": "default",
-       "sentWhen": "appended to every lead and task first message, global then project",
-       "stale": false,
-       "title": "Custom instructions"
       }
      ],
      "orphans": []
@@ -9238,16 +9187,6 @@
        "sentWhen": "each retro run (at most 2 a day)",
        "stale": false,
        "title": "Retro"
-      },
-      {
-       "defaultRef": "instructions@896200786c",
-       "group": "instructions",
-       "id": "instructions",
-       "kind": "instructions",
-       "scope": "default",
-       "sentWhen": "appended to every lead and task first message, global then project",
-       "stale": false,
-       "title": "Custom instructions"
       }
      ],
      "orphans": []
@@ -9341,16 +9280,6 @@
        "sentWhen": "each retro run (at most 2 a day)",
        "stale": false,
        "title": "Retro"
-      },
-      {
-       "defaultRef": "instructions@896200786c",
-       "group": "instructions",
-       "id": "instructions",
-       "kind": "instructions",
-       "scope": "default",
-       "sentWhen": "appended to every lead and task first message, global then project",
-       "stale": false,
-       "title": "Custom instructions"
       }
      ],
      "orphans": []

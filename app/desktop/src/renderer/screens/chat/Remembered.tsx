@@ -1,7 +1,7 @@
 // Undo on a "Remembered: …" or "Forgot: …" line, so a wrong memory has a way out, and the night's "Memory refreshed"
 // line: one summary with Undo all, which opens to its changes, each with Undo. The hub re-sends the line marked
 // undone, which replaces a button with a word; only a failed Undo is kept here. A bot's line held for an admin's OK has
-// Review, to the waiting list on top of the bot's Instructions & memory where an admin keeps it, and Undo, which takes
+// Review, to the waiting list on top of the bot's Memory where an admin keeps it, and Undo, which takes
 // the ask back; once answered, only words.
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
@@ -47,7 +47,7 @@ export function RememberedUndo({ project, message, onUndone }: { project: Projec
           variant="link"
           onClick={() => {
             revealNext("memory-held");
-            navigate({ id: "settings", tab: "instructions", for: projectKey(project) });
+            navigate({ id: "settings", tab: "bot-memory", for: projectKey(project) });
           }}
         >
           Review

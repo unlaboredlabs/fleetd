@@ -1,7 +1,7 @@
 // Settings' fixture data. The shared fixtures get what Settings asks beyond the recorded traffic (the projects for
 // the pickers, the dry run, a prompt whose default changed), and `settings-prompts` is the whole real
 // registry from the fake prompt hub: every prompt's real text, a hub-wide edit made against an older default (the
-// 3-way Update view), a project's own edit, and the instructions at both levels.
+// 3-way Update view), and a project's own edit.
 import { answerGoogle } from "../admin/index.ts";
 import fs from "node:fs";
 import { defineGroup, SHARED } from "../kit/group.ts";

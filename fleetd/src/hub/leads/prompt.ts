@@ -1,6 +1,6 @@
 // What a lead starts with. Its system prompt holds its standing rules, which a
 // compaction never summarizes: `lead.start` (a project with no repo's: `assistant.start`), its voice, `lead.models`
-// (what its agents run on: projects/picks.ts `modelsText`), the human's custom instructions, then the memory. Its first message
+// (what its agents run on: projects/picks.ts `modelsText`), then the memory. Its first message
 // holds the state it starts in: the digest, and, for a project with repos besides its own directory, those.
 import type { ProjectRef, ProjectRepo } from "../../shared/contracts.ts";
 import type { PromptSet } from "../prompts/set.ts";
@@ -43,7 +43,7 @@ export function renderLeadStart(
   const modelsBlock = folder === undefined && models.trim() !== "" ? `\n\n${set.render("lead.models", { models: models.trim() }).trimEnd()}` : "";
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];
-  const system = set.withInstructions(`${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}`);
+  const system = `${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}`;
   return { system: memory ? `${system}\n\n${memory}` : system, first: digest };
 }
 

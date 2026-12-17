@@ -1375,7 +1375,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Repo setup (sh -c commands for new worktrees; [] turns off). On request: title, icon or picture (image file), color, shape, instructions (every agent's; empty clears), env (plain variables; secrets via request_secret), archive; approvals and merges only stricter.",
+   "description": "Repo setup (sh -c commands for new worktrees; [] turns off). On request: title, icon or picture (image file), color, shape, env (plain variables; secrets via request_secret), archive; approvals and merges only stricter.",
    "inputSchema": {
     "properties": {
      "approvals": {
@@ -1480,10 +1480,6 @@
        "color"
       ],
       "type": "object"
-     },
-     "instructions": {
-      "maxLength": 64000,
-      "type": "string"
      },
      "mergeMode": {
       "enum": [

@@ -14,15 +14,17 @@ There are two kinds of memory:
 - **Your memory**: how you work, across every bot. Only you can read or edit it.
 - **A bot's memory**: what that bot decided. Only that bot's agents see it.
 
-The lead and the bot's writers get both at the start of each session.
+The lead, writers, readers and reviewers get the core entries at the start of each session, not the contents of topic files.
 
 On a workspace with several people, a bot's lead starts with nobody's personal memory, since it answers everyone. What it
-learns about you still goes into your memory.
+learns about you still goes into your memory. Agents working on an order get the personal core of whoever started it. On a shared workspace, an order without a known person gets only the bot's memory.
+
+When you upgrade, existing workspace rules move to your memory. If several people share the workspace, those rules go into each bot's memory instead. Rules you set for one bot stay with that bot.
 
 ## Read and edit it {#edit}
 
 - Your memory: **Settings › Memory**.
-- A bot's memory: the bot's settings, then **Instructions & memory**.
+- A bot's memory: the bot's settings, then **Memory**.
 
 Memory is plain text, kept on the workspace, in no repo. It never holds a secret.
 
@@ -41,7 +43,7 @@ A bot with no chat or work since its last refresh is skipped. When it's done, **
 
 The refresh can only read and write memory. It never posts anything else, or touches code.
 
-To run it now, open the bot's **Instructions & memory** and press **Run now**. To move the hour, set the decision
+To run it now, open the bot's **Memory** and press **Run now**. To move the hour, set the decision
 `policy.memory_refresh_at` (as `HH:MM`).
 
 ## Your memory's tidy {#memory-tidy}

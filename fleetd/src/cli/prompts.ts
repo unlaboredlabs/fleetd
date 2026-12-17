@@ -1,11 +1,11 @@
-// `fleetd prompts …` and `fleetd instructions …`: every prompt fleetd sends a
+// `fleetd prompts …`: every prompt fleetd sends a
 // model, read and edited on the hub machine, on src/hub/prompts' store. They open the hub home directly (as `hub key`
 // does): an edit is a file the running hub reads at the next session it starts.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectRef, PromptScope } from "../shared/contracts.ts";
-import { ENTRIES, getEntry, INSTRUCTIONS, perProject, type RegistryEntry } from "../hub/prompts/entry.ts";
+import { ENTRIES, getEntry, perProject, type RegistryEntry } from "../hub/prompts/entry.ts";
 import { warnings } from "../hub/prompts/render.ts";
 import { Prompts } from "../hub/prompts/store.ts";
 import type { HubDb } from "../hub/store/db.ts";
@@ -28,13 +28,6 @@ function splitRef(raw: string, what: string): [string, string] {
   const m = raw.slice(0, slash);
   if (!isMachineId(m)) throw new ArgError(`'${m}' is not a machine id`);
   return [m, raw.slice(slash + 1)];
-}
-
-/** `fleetd instructions show|edit …` is `fleetd prompts show|edit instructions …`. */
-export async function instructionsCommand(argv: string[]): Promise<CliResult> {
-  const verb = argv[0];
-  if (verb === "show" || verb === "edit") return promptsCommand([verb, INSTRUCTIONS, ...argv.slice(1)]);
-  return usage(`unknown instructions command '${verb ?? ""}'`);
 }
 
 export async function promptsCommand(argv: string[]): Promise<CliResult> {

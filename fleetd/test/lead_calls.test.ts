@@ -4,9 +4,7 @@ import { LeadCalls, leadCalls, type LeadCaller, type LeadResultFrame } from "../
 import { executors } from "../src/hub/executor/index.ts";
 import { send } from "../src/hub/executor/sessions.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
-import { entry } from "../src/hub/prompts/entry.ts";
 import { LeadRelay } from "../src/node/lead/channel.ts";
-import { prompts } from "../src/hub/prompts/store.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome } from "./helpers.ts";
@@ -193,7 +191,7 @@ test("a Monitor can dispatch only to its own session", async () => {
 
 // The Monitor's outer reply can arrive after chat, or not at all. Only the inner session send
 // determines delivery. Drive both halves separately so none of these orderings depends on timing.
-for (const scenario of ["restore", "unchanged", "disconnect", "lost reply", "overlap"] as const) {
+for (const scenario of ["disconnect", "lost reply", "overlap"] as const) {
   test(`Monitor delivery across ${scenario}`, async () => {
     const h = hubHome();
     const { hub } = build(h.dir, { host: "127.0.0.1", port: 0 });
@@ -205,10 +203,6 @@ for (const scenario of ["restore", "unchanged", "disconnect", "lost reply", "ove
       db.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, '', ?, ?)").run(bot.machineId, bot.projectId, at, JSON.stringify({ ...bot, workspaceRoot: "/work/app" }));
       db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES (?, ?, ?, ?, 1)").run(bot.machineId, bot.projectId, thread.threadId, at);
       registerLeadCalls(hub);
-      const p = prompts(hub.db);
-      const e = entry("instructions");
-      p.pin(p.current(bot), "lead", bot, thread.threadId, at, "start", "", { text: "" });
-      p.save(e, "project", bot, "Count crates");
       const ex = executors(hub);
       const frames: string[] = [];
       const offered = Promise.withResolvers<void>();
@@ -216,7 +210,7 @@ for (const scenario of ["restore", "unchanged", "disconnect", "lost reply", "ove
       ex.settled = async () => {};
       ex.call = async (_m, _op, call) => {
         if (call.op !== "send") throw new Error("expected send");
-        expect(call.text).toContain("Count crates");
+        expect(call.text).toContain("count ready");
         offered.resolve();
         await accepted.promise;
         if (scenario === "disconnect") throw new ToolError("machine_offline", "link dropped");
@@ -227,12 +221,9 @@ for (const scenario of ["restore", "unchanged", "disconnect", "lost reply", "ove
       const disconnect = relay.attach((frame) => { reply = leadCalls(hub).answer(bot.machineId, frame as never); }, []);
       const wake = relay.call({ id: `cli-42-${crypto.randomUUID()}`, cwd: "/work/app", threadId: thread.threadId, call: { op: "monitor_wake", wake: "12345678-1", text: "count ready" } });
       await offered.promise;
-      const clearing = scenario === "restore" || scenario === "unchanged";
-      if (clearing) p.reset(e, "project", bot);
       ex.callPatient = async (_m, _op, call) => {
         if (call.op !== "send") throw new Error("expected send");
         frames.push(call.text);
-        if (clearing) relay.resolve(await reply);
         return { kind: "sent", runId: call.runId, queued: false };
       };
       if (scenario === "disconnect" || scenario === "lost reply") {
@@ -243,18 +234,15 @@ for (const scenario of ["restore", "unchanged", "disconnect", "lost reply", "ove
         const reconnect = relay.attach((frame) => { void leadCalls(hub).answer(bot.machineId, frame as never).then((r) => relay.resolve(r)); }, []);
         await send(hub, thread, "First after reconnect", "first");
         reconnect();
-        if (scenario === "disconnect") expect(frames[0]).toContain("Count crates");
-        else expect(frames[0]).toBe("First after reconnect");
+        expect(frames[0]).toBe("First after reconnect");
       } else {
         const hello = send(hub, thread, "Hello", "first");
         accepted.resolve();
         await hello;
-        if (!clearing) relay.resolve(await reply);
+        relay.resolve(await reply);
         expect((await wake).error).toBeUndefined();
-        if (scenario === "restore") p.save(e, "project", bot, "Count crates");
         await send(hub, thread, "Again", "second");
-        expect(frames[0]).toEqual(clearing ? expect.stringContaining("No custom instructions remain.") : "Hello");
-        expect(frames[1]).toEqual(scenario === "restore" ? expect.stringContaining("Count crates") : "Again");
+        expect(frames).toEqual(["Hello", "Again"]);
       }
     } finally {
       hub.db.close();

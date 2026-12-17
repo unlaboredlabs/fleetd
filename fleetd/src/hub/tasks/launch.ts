@@ -55,7 +55,7 @@ export type LaunchRequest = {
   projectRef: ProjectRef;
   repoId?: RepoId;
   prompt: string;
-  /** Its brief's rules and the human's custom instructions and memory. */
+  /** Its brief's rules and memory. */
   systemPrompt?: string;
   profile: string;
   title: string;

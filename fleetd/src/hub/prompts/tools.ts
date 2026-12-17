@@ -66,7 +66,7 @@ function mayEdit(caller: Caller, scope: PromptScope, r: ProjectRef | undefined):
   if (allowsEverywhere(caller, "admin")) return;
   throw new ToolError(
     "forbidden",
-    "Workspace-wide prompts and instructions reach every teammate's agents: only the workspace's owners and admins change them.",
+    "Workspace-wide prompts reach every teammate's agents: only the workspace's owners and admins change them.",
     `Ask an owner or admin (${allBotsPath()}), or edit this bot's own text instead.`,
   );
 }
@@ -204,7 +204,7 @@ export function register(tools: Registry): void {
       return {
         ref: saved.ref,
         warnings: saved.warnings,
-        next: e.kind === "instructions" ? "Running leads and agents use these instructions from their next turn." : "New sessions get it now; a running lead gets it at its next fresh lead_start, a task at its next attempt.",
+        next: "New sessions get it now; a running lead gets it at its next fresh lead_start, a task at its next attempt.",
       };
     }),
   );

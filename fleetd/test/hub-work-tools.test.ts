@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
+import { ENTRIES } from "../src/hub/prompts/entry.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const tools = new Registry();
@@ -10,7 +11,10 @@ registerAll(tools);
 test("prompt_get lists and shows; prompt_set saves, warns, resets; only admins edit hub-wide", async () => {
   const { hub, done } = testHub();
   const listed = (await tools.call(hub, caller("read"), "prompt_get", {})) as { output: { prompts: { id: string; scope: string }[] } };
-  expect(listed.output.prompts.length).toBe(30);
+  expect(listed.output.prompts.map(p => p.id).sort()).toEqual(ENTRIES.map(p => p.id).sort());
+  expect(await tools.call(hub, caller("admin"), "prompt_set", { id: "instructions", scope: "global", text: "Be brief." })).toMatchObject({
+    error: { error: { code: "not_found" } },
+  });
   expect(await tools.call(hub, caller("read"), "prompt_get", { id: "lead.digest" })).toMatchObject({
     error: { error: { code: "not_found", message: expect.stringContaining("fleetd retired lead.digest") } },
   });

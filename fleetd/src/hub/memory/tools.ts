@@ -263,7 +263,7 @@ export function register(tools: Registry): void {
       // Dropped rules were never written to memory, so omit memoryId to avoid attaching a dead Undo button in Activity.
       chat(hub).activity(r, { kind: "memory", label: dropped, sharedMemory: true });
       state(hub, r);
-      // Memory is as it was, but its waiting list is shorter: an open Instructions & memory reads it again.
+      // Memory is as it was, but its waiting list is shorter: an open Memory reads it again.
       changed(hub, r, item.topic, caller.name);
       return { ok: true };
     }

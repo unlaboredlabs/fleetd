@@ -26,7 +26,7 @@ export const orphanTitle = (o: RetiredPromptOverride): string => {
 export function orphanAdvice(o: RetiredPromptOverride): string {
   const target = targetName(o);
   if (target) return `fleetd doesn't send it any more. If you still want what it said, copy it into ${target}.`;
-  return "fleetd doesn't send it any more, and no other prompt takes its place. Copy what you still need into your instructions.";
+  return "fleetd doesn't send it any more, and no other prompt takes its place. Copy what you still need into memory.";
 }
 
 /** The hub's one-line reason, ending in one full stop; its reason for the retired notes, in plain words. */
