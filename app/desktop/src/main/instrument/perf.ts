@@ -20,8 +20,8 @@ const PAINTS = `new Promise((resolve) => {
 // composer: what a person reads and types into, not rows that fill in later.
 const CHAT_SHOWN = `new Promise((resolve) => {
   const shown = () => {
-    const log = document.querySelector('[aria-label="Conversation with the lead"]');
-    const composer = document.querySelector('textarea[aria-label="Message the lead"]');
+    const log = document.querySelector('[aria-label="Conversation with the bot"]');
+    const composer = document.querySelector('[data-composer] textarea');
     // Seen, too: a chat loading unseen (a workspace's first open, Shell's data-asking) hasn't shown yet.
     return log !== null && composer !== null && log.checkVisibility({ visibilityProperty: true }) && log.querySelectorAll('[role="listitem"]').length >= 3 && log.querySelector('[aria-busy="true"]') === null;
   };

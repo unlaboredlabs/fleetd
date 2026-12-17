@@ -56,7 +56,7 @@ async function openSteps(answer: (tool: string, input: unknown) => Answer | Prom
       chats: { [projectKey(project)]: { ...emptyChat, messages: [{ ...ASK, author: "human", state: "final" }] } },
     });
   });
-  await update(() => row.host.querySelector<HTMLButtonElement>("[aria-label='The lead’s steps this turn']")?.click());
+  await update(() => row.host.querySelector<HTMLButtonElement>("[aria-label='The bot’s steps this turn']")?.click());
   const thinking = (seconds: number, sparkAt?: number) => {
     const since = at(seconds);
     const activity = { activity: { kind: "thinking" as const }, since };

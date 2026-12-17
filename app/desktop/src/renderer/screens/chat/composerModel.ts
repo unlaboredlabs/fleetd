@@ -17,12 +17,6 @@ export interface KeyLike {
 /** Enter sends; Shift+Enter (or Alt+Enter) is a newline. */
 export const sendsOn = (e: KeyLike): boolean => e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing;
 
-/** `away`: the hub restarting, by name; what is sent waits for it. */
-export const placeholder = (working: boolean | undefined, away?: string): string => {
-  const to = "Message the lead";
-  return away !== undefined ? `${to} · sends when ${away} is back` : working === true ? `${to}. It reads this at its next step.` : to;
-};
-
 /** ↑ with nothing in the box (no words, no files) brings back your last message, as in a shell. */
 export const recallsOn = (e: KeyLike & { readonly metaKey: boolean; readonly ctrlKey: boolean }, box: { readonly text: string; readonly attached: readonly unknown[] }): boolean =>
   e.key === "ArrowUp" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing && box.text === "" && box.attached.length === 0;
@@ -94,17 +88,17 @@ function receiptOf(m: Sendable, latest: boolean): Receipt | undefined {
       return { kind: "bad", line: "not sent: the workspace refused it", ...(m.error ? { detail: m.error.message } : {}), acts: ["resend", "edit", "dismiss"] };
     case "sent":
     case "streaming":
-      if (m.delivery === "now") return { kind: "quiet", line: "delivered; the lead stopped its step to read this" };
+      if (m.delivery === "now") return { kind: "quiet", line: "delivered; the bot stopped its step to read this" };
       if (!latest) return undefined;
       switch (m.delivery) {
         case "turn":
           return { kind: "quiet", line: "delivered" };
         case "steer":
-          return { kind: "quiet", line: "delivered; the lead reads it at its next step" };
+          return { kind: "quiet", line: "delivered; the bot reads it at its next step" };
         case "queued":
           if (m.payerWait) return { kind: "quiet", line: m.payerWait };
           if (m.waitingOn !== undefined) return { kind: "quiet", line: `sent; it waits for ${m.waitingOn} to come back online` };
-          return { kind: "quiet", line: "sent; the lead takes it when it’s free" };
+          return { kind: "quiet", line: "sent; the bot takes it when it’s free" };
         default:
           return { kind: "quiet", line: "sent" };
       }
@@ -143,8 +137,8 @@ export function stopFailed(code: string): string {
     case "disconnected":
       return "Not connected to the workspace, so nothing was stopped.";
     case "timeout":
-      return "The workspace didn’t answer, so the lead and its agents may still be working. Try Stop again.";
+      return "The workspace didn’t answer, so the bot and its agents may still be working. Try Stop again.";
     default:
-      return "Couldn’t stop the lead and its agents. Try Stop again.";
+      return "Couldn’t stop the bot and its agents. Try Stop again.";
   }
 }

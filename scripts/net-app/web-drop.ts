@@ -45,7 +45,7 @@ for (let i = 0; i < runs; i++) {
   await browser("open", `${n.url}/`);
   // The chat is up and settled.
   for (let k = 0; k < 600; k++) {
-    const p = await evalJson<{ text: string }>(`JSON.stringify({ text: document.querySelector('[aria-label="Message the lead"]') ? "up" : "" })`);
+    const p = await evalJson<{ text: string }>(`JSON.stringify({ text: document.querySelector('[data-composer] textarea') ? "up" : "" })`);
     if (p?.text === "up") break;
     await Bun.sleep(100);
   }

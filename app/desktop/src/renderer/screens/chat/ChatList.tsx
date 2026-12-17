@@ -143,7 +143,7 @@ function Inline({ item, enter }: { item: ChatItem; enter: Arrival | undefined })
           <InlineChatItem item={inline} asker={asker} />
         ) : (
           <Text size="xs" tone="quiet">
-            {item.kind === "secret" ? "The lead needs a secret here." : "The lead wants to run a command that needs your approval."}
+            {asker || "The bot"} {item.kind === "secret" ? "needs a secret here." : "wants to run a command that needs your approval."}
           </Text>
         )}
       </Waited>
@@ -671,7 +671,7 @@ export const ChatList = memo(function ChatList(props: {
           className={s.scroller}
           virtualizerRef={virtualizer}
           onLayout={onLayout}
-          aria-label="Conversation with the lead"
+          aria-label="Conversation with the bot"
           tabIndex={0}
           onKeyDown={(e) => chatKeys?.onChatKey(e)}
           onFocus={(e) => chatKeys?.onChatFocus(e)}

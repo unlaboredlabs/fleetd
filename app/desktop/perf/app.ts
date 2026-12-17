@@ -20,8 +20,8 @@ export const openChat = async (page: Page) => {
   await page.evaluate((hash) => {
     window.location.hash = hash;
   }, CHAT);
-  const log = page.getByLabel("Conversation with the lead");
-  const composer = page.getByLabel("Message the lead");
+  const log = page.getByLabel("Conversation with the bot");
+  const composer = page.locator("[data-composer] textarea");
   await log.waitFor({ state: "visible", timeout: 30_000 });
   await composer.waitFor({ state: "visible", timeout: 30_000 });
   return { log, composer };
