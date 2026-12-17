@@ -36,8 +36,12 @@ export function SettingsSheet({ hub: on, onClose }: { hub?: HubView; onClose: ()
   useEffect(() => {
     const on = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      const controls = document.querySelectorAll('[role="dialog"][data-state="open"], [role="menu"], [role="listbox"]');
-      if ([...controls].some((control) => !control.closest("[inert]"))) return;
+      if (
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [role="menu"], [role="listbox"]',
+        )
+      )
+        return;
       if (showIndex) setShowIndex(false);
       else onClose();
     };
