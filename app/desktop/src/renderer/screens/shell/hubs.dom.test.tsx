@@ -9,7 +9,7 @@ import type { HubFrame } from "../../../shared/hub";
 import type { HubEntry } from "../../../shared/hubs";
 import { createHubSet } from "../../src/data/hubs";
 import { HubsProvider } from "../../src/data/react";
-import { AT, live, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, event, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { closeAddProject } from "../projects/store";
 import { currentRoute, navigate } from "./navigation";
@@ -363,6 +363,37 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   act(() => hub("a1b2").send(project("laptop", "notes")));
   await settle();
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
+});
+
+it("hides the sidebar dot with the waiting bar until a new question arrives", async () => {
+  const projectRef = { machineId: "devbox", projectId: "storefront" };
+  const first = { projectRef, messageId: "m1", seq: 1, author: "lead", state: "final", text: "Ship today?", createdAt: AT };
+  fake.of("hub").answers = {
+    chat_history: { messages: [first], moreBefore: false, moreAfter: false, state: { projectRef, lastSeq: 1, needsYou: true, leadWorking: false } },
+  };
+  window.location.hash = "#/project/devbox/storefront";
+  await mount([{ id: "hub", label: "Personal" }]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(project("devbox", "storefront"));
+  });
+  const hide = () => host.querySelector<HTMLButtonElement>('[aria-label="Hide until there’s a new question"]');
+  const dot = () => host.querySelector('[data-want="you"]');
+  await until(() => !!hide());
+  expect(hide()).not.toBeNull();
+  expect(dot()).not.toBeNull();
+  act(() => hide()?.click());
+  expect(hide()).toBeNull();
+  expect(dot()).toBeNull();
+  expect(host.querySelector('[data-screen="chat"]')?.textContent).toContain(first.text);
+  const update = { ...first, seq: 2, messageId: "m2", text: "The build passed." };
+  act(() => hub("hub").send(event(2, "chat.message", { ...update, message: update })));
+  expect(dot()).toBeNull();
+  const message = { ...first, seq: 3, messageId: "m3", text: "What about tomorrow?" };
+  act(() => hub("hub").send(event(3, "chat.message", { ...message, message })));
+  await until(() => !!hide());
+  expect(hide()).not.toBeNull();
+  expect(dot()).not.toBeNull();
 });
 
 it("closes Settings with Escape while Find suggestions are inert behind the sheet", async () => {

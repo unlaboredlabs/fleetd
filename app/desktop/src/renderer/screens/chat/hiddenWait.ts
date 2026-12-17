@@ -1,13 +1,13 @@
 // The questions you hid from a chat's top bar (its ×): per chat, the lead message whose questions the bar stops
 // saying, until the lead asks in a newer one. This app's own memory, not the hub's, so it lives in localStorage and
 // lasts across restarts, as Activity's seen marks do (screens/activity/seen.ts).
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 const KEY = "fleetd.hiddenWaits";
 
-const read = (): Readonly<Record<string, string>> => {
+const parse = (value: string): Readonly<Record<string, string>> => {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(KEY) ?? "{}") as unknown;
+    const raw = JSON.parse(value) as unknown;
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
     return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === "string"));
   } catch {
@@ -16,15 +16,22 @@ const read = (): Readonly<Record<string, string>> => {
 };
 
 /** The marks when storage refused them; storage is read otherwise, so another window's count too. */
-let held: Readonly<Record<string, string>> | undefined;
+let held: string | undefined;
 const listeners = new Set<() => void>();
-const current = () => held ?? read();
+const current = () => {
+  try {
+    return held ?? window.localStorage.getItem(KEY) ?? "{}";
+  } catch {
+    return "{}";
+  }
+};
 
 /** Hides the questions of `message` in `chat` ("<machine>/<project>"). Without storage it lasts the window. */
 export const hideWait = (chat: string, message: string): void => {
-  const next = { ...current(), [chat]: message };
+  const next = JSON.stringify({ ...parse(current()), [chat]: message });
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(next));
+    window.localStorage.setItem(KEY, next);
+    held = undefined;
   } catch {
     held = next;
   }
@@ -36,5 +43,9 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
-/** The message whose questions `chat`'s bar no longer says, if any. */
-export const useHiddenWait = (chat: string): string | undefined => useSyncExternalStore(subscribe, () => current()[chat]);
+export const useHiddenWaits = () => {
+  const value = useSyncExternalStore(subscribe, current);
+  return useMemo(() => parse(value), [value]);
+};
+
+export const useHiddenWait = (chat: string): string | undefined => useHiddenWaits()[chat];
