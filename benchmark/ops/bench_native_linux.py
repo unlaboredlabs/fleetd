@@ -17,6 +17,8 @@ import time
 CGROUP = Path('/sys/fs/cgroup')
 ENV = {'PATH': '/usr/sbin:/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 HELPER = [sys.executable, '-I', str(Path(__file__).resolve())]
+LOADER = 'lib64/ld-linux-x86-64.so.2'
+GIT_CONFIG = b'[safe]\n\tdirectory = /work\n[user]\n\tname = Offline Bench\n\temail = bench@example.invalid\n'
 
 
 def require(condition, reason):
@@ -52,6 +54,17 @@ def image_digest(root):
 
     measure(root)
     return tree.hexdigest()
+
+
+def private_runtime(root):
+    for name in ('bin/codex', 'bin/fleetd', 'bin/bash', 'bin/sh', 'usr/bin/git', 'usr/bin/python3', 'usr/bin/env',
+                 'usr/bin/rg', LOADER):
+        path = root / name
+        require(path.is_file() and path.stat().st_mode & 0o7777 == 0o755, 'missing private Git runtime: ' + name)
+    require((root / 'usr/lib/x86_64-linux-gnu/libc.so.6').is_file(), 'missing libc')
+    require((root / 'etc/gitconfig').read_bytes() == GIT_CONFIG, 'wrong private Git configuration')
+    require(any((package / 'encodings/__init__.py').is_file() and (package / 'unittest/__init__.py').is_file()
+                for package in (root / 'usr/lib').glob('python3.*')), 'missing Python standard library')
 
 
 def group(pid):
@@ -181,7 +194,20 @@ def session_mounts(root, uid, gid):
 def harness_env(root=Path('/')):
     home = root / 'home'
     (home / '.codex').mkdir(mode=0o700)
-    return {**ENV, 'HOME': str(home), 'CODEX_HOME': str(home / '.codex'), 'SHELL': '/bin/bash', 'TMPDIR': str(root / 'tmp')}
+    return {**ENV, 'HOME': str(home), 'CODEX_HOME': str(home / '.codex'), 'SHELL': '/bin/bash',
+            'TMPDIR': str(root / 'tmp'), 'PYTHONDONTWRITEBYTECODE': '1', 'TZ': 'UTC'}
+
+
+def mount_image(root, plan):
+    mount('--make-rprivate', '/')
+    mount('--bind', root, root)
+    mount('-o', 'remount,bind,ro,nosuid,nodev', root)
+    mount('--bind', plan['checkout'], root / 'work')
+    mount('-o', 'remount,bind,nosuid,nodev', root / 'work')
+    session_mounts(root, plan['uid'], plan['gid'])
+    mount('--bind', plan['broker'], root / 'run/broker.sock')
+    for name in ('null', 'zero', 'random', 'urandom'):
+        mount('--bind', '/dev/' + name, root / 'dev' / name)
 
 
 def workload(control, net):
@@ -201,15 +227,7 @@ def workload(control, net):
     os.close(net)
     os.unshare(os.CLONE_NEWNS | os.CLONE_NEWIPC | os.CLONE_NEWUTS)
     socket.sethostname('devbox')
-    mount('--make-rprivate', '/')
-    mount('--bind', root, root)
-    mount('-o', 'remount,bind,ro,nosuid,nodev', root)
-    mount('--bind', plan['checkout'], root / 'work')
-    mount('-o', 'remount,bind,nosuid,nodev', root / 'work')
-    session_mounts(root, plan['uid'], plan['gid'])
-    mount('--bind', plan['broker'], root / 'run/broker.sock')
-    for name in ('null', 'zero', 'random', 'urandom'):
-        mount('--bind', '/dev/' + name, root / 'dev' / name)
+    mount_image(root, plan)
     restrict()
     os.chroot(root)
     os.chdir('/work')
