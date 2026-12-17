@@ -177,6 +177,7 @@ export async function scratchBranch(t: Train, change: Change, name: string): Pro
 
 /** `<prefix>train/` of the repo's checkout in the project that owns its train. */
 export async function scratchPrefix(t: Train, repo: string): Promise<string | undefined> {
+  if (t.options.bench?.privateGit) return undefined;
   const owner = t.records.train(repo)?.projectRef;
   if (!owner) return undefined;
   const prefix = await t.host.branchPrefix(t.trainCheckout(repo, owner));

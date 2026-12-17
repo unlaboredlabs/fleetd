@@ -21,7 +21,9 @@ export type BenchState = { generation: string; task?: SessionLaunch["task"]; rea
 type Receipt = { ok?: boolean; head?: string; treeDigest?: string; gitlinksUnchanged?: boolean };
 type Event = Identity & { event: string; request?: Identity & { reason: Reason; head: string } };
 export const OFFLINE = "offline-native-train-v1";
-export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt>; offlineSocket?: string };
+export const PRIVATE_GIT = "offline-native-private-git-v1";
+export type BenchConfig = { projects: Map<string, Project>; exchange: (event: Event) => Promise<Receipt>;
+  offlineSocket?: string; profile?: typeof OFFLINE | typeof PRIVATE_GIT };
 
 type Checkout = { identity: Identity; root: string; baseRef: string; branch?: string | undefined };
 
@@ -77,11 +79,11 @@ export function benchConfig(): BenchConfig | undefined {
   if (!stat.isFile() || stat.uid !== 0 || stat.mode & 0o022) throw new Error("Untrusted Bench configuration");
   const { projects: mapping, profile } = JSON.parse(readFileSync(file, "utf8"));
   const projects = new Map(Object.entries<Project>(mapping));
-  if (profile !== undefined && (profile !== OFFLINE || projects.size !== 1)) throw new Error("Invalid Bench profile");
+  if (profile !== undefined && ((profile !== OFFLINE && profile !== PRIVATE_GIT) || projects.size !== 1)) throw new Error("Invalid Bench profile");
   for (const [id, project] of projects) {
     if (!id || ![project.trialId, project.repoId].every(value => typeof value === "string" && value.trim())) throw new Error("Invalid Bench project");
   }
-  return { projects, ...(profile === OFFLINE ? { offlineSocket: "/run/fleetd-bench/gate.sock" } : {}), exchange: event => {
+  return { projects, ...(profile !== undefined ? { profile, offlineSocket: "/run/fleetd-bench/gate.sock" } : {}), exchange: event => {
     const dir = lstatSync("/run/fleetd-bench");
     if (!dir.isDirectory() || dir.uid !== 0 || dir.mode & 0o022) throw new Error("Untrusted Bench socket directory");
     return exchange(event);

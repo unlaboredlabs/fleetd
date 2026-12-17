@@ -64,6 +64,19 @@ class Connected(unittest.TestCase):
         self.enterContext(patch.object(os, 'geteuid', return_value=0))
         self.enterContext(patch.object(threading, 'Thread'))
 
+    def test_explicit_private_profile_only_on_protected_native_runner(self):
+        for request in (approved(True, False), approved(False), job(True)):
+            manifest = request['bench']['manifest']
+            manifest['profile'] = 'offline-native-private-git-v1'
+            binding = request['bench']['binding']
+            binding['manifestSha256'] = hashlib.sha256(runner.encoded(manifest)).hexdigest()
+            if manifest['mode'] == 'native' and 'connected' in request:
+                request['connected']['approval']['binding'] = binding.copy()
+                self.assertTrue(runner.validate_bench(request))
+            else:
+                with self.assertRaisesRegex(ValueError, 'wrong Bench profile'):
+                    runner.validate_bench(request)
+
     def dispatch(self, native, online, rounds=False):
         request = approved(native, online, rounds)
         manifest = request['bench']['manifest']
