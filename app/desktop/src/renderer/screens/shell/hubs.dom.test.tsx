@@ -365,6 +365,36 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
 });
 
+it("closes Settings with Escape while Find suggestions are inert behind the sheet", async () => {
+  const { runCommand, commandFor } = await import("../palette");
+  const projectRef = { machineId: "devbox", projectId: "storefront" };
+  fake.of("hub").answers = {
+    chat_history: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, lastSeq: 0, needsYou: false, leadWorking: false } },
+  };
+  window.location.hash = "#/project/devbox/storefront";
+  await mount([{ id: "hub", label: "Personal" }]);
+  act(() => {
+    hub("hub").send(live(["chat_find_pins"]));
+    hub("hub").send(project("devbox", "storefront"));
+  });
+  await until(() => !!commandFor("chat.find"));
+  act(() => { expect(runCommand("chat.find")).toBe(true); });
+  await until(() => !!document.querySelector("#find-results"));
+  act(() => navigate({ id: "settings", tab: "general" }));
+  const close = () => document.querySelector("[aria-label='Close settings']");
+  await until(() => !!close());
+  act(() => navigate({ id: "settings", tab: "projects" }));
+  await settle();
+  act(() => navigate({ id: "settings", tab: "instructions", for: "devbox/storefront" }));
+  await settle();
+  expect(document.querySelector("[inert] #find-results")).not.toBeNull();
+  act(() => {
+    close()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  expect(window.location.hash).toBe("#/project/devbox/storefront");
+});
+
 it.each(["×", "Escape"])("opens Settings on another hub over the original chat and closes back to it with %s after changing pages", async (close) => {
   await mount([
     { id: "hub", label: "Personal" },
