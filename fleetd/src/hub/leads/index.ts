@@ -39,6 +39,7 @@ import { usage } from "../usage/wire.ts";
 import { leadLogin } from "./usage.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { redTaken } from "../train/main_red.ts";
+import { splitWork } from "../work/awareness.ts";
 import { bindInput, leadGroup, type LeadInput, recoveryQuestions, sentInput } from "./inputs.ts";
 import { byAsker, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
@@ -1245,6 +1246,7 @@ export class Leads {
       memory.text,
       leadPeople(this.hub.db),
       ownWork ? workspaceRoot : undefined,
+      splitWork(this.hub.db.conn, r),
     );
     const launchedMs = nowMs(this.hub.clock);
     const proposed = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}` + (opts.switching ? `:${crypto.randomUUID()}` : "");

@@ -4,6 +4,7 @@
 // holds the state it starts in: the digest, and, for a project with repos besides its own directory, those.
 import type { ProjectRef, ProjectRepo } from "../../shared/contracts.ts";
 import type { PromptSet } from "../prompts/set.ts";
+import { DISPATCH } from "../work/split.ts";
 
 /** An automation's order, and the tools that manage them. */
 const AUTOMATIONS =
@@ -31,6 +32,7 @@ export function renderLeadStart(
   memory: string,
   people: string,
   folder: string | undefined,
+  splitWork = false,
 ): LeadStart {
   const start = set.render(startPrompt(folder !== undefined), {
     people,
@@ -43,7 +45,8 @@ export function renderLeadStart(
   const modelsBlock = folder === undefined && models.trim() !== "" ? `\n\n${set.render("lead.models", { models: models.trim() }).trimEnd()}` : "";
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];
-  const system = `${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}`;
+  const dispatch = splitWork && folder === undefined ? `\n\n${DISPATCH}` : "";
+  const system = `${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}${dispatch}`;
   return { system: memory ? `${system}\n\n${memory}` : system, first: digest };
 }
 
