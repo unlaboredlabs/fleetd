@@ -114,7 +114,7 @@ await withFleet(path.join(run, "f"), bin, async (fleet) => {
       await page.evaluate((r) => {
         window.location.hash = r;
       }, CHAT);
-      const box = page.getByRole("textbox", { name: "Message the lead" });
+      const box = page.getByRole("textbox", { name: /^Message / });
       await box.waitFor({ timeout: 30_000 });
       await box.fill("compare QA: say hello");
       await box.press("Enter");

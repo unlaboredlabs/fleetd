@@ -54,7 +54,7 @@ export function recordInPage(ms: number): Promise<{ frames: Frame[]; shifts: { t
   return new Promise((done) => {
     const frame = (t: number) => {
       const screen = document.querySelector('[data-screen^="chat"]');
-      const conv = document.querySelector('[aria-label="Conversation with the lead"]');
+      const conv = document.querySelector('[aria-label="Conversation with the bot"]');
       const title = (document.querySelector('[data-opens="panel"]')?.getAttribute("aria-label")?.split(":")[0] ?? document.querySelector('[data-screen^="chat"] h1')?.textContent ?? "").trim();
       const rows: FrameRow[] = [];
       let pending = 0;

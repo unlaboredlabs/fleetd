@@ -9,7 +9,7 @@ const [scenario = "idle-up", out = "rec.json"] = process.argv.slice(2);
 
 const install = (page: Page) =>
   page.evaluate(() => {
-    const el = document.querySelector<HTMLElement>('[aria-label="Conversation with the lead"]');
+    const el = document.querySelector<HTMLElement>('[aria-label="Conversation with the bot"]');
     if (!el) throw new Error("no list");
     const rec = { frames: [] as unknown[][], wheels: [] as number[][], writes: [] as unknown[][], marks: [] as unknown[][], run: true };
     el.addEventListener("wheel", (e) => rec.wheels.push([performance.now(), e.deltaY]), { passive: true, capture: true });

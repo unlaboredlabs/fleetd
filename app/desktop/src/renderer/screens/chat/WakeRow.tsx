@@ -165,11 +165,11 @@ function TurnSteps({ project, since, now, doing, children }: { project: ProjectR
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className={s.line} aria-label={open ? "Hide the lead’s steps" : "The lead’s steps this turn"}>
+        <button type="button" className={s.line} aria-label={open ? "Hide the bot’s steps" : "The bot’s steps this turn"}>
           {children}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className={s.steps} aria-label="The lead’s steps this turn" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <PopoverContent side="top" align="start" className={s.steps} aria-label="The bot’s steps this turn" onOpenAutoFocus={(e) => e.preventDefault()}>
         {open ? <RecentSteps project={project} since={since} now={now} doing={doing} /> : null}
       </PopoverContent>
     </Popover>
@@ -283,7 +283,7 @@ function RestartLead({ project }: { project: ProjectRef }) {
             });
         }}
       >
-        Restart lead
+        Restart bot
       </button>
       {note === undefined ? null : (
         <span className={s.note} role="status">

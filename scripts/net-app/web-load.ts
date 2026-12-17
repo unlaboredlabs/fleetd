@@ -35,7 +35,7 @@ const evalJson = async <T>(js: string): Promise<T | undefined> => {
 
 const last = ((await (await fetch(`http://127.0.0.1:${rig.control}/truth`)).json()) as Array<{ text: string }>).at(-1)!.text.trim().slice(-30);
 /** The side panel filled (its tab row there), and where the composer sits: a panel that fills in place moves nothing. */
-const PANEL = `JSON.stringify({ ok: !!document.querySelector('[role="tablist"][aria-label="Panel"]'), at: performance.now(), box: (() => { const r = document.querySelector('[aria-label="Message the lead"]')?.getBoundingClientRect(); return r ? [Math.round(r.x), Math.round(r.width)] : null; })() })`;
+const PANEL = `JSON.stringify({ ok: !!document.querySelector('[role="tablist"][aria-label="Panel"]'), at: performance.now(), box: (() => { const r = document.querySelector('[data-composer] textarea')?.getBoundingClientRect(); return r ? [Math.round(r.x), Math.round(r.width)] : null; })() })`;
 const boxAt = async () => (await evalJson<{ box: number[] | null }>(PANEL))?.box?.join(",") ?? "";
 /** ms from navigation start until the panel has filled, and whether the composer moved meanwhile. */
 const panelFilled = async (box: string, timeoutMs = 120_000) => {
@@ -54,7 +54,7 @@ const panelFilled = async (box: string, timeoutMs = 120_000) => {
 const initScript = path.join(process.env.TMPDIR ?? "/tmp", `web-load-usable-${process.pid}.js`);
 writeFileSync(
   initScript,
-  `(() => { const tail = ${JSON.stringify(last)}; let queued = false; const check = () => { queued = false; if (window.__usableAt !== undefined || document.body === null) return; if (document.querySelector('[aria-label="Message the lead"]') && document.body.textContent.replace(/\\s+/g, " ").includes(tail)) { window.__usableAt = performance.now(); obs.disconnect(); } }; const obs = new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(check); } }); obs.observe(document, { childList: true, subtree: true, characterData: true }); })();\n`,
+  `(() => { const tail = ${JSON.stringify(last)}; let queued = false; const check = () => { queued = false; if (window.__usableAt !== undefined || document.body === null) return; if (document.querySelector('[data-composer] textarea') && document.body.textContent.replace(/\\s+/g, " ").includes(tail)) { window.__usableAt = performance.now(); obs.disconnect(); } }; const obs = new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(check); } }); obs.observe(document, { childList: true, subtree: true, characterData: true }); })();\n`,
 );
 await browser("--init-script", initScript, "open", "about:blank");
 

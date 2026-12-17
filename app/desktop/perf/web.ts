@@ -246,7 +246,7 @@ for (const which of CASES) {
       await page.goto(`${origin}/`, { waitUntil: "commit" });
       if (which === "signin") await page.getByRole("button", { name: "Sign in" }).first().waitFor({ state: "visible", timeout: 120_000 });
       else
-        await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the lead"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 120_000, polling: 16 });
+        await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the bot"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 120_000, polling: 16 });
       const ms = Date.now() - start;
       // --settle <ms>: what the page loads once the chat has shown (its idle loads), counted too.
       const settle = Number(arg("settle", "0"));

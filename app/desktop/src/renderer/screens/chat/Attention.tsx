@@ -59,7 +59,7 @@ export function AttentionLine({
   const look = looks?.[0];
   useCommands(
     [
-      { id: "chat.showWaiting", title: "Show what the lead is waiting on", group: "actions", enabled: () => canShow, run: onShow },
+      { id: "chat.showWaiting", title: "Show what the bot is waiting on", group: "actions", enabled: () => canShow, run: onShow },
       { id: "chat.showLook", title: "Show the next message to look at", group: "actions", enabled: () => look !== undefined, run: () => onLook?.() },
     ],
     [],

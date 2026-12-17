@@ -15,7 +15,7 @@ export function PinnedPane({ project: ref }: { project: ProjectRef }) {
   const project = projectKey(ref);
   const pins = usePins(ref);
   const actions = usePinActions(ref, pins);
-  const bot = useData((d) => d.projects[project]?.title) ?? "The lead";
+  const bot = useData((d) => d.projects[project]?.title) ?? "The bot";
   const me = useHubRole().me?.personId;
   const names = usePersonNames();
   const nowMs = useNow(true, 60_000);

@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, openAskParts, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { chatItems, emptyChat, holds, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { messagePlaceholder, chatItems, emptyChat, holds, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -288,9 +288,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       stopping.current = false;
       if (r.ok) return;
       haptics.warning();
-      Alert.alert("The lead wasn't stopped", r.error.message);
+      Alert.alert(`${project?.title || "The bot"} wasn't stopped`, r.error.message);
     });
-  }, [session, chatKey]);
+  }, [session, chatKey, project?.title]);
   const stoppable = working && live && canStop;
   const titleStop = stoppable ? stop : undefined;
   // What was read when the chat opened: the unread bar stays there while it's open, as chat apps' does.
@@ -1080,6 +1080,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             <Composer
               chatKey={chatKey}
+              placeholder={messagePlaceholder(project?.title, working && own && waking?.phase !== "held")}
               onSend={onComposerSend}
               upload={onComposerUpload}
               bottomInset={insets.bottom}
@@ -1225,7 +1226,7 @@ function ChatTitle({
   more?: boolean;
 }) {
   const t = useTheme();
-  const items = useMemo((): readonly MenuItem[] => (onStop === undefined ? [] : [{ label: "Stop the lead", icon: "stop", destructive: true, onPress: onStop }]), [onStop]);
+  const items = useMemo((): readonly MenuItem[] => (onStop === undefined ? [] : [{ label: `Stop ${title}`, icon: "stop", destructive: true, onPress: onStop }]), [onStop, title]);
   const capsule = (
     // The glass gives the press its own response: no dimming, which glass doesn't draw under. With nothing to stop, a
     // hold opens no menu.

@@ -122,9 +122,14 @@ const ms = (at: string | undefined): number | undefined => {
   return Number.isNaN(t) ? undefined : t;
 };
 
-/** A held start's reason as the bot says it: "The lead can’t start now: this team reached its spend cap." */
+export const messagePlaceholder = (title: string | undefined, working = false, away?: string): string => {
+  const to = `Message ${title || "the bot"}`;
+  return away !== undefined ? `${to} · sends when ${away} is back` : working ? `${to}. It reads this at its next step.` : to;
+};
+
+/** A held start's reason as the bot says it: "The bot can’t start now: this team reached its spend cap." */
 const heldStart = (reason: string): string => {
-  return heldWords({ blocked: reason }) ?? "The lead can’t start now.";
+  return heldWords({ blocked: reason }) ?? "The bot can’t start now.";
 };
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
@@ -266,7 +271,7 @@ export const wakePose = (w: Wake, stirred: boolean): BotState => {
  * until the limit resets: usage_limit, rate_limit), or not answering; with when the next try goes (`at`, in `timeZone`)
  * while one waits for it, never a "retrying…" with no end. Used up (pool_exhausted) waits for more, not a retry. */
 export const retryWords = (reason: string, at?: number, timeZone?: string): string => {
-  if (reason === "pool_exhausted") return "Claude’s usage is used up; the lead carries on once there’s more";
+  if (reason === "pool_exhausted") return "Claude’s usage is used up; the bot carries on once there’s more";
   const why =
     reason === "overloaded"
       ? "Claude is overloaded"
@@ -298,7 +303,7 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
       return { words: w.reason === `${CONNECT_MODEL_LINE}.` ? `${w.reason} Your message will send automatically.` : w.reason };
     case "unstarted":
       // Only time has passed: a start the hub didn't publish looks the same, so the words don't say it never started.
-      return { words: "No word from the lead on this. If it’s stuck, restart it and send your message again." };
+      return { words: "No word from the bot on this. If it’s stuck, restart it and send your message again." };
     case "working":
       if (w.retry === undefined || nowMs - w.retry.since < RETRY_SAID_MS) return undefined;
       // A try time already past: the try is on its way, and the words don't name a time behind the clock.
@@ -338,9 +343,9 @@ export const tryAgainNow = (call: () => Promise<{ readonly ok: true; readonly ou
  * back; or why it couldn't, in the hub's words.
  */
 export const restartNote = (outcome: { readonly ok: true } | { readonly ok: false; readonly error: { readonly message: string } }): string => {
-  if (outcome.ok) return "Restarting the lead. Send your message again in a moment.";
+  if (outcome.ok) return "Restarting the bot. Send your message again in a moment.";
   const why = outcome.error.message.trim().replace(/[.\s]+$/u, "");
-  return why === "" ? "Couldn’t restart the lead" : `Couldn’t restart the lead: ${why}`;
+  return why === "" ? "Couldn’t restart the bot" : `Couldn’t restart the bot: ${why}`;
 };
 
 /** "34s", "1m 05s": how long it has waited. */
@@ -438,8 +443,8 @@ export const followUpUntil = (
 export const carriesOnWords = (why: string | undefined): string => {
   const reason = why?.trim().replace(/[.\s]+$/u, "") ?? "";
   // Its words as they come: they start with the machine's name, "No machine is online" or "Connect a model to start".
-  if (needsModel(reason)) return `${reason}. The lead carries on once one is connected.`;
-  return `${reason === "" ? "No machine is online" : reason}. The lead carries on when a machine is back.`;
+  if (needsModel(reason)) return `${reason}. The bot carries on once one is connected.`;
+  return `${reason === "" ? "No machine is online" : reason}. The bot carries on when a machine is back.`;
 };
 
 /**
@@ -457,8 +462,8 @@ export const heldWords = (why: { readonly leadWaiting?: string | undefined; read
   }
   const reason = why.blocked?.trim().replace(/[.\s]+$/u, "");
   if (reason === undefined) return undefined;
-  if (reason === "") return "The lead can’t start now.";
+  if (reason === "") return "The bot can’t start now.";
   // Lowered only where it is a sentence's first word ("No machine…", "This team…"), never a name or an acronym ("GitHub", "API").
   const lowered = /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(reason) ? `${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : reason;
-  return `The lead can’t start now: ${lowered}.`;
+  return `The bot can’t start now: ${lowered}.`;
 };

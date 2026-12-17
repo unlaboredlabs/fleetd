@@ -91,7 +91,7 @@ for (let run = 0; run < RUNS; run++) {
       }
     };
     const frame = () => {
-      const c = document.querySelector('[aria-label="Conversation with the lead"]');
+      const c = document.querySelector('[aria-label="Conversation with the bot"]');
       if (document.querySelector("nav") !== null) marks["drawn: nav"] ??= performance.now();
       if (c !== null) marks["drawn: conversation box"] ??= performance.now();
       if ((c?.textContent.length ?? 0) > 0) marks["drawn: conversation words"] ??= performance.now();
@@ -126,7 +126,7 @@ for (let run = 0; run < RUNS; run++) {
   });
   const start = Date.now();
   await page.goto(`${origin}/`, { waitUntil: "commit" });
-  await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the lead"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 60_000, polling: 16 });
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Conversation with the bot"]')?.textContent.length ?? 0) > 40, undefined, { timeout: 60_000, polling: 16 });
   const ms = Date.now() - start;
   shown.push(ms);
   byDir.get(dir ?? "")?.push(ms);
