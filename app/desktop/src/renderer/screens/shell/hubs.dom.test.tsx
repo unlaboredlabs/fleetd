@@ -12,7 +12,7 @@ import { HubsProvider } from "../../src/data/react";
 import { AT, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { closeAddProject } from "../projects/store";
-import { currentRoute } from "./navigation";
+import { currentRoute, navigate } from "./navigation";
 import { Shell } from "./Shell";
 import { resetHubSwipe } from "./hubSwipe";
 import { resetFolded, resetSidebarView, showHub } from "./sidebarLayout";
@@ -365,7 +365,37 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
 });
 
-it("opens Settings on another hub over the chat you were in, never that chat in the other hub's frame, and closes back to it", async () => {
+it("closes Settings with Escape while Find suggestions are inert behind the sheet", async () => {
+  const { runCommand, commandFor } = await import("../palette");
+  const projectRef = { machineId: "devbox", projectId: "storefront" };
+  fake.of("hub").answers = {
+    chat_history: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, lastSeq: 0, needsYou: false, leadWorking: false } },
+  };
+  window.location.hash = "#/project/devbox/storefront";
+  await mount([{ id: "hub", label: "Personal" }]);
+  act(() => {
+    hub("hub").send(live(["chat_find_pins"]));
+    hub("hub").send(project("devbox", "storefront"));
+  });
+  await until(() => !!commandFor("chat.find"));
+  act(() => { expect(runCommand("chat.find")).toBe(true); });
+  await until(() => !!document.querySelector("#find-results"));
+  act(() => navigate({ id: "settings", tab: "general" }));
+  const close = () => document.querySelector("[aria-label='Close settings']");
+  await until(() => !!close());
+  act(() => navigate({ id: "settings", tab: "projects" }));
+  await settle();
+  act(() => navigate({ id: "settings", tab: "instructions", for: "devbox/storefront" }));
+  await settle();
+  expect(document.querySelector("[inert] #find-results")).not.toBeNull();
+  act(() => {
+    close()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  expect(window.location.hash).toBe("#/project/devbox/storefront");
+});
+
+it.each(["×", "Escape"])("opens Settings on another hub over the original chat and closes back to it with %s after changing pages", async (close) => {
   await mount([
     { id: "hub", label: "Personal" },
     { id: "a1b2", label: "Acme" },
@@ -397,7 +427,15 @@ it("opens Settings on another hub over the chat you were in, never that chat in 
   // one `#/` opens.
   expect(fake.chats.filter(([id, p]) => id === "a1b2" && (p as { projectId?: string } | null)?.projectId === "storefront")).toEqual([]);
   expect(window.localStorage.getItem("fleetd.lastProject")).toBe(last);
-  act(() => document.querySelector<HTMLButtonElement>("[aria-label='Close settings']")?.click());
+  act(() => navigate({ id: "settings", tab: "projects" }));
+  await settle();
+  act(() => navigate({ id: "settings", tab: "projects", for: "laptop/billing" }));
+  await settle();
+  expect(currentRoute()).toMatchObject({ id: "settings", for: "laptop/billing" });
+  act(() => {
+    if (close === "×") document.querySelector<HTMLButtonElement>("[aria-label='Close settings']")?.click();
+    else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
   await settle();
   expect(window.location.hash).toBe("#/project/devbox/storefront?at=hub");
   expect(window.localStorage.getItem("fleetd.lastProject")).toBe(last);
