@@ -985,12 +985,20 @@
           "description": "False when the directory was already a project.",
           "type": "boolean"
         },
+        "hello": {
+          "description": "Which hello the lead owes if it couldn't start at creation.",
+          "enum": [
+            "first",
+            "later"
+          ],
+          "type": "string"
+        },
         "inspect": {
           "$ref": "defs.json#/$defs/ProjectInspect",
           "description": "Long lists are cut so the event fits the log's 2 KB of data; `project_add` with `dryRun` returns them whole."
         },
         "intro": {
-          "description": "Made with `intro`: its lead's first turn reads the repo, once it can start (a held one starts when its machine can run Claude).",
+          "description": "Made with `intro`: wait for the bot's first repo before saying hello.",
           "type": "boolean"
         },
         "path": {

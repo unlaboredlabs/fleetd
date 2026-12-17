@@ -134,13 +134,13 @@ export async function run(home: string): Promise<any[]> {
 
 /** Registers `path` on `machineId` as a project through the hub (project_add, the path the app and agents use). */
 /** Adds `path` as a bot; `intro`, onboarding's first one, whose lead reads the repo and writes first. */
-export async function addProject(home: string, machineId: string, path: string, intro = false): Promise<void> {
+export async function addProject(home: string, machineId: string, path: string, intro = true): Promise<void> {
   const client = await connect(home);
   const title = path.split("/").filter(Boolean).pop() ?? "";
   const fix = `fleetd doctor shows whether ${machineId} is online; then run fleetd init again`;
   let result;
   try {
-    result = await client.callTool("project_add", { machineId, path, title, ...(intro ? { intro: true } : {}) }, 60_000);
+    result = await client.callTool("project_add", { machineId, path, title, intro }, 60_000);
   } catch (error) {
     const m = (error as Error).message;
     throw {

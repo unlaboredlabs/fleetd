@@ -17397,7 +17397,7 @@
           "type": "boolean"
         },
         "intro": {
-          "description": "A new bot's lead starts with a turn of its own: it reads the repo and says in the chat what it found and what it\nwould do first, so the person sees it work before typing anything (onboarding's first bot). Ignored for a bot that\nwas there already, and in a dry run.",
+          "description": "A new bot's lead says hello by default. True waits for a repo if one isn't attached yet; false skips the hello.",
           "type": "boolean"
         },
         "leadProfile": {

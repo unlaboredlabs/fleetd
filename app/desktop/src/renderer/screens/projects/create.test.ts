@@ -8,6 +8,13 @@ const made = (path = "/home/w/fleetd/projects/shop"): Outcome => ({ ok: true, ou
 const start = (draft: Draft) => createStep(live, { t: "start", draft });
 
 describe("its repos", () => {
+  it("only waits to say hello when a repo is coming", () => {
+    const [, empty] = start({ name: "Notes", machineId: "devbox", repos: [] });
+    const [, cloning] = start({ name: "Shop", machineId: "devbox", repos: [{ kind: "clone", repo: "acme/shop" }] });
+    expect(empty[0]?.input).not.toHaveProperty("intro");
+    expect(cloning[0]?.input).toMatchObject({ create: true, gitInit: false, intro: true });
+  });
+
   const cloning = () => {
     const [s, calls] = start({ name: "Shop", machineId: "devbox", repos: [{ kind: "clone", repo: "acme/api" }, { kind: "clone", repo: "acme/web" }] });
     const [m, repoCalls] = createStep(s, { t: "answer", call: calls[0] as Call, outcome: made() });
