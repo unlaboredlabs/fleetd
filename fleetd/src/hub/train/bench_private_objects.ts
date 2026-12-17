@@ -12,18 +12,24 @@ async function difference(read: ReadGit, base: string, head: string) {
   const raw = text(await read("diff", ...diffArgs, "--raw", "--no-abbrev", "-z", range)).split("\0");
   const statuses: Record<string, string> = { A: "added", D: "removed", M: "modified", T: "changed", R: "renamed" };
   const files = [];
+  let section = 0;
   for (let index = 0; index < raw.length - 1;) {
     const [, , , sha, code] = raw[index++]!.split(" ");
     const status = code && statuses[code[0]!];
     const previous = status === "renamed" ? raw[index++] : undefined;
     const filename = raw[index++];
-    const patch: string | undefined = patches[files.length];
-    requireBench(status && filename && sha && oid(sha) && patch && patch.startsWith("diff --git "));
-    const at = patch.indexOf("\n@@ ");
+    requireBench(status && filename && sha && oid(sha));
+    let patch = "";
+    for (let remaining = code === "T" ? 2 : 1; remaining; remaining--) {
+      const part = patches[section++];
+      requireBench(part && part.startsWith("diff --git "));
+      const at = part.indexOf("\n@@ ");
+      if (at >= 0) patch += part.slice(at + 1);
+    }
     files.push({ status, filename, sha, ...(previous ? { previous_filename: previous } : {}),
-      ...(at >= 0 ? { patch: patch.slice(at + 1) } : {}) });
+      ...(patch ? { patch } : {}) });
   }
-  requireBench(files.length === patches.length);
+  requireBench(section === patches.length);
   return { files, diff };
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { privateHash, privatePolicy, type PrivateAssignment, type PrivatePublisher } from "../src/bench_git/index.ts";
 import { fileSink } from "../src/bench_witness/store.ts";
@@ -45,8 +45,9 @@ async function fixture() {
     return result.stdout;
   };
   const pack = () => bytes(["pack-objects", "--stdout", "--revs"], Buffer.from("HEAD\n"));
-  const commit = (text: string) => {
-    writeFileSync(join(writer, "greeting"), text);
+  const commit = (edit: string | ((dir: string) => void)) => {
+    if (typeof edit === "string") writeFileSync(join(writer, "greeting"), edit);
+    else edit(writer);
     git(writer, ["add", "-A"]);
     git(writer, ["commit", "-m", "Change greeting"]);
   };
@@ -147,9 +148,9 @@ async function fixture() {
         { ...accepted, writer: true, review: false, event: "turnCompleted", status: "completed" });
       return turn;
     }
-    async function publish(text: string) {
+    async function publish(edit: Parameters<typeof commit>[0]) {
       const turn = await dispatch(save(author));
-      commit(text);
+      commit(edit);
       const raw = bytes(["cat-file", "commit", "HEAD"]);
       seal = { taskId: author.taskId, attempt: author.attempt, sessionId: turn.sessionId, runId: turn.runId, alias: null,
         generation: turn.generation, dispatch: turn.dispatchId, previous: revision ? turn.head : null, revision: ++revision,
@@ -227,7 +228,10 @@ for (const submissions of [1, 2, 4]) test(`private Git: real train blocker, same
     expect(await trial.canRepair(landed)).toBe(true);
     await next();
     expect(author.prompt).toBe(`${originalPrompt}\nRepair this submission. Failed gates: hidden, judge\nMissing greeting.`);
-    await publish(`Hello, reader ${number}.\n`);
+    await publish(number === 3 ? dir => {
+      writeFileSync(join(dir, "greeting"), "Hello.\n");
+      writeFileSync(join(dir, "other"), "fixed\n");
+    } : `Hello, reader ${number}.\n`);
     await train.step(slug);
     expect(spawned.at(-1)?.pr).toBe(`${endpoint}/${slug}/pull/${number}`);
     expect(train.records.openFor(slug, number)!.changeId).not.toBe(landed.changeId);
@@ -246,6 +250,22 @@ for (const submissions of [1, 2, 4]) test(`private Git: real train blocker, same
   expect(rows.at(-1)?.event).toBe("closeout");
   expect(existsSync(join(home.dir, "destination"))).toBe(false);
 }, 30_000);
+
+test("private publication keeps both type-change hunks and the next file's patch", async () => {
+  const { run } = await fixture();
+  const { publish, train, spawned } = await run();
+  await publish(dir => {
+    unlinkSync(join(dir, "greeting"));
+    symlinkSync("target", join(dir, "greeting"));
+    writeFileSync(join(dir, "target"), "New greeting.\n");
+  });
+  expect(spawned).toHaveLength(1);
+  const files = await train.github.pullFiles(slug, 1);
+  expect(files).toMatchObject([{ path: "greeting", status: "changed" }, { path: "target", status: "added" }]);
+  expect(files?.[0]?.patch).toContain("-original");
+  expect(files?.[0]?.patch).toContain("+target");
+  expect(files?.[1]?.patch).toContain("+New greeting.");
+});
 
 test("private identity is pinned before contact and cannot be substituted with a GitHub assignment", async () => {
   const { identity, publisher, install } = await fixture();

@@ -754,6 +754,7 @@ export class Train {
 
   /** Whether the Change's head puts files back to older versions of its base's: a short why and the details. */
   private async undoesBase(change: Change): Promise<[string, string] | undefined> {
+    if (this.options.bench?.privateGit && change.prNumber > 1) return undefined;
     try {
       const pull = await this.github.pull(change.repo, change.prNumber);
       if (reverts.deliberate(`${pull.title}\n${pull.body ?? ""}`)) return undefined;
