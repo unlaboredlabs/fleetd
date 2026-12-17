@@ -145,14 +145,14 @@ export interface FactoryHub {
  * Starts the hub of the fleetd under test on `dir`/hub, listening on a free port of `host`, and waits until it
  * answers. `stop` stops it by the PID captured here.
  */
-export async function startHub(dir: string, host = "127.0.0.1"): Promise<FactoryHub & { readonly pid: number; readonly stop: () => Promise<void> }> {
+export async function startHub(dir: string, host = "127.0.0.1", reusePort?: number): Promise<FactoryHub & { readonly pid: number; readonly stop: () => Promise<void> }> {
   const hubHome = path.join(dir, "hub");
   // The hub's fleetd dir, beside its home: `hub key` and `pair` find the hub there.
   const hubUser = path.join(dir, "hub-user");
   const hubEnv = { ...labEnv(dir).env(hubUser), FLEETD_HOME: dir };
   fs.mkdirSync(hubUser, { recursive: true });
   fs.mkdirSync(path.join(dir, "keys"), { recursive: true });
-  const port = await freePort(host);
+  const port = reusePort ?? await freePort(host);
   const url = `http://${host}:${port}`;
   const cli = (...args: Array<string>) => execFileSync(...fleetdCommand(args), { env: hubEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const hub = start(dir, "hub", ["hub", "start", "--home", hubHome, "--listen", `${host}:${port}`], hubEnv);
@@ -192,6 +192,7 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
   readonly hub?: FactoryHub;
   readonly machine?: string;
   readonly sampleMac?: boolean;
+  readonly beforeHubRestart?: (dir: string, ref: Factory["ref"]) => void;
   readonly fresh?: (workspace: Pick<Factory, "dir" | "hubUrl" | "nodePid">) => Promise<void>;
 } = {}) {
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
@@ -225,8 +226,11 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
     const key = await hub.key({ name: "factory", role: "operate" });
     const keyFile = path.join(dir, "read.key");
     fs.writeFileSync(keyFile, `${await hub.key({ name: "factory-status", role: "read" })}\n`, { mode: 0o600 });
-    client = new Client({ name: "fleetd-factory-lab", version: "0" });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${hubUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }) as Transport);
+    const connect = async () => {
+      client = new Client({ name: "fleetd-factory-lab", version: "0" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${hubUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }) as Transport);
+    };
+    await connect();
     const callTool = callToolWith(() => client!);
     const waitEvent = waitEventWith(callTool);
     const cursor = async () => (await callTool("fleetd_status")).body.cursor as number;
@@ -255,6 +259,14 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
     });
     projectId = added.projectId as string;
     const ref = { machineId: machine, projectId };
+    if (own && opts.beforeHubRestart) {
+      await client!.close();
+      await own.stop();
+      opts.beforeHubRestart(dir, ref);
+      own = await startHub(dir, opts.host, Number(new URL(hubUrl).port));
+      await connect();
+      await waitLive();
+    }
     // Its writers run on medium, which a new project allows only once it picks it.
     await until("project_set medium", 60_000, async () => {
       const out = await callTool("project_set", { ...ref, profiles: ["medium"] });
