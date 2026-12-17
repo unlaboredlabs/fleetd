@@ -73,11 +73,33 @@ test("a sealed secret lands in its env sink (0600) and an approved command reads
     const run = { id: "g1", argv: ["sh", "-c", "echo key=$K"], cwd: home.dir, timeoutSec: 10, secretEnv: [{ name: "K", secretKey: "stripe.key" }], requestId: "Q1" };
     const done = await gated.run(run, "hub-1", ctx);
     expect(done).toMatchObject({ exitCode: 0, outputTail: "key=[secret]\n" });
+    const cache = readFileSync(join(home.dir, "gated", "Q1.json"), "utf8");
+    expect(cache).not.toContain("s3cr3t-value");
+    expect(cache).not.toContain("secretEnv");
     // The hub lost the result: it asks again, and gets it under its new frame id; another hub gets none.
     expect(await gated.resume({ id: "g2", requestId: "Q1", timeoutSec: 10 }, "hub-1")).toMatchObject({ id: "g2", exitCode: 0 });
     expect((await gated.resume({ id: "g3", requestId: "Q1", timeoutSec: 10 }, "hub-2")).unknown).toContain("no record");
     const never = await gated.run({ ...run, id: "g4", requestId: "Q2", secretEnv: [{ name: "K", secretKey: "nope" }] }, "hub-1", ctx);
     expect(never.error).toContain("was never delivered to devbox");
+  } finally {
+    home.done();
+  }
+});
+
+test("a repeated command frame after a restart reads the old result and never executes again", async () => {
+  const home = tempHome();
+  try {
+    const ctx = { machineId: "devbox", roots: [home.dir], home: home.dir };
+    const run = { id: "run", requestId: "Q1", argv: ["sh", "-c", "echo ran >> log; cat log"], cwd: home.dir, timeoutSec: 10 };
+    const first = await new GatedRuns(home.dir, "devbox").run(run, "hub", ctx);
+    expect(first.outputTail).toBe("ran\n");
+    const restarted = new GatedRuns(home.dir, "devbox");
+    expect(await restarted.run(run, "hub", ctx)).toEqual(first);
+    expect(readFileSync(join(home.dir, "log"), "utf8")).toBe("ran\n");
+    writeFileSync(join(home.dir, "gated", "Q1.json"), JSON.stringify({ hubId: "hub", runId: "run", result: null }));
+    expect((await restarted.run(run, "hub", ctx)).unknown).toContain("no result");
+    expect(readFileSync(join(home.dir, "log"), "utf8")).toBe("ran\n");
+    expect((await restarted.run({ ...run, id: "approved-again" }, "hub", ctx)).outputTail).toBe("ran\nran\n");
   } finally {
     home.done();
   }

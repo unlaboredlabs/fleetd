@@ -42,7 +42,7 @@ export function startOf(pid: number): number | undefined {
   }
 }
 
-function alive(pid: number, start: number | null | undefined): boolean {
+export function alive(pid: number, start: number | null | undefined): boolean {
   if (pid <= 1) return false;
   if (start !== undefined && start !== null) return startOf(pid) === start;
   if (process.platform === "linux") return false;

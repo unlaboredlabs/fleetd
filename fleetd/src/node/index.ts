@@ -573,7 +573,7 @@ export async function startNode(
   runPower({ running: () => sessions.running(), wakes, onWake: () => sessions.woke(), signal: shutdown.signal });
   const roots = config.cmdRoots ?? [homeDir()];
   const secretsCtx: SecretsContext = { machineId: config.machineId, roots, home, boxKey, orderDelivered: sessions.orderDelivered.bind(sessions) };
-  const gated = new GatedRuns(home, config.machineId);
+  const gated = new GatedRuns(home, config.machineId, fleetd);
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((r) => (resolveDone = r));
   let enrolled: ((machineId: string) => void) | undefined;
@@ -641,7 +641,7 @@ export async function startNode(
       case "gated_run":
         if (config.runner) return ctx.send({ t: "gated_result", id: String(frame.id ?? ""), exitCode: null, outputTail: "", timedOut: false, error: runnerNoCommands() });
         // Not the link's: an approved command runs to its end when the link drops, and the hub asks for its result.
-        void gated.run(frame as unknown as GatedRun, ctx.hubId, secretsCtx).then((r) => link.send({ t: "gated_result", ...r }), logFailed("gated_run"));
+        void gated.run(frame as unknown as GatedRun, ctx.hubId, secretsCtx).then((r) => ctx.send({ t: "gated_result", ...r }), logFailed("gated_run"));
         return;
       case "gated_resume":
         void gated.resume(frame as unknown as GatedResume, ctx.hubId).then((r) => ctx.send({ t: "gated_result", ...r }), logFailed("gated_resume"));
