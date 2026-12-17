@@ -12,7 +12,7 @@ import { HubsProvider } from "../../src/data/react";
 import { AT, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { closeAddProject } from "../projects/store";
-import { currentRoute } from "./navigation";
+import { currentRoute, navigate } from "./navigation";
 import { Shell } from "./Shell";
 import { resetHubSwipe } from "./hubSwipe";
 import { resetFolded, resetSidebarView, showHub } from "./sidebarLayout";
@@ -365,7 +365,7 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
 });
 
-it("opens Settings on another hub over the chat you were in, never that chat in the other hub's frame, and closes back to it", async () => {
+it.each(["×", "Escape"])("opens Settings on another hub over the original chat and closes back to it with %s after changing pages", async (close) => {
   await mount([
     { id: "hub", label: "Personal" },
     { id: "a1b2", label: "Acme" },
@@ -397,7 +397,15 @@ it("opens Settings on another hub over the chat you were in, never that chat in 
   // one `#/` opens.
   expect(fake.chats.filter(([id, p]) => id === "a1b2" && (p as { projectId?: string } | null)?.projectId === "storefront")).toEqual([]);
   expect(window.localStorage.getItem("fleetd.lastProject")).toBe(last);
-  act(() => document.querySelector<HTMLButtonElement>("[aria-label='Close settings']")?.click());
+  act(() => navigate({ id: "settings", tab: "projects" }));
+  await settle();
+  act(() => navigate({ id: "settings", tab: "projects", for: "laptop/billing" }));
+  await settle();
+  expect(currentRoute()).toMatchObject({ id: "settings", for: "laptop/billing" });
+  act(() => {
+    if (close === "×") document.querySelector<HTMLButtonElement>("[aria-label='Close settings']")?.click();
+    else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
   await settle();
   expect(window.location.hash).toBe("#/project/devbox/storefront?at=hub");
   expect(window.localStorage.getItem("fleetd.lastProject")).toBe(last);
