@@ -32,7 +32,7 @@ import { purchaseFill, purchaseRequest, WAIT_ON_PERSON_MS } from "./cards.ts";
 import { opensPage } from "./cdp.ts";
 import { Proxy, type Sessions } from "./cdp_proxy.ts";
 import { Credentials, type FillCredentialCall, fillCredential, filledFieldRefusal, outgoing, remoteVault, type SessionVault, unread } from "./credentials.ts";
-import { EGRESS_PORT, EgressAuth, type EgressKept, type EgressRoute, flags as egressFlags, newToken } from "./egress.ts";
+import { EGRESS_PORT, EgressAuth, type EgressKept, type EgressRoute, flags as egressFlags } from "./egress.ts";
 import { serveGate } from "./gate.ts";
 import type { ChromeHandle, Launched } from "./launch_args.ts";
 import { type Credential, type VaultFor } from "./logins.ts";
@@ -219,8 +219,7 @@ export type BrowserSnapshot = {
   /** The secure inputs a person was asked for that the session waits on: each request, where it types, never a
    * value. Absent in a snapshot from before they were carried. */
   waiting?: Waiting[];
-  /** It goes out through its workspace's own address: the broker's session answering the gate (never its token; the
-   * new holder makes another). */
+  /** It goes out through its workspace's own address: enough to resume answering the gate, never its token. */
   egress?: EgressKept;
 };
 
@@ -650,7 +649,7 @@ export class BrowserBroker {
     const browser = await this.inBox(inside, profile, routed ? egressFlags(this.egressPort) : [], this.rtcFor(sessionId));
     if (!routed) return { browser };
     try {
-      return { browser, egress: await EgressAuth.start(browser.cdp, newToken(), this.egressPort) };
+      return { browser, egress: await EgressAuth.start(browser.cdp, this.proxy, sessionId, this.egressPort) };
     } catch (e) {
       await browser.close?.().catch(() => {});
       throw new Error(`it couldn't go out through the workspace's own address: ${(e as Error).message}`);
@@ -688,11 +687,14 @@ export class BrowserBroker {
    */
   serveEgress(thread: string, socket: Duplex): Promise<void> {
     const host = this.host.egress;
-    const token = this.sessions.get(thread)?.egress?.token;
+    const egress = this.sessions.get(thread)?.egress;
+    const sessions = this.sessions;
     return serveGate(socket, {
-      token: host ? token : undefined,
+      get token() {
+        return host && sessions.get(thread)?.egress === egress ? egress?.token : undefined;
+      },
       route: () => (host ? host(thread) : Promise.resolve<EgressRoute>({ kind: "direct" })),
-      refused: (at, message) => this.sessions.get(thread)?.egress?.refused(at, message),
+      refused: (at, message) => egress?.refused(at, message),
     });
   }
 
@@ -1398,7 +1400,7 @@ export class BrowserBroker {
         const route = await this.host.egress?.(thread);
         if (!route || route.kind === "direct") throw new Error("the workspace's own address for browsers was turned off since it started");
         browser.cdp.adoptOwned(snapshot.owned);
-        egress = await EgressAuth.adopt(browser.cdp, snapshot.egress, this.egressPort);
+        egress = await EgressAuth.start(browser.cdp, this.proxy, snapshot.session.id, this.egressPort, snapshot.egress);
       } catch (e) {
         why = (e as Error).message;
         browser.cdp.shut();
