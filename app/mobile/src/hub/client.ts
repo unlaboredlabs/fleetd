@@ -100,6 +100,7 @@ export type HubFrame =
   | { readonly t: "chat_delta"; readonly delta: ChatDelta }
   /** The open chat's lead lane: what it does this moment. */
   | { readonly t: "live"; readonly frame: LiveFrame }
+  | { readonly t: "live_end" }
   /** The watched screen's newest frame. Ephemeral: the hub skips frames a slow link can't take. */
   | { readonly t: "browser_frame"; readonly frame: BrowserFrame }
   /** A live screen's small picture, while they are asked for (thumbs). */
@@ -355,7 +356,9 @@ export class HubClient {
    * stops both. The hub forgets them with the socket, so they go on each ready.
    */
   chat(project: ProjectRef | null): void {
+    const previous = this.#chat;
     this.#chat = project;
+    if (previous !== null && (previous.machineId !== project?.machineId || previous.projectId !== project?.projectId)) this.#options.emit({ t: "live_end" });
     if (this.#ready) this.#sendChat();
   }
 
@@ -606,6 +609,9 @@ export class HubClient {
         return;
       }
       case "live": {
+        if (this.#chat === null) return;
+        const laneId = leadLaneId(this.#chat);
+        if (frame.lanes.some((lane) => lane.laneId !== laneId)) return;
         const { t: _t, ...live } = frame;
         this.#options.emit({ t: "live", frame: live });
         return;
