@@ -582,6 +582,8 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
       const at = prev?.at ?? new Date(nowMs).toISOString();
       return withChat(s, key, { ...chat, streams: { ...chat.streams, [d.messageId]: { text: next, at } } });
     }
+    case "live_end":
+      return { ...s, leadActivity: {}, leadActivitySince: {} };
     case "live": {
       // A full frame names every lane in scope (the others are gone); a delta only those that changed.
       const { full, lanes } = frame.frame;

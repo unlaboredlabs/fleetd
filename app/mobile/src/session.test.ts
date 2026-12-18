@@ -80,14 +80,16 @@ afterEach(() => vi.useRealTimers());
 describe("Session", () => {
   it("keeps a fresh phone's list, title, avatar and reply in sync across live holds, retries and leaving chat", async () => {
     const { hub, session } = setup();
-    hub.link.frame({ ...snapshot, chats: [{ ...snapshot.chats[0], leadWorking: true }] });
-    const status = hub.sentOf("call").find((call) => call.tool === "status_get");
+    hub.link.frame({ t: "event", seq: 2, at: AT, type: "chat.waiting", data: { ...snapshot.chats[0], leadWorking: true } });
     const blocked = { projectRef: REF, state: "blocked", blockedFix: "billing", blockedReason: "This workspace has no plan or credits" };
-    hub.link.frame({ t: "result", id: status?.id, output: { rows: [blocked] } });
-    await flush();
-    const live = (activity?: Activity) => hub.link.frame({
+    const status = async (held: boolean) => {
+      hub.answer("status_get", { rows: [held ? blocked : { projectRef: REF, state: "working" }] });
+      await flush();
+    };
+    await status(true);
+    const live = (activity: Activity) => hub.link.frame({
       t: "live", at: AT, full: true,
-      lanes: activity ? [{ laneId: leadLaneId(REF), status: "working", activity: { since: AT, activity } }] : [],
+      lanes: [{ laneId: leadLaneId(REF), status: "working", activity: { since: AT, activity } }],
     });
     const shown = () => {
       const state = { ...session.state, chats: { [KEY]: { ...emptyChat, messages: [message(2, "Hello", { author: "human" })] } } };
@@ -96,17 +98,29 @@ describe("Session", () => {
       return [rowLine(row).text, row.working, leadRun(state.chatStates[KEY]?.leadWorking === true, leadActivityOf(state, KEY)), botOf(state, KEY), chatWakeIn(state, KEY)?.phase];
     };
     const held = ["Blocked", false, "blocked", "idle", "held"];
+    const active = ["Working…", true, "working", "working", "thinking"];
     expect(shown()).toEqual(held);
+    session.openChat(KEY);
+    hub.answer("chat_history", { ...page([message(2, "Hello", { author: "human" })]), state: { ...snapshot.chats[0], leadWorking: true } });
     live({ kind: "starting", text: "Starting", failed: { reason: "No computer free", retryAt: AT } });
     expect(shown()).toEqual(["Working…", true, "working", "error", "failed"]);
-    live();
-    expect(shown()).toEqual(["Working…", true, "working", "working", "thinking"]);
+    await status(false);
     live({ kind: "starting", text: "Starting", failed: { reason: blocked.blockedReason } });
     expect(shown()).toEqual(held);
-    live();
+    session.leaveChat(KEY);
     expect(shown()).toEqual(held);
     live({ kind: "thinking" });
+    expect(shown()).toEqual(held);
+    hub.link.frame({ t: "event", seq: 3, at: AT, type: "lead.started", data: { projectRef: REF } });
+    await status(false);
+    expect(shown()).toEqual(active);
+    session.openChat(KEY);
+    live({ kind: "thinking" });
     expect(shown()).toEqual(["Working…", true, "working", "thinking", "thinking"]);
+    session.leaveChat(KEY);
+    hub.link.frame({ t: "event", seq: 4, at: AT, type: "lead.started", data: { projectRef: REF } });
+    await status(true);
+    expect(shown()).toEqual(held);
   });
 
   it("queues a message written offline and sends it under the same id when the link is back", async () => {
